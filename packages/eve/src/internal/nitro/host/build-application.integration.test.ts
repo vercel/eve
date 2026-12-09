@@ -129,7 +129,7 @@ vi.mock("./vercel-build-prewarm.js", () => ({
   runVercelBuildPrewarm: runVercelBuildPrewarmMock,
 }));
 
-vi.mock("#execution/sandbox/prewarm.js", () => ({
+vi.mock("#sandbox/runtime/prewarm.js", () => ({
   prewarmAppSandboxes: prewarmAppSandboxesMock,
 }));
 
@@ -844,7 +844,7 @@ describe("buildApplication", () => {
     const agentRoot = join(appRoot, "agent");
     const { defineChannel, POST } = await import("#public/definitions/channel.js");
     const { eveChannel } = await import("#eve-channel/index.js");
-    const { none } = await import("#public/channels/auth.js");
+    const { none } = await import("#channels/auth.js");
     const { graph, hostMetadata } = await compileFromMemory({
       agentRoot,
       appRoot,

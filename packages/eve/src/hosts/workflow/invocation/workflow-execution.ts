@@ -41,7 +41,7 @@ import type {
   SessionView,
 } from "#protocol/session-projection/tables.js";
 import { reasoningStatus } from "#channel/reasoning-status.js";
-import { truncate } from "#public/channels/text.js";
+import { truncate } from "#channel/text.js";
 import { type Answer, parseAnswers } from "#shared/input.js";
 import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 import type { JsonValue } from "#shared/json.js";

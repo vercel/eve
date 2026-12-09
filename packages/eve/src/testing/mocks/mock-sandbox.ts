@@ -22,7 +22,7 @@ type NetworkPolicySandboxSession = SandboxSession & {
   setNetworkPolicy(policy: SandboxNetworkPolicy): Promise<void>;
 };
 import type { SandboxAccess, SandboxState } from "#sandbox/state.js";
-import { bufferToStream, streamToBuffer } from "#execution/sandbox/stream-utils.js";
+import { bufferToStream, streamToBuffer } from "#sandbox/runtime/stream-utils.js";
 import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
 
 interface MockSandboxInput {

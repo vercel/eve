@@ -1,6 +1,6 @@
 import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 
-import { discordContinuationToken, discordChannel } from "#public/channels/discord/index.js";
+import { discordContinuationToken, discordChannel } from "#channels/discord/index.js";
 import {
   type ChannelDriver,
   type Person,

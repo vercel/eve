@@ -1,5 +1,5 @@
 import type { SessionAuthContext, SessionParent } from "#channel/types.js";
-import type { InstrumentationChannel } from "#public/channels/index.js";
+import type { InstrumentationChannel } from "#channels/index.js";
 import type { JsonObject } from "#shared/json.js";
 
 export * from "#public/instrumentation/provider.js";

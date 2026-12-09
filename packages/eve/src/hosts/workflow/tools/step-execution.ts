@@ -11,7 +11,7 @@ import {
 } from "#context/keys.js";
 import { runInWorkflowStep } from "#context/workflow-step.js";
 import type { SessionContext } from "#context/session-context.js";
-import { ensureSandboxAccess, type EnsuredSandboxAccess } from "#execution/sandbox/ensure.js";
+import { ensureSandboxAccess, type EnsuredSandboxAccess } from "#sandbox/runtime/ensure.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { ownerReference } from "#execution/agent-sessions/owner.js";
 import { resolveSessionAgent } from "#runtime/sessions/runtime-context-keys.js";

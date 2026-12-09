@@ -19,9 +19,9 @@ import {
   createWorkflowToolRuntime,
 } from "#testing/workflow-tool-run-harness.js";
 import { startSessionOwner } from "#testing/workflow-test-helpers.js";
-import { defineChannel, isChannel, POST } from "#public/channels/index.js";
-import { callSlackApi, openCodeChannel } from "#public/channels/slack/index.js";
-import { type SlackChannel, slackChannel } from "#public/channels/slack/slackChannel.js";
+import { defineChannel, isChannel, POST } from "#channels/index.js";
+import { callSlackApi, openCodeChannel } from "#channels/slack/index.js";
+import { type SlackChannel, slackChannel } from "#channels/slack/slackChannel.js";
 import { summarizeTurnEvents } from "#client/session-utils.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { sessions } from "#public/server/index.js";

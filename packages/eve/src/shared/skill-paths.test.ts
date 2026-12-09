@@ -2,7 +2,7 @@ import { posix } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { withSessionFastPaths } from "#execution/sandbox/internal-shell.js";
+import { withSessionFastPaths } from "#sandbox/runtime/internal-shell.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import {
   MODEL_HOST_SKILL_ROOT,

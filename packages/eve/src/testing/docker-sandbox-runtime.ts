@@ -1,4 +1,4 @@
-import type { DockerCli } from "#execution/sandbox/bindings/docker-cli.js";
+import type { DockerCli } from "#sandbox/runtime/bindings/docker-cli.js";
 import { createSandboxEnvironmentHarness } from "#testing/sandbox-provider-harness.js";
 import type { DockerSandboxSession } from "#public/sandbox/docker.js";
 import type {

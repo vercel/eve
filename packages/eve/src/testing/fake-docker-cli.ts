@@ -2,8 +2,8 @@ import type {
   DockerCli,
   DockerCommandResult,
   DockerProcess,
-} from "#execution/sandbox/bindings/docker-cli.js";
-import { bufferToStream } from "#execution/sandbox/stream-utils.js";
+} from "#sandbox/runtime/bindings/docker-cli.js";
+import { bufferToStream } from "#sandbox/runtime/stream-utils.js";
 
 export type FakeResponse = Partial<DockerCommandResult> & {
   readonly streamStdout?: string;

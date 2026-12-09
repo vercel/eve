@@ -1,5 +1,5 @@
 import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
-import { truncateHead } from "#execution/sandbox/truncate-output.js";
+import { truncateHead } from "#sandbox/runtime/truncate-output.js";
 import { extractTextFromHtml } from "#execution/web-fetch/html.js";
 import { convertHtmlToMarkdown } from "#shared/html-to-markdown.js";
 import { requestPublicUrl } from "#execution/web-fetch/request.js";

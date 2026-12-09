@@ -14,10 +14,10 @@ import {
   timeoutBashJobOnSandbox,
   type BashCompletedResult,
   type BashJobHandoff,
-} from "#execution/sandbox/bash.js";
-import { bashJobTaskWorkflowReference } from "#execution/sandbox/bash-job-reference.js";
-import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
-import { emitSandboxLifecycle } from "#execution/sandbox/lifecycle.js";
+} from "#sandbox/runtime/bash.js";
+import { bashJobTaskWorkflowReference } from "#sandbox/runtime/bash-job-reference.js";
+import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
+import { emitSandboxLifecycle } from "#sandbox/runtime/lifecycle.js";
 import type {
   WorkflowStepContext,
   WorkflowStepSandbox,

@@ -181,9 +181,9 @@ describe("hosted graph substitutions", () => {
     const plugin = hostedGraph({});
 
     for (const specifier of [
-      "/repo/packages/eve/dist/src/execution/sandbox/development-lazy-prewarm.js",
-      "/repo/packages/eve/src/execution/sandbox/development-lazy-prewarm.ts?query",
-      "#execution/sandbox/development-lazy-prewarm.js",
+      "/repo/packages/eve/dist/src/sandbox/runtime/development-lazy-prewarm.js",
+      "/repo/packages/eve/src/sandbox/runtime/development-lazy-prewarm.ts?query",
+      "#sandbox/runtime/development-lazy-prewarm.js",
     ]) {
       expect(await bundleImport(plugin, specifier), specifier).toContain(
         "async function ensureDevelopmentSandboxesPrepared() {}",
@@ -204,7 +204,7 @@ describe("hosted graph substitutions", () => {
     async (fileName) => {
       const code = await bundleImport(
         hostedGraph({ pruneSandboxProviders: true }),
-        `/repo/packages/eve/dist/src/execution/sandbox/bindings/${fileName}`,
+        `/repo/packages/eve/dist/src/sandbox/runtime/bindings/${fileName}`,
       );
 
       expect(code).toContain("isLinuxDockerDaemonAvailableSync = () => false");
@@ -264,7 +264,7 @@ describe("hosted graph substitutions", () => {
     const plugin = hostedGraph({ untracedExternals: ["just-bash"] });
 
     expect(
-      await bundleImport(plugin, "/repo/packages/eve/dist/src/execution/sandbox/bindings/local.js"),
+      await bundleImport(plugin, "/repo/packages/eve/dist/src/sandbox/runtime/bindings/local.js"),
     ).not.toContain("isLinuxDockerDaemonAvailableSync");
   });
 
@@ -272,7 +272,7 @@ describe("hosted graph substitutions", () => {
     const appModule = join(APP_ROOT, "agent", "tools", "probe.js");
     const packageRoot = resolvePackageRoot();
     const internalFileUrl = pathToFileURL(
-      join(packageRoot, "dist", "src", "execution", "sandbox", "internal-shell.js"),
+      join(packageRoot, "dist", "src", "sandbox", "runtime", "internal-shell.js"),
     ).href;
     const nestedDepUrl = pathToFileURL(join(packageRoot, "node_modules", "dep", "index.js")).href;
     const externalize = (target: string) => ({

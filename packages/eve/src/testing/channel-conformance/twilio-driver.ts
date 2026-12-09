@@ -1,5 +1,5 @@
-import { twilioChannel } from "#public/channels/twilio/index.js";
-import { signTwilioRequest } from "#public/channels/twilio/verify.js";
+import { twilioChannel } from "#channels/twilio/index.js";
+import { signTwilioRequest } from "#channels/twilio/verify.js";
 import {
   type ChannelDriver,
   type PlatformCall,

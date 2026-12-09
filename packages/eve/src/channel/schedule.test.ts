@@ -14,7 +14,7 @@ import {
 import { contextStorage } from "#context/container.js";
 import { ScheduleIdKey } from "#context/keys.js";
 import type { RunHandle, Runtime, SessionAuthContext } from "#channel/types.js";
-import { slackChannel } from "#public/channels/slack/slackChannel.js";
+import { slackChannel } from "#channels/slack/slackChannel.js";
 import { isScheduleAuth } from "#public/schedules/index.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import {

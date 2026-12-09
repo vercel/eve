@@ -1,4 +1,4 @@
-import { type GlobInput, executeGlobOnSandbox } from "#execution/sandbox/glob-tool.js";
+import { type GlobInput, executeGlobOnSandbox } from "#sandbox/runtime/glob-tool.js";
 import { toolOutput } from "#tools/model-output-builders.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 import { toolLabel } from "#tools/tool-label.js";

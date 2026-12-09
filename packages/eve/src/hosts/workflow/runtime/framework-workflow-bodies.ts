@@ -1,6 +1,6 @@
 import { programAgentCallWorkflowReference } from "#execution/code-mode/agent-call-reference.js";
 import { callProgramAgent } from "#execution/code-mode/agent-call.js";
-import { bashJobTaskWorkflowReference } from "#execution/sandbox/bash-job-reference.js";
+import { bashJobTaskWorkflowReference } from "#sandbox/runtime/bash-job-reference.js";
 import { runBashJobTask } from "#hosts/workflow/sandbox/bash-job-workflow.js";
 import {
   runWorkflowProgram,

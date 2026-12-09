@@ -1,8 +1,8 @@
 import { createHmac } from "node:crypto";
 
-import { type SlackChannelConfig, slackChannel } from "#public/channels/slack/index.js";
-import { ANSWER_ACTION_PREFIX } from "#public/channels/slack/hitl.js";
-import { SIGN_IN_CANCEL_ACTION_ID } from "#public/channels/slack/sign-in-cancel.js";
+import { type SlackChannelConfig, slackChannel } from "#channels/slack/index.js";
+import { ANSWER_ACTION_PREFIX } from "#channels/slack/hitl.js";
+import { SIGN_IN_CANCEL_ACTION_ID } from "#channels/slack/sign-in-cancel.js";
 import {
   type ChannelDriver,
   type Person,

@@ -4,8 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
-import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
-import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
+import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
+import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { sessionCommandInboxWorkflow } from "#testing/session-inbox-workflow.js";
 import { waitForHook, startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";

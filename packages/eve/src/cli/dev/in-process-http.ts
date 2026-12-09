@@ -30,7 +30,7 @@ import {
   EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH,
   WORKFLOW_WEBHOOK_ROUTE_PATTERN,
 } from "#protocol/routes.js";
-import { localDev, routeAuth } from "#public/channels/auth.js";
+import { localDev, routeAuth } from "#channels/auth.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 

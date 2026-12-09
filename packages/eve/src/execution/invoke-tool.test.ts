@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import { withAgentApprovalOnEntries } from "#approval/agent.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
+import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { invokeTool, type InvokeToolRuntime } from "#execution/invoke-tool.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";

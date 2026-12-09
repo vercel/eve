@@ -50,11 +50,11 @@ import {
   formatTraceContentCeiling,
 } from "#shared/trace-policy.js";
 import { sessionAuthFromResult } from "#channel/auth/result.js";
-import { localDev, routeAuth } from "#public/channels/auth.js";
+import { localDev, routeAuth } from "#channels/auth.js";
 import { isLocalDevAuth } from "#channel/auth/definitions.js";
 import { defaultEveAudience } from "#eve-channel/audience.js";
 import { turnPolicyForRequest } from "#eve-channel/turn-policy-request.js";
-import { mergeUploadPolicy } from "#public/channels/upload-policy.js";
+import { mergeUploadPolicy } from "#channel/upload-policy.js";
 import {
   defineChannel,
   DELETE,

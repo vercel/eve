@@ -26,7 +26,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import { callableJsonSchema } from "#testing/callable-schema.js";
 import { decodeSlackApiBody } from "#testing/slack-api-body.js";
-import { slackChannel } from "#public/channels/slack/index.js";
+import { slackChannel } from "#channels/slack/index.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { byPrincipal, defineDynamicSchedules, schedules } from "#public/schedules/index.js";
 import { dispatchScheduledOccurrence } from "#runtime/schedules/dispatch-occurrence.js";

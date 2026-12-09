@@ -13,7 +13,7 @@ import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/s
 import { eveChannel } from "#eve-channel/index.js";
 import type { EveChannelConfig } from "#eve-channel/types.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { localDev } from "#public/channels/auth.js";
+import { localDev } from "#channels/auth.js";
 import {
   EVE_DESCENDANT_STREAM_ROUTE_PATTERN,
   EVE_SESSION_CANCEL_ROUTE_PATTERN,
