@@ -47,7 +47,7 @@ import { deserializeContext, serializeContext } from "#context/serialize.js";
 import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
 import { RuntimeActionSettlementTimesKey } from "#execution/runtime-action-settlement-state.js";
 import { readPendingHistory, withoutPendingHistory } from "#execution/session/pending-history.js";
-import * as agentTraceState from "#tracing/eve/agent-trace-context-store.js";
+import * as agentTraceState from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import {
   matchAuthorizationCallbacks,
   type MatchedAuthorizationCallback,

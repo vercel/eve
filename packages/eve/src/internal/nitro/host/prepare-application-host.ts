@@ -10,8 +10,8 @@ import {
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import { buildWorkspaceExtensions } from "#internal/nitro/host/workspace-extensions.js";
-import { createScheduleRegistrations } from "#runtime/schedules/register.js";
-import { resolveSchedules } from "#runtime/schedules/resolve-schedule.js";
+import { createScheduleRegistrations } from "#schedules/runtime/register.js";
+import { resolveSchedules } from "#schedules/runtime/resolve-schedule.js";
 
 export async function prepareProductionApplicationHost(
   workspace: ApplicationBuildWorkspace,

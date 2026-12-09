@@ -9,7 +9,7 @@ import {
 import { withErrorContent } from "#compiled/@vercel/agent-runs/otel.js";
 
 import "#runtime/register-eve-host.js";
-import { recordErrorOnSpan } from "#tracing/eve/logging-telemetry-sink.js";
+import { recordErrorOnSpan } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
 import {
   createErrorId,
   createLogger,

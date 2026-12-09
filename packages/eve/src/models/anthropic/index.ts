@@ -1,6 +1,6 @@
 import type { LanguageModel } from "ai";
 import { createAnthropic } from "#compiled/@ai-sdk/anthropic/index.js";
-import { createDirectModelFetch } from "#internal/model-auth/transport.js";
+import { createDirectModelFetch } from "#models/auth/transport.js";
 
 /** Creates a direct Anthropic model. Uses ANTHROPIC_API_KEY, or /login credentials in local development. */
 export function anthropic(model = "claude-sonnet-5"): Exclude<LanguageModel, string> {

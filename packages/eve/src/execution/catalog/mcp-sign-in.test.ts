@@ -13,8 +13,8 @@ import { AuthKey, SessionIdKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import { isAuthorizationSignal, PendingAuthorizationResultKey } from "#harness/authorization.js";
 import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
-import { McpConnectionClient } from "#runtime/connections/mcp-client.js";
-import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
+import { McpConnectionClient } from "#connections/runtime/mcp-client.js";
+import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { type ConnectionClient, defineInteractiveAuthorization } from "#shared/connection-types.js";
 

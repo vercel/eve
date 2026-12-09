@@ -16,7 +16,7 @@ import { createLogger, logError } from "#internal/logging.js";
 import { ownerReference } from "#execution/agent-sessions/owner.js";
 import { resolveSessionAgent } from "#runtime/sessions/runtime-context-keys.js";
 import { runtimeNodeId, type SessionAgent } from "#runtime/sessions/session-agent.js";
-import { withModelCall } from "#runtime/connections/identity-hold.js";
+import { withModelCall } from "#connections/runtime/identity-hold.js";
 import type { SandboxEnvironmentIdentity } from "#context/sandbox-environment.js";
 import type { SandboxAccess } from "#sandbox/state.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";

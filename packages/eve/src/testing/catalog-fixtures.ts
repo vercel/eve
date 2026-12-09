@@ -8,7 +8,7 @@ import type { HarnessToolMap } from "#harness/types.js";
 import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
-import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
+import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";

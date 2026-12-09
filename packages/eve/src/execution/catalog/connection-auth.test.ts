@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import { listToolMetadata } from "#execution/catalog/connection-auth.js";
-import { OpenApiConnectionClient } from "#runtime/connections/openapi-client.js";
+import { OpenApiConnectionClient } from "#connections/runtime/openapi-client.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionClient, ConnectionToolMetadata } from "#shared/connection-types.js";
 

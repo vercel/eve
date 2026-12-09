@@ -1,4 +1,4 @@
-import type { AgentToolSpec } from "#agent-graph/spec.js";
+import type { AgentToolSpec } from "#compiler/agent-graph/spec.js";
 import { type TestRuntime, createTestRuntime } from "#testing/app-harness.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { ResolvedToolDefinition } from "#runtime/types.js";

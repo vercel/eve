@@ -1,1 +1,1 @@
-export * from "#channels/a2a.js";
+export * from "#channels/a2a/index.js";

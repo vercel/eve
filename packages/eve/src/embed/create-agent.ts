@@ -9,7 +9,7 @@ import type {
   AgentSpec,
   AgentSubagentSpec,
   AgentToolSpec,
-} from "#agent-graph/spec.js";
+} from "#compiler/agent-graph/spec.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import { fromAgentGraph } from "#definitions/compiled-agent.js";
 import { isDynamicSentinel, type DynamicSentinel } from "#dynamic/definition.js";

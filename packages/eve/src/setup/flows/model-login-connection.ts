@@ -1,21 +1,18 @@
 import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
-import { availableDirectModels } from "#internal/model-auth/available-models.js";
+import { availableDirectModels } from "#models/auth/available-models.js";
 import {
   modelKeySecretName,
   readVercelSession,
   writeModelSecret,
   type ModelConnectionSelection,
-} from "#internal/model-auth/store.js";
-import { resolveModelApiKey } from "#internal/model-auth/transport.js";
-import {
-  readVercelCliConnection,
-  refreshVercelCliConnection,
-} from "#internal/model-auth/vercel-cli.js";
+} from "#models/auth/store.js";
+import { resolveModelApiKey } from "#models/auth/transport.js";
+import { readVercelCliConnection, refreshVercelCliConnection } from "#models/auth/vercel-cli.js";
 import {
   resolveVercelSession,
   validateVercelAccess,
   VERCEL_MODEL_CLIENT_ID,
-} from "#internal/model-auth/vercel.js";
+} from "#models/auth/vercel.js";
 import { getDefaultCodexTokenBroker } from "#models/openai/chatgpt/token-broker.js";
 import type { Prompter } from "#setup/prompter.js";
 import { withLoginProgress } from "./model-login-progress.js";

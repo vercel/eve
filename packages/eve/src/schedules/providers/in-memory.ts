@@ -9,7 +9,7 @@ import type {
   ScheduleProvider,
   ScheduleRecord,
 } from "#schedules/subscription.js";
-import type { ScheduleProviderContext } from "#runtime/schedules/provider-types.js";
+import type { ScheduleProviderContext } from "#schedules/runtime/provider-types.js";
 
 /**
  * Options for {@link inMemoryScheduleProvider}. `now` replaces the clock, for deterministic tests.

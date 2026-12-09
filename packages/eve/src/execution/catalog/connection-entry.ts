@@ -24,13 +24,13 @@ import { approvalDecision } from "#approval/status.js";
 import { isAuthorizationSignal, type AuthorizationSignal } from "#harness/authorization.js";
 import { hasPendingAuthorizationResult } from "#harness/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { withConnectionApproval } from "#runtime/connections/approval-scope.js";
-import { withModelCall } from "#runtime/connections/identity-hold.js";
-import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
+import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
+import { withModelCall } from "#connections/runtime/identity-hold.js";
+import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
 import {
   connectionToolModelOutput,
   toConnectionToolResult,
-} from "#runtime/connections/tool-result.js";
+} from "#connections/runtime/tool-result.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionClient, ConnectionToolMetadata } from "#shared/connection-types.js";
 import { displayProperName, displayTitle } from "#protocol/session-projection/display-name.js";

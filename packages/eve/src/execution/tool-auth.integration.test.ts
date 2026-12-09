@@ -6,7 +6,7 @@ import {
   evictScopedToken,
   handleAuthorizationError,
   resolveScopedToken,
-} from "#runtime/connections/scoped-authorization.js";
+} from "#connections/runtime/scoped-authorization.js";
 import { loadContext } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
 import { PendingAuthorizationResultKey, isAuthorizationSignal } from "#harness/authorization.js";

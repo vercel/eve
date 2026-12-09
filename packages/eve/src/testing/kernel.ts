@@ -11,7 +11,7 @@ import { createKernel } from "#execution/kernel-host.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { KernelConfig, StepFn } from "#harness/types.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
+import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";

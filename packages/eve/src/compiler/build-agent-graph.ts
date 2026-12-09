@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { posix, relative, resolve } from "node:path";
 
-import type { AgentSpec } from "#agent-graph/spec.js";
+import type { AgentSpec } from "#compiler/agent-graph/spec.js";
 import { createCompiledChannelRoutePlan } from "#compiler/channel-route-plan.js";
 import {
   noDevelopmentExtensions,

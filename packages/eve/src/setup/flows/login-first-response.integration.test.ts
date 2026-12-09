@@ -7,8 +7,8 @@ const state = vi.hoisted(() => ({
   selection: vi.fn(),
   defaults: vi.fn(),
 }));
-vi.mock("#internal/model-auth/store.js", async (original) => ({
-  ...(await original<typeof import("#internal/model-auth/store.js")>()),
+vi.mock("#models/auth/store.js", async (original) => ({
+  ...(await original<typeof import("#models/auth/store.js")>()),
   readModelSecret: async () => state.key,
   writeModelSecret: async (_name: string, key: string) => {
     state.key = key;

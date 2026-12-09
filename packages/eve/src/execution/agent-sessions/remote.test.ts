@@ -192,7 +192,7 @@ describe("startRemoteAgentSession", () => {
   it("uses the library transport handoff for a worker dispatch", async () => {
     const { AsyncLocalStorageContextManager } = await import("@opentelemetry/context-async-hooks");
     const { context } = await import("@opentelemetry/api");
-    const { agentDelegation } = await import("#tracing/eve/delegation.js");
+    const { agentDelegation } = await import("#instrumentation/tracing/eve/delegation.js");
     const manager = new AsyncLocalStorageContextManager().enable();
     context.setGlobalContextManager(manager);
     const fetchMock = vi.fn().mockResolvedValue(

@@ -1,4 +1,4 @@
-import { readDevelopmentModelCredential } from "#internal/model-auth/development-broker-client.js";
+import { readDevelopmentModelCredential } from "#models/auth/development-broker-client.js";
 import { isObject } from "#shared/guards.js";
 import { getDefaultCodexTokenBroker, type CodexTokenBroker } from "./token-broker.js";
 

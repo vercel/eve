@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { vercelScheduleProvider } from "#schedules/providers/vercel.js";
-import type { ScheduleProviderContext } from "#runtime/schedules/provider-types.js";
+import type { ScheduleProviderContext } from "#schedules/runtime/provider-types.js";
 
 const oidcToken = `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(
   JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }),

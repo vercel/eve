@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { localGatewayModel } from "#internal/model-auth/transport.js";
+import { localGatewayModel } from "#models/auth/transport.js";
 import type { LanguageModel } from "ai";
 import { normalizeAgentPromptCache } from "#internal/authored-definition/core.js";
 import {

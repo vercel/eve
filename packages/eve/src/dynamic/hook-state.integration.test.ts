@@ -22,7 +22,7 @@ import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineState } from "#definitions/authoring/state.js";
-import { otelIntegration } from "#tracing/eve/otel-declaration.js";
+import { otelIntegration } from "#instrumentation/tracing/eve/otel-declaration.js";
 import { defineTool } from "#tools/definition.js";
 
 type Choice = "first" | "second";

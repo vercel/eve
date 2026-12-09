@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#compiler/host-metadata.js";
 import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import { EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
-import type { ScheduleRegistration } from "#runtime/schedules/register.js";
+import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
 import { createHostRouteTable, renderHostRoutes } from "#internal/nitro/host/host-routes.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";

@@ -8,7 +8,7 @@ import type {
   AgentNodeSpec,
   AgentSandboxSpec,
   AgentSpec,
-} from "#agent-graph/spec.js";
+} from "#compiler/agent-graph/spec.js";
 import { projectDiscoverDiagnostic, type CompilerDiagnostic } from "#compiler/diagnostics.js";
 import { EXTENSION_COMPATIBILITY_MANIFEST_FILENAME } from "#compiler/extension-compatibility.js";
 import { createCompiledSubagentNodeId } from "#compiler/host-metadata.js";

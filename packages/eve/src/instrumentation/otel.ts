@@ -1,13 +1,13 @@
 import {
   createLocalTracesProcessor,
   resolveLocalTracesExportPolicy,
-} from "#tracing/local/traces.js";
+} from "#instrumentation/tracing/local/traces.js";
 import {
   agentRunsIntegration,
   managedOtelIntegration,
   type ManagedTraceOptions,
   type OtelIntegration,
-} from "#tracing/eve/otel-declaration.js";
+} from "#instrumentation/tracing/eve/otel-declaration.js";
 
 export {
   otel,
@@ -25,13 +25,13 @@ export {
   type TraceCaptureContext,
   type TraceCapturePolicy,
   type TracePolicyDecision,
-} from "#tracing/eve/otel-declaration.js";
+} from "#instrumentation/tracing/eve/otel-declaration.js";
 
 export type {
   SpanExporter,
   SpanProcessor,
   SpanProcessorOrName,
-} from "#tracing/eve/otel-configuration.js";
+} from "#instrumentation/tracing/eve/otel-configuration.js";
 
 /**
  * Vercel Agent Runs, enabled by default in preview and production deployments.

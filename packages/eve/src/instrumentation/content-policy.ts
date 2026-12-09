@@ -12,7 +12,7 @@ import {
   type InstrumentationContentContext,
   type InstrumentationDecision,
 } from "#shared/trace-policy.js";
-import type { OtelHarnessSettings } from "#tracing/eve/otel-declaration.js";
+import type { OtelHarnessSettings } from "#instrumentation/tracing/eve/otel-declaration.js";
 
 export function resolveInstrumentationTraceDecision(
   settings: OtelHarnessSettings | undefined,

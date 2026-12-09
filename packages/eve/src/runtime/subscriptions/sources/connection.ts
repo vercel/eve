@@ -10,8 +10,8 @@ import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
 import {
   principalKey,
   resolveConnectionPrincipalFromAuth,
-} from "#runtime/connections/principal.js";
-import { readHttpStatus } from "#runtime/connections/mcp-client.js";
+} from "#connections/runtime/principal.js";
+import { readHttpStatus } from "#connections/runtime/mcp-client.js";
 import { requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { retireSubscriptionOwner } from "#hosts/workflow/subscriptions/owner.js";
 import { connectionEventDestination } from "#runtime/subscriptions/path.js";
@@ -21,7 +21,7 @@ import {
 } from "#runtime/subscriptions/state.js";
 import type { SubscriptionSourceRuntime } from "#runtime/subscriptions/sources/types.js";
 import type { ConnectionEventDelivery } from "#shared/connection-events.js";
-import { withConnectionEventSpan } from "#tracing/eve/connection-events.js";
+import { withConnectionEventSpan } from "#instrumentation/tracing/eve/connection-events.js";
 
 function connectionOf(binding: SubscriptionBinding): ConnectionSubscriptionSource {
   if (binding.source.kind !== "connection")

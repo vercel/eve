@@ -16,7 +16,7 @@ import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
 import { defineDynamicSchedules } from "#schedules/subscription.js";
-import { createScheduleCollectionPayload } from "#runtime/schedules/payload.js";
+import { createScheduleCollectionPayload } from "#schedules/runtime/payload.js";
 import { z } from "#compiled/zod/index.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 
