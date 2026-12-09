@@ -1,6 +1,6 @@
 import type { ForwardedTraceAssertion, TraceContentCeiling } from "#shared/trace-policy.js";
 import { formatTraceContentCeiling } from "#shared/trace-policy.js";
-import type { SessionParent } from "#channel/types.js";
+import type { SessionParent } from "#shared/session-types.js";
 
 const EVE_AUDIENCE_KEY = "eve.audience";
 const EVE_CONVERSATION_ID_KEY = "eve.conversation.id";

@@ -2,26 +2,8 @@ import type { MessageContent, MessageFilePart } from "#shared/message-content.js
 
 import { getKnownByteLength } from "#internal/attachments/data.js";
 
-/**
- * Framework policy for inbound attachments. Either the literal
- * `"disabled"` (reject every attachment) or a structural config.
- */
-export type UploadPolicy = "disabled" | UploadPolicyConfig;
-
-/**
- * - `maxBytes` caps the decoded payload size. Zero also rejects every
- *   attachment; negative values are invalid.
- * - `allowedMediaTypes` is either `"*"` or a list of exact or wildcard
- *   patterns. A pattern ending in `/*` matches any subtype (e.g.
- *   `image/*` matches `image/png`).
- */
-export interface UploadPolicyConfig {
-  readonly maxBytes: number;
-  readonly allowedMediaTypes: readonly string[] | "*";
-}
-
-/** Author-facing input accepted by channel factories. */
-export type UploadPolicyInput = "disabled" | Partial<UploadPolicyConfig>;
+import type { UploadPolicy, UploadPolicyConfig, UploadPolicyInput } from "#shared/upload-policy.js";
+export type { UploadPolicy, UploadPolicyConfig, UploadPolicyInput } from "#shared/upload-policy.js";
 
 export const DEFAULT_UPLOAD_POLICY: UploadPolicyConfig = Object.freeze({
   allowedMediaTypes: "*",

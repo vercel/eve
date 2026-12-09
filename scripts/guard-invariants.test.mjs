@@ -6,6 +6,7 @@ import test from "node:test";
 import { collectComments } from "./comment-policy.mjs";
 import { createSourceFileCache, createTsProgram, ts } from "./guard-ast.mjs";
 import {
+  checkDomainImports,
   checkRule13,
   checkRule19,
   checkRule21,
@@ -407,5 +408,38 @@ test("createSourceFileCache isolates NodeNext and Bundler CompilerHost programs 
     assert.deepEqual(combinedResult, standaloneResult);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("rules 74–78 reject upward and cross-domain imports without changing test access", () => {
+  const cases = [
+    ["protocol/example.ts", 'import type { T } from "#channel/types.js";', 74],
+    ["protocol/example.ts", 'export * from "../internal/feature.js";', 74],
+    ["protocol/example.ts", 'import("#execution/host.js");', 74],
+    ["client/example.ts", 'export * from "../internal/feature.js";', 75],
+    ["client/example.ts", 'import("#execution/host.js");', 75],
+    ["client/example.ts", 'type T = import("#cli/types.js").T;', 75],
+    ["shared/example.ts", 'export * from "#public/index.js";', 76],
+    ["internal/example.ts", 'import("../cli/dev/env.js");', 77],
+    ["internal/testing/example.ts", 'import("#cli/dev/env.js");', undefined],
+    ["execution/example.ts", 'import("#computer-use/commands.js");', 78],
+    ["internal/git.ts", 'export * from "#extensions/git/extension/lib/tooling.js";', undefined],
+    ["internal/git.ts", 'export * from "#extensions/new-extension/index.js";', 78],
+    ["client/example.ts", 'import("#evals/cli/eval.js");', 78],
+    ["cli/run.ts", 'import("#evals/cli/eval.js");', undefined],
+    ["evals/cli/eval.ts", 'import("#evals/mock.js");', undefined],
+    ["execution/example.ts", 'import("#self-modification/setup.js");', 78],
+    ["setup/example.ts", 'import("#self-modification/setup.js");', undefined],
+    ["client/example.test.ts", 'import("#internal/example.js");', undefined],
+    ["client/example.ts", 'const template = `import("#internal/example.js");`;', undefined],
+  ];
+  for (const [file, code, expected] of cases) {
+    const violations = [];
+    checkDomainImports(makeFile(`packages/eve/src/${file}`, code), violations);
+    assert.deepEqual(
+      violations.map(({ rule }) => rule),
+      expected === undefined ? [] : [expected],
+      `${file}: ${code}`,
+    );
   }
 });
