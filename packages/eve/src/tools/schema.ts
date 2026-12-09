@@ -7,6 +7,7 @@ import type {
 } from "#compiled/@standard-schema/spec/index.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
+import { nodeBuiltin, nodeCwd } from "#shared/node-runtime.js";
 import { createCfworkerJsonSchemaValidator } from "#tools/json-schema-validator.js";
 import {
   emitJsonSchema,
@@ -135,12 +136,7 @@ const LEGACY_ZOD_ERROR =
 
 function loadLegacyZodAsSchema(): AiAsSchema {
   if (cachedAsSchema !== undefined) return cachedAsSchema;
-  const nodeModule =
-    typeof process === "undefined"
-      ? undefined
-      : ((process as { readonly getBuiltinModule?: (id: string) => unknown }).getBuiltinModule?.(
-          "node:module",
-        ) as typeof import("node:module") | undefined);
+  const nodeModule = nodeBuiltin("node:module");
   if (nodeModule === undefined) {
     throw new Error(LEGACY_ZOD_ERROR);
   }
@@ -149,7 +145,7 @@ function loadLegacyZodAsSchema(): AiAsSchema {
     ai = nodeModule.createRequire(import.meta.url)("ai") as { readonly asSchema: AiAsSchema };
   } catch {
     try {
-      ai = nodeModule.createRequire(`${process.cwd()}/package.json`)("ai") as {
+      ai = nodeModule.createRequire(`${nodeCwd()}/package.json`)("ai") as {
         readonly asSchema: AiAsSchema;
       };
     } catch (cause) {

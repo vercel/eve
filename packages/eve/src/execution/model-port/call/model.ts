@@ -10,6 +10,7 @@ import {
 } from "#definitions/harness/stack.js";
 import type { RuntimeModel } from "#internal/runtime-model.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
+import { readEnv } from "#shared/node-runtime.js";
 import { appendPackageUserAgent } from "#internal/user-agent.js";
 
 export function buildGatewayAttributionHeaders(
@@ -19,7 +20,7 @@ export function buildGatewayAttributionHeaders(
   if (!profile.gateway) return undefined;
 
   const title = runtimeIdentity?.agentName ?? runtimeIdentity?.agentId;
-  const deploymentHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
+  const deploymentHost = readEnv("VERCEL_PROJECT_PRODUCTION_URL") || readEnv("VERCEL_URL");
   const referer = deploymentHost ? `https://${deploymentHost}` : undefined;
 
   const headers: Record<string, string> = Object.fromEntries(appendPackageUserAgent(new Headers()));

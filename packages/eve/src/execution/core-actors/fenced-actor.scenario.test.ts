@@ -5,10 +5,11 @@ import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { createCoreAgent } from "#embed/core-agent.js";
-import { createCoreSession, sqlite } from "#embed/core-session.js";
+import { createCoreSession } from "#embed/core-session.js";
+import { sqlite } from "#embed/core-sqlite.js";
 import { defineBuiltinDurableTool } from "#execution/core-actors/durable-tools.js";
 import { createFencedActorRuntime } from "#execution/core-actors/fenced-actor.js";
-import { createSqliteStorage } from "#execution/core-actors/storage.js";
+import { createSqliteStorage } from "#execution/core-actors/sqlite-storage.js";
 import { createScriptedModel } from "#internal/testing/scripted-model.js";
 import { defineState } from "#public/definitions/state.js";
 import { defineTool } from "#tools/definition.js";

@@ -18,6 +18,7 @@ import { once, runOnion, sessionHarness, takeBlockingFailure } from "#definition
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
+import { deepEqual } from "#shared/deep-equal.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import type { CompactionConfig } from "#harness/types.js";
 import {
@@ -33,7 +34,6 @@ import type { CredentialedModel } from "#execution/model-port/call/credential.js
 import { createDirectModelCaller } from "#execution/model-port/call/run.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { estimateRatio, estimateScale, getInputTokenCount } from "#execution/compaction/engine.js";
-import { isDeepStrictEqual } from "node:util";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextChangeId, nextRunId } from "#protocol/session-projection.js";
 import { isContextOverflowError } from "#execution/model-port/call/errors.js";
@@ -291,7 +291,7 @@ export async function decideHistory(
       input.size,
     );
     callFailures.forEach(throwIfSessionStreamDead);
-    if (kept === undefined || isDeepStrictEqual(kept, before)) return undefined;
+    if (kept === undefined || deepEqual(kept, before)) return undefined;
     await openChange();
     const checked = checkHistory(before, kept, { limit: fitLimit(input) });
     await assertFixpoint(
@@ -398,7 +398,7 @@ async function assertFixpoint(
     history,
     estimateTokens(history) * estimateScale(input.compaction) + aroundHistory(input),
   );
-  if (kept !== undefined && !isDeepStrictEqual(kept, history)) {
+  if (kept !== undefined && !deepEqual(kept, history)) {
     throw new Error(
       "The compaction strategy changes what it returned when asked again. Return the history as it is when nothing needs to change.",
     );

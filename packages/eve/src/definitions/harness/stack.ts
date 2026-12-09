@@ -34,6 +34,7 @@ import type {
   PublicAgentTurnModelDefinition,
 } from "#shared/agent-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
+import { bytesToBase64 } from "#shared/bytes.js";
 import {
   internalStagesOf,
   type Harness,
@@ -887,9 +888,9 @@ async function layerContext(
           JSON.parse(
             JSON.stringify(produced, (_k, v: unknown) =>
               v instanceof Uint8Array
-                ? Buffer.from(v).toString("base64")
+                ? bytesToBase64(v)
                 : v instanceof ArrayBuffer
-                  ? Buffer.from(new Uint8Array(v)).toString("base64")
+                  ? bytesToBase64(new Uint8Array(v))
                   : v instanceof URL
                     ? v.href
                     : v,

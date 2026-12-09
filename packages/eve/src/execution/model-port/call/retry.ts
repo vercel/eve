@@ -1,11 +1,10 @@
-import { setTimeout as delay } from "node:timers/promises";
-
 import { createLogger } from "#internal/logging.js";
 import { classifyModelCallError } from "#execution/model-port/call/errors.js";
 import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import { decide, type Policy, type Restriction } from "#shared/restriction.js";
+import { sleep } from "#shared/wait-with-signal.js";
 
 const log = createLogger("harness.tool-loop");
 const MODEL_CALL_MAX_ATTEMPTS = 5;
@@ -112,6 +111,6 @@ export async function retryTransientError(
     turnId: diag.turnId,
     error,
   });
-  await delay(delayMs, undefined, { signal });
+  await sleep(delayMs, signal);
   return true;
 }

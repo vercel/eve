@@ -46,7 +46,11 @@ import {
   SessionStreamWriteError,
   throwIfSessionStreamDead,
 } from "#harness/session-stream-write-error.js";
-import { contextScopeValue, withContextScopeValue } from "#context/container.js";
+import {
+  contextScopeValue,
+  hasNativeAsyncContext,
+  withContextScopeValue,
+} from "#context/container.js";
 import type { HandleEventFn, HarnessToolLookup } from "#harness/types.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { callProgress } from "#harness/call-facts.js";
@@ -656,44 +660,55 @@ export async function executeCalls(
   options: ExecuteCallsOptions,
 ): Promise<CallBatch> {
   const searchable = options.tools.get(SEARCH_TOOL_NAME) !== undefined;
+  const runCall = async (call: ExecutableCall) => {
+    const { callId, input, toolName } = call;
+    const definition = options.tools.get(toolName);
+    try {
+      const outcome = await executeToolCall(
+        call,
+        {
+          ...options,
+          definition,
+          searchable,
+          ...(call.responder !== undefined && { responder: call.responder }),
+          ...(call.beforeResult !== undefined && { beforeResult: call.beforeResult }),
+        },
+        options.mode,
+      );
+      return {
+        ask:
+          outcome.awaitsApproval === true
+            ? approvalAsk({ input, toolCallId: callId, toolName }, definition, outcome)
+            : undefined,
+        callId,
+        outcome,
+      };
+    } catch (error) {
+      throwIfSessionStreamDead(error);
+      throwIfTurnAborted(options.abortSignal);
+      if (options.mode === "recheck") throw error;
+      const failed = failedCall({ callId, message: toError(error), toolName });
+      await options.publish(settleCall(failed.result));
+      const outcome: CallOutcome = { settled: [{ part: failed.part }], toolResults: [] };
+      return { callId, outcome };
+    }
+  };
   const finished = await withTaskPromotionAllowed(
     options.allowTaskPromotion ?? options.mode === "evaluate",
-    () =>
-      Promise.allSettled(
-        calls.map(async (call) => {
-          const { callId, input, toolName } = call;
-          const definition = options.tools.get(toolName);
-          try {
-            const outcome = await executeToolCall(
-              call,
-              {
-                ...options,
-                definition,
-                searchable,
-                ...(call.responder !== undefined && { responder: call.responder }),
-                ...(call.beforeResult !== undefined && { beforeResult: call.beforeResult }),
-              },
-              options.mode,
-            );
-            return {
-              ask:
-                outcome.awaitsApproval === true
-                  ? approvalAsk({ input, toolCallId: callId, toolName }, definition, outcome)
-                  : undefined,
-              callId,
-              outcome,
-            };
-          } catch (error) {
-            throwIfSessionStreamDead(error);
-            throwIfTurnAborted(options.abortSignal);
-            if (options.mode === "recheck") throw error;
-            const failed = failedCall({ callId, message: toError(error), toolName });
-            await options.publish(settleCall(failed.result));
-            const outcome: CallOutcome = { settled: [{ part: failed.part }], toolResults: [] };
-            return { callId, outcome };
-          }
-        }),
-      ),
+    async () => {
+      if (hasNativeAsyncContext || calls.length <= 1) {
+        return await Promise.allSettled(calls.map(runCall));
+      }
+      const results: PromiseSettledResult<Awaited<ReturnType<typeof runCall>>>[] = [];
+      for (const call of calls) {
+        try {
+          results.push({ status: "fulfilled", value: await runCall(call) });
+        } catch (reason) {
+          results.push({ reason, status: "rejected" });
+        }
+      }
+      return results;
+    },
   );
   const completed = finished.flatMap((entry) =>
     entry.status === "fulfilled" ? [entry.value] : [],

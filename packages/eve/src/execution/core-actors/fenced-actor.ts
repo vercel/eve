@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 import type { ModelMessage } from "ai";
 
 import type { SessionCapabilities } from "#shared/session-types.js";
@@ -164,7 +162,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
   const maxStepsPerSlice = config.maxStepsPerSlice ?? DEFAULT_MAX_STEPS_PER_SLICE;
   const maxStepsPerTurn = config.maxStepsPerTurn ?? DEFAULT_MAX_STEPS_PER_TURN;
   const now = config.now ?? (() => Date.now());
-  const ownerId = config.ownerId ?? `owner:${randomUUID()}`;
+  const ownerId = config.ownerId ?? `owner:${crypto.randomUUID()}`;
   const locals = new Map<string, LocalSession>();
 
   const localOf = (sessionId: string): LocalSession => {
@@ -759,7 +757,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
 
     deliver: (sessionId, input, options) =>
       claimed(sessionId, async (local) => {
-        const deliveryId = deliveryIdOf(input) ?? `d_${randomUUID()}`;
+        const deliveryId = deliveryIdOf(input) ?? `d_${crypto.randomUUID()}`;
         const addressed: HarnessStepInput =
           deliveryIdOf(input) === undefined
             ? { ...input, deliveries: [{ deliveryId, parts: textPartsOf(input.message) }] }

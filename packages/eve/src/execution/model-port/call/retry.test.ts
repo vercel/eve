@@ -1,5 +1,4 @@
 import "#runtime/register-eve-host.js";
-import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
@@ -7,11 +6,15 @@ import { SessionStreamWriteError } from "#harness/session-stream-write-error.js"
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
 import { defaultEveHarness } from "#execution/default-harness.js";
 import type { HarnessCallRequest, InternalHarnessCallContext } from "#shared/harness-definition.js";
+import { sleep } from "#shared/wait-with-signal.js";
 import { EmptyModelResponseError } from "./errors.js";
 
 import { ALLOW_RETRY, STOP_RETRY } from "./retry.js";
 
-vi.mock("node:timers/promises", () => ({ setTimeout: vi.fn(async () => {}) }));
+vi.mock("#shared/wait-with-signal.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#shared/wait-with-signal.js")>()),
+  sleep: vi.fn(async () => {}),
+}));
 
 const session: InternalHarnessCallContext = {
   attemptedMaxOutputTokens: () => undefined,
@@ -103,7 +106,7 @@ describe("eve/retry", () => {
   });
 
   it("honors Retry-After headers on rate-limited responses", async () => {
-    vi.mocked(delay).mockClear();
+    vi.mocked(sleep).mockClear();
     let attempts = 0;
     const call = vi.fn(async () => {
       if ((attempts += 1) === 1) {
@@ -117,6 +120,6 @@ describe("eve/retry", () => {
     });
 
     await expect(runCallStage(stack, session, call)).resolves.toBe("ok");
-    expect(vi.mocked(delay)).toHaveBeenCalledWith(7_000, undefined, { signal: undefined });
+    expect(vi.mocked(sleep)).toHaveBeenCalledWith(7_000, undefined);
   });
 });

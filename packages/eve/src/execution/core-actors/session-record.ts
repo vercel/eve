@@ -1,7 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
-
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
+import { sha256HexAsync } from "#shared/sha256.js";
 import type { SessionStorage } from "./storage.js";
 
 export const SESSION_RECORD_SCHEMA_VERSION = 1;
@@ -110,15 +109,12 @@ export async function saveHistoryChunks(
 ): Promise<readonly string[]> {
   if (history.length === 0) return [];
   const known = new Map(knownChunkIds.map((chunkId) => [chunkDigestOf(chunkId), chunkId]));
-  const writeId = randomUUID();
+  const writeId = crypto.randomUUID();
   const chunkIds: string[] = [];
   for (let start = 0; start < history.length; start += CHUNK_SIZE) {
     const slice = history.slice(start, start + CHUNK_SIZE);
     const payload = JSON.stringify(slice);
-    const digest = createHash("sha256")
-      .update(`${sessionId}\n${payload}`)
-      .digest("hex")
-      .slice(0, 32);
+    const digest = (await sha256HexAsync(`${sessionId}\n${payload}`)).slice(0, 32);
     let chunkId = known.get(digest);
     if (chunkId === undefined) {
       chunkId = `${digest}.${writeId}`;
