@@ -19,8 +19,6 @@ import { sessionCommandErrorResponse } from "#eve-channel/support.js";
 import { isV26Line } from "#protocol/v26-lines.js";
 import { v26LineStream } from "#execution/v26-history.js";
 import { parseSessionCallback } from "#channel/session-callback.js";
-import { resolvesToBlockedDestination } from "#execution/public-destination.js";
-import { isLocalDevelopmentServer } from "#internal/application/dev-environment.js";
 import { hasInternalRefScheme } from "#internal/attachments/url-refs.js";
 import { isRunExpired, isRunMissing } from "#shared/run-errors.js";
 import {
@@ -57,27 +55,6 @@ import { type ParsedCreateBody, validateMessageFreeCreate } from "#eve-channel/c
 const SESSION_STREAM_HEARTBEAT_MS = 10_000;
 const SESSION_STREAM_LEASE_MS = 60_000;
 const SESSION_VERSION_CHECK_TIMEOUT_MS = 5_000;
-const CALLBACK_DESTINATION_LOOKUP_TIMEOUT_MS = 2_000;
-
-export async function rejectBlockedCallbackDestination(
-  callback: SessionCallback | undefined,
-): Promise<Response | undefined> {
-  if (callback === undefined) return undefined;
-  const blocked = await resolvesToBlockedDestination(
-    new URL(callback.url).hostname,
-    { allowLoopback: isLocalDevelopmentServer() },
-    CALLBACK_DESTINATION_LOOKUP_TIMEOUT_MS,
-  );
-  if (!blocked) return undefined;
-  return Response.json(
-    {
-      error:
-        "Invalid callback metadata: callback.url: Callback url host must not resolve to a loopback, private, link-local, or reserved address. Loopback is allowed only on local development servers.",
-      ok: false,
-    },
-    { status: 400 },
-  );
-}
 
 export function rejectUnknownFields(
   payload: Record<string, unknown>,

@@ -188,7 +188,7 @@ A remote subagent call runs a child session on the remote deployment as a task:
 
 The parent stream shows the same `task.started`, `child.opened`, and `call.settled` events as local delegation.
 
-The callback URL must use `http` or `https` and reach the parent at a public address. The remote rejects a session or message with `400` when the callback host is, or resolves to, a private, link-local, or reserved IP address, and refuses delivery without retries if it resolves to one later. Loopback hosts such as `localhost` and `127.0.0.1` work only when the remote runs `eve dev` or `vercel dev`. A parent and remote on a private network can't exchange callbacks.
+The callback URL must use `http` or `https` and reach the parent at a public address. The remote refuses a callback host that is, or resolves to, a private, link-local, or reserved IP address, and a refused callback fails without retries. Loopback hosts such as `localhost` and `127.0.0.1` work only when the remote runs `eve dev` or `vercel dev`. A parent and remote on a private network can't exchange callbacks.
 
 The parent's callback route takes requests without authentication, so the callback URL is the only credential. For each message to a remote agent, eve generates a random token in a workflow step of its own, and the route delivers only to a call that waits on one of those tokens. A request for any other token gets `404` with `code: "CALLBACK_NOT_PENDING"`, including the token of a hook you create with `createHook`.
 
