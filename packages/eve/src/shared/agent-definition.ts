@@ -46,23 +46,12 @@ export type AnthropicPromptCacheTtl = "5m" | "1h";
 
 export const ANTHROPIC_PROMPT_CACHE_TTLS: readonly AnthropicPromptCacheTtl[] = ["5m", "1h"];
 
-export const EXPLICIT_REASONING_LEVELS = [
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-] as const;
-
-/** Explicit provider-agnostic reasoning effort (excluding `"provider-default"`). */
-export type ExplicitReasoningLevel = (typeof EXPLICIT_REASONING_LEVELS)[number];
-
-/**
- * Provider-agnostic reasoning effort forwarded to the AI SDK model call.
- * The AI SDK's `max` level is not supported yet: eve's manifest and agent info list the levels.
- */
-export type AgentReasoningDefinition = "provider-default" | ExplicitReasoningLevel;
+import type { AgentReasoningDefinition } from "#shared/reasoning.js";
+export {
+  EXPLICIT_REASONING_LEVELS,
+  type AgentReasoningDefinition,
+  type ExplicitReasoningLevel,
+} from "#shared/reasoning.js";
 
 export type ModelRouting =
   | { kind: "gateway"; target: string; byok?: string }

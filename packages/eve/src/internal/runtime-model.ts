@@ -1,11 +1,7 @@
 import type { LanguageModel } from "ai";
 import { isDefinedModel, type DefinedModel } from "#models/definition.js";
-import {
-  EXPLICIT_REASONING_LEVELS,
-  type AgentReasoningDefinition,
-  type EveLanguageModel,
-  type PublicAgentTurnModelDefinition,
-} from "#shared/agent-definition.js";
+import type { EveLanguageModel, PublicAgentTurnModelDefinition } from "#shared/agent-definition.js";
+import { EXPLICIT_REASONING_LEVELS, type AgentReasoningDefinition } from "#shared/reasoning.js";
 
 export type RuntimeModel = LanguageModel | DefinedModel;
 
