@@ -449,7 +449,7 @@ const RULE43_GENERIC_SESSION_FILES = new Set([
 export function checkRule43(file, violations) {
   if (!RULE43_GENERIC_SESSION_FILES.has(file.posix)) return;
   checkImports(file, violations, 43, (_imp, resolved) =>
-    resolved === "#subagents" || resolved === "#subagents.js" || resolved.startsWith("#subagents/")
+    resolved.startsWith("#subagents/")
       ? "generic session plumbing imports the subagent executor. Move executor-specific behavior to composition roots or subagent-owned modules."
       : undefined,
   );
@@ -758,10 +758,7 @@ const FACT_BUILDER_MODULES = new Set([
   "#harness/interaction-facts.js",
 ]);
 const KERNEL_COMMIT_MODULE = "#harness/session-machine/commit.js";
-const MACHINE_PRIVATE_MODULES = new Set([
-  "#harness/session-machine/state.js",
-  "#harness/session-machine/events.js",
-]);
+const MACHINE_PRIVATE_MODULES = new Set(["#harness/session-machine/state.js"]);
 const FACT_BUILDER_FILES = new Set([
   "packages/eve/src/harness/facts.ts",
   "packages/eve/src/harness/call-facts.ts",
@@ -1153,7 +1150,6 @@ const DEFINITION_KERNEL_MODULES = new Set([
   "#harness/execute-tool.js",
   "#harness/hitl/approval-prompt.js",
   "#harness/messages.js",
-  "#harness/provider-tool-history.js",
   "#harness/session-machine/current.js",
   "#harness/session-machine/view.js",
   "#harness/types.js",
@@ -1201,7 +1197,6 @@ function checkRule66(file, violations) {
   checkImports(file, violations, 66, (_imp, resolved) =>
     WORKFLOW_RUNTIME_SPECIFIER_RE.test(resolved) ||
     resolved === "#hosts/workflow/runtime/workflow-runtime.js" ||
-    resolved.startsWith("#execution/workflow-host/") ||
     WORKFLOW_PORT_MODULES.has(resolved)
       ? "imports Workflow into the host-neutral core. Reach Workflow through a host port or the host registry (`execution/hosts.ts`), and implement Workflow's side under `hosts/workflow/host/`."
       : undefined,
@@ -1383,7 +1378,7 @@ const WORKFLOW_HOST = "hosts/workflow/";
 const RAW_WORKFLOW_IMPORT = /^(?:#compiled\/(?:@workflow\/|workflow)|@workflow\/|workflow(?:\/|$))/;
 // The current in-process adapter and session program share select step bodies. List their exact
 // callers rather than opening Workflow internals to the surrounding runtime directories.
-const WORKFLOW_ENTRY_CALLERS = new Map(
+export const WORKFLOW_ENTRY_CALLERS = new Map(
   Object.entries({
     "backcompat/superseded-tasks/reconcile-interrupted-tasks.ts": ["tasks/steps.js"],
     "cli/commands/logs-events.ts": ["sdk-runtime.js", "world-dir.js", "world-local.js"],

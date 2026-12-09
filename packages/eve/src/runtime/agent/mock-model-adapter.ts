@@ -433,7 +433,7 @@ function createToolCallsGenerateResult(input: {
       },
     },
     warnings: [],
-  } as unknown as BootstrapGenerateResult;
+  };
 }
 
 function getAvailableTools(options: BootstrapGenerateOptions): AvailableBootstrapTool[] {

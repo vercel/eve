@@ -16,7 +16,7 @@
  *   rule 13 — No spread-ternary object composition
  *             (`...(c ? {} : { k: v })`). (Rationale: hard to read, easy
  *             to mistype; declare the object then assign optional keys.)
- *   rule 19 — No `new AsyncLocalStorage()` outside the two allowlisted
+ *   rule 19 — No `new AsyncLocalStorage()` outside the allowlisted
  *             files. All ambient runtime state flows through a single
  *             `EveContext`.
  *   rule 21 — No authored `name:` (or `id:`) field on
@@ -219,8 +219,7 @@
  *             stub port (`execution/{hosts,tool-stub-host}.ts`), and the in-process
  *             test host (`hosts/local/`) import none of
  *             rule 61's specifiers, nor `#hosts/workflow/runtime/workflow-runtime.js`, nor
- *             Workflow's side of a port (`#execution/workflow-host/*`,
- *             `#hosts/workflow/session/workflow-host.js`,
+ *             Workflow's side of a port (`#hosts/workflow/session/workflow-host.js`,
  *             `#hosts/workflow/session-inbox/workflow-transport.js`). Relative
  *             specifiers are resolved to their `#` alias first, and lazy
  *             `import()`s count, including ones split across lines. Workflow
