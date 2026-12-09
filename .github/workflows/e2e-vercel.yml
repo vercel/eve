@@ -180,40 +180,32 @@ jobs:
           run_vercel_with_retry() {
             local label="$1"
             shift
-            local attempt stdout_file stderr_file status combined delay jitter
+            local attempt stdout_file stderr_file status delay jitter
             stdout_file="$(mktemp)"
             stderr_file="$(mktemp)"
             for attempt in 1 2 3 4; do
-              set +e
-              "$@" >"$stdout_file" 2>"$stderr_file"
-              status=$?
-              set -e
+              status=0
+              "$@" >"$stdout_file" 2>"$stderr_file" || status=$?
               cat "$stderr_file" >&2
               if [ "$status" -eq 0 ]; then
                 cat "$stdout_file"
-                rm -f "$stdout_file" "$stderr_file"
-                return 0
+                break
               fi
               cat "$stdout_file" >&2
-              if [ "$attempt" -eq 4 ]; then
-                rm -f "$stdout_file" "$stderr_file"
-                return "$status"
+              if [ "$attempt" -eq 4 ]; then break; fi
+              if grep -qiE 'very fast pace|rate.?limit|too many requests|\b429\b' "$stdout_file" "$stderr_file"; then
+                delay=$((attempt * 45))
+              elif grep -qiE 'missing files|\b50[234]\b|ECONNRESET|ETIMEDOUT' "$stdout_file" "$stderr_file"; then
+                delay=$((attempt * 10))
+              else
+                break
               fi
-              combined="$(cat "$stdout_file" "$stderr_file")"
-              if printf '%s\n' "$combined" | grep -qiE 'very fast pace|rate.?limit|too many requests|\b429\b|missing files|\b50[234]\b|ECONNRESET|ETIMEDOUT'; then
-                if printf '%s\n' "$combined" | grep -qiE 'very fast pace|rate.?limit|too many requests|\b429\b'; then
-                  delay=$((attempt * 45))
-                else
-                  delay=$((attempt * 10))
-                fi
-                jitter=$((RANDOM % 20 + 5))
-                echo "Retrying $label in $((delay + jitter))s (attempt $((attempt + 1))/4)..." >&2
-                sleep $((delay + jitter))
-                continue
-              fi
-              rm -f "$stdout_file" "$stderr_file"
-              return "$status"
+              jitter=$((RANDOM % 20 + 5))
+              echo "Retrying $label in $((delay + jitter))s (attempt $((attempt + 1))/4)..." >&2
+              sleep $((delay + jitter))
             done
+            rm -f "$stdout_file" "$stderr_file"
+            return "$status"
           }
 
           run_vercel_with_retry "vercel link" \
