@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { createAgent } from "#embed/create-agent.js";
 import { defineEval } from "#evals/define-eval.js";
 import { equals } from "#evals/expect/index.js";
-import { createInProcessEvalHarness } from "#evals/in-process-eval.js";
+import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
 import { mockModel, type MockModelRequest, type MockModelResponder } from "#evals/mock-model.js";
 import type { EveEvalSession } from "#evals/types.js";
 import { auto as autoModel } from "#models/auto.js";
