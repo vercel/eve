@@ -8,7 +8,7 @@ import { defineEval } from "#evals/define-eval.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
-import { createInProcessEvalHarness } from "#evals/in-process-eval.js";
+import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
