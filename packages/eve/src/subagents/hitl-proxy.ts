@@ -26,11 +26,10 @@ export interface RoutedDeliverPayload {
   readonly forSelf: DeliverPayload | undefined;
   readonly parentActions: readonly { readonly kind: "cancel-turn"; readonly answer: Answer }[];
   readonly refused: readonly Answer[];
+  readonly notTheAsker: readonly Answer[];
 }
 
 const CONSUMED_MESSAGE_KEYS: ReadonlySet<string> = new Set(["context", "message", inputTextKey]);
-
-export const ASKER_ONLY_FEEDBACK = "Only the person who asked this question can answer it.";
 
 export function routeDeliverPayload(input: {
   readonly allowRoute?: (interactionId: string) => boolean;
@@ -57,6 +56,7 @@ export function routeDeliverPayload(input: {
   const byAsker = new Map<string, { relay: Relay; answers: Answer[] }>();
   const unrouted: Answer[] = [];
   const refused: Answer[] = [];
+  const notTheAsker: Answer[] = [];
   const routed = new Set<string>();
   const parentActions: { readonly kind: "cancel-turn"; readonly answer: Answer }[] = [];
   for (const answer of answers) {
@@ -71,7 +71,7 @@ export function routeDeliverPayload(input: {
     }
     const kind = projection.view.interactions[answer.interactionId]?.request.kind;
     if (input.answeredByAnotherPerson === true && kind === "question") {
-      refused.push(answer);
+      notTheAsker.push(answer);
       continue;
     }
     if (routed.has(answer.interactionId)) continue;
@@ -110,7 +110,7 @@ export function routeDeliverPayload(input: {
   }
   if (unrouted.length > 0) remainder.answers = unrouted;
   const forSelf = Object.keys(remainder).length > 0 ? (remainder as DeliverPayload) : undefined;
-  return { forChildren, forSelf, parentActions, refused };
+  return { forChildren, forSelf, notTheAsker, parentActions, refused };
 }
 
 function resolveMessageAgainstFirstRequest(input: {

@@ -350,6 +350,10 @@ export function routeAnswer(
       readonly refused?: { readonly reason: string };
     }[];
     readonly forwarded: readonly ResponseSubmittedData[];
+    readonly refusedResponses?: readonly {
+      readonly response: ResponseSubmittedData;
+      readonly reason: string;
+    }[];
     readonly decided: readonly {
       readonly answer: Answer;
       readonly outcome: "accepted" | "declined";
@@ -382,6 +386,15 @@ export function routeAnswer(
     if (!known(binding.deliveryId)) continue;
     submitted.set(binding.responseId, binding);
     events.push(responseSubmitted(binding));
+  }
+  for (const { reason, response } of input.refusedResponses ?? []) {
+    if (tables.responses[response.responseId] !== undefined) continue;
+    if (tables.interactions[response.interactionId]?.status !== "open") continue;
+    if (!known(response.deliveryId)) continue;
+    events.push(
+      responseSubmitted(response),
+      responseSettled(response.responseId, "refused", reason),
+    );
   }
   const settled = new Set<string>();
   for (const { answer, outcome } of input.decided) {

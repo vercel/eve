@@ -14,6 +14,7 @@ import {
   reportingDeployWorkflow,
 } from "#testing/workflow-tool-fixtures.js";
 import { defineHook } from "#public/definitions/hook.js";
+import { SCHEDULE_APP_AUTH } from "#channel/schedule-auth.js";
 import { ASK_QUESTION_INPUT_SCHEMA } from "#tools/provided/ask-question.js";
 import { executeAskQuestionTool } from "#hosts/workflow/tools/provided/ask-question-workflow.js";
 import {
@@ -545,7 +546,10 @@ describe("workflow typed answers", () => {
             outcome: "refused",
             reason: "Only the person who asked this question can answer it.",
           });
-          expect(filterEventsByType(refused, "call.settled")).toHaveLength(0);
+          expect(filterEventsByType(refused, "response.settled").at(-1)?.data).toMatchObject({
+            outcome: "refused",
+            reason: "Only the person who asked this question can answer it.",
+          });
 
           await resumeRoutedHook(inbox, {
             auth: alice,
@@ -567,4 +571,61 @@ describe("workflow typed answers", () => {
     },
     60_000,
   );
+  it("lets a person answer a question on a turn that runs as the app", async () => {
+    const bob = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "bob",
+      principalType: "user" as const,
+    };
+    const runtime = await createWorkflowToolRuntime({
+      agentName: "workflow-tool-app-turn-press",
+      execute: confirmDeployWorkflow,
+      toolName: "confirm_deploy",
+    });
+
+    await runtime.run(async () => {
+      const run = await startTestSession(
+        "in-process",
+        {
+          kind: "initial",
+          ownerDeploymentId: "dpl_inline",
+          input: { message: 'Run confirm_deploy with service "api"' },
+          serializedContext: {
+            ...buildWorkflowToolSerializedContext({
+              continuationToken: "http:workflow-tool-app-turn-press",
+              requestInput: true,
+            }),
+            "eve.auth": SCHEDULE_APP_AUTH,
+          },
+        },
+        { workflows: WORKFLOWS },
+      );
+      const stream = captureTurnEvents(run);
+      try {
+        const asked = await stream.nextTurn();
+        const question = filterEventsByType(asked, "interaction.opened").find(
+          (event) => event.data.request.kind === "question",
+        );
+        expect(question).toBeDefined();
+        await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(run.runId)), {
+          auth: bob,
+          delivery: { channelKind: "http", channelName: "test", deliveryId: "bob-press" },
+          kind: "send",
+          payload: {
+            answers: [{ interactionId: question!.data.interactionId, optionId: "approve" }],
+          },
+        });
+        const answered = await stream.nextUntil(
+          (event) => event.type === "delivery.settled" && event.data.deliveryId === "bob-press",
+        );
+        expect(
+          filterEventsByType(answered, "call.settled").map((event) => event.data.output),
+        ).toEqual([{ approved: true, service: "api" }]);
+      } finally {
+        stream.dispose();
+        await run.cancel();
+      }
+    });
+  }, 60_000);
 });

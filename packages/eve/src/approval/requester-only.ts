@@ -4,6 +4,8 @@ import type { SessionAuthContext } from "#shared/session-types.js";
 export const REQUESTER_ONLY_FEEDBACK =
   "Only the person who requested this action can respond to this approval.";
 
+export const ASKER_ONLY_FEEDBACK = "Only the person who asked this question can answer it.";
+
 export function sameResponder(left: SessionAuthContext, right: SessionAuthContext): boolean {
   return (
     left.authenticator === right.authenticator &&

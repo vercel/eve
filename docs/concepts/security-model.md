@@ -77,7 +77,7 @@ A [channel](/docs/channels) authenticates its own inbound traffic. The built-in 
 
 ## A turn runs as one principal
 
-A turn's principal (its authenticator, issuer, principal type, and id) never changes while the turn runs; only its claims may update. By default, only the caller's messages steer the turn or answer its pending questions by text. In a shared thread, another person's message waits for the turn to end and then runs as their own turn. Another person can still settle a pending request with a button or structured answer, recorded as its responder, while the turn keeps its caller. See [What reaches `ctx.session.auth`](../guides/auth-and-route-protection#what-reaches-ctxsessionauth).
+A turn's principal (its authenticator, issuer, principal type, and id) never changes while the turn runs; only its claims may update. By default, only the caller's messages steer the turn or answer its pending questions by text. In a shared thread, another person's message waits for the turn to end and then runs as their own turn. Another person can still settle a pending approval with a button or structured answer when its policy allows, recorded as its responder, while the turn keeps its caller; only the caller can answer a pending question. See [What reaches `ctx.session.auth`](../guides/auth-and-route-protection#what-reaches-ctxsessionauth).
 
 ### Let another person's message join
 

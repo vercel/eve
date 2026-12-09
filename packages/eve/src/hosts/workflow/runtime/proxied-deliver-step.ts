@@ -18,12 +18,8 @@ import { setChannelContext } from "#execution/channel-context.js";
 import { coalesceDeliverPayloads } from "#execution/deliver-payloads.js";
 import { type DurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
 import { isSteeringDelivery } from "#execution/session/input-queue.js";
-import {
-  ANONYMOUS_PRINCIPAL,
-  continueTurnAuth,
-  principalOf as turnPrincipalOf,
-  resolveTurnPrincipal,
-} from "#execution/session/principal.js";
+import { continueTurnAuth, resolveTurnPrincipal } from "#execution/session/principal.js";
+import { ASKER_ONLY_FEEDBACK, sameResponder } from "#approval/requester-only.js";
 import {
   type PublishedSessionEvents,
   type SessionStepInput,
@@ -43,11 +39,7 @@ import {
   respondToRemoteAgentSession,
 } from "#execution/agent-sessions/remote.js";
 import { isRunTargetGone } from "#shared/run-errors.js";
-import {
-  ASKER_ONLY_FEEDBACK,
-  routeDeliverPayload,
-  type RoutedDeliverPayload,
-} from "#subagents/hitl-proxy.js";
+import { routeDeliverPayload, type RoutedDeliverPayload } from "#subagents/hitl-proxy.js";
 import {
   hasDeliverableParentContent,
   isStaleRelayedOrBudgetAnswer,
@@ -63,6 +55,7 @@ import { readHitlState } from "#harness/hitl/index.js";
 import { commitSessionStep, publishSessionEvents } from "#execution/publish-session-events.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import type { Answer } from "#shared/input.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 
 export type RoutedDeliverResult =
@@ -103,17 +96,17 @@ export async function routeProxiedDeliver(
   const parentPayloads = new Map<number, DeliverPayload>();
   const children = new Map<string, ChildBucket>();
   const parentActions: RoutedDeliverPayload["parentActions"][number][] = [];
-  const turnPrincipal = resolveTurnPrincipal(undefined, serializedContext);
+  const turnAuth = serializedContext[AuthKey.name] as SessionAuthContext | null | undefined;
   const answeredByAnotherPerson =
+    turnAuth?.principalType === "user" &&
     sourceDelivery.auth !== undefined &&
-    turnPrincipal !== ANONYMOUS_PRINCIPAL &&
-    turnPrincipalOf(sourceDelivery.auth) !== turnPrincipal;
+    (sourceDelivery.auth === null || !sameResponder(turnAuth, sourceDelivery.auth));
   const resolveMessage =
     !hasDelegatedSessionContext(serializedContext) &&
     !(sourceDelivery.deliveryMetadata ?? []).some((metadata) => metadata.hook !== undefined) &&
     isSteeringDelivery(
       sourceDelivery,
-      { callerCallId: undefined, principal: turnPrincipal },
+      { callerCallId: undefined, principal: resolveTurnPrincipal(undefined, serializedContext) },
       { heldOnPerson: true },
     );
   const resolvedRequests = new Set<string>();
@@ -136,6 +129,7 @@ export async function routeProxiedDeliver(
     readonly source?: { readonly channel: string };
   }[] = [];
   const answers: ResponseSubmittedData[] = [];
+  const refusedResponses: { response: ResponseSubmittedData; reason: string }[] = [];
 
   for (const [sourcePayloadIndex, payload] of sourceDelivery.payloads.entries()) {
     const routed = routeDeliverPayload({
@@ -151,18 +145,33 @@ export async function routeProxiedDeliver(
     );
     const refusedOnly =
       routed.forChildren.length === 0 &&
-      routed.refused.length > 0 &&
+      routed.refused.length + routed.notTheAsker.length > 0 &&
       !hasDeliverableParentContent(routed.forSelf);
+    const answeredBy = payloadMetadata[0]?.deliveryId;
+    if (answeredBy !== undefined) {
+      for (const [index, answer] of routed.notTheAsker.entries()) {
+        refusedResponses.push({
+          reason: ASKER_ONLY_FEEDBACK,
+          response: {
+            deliveryId: answeredBy,
+            interactionId: answer.interactionId,
+            responseId: `response_${answeredBy}_refused_${String(index)}`,
+            value: {
+              ...(answer.optionId !== undefined && { optionId: answer.optionId }),
+              ...(answer.text !== undefined && { text: answer.text }),
+            },
+          },
+        });
+      }
+    }
     if (refusedOnly) {
-      const reason = routed.refused.some(
-        ({ interactionId }) =>
-          answeredByAnotherPerson && tables.interactions[interactionId]?.status === "open",
-      )
-        ? ASKER_ONLY_FEEDBACK
-        : staleRelayedAnswerReason(
-            routed.refused.map((answer) => answer.interactionId),
-            tables,
-          );
+      const reason =
+        routed.notTheAsker.length > 0
+          ? ASKER_ONLY_FEEDBACK
+          : staleRelayedAnswerReason(
+              routed.refused.map((answer) => answer.interactionId),
+              tables,
+            );
       for (const metadata of payloadMetadata) {
         refusedDeliveries.push({
           deliveryId: metadata.deliveryId,
@@ -174,7 +183,6 @@ export async function routeProxiedDeliver(
     } else if (routed.forSelf !== undefined) {
       parentPayloads.set(sourcePayloadIndex, routed.forSelf);
     }
-    const answeredBy = payloadMetadata[0]?.deliveryId;
     if (routed.forChildren.length > 0 && answeredBy !== undefined) {
       const message = routed.forChildren.find((forChild) => forChild.message !== undefined);
       const askedIn = routed.forChildren
@@ -427,6 +435,7 @@ export async function routeProxiedDeliver(
         ],
         deliveries: routedDeliveries,
         forwarded: answers,
+        refusedResponses,
         relays: Object.keys(receiptRoutes).length === 0 ? undefined : receiptRoutes,
         withdrawn: withdrawn.size === 0 ? undefined : [...withdrawn],
       }),
