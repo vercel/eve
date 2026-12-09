@@ -107,11 +107,12 @@ async function writePackageManifest(input: {
   readonly appRoot: string;
   readonly descriptor: ScenarioAppDescriptor;
 }): Promise<void> {
-  const tarballFileName = await resolveScenarioEveTarballFileName();
+  const needsTarball = input.descriptor.installDependencies === true;
+  const tarballFileName = needsTarball ? await resolveScenarioEveTarballFileName() : undefined;
   const packageJson: Record<string, unknown> = {
     dependencies: {
       ai: SCENARIO_AI_PACKAGE_VERSION,
-      [EVE_PACKAGE_NAME]: `file:./${tarballFileName}`,
+      ...(tarballFileName !== undefined && { [EVE_PACKAGE_NAME]: `file:./${tarballFileName}` }),
       ...input.descriptor.dependencies,
     },
     name: input.descriptor.name,
@@ -125,7 +126,9 @@ async function writePackageManifest(input: {
     "utf8",
   );
 
-  await cp(await ensureScenarioEveTarballPath(), join(input.appRoot, tarballFileName));
+  if (tarballFileName !== undefined) {
+    await cp(await ensureScenarioEveTarballPath(), join(input.appRoot, tarballFileName));
+  }
 }
 
 function resolvePackageVersion(packageName: string): string {
@@ -294,7 +297,13 @@ async function packScenarioEveTarball(): Promise<string> {
   });
 
   await runPnpmCommand({
-    args: ["pack", "--config.ignore-scripts=true", "--pack-destination", tarballsRoot],
+    args: [
+      "pack",
+      "--config.ignore-scripts=true",
+      "--pack-destination",
+      tarballsRoot,
+      "--config.minimum-release-age=0",
+    ],
     cwd: packageRoot,
   });
 

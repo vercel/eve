@@ -9,7 +9,7 @@ import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { type Channel, defineChannel, POST } from "#definitions/authoring/channel.js";
 import { defineHook } from "#definitions/authoring/hook.js";
@@ -49,7 +49,7 @@ async function converse(input: {
   });
   await app.run(async () => {
     const token = `channel:chat:${input.name}`;
-    const run = await startTestSession("in-process", {
+    const run = await startInProcessTestSession({
       input: { message: "Alice: hello" },
       kind: "initial",
       ownerDeploymentId: "dpl_inline",

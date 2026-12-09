@@ -34,7 +34,7 @@ import type {
   HostSetup,
   HostUnderTest,
   SessionHostKind,
-} from "./host-under-test.js";
+} from "./in-process-host.js";
 import {
   alice,
   expectEachFactOnce,

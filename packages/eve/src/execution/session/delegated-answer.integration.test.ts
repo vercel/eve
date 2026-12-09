@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import { defineTool } from "#tools/definition.js";
 import { always } from "#tools/approval/policies.js";
@@ -36,7 +36,7 @@ describe("delegated agent approval answers", () => {
     const childContinuationToken = "subagent:parent-session:call-1";
 
     await runtime.run(async () => {
-      const child = await startTestSession("in-process", {
+      const child = await startInProcessTestSession({
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
         input: { message: "Use the approve_change tool exactly once." },

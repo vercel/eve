@@ -5,7 +5,7 @@ import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 
@@ -28,7 +28,7 @@ describe("pending session history", () => {
     });
 
     await runtime.run(async () => {
-      const run = await startTestSession("in-process", {
+      const run = await startInProcessTestSession({
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
         input: {
