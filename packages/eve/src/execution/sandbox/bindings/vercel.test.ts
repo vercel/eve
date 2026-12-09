@@ -21,7 +21,7 @@ import {
   type VercelSandboxPreparedArtifact,
   type VercelSandboxSessionState,
 } from "#execution/sandbox/bindings/vercel.js";
-import { createSandboxEnvironmentHarness } from "#internal/testing/sandbox-provider-harness.js";
+import { createSandboxEnvironmentHarness } from "#testing/sandbox-provider-harness.js";
 import { RetryableError } from "#public/workflow/index.js";
 import { defineSandboxProvider } from "#public/sandbox/provider.js";
 import type { VercelSandboxSession } from "#public/sandbox/vercel.js";

@@ -10,22 +10,15 @@ import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
 import { resumeSessionInbox } from "#execution/session-inbox/resume.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import { getRun } from "#internal/workflow/runtime.js";
-import {
-  captureTurnEvents,
-  filterEventsByType,
-  readFirstTurnReply,
-} from "#internal/testing/events.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
-import {
-  sendFromStepWorkflow,
-  sendThenSleepWorkflow,
-} from "#internal/testing/workflow-tool-fixtures.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
+import { captureTurnEvents, filterEventsByType, readFirstTurnReply } from "#testing/events.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { sendFromStepWorkflow, sendThenSleepWorkflow } from "#testing/workflow-tool-fixtures.js";
+import { createTestRuntime } from "#testing/app-harness.js";
 import {
   buildWorkflowToolSerializedContext,
   createWorkflowToolRuntime,
-} from "#internal/testing/workflow-tool-run-harness.js";
-import { startSessionOwner } from "#internal/testing/workflow-test-helpers.js";
+} from "#testing/workflow-tool-run-harness.js";
+import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { defineChannel, isChannel, POST } from "#public/channels/index.js";
 import { callSlackApi, openCodeChannel } from "#public/channels/slack/index.js";
 import { type SlackChannel, slackChannel } from "#public/channels/slack/slackChannel.js";

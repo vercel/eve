@@ -7,8 +7,8 @@ import { join } from "node:path";
 
 import { expect, it } from "vitest";
 
-import { createTestAgentInfoResult } from "#internal/testing/agent-info-fixture.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { createTestAgentInfoResult } from "#testing/agent-info-fixture.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const PAYLOAD_SIZE = 2_000_000;
 const createScratchDirectory = useTemporaryDirectories();

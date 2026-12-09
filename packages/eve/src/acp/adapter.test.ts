@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { EveAcpAdapter } from "#acp/adapter.js";
 import type { SendTurnInput, SendTurnPayload } from "#client/types.js";
-import { stampTestEvents } from "#internal/testing/events.js";
+import { stampTestEvents } from "#testing/events.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 
 const turnId = "turn_0";

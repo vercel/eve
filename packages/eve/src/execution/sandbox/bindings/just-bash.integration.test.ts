@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createSandboxEnvironmentHarness } from "#internal/testing/sandbox-provider-harness.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { createSandboxEnvironmentHarness } from "#testing/sandbox-provider-harness.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { JustBashSandbox, type JustBashEnvironmentOptions } from "#sandbox/providers/just-bash.js";
 
 vi.mock("just-bash", () => {

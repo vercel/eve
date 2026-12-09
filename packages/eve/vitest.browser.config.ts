@@ -1,6 +1,6 @@
 import { defineConfig } from "vitest/config";
 
-import { workflow } from "./src/internal/testing/workflow-vitest-plugin.js";
+import { workflow } from "./src/testing/workflow-vitest-plugin.js";
 
 export default defineConfig({
   plugins: [workflow()],

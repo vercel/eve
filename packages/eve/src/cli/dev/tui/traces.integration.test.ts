@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { startTuiRunner, waitForScreenCondition } from "#internal/testing/tui-runner-harness.js";
+import { startTuiRunner, waitForScreenCondition } from "#testing/tui-runner-harness.js";
 
 import { createPromptCommandHandler } from "./prompt-command-handler.js";
 import { promptCommandsFor } from "./prompt-commands.js";

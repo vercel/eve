@@ -8,7 +8,7 @@ vi.mock("node:os", async (importOriginal) => ({
   }),
 }));
 
-import { installMockedVercelIssuer } from "#internal/testing/mock-vercel-oidc-issuer.js";
+import { installMockedVercelIssuer } from "#testing/mock-vercel-oidc-issuer.js";
 
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import { stampDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";

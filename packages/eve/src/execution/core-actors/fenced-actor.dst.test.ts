@@ -17,7 +17,7 @@ import {
 } from "#execution/core-actors/session-record.js";
 import { createMemoryStorage, type SessionStorage } from "#execution/core-actors/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { createScriptedModel, type ScriptedTurn } from "#internal/testing/scripted-model.js";
+import { createScriptedModel, type ScriptedTurn } from "#testing/scripted-model.js";
 import {
   createStreamChecker,
   registerStreamContractChecker,

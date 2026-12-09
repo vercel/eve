@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
+import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -188,31 +189,31 @@ describe("applyWorkflowTransform", () => {
       "}",
       "",
     ].join("\n");
-    const fixturePath = resolvePackageSourceFilePath("src/internal/testing/ping.ts");
+    const fixturePath = resolvePackageSourceFilePath("src/testing/ping.ts");
     const transformed = await applyWorkflowTransform(
-      "src/internal/testing/ping.ts",
+      "src/testing/ping.ts",
       source,
       "step",
       fixturePath,
     );
-    expect(transformed.workflowManifest.steps?.["src/internal/testing/ping.ts"]).toEqual({
-      ping: { stepId: "step//./src/internal/testing/ping//ping" },
+    expect(transformed.workflowManifest.steps?.["src/testing/ping.ts"]).toEqual({
+      ping: { stepId: "step//./src/testing/ping//ping" },
       "ping:eve-authorization": {
-        stepId: "step//./src/internal/testing/ping//ping:eve-authorization",
+        stepId: "step//./src/testing/ping//ping:eve-authorization",
       },
     });
     expect(transformed.code).toContain(
       'import { withWorkflowStepAuthorization, withWorkflowStepScope } from "#execution/tools/workflow/step-execution.js";',
     );
     expect(transformed.code).toContain(
-      'registerStepFunction("step//./src/internal/testing/ping//ping", withWorkflowStepScope(ping));',
+      'registerStepFunction("step//./src/testing/ping//ping", withWorkflowStepScope(ping));',
     );
     expect(transformed.code).toContain(
-      'registerStepFunction("step//./src/internal/testing/ping//ping:eve-authorization", withWorkflowStepAuthorization(ping));',
+      'registerStepFunction("step//./src/testing/ping//ping:eve-authorization", withWorkflowStepAuthorization(ping));',
     );
 
     const workflow = await applyWorkflowTransform(
-      "src/internal/testing/ping.ts",
+      "src/testing/ping.ts",
       source,
       "workflow",
       fixturePath,
@@ -221,8 +222,21 @@ describe("applyWorkflowTransform", () => {
       'import { workflowToolStep } from "#execution/tools/workflow/step.js";',
     );
     expect(workflow.code).toContain(
-      'export var ping = workflowToolStep(globalThis[Symbol.for("WORKFLOW_USE_STEP")]("step//./src/internal/testing/ping//ping"), globalThis[Symbol.for("WORKFLOW_USE_STEP")]("step//./src/internal/testing/ping//ping:eve-authorization"));',
+      'export var ping = workflowToolStep(globalThis[Symbol.for("WORKFLOW_USE_STEP")]("step//./src/testing/ping//ping"), globalThis[Symbol.for("WORKFLOW_USE_STEP")]("step//./src/testing/ping//ping:eve-authorization"));',
     );
+
+    const externalTestingPath = resolve(
+      fixturePath,
+      "../../../../other-package/src/testing/ping.ts",
+    );
+    const externalWorkflow = await applyWorkflowTransform(
+      "src/testing/ping.ts",
+      source,
+      "workflow",
+      externalTestingPath,
+    );
+    expect(externalWorkflow.code).not.toContain("workflowToolStep");
+    expect(externalWorkflow.code).not.toContain("eve-authorization");
   });
 
   it("replaces step functions with workflow proxies in workflow mode", async () => {

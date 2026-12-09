@@ -16,7 +16,7 @@ import type {
 import type { ToolContext } from "#tools/definition.js";
 import type { WorkflowToolContext } from "#tools/workflow-definition.js";
 import type { AuthorizationDefinition } from "#shared/connection-types.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { defineSandbox } from "#public/definitions/sandbox.js";
 import { defineState } from "#public/definitions/state.js";
 import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";

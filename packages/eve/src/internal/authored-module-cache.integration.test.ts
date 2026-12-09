@@ -9,7 +9,7 @@ import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { pruneAuthoredModuleCache } from "#internal/authored-module-cache.js";
 import { AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH } from "#internal/authored-module-loader.js";
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const tool = (marker: string) =>
   `export default { description: "Return ${marker}.", inputSchema: { type: "object" }, execute: () => "${marker}" };\n`;

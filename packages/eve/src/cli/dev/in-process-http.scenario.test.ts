@@ -22,7 +22,7 @@ import {
   markEveDevHttpServer,
   resolveDevelopmentClientAddress,
 } from "#internal/nitro/dev-client-address.js";
-import { textStreamResult } from "#internal/testing/approval-resume.js";
+import { textStreamResult } from "#testing/approval-resume.js";
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import { localDev, placeholderAuth, vercelOidc } from "#public/channels/auth.js";
 import { eveChannel } from "#public/channels/eve.js";

@@ -1,6 +1,6 @@
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { TurnPause } from "#execution/session/pending-turn-state.js";
-import { createTestSessionState } from "#internal/testing/session-state.js";
+import { createTestSessionState } from "#testing/session-state.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { SessionView } from "#harness/session-machine/view.js";

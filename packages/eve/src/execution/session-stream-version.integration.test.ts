@@ -7,9 +7,9 @@ import {
   EVE_VERSION_ATTRIBUTE,
 } from "#execution/eve-workflow-attributes.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { sessionCommandInboxWorkflow } from "#internal/testing/session-inbox-workflow.js";
-import { waitForHook } from "#internal/testing/workflow-test-helpers.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { sessionCommandInboxWorkflow } from "#testing/session-inbox-workflow.js";
+import { waitForHook } from "#testing/workflow-test-helpers.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import { getRun, getWorld, start } from "#internal/workflow/runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";

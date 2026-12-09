@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 const mocks = vi.hoisted(() => ({ secrets: new Map<string, string>(), defaults: vi.fn() }));
 vi.mock("#internal/model-auth/store.js", async (original) => ({
   ...(await original<typeof import("#internal/model-auth/store.js")>()),

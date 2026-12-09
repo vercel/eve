@@ -30,7 +30,7 @@ import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-
 import { markAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
 import type { TraceCaptureContext, TraceCapturePolicy } from "#shared/trace-policy.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 const OWNER_RUN_ID = "wrun_owner-run";
 const getHookByTokenMock = vi.fn();

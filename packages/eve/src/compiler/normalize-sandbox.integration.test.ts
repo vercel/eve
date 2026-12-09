@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
 import { discoverAgent } from "#discover/discover-agent.js";
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 describe("sandbox compilation", () => {
   const createAppRoot = useTemporaryAppRoots();

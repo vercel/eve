@@ -1,10 +1,7 @@
 import { expect, it } from "vitest";
-import { describeChannelConformance } from "#internal/testing/channel-conformance/conformance.js";
-import {
-  SIGN_IN_TOOLS,
-  withChannelConversation,
-} from "#internal/testing/channel-conformance/harness.js";
-import { telegramDriver } from "#internal/testing/channel-conformance/telegram-driver.js";
+import { describeChannelConformance } from "#testing/channel-conformance/conformance.js";
+import { SIGN_IN_TOOLS, withChannelConversation } from "#testing/channel-conformance/harness.js";
+import { telegramDriver } from "#testing/channel-conformance/telegram-driver.js";
 import { defaultTelegramAuth } from "#public/channels/telegram/index.js";
 
 describeChannelConformance("telegram");

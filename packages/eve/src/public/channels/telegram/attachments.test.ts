@@ -5,7 +5,7 @@ import {
   createTelegramFetchFile,
   createTelegramFileUrl,
 } from "#public/channels/telegram/attachments.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 describe("collectTelegramFileParts", () => {
   it("emits URL-backed file parts and applies the upload policy", () => {

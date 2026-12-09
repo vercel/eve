@@ -11,7 +11,7 @@ import {
   removeApplicationBuildWorkspace,
 } from "#internal/application/build-workspace.js";
 import { prepareProductionApplicationHost } from "#internal/nitro/host/prepare-application-host.js";
-import { useScenarioApp } from "#internal/testing/scenario-app.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 
 describe("authored runtime artifacts", () => {
   const scenarioApp = useScenarioApp();

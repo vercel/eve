@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { afterAll } from "vitest";
 
 import { resolvePackageRoot } from "#internal/application/package.js";
-import { openTestWorld } from "#internal/testing/workflow-test-world.js";
-import { resolveWorkflowTestOutputDirectory } from "#internal/testing/workflow-vitest-plugin.js";
+import { openTestWorld } from "#testing/workflow-test-world.js";
+import { resolveWorkflowTestOutputDirectory } from "#testing/workflow-vitest-plugin.js";
 import {
   deriveEveWorkflowQueueNamespace,
   deriveEveWorkflowQueuePrefix,

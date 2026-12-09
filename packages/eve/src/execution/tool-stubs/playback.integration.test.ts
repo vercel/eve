@@ -14,12 +14,12 @@ import {
   settleTaskCalls,
   writeTaskTable,
 } from "#execution/tasks/table.js";
-import { createTestSessionState } from "#internal/testing/session-state.js";
+import { createTestSessionState } from "#testing/session-state.js";
 import { describe, expect, it } from "vitest";
 import { start } from "#internal/workflow/runtime.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { waitForHook } from "#internal/testing/workflow-test-helpers.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
+import { waitForHook } from "#testing/workflow-test-helpers.js";
 import { workflowEntry } from "#execution/session/entry.js";
 import {
   callToolStubStep,

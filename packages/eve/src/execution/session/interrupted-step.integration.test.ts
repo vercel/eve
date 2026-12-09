@@ -17,9 +17,9 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
 import { isSandboxRefUrl } from "#internal/attachments/sandbox-refs.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { withOpenTurn, withPublished } from "#internal/testing/session-machine.js";
+import { withOpenTurn, withPublished } from "#testing/session-machine.js";
 
 it.each([
   { outcome: "completed" as const, isError: false },

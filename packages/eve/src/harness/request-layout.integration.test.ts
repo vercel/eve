@@ -9,13 +9,9 @@ import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import {
-  textStreamResult,
-  toolCallStreamResult,
-  usage,
-} from "#internal/testing/approval-resume.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { readStoredTurnState } from "#internal/testing/session-test-helpers.js";
+import { textStreamResult, toolCallStreamResult, usage } from "#testing/approval-resume.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { readStoredTurnState } from "#testing/session-test-helpers.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineInstructions } from "#public/instructions/index.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";

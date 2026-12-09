@@ -5,7 +5,7 @@ import {
   createBuiltinDurableDriver,
   defineBuiltinDurableTool,
 } from "#execution/core-actors/durable-tools.js";
-import { runCoreTurn } from "#internal/testing/scripted-model.js";
+import { runCoreTurn } from "#testing/scripted-model.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 

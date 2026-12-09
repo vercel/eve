@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import { buildWithRolldown } from "#internal/bundler/rolldown.js";
 import { resolvePackageRoot, resolvePackageSourceFilePath } from "#internal/application/package.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 

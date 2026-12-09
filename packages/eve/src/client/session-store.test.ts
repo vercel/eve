@@ -18,7 +18,7 @@ import {
 import { Client } from "#client/client.js";
 import { SessionFailedError, TurnFailedError } from "#client/recorded-failure-error.js";
 import { EveError } from "#shared/eve-error.js";
-import { testTurnFacts } from "#internal/testing/events.js";
+import { testTurnFacts } from "#testing/events.js";
 import { convertLegacyEvents } from "#backcompat/v26/legacy-events.js";
 import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
 import { createV26HistoryReader } from "#backcompat/v26/history.js";

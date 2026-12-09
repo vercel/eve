@@ -12,8 +12,8 @@ import {
   type ConnectionFastPaths,
 } from "#execution/sandbox/internal-shell.js";
 import { decodeSandboxRef, isSandboxRefUrl } from "#internal/attachments/sandbox-refs.js";
-import { pngBytes } from "#internal/testing/media-fixtures.js";
-import { type MockSandbox, mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
+import { pngBytes } from "#testing/media-fixtures.js";
+import { type MockSandbox, mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { defineSandbox } from "#public/definitions/sandbox.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { withBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";

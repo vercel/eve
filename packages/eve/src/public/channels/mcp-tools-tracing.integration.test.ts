@@ -29,7 +29,7 @@ import {
   attachRouteChannelName,
   attachRouteSessionCreator,
 } from "#internal/nitro/routes/channel-route-context.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { mcpChannel } from "#public/channels/mcp.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { TraceCapturePolicy } from "#shared/trace-policy.js";

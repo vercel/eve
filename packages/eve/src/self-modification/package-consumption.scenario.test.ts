@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { ensureScenarioEveTarballPath } from "#internal/testing/scenario-app.js";
+import { ensureScenarioEveTarballPath } from "#testing/scenario-app.js";
 
 import { DEPLOYED_SELF_MODIFICATION_CONFIG_PATH, renderSelfModificationConfig } from "./setup.js";
 

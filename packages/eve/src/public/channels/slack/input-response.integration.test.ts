@@ -1,8 +1,8 @@
 // @linux-only: Slack answer/card protocol
 import { describe, expect, it } from "vitest";
 
-import { withChannelConversation } from "#internal/testing/channel-conformance/harness.js";
-import { slackDriver } from "#internal/testing/channel-conformance/slack-driver.js";
+import { withChannelConversation } from "#testing/channel-conformance/harness.js";
+import { slackDriver } from "#testing/channel-conformance/slack-driver.js";
 import { defineSlackRenderer } from "#public/channels/slack/renderers.js";
 
 const PROMPT = "What should the review cover?";

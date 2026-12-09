@@ -6,8 +6,8 @@ import { createCoreSubagentDriver } from "#execution/core-actors/core-subagents.
 import { defineBuiltinDurableTool } from "#execution/core-actors/durable-tools.js";
 import type { SessionStorage } from "#execution/core-actors/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { createDurableSleepTool } from "#internal/testing/durable-sleep-tool.js";
-import { createScriptedModel } from "#internal/testing/scripted-model.js";
+import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("durable core subagents", () => {

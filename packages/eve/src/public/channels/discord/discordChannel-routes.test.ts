@@ -6,9 +6,9 @@ import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { INACTIVE_REQUEST_NOTICE } from "#channel/inactive-prompt.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
-import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
+import { captureLogRecords } from "#testing/log-records.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { renderInteractionComponents } from "#public/channels/discord/hitl.js";
 import { discordChannel } from "#public/channels/discord/index.js";
 

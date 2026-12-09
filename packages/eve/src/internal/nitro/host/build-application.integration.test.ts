@@ -4,14 +4,14 @@ import { join } from "node:path";
 import type { Nitro } from "nitro/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { BUILD_DEPLOYMENT_ID_PLACEHOLDER } from "./build-deployment-id.js";
 import {
   APPLICATION_BUILD_PROFILE_SCHEMA_VERSION,
   type ApplicationBuildProfile,
 } from "#internal/application/build-profile.js";
 import type { ApplicationBuildWorkspace } from "#internal/application/build-workspace.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import type { HostSpec } from "./host-spec.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import { EVE_PUBLIC_ROUTE_PREFIX_ENV } from "#shared/public-route-prefix.js";

@@ -39,6 +39,7 @@ const BANNED_PREFIXES = [
   "backcompat/",
   "compiler/",
   "cli/",
+  "testing/",
   "internal/nitro/",
   "execution/local/",
   "execution/session/",

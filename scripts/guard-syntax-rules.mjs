@@ -6,7 +6,7 @@ import { lineOf, ts, unwrapParens } from "./guard-ast.mjs";
 const require = createRequire(import.meta.url);
 const REPO_ROOT = resolve(fileURLToPath(import.meta.url), "../..");
 const EVE_SRC = "packages/eve/src/";
-const EVE_TESTING_DIR = "packages/eve/src/internal/testing/";
+const EVE_TESTING_DIR = "packages/eve/src/testing/";
 
 const isTestFile = (posix) => /\.(?:test|integration\.test|scenario\.test)\.[cm]?ts$/.test(posix);
 
@@ -908,7 +908,7 @@ export function checkRule53(file, violations) {
   if (isTestFile(file.posix)) return;
   if (
     !file.posix.includes("/backcompat/v26/legacy-session/") &&
-    !file.posix.includes("/internal/testing/") &&
+    !file.posix.includes("/testing/") &&
     !LEGACY_INGRESS_FILES.has(file.posix) &&
     file.content.includes("legacy-session/")
   ) {
@@ -1288,7 +1288,7 @@ export function checkRule73(file, violations) {
   );
 }
 
-// ---------- Rules 74–78: directional domain imports ----------
+// ---------- Rules 74–79: directional domain imports ----------
 
 const LEAF_IMPORTS = [
   ["computer-use", []],
@@ -1329,6 +1329,9 @@ export function checkDomainImports(file, violations) {
       !(from === "internal/git.ts" && EXTENSION_MOUNT_IMPORTS.has(target))
     ) {
       rule = 78;
+    }
+    if (target.startsWith("#testing/") && !from.startsWith(testSupport)) {
+      rule = 79;
     }
     if (rule !== undefined) {
       push(

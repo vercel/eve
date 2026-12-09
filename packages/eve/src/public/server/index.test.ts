@@ -7,7 +7,7 @@ import { createAgent } from "#embed/create-agent.js";
 import { registerInProcessRuntime } from "#execution/hosts.js";
 import { createLocalRuntime } from "#execution/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { resetTestRealm } from "#internal/testing/reset-test-realm.js";
+import { resetTestRealm } from "#testing/reset-test-realm.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { sessions } from "#public/server/index.js";
 

@@ -7,13 +7,13 @@ import { ToolStubPlaybackKey } from "#context/providers/tool-stubs-key.js";
 import { toolStubPlayback } from "#execution/tool-stub-host.js";
 import { createInProcessToolStubs } from "#execution/local/tool-stubs.js";
 import { invokeTool, isRunnableTool } from "#harness/tools.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
+import { createTestRuntime } from "#testing/app-harness.js";
 import {
   catalogContext,
   connectionTool,
   fakeConnection,
   inlineTool,
-} from "#internal/testing/catalog-fixtures.js";
+} from "#testing/catalog-fixtures.js";
 import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { ToolStub } from "#tool-stubs/types.js";

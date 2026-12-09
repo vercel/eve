@@ -1,12 +1,12 @@
 // @linux-only: delegated approval guard
 import { describe, expect, it } from "vitest";
-import { captureTurnEvents, filterEventsByType } from "#internal/testing/events.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { startTestSession } from "#testing/test-session-hosts.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import { defineTool } from "#tools/definition.js";
 import { always } from "#tools/approval/policies.js";
-import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
 
 const ALICE = {
   attributes: {},

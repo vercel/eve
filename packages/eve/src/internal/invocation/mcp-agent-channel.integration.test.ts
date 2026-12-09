@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
 import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
-import { requiredRecord, requiredString } from "#internal/testing/scenario-values.js";
+import { requiredRecord, requiredString } from "#testing/scenario-values.js";
 import { mcpChannel } from "#public/channels/mcp.js";
 import { askQuestion } from "#public/tools/ask-question.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";

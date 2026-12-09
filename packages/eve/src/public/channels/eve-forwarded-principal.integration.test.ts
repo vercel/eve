@@ -16,15 +16,15 @@ import { ConversationContextKey } from "#shared/conversation-context.js";
 import { buildRunContext } from "#execution/runtime-context.js";
 import { setChannelContext } from "#execution/channel-context.js";
 import { buildSessionAttributes } from "#execution/eve-workflow-attributes.js";
-import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { isConnectionAuthorizationFailedError } from "#public/connections/errors.js";
 import { principalKey, resolveConnectionPrincipal } from "#runtime/connections/principal.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { eveChannel, type EveChannelConfig } from "#public/channels/eve.js";
 import { attachRouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
+import { captureLogRecords } from "#testing/log-records.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 
 const ROUTER_CALLER: SessionAuthContext = {
   attributes: {},

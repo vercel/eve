@@ -2,12 +2,12 @@
 import { createHash } from "node:crypto";
 import * as workflowRuntime from "#execution/workflow-runtime.js";
 import { installWorkflowHost } from "#execution/workflow-host/host.js";
-import { eventTracing } from "#internal/testing/event-tracing.js";
+import { eventTracing } from "#testing/event-tracing.js";
 import { parseJsonValue } from "#shared/json.js";
 import { serializeInputSchema } from "#tools/schema.js";
 import { trace } from "@opentelemetry/api";
 import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
-import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";

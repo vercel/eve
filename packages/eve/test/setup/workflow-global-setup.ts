@@ -2,7 +2,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { resolvePackageRoot, resolvePackageSourceFilePath } from "#internal/application/package.js";
-import { resolveWorkflowTestOutputDirectory } from "#internal/testing/workflow-vitest-plugin.js";
+import { resolveWorkflowTestOutputDirectory } from "#testing/workflow-vitest-plugin.js";
 import { WorkflowBundleBuilder } from "#internal/workflow-bundle/builder.js";
 import { installEveWorkflowQueueNamespace } from "#internal/workflow/queue-namespace.js";
 

@@ -150,7 +150,13 @@ function resolveAuthoredWorkflowTarget(
 }
 
 function isPackageTestFixtureModule(absolutePath: string): boolean {
-  return absolutePath.replace(/\\/g, "/").includes("/src/internal/testing/");
+  if (!isAbsolute(absolutePath)) return false;
+  const normalizedPath = toRealPath(absolutePath).replace(/\\/g, "/");
+  if (isInNodeModules(normalizedPath)) return false;
+  const pkg = findPackageJson(normalizedPath);
+  if (pkg?.name !== EVE_PACKAGE_NAME) return false;
+  const normalizedPkgDir = toRealPath(pkg.dir).replace(/\\/g, "/").replace(/\/$/, "");
+  return normalizedPath.startsWith(`${normalizedPkgDir}/src/testing/`);
 }
 
 export function isAuthoredApplicationModule(absolutePath: string, appRoot: string): boolean {

@@ -103,7 +103,7 @@ const EXCLUDED_FILE_PATTERNS = [
   /\/execution\/workflow-host\/step-boundary\.ts$/,
 ];
 
-const EXCLUDED_DIRECTORIES = new Set([join("internal", "testing")]);
+const EXCLUDED_DIRECTORIES = new Set(["testing"]);
 
 const EXTERNAL_PACKAGES = new Set([
   "@nuxt/kit",

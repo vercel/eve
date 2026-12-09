@@ -18,15 +18,15 @@ import type {
   WebhookOptions,
 } from "#compiled/chat/index.js";
 import { Message, parseMarkdown } from "#compiled/chat/index.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 import {
   callChannelEvent,
   channelEvent,
   compiledChannel,
   stubSessionAccessor,
-} from "#internal/testing/mocks/mock-channel-calls.js";
-import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
+} from "#testing/mocks/mock-channel-calls.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { chatSdkChannel, type ChatSdkChannelState } from "#public/channels/chat-sdk/index.js";
 
 const THREAD_ID = "test:C01:1700000000.000001";

@@ -3,7 +3,7 @@ import { z } from "#compiled/zod/index.js";
 
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createBuiltinDurableDriver } from "#execution/core-actors/durable-tools.js";
-import { createDurableSleepTool } from "#internal/testing/durable-sleep-tool.js";
+import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
 import {
   createFencedActorRuntime,
   type FencedActorRuntime,
@@ -17,7 +17,7 @@ import {
 import { anchorToTurn, createUserMessage } from "#harness/messages.js";
 import { createMemoryStorage, type SessionStorage } from "#execution/core-actors/storage.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
-import { createScriptedModel } from "#internal/testing/scripted-model.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineState } from "#public/definitions/state.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";

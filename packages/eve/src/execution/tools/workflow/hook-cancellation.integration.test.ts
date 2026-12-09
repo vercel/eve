@@ -1,8 +1,8 @@
 // @linux-only: workflow-tool hook cancellation; in-process
 import { describe, expect, it, vi } from "vitest";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import { startTestSession } from "#testing/test-session-hosts.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { captureTurnEvents, filterEventsByType } from "#internal/testing/events.js";
+import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,
@@ -12,14 +12,14 @@ import {
   confirmDeployWorkflow,
   reportingDeployBody,
   reportingDeployWorkflow,
-} from "#internal/testing/workflow-tool-fixtures.js";
+} from "#testing/workflow-tool-fixtures.js";
 import { defineHook } from "#public/definitions/hook.js";
 import { ASK_QUESTION_INPUT_SCHEMA } from "#tools/provided/ask-question.js";
 import { executeAskQuestionTool } from "#tools/provided/ask-question-workflow.js";
 import {
   buildWorkflowToolSerializedContext,
   createWorkflowToolRuntime,
-} from "#internal/testing/workflow-tool-run-harness.js";
+} from "#testing/workflow-tool-run-harness.js";
 
 const WORKFLOWS = [confirmDeployBody(), reportingDeployBody()];
 

@@ -15,8 +15,8 @@ import {
   compiledChannel,
   postToChannelRoute,
   stubSessionAccessor,
-} from "#internal/testing/mocks/mock-channel-calls.js";
-import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
+} from "#testing/mocks/mock-channel-calls.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import type { ChatSdkChannelState } from "#public/channels/chat-sdk/index.js";
 import type { Adapter } from "#compiled/chat/index.js";
 import { Chat, Message, parseMarkdown } from "#compiled/chat/index.js";

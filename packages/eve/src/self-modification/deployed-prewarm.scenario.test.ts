@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { compileAgentInWorkspace } from "#compiler/compile-agent.js";
 import { prewarmAppSandboxes } from "#execution/sandbox/prewarm.js";
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 import { DEPLOYED_SELF_MODIFICATION_CONFIG_PATH } from "./setup.js";

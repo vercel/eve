@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { DockerUnavailableError } from "#execution/sandbox/bindings/docker-cli.js";
-import { createDockerSandboxHarness } from "#internal/testing/docker-sandbox-runtime.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { createDockerSandboxHarness } from "#testing/docker-sandbox-runtime.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 

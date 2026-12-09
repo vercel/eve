@@ -21,11 +21,11 @@ import {
 import { loadContext } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { createTestInProcessRuntime } from "#internal/testing/workflow-emulator/runtime.js";
-import { callableJsonSchema } from "#internal/testing/callable-schema.js";
-import { decodeSlackApiBody } from "#internal/testing/slack-api-body.js";
+import { textStreamResult } from "#testing/approval-resume.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { callableJsonSchema } from "#testing/callable-schema.js";
+import { decodeSlackApiBody } from "#testing/slack-api-body.js";
 import { slackChannel } from "#public/channels/slack/index.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { byPrincipal, defineDynamicSchedules, schedules } from "#public/schedules/index.js";

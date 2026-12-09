@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createWorld } from "#compiled/@workflow/world-local/index.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 import { resolveLocalWorkflowWorldDataDirectory } from "#internal/workflow/local-world-data-directory.js";
 import { getRun, setWorld } from "#internal/workflow/runtime.js";
 import { encodeLine } from "#protocol/session-events/envelope.js";

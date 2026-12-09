@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { withInterruptedSession } from "#internal/testing/interrupted-session.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { withInterruptedSession } from "#testing/interrupted-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 
 installWorkflowSandboxRuntime();

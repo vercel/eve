@@ -8,10 +8,7 @@ import { promisify } from "node:util";
 import { build, createNitro, prepare } from "nitro/builder";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  useTemporaryAppRoots,
-  useTemporaryDirectories,
-} from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots, useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { createInstrumentationEntry } from "#internal/nitro/host/instrumentation-entry.js";
 import { buildApplication } from "#internal/nitro/host.js";
 

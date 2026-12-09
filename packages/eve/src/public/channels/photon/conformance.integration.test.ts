@@ -1,3 +1,3 @@
-import { describeChannelConformance } from "#internal/testing/channel-conformance/conformance.js";
+import { describeChannelConformance } from "#testing/channel-conformance/conformance.js";
 
 describeChannelConformance("photon");
