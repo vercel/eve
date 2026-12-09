@@ -1,0 +1,116 @@
+{
+  "name": "tb4-10",
+  "version": "v1",
+  "sources": [
+    {
+      "category": "terminal",
+      "kind": "git",
+      "url": "https://github.com/harbor-framework/terminal-bench.git",
+      "commit": "452bf305c6daa62fc59061d22133a7cbc7c1572e",
+      "tasks": [
+        "tasks/wal-recovery-ordering",
+        "tasks/mvcc-lsm-compaction",
+        "tasks/session-window-debug",
+        "tasks/bun-sourcemap-leak",
+        "tasks/react-lead-form",
+        "tasks/photonic-waveguide-routing",
+        "tasks/production-planning",
+        "tasks/fin-saccr-rwa",
+        "tasks/ks-solver-cpp",
+        "tasks/cargo-flight-dispatch"
+      ],
+      "corrections": [
+        {
+          "task": "wal-recovery-ordering",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "147d7d1f314a9a0240335984d8ecb025baed41cb4e80f352e82dfba37b174fe0",
+              "replacement": "release/verifiers/tb4/wal-recovery-ordering/task.toml"
+            }
+          }
+        },
+        {
+          "task": "mvcc-lsm-compaction",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "a183fa449530a316735635cdb40dd60322b8de7dbeaa058ef83f6472ce8d014a",
+              "replacement": "release/verifiers/tb4/mvcc-lsm-compaction/task.toml"
+            }
+          }
+        },
+        {
+          "task": "session-window-debug",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "6906eb9b22f63e59346ba720dd7ff46ae7937e9485ffa63ca832ac16c023ad82",
+              "replacement": "release/verifiers/tb4/session-window-debug/task.toml"
+            }
+          }
+        },
+        {
+          "task": "bun-sourcemap-leak",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "d33774eabad9d50fab9d4c6872dc3fe5687bfc87da6b8b23d91a1253939825c7",
+              "replacement": "release/verifiers/tb4/bun-sourcemap-leak/task.toml"
+            }
+          }
+        },
+        {
+          "task": "react-lead-form",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "34e881a1984ad63a1ccd26a14752d05314423dca80df97691c01d1a27b4a98fc",
+              "replacement": "release/verifiers/tb4/react-lead-form/task.toml"
+            }
+          }
+        },
+        {
+          "task": "photonic-waveguide-routing",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "b9e17fb3072bb5cf02b98acb2980e891b7a51615ac4dce386771a868d6be3f33",
+              "replacement": "release/verifiers/tb4/photonic-waveguide-routing/task.toml"
+            }
+          }
+        },
+        {
+          "task": "production-planning",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "a962b61e413c3b1d17c90699018725a618f3050229e136087792c97cde2243cd",
+              "replacement": "release/verifiers/tb4/production-planning/task.toml"
+            }
+          }
+        },
+        {
+          "task": "fin-saccr-rwa",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "8c65d87bfc462bebccd5df55cbc0efb40c9bbd27dfb2ad9359d700640bd8b9e1",
+              "replacement": "release/verifiers/tb4/fin-saccr-rwa/task.toml"
+            }
+          }
+        },
+        {
+          "task": "ks-solver-cpp",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "1bb5ed9446377fa7bc0b5705ee88d5c59fee09496680f2e80f7a20d1d51a6790",
+              "replacement": "release/verifiers/tb4/ks-solver-cpp/task.toml"
+            }
+          }
+        },
+        {
+          "task": "cargo-flight-dispatch",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "30d8d613c086cb5ab40d11955d78cde5eaa29fc9f36eed8da2e4a555512ff354",
+              "replacement": "release/verifiers/tb4/cargo-flight-dispatch/task.toml"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
