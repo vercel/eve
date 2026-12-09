@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export function legLabel(leg) {
+function legLabel(leg) {
   const shardSuffix = leg.shard === undefined ? "" : ` [${leg.shard}]`;
   return `${leg.name}, ${leg.model_name}${shardSuffix}`;
 }
@@ -11,38 +11,28 @@ export function legLabel(leg) {
 export function buildLegEvalCommands(leg, junitDir) {
   const commands = [];
   const junitSuffix = leg.shard === undefined ? "" : `-${leg.shard}`;
-  if (leg.model_evals !== "none") {
-    const args = ["exec", "eve", "eval"];
-    if (Array.isArray(leg.eval_ids)) args.push(...leg.eval_ids);
-    if (leg.model_evals === "real-model") args.push("--tag", "real-model");
-    args.push(
-      "--strict",
-      "--verbose",
-      "--junit",
-      join(junitDir, `${leg.name}-${leg.model_name}${junitSuffix}.xml`),
-    );
+  const add = (ids, tags, modelName, modelId) =>
     commands.push({
       command: "pnpm",
-      args,
-      env: { EVE_E2E_MODEL: leg.model_id },
+      args: [
+        "exec",
+        "eve",
+        "eval",
+        ...(Array.isArray(ids) ? ids : []),
+        ...tags,
+        "--strict",
+        "--verbose",
+        "--junit",
+        join(junitDir, `${leg.name}-${modelName}${junitSuffix}.xml`),
+      ],
+      env: { EVE_E2E_MODEL: modelId },
     });
+  if (leg.model_evals !== "none") {
+    const tags = leg.model_evals === "real-model" ? ["--tag", "real-model"] : [];
+    add(leg.eval_ids, tags, leg.model_name, leg.model_id);
   }
   if (leg.mock_evals === true) {
-    const args = ["exec", "eve", "eval"];
-    if (Array.isArray(leg.mock_eval_ids)) args.push(...leg.mock_eval_ids);
-    args.push(
-      "--exclude-tag",
-      "real-model",
-      "--strict",
-      "--verbose",
-      "--junit",
-      join(junitDir, `${leg.name}-mock${junitSuffix}.xml`),
-    );
-    commands.push({
-      command: "pnpm",
-      args,
-      env: { EVE_E2E_MODEL: "mock" },
-    });
+    add(leg.mock_eval_ids, ["--exclude-tag", "real-model"], "mock", "mock");
   }
   return commands;
 }
@@ -61,7 +51,7 @@ export function runShardLegs(
 
     const prepareCode = runCommand("pnpm", ["run", "--if-present", "e2e:prepare"], {
       cwd: leg.dir,
-      env: {},
+      env: { EVE_E2E_MODEL: leg.model_id },
     });
     if (prepareCode !== 0) {
       legFailed = true;
@@ -100,7 +90,10 @@ function defaultRunCommand(command, args, { cwd, env }) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const legs = JSON.parse(process.env.SHARD_LEGS_JSON ?? "[]");
+  const legs = JSON.parse(process.env.SHARD_LEGS_JSON ?? "null");
+  if (!Array.isArray(legs) || legs.length === 0) {
+    throw new Error("SHARD_LEGS_JSON must be a non-empty leg array.");
+  }
   const junitDir = process.env.EVE_EVAL_JUNIT_DIR;
   if (!junitDir) {
     throw new Error("EVE_EVAL_JUNIT_DIR is required.");

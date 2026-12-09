@@ -2,29 +2,13 @@
 //
 // Models and worlds live in e2e/matrix.json — edit that file to add either.
 //
-// A fixture qualifies when it has an `evals/` directory under one of the
-// fixture roots. Emits one GitHub Actions output per matrix:
+// Discovers fixtures with an `evals/` directory and emits GitHub Actions outputs:
+//   model_matrix          Flat model-suite legs, one per fixture, model, and eval partition.
+//   model_shards          Packed model-suite legs for e2e-local; optional legs are isolated.
+//   world_matrix_<world>  Flat mock-model legs, one per fixture that runs in the world.
+//   world_shards_<world>  Packed fixture legs for worlds that do not use a Turbo task.
 //
-//   model_matrix          `{ name, package, dir, model_name, model_id, optional }`
-//                         entries for the model suite (e2e-local). Sharded
-//                         fixtures expand each selected model into one entry
-//                         per exact eval partition. Fixtures
-//                         marked `"e2e": { "modelMatrix": "full" }` in
-//                         package.json run on every registry model; all other
-//                         fixtures run once on the default (first) model. A
-//                         fixture may add narrowly scoped model legs through
-//                         `additionalModels` and make selected legs non-blocking
-//                         through `optionalModels`. A leg runs the fixture's
-//                         `real-model` evals on its model (`model_evals`), and
-//                         the default model's leg also runs the other evals
-//                         with the mock model (`mock_evals`); a fixture without
-//                         `real-model` evals gets one mock-only leg. `"e2e":
-//                         { "modelSuiteEvals": "all" }` runs every eval on real
-//                         models instead, for fixtures that pick models themselves.
-//   world_matrix_<world>  `{ name, package, dir[, world_package] }` entries for that
-//                         world's suite workflow, which runs fixtures that
-//                         select that world once with mock models
-//                         (EVE_E2E_MODEL=mock).
+// See e2e/README.md for fixture selection and packing rules.
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -33,10 +17,10 @@ import { join } from "node:path";
 const REAL_MODEL_TAG = "real-model";
 /** The tag that marks evals rebuilding and redeploying a fixture via alias. */
 const REDEPLOY_TAG = "redeploy";
-const DEFAULT_LOCAL_REQUIRED_SHARDS = 16;
-const DEFAULT_LOCAL_OPTIONAL_SHARDS = 1;
-const DEFAULT_VERCEL_PACKED_SHARDS = 6;
-const DEFAULT_VERCEL_STANDALONE_FIXTURES = ["agent-workflow-stress"];
+const LOCAL_REQUIRED_SHARDS = 16;
+const LOCAL_OPTIONAL_SHARDS = 1;
+const VERCEL_PACKED_SHARDS = 6;
+const VERCEL_STRESS_FIXTURE = "agent-workflow-stress";
 
 export function discoverE2eFixtures({ registry, fixtures }) {
   const models = validateNamedEntries(registry.models, "models", ["id"]);
@@ -54,7 +38,6 @@ export function discoverE2eFixtures({ registry, fixtures }) {
     `model_matrix=${JSON.stringify(modelMatrix)}`,
     `model_shards=${JSON.stringify(modelShards)}`,
   ];
-  const worldShards = {};
   for (const world of worlds) {
     // A world with a `fixtures` list runs only those; every fixture costs a deployment there.
     for (const name of world.fixtures ?? []) {
@@ -97,7 +80,6 @@ export function discoverE2eFixtures({ registry, fixtures }) {
     outputs.push(`world_matrix_${world.name}=${JSON.stringify(legs)}`);
     if (world.task === undefined) {
       const packed = packWorldSuiteShards(legs, fixturesByName);
-      worldShards[world.name] = packed;
       outputs.push(`world_shards_${world.name}=${JSON.stringify(packed)}`);
     }
   }
@@ -105,7 +87,6 @@ export function discoverE2eFixtures({ registry, fixtures }) {
     lines: `${outputs.join("\n")}\n`,
     modelMatrix,
     modelShards,
-    worldShards,
     worlds,
     fixtures: normalizedFixtures,
   };
@@ -115,14 +96,7 @@ export function discoverE2eFixtures({ registry, fixtures }) {
  * Bin-packs model-suite legs into balanced CI shards while isolating optional
  * legs so `continue-on-error` keeps exact merge-blocking semantics.
  */
-export function packModelSuiteShards(
-  modelMatrix,
-  fixturesByName,
-  {
-    requiredShards = DEFAULT_LOCAL_REQUIRED_SHARDS,
-    optionalShards = DEFAULT_LOCAL_OPTIONAL_SHARDS,
-  } = {},
-) {
+function packModelSuiteShards(modelMatrix, fixturesByName) {
   const required = modelMatrix.filter((leg) => !leg.optional);
   const optional = modelMatrix.filter((leg) => leg.optional);
   const weightOf = (leg) => estimateLocalLegWeight(leg, fixturesByName.get(leg.name));
@@ -145,8 +119,8 @@ export function packModelSuiteShards(
   };
 
   return [
-    ...toShards(required, requiredShards, "shard", false),
-    ...toShards(optional, optionalShards, "optional", true),
+    ...toShards(required, LOCAL_REQUIRED_SHARDS, "shard", false),
+    ...toShards(optional, LOCAL_OPTIONAL_SHARDS, "optional", true),
   ];
 }
 
@@ -154,55 +128,31 @@ export function packModelSuiteShards(
  * Bin-packs world-suite legs into balanced CI shards while keeping fixtures
  * with dedicated workflow steps (such as stress perf reporting) standalone.
  */
-export function packWorldSuiteShards(
-  worldLegs,
-  fixturesByName,
-  {
-    packedShards = DEFAULT_VERCEL_PACKED_SHARDS,
-    standaloneFixtures = DEFAULT_VERCEL_STANDALONE_FIXTURES,
-  } = {},
-) {
-  const standaloneSet = new Set(standaloneFixtures);
-  const standalone = worldLegs.filter((leg) => standaloneSet.has(leg.name));
-  const packable = worldLegs.filter((leg) => !standaloneSet.has(leg.name));
-
-  const standaloneShards = standalone.map((leg) => ({
-    shard_id: leg.name,
-    label: leg.name,
-    is_stress: leg.name === "agent-workflow-stress",
-    packages: [leg.package],
-    fixtures: [leg],
-  }));
-
-  const weightOf = (leg) => estimateWorldLegWeight(fixturesByName.get(leg.name));
-  const bins = packByWeight(packable, packedShards, weightOf, (leg) => leg.name);
-  const multiCount = bins.filter((items) => items.length > 1).length;
-  const totalMulti = String(multiCount).padStart(2, "0");
+function packWorldSuiteShards(worldLegs, fixturesByName) {
+  const isStress = (leg) => leg.name === VERCEL_STRESS_FIXTURE;
+  const bins = [
+    ...worldLegs.filter(isStress).map((leg) => [leg]),
+    ...packByWeight(
+      worldLegs.filter((leg) => !isStress(leg)),
+      VERCEL_PACKED_SHARDS,
+      (leg) => estimateWorldLegWeight(fixturesByName.get(leg.name)),
+      (leg) => leg.name,
+    ),
+  ];
+  const totalMulti = String(bins.filter((items) => items.length > 1).length).padStart(2, "0");
   let multiIndex = 0;
-
-  const packed = bins.map((items) => {
-    if (items.length === 1) {
-      const [only] = items;
-      return {
-        shard_id: only.name,
-        label: only.name,
-        is_stress: false,
-        packages: [only.package],
-        fixtures: items,
-      };
-    }
-    multiIndex += 1;
-    const num = String(multiIndex).padStart(2, "0");
+  return bins.map((fixtures) => {
+    const packed = fixtures.length > 1;
+    const num = packed ? String(++multiIndex).padStart(2, "0") : "";
+    const name = fixtures[0].name;
     return {
-      shard_id: `shard-${num}`,
-      label: `shard ${num}/${totalMulti}`,
-      is_stress: false,
-      packages: [...new Set(items.map((leg) => leg.package))].sort(),
-      fixtures: items,
+      shard_id: packed ? `shard-${num}` : `fixture-${name}`,
+      label: packed ? `shard ${num}/${totalMulti}` : name,
+      is_stress: !packed && isStress(fixtures[0]),
+      packages: [...new Set(fixtures.map((leg) => leg.package))].sort(),
+      fixtures,
     };
   });
-
-  return [...standaloneShards, ...packed];
 }
 
 function packByWeight(items, maxBins, weightOf, keyOf) {
@@ -518,7 +468,7 @@ function validateNamedEntries(entries, key, requiredFields, options = {}) {
     }
     if (!/^[a-z0-9-]+$/.test(entry.name)) {
       throw new Error(
-        `e2e/matrix.json: "${key}" name "${entry.name}" must be lowercase alphanumerics and dashes (it becomes a check identifier).`,
+        `e2e/matrix.json: "${key}" name "${entry.name}" must be lowercase alphanumerics and dashes.`,
       );
     }
     if (names.has(entry.name)) {

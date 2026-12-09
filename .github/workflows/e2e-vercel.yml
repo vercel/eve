@@ -288,13 +288,18 @@ jobs:
               --output-format build-time
           )
 
-          mapfile -t fixture_entries < <(node -e 'for (const f of JSON.parse(process.env.SHARD_FIXTURES_JSON)) console.log(`${f.name}\t${f.dir}`);')
+          fixture_entries="$(node -e '
+            const fixtures = JSON.parse(process.env.SHARD_FIXTURES_JSON ?? "null");
+            if (!Array.isArray(fixtures) || fixtures.length === 0) {
+              throw new Error("SHARD_FIXTURES_JSON must be a non-empty fixture array.");
+            }
+            for (const { name, dir } of fixtures) console.log(`${name}\t${dir}`);
+          ')"
           failed=()
-          for entry in "${fixture_entries[@]}"; do
-            IFS=$'\t' read -r fixture_name fixture_dir <<<"$entry"
+          while IFS=$'\t' read -r fixture_name fixture_dir; do
             echo "::group::e2e-vercel ($fixture_name)"
             set +e
-            run_fixture "$fixture_name" "$fixture_dir"
+            run_fixture "$fixture_name" "$fixture_dir" </dev/null
             rc=$?
             set -e
             echo "::endgroup::"
@@ -302,9 +307,9 @@ jobs:
               echo "::error::e2e-vercel ($fixture_name) failed with exit code $rc"
               failed+=("$fixture_name")
             fi
-          done
+          done <<< "$fixture_entries"
           if [ "${#failed[@]}" -gt 0 ]; then
-            echo "Failed e2e-vercel fixtures in ${{ matrix.label }}: ${failed[*]}" >&2
+            echo "Failed e2e-vercel fixtures: ${failed[*]}" >&2
             exit 1
           fi
 

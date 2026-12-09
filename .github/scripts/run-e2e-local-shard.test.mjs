@@ -1,7 +1,25 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-import { buildLegEvalCommands, legLabel, runShardLegs } from "./run-e2e-local-shard.mjs";
+import { buildLegEvalCommands, runShardLegs } from "./run-e2e-local-shard.mjs";
+
+test("the shard CLI fails rather than passing without any eval legs", () => {
+  const runner = fileURLToPath(new URL("./run-e2e-local-shard.mjs", import.meta.url));
+  for (const payload of [undefined, "[]", "null", "{"]) {
+    const result = spawnSync(process.execPath, [runner], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        SHARD_LEGS_JSON: payload,
+        EVE_EVAL_JUNIT_DIR: process.cwd(),
+        FAILED_DIRS_FILE: "",
+      },
+    });
+    assert.equal(result.status, 1, `payload: ${payload}`);
+  }
+});
 
 test("buildLegEvalCommands constructs real-model, all, mock, and sharded eval invocations", () => {
   assert.deepEqual(
@@ -134,7 +152,10 @@ test("runShardLegs runs every leg even when one fails, skips evals after prepare
     },
   });
 
-  assert.equal(legLabel(legs[1]), "mixed-fail, openai-sol");
+  assert.deepEqual(
+    calls.filter((c) => c.args.includes("e2e:prepare")).map((c) => c.env.EVE_E2E_MODEL),
+    legs.map((leg) => leg.model_id),
+  );
   assert.deepEqual(result.failedLegs, [
     "prep-fail, mock",
     "mixed-fail, openai-sol",
