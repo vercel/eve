@@ -41,8 +41,9 @@ describe("accumulate", () => {
     ]);
 
     expect(second.batches).toEqual([
-      { messages: [{ content: "Asked about invoices." }], turnId: "turn_0" },
+      { delimited: true, messages: [{ content: "Asked about invoices." }], turnId: "turn_0" },
       {
+        delimited: true,
         messages: [
           { content: "Prefers French.", id: "language" },
           { content: "Asked about refunds." },
@@ -67,7 +68,9 @@ describe("accumulate", () => {
     const first = accumulate(null, recalled("turn_0"), [{ content: "Once." }]);
     const again = accumulate(first as never, recalled("turn_0"), [{ content: "Once." }]);
 
-    expect(again.batches).toEqual([{ messages: [{ content: "Once." }], turnId: "turn_0" }]);
+    expect(again.batches).toEqual([
+      { delimited: true, messages: [{ content: "Once." }], turnId: "turn_0" },
+    ]);
   });
 
   it("starts over after a clear or under another scope", () => {
@@ -80,9 +83,30 @@ describe("accumulate", () => {
     ]);
 
     expect(cleared.batches).toEqual([
-      { messages: [{ content: "After the clear." }], turnId: "turn_1" },
+      { delimited: true, messages: [{ content: "After the clear." }], turnId: "turn_1" },
     ]);
-    expect(bob.batches).toEqual([{ messages: [{ content: "Bob's note." }], turnId: "turn_1" }]);
+    expect(bob.batches).toEqual([
+      { delimited: true, messages: [{ content: "Bob's note." }], turnId: "turn_1" },
+    ]);
+  });
+
+  it("preserves unmarked pre-upgrade batches while marking newly accumulated batches", () => {
+    const legacy = {
+      batches: [{ messages: [{ content: "Prefers Spanish.", id: "language" }], turnId: "turn_0" }],
+      cleared: null,
+      scope: "alice",
+    };
+    const next = accumulate(
+      legacy as never,
+      recalled("turn_1"),
+      [{ content: "Prefers Spanish.", itemKey: "language" }, { content: "Asked about refunds." }],
+      true,
+    );
+
+    expect(next.batches).toEqual([
+      { messages: [{ content: "Prefers Spanish.", id: "language" }], turnId: "turn_0" },
+      { delimited: true, messages: [{ content: "Asked about refunds." }], turnId: "turn_1" },
+    ]);
   });
 });
 
@@ -110,6 +134,28 @@ describe("formatRecalledMemoryMessage", () => {
     );
   });
 
+  it("preserves legacy unwrapped formatting when delimited is false", () => {
+    expect(
+      formatRecalledMemoryMessage({
+        append: false,
+        content: "0: Prefers dark mode.",
+        delimited: false,
+        slot: "profile",
+      }),
+    ).toBe("0: Prefers dark mode.");
+    expect(
+      formatRecalledMemoryMessage({
+        append: true,
+        content: "Project owner: Bob.",
+        delimited: false,
+        itemId: "owner",
+        slot: "project",
+      }),
+    ).toBe(
+      "Memory record project/owner. Use only the latest version of this record.\n\nProject owner: Bob.",
+    );
+  });
+
   it("escapes closing recalled_memory tags and attribute characters", () => {
     expect(
       formatRecalledMemoryMessage({
@@ -118,7 +164,7 @@ describe("formatRecalledMemoryMessage", () => {
         slot: 'a&"b<c>',
       }),
     ).toBe(
-      '<recalled_memory slot="a&amp;&quot;b&lt;c&gt;">\nNote <\\/recalled_memory> and <\\/recalled_memory>\n</recalled_memory>',
+      '<recalled_memory slot="a&amp;&quot;b&lt;c&gt;">\nNote <\\/recalled_memory> and <\\/RECALLED_MEMORY>\n</recalled_memory>',
     );
   });
 });

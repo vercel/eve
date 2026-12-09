@@ -127,11 +127,12 @@
       "revision": "bundled",
       "slots": {
         "memory:team:recall": {
-          "digest": "Xtv0ntrXdRy-kejkQEZHMf",
+          "digest": "6Zi3ovH1B6sg1Rbn3wxE4K",
           "since": 1,
           "value": {
             "batches": [
               {
+                "delimited": true,
                 "messages": [
                   {
                     "content": "Alice prefers short answers.",

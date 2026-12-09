@@ -95,13 +95,14 @@ export function memoryLayer(memory: ResolvedMemoryDefinition): HarnessLayer {
         return { value: recalls.batches.length === 0 ? null : parseJsonValue(recalls) };
       });
       const added = (slotValueOf<Recalls | null | undefined>(kept?.value)?.batches ?? []).flatMap(
-        ({ messages, turnId }) =>
+        ({ delimited, messages, turnId }) =>
           messages.map(({ content, id: itemId }) => ({
             message: createFrameworkUserMessage(
               "memory.load",
               formatRecalledMemoryMessage({
                 append,
                 content,
+                delimited: delimited === true,
                 ...(itemId !== undefined && { itemId }),
                 slot: memory.slot,
               }),
@@ -331,6 +332,7 @@ interface RecalledMessage {
 }
 
 interface RecallBatch {
+  readonly delimited?: true;
   readonly turnId: string;
   readonly messages: readonly RecalledMessage[];
 }
@@ -365,7 +367,7 @@ export function accumulate(
     .map(({ content, itemKey }) =>
       itemKey === undefined ? { content } : { content, id: itemKey },
     );
-  if (added.length > 0) kept.push({ messages: added, turnId: recalled.turnId });
+  if (added.length > 0) kept.push({ delimited: true, messages: added, turnId: recalled.turnId });
   return {
     batches: append ? kept : latestBatches(kept),
     cleared: recalled.cleared,
@@ -394,6 +396,7 @@ const RECALLED_MEMORY_CLOSE_PATTERN = /<\/recalled_memory/gi;
 export function formatRecalledMemoryMessage(input: {
   readonly append: boolean;
   readonly content: string;
+  readonly delimited?: boolean;
   readonly itemId?: string;
   readonly slot: string;
 }): string {
@@ -401,10 +404,9 @@ export function formatRecalledMemoryMessage(input: {
     input.append && input.itemId !== undefined
       ? `Memory record ${input.slot}/${input.itemId}. Use only the latest version of this record.\n\n`
       : "";
-  const body = `${header}${input.content}`.replaceAll(
-    RECALLED_MEMORY_CLOSE_PATTERN,
-    "<\\/recalled_memory",
-  );
+  const raw = `${header}${input.content}`;
+  if (input.delimited === false) return raw;
+  const body = raw.replaceAll(RECALLED_MEMORY_CLOSE_PATTERN, (match) => `<\\/${match.slice(2)}`);
   return `<recalled_memory slot="${escapeAttribute(input.slot)}">\n${body}\n</recalled_memory>`;
 }
 

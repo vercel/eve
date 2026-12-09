@@ -70,10 +70,10 @@ or delete older entries:
 
 ## Options
 
-| Option          | Default                                                          | Effect                                                                           |
-| --------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `maxCharacters` | `4_000`                                                          | Caps the full message the model sees, including its heading and removal guidance |
-| `backend`       | Chosen by environment; see [Storage backends](#storage-backends) | Where the document is stored                                                     |
+| Option          | Default                                                          | Effect                                                                       |
+| --------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `maxCharacters` | `4_000`                                                          | Caps the recalled memory content, including its heading and removal guidance |
+| `backend`       | Chosen by environment; see [Storage backends](#storage-backends) | Where the document is stored                                                 |
 
 ```ts
 provider: fileMemory({ maxCharacters: 8_000 });

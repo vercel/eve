@@ -46,11 +46,16 @@ interface SaveMemoryResult {
   readonly text: string;
 }
 
-interface RemoveMemoryResult {
-  readonly index: number;
-  readonly status: "not_found" | "removed";
-  readonly text?: string;
-}
+type RemoveMemoryResult =
+  | {
+      readonly index: number;
+      readonly status: "removed";
+      readonly text: string;
+    }
+  | {
+      readonly index: number;
+      readonly status: "not_found";
+    };
 
 /**
  * Creates a bounded persistent memory file recalled at eve memory boundaries
