@@ -13,7 +13,7 @@ import type {
   SamplerOrName as SamplerSetting,
   SpanProcessorOrName as SpanProcessorSetting,
 } from "#instrumentation/tracing/eve/otel-configuration.js";
-import { createLogger, formatError } from "#internal/logging.js";
+import { createLogger, formatError } from "#context/logging.js";
 import type { TraceCapturePolicy } from "#shared/trace-policy.js";
 export type {
   TraceCaptureContext,

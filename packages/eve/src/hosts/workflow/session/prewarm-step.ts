@@ -9,7 +9,7 @@ import {
 import { hydrateDurableSession, projectToDurableSession } from "#execution/session.js";
 import type { SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { SandboxRunning } from "#sandbox/state.js";
 
 const log = createLogger("execution.session.prewarm");

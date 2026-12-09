@@ -15,7 +15,7 @@ import {
   InitiatorAuthKey,
   SessionIdKey,
 } from "#context/keys.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { type Answer, parseAnswers } from "#shared/input.js";
 
 function fixedSessionRespondTypeChecks(session: Session): void {

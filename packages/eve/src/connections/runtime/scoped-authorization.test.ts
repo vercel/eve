@@ -11,7 +11,7 @@ import {
   PendingAuthorizationResultKey,
   SignInCompletedKey,
 } from "#harness/authorization.js";
-import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
+import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { readCachedToken } from "#connections/runtime/authorization-tokens.js";
 import {
   createAuthorizationExecution,

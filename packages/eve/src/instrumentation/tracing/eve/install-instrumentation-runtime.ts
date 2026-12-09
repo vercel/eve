@@ -8,7 +8,7 @@ import {
   registerInstrumentationRuntime,
   type InstrumentationRuntime,
 } from "#instrumentation/runtime.js";
-import { createLogger, formatError } from "#internal/logging.js";
+import { createLogger, formatError } from "#context/logging.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
 import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";

@@ -1,6 +1,6 @@
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { PendingResponder } from "#harness/hitl/index.js";
-import type { TaskToolCall } from "#execution/tasks/calls.js";
+import type { TaskToolCall } from "#protocol/task-calls.js";
 import type { SessionStateMap, HarnessStepInput } from "#harness/types.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";

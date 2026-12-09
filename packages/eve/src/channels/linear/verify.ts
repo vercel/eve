@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { resolveLinearWebhookSecret, type LinearWebhookSecret } from "#channels/linear/auth.js";
 import { isObject } from "#shared/guards.js";
 

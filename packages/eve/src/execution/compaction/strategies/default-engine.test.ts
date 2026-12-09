@@ -11,7 +11,7 @@ import {
 import type { SkillLoadResultPart } from "#execution/catalog/skills.js";
 import { createFrameworkUserMessage } from "#harness/messages.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
-import { encodeSandboxRef } from "#internal/attachments/sandbox-refs.js";
+import { encodeSandboxRef } from "#shared/attachments/sandbox-refs.js";
 import { shouldCompact } from "#testing/compaction-trigger.js";
 import type { CompactionConfig as HarnessCompactionConfig } from "#harness/types.js";
 

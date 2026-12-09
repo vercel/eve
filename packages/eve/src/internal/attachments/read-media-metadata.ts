@@ -1,6 +1,6 @@
 import { constants as zlibConstants, inflateSync } from "node:zlib";
 
-import { readImageDimensions, type MediaMetadata } from "#internal/attachments/media-metadata.js";
+import { readImageDimensions, type MediaMetadata } from "#shared/attachments/media-metadata.js";
 
 const MAX_OBJECT_STREAM_BYTES = 16 * 1024 * 1024;
 const MAX_OBJECT_STREAMS = 10_000;

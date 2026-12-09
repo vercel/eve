@@ -15,7 +15,7 @@ import {
   type MemoryInstrumentation,
 } from "#instrumentation/memory.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { defaultNamespace, type MemoryScope, type MemoryTurnContext } from "#memory/index.js";
 import { steeredModelCall, turnSteeredMessage } from "#connections/runtime/identity-hold.js";
 import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";

@@ -18,7 +18,7 @@ import {
   type EveMessageContext,
   type TrustedForwarders,
 } from "#channels/eve.js";
-import { readClientContext } from "#internal/client-context.js";
+import { readClientContext } from "#shared/client-context.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { SessionStrandedError } from "#shared/session-stranded-error.js";

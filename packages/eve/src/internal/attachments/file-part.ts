@@ -1,5 +1,5 @@
 import { getKnownByteLength } from "#internal/attachments/data.js";
-import { decodeSandboxRef, isSandboxRefUrl } from "#internal/attachments/sandbox-refs.js";
+import { decodeSandboxRef, isSandboxRefUrl } from "#shared/attachments/sandbox-refs.js";
 import {
   deserializeUrlFilePart,
   hasInternalRefScheme,

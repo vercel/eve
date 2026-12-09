@@ -1,4 +1,4 @@
-import { coreAttachments } from "#execution/core-host.js";
+import { coreAttachments } from "#context/core-host.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import { forgetFinishedRuns, runtimeResultCalls } from "#execution/tool-port/coordination.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
@@ -21,7 +21,7 @@ import { recordLateSpend as recordLateSpendFact } from "#harness/session-machine
 import { activeTurnId, runtimeWait } from "#harness/session-machine/view.js";
 import { getTurnClientContextState } from "#harness/turn-client-context.js";
 import type { HarnessStepInput } from "#harness/types.js";
-import { readClientContext } from "#internal/client-context.js";
+import { readClientContext } from "#shared/client-context.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 import { resolveRuntimeActionResultsForCallIds } from "#runtime/actions/results.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/step-session.js";

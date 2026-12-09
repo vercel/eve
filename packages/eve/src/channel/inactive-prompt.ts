@@ -1,5 +1,5 @@
 import { isUnanswerableResponseError } from "#shared/session-not-active-error.js";
-import type { Logger } from "#internal/logging.js";
+import type { Logger } from "#context/logging.js";
 
 export const INACTIVE_REQUEST_NOTICE =
   "This request is no longer active. Send a new message to start again.";

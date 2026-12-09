@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { resolveGitHubWebhookSecret, type GitHubWebhookSecret } from "#channels/github/auth.js";
 
 const log = createLogger("github.verify");

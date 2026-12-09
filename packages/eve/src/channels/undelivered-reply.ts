@@ -1,5 +1,5 @@
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
-import { logError, type Logger } from "#internal/logging.js";
+import { logError, type Logger } from "#context/logging.js";
 import { recordChannelDeliveryFailure } from "#instrumentation/tracing/eve/channel-delivery-span.js";
 
 /** Channel state that remembers a final reply the user never saw. */

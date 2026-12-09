@@ -12,8 +12,8 @@ import {
 
 const logger = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn() }));
 
-vi.mock("#internal/logging.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("#internal/logging.js")>();
+vi.mock("#context/logging.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("#context/logging.js")>();
   return {
     ...actual,
     createLogger: (namespace: string) =>

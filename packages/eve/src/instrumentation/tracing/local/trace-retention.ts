@@ -6,7 +6,7 @@ import {
   resolveLocalTraceSchemaDirectory,
   resolveLocalTraceSegmentsDirectory,
 } from "#instrumentation/tracing/local/trace-span-processor.js";
-import { createLogger, formatError } from "#internal/logging.js";
+import { createLogger, formatError } from "#context/logging.js";
 
 const log = createLogger("harness.local-trace-retention");
 

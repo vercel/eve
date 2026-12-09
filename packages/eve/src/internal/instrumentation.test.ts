@@ -5,7 +5,7 @@ import {
   normalizeInstrumentationChannelKind,
   resolveInstrumentationProjection,
 } from "#internal/instrumentation.js";
-import type { Logger } from "#internal/logging.js";
+import type { Logger } from "#context/logging.js";
 
 function fakeLogger(): Logger & { warn: ReturnType<typeof vi.fn> } {
   const warn = vi.fn();

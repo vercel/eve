@@ -3,7 +3,7 @@ import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 
 import { EntityConflictError, HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import { cancelRun, getRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
-import { logError } from "#internal/logging.js";
+import { logError } from "#context/logging.js";
 import { stopRuns } from "#execution/stop-runs.js";
 
 vi.mock("#compiled/@workflow/core/runtime.js", () => ({
@@ -13,7 +13,7 @@ vi.mock("#compiled/@workflow/core/runtime.js", () => ({
   resumeHook: vi.fn(),
 }));
 
-vi.mock("#internal/logging.js", () => ({
+vi.mock("#context/logging.js", () => ({
   createLogger: vi.fn(() => ({})),
   logError: vi.fn(),
 }));

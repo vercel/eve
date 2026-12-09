@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { estimateMediaTokens } from "#internal/attachments/media-metadata.js";
+import { estimateMediaTokens } from "#shared/attachments/media-metadata.js";
 
 describe("estimateMediaTokens", () => {
   it("counts image patches up to the largest provider cap", () => {

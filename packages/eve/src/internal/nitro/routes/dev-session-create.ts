@@ -4,7 +4,7 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { parseOptionalJsonRequest, rejectUnknownFields } from "#eve-channel/request.js";
 import { getEveChannelAuth } from "#eve-channel/support.js";
 import type { EveAuthResult } from "#eve-channel/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import {
   readVercelRequestId,
   resolveAcceptedDeploymentId,

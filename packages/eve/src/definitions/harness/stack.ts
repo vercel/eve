@@ -22,7 +22,7 @@ import {
 } from "#harness/messages.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";

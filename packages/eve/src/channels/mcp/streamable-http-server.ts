@@ -12,7 +12,7 @@ import {
 
 import type { SessionAuthContext } from "#channel/types.js";
 import { readJsonBody } from "#internal/http/json-body.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { withMcpRequestTraceContext } from "#channels/mcp/request-trace-context.js";
 
 const log = createLogger("mcp.server");

@@ -9,7 +9,7 @@ import type { PromptQueueState } from "#channel/prompt-queue.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { ChannelFrom } from "#channel/channel-operations.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import {
   createLinearAgentActivity,
   createLinearAgentSessionOnComment,

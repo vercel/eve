@@ -8,7 +8,7 @@ import {
   resolveCoreHost,
   resolvedCoreHost,
   withCoreHost,
-} from "#execution/core-host.js";
+} from "#context/core-host.js";
 import { runCoreStep } from "#execution/core-step.js";
 import type { HarnessSession } from "#harness/types.js";
 

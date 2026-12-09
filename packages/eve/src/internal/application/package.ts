@@ -3,8 +3,8 @@ import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { readStampedPackageVersion } from "#internal/application/stamped-package-version.js";
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { readStampedPackageVersion } from "#shared/stamped-package-version.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 
 let cachedPackageInfo: InstalledPackageInfo | undefined;
 let cachedPackageLocation: PackageLocation | undefined;

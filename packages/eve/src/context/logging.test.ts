@@ -17,7 +17,7 @@ import {
   logError,
   setLogRecordSubscriber,
   type LogRecord,
-} from "#internal/logging.js";
+} from "#context/logging.js";
 
 describe("createErrorId", () => {
   it("returns a unique opaque string each call", () => {

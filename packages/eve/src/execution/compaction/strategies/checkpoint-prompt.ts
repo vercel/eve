@@ -1,6 +1,6 @@
 import type { ModelMessage, ToolResultPart } from "ai";
 
-import { decodeSandboxRef, isSandboxRefUrl } from "#internal/attachments/sandbox-refs.js";
+import { decodeSandboxRef, isSandboxRefUrl } from "#shared/attachments/sandbox-refs.js";
 import { utf8ByteLength } from "#shared/bytes.js";
 
 export const COMPACTION_RESUMPTION_MESSAGE = "Continue.";

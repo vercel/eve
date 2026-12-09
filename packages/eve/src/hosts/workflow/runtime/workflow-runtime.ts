@@ -36,7 +36,7 @@ import {
 } from "#execution/eve-workflow-attributes.js";
 import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { formatCapabilityError } from "#internal/capability-error.js";
 import {
   getWorld,

@@ -52,7 +52,7 @@ import {
   withContextScopeValue,
 } from "#context/container.js";
 import type { HandleEventFn, HarnessToolLookup } from "#harness/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { callProgress } from "#harness/call-facts.js";
 import { settleCall, startCall } from "#harness/session-machine/calls.js";
 import { withUsageCall } from "#harness/usage-sink.js";
@@ -68,7 +68,7 @@ import {
   withTaskPromotionAllowed,
   type PromotedTaskCall,
 } from "#tools/task-handoff.js";
-import { projectToolLabel } from "#harness/action-presentation.js";
+import { projectToolLabel } from "#execution/tool-port/action-presentation.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
 import { snapshotValue } from "#shared/value-delta.js";
 import type { JsonObject } from "#shared/json.js";

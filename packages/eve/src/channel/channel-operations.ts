@@ -16,7 +16,7 @@ import type {
 import { type Answer, parseAnswers, type StrictAnswers } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
-import { attachInputText } from "#internal/input-text.js";
+import { attachInputText } from "#shared/input-text.js";
 
 /** Options for sending a message from a channel-local continuation address. */
 export type ChannelSendOptions<TState = undefined> = SessionSendOptions & {

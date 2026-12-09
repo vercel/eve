@@ -2,7 +2,7 @@ import type { ModelMessage } from "ai";
 
 import type { SessionCapabilities } from "#shared/session-types.js";
 import type { ContinuationDriver } from "#execution/continuation-driver.js";
-import type { HostPorts } from "#execution/core-host.js";
+import type { HostPorts } from "#context/core-host.js";
 import {
   runCoreStep,
   type CoreControl,
@@ -20,7 +20,7 @@ import type {
   StepOutcome,
 } from "#harness/types.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { encodeLineBytes, type UserPart } from "#protocol/session-events/envelope.js";
 import { linesOf } from "#protocol/session-lines.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";

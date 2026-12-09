@@ -1,6 +1,6 @@
 import type { ModelMessage } from "ai";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import {

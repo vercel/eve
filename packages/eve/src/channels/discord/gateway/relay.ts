@@ -1,4 +1,4 @@
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { type OutboundAuthFn, vercelOidc } from "#shared/outbound-auth.js";
 import {
   resolveDiscordBotToken,

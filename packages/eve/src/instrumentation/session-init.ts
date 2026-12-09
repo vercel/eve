@@ -7,7 +7,7 @@ import {
   SessionTraceSeedKey,
   type SessionTraceSeed,
 } from "#context/keys.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 import {
   ConversationContextKey,

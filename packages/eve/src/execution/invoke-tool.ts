@@ -18,11 +18,14 @@ import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
 import { deriveToolSessionId, validateToolSessionKey } from "#execution/tool-session/id.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { isAuthorizationSignal, modelFacingAuthorizationOutput } from "#harness/authorization.js";
-import { AuthorizationHookKey, CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
+import {
+  AuthorizationHookKey,
+  CallbackBaseUrlKey,
+} from "#execution/hitl/authorization-attempts.js";
 import { checkToolCallInput, toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { normalizeToolJsonOutput } from "#execution/tool-port/tool-model-output.js";
 import type { HarnessToolMap } from "#harness/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { AgentNodeBundle } from "#runtime/graph.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";

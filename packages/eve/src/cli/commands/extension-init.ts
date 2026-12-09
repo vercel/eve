@@ -8,7 +8,7 @@ import { isCodingAgentLaunch } from "#cli/agent-detection.js";
 import { EVE_WORDMARK } from "#cli/banner.js";
 import { formatElapsed } from "#cli/format-elapsed.js";
 import { startCliLiveRow } from "#cli/ui/live-row.js";
-import { createLogger, isLogLevelEnabled } from "#internal/logging.js";
+import { createLogger, isLogLevelEnabled } from "#context/logging.js";
 import { formatNodeEngineOverrideWarning } from "#setup/node-engine.js";
 import {
   detectDefaultPackageManager,

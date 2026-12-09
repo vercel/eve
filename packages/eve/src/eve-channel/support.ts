@@ -9,7 +9,7 @@ import { EVE_SESSION_ID_HEADER } from "#protocol/session-http.js";
 import type { SessionAuthContext, TurnMode, TurnPolicy } from "#channel/types.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
 import { workflowEntryReference } from "#hosts/workflow/references.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import {
   type ClientContextValue,
   defaultEveAuth,

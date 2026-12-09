@@ -11,8 +11,8 @@ import type {
 export type { CommittedLine } from "#channel/adapter.js";
 import type { ChannelAudienceProjector } from "#channel/audience.js";
 import type { ChannelSpaceProjector } from "#channel/space.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
-import { attachInputText, readInputText } from "#internal/input-text.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
+import { attachInputText, readInputText } from "#shared/input-text.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 export type { ChannelDelivery } from "#shared/channel-delivery.js";
 import { defaultDeliverResult } from "#channel/adapter.js";

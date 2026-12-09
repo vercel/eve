@@ -16,7 +16,7 @@ import { contextStorage, type AlsContext } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { resolveTracePolicy } from "#shared/trace-policy.js";
 import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";

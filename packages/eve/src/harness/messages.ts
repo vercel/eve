@@ -5,8 +5,8 @@ import type { MessageContent, MessagePart } from "#shared/message-content.js";
 import type { Answer } from "#shared/input.js";
 import type { HistoryMessageKind } from "#shared/history-message.js";
 import type { HarnessStepInput } from "#harness/types.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
-import { attachInputText, readInputText } from "#internal/input-text.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
+import { attachInputText, readInputText } from "#shared/input-text.js";
 import type {
   SessionHistoryAssistantPart,
   SessionHistoryMessage,

@@ -5,7 +5,7 @@ import { surfaceEvents } from "#channel/surface.js";
 import { responderName } from "#channel/resolved-prompt.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import {
   renderTelegramAuthorizationPrompt,
   renderTelegramAuthorizationStatus,

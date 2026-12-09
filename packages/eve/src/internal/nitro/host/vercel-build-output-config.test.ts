@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import {
   createEveVercelOptions,
   EVE_WORKFLOW_FLOW_ROUTE_PATH,

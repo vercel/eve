@@ -1,4 +1,4 @@
-import type { TaskCancelResult, TaskWaitResult } from "#execution/tasks/calls.js";
+import type { TaskCancelResult, TaskWaitResult } from "#protocol/task-calls.js";
 import type { WorkflowToolRunCall } from "#execution/tools/workflow/messages.js";
 import type { TaskCancelReason } from "#harness/session-machine/host-transitions.js";
 import type { SessionStateMap } from "#harness/types.js";

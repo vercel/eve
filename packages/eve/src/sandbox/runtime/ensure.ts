@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { ensureDevelopmentSandboxesPrepared } from "#sandbox/runtime/development-lazy-prewarm.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { contextStorage } from "#context/container.js";
 import {
   buildCallbackContext,

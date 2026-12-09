@@ -10,7 +10,7 @@ import { eveActivationMetadata } from "#instrumentation/tracing/eve/metadata.js"
 import { createAgentMemoryInstrumentation } from "#instrumentation/tracing/eve/agent-memory-instrumentation.js";
 import { createEveSessionTracing } from "#instrumentation/tracing/eve/session.js";
 import type { TraceCapturePolicy } from "#instrumentation/tracing/eve/otel-declaration.js";
-import { registerCoreHost } from "#execution/core-host.js";
+import { registerCoreHost } from "#context/core-host.js";
 import { eveLoggingTelemetrySink } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
 import { isSampledTrace } from "#shared/trace-policy.js";
 

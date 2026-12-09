@@ -40,7 +40,7 @@ export {
   type HostPorts,
   type ResolvedCoreHost,
   type ResolvedHostPorts,
-} from "#execution/core-host.js";
+} from "#context/core-host.js";
 export {
   runCoreStep,
   type CoreControl,

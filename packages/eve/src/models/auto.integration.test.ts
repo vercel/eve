@@ -21,8 +21,8 @@ vi.mock("#context/container.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#context/container.js")>()),
   loadContext: () => runtime.state!,
 }));
-vi.mock("#internal/logging.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#internal/logging.js")>()),
+vi.mock("#context/logging.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#context/logging.js")>()),
   createLogger: () => ({
     debug: vi.fn(),
     error: vi.fn(),

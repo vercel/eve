@@ -62,7 +62,7 @@ import type { Commit } from "#harness/types.js";
 import { commitOf, transition, type Transition } from "./commit.js";
 import type { HistoryChange } from "./history.js";
 import { SIGN_IN_DECLINED, signInAttemptKey } from "#harness/hitl/sign-ins.js";
-import { omitClientContext } from "#internal/client-context.js";
+import { omitClientContext } from "#shared/client-context.js";
 import type { StoppedCall } from "#harness/inline-tool-authorization.js";
 import type { SkillLoadProvenance } from "#shared/step-catalog.js";
 import type { ToolContinuation } from "#kernel/continuation.js";

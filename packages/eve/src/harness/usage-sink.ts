@@ -1,4 +1,4 @@
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { contextScopeValue, withContextScopeValue } from "#context/container.js";
 import { usageOf } from "#harness/facts.js";
 import { recordUsage as recordUsageFact } from "#harness/session-machine/runs.js";

@@ -16,7 +16,7 @@ import {
   createResolvedAgentDescriptionRouteArgs,
 } from "#channel/agent-description.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { readTrustedDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import {

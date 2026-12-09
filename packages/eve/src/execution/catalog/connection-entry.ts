@@ -22,7 +22,7 @@ import { isTurnSteered } from "#context/turn-authority.js";
 import { isApprovalRecheck, inheritApprovalContext } from "#approval/evaluation.js";
 import { approvalDecision } from "#approval/status.js";
 import { isAuthorizationSignal, type AuthorizationSignal } from "#harness/authorization.js";
-import { hasPendingAuthorizationResult } from "#harness/authorization-attempts.js";
+import { hasPendingAuthorizationResult } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
 import { withModelCall } from "#connections/runtime/identity-hold.js";

@@ -1,5 +1,5 @@
-import { readStampedPackageVersion } from "#internal/application/stamped-package-version.js";
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { readStampedPackageVersion } from "#shared/stamped-package-version.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import type { LanguageModel, ModelMessage, ToolSet, UserContent } from "ai";
 
 import type { ApprovalResponse, ApprovalResponseAuth } from "#approval/definition.js";

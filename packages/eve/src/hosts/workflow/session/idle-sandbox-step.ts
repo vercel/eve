@@ -10,7 +10,7 @@ import type { EnsuredSandboxAccess } from "#sandbox/runtime/ensure.js";
 import { hydrateDurableSession } from "#execution/session.js";
 import type { SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { clearSandboxRunning } from "#sandbox/state.js";
 
 const log = createLogger("execution.session.idle-sandbox");

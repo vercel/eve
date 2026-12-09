@@ -10,7 +10,7 @@ import type { SessionAuthContext, SessionParent, SessionTraceSeed } from "#chann
 import { internalSession, type Session } from "#channel/session.js";
 import { resolveForwardedPrincipal } from "#channel/forwarded-principal.js";
 import { createRemoteAgentRouteUrl } from "#subagents/remote-route-url.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import {
   readAgentInfoRouteResponse,
   readRemoteAgentStreamHeadersResolver,
@@ -81,7 +81,7 @@ import {
 } from "#eve-channel/request.js";
 import { prepareSessionHistory } from "#channel/send-input.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
-import { attachClientContext } from "#internal/client-context.js";
+import { attachClientContext } from "#shared/client-context.js";
 import { deliveryIdForIdempotencyKey } from "#channel/delivery-idempotency.js";
 import {
   REMOTE_AGENT_PROTOCOL_MISMATCH,

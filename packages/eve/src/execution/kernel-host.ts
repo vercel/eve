@@ -2,7 +2,7 @@ import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { type AlsContext, contextStorage } from "#context/container.js";
 import { inspectContinuations } from "#execution/continuation-driver.js";
 import { runNextStage } from "#execution/harness-next.js";
-import { withCoreHost } from "#execution/core-host.js";
+import { withCoreHost } from "#context/core-host.js";
 import { admitHumanInput, applyHumanDecisions, settleHumanInput } from "#execution/hitl/intake.js";
 import { runModelStep } from "#execution/model-port/call/run.js";
 import { handleStepResult, settleTurn } from "#execution/step/after-model.js";
@@ -53,7 +53,7 @@ import {
   hasEphemeralClientContext,
   hasWakingTurnInput,
   readClientContext,
-} from "#internal/client-context.js";
+} from "#shared/client-context.js";
 import {
   decideNext,
   parksBeforeTurn,

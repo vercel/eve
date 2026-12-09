@@ -61,7 +61,7 @@ import type {
   SessionPublication,
   StepResult,
 } from "#harness/types.js";
-import { createErrorId, createLogger } from "#internal/logging.js";
+import { createErrorId, createLogger } from "#context/logging.js";
 import { eventsOfLine } from "#protocol/session-lines.js";
 import type { SessionOutcome } from "#protocol/session-events/families/session.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";

@@ -1,4 +1,4 @@
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { resolveLocalWorkflowWorldDataDirectory } from "#hosts/workflow/world-dir.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 

@@ -5,7 +5,7 @@ import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import type { HarnessToolMap } from "#harness/types.js";
-import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
+import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";

@@ -19,7 +19,7 @@ import {
 } from "#compiled/@modelcontextprotocol/server/index.js";
 import { z } from "#compiled/zod/index.js";
 import { parseFrontmatter } from "#internal/helpers/frontmatter.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import {
   MCP_LIST_CACHE_HINT,
   type McpServerFeature,

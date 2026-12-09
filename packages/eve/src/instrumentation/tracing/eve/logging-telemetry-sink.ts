@@ -3,8 +3,8 @@ import { type Span, SpanStatusCode, trace } from "#compiled/@opentelemetry/api/i
 import { currentCapture } from "#compiled/@vercel/agent-runs/index.js";
 import { truncateTelemetryText } from "#compiled/@vercel/agent-runs/otel.js";
 
-import type { TelemetryHost } from "#execution/core-host.js";
-import { inspectError, renderLogFields } from "#internal/logging.js";
+import type { TelemetryHost } from "#context/core-host.js";
+import { inspectError, renderLogFields } from "#context/logging.js";
 import { isObject } from "#shared/guards.js";
 
 function isFormattedError(

@@ -11,7 +11,7 @@ import {
   startWorkflowOnCurrentDeployment,
   startWorkflowOnDeployment,
 } from "#hosts/workflow/runtime/workflow-runtime.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { resumeKey, resumeOwner } from "#hosts/workflow/subscriptions/hooks.js";
 import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";

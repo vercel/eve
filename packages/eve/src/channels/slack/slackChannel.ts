@@ -31,7 +31,7 @@ import type { SessionHistoryMessage } from "#internal/session-history.js";
 import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
 
 import { maxBytesOf } from "#internal/attachments/limited-read.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { Answer, StrictAnswers, ValidatedAnswer } from "#shared/input.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import {

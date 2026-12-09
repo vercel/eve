@@ -1,7 +1,7 @@
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import type { ContentCompletedData } from "#protocol/session-events/families/content.js";
-import { formatErrorHint } from "#internal/logging.js";
+import { formatErrorHint } from "#context/logging.js";
 
 export function replyTextOf(part: ContentCompletedData): string | undefined {
   if (part.kind !== "text" || contentPhase(part.phase) !== "reply") return undefined;

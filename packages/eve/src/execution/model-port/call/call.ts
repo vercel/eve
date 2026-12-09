@@ -17,7 +17,7 @@ import { settleCall } from "#harness/session-machine/calls.js";
 import { settleRun } from "#harness/session-machine/runs.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
 import type { HarnessEmitFn } from "#harness/types.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { HarnessTool } from "#shared/harness-definition.js";
 import { extractToolResultCallIds } from "./response.js";

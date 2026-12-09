@@ -46,15 +46,8 @@ export function getInputTokenCount(
   );
 }
 
-export function withoutPromptMeasurement(config: CompactionState): CompactionState {
-  const {
-    lastKnownInputTokens: _input,
-    lastKnownPromptMessageCount: _count,
-    measurementsByModel: _byModel,
-    ...rest
-  } = config;
-  return rest;
-}
+import { withoutPromptMeasurement } from "#harness/session-machine/history.js";
+export { withoutPromptMeasurement };
 
 export function withPromptMeasurement(
   config: CompactionState,

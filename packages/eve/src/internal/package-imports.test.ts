@@ -17,7 +17,7 @@ describe("resolveEveDistImport", () => {
   it.each([
     ["#compiled/zod/index.js", `${root}compiled/zod/index.js`],
     ["#compiled/@vercel/oidc/index.js", `${root}compiled/@vercel/oidc/index.js`],
-    ["#internal/logging.js", `${root}internal/logging.js`],
+    ["#context/logging.js", `${root}context/logging.js`],
     ["#cli/dev/tui/tui.js", `${root}cli/dev/tui/tui.js`],
     ["#internal/node_modulesx.js", `${root}internal/node_modulesx.js`],
     ["./output.js", `${root}cli/output.js`],
@@ -27,8 +27,8 @@ describe("resolveEveDistImport", () => {
   });
 
   it.each([
-    ["a module outside eve's dist", "#internal/logging.js", "file:///app/agent/agent.ts", []],
-    ["the eve-source condition", "#internal/logging.js", parent, ["eve-source", "import"]],
+    ["a module outside eve's dist", "#context/logging.js", "file:///app/agent/agent.ts", []],
+    ["the eve-source condition", "#context/logging.js", parent, ["eve-source", "import"]],
     ["a specifier no pattern matches", "#internal/logging", parent, []],
     ["a parent-directory segment", "#internal/../x.js", parent, []],
     ["a node_modules segment", "#compiled/node_modules/x.js", parent, []],
@@ -36,7 +36,7 @@ describe("resolveEveDistImport", () => {
     ["a bare specifier", "zod", parent, []],
     [
       "a dependency inlined under dist",
-      "#internal/logging.js",
+      "#context/logging.js",
       `${root}node_modules/dep/index.js`,
       [],
     ],

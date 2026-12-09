@@ -1,4 +1,4 @@
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { resolveHeaders } from "#connections/runtime/mcp-client.js";
 import {

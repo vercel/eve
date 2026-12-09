@@ -17,7 +17,7 @@ import { promisify } from "node:util";
 
 import { afterEach } from "vitest";
 
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
 import { runPnpmCommand } from "#testing/run-pnpm-command.js";
 

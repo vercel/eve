@@ -9,7 +9,7 @@ import {
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { expect, it, vi } from "vitest";
 import { withCapture } from "#compiled/@vercel/agent-runs/otel.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 
 it("keeps logger-to-span error details behind the active output policy", async () => {
   const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});

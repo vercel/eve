@@ -20,7 +20,7 @@ import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { recordLateSpend } from "#harness/session-machine/runs.js";
 import { receive } from "#harness/session-machine/transitions.js";
 import type { HarnessSession, HarnessStepInput, SessionPublication } from "#harness/types.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { defineHarness, defineInternalHarness, type Harness } from "#shared/harness-definition.js";
 

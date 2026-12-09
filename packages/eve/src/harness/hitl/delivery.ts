@@ -2,8 +2,8 @@ import { openRequests, promptQueueHead } from "#protocol/session-projection/read
 
 import { answerFromText } from "#shared/resolve-text.js";
 import type { HarnessStepInput, SubmittedAnswer } from "#harness/types.js";
-import { preserveClientContext } from "#internal/client-context.js";
-import { readAnswerText } from "#internal/input-text.js";
+import { preserveClientContext } from "#shared/client-context.js";
+import { readAnswerText } from "#shared/input-text.js";
 import type { Answer } from "#shared/input.js";
 import type { SessionView as SessionTables } from "#protocol/session-projection/tables.js";
 import { batchApprovalAsks } from "#harness/session-machine/suspended-steps.js";

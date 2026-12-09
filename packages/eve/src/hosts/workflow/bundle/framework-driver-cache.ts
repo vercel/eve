@@ -21,7 +21,7 @@ const BUILD_CODE_FILES = [
   "hosts/workflow/runtime/workflow-registry.js",
   "internal/application/import-specifier.js",
   "internal/application/package.js",
-  "internal/package-name.js",
+  "shared/package-name.js",
   "runtime/subagents/workflow-reference.js",
   "tools/workflow-entry-point.js",
 ];

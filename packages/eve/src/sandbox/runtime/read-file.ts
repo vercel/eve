@@ -4,9 +4,9 @@ import {
   detectImageMediaType,
   hasPdfHeader,
   type MediaMetadata,
-} from "#internal/attachments/media-metadata.js";
+} from "#shared/attachments/media-metadata.js";
 import { readMediaMetadata } from "#internal/attachments/read-media-metadata.js";
-import { inlinesSandboxRefAsBytes } from "#internal/attachments/sandbox-refs.js";
+import { inlinesSandboxRefAsBytes } from "#shared/attachments/sandbox-refs.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import { capLineLength, MAX_OUTPUT_BYTES } from "#sandbox/runtime/truncate-output.js";
 

@@ -2,7 +2,7 @@ import { fromJsonSchema } from "#compiled/@modelcontextprotocol/server/index.js"
 
 import type { AgentToolDescription } from "#channel/agent-description.js";
 import type { InvokeToolFn, InvokeToolResult } from "#channel/invoke-tool.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { McpRequestPrincipals } from "#channel/mcp-forwarded-principal-header.js";
 import {
   defineMcpTool,

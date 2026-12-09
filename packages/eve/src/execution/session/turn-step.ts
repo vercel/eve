@@ -120,7 +120,7 @@ import {
 } from "#definitions/cached-slot.js";
 import { bindMemoryInstrumentation } from "#memory/definition.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
-import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
+import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import {
   createDurableSessionValues,
