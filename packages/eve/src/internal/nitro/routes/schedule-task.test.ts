@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 const mocks = vi.hoisted(() => ({
   loadResolvedCompiledScheduleByTaskName: vi.fn(),

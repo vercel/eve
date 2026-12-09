@@ -5,7 +5,7 @@ import {
   describeResolvedAgent,
   loadDescribedAgent,
 } from "#channel/agent-description.js";
-import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { withBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 import {

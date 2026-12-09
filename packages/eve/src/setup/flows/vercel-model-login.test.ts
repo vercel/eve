@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WizardCancelledError } from "#setup/step.js";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 const mocks = vi.hoisted(() => ({
   json: vi.fn(),
   validate: vi.fn(),

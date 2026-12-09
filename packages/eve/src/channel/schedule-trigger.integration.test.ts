@@ -12,7 +12,7 @@ import type { RunHandle, Runtime } from "#channel/types.js";
 import { ContextContainer } from "#context/container.js";
 import { fromAgentGraph } from "#definitions/compiled-agent.js";
 import { discoverAgent } from "#discover/discover-agent.js";
-import { buildMemoryAgentProject } from "#internal/testing/memory-agent-source.js";
+import { buildMemoryAgentProject } from "#testing/memory-agent-source.js";
 import { createMemoryRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { createScheduleRegistrations } from "#runtime/schedules/register.js";
 import {

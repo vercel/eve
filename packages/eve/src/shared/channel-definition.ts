@@ -7,7 +7,7 @@ import type { ChannelContext } from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { TurnPolicy } from "#channel/types.js";
 import type { ChannelDelivery, ChannelDeliveryReplacement } from "#shared/channel-delivery.js";
-import type { UploadPolicyInput } from "#public/channels/upload-policy.js";
+import type { UploadPolicyInput } from "#shared/upload-policy.js";
 import type {
   AudienceContext,
   ConversationSpace,

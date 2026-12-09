@@ -9,16 +9,16 @@ import { SandboxKey } from "#context/keys.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { queuedInput } from "#harness/session-machine/view.js";
 import { attachClientContext } from "#internal/client-context.js";
-import { createTestKernel, type TestKernelConfig } from "#internal/testing/kernel.js";
+import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import {
   createApprovalContext,
   textStreamResult,
   toolCallsStreamResult,
-} from "#internal/testing/approval-resume.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import { createProjectionRecorder } from "#internal/testing/session-projection-recorder.js";
-import { eachEvent, parkedSteps } from "#internal/testing/session-machine.js";
+} from "#testing/approval-resume.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { createProjectionRecorder } from "#testing/session-projection-recorder.js";
+import { eachEvent, parkedSteps } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 function gated(name: string, response?: ApprovalResponsePolicy): HarnessToolDefinition {

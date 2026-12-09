@@ -6,23 +6,20 @@ import {
   startSessionOwner,
   waitForHook,
   waitForHookOwner,
-} from "#internal/testing/workflow-test-helpers.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import { buildSerializedContext, handoffFollowUp } from "#internal/testing/entry-test-helpers.js";
-import {
-  readTurnStepStates,
-  waitForParkedTurnStep,
-} from "#internal/testing/session-test-helpers.js";
-import { workflowEntry } from "#execution/session/entry.js";
-import { getRun, getWorld, resumeHook } from "#internal/workflow/runtime.js";
+} from "#testing/workflow-test-helpers.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";
+import { readTurnStepStates, waitForParkedTurnStep } from "#testing/session-test-helpers.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { getRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { captureConsoleOutput, workflowSdkNotice } from "#internal/testing/log-records.js";
+import { captureConsoleOutput, workflowSdkNotice } from "#testing/log-records.js";
 import { defineHook } from "#public/definitions/hook.js";
 
 async function deadline(runId: string): Promise<Date> {

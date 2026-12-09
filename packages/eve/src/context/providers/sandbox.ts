@@ -2,8 +2,8 @@ import {
   ensureSandboxAccess,
   sandboxIdleTimeoutMs,
   type EnsuredSandboxAccess,
-} from "#execution/sandbox/ensure.js";
-import { sandboxConnectionPool } from "#execution/sandbox/connection-pool.js";
+} from "#sandbox/runtime/ensure.js";
+import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import type { SandboxAccess, SandboxState } from "#sandbox/state.js";
 import type { ContextContainer } from "#context/container.js";

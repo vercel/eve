@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { readVercelCliToken } from "#internal/model-auth/vercel-cli.js";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 
 import { configureTraceSampling } from "./vercel-trace-sampling.js";
 

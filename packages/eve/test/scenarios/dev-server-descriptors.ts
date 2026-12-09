@@ -1,5 +1,5 @@
-import type { ScenarioAppDescriptor } from "../../src/internal/testing/scenario-app.js";
-import { WEATHER_AGENT_DESCRIPTOR } from "../../src/internal/testing/scenario-apps/weather-agent.js";
+import type { ScenarioAppDescriptor } from "../../src/testing/scenario-app.js";
+import { WEATHER_AGENT_DESCRIPTOR } from "../../src/testing/scenario-apps/weather-agent.js";
 
 export const DEV_SERVER_SCENARIO_TIMEOUT_MS = 360_000;
 

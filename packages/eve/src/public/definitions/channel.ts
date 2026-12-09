@@ -17,7 +17,7 @@ import type { ChannelDelivery } from "#shared/channel-delivery.js";
 export type { ChannelDelivery } from "#shared/channel-delivery.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
 import { createBackgroundWork } from "#channel/background-work.js";
-import { mergeUploadPolicy } from "#public/channels/upload-policy.js";
+import { mergeUploadPolicy } from "#channel/upload-policy.js";
 import {
   CHANNEL_SENTINEL,
   type ChannelReference,
@@ -113,14 +113,7 @@ export type {
   WebSocketUpgradeResult,
 } from "#channel/routes.js";
 
-/**
- * HTTP method a route handles. Defaults to `"POST"` — almost every route
- * is a webhook. Override only when authoring a non-webhook route such as a
- * long-poll endpoint or an event-stream reader.
- */
-export type ChannelMethod = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
-
-export type ChannelRouteMethod = ChannelMethod | "WEBSOCKET";
+export type { ChannelMethod, ChannelRouteMethod } from "#shared/channel-route-method.js";
 
 export interface RouteContext {
   readonly waitUntil: (task: Promise<unknown>) => void;

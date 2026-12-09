@@ -2,7 +2,7 @@ import { EVE_HEALTH_ROUTE_PATH, EVE_INFO_ROUTE_PATH } from "#protocol/routes.js"
 import { AgentInfoResponseError } from "#client/agent-info-error.js";
 import { HealthResponseError } from "#client/health-response-error.js";
 import { HealthResultSchema } from "#client/health-schema.js";
-import { encodeBasicCredentials } from "#internal/http/basic-auth.js";
+import { encodeBasicCredentials } from "#shared/basic-auth.js";
 import {
   AgentInfoResultSchema,
   describeAgentInfoVersionMismatch,

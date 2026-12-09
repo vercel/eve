@@ -6,8 +6,8 @@ import { sandboxProvider } from "#context/providers/sandbox.js";
 import { readDurableSession } from "#execution/durable-session-store.js";
 import { commitSessionStep } from "#execution/publish-session-events.js";
 import { readTurnState } from "#harness/session-machine/state.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { createTestSessionState } from "#internal/testing/session-state.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { createTestSessionState } from "#testing/session-state.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 const remembered = { interactionId: "approval-1", outcome: "accepted" as const };

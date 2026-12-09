@@ -7,7 +7,7 @@ import { SHARED_STATE_USE } from "./test/setup/shared-state-use.js";
 import { isWorkflowIntegrationTest } from "./test/setup/workflow-use.js";
 import { workspaceChannelPackages } from "./test/setup/workspace-channel-packages.js";
 
-import { workflow } from "./src/internal/testing/workflow-vitest-plugin.js";
+import { workflow } from "./src/testing/workflow-vitest-plugin.js";
 
 const INTEGRATION_TESTS = ["src/**/*.integration.test.ts", "test/**/*.integration.test.ts"];
 const LINUX_ONLY_MARKER = "// @linux-only:";
@@ -52,11 +52,11 @@ const EXCLUDE = [
 ];
 
 const ISOLATED_SETUP_FILES = [
-  "./src/internal/testing/reset-test-realm.ts",
+  "./src/testing/reset-test-realm.ts",
   "./test/setup/mock-ai-gateway.ts",
 ];
 const SHARED_SETUP_FILES = [
-  "./src/internal/testing/reset-test-realm.ts",
+  "./src/testing/reset-test-realm.ts",
   "./test/setup/shared-state-guard.ts",
   "./test/setup/mock-ai-gateway.ts",
 ];

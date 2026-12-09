@@ -36,7 +36,7 @@ import { ContextAgentTraceStateStore } from "#tracing/eve/agent-trace-context-st
 import { AgentSpanIdGenerator, otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
 import { withCapture } from "#compiled/@vercel/agent-runs/otel.js";
 import { traceSessionIdFromContext } from "#tracing/eve/conversation-context.js";
-import { InMemoryAgentTraceStateStore } from "#internal/testing/in-memory-agent-trace-state-store.js";
+import { InMemoryAgentTraceStateStore } from "#testing/in-memory-agent-trace-state-store.js";
 import type { AgentTraceStateStore } from "#tracing/eve/agent-trace-state.js";
 
 const questions = {

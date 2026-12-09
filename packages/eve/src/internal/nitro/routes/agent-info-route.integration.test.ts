@@ -7,8 +7,8 @@ import { fromAgentGraph } from "#definitions/compiled-agent.js";
 import type { AgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
 import { dispatchChannelRequest } from "#internal/nitro/routes/channel-dispatch.js";
 import { EVE_INFO_ROUTE_PATH, EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
-import { localDev } from "#public/channels/auth.js";
-import { eveChannel } from "#public/channels/eve.js";
+import { localDev } from "#channels/auth.js";
+import { eveChannel } from "#channels/eve.js";
 import { disableTool } from "#tools/definition.js";
 
 const INFO_ROUTE_KEY = `GET ${EVE_INFO_ROUTE_PATH}`;

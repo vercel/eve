@@ -5,8 +5,8 @@ import { describe, expect, it } from "vitest";
 
 import { createConnectManifest } from "#internal/external-resources.js";
 import { createExternalResourcesSnapshot } from "#internal/external-resources-snapshot.js";
-import { resolveScenarioPackageVersion, useScenarioApp } from "#internal/testing/scenario-app.js";
-import { runPnpmCommand } from "#internal/testing/run-pnpm-command.js";
+import { resolveScenarioPackageVersion, useScenarioApp } from "#testing/scenario-app.js";
+import { runPnpmCommand } from "#testing/run-pnpm-command.js";
 
 async function createAppWithCompiler(source: string): Promise<string> {
   const appRoot = await mkdtemp(join(tmpdir(), "eve-connect-compiler-"));

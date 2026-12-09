@@ -14,7 +14,7 @@ import type {
   OpenedAgentSession,
 } from "#execution/agent-sessions/start.js";
 import type { RunUsageTally } from "#execution/agent-sessions/usage.js";
-import type { WorkflowToolRunContext } from "#execution/tools/workflow/ask.js";
+import type { WorkflowToolRunContext } from "#hosts/workflow/tools/ask.js";
 import type { RuntimeSubagentResult } from "#shared/action-types.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";
