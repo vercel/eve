@@ -8,7 +8,7 @@ import { mockModel } from "#evals/mock-model.js";
 import {
   defineDynamic as defineDynamicInstructions,
   defineInstructions,
-} from "#public/definitions/instructions.js";
+} from "#definitions/authoring/instructions.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
