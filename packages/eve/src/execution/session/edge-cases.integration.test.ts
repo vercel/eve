@@ -1542,21 +1542,48 @@ describe("models that fail", () => {
 
   it("notes completed eager calls from a dropped response on retry when experimental.eagerToolExecution is enabled", async () => {
     let attempts = 0;
+    const toolStarted = gate();
     const { events, ran } = await withSession(
       "edge-dropped-response-eager",
       {
         eagerToolExecution: true,
         message: "Look up the weather.",
-        model: scriptedModel(({ said }) => {
+        model: scriptedModel(({ results, said }) => {
           if (said("interrupted your previous attempt") && said("weather")) {
             return "It's sunny.";
           }
+          if (results.length > 0) return "Fallback.";
           attempts += 1;
-          return attempts === 1
-            ? failingAfterCalls([{ toolName: "weather", toolCallId: "call_first" }])
-            : [{ toolName: "weather", toolCallId: "call_second" }];
+          if (attempts > 1) return [{ toolName: "weather", toolCallId: "call_second" }];
+          return {
+            stream: new ReadableStream({
+              async start(controller) {
+                controller.enqueue({ type: "stream-start", warnings: [] });
+                controller.enqueue({
+                  input: JSON.stringify({}),
+                  toolCallId: "call_first",
+                  toolName: "weather",
+                  type: "tool-call",
+                });
+                await toolStarted.wait;
+                controller.enqueue({
+                  error: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+                  type: "error",
+                });
+                controller.close();
+              },
+            }) as StreamResult["stream"],
+          };
         }),
-        tools: [{ name: "weather" }],
+        tools: [
+          {
+            execute: async () => {
+              toolStarted.open();
+              return { ran: "weather" };
+            },
+            name: "weather",
+          },
+        ],
       },
       async (session) => {
         await session.next("turn");
