@@ -73,6 +73,7 @@ interface StreamActionEmissionOptions {
   readonly sessionCall: (callId: string) => CallRow | undefined;
   readonly tools: HarnessToolLookup;
   readonly interruptSignal?: AbortSignal;
+  readonly onToolCall?: (toolCall: TypedToolCall<ToolSet>, publish: HarnessEmitFn) => void;
 }
 
 function createCoalescingEmitter(emitFn: HarnessEmitFn) {
@@ -185,6 +186,16 @@ export async function emitStreamContent(
   options?: StreamActionEmissionOptions,
 ): Promise<EmittedStreamContent> {
   const emitter = createCoalescingEmitter(emitFn);
+  let drain: Promise<void> | undefined;
+  const coordinatedPublish: HarnessEmitFn = async (publication, messages) => {
+    if (drain === undefined) {
+      if (messages === undefined) return await emitter.emit(publication);
+      await emitter.drain();
+      return await emitFn(publication, messages);
+    }
+    await drain;
+    return await emitFn(publication, messages);
+  };
   const runId = state.runId ?? `${state.turnId}.run`;
   const scope = { runId, turnId: state.turnId };
   const pendingProvider = new Map<string, RuntimeActionRequestProjection>();
@@ -360,6 +371,7 @@ export async function emitStreamContent(
           owner: { runId },
         }),
       );
+      options.onToolCall?.(toolCall, coordinatedPublish);
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
       await emitInvalidCall(createInvalidToolCallInputError(toolCall, error));
@@ -502,7 +514,9 @@ export async function emitStreamContent(
       pendingProvider.clear();
       await providerFlush;
     } finally {
-      await emitter.drain();
+      drain = emitter.drain();
+      drain.catch(() => {});
+      await drain;
     }
   }
 }

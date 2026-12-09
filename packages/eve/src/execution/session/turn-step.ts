@@ -743,6 +743,7 @@ async function runSessionStepBody(
         controlDelivery: input.input?.controlDelivery,
         ctx,
         deferCallerSteeredClear,
+        eagerToolExecution: agent.settings.eagerToolExecution === true,
         environment: process.env.NODE_ENV ?? "unknown",
         eveVersion: resolveInstalledPackageInfo().version,
         handleEvent,
