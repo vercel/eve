@@ -6,7 +6,7 @@ import { resolveSchedules } from "../src/runtime/schedules/resolve-schedule.js";
 
 describe("resolveSchedules", () => {
   it("hydrates effective compiled schedules into runtime-owned models", async () => {
-    const { manifest } = await compileFromMemory({
+    const { graph } = await compileFromMemory({
       model: "openai/gpt-5.4",
       schedules: {
         "daily-digest": defineSchedule({ cron: "0 8 * * *", run: async () => undefined }),
@@ -14,7 +14,7 @@ describe("resolveSchedules", () => {
       },
     });
 
-    await expect(resolveSchedules({ manifest })).resolves.toEqual([
+    expect(resolveSchedules({ graph })).toEqual([
       expect.objectContaining({
         cron: "0 8 * * *",
         hasRun: true,

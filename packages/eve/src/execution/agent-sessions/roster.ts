@@ -24,9 +24,7 @@ import { toErrorMessage } from "#shared/errors.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import type { SubagentSandboxGraph } from "#subagents/tool.js";
 import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
-import { readAgentToolModels } from "#tools/agent-models.js";
 import { selectionModel } from "#models/options.js";
-import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 
 export type LocalStartTarget = Extract<SubagentStartTarget, { readonly kind: "local" }>;
@@ -113,7 +111,7 @@ export function compiledAgentRoster(
 
 interface AgentModelsTool {
   readonly definition: CompiledBundle["resolvedAgent"]["tools"][number];
-  readonly models: NonNullable<ReturnType<typeof readAgentToolModels>>;
+  readonly models: NonNullable<CompiledBundle["resolvedAgent"]["tools"][number]["agentToolModels"]>;
 }
 
 async function loadAgentModelsTool(
@@ -125,18 +123,7 @@ async function loadAgentModelsTool(
       ? undefined
       : bundle.resolvedAgent.tools.find((candidate) => candidate.name === toolName);
   if (definition?.behavior?.handling?.kind !== "workflow-tool") return undefined;
-  const models =
-    definition.agentToolModels ??
-    (bundle.moduleMap === undefined
-      ? undefined
-      : readAgentToolModels(
-          await loadResolvedModuleExport({
-            definition,
-            kindLabel: "tool",
-            moduleMap: bundle.moduleMap,
-            nodeId: bundle.nodeId,
-          }),
-        ));
+  const models = definition.agentToolModels;
   return models === undefined ? undefined : { definition, models };
 }
 

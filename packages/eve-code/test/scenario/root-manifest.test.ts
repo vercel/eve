@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
-import { compiledOf } from "../../../eve/dist/src/compiler/manifest.js";
 import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
+import { buildAgentGraphFromSource } from "../../../eve/dist/src/compiler/build-agent-graph.js";
 import type { CompilerDiagnostic } from "../../../eve/dist/src/compiler/diagnostics.js";
-import { compileAgentManifest } from "../../../eve/dist/src/compiler/normalize-manifest.js";
 import { discoverAgent } from "../../../eve/dist/src/discover/discover-agent.js";
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
 } from "../../../eve/dist/src/internal/nitro/host/build-extension.js";
+import { declared } from "../../../eve/dist/src/runtime/types.js";
 
 const packageRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -54,16 +54,23 @@ test("built extension adds no grep tool or GitHub contributions to the root agen
       [],
     );
     const diagnostics: CompilerDiagnostic[] = [];
-    const manifest = await compileAgentManifest(discovered.manifest, { diagnostics });
+    const { graph } = await buildAgentGraphFromSource(discovered.manifest, { diagnostics });
     assert.deepEqual(
       diagnostics.filter((item) => item.severity === "error"),
       [],
     );
-    assert.ok(!manifest.tools.some((tool) => tool.name === "code__edit_file"));
-    assert.ok(!manifest.tools.some((tool) => tool.name === "code__grep"));
-    assert.ok(!compiledOf(manifest, "skill").some((entry) => entry.slug === "code__pr"));
-    assert.ok(compiledOf(manifest, "instructions").some((entry) => entry.slug === "code__project"));
-    assert.ok(!compiledOf(manifest, "instructions").some((entry) => entry.slug === "code__github"));
+    const agent = graph.root.agent;
+    const tools = [
+      ...agent.tools.map(({ name }) => name),
+      ...declared(agent, "tool").map(({ slug }) => slug),
+    ];
+    assert.ok(!tools.includes("code__edit_file"));
+    assert.ok(!tools.includes("code__grep"));
+    assert.ok(!agent.skills.some(({ name }) => name === "code__pr"));
+    assert.ok(!declared(agent, "skill").some(({ slug }) => slug === "code__pr"));
+    const instructions = declared(agent, "instructions");
+    assert.ok(instructions.some(({ slug }) => slug === "code__project"));
+    assert.ok(!instructions.some(({ slug }) => slug === "code__github"));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

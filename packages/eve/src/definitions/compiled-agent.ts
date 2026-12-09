@@ -1,4 +1,4 @@
-import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { compiledDelegates } from "#execution/agent-sessions/metadata.js";
 import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
 import { resolveSessionUsageLimit } from "#execution/effective-agent-config.js";
@@ -36,18 +36,14 @@ function registerGraphWorkflowTools(graph: AgentGraph): void {
     { node: graph.root, nodeId: ROOT_COMPILED_AGENT_NODE_ID },
     ...[...graph.nodesByNodeId.entries()].map(([nodeId, node]) => ({ node, nodeId })),
   ];
-  for (const { node, nodeId } of entries) {
-    const modules = graph.moduleMap?.nodes[nodeId]?.modules;
+  for (const { node } of entries) {
     for (const entry of node.toolRegistry.toolsByName.values()) {
       const handling = entry.prepared.behavior?.handling;
       if (handling?.kind !== "dispatch" || handling.target.kind !== "workflow-tool-call") {
         continue;
       }
       const { entryPoint, workflowId } = handling.target;
-      const definition =
-        entry.definition.workflowDefinition ??
-        modules?.[entry.prepared.sourceId]?.default ??
-        entry.definition;
+      const definition = entry.definition.workflowDefinition ?? entry.definition;
       if (!isWorkflowToolDefinition(definition)) continue;
       const fn = Reflect.get(definition, entryPoint);
       if (typeof fn === "function") {

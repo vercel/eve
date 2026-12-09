@@ -4,7 +4,7 @@ import { findEveProjectContext } from "#internal/project-context.js";
 import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
 import { isDefinedAgent } from "#public/definitions/agent.js";
 import { createCompiledBindingNamespaceLoader } from "#compiler/load-binding-namespace.js";
-import { loadModuleBackedDefinition } from "#compiler/normalize-helpers.js";
+import { loadModuleBackedDefinition } from "#compiler/build-agent-graph.js";
 import type { NormalizedSubagentConfig } from "#compiler/normalize-subagent.js";
 
 export async function resolveWorkspaceSubagentDefinition(input: {

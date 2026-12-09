@@ -3,35 +3,35 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
 import {
   createExternalResourcesSnapshot,
   type ExternalResource,
   type ExternalResourcesSnapshot,
 } from "#internal/external-resources-snapshot.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { ResolvedAgent } from "#runtime/types.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 
 const CONNECT_MANIFEST_FILENAME = "vercel-connect-manifest.json";
 
 export function buildExternalResourcesSnapshot(input: {
   readonly generatorVersion: string;
-  readonly manifest: CompiledAgentManifest;
+  readonly graph: ResolvedAgentGraphBundle;
   readonly publicRoutePrefix?: string;
 }): ExternalResourcesSnapshot {
   const resources: ExternalResource[] = [];
-  const manifests = [input.manifest, ...input.manifest.subagents.map((subagent) => subagent.agent)];
-  for (const manifest of manifests) {
-    collectExternalResources(manifest, resources, input.publicRoutePrefix);
+  for (const node of input.graph.nodesByNodeId.values()) {
+    collectExternalResources(node.agent, resources, input.publicRoutePrefix);
   }
   return createExternalResourcesSnapshot({ generatorVersion: input.generatorVersion, resources });
 }
 
 function collectExternalResources(
-  manifest: Pick<CompiledAgentManifest, "channelRoutes" | "connections">,
+  agent: Pick<ResolvedAgent, "channels" | "connections">,
   resources: ExternalResource[],
   publicRoutePrefix: string | undefined,
 ): void {
-  for (const connection of manifest.connections) {
+  for (const connection of agent.connections) {
     const credentials = connection.vercelConnect?.requirement;
     if (credentials === undefined) continue;
     if (connection.protocol === "openapi" && connection.url.length === 0) {
@@ -47,7 +47,7 @@ function collectExternalResources(
       protocol: { type: connection.protocol, url: connection.url },
     });
   }
-  for (const channel of manifest.channelRoutes.effective) {
+  for (const channel of agent.channels) {
     const credentials = channel.vercelConnect?.requirement;
     if (credentials === undefined || channel.manifest === undefined) continue;
     resources.push({
@@ -64,7 +64,7 @@ function collectExternalResources(
 export async function emitConnectManifest(input: {
   readonly appRoot: string;
   readonly generatorVersion: string;
-  readonly manifest: CompiledAgentManifest;
+  readonly graph: ResolvedAgentGraphBundle;
   readonly outputDirectory: string;
   readonly publicRoutePrefix?: string;
 }): Promise<void> {

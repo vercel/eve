@@ -78,9 +78,14 @@ beforeEach(() => {
     vi.stubEnv(key, "");
   mocks.inspect.mockResolvedValue({
     compiledState: {
-      manifest: {
-        config: {
-          model: { id: "openai/gpt-6-luna-fast", routing: { kind: "gateway", target: "openai" } },
+      graph: {
+        root: {
+          agent: {
+            config: {
+              model: { id: "openai/gpt-6-luna-fast" },
+              modelRouting: { kind: "gateway", target: "openai" },
+            },
+          },
         },
       },
     },
@@ -300,9 +305,14 @@ it.each(["openai", "anthropic"] as const)(
     mocks.authored.mockResolvedValue(undefined);
     mocks.inspect.mockResolvedValue({
       compiledState: {
-        manifest: {
-          config: {
-            model: { id: "custom-model", source: {}, routing: { kind: "external", provider } },
+        graph: {
+          root: {
+            agent: {
+              config: {
+                model: { id: "custom-model", source: {} },
+                modelRouting: { kind: "external", provider },
+              },
+            },
           },
         },
       },

@@ -3,11 +3,11 @@ import { z } from "zod";
 
 import { COMPILE_METADATA_KIND, COMPILE_METADATA_VERSION } from "#compiler/artifact-contract.js";
 import type { CompileAgentResult } from "#compiler/compile-agent.js";
-import type { CompiledToolDefinition } from "#compiler/manifest.js";
 import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
 import { defineInstructions } from "#public/definitions/instructions.js";
 import { defineSchedule } from "#public/definitions/schedule.js";
 import { getApplicationInfo } from "#internal/application/paths.js";
+import type { ResolvedToolDefinition } from "#runtime/types.js";
 import { inspectApplication } from "#services/inspect-application.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -24,7 +24,7 @@ const APP_ROOT = "/virtual/app";
 const AGENT_ROOT = `${APP_ROOT}/agent`;
 
 async function makeCompiledState(): Promise<CompileAgentResult> {
-  const { manifest } = await compileFromMemory({
+  const { graph, hostMetadata } = await compileFromMemory({
     agentRoot: AGENT_ROOT,
     appRoot: APP_ROOT,
     model: "openai/gpt-5.4",
@@ -51,9 +51,10 @@ async function makeCompiledState(): Promise<CompileAgentResult> {
   const digest = { path: "x", sha256: "a".repeat(64) };
   return {
     diagnostics: [],
-    manifest,
+    graph,
+    hostMetadata,
     metadata: {
-      compile: { manifest: digest, moduleMap: digest },
+      compile: { agentEntry: digest },
       discovery: {
         diagnostics: digest,
         manifest: digest,
@@ -66,15 +67,14 @@ async function makeCompiledState(): Promise<CompileAgentResult> {
       version: COMPILE_METADATA_VERSION,
     },
     paths: {
+      agentEntryPath: `${APP_ROOT}/.eve/compile/agent-entry.mjs`,
       appRoot: APP_ROOT,
-      compiledManifestPath: `${APP_ROOT}/.eve/compile/compiled-agent-manifest.json`,
       compileDirectoryPath: `${APP_ROOT}/.eve/compile`,
       compileMetadataPath: `${APP_ROOT}/.eve/compile/compile-metadata.json`,
       diagnosticsPath: `${APP_ROOT}/.eve/discovery/diagnostics.json`,
       modelMetadataPath: `${APP_ROOT}/.eve/compile/model-metadata.json`,
       discoveryManifestPath: `${APP_ROOT}/.eve/discovery/agent-discovery-manifest.json`,
       discoveryDirectoryPath: `${APP_ROOT}/.eve/discovery`,
-      moduleMapPath: `${APP_ROOT}/.eve/compile/module-map.mjs`,
       sandboxPreparedArtifactsPath: `${APP_ROOT}/.eve/compile/sandbox-prepared-artifacts.json`,
     },
     project: { agentRoot: AGENT_ROOT, appRoot: APP_ROOT, layout: "nested" },
@@ -112,19 +112,24 @@ describe("buildApplicationInfoJson", () => {
   test("keys subagent tool input schemas by path so same-named nested subagents stay distinct", async () => {
     const compiledState = await makeCompiledState();
     const toolNamed = (name: string) =>
-      compiledState.manifest.tools.find((tool) => tool.name === name)!;
-    const subagent = (name: string, parentNodeId: string, tools: CompiledToolDefinition[]) => ({
-      agent: { tools },
-      name,
-      nodeId: parentNodeId === "__root__" ? name : `${parentNodeId}::${name}`,
-      parentNodeId,
-    });
+      compiledState.graph.root.agent.tools.find((tool) => tool.name === name)!;
+    const nodesByNodeId = new Map(compiledState.graph.nodesByNodeId);
+    const subagent = (name: string, parentNodeId: string, tools: ResolvedToolDefinition[]) => {
+      const nodeId = parentNodeId === "__root__" ? name : `${parentNodeId}::${name}`;
+      nodesByNodeId.set(nodeId, {
+        ...compiledState.graph.root,
+        agent: { ...compiledState.graph.root.agent, tools },
+        nodeId,
+      });
+      return { name, nodeId, parentNodeId };
+    };
     const json = buildApplicationInfoJson({
       application: getApplicationInfo(APP_ROOT),
       compiledState: {
         ...compiledState,
-        manifest: {
-          ...compiledState.manifest,
+        graph: { ...compiledState.graph, nodesByNodeId },
+        hostMetadata: {
+          ...compiledState.hostMetadata,
           subagents: [
             subagent("billing", "__root__", []),
             subagent("red_team", "billing", [toolNamed("lookup_order")]),
@@ -146,7 +151,7 @@ describe("buildApplicationInfoJson", () => {
       expect.objectContaining({ method: "GET", urlPath: "/eve/v1/health" }),
     );
     expect(json.messaging.create).toBe("/eve/v1/session");
-    expect(json.artifacts?.compiledManifest).toContain("compiled-agent-manifest.json");
+    expect(json.artifacts?.agentEntry).toContain("agent-entry.mjs");
   });
 
   test("reports an unavailable contract when the project is not compiled", () => {
@@ -181,6 +186,8 @@ describe("printApplicationInfo", () => {
     await printApplicationInfo({ log: (message) => output.push(message) }, APP_ROOT);
 
     expect(output).toHaveLength(1);
-    expect(output[0]).toMatch(new RegExp(`Tools\\s+${compiledState.manifest.tools.length} tools?`));
+    expect(output[0]).toMatch(
+      new RegExp(`Tools\\s+${compiledState.graph.root.agent.tools.length} tools?`),
+    );
   });
 });

@@ -1,19 +1,17 @@
-import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { declared } from "#runtime/types.js";
 import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
 import { compileAgent } from "#compiler/compile-agent.js";
+import type { BundledAgentEntry, HostBuildMetadata } from "#compiler/host-metadata.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
-import { compiledOf, ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
-import { loadCompiledModuleMapFromAuthoredSource } from "#internal/authored-module-map-loader.js";
-import { bundleAuthoredModuleMapForGeneration } from "#internal/authored-module-loader.js";
+import { loadAgent } from "#embed/load-agent.js";
+import { bundleAuthoredAgentEntryForGeneration } from "#internal/authored-module-loader.js";
 import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
-import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 
 const createAppRoot = useTemporaryAppRoots();
 
@@ -27,13 +25,32 @@ function compatibilityManifest(): string {
 }
 
 async function compileRuntimeGraph(appRoot: string) {
-  await compileAgent({ startPath: appRoot });
-  const compiledArtifactsSource = createDiskRuntimeCompiledArtifactsSource(appRoot);
-  const [manifest, moduleMap] = await Promise.all([
-    loadCompiledManifest({ compiledArtifactsSource }),
-    loadCompiledModuleMapFromAuthoredSource({ compiledArtifactsSource }),
-  ]);
-  return { graph: await resolveRuntimeAgentGraph({ manifest, moduleMap }), manifest, moduleMap };
+  const compiled = await compileAgent({ startPath: appRoot });
+  const loaded = await loadAgent(join(appRoot, "agent"), { appRoot });
+  return { graph: loaded.compiled!.graph, hostMetadata: compiled.hostMetadata };
+}
+
+async function loadGeneratedGraph(
+  appRoot: string,
+  graph: ResolvedAgentGraphBundle,
+  hostMetadata: HostBuildMetadata,
+  tag: string,
+  resolveExternalPaths?: boolean,
+): Promise<ResolvedAgentGraphBundle> {
+  const agentEntryPath = join(appRoot, ".eve", "compile", `${tag}-entry.mjs`);
+  const { code } = await bundleAuthoredAgentEntryForGeneration({
+    agentEntryPath,
+    appRoot,
+    graph,
+    hostMetadata,
+    resolveExternalPaths,
+  });
+  await mkdir(join(appRoot, ".eve", "compile"), { recursive: true });
+  await writeFile(agentEntryPath, code);
+  const loaded = (await import(`${agentEntryPath}?test=${tag}`)) as {
+    default: BundledAgentEntry;
+  };
+  return await loaded.default.buildGraph();
 }
 
 describe("mounted extension via authored-source loader", () => {
@@ -88,9 +105,9 @@ describe("mounted extension via authored-source loader", () => {
       },
     });
     const first = await compileRuntimeGraph(app.appRoot);
-    const firstMounts = first.manifest.extensionMounts.map((mount) => mount.mountId);
+    const firstMounts = first.hostMetadata.extensionMounts.map((mount) => mount.mountId);
     expect(firstMounts).toEqual(expect.arrayContaining(["extensions/one", "extensions/two"]));
-    expect(first.manifest.tools.map((tool) => [tool.name, tool.description])).toEqual(
+    expect(first.graph.root.agent.tools.map((tool) => [tool.name, tool.description])).toEqual(
       expect.arrayContaining([
         ["one__account", "Read overridden account"],
         ["two__account", "two"],
@@ -98,77 +115,65 @@ describe("mounted extension via authored-source loader", () => {
     );
     const otherCompilation = await compileAgent({ startPath: app.appRoot });
     expect(
-      otherCompilation.manifest.tools.find((tool) => tool.name === "two__account")?.description,
+      otherCompilation.graph.root.agent.tools.find((tool) => tool.name === "two__account")
+        ?.description,
     ).toBe("two");
     await writeFile(
       join(app.appRoot, "agent/extensions/two.mjs"),
       'import ext from "@acme/crm"; export default ext({ account: "updated" });',
     );
     const refreshed = await compileAgent({ startPath: app.appRoot });
-    expect(refreshed.manifest.tools.find((tool) => tool.name === "two__account")?.description).toBe(
-      "updated",
-    );
+    expect(
+      refreshed.graph.root.agent.tools.find((tool) => tool.name === "two__account")?.description,
+    ).toBe("updated");
     await writeFile(
       join(app.appRoot, "agent/extensions/two.mjs"),
       'import ext from "@acme/crm"; export default ext({ account: "two" });',
     );
-    const second = await loadCompiledModuleMapFromAuthoredSource({
-      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
-    });
-    const read = (map: typeof first.moduleMap, name: string) => {
-      const tool = first.manifest.tools.find((entry) => entry.name === `${name}__account`)!;
-      return (
-        map.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules[tool.sourceId]!.default as {
-          execute: () => unknown;
-        }
-      ).execute();
-    };
+    const second = (await compileRuntimeGraph(app.appRoot)).graph;
+    const read = (graph: ResolvedAgentGraphBundle, name: string) =>
+      graph.root.agent.tools.find((entry) => entry.name === `${name}__account`)!.execute!(
+        {},
+        {} as never,
+      );
     const accountResult = {
       account: "two",
       prompt: "Account prompt",
       asset: "data:image/svg+xml;base64,PHN2Zy8+",
     };
-    expect(read(first.moduleMap, "two")).toEqual(accountResult);
+    expect(read(first.graph, "two")).toEqual(accountResult);
     expect(read(second, "two")).toEqual(accountResult);
-    const helper = first.manifest.subagents.find((node) => node.name === "one__helper")!;
-    const peek = helper.agent.tools.find((tool) => tool.name === "peek")!;
-    expect(
-      (
-        first.moduleMap.nodes[helper.nodeId]!.modules[peek.sourceId]!.default as {
-          execute: () => string;
-        }
-      ).execute(),
-    ).toBe("one");
+    const helperSub = first.graph.root.subagentRegistry.subagentsByName.get("one__helper")!;
+    const helperNode = first.graph.nodesByNodeId.get(helperSub.definition.nodeId)!;
+    const peek = helperNode.agent.tools.find((tool) => tool.name === "peek")!;
+    expect(peek.execute!({}, {} as never)).toBe("one");
     const context = new ContextContainer();
     contextStorage.run(context, () => {
-      expect(read(first.moduleMap, "one")).toEqual({ account: "one", count: 1 });
+      expect(read(first.graph, "one")).toEqual({ account: "one", count: 1 });
       expect(read(second, "one")).toEqual({ account: "one", count: 2 });
     });
     expect(Object.keys(serializeContext(context))).toContain("override-count");
-    expect(first.manifest.bindings["ext-override:one:tools/account.mjs"]?.owner.kind).toBe(
-      "application",
-    );
+    expect(
+      first.hostMetadata.nodes.__root__?.bindings["ext-override:one:tools/account.mjs"]?.owner.kind,
+    ).toBe("application");
 
-    const moduleMapPath = join(app.appRoot, ".eve", "compile", "config-map.mjs");
-    const { code } = await bundleAuthoredModuleMapForGeneration({
-      appRoot: app.appRoot,
-      manifest: first.manifest,
-      moduleMapPath,
-    });
-    await writeFile(moduleMapPath, code);
-    const generated = (await import(`${moduleMapPath}?test=independent-config`)) as {
-      default: typeof first.moduleMap;
-    };
-    expect(read(generated.default, "two")).toEqual(accountResult);
+    const generated = await loadGeneratedGraph(
+      app.appRoot,
+      first.graph,
+      first.hostMetadata,
+      "independent-config",
+    );
+    expect(read(generated, "two")).toEqual(accountResult);
     for (const name of ["research", "support"]) {
-      const subagent = first.manifest.subagents.find((entry) => entry.name === name)!;
-      const tool = subagent.agent.tools.find((entry) => entry.name === "crm__account")!;
+      const subagent = first.graph.root.subagentRegistry.subagentsByName.get(name)!;
+      const firstSubNode = first.graph.nodesByNodeId.get(subagent.definition.nodeId)!;
+      const tool = firstSubNode.agent.tools.find((entry) => entry.name === "crm__account")!;
       expect(tool.description).toBe(name);
-      for (const map of [first.moduleMap, second, generated.default]) {
-        const definition = map.nodes[subagent.nodeId]!.modules[tool.sourceId]!.default as {
-          execute: () => { account: string; asset: string; prompt: string };
-        };
-        expect(definition.execute()).toEqual({ ...accountResult, account: name });
+      for (const g of [first.graph, second, generated]) {
+        const subTool = g.nodesByNodeId
+          .get(subagent.definition.nodeId)!
+          .agent.tools.find((entry) => entry.name === "crm__account")!;
+        expect(subTool.execute!({}, {} as never)).toEqual({ ...accountResult, account: name });
       }
     }
   });
@@ -188,40 +193,36 @@ describe("mounted extension via authored-source loader", () => {
         }),
         "node_modules/@acme/crm/extension/_manifest.json": compatibilityManifest(),
         "node_modules/@acme/crm/extension/extension.mjs": "export default { instance: {} };",
+        "node_modules/@acme/crm/extension/tools/inst.mjs":
+          'import ext from "@acme/crm"; export default { description: "inst", inputSchema: {}, execute: () => ext.instance };',
       },
     });
-    await compileAgent({ startPath: app.appRoot });
-    const source = createDiskRuntimeCompiledArtifactsSource(app.appRoot);
-    const maps = await Promise.all(
-      Array.from({ length: 4 }, () =>
-        loadCompiledModuleMapFromAuthoredSource({ compiledArtifactsSource: source }),
+    const graphs = await Promise.all(
+      Array.from({ length: 4 }, (_, i) =>
+        loadAgent(join(app.appRoot, "agent"), { appRoot: app.appRoot, cacheBust: `g-${i}` }),
       ),
     );
-    const manifest = await loadCompiledManifest({ compiledArtifactsSource: source });
-    const id = manifest.extensionMounts[0]!.mountSourceId;
-    const instances = maps.map(
-      (map) => map.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules[id]!.default,
+    const instances = graphs.map((a) =>
+      a.compiled!.resolvedAgent.tools.find((t) => t.name === "one__inst")!.execute!(
+        {},
+        {} as never,
+      ),
     );
     expect(new Set(instances).size).toBe(4);
-    const generatedMaps = (await readdir(join(app.appRoot, ".eve", "compile"))).filter((name) =>
-      /^authored-module-map-[a-f0-9]{64}\.mjs$/.test(name),
-    );
-    expect(generatedMaps).toHaveLength(1);
     await writeFile(
       join(app.appRoot, "node_modules/@acme/crm/extension/extension.mjs"),
-      "export default { instance: {}, revision: 2 };",
+      "export default { instance: { revision: 2 } };",
     );
-    const updated = await loadCompiledModuleMapFromAuthoredSource({
-      compiledArtifactsSource: source,
-    });
-    expect(updated.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules[id]!.default).toMatchObject({
-      revision: 2,
+    const updated = await loadAgent(join(app.appRoot, "agent"), {
+      appRoot: app.appRoot,
+      cacheBust: "g-updated",
     });
     expect(
-      (await readdir(join(app.appRoot, ".eve", "compile"))).filter((name) =>
-        /^authored-module-map-[a-f0-9]{64}\.mjs$/.test(name),
+      updated.compiled!.resolvedAgent.tools.find((t) => t.name === "one__inst")!.execute!(
+        {},
+        {} as never,
       ),
-    ).toHaveLength(2);
+    ).toMatchObject({ revision: 2 });
   });
 
   it("isolates configured built-in extension mounts", async () => {
@@ -236,7 +237,7 @@ describe("mounted extension via authored-source loader", () => {
           'import code from "eve/extensions/code"; export default code({ vercel: { connector: "vercel/two" } });',
       },
     });
-    const { manifest, moduleMap } = await compileRuntimeGraph(app.appRoot);
+    const { graph, hostMetadata } = await compileRuntimeGraph(app.appRoot);
     const exp = Math.floor(Date.now() / 1000) + 3600;
     vi.stubEnv(
       "VERCEL_OIDC_TOKEN",
@@ -245,24 +246,22 @@ describe("mounted extension via authored-source loader", () => {
     vi.stubEnv("VERCEL_OIDC_TOKEN_FILE", "");
     vi.stubGlobal("fetch", () => Promise.reject(new Error("offline")));
     try {
-      const authenticate = (map: typeof moduleMap, mount: string) => {
-        const hook = compiledOf(manifest, "hook").find(
+      const authenticate = (g: ResolvedAgentGraphBundle, mount: string) => {
+        const hook = declared(g.root.agent, "hook").find(
           (entry) => entry.slug === `${mount}__authenticate`,
         )!;
-        const definition = map.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules[hook.sourceId]!
-          .default as {
-          events: Record<string, (event: unknown, ctx: object) => Promise<void>>;
-        };
-        return definition.events["turn.started"]!({}, { getSandbox: async () => ({}) });
+        const handler = hook.events["turn.started"] as (
+          event: unknown,
+          ctx: object,
+        ) => Promise<void>;
+        return handler({}, { getSandbox: async () => ({}) });
       };
-      const second = await loadCompiledModuleMapFromAuthoredSource({
-        compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
-      });
-      for (const map of [moduleMap, second]) {
-        await expect(authenticate(map, "one")).rejects.toThrow(
+      const second = await loadGeneratedGraph(app.appRoot, graph, hostMetadata, "built-in-mounts");
+      for (const g of [graph, second]) {
+        await expect(authenticate(g, "one")).rejects.toThrow(
           'Connect token request failed for "vercel/one": offline',
         );
-        await expect(authenticate(map, "two")).rejects.toThrow(
+        await expect(authenticate(g, "two")).rejects.toThrow(
           'Connect token request failed for "vercel/two": offline',
         );
       }
@@ -295,42 +294,30 @@ describe("mounted extension via authored-source loader", () => {
         ].join("\n"),
       },
     });
-    const { manifest, moduleMap } = await compileRuntimeGraph(app.appRoot);
-    const execute = (map: typeof moduleMap, mount: string) => {
-      const tool = manifest.tools.find((entry) => entry.name === `${mount}__count`)!;
-      return (
-        map.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules[tool.sourceId]!.default as {
-          execute: () => number;
-        }
-      ).execute();
-    };
+    const { graph, hostMetadata } = await compileRuntimeGraph(app.appRoot);
+    const execute = (g: ResolvedAgentGraphBundle, mount: string) =>
+      g.root.agent.tools.find((entry) => entry.name === `${mount}__count`)!.execute!(
+        {},
+        {} as never,
+      ) as number;
     const ctx = new ContextContainer();
     contextStorage.run(ctx, () => {
-      expect(execute(moduleMap, "one")).toBe(1);
-      expect(execute(moduleMap, "one")).toBe(2);
-      expect(execute(moduleMap, "two")).toBe(1);
+      expect(execute(graph, "one")).toBe(1);
+      expect(execute(graph, "one")).toBe(2);
+      expect(execute(graph, "two")).toBe(1);
     });
     const saved = serializeContext(ctx);
     expect(Object.keys(saved).filter((name) => name.startsWith("eve:mount.v1:"))).toHaveLength(2);
     const restored = await deserializeContext(saved);
     contextStorage.run(restored, () => {
-      expect(execute(moduleMap, "one")).toBe(3);
-      expect(execute(moduleMap, "two")).toBe(2);
+      expect(execute(graph, "one")).toBe(3);
+      expect(execute(graph, "two")).toBe(2);
     });
 
-    const moduleMapPath = join(app.appRoot, ".eve", "compile", "state-map.mjs");
-    const { code } = await bundleAuthoredModuleMapForGeneration({
-      appRoot: app.appRoot,
-      manifest,
-      moduleMapPath,
-    });
-    await writeFile(moduleMapPath, code);
-    const generated = (await import(`${moduleMapPath}?test=mount-state`)) as {
-      default: typeof moduleMap;
-    };
+    const generated = await loadGeneratedGraph(app.appRoot, graph, hostMetadata, "mount-state");
     contextStorage.run(restored, () => {
-      expect(execute(generated.default, "one")).toBe(4);
-      expect(execute(generated.default, "two")).toBe(3);
+      expect(execute(generated, "one")).toBe(4);
+      expect(execute(generated, "two")).toBe(3);
     });
   });
 
@@ -399,50 +386,28 @@ describe("mounted extension via authored-source loader", () => {
           'import ext from "@acme/crm"; export default { description: "Check instance", inputSchema: {}, execute: () => ext.instance };',
       },
     });
-    const { manifest, moduleMap } = await compileRuntimeGraph(app.appRoot);
-    const fallbackModules = moduleMap.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules;
-    const fallbackMounts = manifest.extensionMounts.map(
-      (mount) => (fallbackModules[mount.mountSourceId]!.default as { instance: object }).instance,
+    const { graph, hostMetadata } = await compileRuntimeGraph(app.appRoot);
+    const oneInstance = graph.root.agent.tools.find((entry) => entry.name === "one__check")!
+      .execute!({}, {} as never);
+    const twoInstance = graph.root.agent.tools.find((entry) => entry.name === "two__check")!
+      .execute!({}, {} as never);
+    expect(oneInstance).not.toBe(twoInstance);
+    expect(oneInstance).toEqual({ value: "nested-value" });
+
+    const generated = await loadGeneratedGraph(
+      app.appRoot,
+      graph,
+      hostMetadata,
+      "mount-instances",
+      true,
     );
-    expect(fallbackMounts[0]).not.toBe(fallbackMounts[1]);
-    expect(fallbackMounts[0]).toEqual({ value: "nested-value" });
-    const nextGraph = await loadCompiledModuleMapFromAuthoredSource({
-      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
-    });
-    const nextModules = nextGraph.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules;
-    expect(
-      (nextModules[manifest.extensionMounts[0]!.mountSourceId]!.default as { instance: object })
-        .instance,
-    ).not.toBe(fallbackMounts[0]);
-    for (const [index, mount] of manifest.extensionMounts.entries()) {
-      const tool = manifest.tools.find((entry) => entry.name === `${mount.namespace}__check`)!;
-      expect((fallbackModules[tool.sourceId]!.default as { execute: () => object }).execute()).toBe(
-        fallbackMounts[index],
-      );
-    }
-    const moduleMapPath = join(app.appRoot, ".eve", "compile", "mount-map.mjs");
-    const { code } = await bundleAuthoredModuleMapForGeneration({
-      appRoot: app.appRoot,
-      manifest,
-      moduleMapPath,
-      resolveExternalPaths: true,
-    });
-    await mkdir(join(app.appRoot, ".eve", "compile"), { recursive: true });
-    await writeFile(moduleMapPath, code);
-    const map = (await import(`${moduleMapPath}?test=mount-instances`)) as {
-      default: { nodes: Record<string, { modules: Record<string, Record<string, unknown>> }> };
-    };
-    const modules = map.default.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules;
-    const mounts = manifest.extensionMounts;
-    const instances = mounts.map(
-      (mount) => (modules[mount.mountSourceId]!.default as { instance: object }).instance,
-    );
-    expect(instances[0]).not.toBe(instances[1]);
-    for (const [index, mount] of mounts.entries()) {
-      const tool = manifest.tools.find((entry) => entry.name === `${mount.namespace}__check`)!;
-      const definition = modules[tool.sourceId]!.default as { execute: () => object };
-      expect(definition.execute()).toBe(instances[index]);
-    }
+    const genOne = generated.root.agent.tools.find((entry) => entry.name === "one__check")!
+      .execute!({}, {} as never);
+    const genTwo = generated.root.agent.tools.find((entry) => entry.name === "two__check")!
+      .execute!({}, {} as never);
+    expect(genOne).not.toBe(genTwo);
+    expect(genOne).not.toBe(oneInstance);
+    expect(genOne).toEqual({ value: "nested-value" });
   });
   it("binds mounted config so a composed tool reads it", async () => {
     const app = await createAppRoot("eve-mounted-extension-authored-source-", {
@@ -567,16 +532,12 @@ describe("mounted extension schedule collections", () => {
       },
     });
 
-    const { graph, manifest } = await compileRuntimeGraph(app.appRoot);
+    const { graph } = await compileRuntimeGraph(app.appRoot);
     expect(
-      manifest.scheduleCollections.map(({ logicalPath, name }) => [logicalPath, name]),
+      declared(graph.root.agent, "schedules").map(({ logicalPath, name }) => [logicalPath, name]),
     ).toEqual([
       ["schedules/crm__requests.mjs", "crm__requests"],
       ["schedules/crm__workflows.mjs", "crm-workflows"],
-    ]);
-    expect(declared(graph.root.agent, "schedules").map(({ name }) => name)).toEqual([
-      "crm__requests",
-      "crm-workflows",
     ]);
 
     await writeFile(
@@ -801,13 +762,16 @@ describe("mounted extension via directory form with override", () => {
       },
     });
 
-    await compileAgent({ startPath: app.appRoot });
-    const manifest = await loadCompiledManifest({
-      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
-    });
+    const { graph, hostMetadata } = await compileAgent({ startPath: app.appRoot });
 
-    expect(manifest.subagents).toHaveLength(0);
-    expect(manifest.remoteAgents).toMatchObject([
+    expect(graph.nodesByNodeId.size).toBe(1);
+    expect(
+      [...graph.root.subagentRegistry.subagentsByName.values()].map((s) => ({
+        name: s.definition.name,
+        owner: hostMetadata.nodes.__root__?.bindings[s.definition.sourceId]?.owner,
+        url: s.definition.kind === "remote" ? s.definition.url : undefined,
+      })),
+    ).toMatchObject([
       {
         name: "crm__alerts",
         owner: { kind: "application" },
@@ -896,36 +860,28 @@ describe("nested extension mounts", () => {
       },
     });
 
-    const { manifest, moduleMap } = await compileRuntimeGraph(app.appRoot);
-    const moduleMapPath = join(app.appRoot, ".eve", "compile", "nested-map.mjs");
-    const { code } = await bundleAuthoredModuleMapForGeneration({
-      appRoot: app.appRoot,
-      manifest,
-      moduleMapPath,
-    });
-    await writeFile(moduleMapPath, code);
-    const generated = (await import(`${moduleMapPath}?test=nested-config`)) as {
-      default: typeof moduleMap;
-    };
+    const { graph, hostMetadata } = await compileRuntimeGraph(app.appRoot);
+    const generated = await loadGeneratedGraph(app.appRoot, graph, hostMetadata, "nested-config");
     for (const [mount, label] of [
       ["outer", "from-outer"],
       ["second", "from-second"],
     ] as const) {
-      const helper = manifest.subagents.find((node) => node.name === `${mount}__helper`)!;
-      const deep = manifest.subagents.find(
-        (node) => node.name === "inner__deep" && node.parentNodeId === helper.nodeId,
-      )!;
-      for (const [node, toolName, expected] of [
-        [helper, "inner__label", label],
-        [deep, "leaf__leaf_label", `${label}/leaf`],
+      const helperSub = graph.root.subagentRegistry.subagentsByName.get(`${mount}__helper`)!;
+      const helperNode = graph.nodesByNodeId.get(helperSub.definition.nodeId)!;
+      const deepSub = helperNode.subagentRegistry.subagentsByName.get("inner__deep")!;
+      for (const [nodeId, toolName, expected] of [
+        [helperSub.definition.nodeId, "inner__label", label],
+        [deepSub.definition.nodeId, "leaf__leaf_label", `${label}/leaf`],
       ] as const) {
-        const tool = node.agent.tools.find((entry) => entry.name === toolName)!;
+        const tool = graph.nodesByNodeId
+          .get(nodeId)!
+          .agent.tools.find((entry) => entry.name === toolName)!;
         expect(tool.description).toBe(expected);
-        for (const map of [moduleMap, generated.default]) {
-          const definition = map.nodes[node.nodeId]!.modules[tool.sourceId]!.default as {
-            execute: () => string;
-          };
-          expect(definition.execute()).toBe(expected);
+        for (const g of [graph, generated]) {
+          const t = g.nodesByNodeId
+            .get(nodeId)!
+            .agent.tools.find((entry) => entry.name === toolName)!;
+          expect(t.execute!({}, {} as never)).toBe(expected);
         }
       }
     }
@@ -973,28 +929,32 @@ describe("mounted extension subagent resources", () => {
       },
     });
 
-    const { paths } = await compileAgent({ startPath: app.appRoot });
-    const manifest = await loadCompiledManifest({
-      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
-    });
+    const { graph, hostMetadata, paths } = await compileAgent({ startPath: app.appRoot });
 
-    const rootReviewer = manifest.subagents.find(
-      (entry) => entry.name === "crm__reviewer" && entry.parentNodeId === "__root__",
+    const rootReviewer = graph.root.subagentRegistry.subagentsByName.get("crm__reviewer");
+    const research = graph.root.subagentRegistry.subagentsByName.get("research");
+    const researchNode = research ? graph.nodesByNodeId.get(research.definition.nodeId) : undefined;
+    const researchReviewer = researchNode?.subagentRegistry.subagentsByName.get("crm__reviewer");
+    expect(hostMetadata.nodes.__root__?.extensionMounts[0]?.mountId).toBe("extensions/crm");
+    expect(hostMetadata.nodes[research!.definition.nodeId]?.extensionMounts[0]?.mountId).toBe(
+      "subagents/research/extensions/crm",
     );
-    const research = manifest.subagents.find((entry) => entry.name === "research");
-    const researchReviewer = manifest.subagents.find(
-      (entry) => entry.parentNodeId === research?.nodeId && entry.name === "crm__reviewer",
-    );
-    expect(manifest.extensionMounts[0]?.mountId).toBe("extensions/crm");
-    expect(research?.agent.extensionMounts[0]?.mountId).toBe("subagents/research/extensions/crm");
-    expect(rootReviewer?.owner).toMatchObject({ mountId: "extensions/crm" });
-    expect(researchReviewer?.owner).toMatchObject({ mountId: "subagents/research/extensions/crm" });
-    expect(rootReviewer?.agent.bindings["tools/review.mjs"]?.owner).toMatchObject({
+    expect(
+      hostMetadata.subagents.find((s) => s.nodeId === rootReviewer!.definition.nodeId)?.owner,
+    ).toMatchObject({ mountId: "extensions/crm" });
+    expect(
+      hostMetadata.subagents.find((s) => s.nodeId === researchReviewer!.definition.nodeId)?.owner,
+    ).toMatchObject({
+      mountId: "subagents/research/extensions/crm",
+    });
+    expect(
+      hostMetadata.nodes[rootReviewer!.definition.nodeId]?.bindings["tools/review.mjs"]?.owner,
+    ).toMatchObject({
       mountId: "extensions/crm",
     });
-    const subagent = rootReviewer;
-    expect(subagent?.nodeId).toContain(":");
-    const logicalPath = subagent?.agent.workspaceResourceRoot.logicalPath ?? "";
+    const reviewerNode = graph.nodesByNodeId.get(rootReviewer!.definition.nodeId);
+    expect(rootReviewer?.definition.nodeId).toContain(":");
+    const logicalPath = reviewerNode?.agent.workspaceResourceRoot.logicalPath ?? "";
     const [resourcesDirectory, nodeDirectory, ...nested] = logicalPath.split("/");
     expect(resourcesDirectory).toBe("workspace-resources");
     expect(nested).toEqual([]);
@@ -1040,16 +1000,14 @@ describe("mounted extension subagent resources", () => {
       },
     });
 
-    const { manifest, moduleMap } = await compileRuntimeGraph(app.appRoot);
-    const tool = manifest.tools.find((entry) => entry.name === "lazy_external")!;
-    const definition = moduleMap.nodes[ROOT_COMPILED_AGENT_NODE_ID]?.modules[tool.sourceId]
-      ?.default as { execute(input: { mode?: string }): Promise<unknown> };
+    const { graph } = await compileRuntimeGraph(app.appRoot);
+    const tool = graph.root.agent.tools.find((entry) => entry.name === "lazy_external")!;
 
-    await expect(definition.execute({})).resolves.toBe("deferred");
-    await expect(definition.execute({ mode: "dynamic" })).rejects.toThrow(
+    await expect(tool.execute!({}, {} as never)).resolves.toBe("deferred");
+    await expect(tool.execute!({ mode: "dynamic" }, {} as never)).rejects.toThrow(
       "throwing-cjs must not be eagerly evaluated",
     );
-    await expect(definition.execute({ mode: "require" })).rejects.toThrow(
+    await expect(tool.execute!({ mode: "require" }, {} as never)).rejects.toThrow(
       "throwing-cjs must not be eagerly evaluated",
     );
   });

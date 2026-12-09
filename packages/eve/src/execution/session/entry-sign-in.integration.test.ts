@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 
 import type { Approval } from "#approval/definition.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
 import {
   ConnectionAuthorizationFailedError,
   ConnectionAuthorizationRequiredError,
@@ -468,15 +467,6 @@ async function createWeatherAuthRuntime(
   });
   const tools = [weatherTool("get_weather"), weatherTool("get_forecast")];
   const runtime = await createTestRuntime({ agent: { name: agentName }, tools });
-  for (const tool of tools) {
-    const manifestTool = runtime.manifest.tools.find((entry) => entry.name === tool.name);
-    if (manifestTool === undefined) {
-      throw new Error(`Expected ${tool.name} to be present in the test manifest.`);
-    }
-    runtime.moduleMap.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules[manifestTool.sourceId] = {
-      default: { approval: tool.approval, execute: tool.execute },
-    };
-  }
   return {
     completeCalls: () => completeCalls,
     executions: () => executions,

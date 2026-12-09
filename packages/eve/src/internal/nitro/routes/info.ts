@@ -8,7 +8,7 @@ import { resolveGatewayModelCredential } from "#internal/model-auth/gateway-cred
 import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
 import { hasEnvValue } from "#internal/resolve-model-endpoint-status.js";
 import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
-import { loadAgentInfoManifestData } from "#internal/nitro/routes/agent-info/load-agent-info-data.js";
+import { loadAgentInfoData } from "#internal/nitro/routes/agent-info/load-agent-info-data.js";
 import type { GatewayCredentialPresence } from "#internal/resolve-model-endpoint-status.js";
 import {
   resolveNitroCompiledArtifactsSource,
@@ -16,16 +16,19 @@ import {
 } from "#internal/nitro/routes/runtime-artifacts.js";
 import { getDefaultCodexTokenBroker } from "#public/models/openai/chatgpt/token-broker.js";
 import type { ModelRouting } from "#shared/agent-definition.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { isChatGptModelRouting } from "#shared/chatgpt-model.js";
 
 export async function createAgentInfoPayload(input: NitroArtifactsConfig) {
-  const data = await loadAgentInfoManifestData({
+  const data = await loadAgentInfoData({
     compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input),
   });
 
+  const rootConfig = data.graph.root.agent.config;
   const routing =
-    data.manifest.config.dynamicModel === undefined
-      ? data.manifest.config.model.routing
+    rootConfig?.dynamicModel === undefined
+      ? (data.hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]?.modelRouting ??
+        rootConfig?.modelRouting)
       : undefined;
   const baseOptions = {
     mode: input.kind,

@@ -689,7 +689,7 @@ async function runSessionStepBody(
     const capabilities = ctx.get(CapabilitiesKey);
     const nodeTools = createNodeHarnessTools({ node: effectiveNode });
     const resolveModel = createRuntimeModelResolver({
-      moduleMap: bundle.moduleMap,
+      graph: bundle.graph,
       nodeId: bundle.nodeId,
     });
     const typedAnswers = !hasDelegatedSessionContext(input.serializedContext);

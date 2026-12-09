@@ -51,8 +51,6 @@ describe("sandbox prepared artifacts", () => {
 
     await withBundledCompiledArtifacts(
       {
-        manifest: {} as never,
-        moduleMap: {} as never,
         sandboxPreparedArtifacts,
       },
       async () => {

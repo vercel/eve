@@ -244,7 +244,7 @@ async function buildRouteArgs(input: {
   const inProcessSource = inProcessGraph?.getAgent().compiled?.compiledArtifactsSource;
   const hasPureMemorySkills =
     inProcessSource?.kind === "memory" &&
-    inProcessSource.manifest.workspaceResourceRoot.contentHash === undefined;
+    inProcessSource.graph.root.agent.workspaceResourceRoot.contentHash === undefined;
   const agent = hasPureMemorySkills
     ? createResolvedAgentDescriptionRouteArgs(() => {
         const current = inProcessGraph!.getAgent();

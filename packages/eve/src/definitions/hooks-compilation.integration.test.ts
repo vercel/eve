@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildAgentGraph } from "#agent-graph/build.js";
-import { compiledOf } from "#compiler/manifest.js";
+import { buildAgentGraph } from "#compiler/build-agent-graph.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { buildMemoryAgentProject } from "#internal/testing/memory-agent-source.js";
 import { declared } from "#runtime/types.js";
@@ -28,17 +27,6 @@ describe("authored hooks end-to-end", () => {
         model: "openai/gpt-5.4",
       },
     });
-    const manifest =
-      graph.compiledArtifactsSource.kind === "memory"
-        ? graph.compiledArtifactsSource.manifest
-        : undefined;
-
-    expect(
-      compiledOf(manifest!, "hook")
-        .map((entry) => entry.slug)
-        .sort(),
-    ).toEqual(["audit", "metrics"]);
-
     const hooks = Object.fromEntries(
       declared(graph.root.agent, "hook").map((hook) => [
         hook.slug,
@@ -90,16 +78,6 @@ describe("authored hooks end-to-end", () => {
         },
       },
     });
-    const manifest =
-      graph.compiledArtifactsSource.kind === "memory"
-        ? graph.compiledArtifactsSource.manifest
-        : undefined;
-
-    expect(compiledOf(manifest!, "hook").map((entry) => entry.slug)).toEqual(["audit"]);
-    expect(compiledOf(manifest!.subagents[0]!.agent, "hook").map((entry) => entry.slug)).toEqual([
-      "subagent-only",
-    ]);
-
     const subagentNode = graph.nodesByNodeId.get("subagents/researcher");
     if (subagentNode === undefined) throw new Error("expected the researcher node");
 

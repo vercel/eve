@@ -2,12 +2,12 @@ import {
   createCompiledBindingNamespaceLoader,
   type CompiledBindingNamespaceLoader,
 } from "#compiler/load-binding-namespace.js";
-import type { CompiledAgentDefinition } from "#compiler/manifest.js";
 import type {
   AgentModuleBinding,
   CompiledModuleBinding,
   ProgrammaticModuleNamespace,
 } from "#compiler/source-graph.js";
+import type { ResolvedAgentDefinition } from "#runtime/types.js";
 
 export class NodeModuleEvaluationContext {
   #bindings: Readonly<Record<string, AgentModuleBinding>> = {};
@@ -39,6 +39,10 @@ export class NodeModuleEvaluationContext {
     this.#bindings = bindings;
   }
 
+  markCompileLoad(sourceId: string): void {
+    this.#compileLoads.add(sourceId);
+  }
+
   requireRuntimeEntry(sourceId: string): void {
     this.#runtimeRoots.add(sourceId);
   }
@@ -65,16 +69,17 @@ export class NodeModuleEvaluationContext {
 }
 
 export function markConfigRuntimeEntries(
-  config: CompiledAgentDefinition,
+  config: ResolvedAgentDefinition,
   evaluation: NodeModuleEvaluationContext,
 ): void {
   const sources = [
     config.dynamicModel,
     config.model?.source,
     config.compaction?.model?.source,
-    config.limits?.sessionUsage === true ||
-    config.experimental?.compaction === true ||
-    config.approval === true
+    typeof config.limits?.sessionUsage === "function" ||
+    config.approval !== undefined ||
+    config.experimental?.compaction !== undefined ||
+    config.experimental?.harness !== undefined
       ? config.source
       : undefined,
   ];

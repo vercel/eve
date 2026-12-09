@@ -1,5 +1,8 @@
-import type { CompiledChannelRoutePlan } from "#compiler/manifest.js";
-import type { CompiledModuleMap } from "#compiler/module-map.js";
+import type {
+  ChannelRoutePlan,
+  ExtensionMountMetadata,
+  HostBuildMetadata,
+} from "#compiler/host-metadata.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import { createResolvedRuntimeTurnAgent, type RuntimeTurnAgent } from "#runtime/agent/bootstrap.js";
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
@@ -21,7 +24,9 @@ import type {
 import type { WorkspaceRuntimeSpec } from "#runtime/workspace/types.js";
 import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 
-export const ROOT_RUNTIME_AGENT_NODE_ID = "__root__";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
+
+export { ROOT_RUNTIME_AGENT_NODE_ID };
 
 export interface ResolvedRuntimeAgentNode {
   readonly agent: ResolvedAgent;
@@ -42,11 +47,12 @@ export interface ResolvedAgentGraphBundle {
 export interface AgentGraph extends ResolvedAgentGraphBundle {
   readonly adapterRegistry: RuntimeAdapterRegistry;
   readonly appRoot: string;
-  readonly channelRoutes?: CompiledChannelRoutePlan;
+  readonly channelRoutes?: ChannelRoutePlan;
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly extensionMounts?: readonly ExtensionMountMetadata[];
+  readonly hostMetadata?: HostBuildMetadata;
   readonly id: string;
   readonly modelMetadata: () => Promise<ModelMetadata>;
-  readonly moduleMap?: CompiledModuleMap;
   readonly prepareSandboxes?: () => Promise<void>;
   readonly sandboxPreparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
 }
@@ -56,9 +62,10 @@ export interface AgentNodeBundle {
   readonly agentGraph?: AgentGraph;
   readonly appRoot?: string;
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly extensionMounts?: readonly ExtensionMountMetadata[];
   readonly graph: ResolvedAgentGraphBundle;
+  readonly hostMetadata?: HostBuildMetadata;
   readonly modelMetadata: () => Promise<ModelMetadata>;
-  readonly moduleMap?: CompiledModuleMap;
   readonly node?: ResolvedRuntimeAgentNode;
   readonly nodeId?: string;
   readonly prepareSandboxes?: () => Promise<void>;
@@ -90,9 +97,10 @@ export function createAgentNodeBundle(
     agentGraph: graph,
     appRoot: graph.appRoot,
     compiledArtifactsSource: graph.compiledArtifactsSource,
+    ...(graph.extensionMounts !== undefined && { extensionMounts: graph.extensionMounts }),
     graph: { nodesByNodeId: graph.nodesByNodeId, root: node },
+    ...(graph.hostMetadata !== undefined && { hostMetadata: graph.hostMetadata }),
     modelMetadata: graph.modelMetadata,
-    ...(graph.moduleMap !== undefined && { moduleMap: graph.moduleMap }),
     node,
     ...(nodeId !== ROOT_RUNTIME_AGENT_NODE_ID && { nodeId }),
     ...(graph.prepareSandboxes !== undefined && { prepareSandboxes: graph.prepareSandboxes }),

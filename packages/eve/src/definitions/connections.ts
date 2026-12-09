@@ -5,7 +5,7 @@ import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
 import { CONNECTION_SLUG_PATTERN } from "#discover/grammar.js";
 import { readStampedConnectionProtocol } from "#public/definitions/connections/protocol.js";
 import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
-import { resolveDynamicConnectionValue } from "#runtime/resolve-connection.js";
+import { resolveDynamicConnectionValue } from "#runtime/resolve-resources.js";
 import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
 import type { ResolvedConnectionDefinition, ResolvedDynamicDefinition } from "#runtime/types.js";
 import type { JsonObject } from "#shared/json.js";

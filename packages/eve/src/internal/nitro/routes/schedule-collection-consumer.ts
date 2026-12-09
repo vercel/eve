@@ -22,7 +22,6 @@ import {
   readVercelScheduleClientOptions,
   VERCEL_SCHEDULES_CLIENT_HEADERS,
 } from "#public/schedules/providers/vercel.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import { dispatchScheduledOccurrence } from "#runtime/schedules/dispatch-occurrence.js";
 import {
@@ -54,13 +53,11 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
       const overrideBundle = inProcess?.getAgent().compiled;
       const source =
         overrideBundle?.compiledArtifactsSource ?? resolveNitroCompiledArtifactsSource(config);
-      const [bundle, manifest] = await Promise.all([
+      const bundle =
         overrideBundle !== undefined
-          ? Promise.resolve(overrideBundle)
-          : getCompiledRuntimeAgentBundle({ compiledArtifactsSource: source }),
-        loadCompiledManifest({ compiledArtifactsSource: source }),
-      ]);
-      if (manifest.config.name !== application)
+          ? overrideBundle
+          : await getCompiledRuntimeAgentBundle({ compiledArtifactsSource: source });
+      if (bundle.resolvedAgent.config?.name !== application)
         throw new PermanentScheduleMessageError("Schedule application does not match this agent.");
       if (
         !queue.namespace.startsWith("eve-") ||
@@ -70,7 +67,6 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
       let definition: DynamicSchedulesDefinition<unknown>;
       try {
         definition = await loadScheduleCollectionDefinition(bundle, collection, {
-          manifest,
           providerKind: "vercel",
         });
       } catch (error) {

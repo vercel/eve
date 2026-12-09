@@ -1,6 +1,4 @@
-import { pathToFileURL } from "node:url";
-
-import type { CompiledModuleMap } from "#compiler/module-map.js";
+import type { HostBuildMetadata } from "#compiler/host-metadata.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
@@ -12,16 +10,17 @@ import {
   collectResolvedChannels,
   getResolvedRuntimeAgentNode,
   type AgentNodeBundle,
+  type ResolvedAgentGraphBundle,
 } from "#runtime/graph.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
+import {
+  loadBundledAgentEntry,
+  readBundledCompiledArtifacts,
+} from "#runtime/loaders/bundled-artifacts.js";
 import { loadModelMetadata } from "#runtime/loaders/model-metadata.js";
-import { loadCompiledModuleMap } from "#runtime/loaders/module-map.js";
-import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
 import { getActiveRuntimeSession } from "#runtime/sessions/runtime-session.js";
 
 export interface CompiledRuntimeAgentBundle extends AgentNodeBundle {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
-  readonly moduleMap: CompiledModuleMap;
 }
 
 const isCacheDisabled = process.env.EVE_DISABLE_AGENT_CACHE === "1";
@@ -30,25 +29,34 @@ const nodeBundlesByFullBundle = new WeakMap<
   Map<string, CompiledRuntimeAgentBundle>
 >();
 
+async function loadGraphAndMetadata(source: RuntimeCompiledArtifactsSource): Promise<{
+  readonly graph: ResolvedAgentGraphBundle;
+  readonly hostMetadata: HostBuildMetadata;
+}> {
+  if (source.kind === "memory") {
+    return { graph: source.graph, hostMetadata: source.hostMetadata };
+  }
+  if (source.kind === "bundled") {
+    const bundled = readBundledCompiledArtifacts();
+    if (bundled?.graph !== undefined && bundled.hostMetadata !== undefined) {
+      return { graph: bundled.graph, hostMetadata: bundled.hostMetadata };
+    }
+  }
+  const entry = await loadBundledAgentEntry({ compiledArtifactsSource: source });
+  return { graph: await entry.buildGraph(), hostMetadata: entry.hostMetadata };
+}
+
 async function loadFullBundle(
   source: RuntimeCompiledArtifactsSource,
 ): Promise<CompiledRuntimeAgentBundle> {
-  const [manifest, moduleMap] = await Promise.all([
-    loadCompiledManifest({ compiledArtifactsSource: source }),
-    source.kind === "disk" && source.moduleMapLoaderPath !== undefined
-      ? (
-          (await import(
-            pathToFileURL(source.moduleMapLoaderPath).href
-          )) as typeof import("#internal/authored-module-map-loader.js")
-        ).loadCompiledModuleMapFromAuthoredSource({ compiledArtifactsSource: source })
-      : loadCompiledModuleMap({ compiledArtifactsSource: source }),
-  ]);
-  const graph = await resolveRuntimeAgentGraph({ manifest, moduleMap });
+  const { graph, hostMetadata } = await loadGraphAndMetadata(source);
   let modelMetadata: Promise<ModelMetadata> | undefined;
   return {
     adapterRegistry: createRuntimeAdapterRegistry({ channels: collectResolvedChannels(graph) }),
     compiledArtifactsSource: source,
+    extensionMounts: hostMetadata.extensionMounts,
     graph,
+    hostMetadata,
     modelMetadata: () => {
       modelMetadata ??= loadModelMetadata(source).catch((error: unknown) => {
         modelMetadata = undefined;
@@ -56,7 +64,6 @@ async function loadFullBundle(
       });
       return modelMetadata;
     },
-    moduleMap,
     resolvedAgent: graph.root.agent,
     subagentRegistry: graph.root.subagentRegistry,
     toolRegistry: graph.root.toolRegistry,
