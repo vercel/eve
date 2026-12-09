@@ -54,4 +54,5 @@ export {
   type AgentSessionOptions,
   type WorkflowAgentMetadata,
 } from "#tools/workflow-definition.js";
+export { AgentSessionEndedError } from "#tools/agent-session-ended-error.js";
 export type { ToolQuestion, ToolAskOptions, ToolAnswer } from "#tools/definition.js";

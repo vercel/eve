@@ -18,6 +18,7 @@ import type { WorkflowToolRunContext } from "#hosts/workflow/tools/ask.js";
 import type { RuntimeSubagentResult } from "#shared/action-types.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";
+import { AgentSessionEndedError } from "#tools/agent-session-ended-error.js";
 import { normalizeRequestedOutputSchema } from "#subagents/invocation.js";
 import { serializeOutputSchema } from "#tools/schema-emission.js";
 import type {
@@ -39,10 +40,20 @@ export function createAgentSessions(
   usage: RunUsageTally,
 ): {
   readonly close: () => Promise<void>;
+  readonly markEnded: (sessionKey: string) => boolean;
   readonly open: (name: string, options?: AgentSessionOptions) => AgentSession;
 } {
   const sessions: OpenedAgentSession[] = [];
   const instances: RunAgentSession[] = [];
+  const ended = new Set<string>();
+  const handlesByKey = new Map<string, RunAgentSession>();
+  const markEnded = (sessionKey: string): boolean => {
+    ended.add(sessionKey);
+    const session = handlesByKey.get(sessionKey);
+    if (session === undefined) return false;
+    session.markEnded();
+    return true;
+  };
   let handles = 0;
   return {
     open: (name, options = {}) => {
@@ -51,14 +62,26 @@ export function createAgentSessions(
       }
       const key = `${run.from.runId}:${String(handles)}`;
       handles += 1;
-      const instance = new RunAgentSession({ key, name, options, run, sessions, usage });
+      const instance = new RunAgentSession({
+        key,
+        name,
+        onEnded: () => markEnded(key),
+        options,
+        run,
+        sessions,
+        usage,
+      });
       instances.push(instance);
+      handlesByKey.set(key, instance);
+      if (ended.has(key)) instance.markEnded();
       return instance;
     },
+    markEnded,
     close: async () => {
       await Promise.all(instances.map((instance) => instance.disposeHooks()));
-      if (sessions.length === 0) return;
-      await run.host.agentSessions.end({ sessions });
+      const open = sessions.filter((opened) => !ended.has(opened.key));
+      if (open.length === 0) return;
+      await run.host.agentSessions.end({ sessions: open });
     },
   };
 }
@@ -76,10 +99,12 @@ interface AwaitedReply {
 class RunAgentSession implements AgentSession {
   readonly #key: string;
   readonly #name: string;
+  readonly #onEnded: () => void;
   readonly #options: AgentSessionOptions;
   readonly #run: WorkflowToolRunContext;
   readonly #sessions: OpenedAgentSession[];
   readonly #usage: RunUsageTally;
+  #ended = false;
   #opened: Promise<OpenedAgentSession> | undefined;
   #opener: WorkflowToolRunContext["from"] | undefined;
   readonly #awaited: AwaitedReply[] = [];
@@ -94,6 +119,7 @@ class RunAgentSession implements AgentSession {
   constructor(input: {
     readonly key: string;
     readonly name: string;
+    readonly onEnded: () => void;
     readonly options: AgentSessionOptions;
     readonly run: WorkflowToolRunContext;
     readonly sessions: OpenedAgentSession[];
@@ -101,10 +127,15 @@ class RunAgentSession implements AgentSession {
   }) {
     this.#key = input.key;
     this.#name = input.name;
+    this.#onEnded = input.onEnded;
     this.#options = input.options;
     this.#run = input.run;
     this.#sessions = input.sessions;
     this.#usage = input.usage;
+  }
+
+  markEnded(): void {
+    this.#ended = true;
   }
 
   async send<TOutput = unknown>(
@@ -248,7 +279,10 @@ class RunAgentSession implements AgentSession {
           if (result.origin === "child" && result.replyId !== expectedReplyId) {
             continue;
           }
-          if (result.origin === "child") this.#usage.record(result.outcome.usageDelta);
+          if (result.origin === "child") {
+            this.#usage.record(result.outcome.usageDelta);
+            if (result.outcome.kind === "terminal") this.#onEnded();
+          }
           return { kind: "ended", result: toAgentMessageResult(result, expectsData) };
         }
       }
@@ -301,7 +335,10 @@ class RunAgentSession implements AgentSession {
           (candidate): candidate is RuntimeSubagentResult => candidate.kind === "subagent-result",
         );
         if (result !== undefined) {
-          if (result.origin === "child") this.#usage.record(result.outcome.usageDelta);
+          if (result.origin === "child") {
+            this.#usage.record(result.outcome.usageDelta);
+            if (result.outcome.kind === "terminal") this.#onEnded();
+          }
           return { kind: "ended", result: toAgentMessageResult(result, expectsData) };
         }
       }
@@ -345,6 +382,11 @@ class RunAgentSession implements AgentSession {
       ({ receipt } = await opening);
     } else {
       const opened = await this.#opened;
+      if (this.#ended) {
+        throw new AgentSessionEndedError(
+          `Agent "${this.#name}" can no longer receive messages; its session ended.`,
+        );
+      }
       receipt = await this.#run.host.agentSessions.send({
         ...message,
         ...opened,
@@ -389,6 +431,7 @@ class RunAgentSession implements AgentSession {
         model: this.#options.model,
         name: this.#name,
         ...(this.#options.reasoning !== undefined && { reasoning: this.#options.reasoning }),
+        sessionEndedHook: this.#run.control,
         toolName: from.toolName,
       });
       opened = { address, context, key: this.#key };

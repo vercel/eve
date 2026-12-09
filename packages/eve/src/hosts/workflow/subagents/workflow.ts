@@ -1,10 +1,11 @@
-import type {
-  AgentMessageResult,
-  AgentSession,
-  AgentSessionOptions,
-  WorkflowServeCall,
-  WorkflowServeContext,
-  WorkflowServeReceive,
+import {
+  AgentSessionEndedError,
+  type AgentMessageResult,
+  type AgentSession,
+  type AgentSessionOptions,
+  type WorkflowServeCall,
+  type WorkflowServeContext,
+  type WorkflowServeReceive,
 } from "#public/tools/index.js";
 
 /** The model's input to an agent tool; eve adds the optional `taskId`. */
@@ -30,7 +31,7 @@ interface AgentTurn {
 export async function agentToolServeWorkflow(
   receive: WorkflowServeReceive<AgentToolInput>,
   ctx: WorkflowServeContext<string>,
-): Promise<never> {
+): Promise<string | undefined> {
   "use workflow";
 
   return await serveAgentTool(receive, ctx);
@@ -39,7 +40,7 @@ export async function agentToolServeWorkflow(
 export async function serveAgentTool(
   receive: WorkflowServeReceive<AgentToolInput>,
   ctx: WorkflowServeContext<string>,
-): Promise<never> {
+): Promise<string | undefined> {
   const agent = ctx.agent(ctx.toolName);
   return await serveAgentLoop(await receive(), receive, ctx, (call) => sendToAgent(agent, call));
 }
@@ -47,7 +48,7 @@ export async function serveAgentTool(
 export async function agentModelsServeWorkflow(
   receive: WorkflowServeReceive<AgentModelsToolInput>,
   ctx: WorkflowServeContext<string>,
-): Promise<never> {
+): Promise<string | undefined> {
   "use workflow";
 
   const first = await receive();
@@ -80,32 +81,66 @@ async function serveAgentLoop<TCall extends AgentToolCall>(
   first: TCall,
   receive: () => Promise<TCall>,
   ctx: WorkflowServeContext<string>,
-  send: (call: TCall) => AgentTurn,
-): Promise<never> {
-  let turn = send(first);
+  send: (call: TCall) => Promise<AgentTurn>,
+): Promise<string | undefined> {
+  let childEnded = false;
+  const sendUntilEnded = async (call: TCall): Promise<AgentTurn | undefined> => {
+    try {
+      return await send(call);
+    } catch (error) {
+      if (!AgentSessionEndedError.is(error)) throw error;
+      childEnded = true;
+      return undefined;
+    }
+  };
+  const opening = send(first);
   let next = receive();
+  let turn = await opening;
   for (;;) {
+    if (childEnded)
+      return await answerEveryCallWithTheFinalReply(await turn.result, next, receive, ctx);
     const event = await Promise.race([
       turn.result.then((result) => ({ kind: "result", result }) as const),
       next.then((call) => ({ call, kind: "call" }) as const),
     ]);
     if (event.kind === "call") {
       if (turn.signal.aborted) await turn.result.catch(() => undefined);
-      turn = send(event.call);
+      const sending = sendUntilEnded(event.call);
       next = receive();
+      turn = (await sending) ?? turn;
       continue;
     }
     if (!turn.signal.aborted) {
       const reply = turnReply(event.result, ctx.toolName);
+      if (event.result.sessionEnded) return reply;
       const following = receive();
       if (following !== next) {
-        turn = send(await next);
+        const sending = sendUntilEnded(await next);
         next = following;
+        turn = (await sending) ?? turn;
         continue;
       }
       ctx.reply(reply);
+    } else if (event.result.sessionEnded) {
+      return undefined;
     }
-    turn = send(await next);
+    const sending = sendUntilEnded(await next);
+    next = receive();
+    turn = (await sending) ?? turn;
+  }
+}
+
+async function answerEveryCallWithTheFinalReply<TCall extends AgentToolCall>(
+  result: AgentMessageResult,
+  next: Promise<TCall>,
+  receive: () => Promise<TCall>,
+  ctx: WorkflowServeContext<string>,
+): Promise<string> {
+  const reply = turnReply(result, ctx.toolName);
+  if (result.sessionEnded) return reply;
+  for (;;) {
+    ctx.reply(reply);
+    await next;
     next = receive();
   }
 }
@@ -125,9 +160,7 @@ function turnReply(result: AgentMessageResult, toolName: string): string {
   }
 }
 
-function sendToAgent(agent: AgentSession, call: AgentToolCall): AgentTurn {
-  const result = agent
-    .send(call.input.message, { signal: call.abortSignal })
-    .then((response) => response.result());
-  return { result, signal: call.abortSignal };
+async function sendToAgent(agent: AgentSession, call: AgentToolCall): Promise<AgentTurn> {
+  const response = await agent.send(call.input.message, { signal: call.abortSignal });
+  return { result: response.result(), signal: call.abortSignal };
 }

@@ -15,6 +15,8 @@ const response = await reviewer.send("Review the deployment plan for security ri
 const { data, reply, status } = await response.result();
 ```
 
+Once the child's session has ended, `send` rejects with `AgentSessionEndedError` from `eve/tools`; check for it with `AgentSessionEndedError.is(error)`.
+
 Set `model` to run a local child on a different AI Gateway model. Every message sent through the
 returned session uses it:
 
