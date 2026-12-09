@@ -7,7 +7,8 @@ import {
   type TypedToolCall,
 } from "ai";
 
-import type { ContextReader } from "#context/key.js";
+import { type ContextReader, resolveKey } from "#context/key.js";
+import { CHANNEL_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import { AgentSessionRuntimeOverridesKey, AuthKey, HistoryStateKey } from "#context/keys.js";
 import { harnessContext, partsOf, sectionsOf } from "#definitions/harness/context.js";
 import {
@@ -91,8 +92,7 @@ import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextRunId } from "#protocol/session-projection.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import { ChannelKey, compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
-import { declared } from "#runtime/types.js";
+import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import type { ScopedAuthorizationRequiredError } from "#shared/authorization-errors.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
@@ -250,13 +250,20 @@ class CompactionStageError {
 function observesModelRequested(ctx: ContextReader): boolean {
   const bundle = compiledBundleOf(ctx);
   if (bundle !== undefined) {
-    for (const hook of declared(bundle.resolvedAgent, "hook")) {
-      if (hook.events["model.requested"] !== undefined || hook.events["*"] !== undefined) {
+    for (const definition of bundle.resolvedAgent.definitions) {
+      if (
+        definition.kind === "hook" &&
+        (definition.events["model.requested"] !== undefined || definition.events["*"] !== undefined)
+      ) {
         return true;
       }
     }
   }
-  const adapter = ctx.get(ChannelKey);
+  const channelKey = resolveKey(CHANNEL_CONTEXT_KEY_NAME);
+  const adapter =
+    channelKey === undefined
+      ? undefined
+      : (ctx.get(channelKey) as { readonly "model.requested"?: unknown } | undefined);
   return adapter?.["model.requested"] !== undefined;
 }
 export async function runModelStep(
