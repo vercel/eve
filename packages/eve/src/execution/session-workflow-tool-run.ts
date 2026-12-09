@@ -103,12 +103,7 @@ async function handleWorkflowToolRunRequest(
   if (request.kind === "relay") {
     await deliverWorkflowRelay({ ...message, request }, async () => {
       await cursor.advance((state) =>
-        runProxySubagentEventStep({
-          hookPayload: request.event,
-          requester: message.from.requester,
-          runId,
-          ...state,
-        }),
+        runProxySubagentEventStep({ hookPayload: request.event, runId, ...state }),
       );
     });
     return;
@@ -116,7 +111,6 @@ async function handleWorkflowToolRunRequest(
   await cursor.advance((state) =>
     runProxySubagentEventStep({
       hookPayload: workflowAskPayload({ ...message, request }),
-      requester: message.from.requester,
       runId,
       workflowAsk: createWorkflowAskRoute(request),
       ...state,

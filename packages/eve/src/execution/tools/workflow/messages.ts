@@ -1,4 +1,3 @@
-import type { Responder } from "#approval/requester-only.js";
 import type { Principal } from "#protocol/session-events/envelope.js";
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import type { SessionAuth } from "#context/session-context.js";
@@ -27,7 +26,6 @@ export type WorkflowToolRequest = WorkflowToolRelay | WorkflowToolAskRequest;
 
 export interface WorkflowToolRunRef {
   readonly callId: string;
-  readonly requester?: Responder;
   readonly input: JsonObject;
   readonly runId: string;
   readonly sequence: number;

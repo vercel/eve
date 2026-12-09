@@ -10,7 +10,6 @@ import { type SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import type { WorkflowAskRoute } from "#harness/hitl/relays.js";
-import type { Responder } from "#approval/requester-only.js";
 import {
   callsBackFor,
   ownCallbacks,
@@ -27,7 +26,6 @@ import type { SessionView } from "#protocol/session-projection/tables.js";
 
 export async function runProxySubagentEventStep(
   input: SessionStepInput & {
-    readonly requester?: Responder;
     readonly workflowAsk?: WorkflowAskRoute;
     readonly runId?: string;
     readonly hookPayload: SubagentInteractionHookPayload;
@@ -38,7 +36,6 @@ export async function runProxySubagentEventStep(
   return await withSessionStateDelta(input, async (target) =>
     emitProxiedSubagentEvent({
       ...(await restoreSessionStep(target)),
-      requester: target.requester,
       workflowAsk: target.workflowAsk,
       runId: target.runId,
       hookPayload: target.hookPayload,
@@ -48,13 +45,12 @@ export async function runProxySubagentEventStep(
 
 export async function emitProxiedSubagentEvent(
   input: RestoredSessionStep & {
-    readonly requester?: Responder;
     readonly workflowAsk?: WorkflowAskRoute;
     readonly runId?: string;
     readonly hookPayload: SubagentInteractionHookPayload;
   },
 ): Promise<PublishedSessionEvents> {
-  const { hookPayload, requester, runId, workflowAsk } = input;
+  const { hookPayload, runId, workflowAsk } = input;
   const { sessionId } = input.durableSession;
   const callbacks = sessionSignInCallbacks(sessionId);
   const own =
@@ -75,7 +71,6 @@ export async function emitProxiedSubagentEvent(
         callsBack: own === undefined ? undefined : callsBackFor(own),
         payload: hookPayload,
         relays: readHitlState(input.durableSession.state).relays,
-        requester,
         runId,
         workflowAsk,
       }),

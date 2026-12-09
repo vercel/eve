@@ -2,14 +2,12 @@ import type { JsonValue } from "#shared/json.js";
 import type { RelayRoute } from "#channel/types.js";
 import { isSessionInboxAddress } from "#execution/session-inbox/address.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
-import type { Responder } from "#approval/requester-only.js";
 
 export interface WorkflowAskRoute {
   readonly control: string;
 }
 
 export interface Relay extends RelayRoute {
-  readonly requester?: Responder;
   readonly workflowAsk?: WorkflowAskRoute;
   readonly runId?: string;
   readonly receipts?: Readonly<Record<string, string>>;
@@ -54,11 +52,6 @@ export function parseRelay(value: unknown): Relay | undefined {
     if (typeof control !== "string" || control.length === 0) return undefined;
     relay.workflowAsk = { control };
   }
-  const requester = Reflect.get(value, "requester");
-  if (requester !== undefined) {
-    if (!isResponder(requester)) return undefined;
-    relay.requester = requester;
-  }
   const runId = Reflect.get(value, "runId");
   if (runId !== undefined) {
     if (typeof runId !== "string" || runId.length === 0) return undefined;
@@ -99,17 +92,6 @@ function parseRemoteAgentBinding(
     ...(dynamicBinding !== undefined && { dynamicBinding }),
     ...(earlierProtocol !== undefined && { earlierProtocol }),
   };
-}
-
-function isResponder(value: unknown): value is Responder {
-  if (!isRecord(value)) return false;
-  const issuer = Reflect.get(value, "issuer");
-  return (
-    typeof Reflect.get(value, "authenticator") === "string" &&
-    typeof Reflect.get(value, "principalId") === "string" &&
-    typeof Reflect.get(value, "principalType") === "string" &&
-    (issuer === undefined || typeof issuer === "string")
-  );
 }
 
 function isRecord(value: unknown): value is object {

@@ -4,18 +4,7 @@ import type { SessionAuthContext } from "#channel/types.js";
 export const REQUESTER_ONLY_FEEDBACK =
   "Only the person who requested this action can respond to this approval.";
 
-export type Responder = Pick<
-  SessionAuthContext,
-  "authenticator" | "issuer" | "principalId" | "principalType"
->;
-
-export function requesterOf(caller: SessionAuthContext | null): Responder | undefined {
-  if (caller === null || caller.principalType === "anonymous") return undefined;
-  const { authenticator, issuer, principalId, principalType } = caller;
-  return { authenticator, principalId, principalType, ...(issuer !== undefined && { issuer }) };
-}
-
-export function sameResponder(left: Responder, right: Responder): boolean {
+export function sameResponder(left: SessionAuthContext, right: SessionAuthContext): boolean {
   return (
     left.authenticator === right.authenticator &&
     (left.issuer ?? "") === (right.issuer ?? "") &&
