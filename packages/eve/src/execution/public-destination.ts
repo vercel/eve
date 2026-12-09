@@ -50,13 +50,9 @@ export async function resolvesToBlockedDestination(
     };
     const timer = setTimeout(() => finish(false), timeoutMs);
     timer.unref?.();
-    try {
-      createPublicLookup(policy)(normalized, { all: true }, (error) => {
-        finish(error instanceof UnsafeDestinationError);
-      });
-    } catch {
-      finish(false);
-    }
+    createPublicLookup(policy)(normalized, { all: true }, (error) => {
+      finish(error instanceof UnsafeDestinationError);
+    });
   });
 }
 
