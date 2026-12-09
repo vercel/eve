@@ -6,12 +6,13 @@ import slack from "../channels/slack.ts";
 import { GOALS_CHANNEL } from "../lib/config.ts";
 import { formatRequester } from "../lib/requester.ts";
 
-const KICKOFF =
-  "You just opened this goal thread for the person who asked in Slack. The goal's work happens " +
-  "in this thread's watch session, which starts with the first check-in. Schedule it now: find " +
-  '`board__schedule` with `eve__search` and call it with `in: "1m"` and the text "Start ' +
-  'working on this goal."' +
-  " Don't start the work here. Then end your turn with `board__no_reply`.";
+const KICKOFF = [
+  "You just opened this goal thread for the person who asked in Slack.",
+  "The goal's work happens in this thread's watch session, which starts with the first check-in.",
+  'Schedule it now: find `board__schedule` with `eve__search`, and call it with `in: "1m"` and',
+  'the text "Start working on this goal." Don\'t start the work here.',
+  "Then end your turn with `board__no_reply`.",
+].join(" ");
 
 export default defineTool({
   description:
