@@ -1408,6 +1408,7 @@ const WORKFLOW_ENTRY_CALLERS = new Map(
       "session/end-sandbox-step.js",
       "subagents/parent-notification.js",
       "subscriptions/steps.js",
+      "tools/resume-hook-step.js",
     ],
     "execution/session/ingest-delivery.ts": ["session/ingest-delivery-step.js"],
     "execution/session/owner-boot.ts": [
