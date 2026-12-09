@@ -97,7 +97,9 @@ export function blobObjects(
 
 const DAY = 86400000;
 const MAX_PURGE_OBJECTS = 2000;
-const MAX_OBSERVATIONS = 10000;
+const HOUR = 3600000;
+const MAX_OBSERVATIONS = 50000;
+const MAX_OBJECT_READS = 10000;
 interface Entry {
   value: unknown;
   expiresAt: number;
@@ -113,6 +115,11 @@ interface Control {
 }
 interface Sample {
   value: Observation;
+  expiresAt: number;
+  index: string;
+}
+interface Batch {
+  values: Observation[];
   expiresAt: number;
   index: string;
 }
@@ -132,20 +139,24 @@ function parseIndexPath(path: string): { at: number; expiry: number; hash: strin
     return null;
   return { at, expiry, hash };
 }
-function parseSample(text: string): Sample | null {
+function parseSample(text: string): Batch | null {
   try {
-    const parsed = JSON.parse(text) as Partial<Sample> | null;
+    const parsed = JSON.parse(text) as Partial<Sample & Batch> | null;
     if (
       !parsed ||
       typeof parsed !== "object" ||
       typeof parsed.expiresAt !== "number" ||
       !Number.isFinite(parsed.expiresAt) ||
-      typeof parsed.index !== "string" ||
-      !parsed.value ||
-      typeof parsed.value !== "object"
+      typeof parsed.index !== "string"
     )
       return null;
-    return parsed as Sample;
+    const values = Array.isArray(parsed.values)
+      ? parsed.values
+      : parsed.value && typeof parsed.value === "object"
+        ? [parsed.value]
+        : null;
+    if (!values?.length || values.some((value) => !value || typeof value !== "object")) return null;
+    return { values, expiresAt: parsed.expiresAt, index: parsed.index };
   } catch {
     return null;
   }
@@ -326,7 +337,7 @@ export class BlobStore implements Storage {
   private ttl(expiresAt: number) {
     return Math.max(1, Math.ceil((expiresAt - this.now()) / DAY) + 1);
   }
-  private async index(sample: Sample) {
+  private async index(sample: { expiresAt: number; index: string }) {
     if (sample.expiresAt > this.now())
       await this.objects.write(sample.index, "{}", null, this.ttl(sample.expiresAt) + 1);
   }
@@ -343,6 +354,38 @@ export class BlobStore implements Storage {
     const saved = await this.objects.read(path);
     if (!saved) throw new Error("Observation write was not confirmed");
     await this.index(JSON.parse(saved.text) as Sample);
+  }
+  async observeMany(values: readonly Observation[]): Promise<void> {
+    const hours = new Map<number, Observation[]>();
+    for (const value of values) {
+      if (value.at + this.retentionDays * DAY <= this.now()) continue;
+      const hour = Math.floor(value.at / HOUR);
+      const group = hours.get(hour);
+      if (group) group.push(value);
+      else hours.set(hour, [value]);
+    }
+    await Promise.all(
+      [...hours.values()].map(async (group) => {
+        group.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+        const first = group[0]!;
+        const key = digest(["batch", ...group.map((value) => value.id)]);
+        const expiresAt = first.at + this.retentionDays * DAY;
+        const batch: Batch = {
+          values: group,
+          expiresAt,
+          index: `${this.prefix}index/${new Date(first.at).toISOString().slice(0, 10)}/${first.at}_${expiresAt}_${key}.json`,
+        };
+        const path = `${this.prefix}observations/${key}.json`;
+        if (await this.objects.write(path, JSON.stringify(batch), null, this.ttl(expiresAt))) {
+          await this.index(batch);
+          return;
+        }
+        const saved = await this.objects.read(path);
+        const parsed = saved && parseSample(saved.text);
+        if (!parsed) throw new Error("Observation batch write was not confirmed");
+        await this.index(parsed);
+      }),
+    );
   }
 
   private async *pages(prefix: string) {
@@ -368,7 +411,8 @@ export class BlobStore implements Storage {
   ): Promise<{ values: Observation[]; complete: boolean; reasons?: string[] }> {
     if (to <= from) return { values: [], complete: true };
     const started = Date.now();
-    const first = Math.floor(from / DAY),
+    const earliest = from - HOUR;
+    const first = Math.floor(earliest / DAY),
       last = Math.floor((to - 1) / DAY);
 
     const prefixes =
@@ -384,11 +428,10 @@ export class BlobStore implements Storage {
       for await (const page of this.pages(prefix))
         for (const object of page) {
           const parsed = parseIndexPath(object.path);
-          if (parsed && parsed.at >= from && parsed.at < to && parsed.expiry > this.now())
+          if (parsed && parsed.at >= earliest && parsed.at < to && parsed.expiry > this.now())
             markers.push({ path: object.path, at: parsed.at, hash: parsed.hash });
         }
     markers.sort((a, b) => b.at - a.at);
-    const selected = markers.slice(0, MAX_OBSERVATIONS);
     const values: Observation[] = [],
       seen = new Set<string>(),
       failures = new Map<string, number>();
@@ -396,9 +439,12 @@ export class BlobStore implements Storage {
       failures.set(reason, (failures.get(reason) ?? 0) + 1);
       return null;
     };
-    for (let i = 0; i < selected.length; i += 16) {
+    let read = 0;
+    while (read < markers.length && read < MAX_OBJECT_READS && values.length < MAX_OBSERVATIONS) {
+      const chunk = markers.slice(read, Math.min(read + 16, MAX_OBJECT_READS));
+      read += chunk.length;
       const settled = await Promise.allSettled(
-        selected.slice(i, i + 16).map(async (marker) => {
+        chunk.map(async (marker) => {
           const object = await this.readWithRetry(`${this.prefix}observations/${marker.hash}`);
           if (!object) return fail("missing body");
           const sample = parseSample(object.text);
@@ -412,22 +458,18 @@ export class BlobStore implements Storage {
           continue;
         }
         const sample = outcome.value;
-        if (
-          sample &&
-          sample.expiresAt > this.now() &&
-          sample.value.at >= from &&
-          sample.value.at < to &&
-          !seen.has(sample.value.id)
-        ) {
-          seen.add(sample.value.id);
-          values.push(sample.value);
-        }
+        if (!sample || sample.expiresAt <= this.now()) continue;
+        for (const value of sample.values)
+          if (value.at >= from && value.at < to && !seen.has(value.id)) {
+            seen.add(value.id);
+            values.push(value);
+          }
       }
     }
     const reasons: string[] = [];
-    if (markers.length > selected.length)
+    if (read < markers.length)
       reasons.push(
-        `Turn telemetry read the newest ${selected.length} of ${markers.length} observations; those before ${new Date(selected.at(-1)!.at).toISOString()} were not read`,
+        `Turn telemetry read ${values.length} observations from the newest ${read} of ${markers.length} stored objects; objects before ${new Date(markers[read - 1]!.at).toISOString()} were not read`,
       );
     const failed = [...failures.values()].reduce((sum, count) => sum + count, 0);
     if (failed) {
@@ -435,13 +477,13 @@ export class BlobStore implements Storage {
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
         .map(([reason, count]) => `${count}× ${reason}`);
       reasons.push(
-        `Turn telemetry could not read ${failed} of ${selected.length} observations: ${byReason.join(", ")}`,
+        `Turn telemetry could not read ${failed} of ${read} stored objects: ${byReason.join(", ")}`,
       );
     }
     if (reasons.length)
       console.warn("[self-improvement] observation reads incomplete:", {
         listed: markers.length,
-        requested: selected.length,
+        read,
         failed: Object.fromEntries(failures),
         durationMs: Date.now() - started,
       });

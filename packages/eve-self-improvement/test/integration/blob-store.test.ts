@@ -301,7 +301,7 @@ test("Blob paginated windows cap real samples and report truncation honestly", a
   assert.equal(result.values[0]!.at, epoch - 9999);
   assert.equal(result.values.at(-1)!.at, epoch);
   assert.deepEqual(result.reasons, [
-    `Turn telemetry read the newest 10000 of 10001 observations; those before ${new Date(epoch - 9999).toISOString()} were not read`,
+    `Turn telemetry read 10000 observations from the newest 10000 of 10001 stored objects; objects before ${new Date(epoch - 9999).toISOString()} were not read`,
   ]);
 });
 test("Blob adapter uses private origin reads and guarded writes/deletes, without hiding auth failures", async () => {
@@ -478,7 +478,7 @@ test("Blob observations retries transient GET failures and degrades cleanly on p
   assert.equal(degraded.complete, false);
   assert.deepEqual(degraded.values, [observation(1, { at: epoch })]);
   assert.deepEqual(degraded.reasons, [
-    "Turn telemetry could not read 2 of 3 observations: 1× BlobServiceRateLimited, 1× unmatched body",
+    "Turn telemetry could not read 2 of 3 stored objects: 1× BlobServiceRateLimited, 1× unmatched body",
   ]);
   assert.equal(warn.mock.callCount(), 1);
   assert.ok(!JSON.stringify(warn.mock.calls[0]!.arguments).includes("Persistent GET failure"));
@@ -494,4 +494,35 @@ test("the Blob ledger creates one pseudonymization key on first use and keeps it
   assert.equal(await db.secret(), first);
   objects.values.set(`${db.prefix}secret.json`, { text: '{"version":2}', etag: "corrupt" });
   await assert.rejects(db.secret(), /corrupt self-improvement pseudonymization key/);
+});
+
+test("Blob batches a flush into one object and one marker per hour", async () => {
+  const { db, objects } = fixture();
+  const hour = 3600000;
+  const values = [
+    observation(1, { at: epoch }),
+    observation(2, { at: epoch + 1000 }),
+    observation(3, { at: epoch + hour }),
+  ];
+  await db.observeMany(values);
+  const bodies = [...objects.values.keys()].filter((path) => path.includes("/observations/"));
+  const markers = [...objects.values.keys()].filter((path) => path.includes("/index/"));
+  assert.equal(bodies.length, 2);
+  assert.equal(markers.length, 2);
+  await db.observeMany(values);
+  assert.equal(objects.values.size, 4, "a retried flush rewrites nothing");
+  await db.observe(observation(4, { at: epoch + 2000 }));
+  const result = await db.observations(epoch, epoch + 2 * hour);
+  assert.equal(result.complete, true);
+  assert.deepEqual(
+    result.values.map((value) => value.id),
+    [values[0]!.id, values[1]!.id, observation(4).id, values[2]!.id],
+  );
+  assert.deepEqual(
+    (await db.observations(epoch + 500, epoch + hour)).values.map((value) => value.id),
+    [values[1]!.id, observation(4).id],
+    "a batch that starts before the window still contributes its in-window values",
+  );
+  assert.equal(await db.purge(), 0);
+  assert.equal(objects.values.size, 6, "purge keeps live batches and their markers");
 });

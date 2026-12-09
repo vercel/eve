@@ -12,6 +12,8 @@ let observeAttempts = 0;
 let storageFailure: Error | undefined;
 let observeGate: ((sample: Observation) => Promise<void>) | undefined;
 const failIds = new Set<string>();
+let batched = false;
+let batchCalls = 0;
 let scope = {
   current: "turn",
   previous: null,
@@ -64,6 +66,13 @@ mock.module("../../extension/lib/store.js", {
         if (failIds.has(sample.id)) throw new Error(`transient failure for ${sample.id}`);
         samples.push(sample);
       },
+      ...(batched && {
+        async observeMany(values: readonly Observation[]) {
+          batchCalls++;
+          if (storageFailure) throw storageFailure;
+          samples.push(...values);
+        },
+      }),
     }),
   },
 });
@@ -839,5 +848,34 @@ test("observeBatch stops waiting on a slow purge when the flush signal aborts", 
     purgeGate = undefined;
     releasePurge();
     purgeScope = "observe-fixture";
+  }
+});
+
+test("observeBatch writes a whole flush in one storage call when the store batches", async () => {
+  const { observeBatch } = await import("../../extension/lib/observe.js");
+  const batch: Observation[] = Array.from({ length: 40 }, (_, i) => ({
+    at: 1000 + i,
+    id: `batched-${i}`,
+    kind: "tool",
+    outcome: "completed",
+    principal: "p",
+    session: "s",
+    target: "search",
+    turn: "t",
+  }));
+  batched = true;
+  samples.length = 0;
+  observeAttempts = 0;
+  batchCalls = 0;
+  try {
+    assert.deepEqual(await observeBatch(c, batch), { status: "ok", unwritten: 0 });
+    assert.equal(batchCalls, 1);
+    assert.equal(observeAttempts, 0);
+    assert.equal(samples.length, 40);
+    storageFailure = new Error("outage");
+    assert.deepEqual(await observeBatch(c, batch), { status: "failed", unwritten: 40 });
+  } finally {
+    storageFailure = undefined;
+    batched = false;
   }
 });

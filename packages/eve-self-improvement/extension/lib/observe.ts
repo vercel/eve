@@ -136,6 +136,20 @@ export async function observeBatch(
   if (samples.length === 0) return { status: "ok", unwritten: 0 };
   const concurrency = options.concurrency ?? 8;
   const backend = store(c);
+  if (backend.observeMany) {
+    const settled = await awaitChunkWithSignal(
+      backend.observeMany(samples).then(
+        () => true,
+        () => false,
+      ),
+      options.signal,
+    );
+    if (settled.aborted) return { status: "aborted", unwritten: samples.length };
+    if (!settled.value) return { status: "failed", unwritten: samples.length };
+    if (!options.signal?.aborted)
+      await awaitChunkWithSignal(purgeExpired(c, backend), options.signal);
+    return { status: "ok", unwritten: 0 };
+  }
   let failed = false;
   let written = 0;
   for (let i = 0; i < samples.length; i += concurrency) {
