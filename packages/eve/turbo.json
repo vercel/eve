@@ -26,7 +26,7 @@
         "!src/computer-use/extension/**"
       ],
       "outputs": ["$TURBO_EXTENDS$", "docs/**"],
-      "tags": ["ci", "ci:cpus:4"]
+      "tags": ["ci", "ci:cpus:8"]
     },
     "build:compiled": {
       "dependsOn": ["^build"],
@@ -66,6 +66,33 @@
       ],
       "outputs": ["dist/**"]
     },
+    "build:runtime": {
+      "dependsOn": ["^build", "build:compiled"],
+      "env": ["EVE_PACKAGE_DEPENDENCY_URL"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/eve-code/extension/**",
+        "$TURBO_ROOT$/packages/eve-git/extension/**",
+        "$TURBO_ROOT$/packages/eve-custom-skills/extension/**",
+        "$TURBO_ROOT$/packages/eve-computer-use/extension/**",
+        "$TURBO_ROOT$/docs/**",
+        "!.eve/**",
+        "!.generated/**",
+        "!.package/**",
+        "!.package-staging-*/**",
+        "!.turbo/**",
+        "!src/extensions/code/extension/**",
+        "!src/extensions/git/extension/**",
+        "!src/extensions/custom-skills/extension/**",
+        "!src/computer-use/extension/**"
+      ],
+      "outputs": ["dist/**", "docs/**"]
+    },
+    "pack": {
+      "dependsOn": ["build"],
+      "inputs": ["package.json"],
+      "outputs": [".package/eve.tgz"]
+    },
     "build:types": {
       "dependsOn": ["$TURBO_EXTENDS$", "build:compiled"],
       "inputs": [
@@ -82,7 +109,7 @@
       ]
     },
     "test:unit": {
-      "dependsOn": ["build"],
+      "dependsOn": ["build:runtime"],
       "inputs": [
         "$TURBO_EXTENDS$",
         "$TURBO_ROOT$/apps/templates/eve-discord-agent-template/**",
@@ -111,14 +138,36 @@
       "tags": ["$TURBO_EXTENDS$", "ci:cpus:8"]
     },
     "test:integration": {
-      "dependsOn": ["build"],
+      "dependsOn": ["build:runtime"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
         "!$TURBO_ROOT$/**/node_modules/**",
         "!$TURBO_ROOT$/**/.turbo/**"
       ],
-      "tags": ["$TURBO_EXTENDS$", "ci:cpus:8"]
+      "tags": []
+    },
+    "test:integration:1": {
+      "cache": false,
+      "dependsOn": ["build:runtime"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/**",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/.turbo/**"
+      ],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "test:integration:2": {
+      "cache": false,
+      "dependsOn": ["build:runtime"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/**",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/.turbo/**"
+      ],
+      "tags": ["ci", "ci:cpus:8"]
     },
     "test:scenario": {
       "dependsOn": ["$TURBO_EXTENDS$", "build"]
@@ -130,7 +179,7 @@
     },
     "test:build": {
       "cache": false,
-      "dependsOn": ["build"],
+      "dependsOn": ["pack"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -139,9 +188,21 @@
       ],
       "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"]
     },
-    "test:build:1": {
+    "test:build:fixtures": {
       "cache": false,
       "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/**",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/.turbo/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "test:build:1": {
+      "cache": false,
+      "dependsOn": ["pack"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -153,7 +214,7 @@
     },
     "test:build:2": {
       "cache": false,
-      "dependsOn": ["build"],
+      "dependsOn": ["pack"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -165,7 +226,7 @@
     },
     "test:build:3": {
       "cache": false,
-      "dependsOn": ["build"],
+      "dependsOn": ["pack"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -177,12 +238,12 @@
     },
     "test:public-types": {
       "cache": false,
-      "dependsOn": ["build"],
+      "dependsOn": ["pack"],
       "tags": ["ci", "ci:cpus:4"]
     },
     "test:tui": {
       "cache": false,
-      "dependsOn": ["build"],
+      "dependsOn": ["pack"],
       "env": ["EVE_SANDBOX_IMAGE_TAG"],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -191,7 +252,7 @@
         "$TURBO_ROOT$/scripts/resolve-sandbox-image.mjs",
         "$TURBO_ROOT$/scripts/sandbox-image-tag.mjs"
       ],
-      "tags": ["ci", "ci:cpus:4"]
+      "tags": ["ci", "ci:cpus:8"]
     },
     "test:watch": {
       "cache": false,
