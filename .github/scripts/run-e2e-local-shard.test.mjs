@@ -238,3 +238,43 @@ test("runShardLegs runs distinct fixture dirs concurrently while serializing leg
   assert.equal(sameDirOverlap, false);
   assert.equal(maxInFlight, 2);
 });
+
+test("parseShardConcurrency defaults to 4 and rejects invalid values", () => {
+  assert.equal(parseShardConcurrency(undefined), 4);
+  assert.equal(parseShardConcurrency(""), 4);
+  assert.equal(parseShardConcurrency("2"), 2);
+  for (const invalid of ["0", "-1", "1.5", "abc"]) {
+    assert.throws(
+      () => parseShardConcurrency(invalid),
+      /EVE_E2E_SHARD_CONCURRENCY must be a positive integer/u,
+    );
+  }
+});
+
+test("runShardLegs runs up to 4 distinct fixture dirs concurrently by default", async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const legs = ["a", "b", "c", "d", "e"].map((name) => ({
+    name,
+    dir: `e2e/fixtures/${name}`,
+    model_name: "mock",
+    model_id: "mock",
+    model_evals: "none",
+    mock_evals: true,
+  }));
+
+  const result = await runShardLegs(legs, {
+    junitDir: "/tmp/junit",
+    log: () => {},
+    runCommand: async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      inFlight -= 1;
+      return { status: 0, output: "ok\n" };
+    },
+  });
+
+  assert.deepEqual(result.failedLegs, []);
+  assert.equal(maxInFlight, 4);
+});
