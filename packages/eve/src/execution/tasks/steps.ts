@@ -47,7 +47,8 @@ import type {
 import { workflowToolRunFailureOutput } from "#execution/tools/workflow/owner-inbox.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import type { Transition } from "#harness/session-machine/commit.js";
-import { endTask, finishRun, settleTask } from "#harness/session-machine/transitions.js";
+import { endTask, settleTask } from "#harness/session-machine/host-transitions.js";
+import { finishRun } from "#harness/session-machine/transitions.js";
 import { lateTaskSpend, taskSpend } from "#harness/session-machine/runs.js";
 import {
   storedProjection,
@@ -63,7 +64,7 @@ export type TaskRunMessage = Extract<
   { readonly kind: "outcome" | "reply" | "started" | "usage" }
 >;
 
-const TASK_CANCEL_REASON = "The task was cancelled.";
+export const TASK_CANCEL_REASON = "The task was cancelled.";
 const TURN_CANCEL_REASON = "The turn that called the tool was cancelled.";
 
 export async function applyTaskRunMessage(
@@ -157,13 +158,13 @@ export async function cancelTasksStep(
   return await withSessionStateDelta(input, cancelTasks);
 }
 
-interface TaskCancellationInput {
+export interface TaskCancellationInput {
   readonly reason: TaskCancelReason;
   readonly taskIds: readonly string[];
   readonly turnCalls?: boolean;
 }
 
-async function cancelTasks(
+export async function cancelTasks(
   input: SessionStepState & TaskCancellationInput,
 ): Promise<PublishedSessionEvents> {
   const session = readDurableSession(input.sessionState);
@@ -187,7 +188,8 @@ async function cancelTasks(
     }
     if (record?.resumable === false || record?.kind === "agent") {
       const requestIds = runRequestIds(session, cancelled.send.run.runId);
-      withdraws.push((view) => finishRun(view, { requestIds, taskId }));
+      const reason = input.reason === "superseded-by-message" ? "superseded-by-message" : undefined;
+      withdraws.push((view) => finishRun(view, { reason, requestIds, taskId }));
     }
     targets.push({
       ends: record?.resumable === false || record?.kind === "agent",
@@ -335,7 +337,7 @@ function countTaskRunUsage(
   };
 }
 
-function runRequestIds(session: DurableSession, runId: string): readonly string[] {
+function runRequestIds(session: Pick<DurableSession, "state">, runId: string): readonly string[] {
   return [...readHitlState(session.state).relays]
     .filter(([, route]) => route.runId === runId)
     .map(([requestId]) => requestId);

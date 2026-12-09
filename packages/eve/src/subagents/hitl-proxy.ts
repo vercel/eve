@@ -2,6 +2,7 @@ import type { SessionInboxAddress } from "#execution/session-inbox/address.js";
 import type { DeliverPayload } from "#channel/types.js";
 import { promptQueueHead } from "#protocol/session-projection/reader.js";
 import { storedProjection } from "#harness/session-machine/view.js";
+import { isStaleRelayedOrBudgetAnswer } from "#kernel/relay.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import type { Relay, WorkflowAskRoute } from "#harness/hitl/relays.js";
 import type { SessionStateMap } from "#harness/types.js";
@@ -23,7 +24,8 @@ export interface RoutedChildDelivery {
 export interface RoutedDeliverPayload {
   readonly forChildren: readonly RoutedChildDelivery[];
   readonly forSelf: DeliverPayload | undefined;
-  readonly parentAction: { readonly kind: "cancel-turn"; readonly answer: Answer } | undefined;
+  readonly parentActions: readonly { readonly kind: "cancel-turn"; readonly answer: Answer }[];
+  readonly refused: readonly Answer[];
 }
 
 const CONSUMED_MESSAGE_KEYS: ReadonlySet<string> = new Set(["context", "message", inputTextKey]);
@@ -51,19 +53,24 @@ export function routeDeliverPayload(input: {
 
   const byAsker = new Map<string, { relay: Relay; answers: Answer[] }>();
   const unrouted: Answer[] = [];
+  const refused: Answer[] = [];
   const routed = new Set<string>();
-  let parentAction: RoutedDeliverPayload["parentAction"];
+  const parentActions: { readonly kind: "cancel-turn"; readonly answer: Answer }[] = [];
   for (const answer of answers) {
     const relay = routeOf(answer.interactionId);
     if (relay === undefined) {
-      unrouted.push(answer);
+      if (isStaleRelayedOrBudgetAnswer(projection.view, answer.interactionId)) {
+        refused.push(answer);
+      } else {
+        unrouted.push(answer);
+      }
       continue;
     }
     if (routed.has(answer.interactionId)) continue;
     routed.add(answer.interactionId);
     const kind = projection.view.interactions[answer.interactionId]?.request.kind;
     if (kind === "budget" && answer.optionId === DENY_OPTION_ID) {
-      parentAction = { answer, kind: "cancel-turn" };
+      parentActions.push({ answer, kind: "cancel-turn" });
     }
     const key = JSON.stringify([
       relay.childContinuationToken,
@@ -96,7 +103,7 @@ export function routeDeliverPayload(input: {
   }
   if (unrouted.length > 0) remainder.answers = unrouted;
   const forSelf = Object.keys(remainder).length > 0 ? (remainder as DeliverPayload) : undefined;
-  return { forChildren, forSelf, parentAction };
+  return { forChildren, forSelf, parentActions, refused };
 }
 
 function resolveMessageAgainstFirstRequest(input: {

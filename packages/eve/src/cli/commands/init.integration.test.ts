@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MockScreen, MockUserInput } from "#cli/dev/tui/test/mock-terminal.js";
@@ -11,8 +12,12 @@ import { createDevBootProgressReporter } from "#cli/dev/boot-progress.js";
 import { startCliLiveRow } from "#cli/ui/live-row.js";
 import * as liveRow from "#cli/ui/live-row.js";
 import { Client } from "#client/index.js";
-import { FakeEveServer, reply } from "#cli/dev/tui/test/fake-eve-server.js";
+import { createAgent } from "#embed/create-agent.js";
+import { createSession } from "#execution/local/dev-session.js";
+import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestAgentInfoResult } from "#internal/testing/agent-info-fixture.js";
+import { textStreamResult } from "#internal/testing/approval-resume.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { stripAnsi } from "#cli/ui/terminal-text.js";
 import { packageInstallResult, packageProcessResult } from "#internal/testing/package-process.js";
 import { detectPackageManager } from "#setup/package-manager.js";
@@ -247,8 +252,20 @@ describe("runInitCommand", () => {
         },
       };
       vi.spyOn(client, "info").mockResolvedValue(info);
-      const server = new FakeEveServer(reply("Hello Alice, your agent is ready."));
-      vi.stubGlobal("fetch", server.fetch);
+      let modelTurns = 0;
+      const agent = await createAgent({
+        defaultTools: false,
+        model: markMockModel(
+          new MockLanguageModelV4({
+            doStream: async () => {
+              modelTurns++;
+              return textStreamResult("Hello Alice, your agent is ready.");
+            },
+          }),
+        ),
+        name: "init-agent",
+        sandbox: JustBashSandbox.environment(),
+      });
       const handle = vi.fn(async () => {
         if (!connected) {
           const provider = await renderer.setupFlow.readSelect({
@@ -268,6 +285,7 @@ describe("runInitCommand", () => {
         report({ type: "phase-started", phase: "compiling internal artifacts" });
         const runner = new EveTUIRunner({
           client,
+          createSession: () => createSession(agent),
           renderer,
           appRoot: projectPath,
           serverUrl: "http://eve-test.invalid",
@@ -303,7 +321,7 @@ describe("runInitCommand", () => {
         input.type("/exit");
         input.enter();
         await run;
-        expect(server.requestsTo("POST", "/eve/v1/session")).toHaveLength(1);
+        expect(modelTurns).toBe(1);
         expect(handle).toHaveBeenCalledOnce();
         expect(screen.snapshot()).not.toContain("Starting your agent");
         expect(screen.rawOutput()).not.toContain("compiling internal artifacts");

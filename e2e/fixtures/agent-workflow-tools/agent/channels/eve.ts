@@ -1,9 +1,11 @@
 import { eveChannel, type EveAuthFn } from "eve/channels/eve";
 
+const EVAL_DRIVER = "workflow-e2e-user";
+
 /** Fixture-only authentication; the eval driver reads agent info. */
 const authenticate: EveAuthFn = (request) => {
   const forwarded = request.headers.get("x-eve-forwarded-principal-id");
-  const principalId = forwarded ?? "workflow-e2e-user";
+  const principalId = forwarded ?? EVAL_DRIVER;
   return {
     allowAgentInfo: true,
     attributes: { fixture: "workflow-agent-probes" },
@@ -15,4 +17,9 @@ const authenticate: EveAuthFn = (request) => {
   };
 };
 
-export default eveChannel({ auth: authenticate });
+export default eveChannel({
+  auth: authenticate,
+  // The eval driver watches sessions that named users, other channels, and schedules start.
+  sessionAccess: (caller) =>
+    caller.authenticator === "e2e-fixture" && caller.principalId === EVAL_DRIVER,
+});

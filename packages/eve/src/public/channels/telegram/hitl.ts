@@ -18,6 +18,7 @@ const TELEGRAM_INPUT_PLACEHOLDER_MAX_LENGTH = 64;
 const TELEGRAM_PROMPT_MAX_LENGTH = 4000;
 const TELEGRAM_INLINE_ROW_SIZE = 2;
 const TELEGRAM_RESOLVED_LABEL_MAX_LENGTH = 90;
+const TELEGRAM_SETTLED_PROMPTS_MAX = 50;
 
 /**
  * Durable state the Telegram channel keeps for posted input requests. Telegram
@@ -32,6 +33,8 @@ export interface TelegramHitlState {
   pendingFreeformReplies?: Record<string, string>;
   /** @internal Posted prompts with inline keyboards, keyed by requestId, until eve resolves them. */
   hitlPrompts?: Record<string, TelegramHitlPrompt>;
+  /** @internal Message id of each recently settled prompt, keyed by requestId, so late presses on it still resolve. */
+  settledHitlMessageIds?: Record<string, string>;
 }
 
 /** What a posted prompt needs so its message can be edited once eve resolves it. */
@@ -114,10 +117,27 @@ export function takeTelegramResolvedPrompt(
   resolution: RequestSettlement,
   by?: string,
 ): { readonly messageId: string; readonly text: string } | undefined {
+  state.pendingFreeformReplies = Object.fromEntries(
+    Object.entries(state.pendingFreeformReplies ?? {}).filter(
+      ([, requestId]) => requestId !== resolution.interactionId,
+    ),
+  );
   const prompt = state.hitlPrompts?.[resolution.interactionId];
   if (prompt === undefined) return undefined;
   const { [resolution.interactionId]: _, ...rest } = state.hitlPrompts ?? {};
   state.hitlPrompts = rest;
+  const settled = Object.entries({
+    ...state.settledHitlMessageIds,
+    [resolution.interactionId]: prompt.messageId,
+  }).slice(-TELEGRAM_SETTLED_PROMPTS_MAX);
+  state.settledHitlMessageIds = Object.fromEntries(settled);
+  state.hitlCallbacks = Object.fromEntries(
+    Object.entries(state.hitlCallbacks ?? {}).filter(
+      ([, answer]) =>
+        state.hitlPrompts?.[answer.interactionId] !== undefined ||
+        state.settledHitlMessageIds?.[answer.interactionId] !== undefined,
+    ),
+  );
   return {
     messageId: prompt.messageId,
     text: telegramResolvedPromptText(
@@ -131,9 +151,9 @@ export function telegramResolvedPromptText(promptText: string, label: string): s
   return `${promptText}\n\n${truncate(label, TELEGRAM_RESOLVED_LABEL_MAX_LENGTH)}`;
 }
 
-export function telegramCallbackAnswer(callbackData: string): ValidatedAnswer {
+export function telegramCallbackAnswer(callbackData: string, messageId: string): ValidatedAnswer {
   return parseAnswer({
-    interactionId: `${TELEGRAM_CALLBACK_RESPONSE_PREFIX}${callbackData}`,
+    interactionId: `${TELEGRAM_CALLBACK_RESPONSE_PREFIX}${messageId}:${callbackData}`,
     optionId: "selected",
   });
 }
@@ -176,9 +196,16 @@ export function resolveTelegramAnswers(
 
   for (const response of responses) {
     if (response.interactionId.startsWith(TELEGRAM_CALLBACK_RESPONSE_PREFIX)) {
-      const callbackData = response.interactionId.slice(TELEGRAM_CALLBACK_RESPONSE_PREFIX.length);
-      const mapped = state.hitlCallbacks?.[callbackData];
-      if (mapped !== undefined) resolved.push(mapped);
+      const callback = response.interactionId.slice(TELEGRAM_CALLBACK_RESPONSE_PREFIX.length);
+      const separator = callback.indexOf(":");
+      if (separator < 0) continue;
+      const messageId = callback.slice(0, separator);
+      const mapped = state.hitlCallbacks?.[callback.slice(separator + 1)];
+      if (mapped === undefined) continue;
+      const postedMessageId =
+        state.hitlPrompts?.[mapped.interactionId]?.messageId ??
+        state.settledHitlMessageIds?.[mapped.interactionId];
+      if (postedMessageId === messageId) resolved.push(mapped);
       continue;
     }
 

@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -23,6 +31,7 @@ import {
   type GitHubShellInput,
 } from "../../extension/lib/github-shell.ts";
 import { LEASE_LOCK_PATH, withSandboxLeaseLock } from "../../extension/lib/sandbox-lease-lock.ts";
+import { validateRepositoryRoot } from "../../extension/lib/repository-root.ts";
 
 type NetworkPolicy = Parameters<NetworkPolicySandboxSession["setNetworkPolicy"]>[0];
 
@@ -414,7 +423,7 @@ test("mints a repository-scoped token only during execution and redacts output",
   const push = runs[0]!;
   assert.equal(
     push.command,
-    "cd '/workspace/internal-agents' && exec 'git' 'push' 'origin' 'HEAD:refs/heads/rui/my-branch'",
+    `mkdir -m 0700 -- "$GH_CONFIG_DIR" && cd '/workspace/internal-agents' && exec 'git' 'push' 'origin' 'HEAD:refs/heads/rui/my-branch'`,
   );
   assert.equal(push.env?.GH_TOKEN, undefined);
   assert.equal(push.env?.GIT_CONFIG_COUNT, "6");
@@ -474,7 +483,9 @@ test("leases each command only the GitHub hosts and repository it needs", async 
             [],
             ({ command }) => ({
               exitCode: 0,
-              stdout: command.startsWith("realpath") ? "/workspace\0" : "/workspace",
+              stdout: command.includes("realpath -e")
+                ? "/workspace\0/workspace\0/workspace\n"
+                : "/workspace",
               stderr: "",
             }),
             policies,
@@ -678,7 +689,7 @@ test("accepts workspace-relative working directories and rejects escapes", async
     },
   );
   assert.equal(output.exitCode, 0);
-  assert.match(runs[0]?.command ?? "", /^cd '\/workspace\/internal-agents' /u);
+  assert.match(runs[0]?.command ?? "", / && cd '\/workspace\/internal-agents' && /u);
 
   await assert.rejects(
     executeGitHubShell({ ...READ, workingDirectory: "../outside" }, CONFIG, {
@@ -1153,15 +1164,16 @@ function heldLockSandbox(lockPath: string): SandboxSession {
   return sandbox as SandboxSession;
 }
 
-async function runLockCommand(
+function runLockCommand(command: string, lockPath: string) {
+  return runShell(command.replaceAll(LEASE_LOCK_PATH, lockPath));
+}
+
+async function runShell(
   command: string,
-  lockPath: string,
+  env?: NodeJS.ProcessEnv,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   try {
-    const { stdout, stderr } = await promisify(execFile)("sh", [
-      "-c",
-      command.replaceAll(LEASE_LOCK_PATH, lockPath),
-    ]);
+    const { stdout, stderr } = await promisify(execFile)("sh", ["-c", command], { env });
     return { exitCode: 0, stdout, stderr };
   } catch (error) {
     const failed = error as { code?: number; stdout?: string; stderr?: string };
@@ -1179,6 +1191,7 @@ function fakeSandbox(
         stderr: string;
       }),
   policies: NetworkPolicy[] = [],
+  lockCommands: string[] = [],
 ): SandboxSession {
   const sandbox: Pick<SandboxSession, "resolvePath" | "run" | "removePath"> &
     Pick<NetworkPolicySandboxSession, "setNetworkPolicy"> = {
@@ -1188,7 +1201,10 @@ function fakeSandbox(
       return `/workspace/${path}`;
     },
     async run(input: Parameters<SandboxSession["run"]>[0]) {
-      if (input.command.includes(LEASE_LOCK_PATH)) return { exitCode: 0, stdout: "", stderr: "" };
+      if (input.command.includes(LEASE_LOCK_PATH)) {
+        lockCommands.push(input.command);
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
       runs.push(input);
       return typeof result === "function" ? result(input) : result;
     },
@@ -1271,4 +1287,439 @@ test("names the refusals the agent can fix by changing its input", async () => {
     executeGitHubShell(READ, undefined, dependencies()),
     (error) => error instanceof Error && !isGitHubCommandInputError(error),
   );
+});
+
+test("overlaps getSandbox and token resolution before acquiring the lease", async () => {
+  const started: string[] = [];
+  let releaseSandbox!: () => void;
+  let releaseToken!: () => void;
+  const sandboxGate = new Promise<void>((resolve) => {
+    releaseSandbox = resolve;
+  });
+  const tokenGate = new Promise<void>((resolve) => {
+    releaseToken = resolve;
+  });
+  const running = executeGitHubShell(READ, CONFIG, {
+    sessionId: "session-overlap",
+    async getSandbox() {
+      started.push("sandbox");
+      await sandboxGate;
+      return fakeSandbox([], { exitCode: 0, stdout: "ok", stderr: "" });
+    },
+    async getConnectToken() {
+      started.push("token");
+      await tokenGate;
+      return "token";
+    },
+  });
+  await Promise.resolve();
+  assert.deepEqual(started, ["sandbox", "token"]);
+  releaseSandbox();
+  releaseToken();
+  const output = await running;
+  assert.equal(output.exitCode, 0);
+});
+
+test("folds githubConfig and bodyFile cleanup into finishReleaseCommand without extra removePath RPCs", async () => {
+  const workDir = mkdtempSync(join(tmpdir(), "eve-git-cleanup-"));
+  const lockPath = join(workDir, "lease.lock");
+  const removePaths: string[] = [];
+  let createdConfigDir: string | undefined;
+  let createdBodyFile: string | undefined;
+  try {
+    const sandbox: SandboxSession = {
+      ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
+      resolvePath: (path: string) => (path.startsWith("/") ? path : join(workDir, path)),
+      async readTextFile() {
+        return "PR body";
+      },
+      async writeTextFile(options) {
+        const localPath = join(workDir, options.path.replace(/^\/tmp\//u, ""));
+        createdBodyFile = localPath;
+        writeFileSync(localPath, options.content);
+      },
+      async run(input) {
+        if (input.command.includes(LEASE_LOCK_PATH)) {
+          const rewritten = input.command
+            .replaceAll(LEASE_LOCK_PATH, lockPath)
+            .replaceAll("/tmp/eve-code-gh-", `${workDir}/eve-code-gh-`)
+            .replaceAll("/tmp/eve-git-body-", `${workDir}/eve-git-body-`);
+          return await runLockCommand(rewritten, lockPath);
+        }
+        const configDir = input.env?.GH_CONFIG_DIR;
+        assert.ok(configDir);
+        createdConfigDir = join(workDir, configDir.replace(/^\/tmp\//u, ""));
+        mkdirSync(createdConfigDir, { recursive: true });
+        writeFileSync(join(createdConfigDir, "hosts.yml"), "placeholder");
+        return { exitCode: 0, stdout: "created", stderr: "" };
+      },
+      async removePath(options) {
+        removePaths.push(options.path);
+      },
+    };
+
+    const output = await executeGitHubShell(
+      {
+        ...READ,
+        command: "gh pr create --repo vercel/internal-agents --body-file body.md",
+      },
+      {
+        ...CONFIG,
+        attribution: () => ({ name: "octocat", email: "1+octocat@users.noreply.github.com" }),
+      },
+      {
+        context: {} as ToolContext,
+        sessionId: "session-cleanup",
+        async getConnectToken() {
+          return "token";
+        },
+        async getSandbox() {
+          return sandbox;
+        },
+      },
+    );
+    assert.equal(output.exitCode, 0);
+    assert.deepEqual(removePaths, []);
+    assert.ok(createdConfigDir);
+    assert.ok(createdBodyFile);
+    assert.equal(existsSync(createdConfigDir), false);
+    assert.equal(existsSync(createdBodyFile), false);
+
+    const fallbackRemoved: string[] = [];
+    const fallbackSandbox: SandboxSession = {
+      ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
+      resolvePath: (path: string) => (path.startsWith("/") ? path : `/workspace/${path}`),
+      async run(input) {
+        if (input.command.includes(LEASE_LOCK_PATH)) {
+          if (input.command.includes('printf \'%s %s %s\' "$guarded" "$held" "$fresh"')) {
+            return { exitCode: 0, stdout: "0 1 0", stderr: "" };
+          }
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "ok", stderr: "" };
+      },
+      async removePath(options) {
+        fallbackRemoved.push(options.path);
+      },
+    };
+    await executeGitHubShell(READ, CONFIG, {
+      sessionId: "session-cleanup-fallback",
+      async getConnectToken() {
+        return "token";
+      },
+      async getSandbox() {
+        return fallbackSandbox;
+      },
+    });
+    assert.equal(fallbackRemoved.length, 1);
+    assert.match(fallbackRemoved[0]!, /^\/tmp\/eve-code-gh-/u);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("validateRepositoryRoot resolves workspace, root, and git top-level in one sandbox run", async () => {
+  let stubRuns = 0;
+  const stubSandbox = (response: { exitCode: number; stdout: string; stderr: string }) => ({
+    resolvePath: (path: string) => (path ? `/workspace/${path}` : "/workspace"),
+    async run() {
+      stubRuns += 1;
+      return response;
+    },
+  });
+
+  assert.deepEqual(
+    await validateRepositoryRoot(
+      stubSandbox({
+        exitCode: 0,
+        stdout: "/workspace\0/workspace/repo\0/workspace/repo\n",
+        stderr: "",
+      }),
+      "/workspace/repo",
+    ),
+    { root: "/workspace/repo" },
+  );
+  assert.equal(stubRuns, 1);
+
+  const subStub = await validateRepositoryRoot(
+    stubSandbox({
+      exitCode: 0,
+      stdout: "/workspace\0/workspace/repo/sub\0/workspace/repo\n",
+      stderr: "",
+    }),
+    "/workspace/repo/sub",
+  );
+  assert.ok("refused" in subStub && /not a git work tree root/u.test(subStub.refused));
+  assert.equal(stubRuns, 2);
+
+  const outsideStub = await validateRepositoryRoot(
+    stubSandbox({ exitCode: 23, stdout: "/workspace\0/etc\0", stderr: "" }),
+    "/workspace/escape",
+  );
+  assert.ok(
+    "refused" in outsideStub && /resolves outside the workspace/u.test(outsideStub.refused),
+  );
+  assert.equal(stubRuns, 3);
+
+  const missingStub = await validateRepositoryRoot(
+    stubSandbox({ exitCode: 22, stdout: "", stderr: "No such file or directory" }),
+    "/workspace/missing",
+  );
+  assert.ok("refused" in missingStub && /root could not be resolved/u.test(missingStub.refused));
+  assert.equal(stubRuns, 4);
+
+  await assert.rejects(
+    validateRepositoryRoot(
+      stubSandbox({ exitCode: 21, stdout: "", stderr: "No such file or directory" }),
+      "/workspace/repo",
+    ),
+    /sandbox workspace could not be resolved/u,
+  );
+  assert.equal(stubRuns, 5);
+
+  if (process.platform === "win32") return;
+
+  const base = mkdtempSync(join(tmpdir(), "eve-git-reporoot-"));
+  const workspace = join(base, "workspace");
+  const repo = join(workspace, "repo");
+  const subdir = join(repo, "sub");
+  const outside = join(base, "outside");
+  const escapeLink = join(workspace, "escape");
+  try {
+    mkdirSync(subdir, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, escapeLink);
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+
+    let runCount = 0;
+    const realSandbox = (ws: string) => ({
+      resolvePath: (path: string) => (path ? join(ws, path) : ws),
+      async run(input: { command: string }) {
+        runCount += 1;
+        const command =
+          process.platform === "darwin"
+            ? input.command.replaceAll("realpath -e --", "realpath --")
+            : input.command;
+        return await runLockCommand(command, join(base, "unused.lock"));
+      },
+    });
+
+    const realRepo = execFileSync("realpath", [repo], { encoding: "utf8" }).trim();
+    const valid = await validateRepositoryRoot(realSandbox(workspace), repo);
+    assert.deepEqual(valid, { root: realRepo });
+    assert.equal(runCount, 1);
+
+    const sub = await validateRepositoryRoot(realSandbox(workspace), subdir);
+    assert.ok("refused" in sub && /not a git work tree root/u.test(sub.refused));
+    assert.equal(runCount, 2);
+
+    const escaped = await validateRepositoryRoot(realSandbox(workspace), escapeLink);
+    assert.ok("refused" in escaped && /resolves outside the workspace/u.test(escaped.refused));
+    assert.equal(runCount, 3);
+
+    const missing = await validateRepositoryRoot(
+      realSandbox(workspace),
+      join(workspace, "missing"),
+    );
+    assert.ok("refused" in missing && /root could not be resolved/u.test(missing.refused));
+    assert.equal(runCount, 4);
+
+    await assert.rejects(
+      validateRepositoryRoot(realSandbox(join(base, "missing-ws")), repo),
+      /sandbox workspace could not be resolved/u,
+    );
+    assert.equal(runCount, 5);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("gh-signed-commit --merge may run outside any git work tree, and nothing else skips the root check", async () => {
+  const runs: Parameters<SandboxSession["run"]>[0][] = [];
+  const sandbox = (rootCheck: { exitCode: number; stdout: string; stderr: string }) =>
+    fakeSandbox(runs, ({ command }) =>
+      command.includes("rev-parse --show-toplevel")
+        ? rootCheck
+        : { exitCode: 0, stdout: "ok\n", stderr: "" },
+    );
+  const outside = {
+    exitCode: 24,
+    stdout: "/workspace\0/workspace\0",
+    stderr: "fatal: not a git repository (or any of the parent directories): .git",
+  };
+  const subdirectory = { exitCode: 0, stdout: "/workspace\0/workspace\0/\n", stderr: "" };
+  const unreadable = { ...outside, stderr: "fatal: detected dubious ownership in repository" };
+  const runIn = (command: string, rootCheck: typeof outside) =>
+    executeGitHubShell(
+      { command, description: "Merge main into feat", repository: "vercel/internal-agents" },
+      CONFIG,
+      {
+        sessionId: "merge-root",
+        getConnectToken: async () => "token",
+        getSandbox: async () => sandbox(rootCheck),
+      },
+    );
+
+  await runIn("gh-signed-commit --repo vercel/internal-agents --branch feat --merge main", outside);
+  assert.ok(runs.some(({ command }) => command.includes("gh-signed-commit")));
+
+  for (const [command, rootCheck] of [
+    ["gh-signed-commit --repo vercel/internal-agents --branch feat -m fix", outside],
+    ["gh-signed-commit --repo vercel/internal-agents --branch feat -m --merge", outside],
+    ["gh-signed-commit --repo vercel/internal-agents --branch feat --merge main", subdirectory],
+    ["gh-signed-commit --repo vercel/internal-agents --branch feat --merge main", unreadable],
+  ] as const) {
+    await assert.rejects(
+      runIn(command, rootCheck),
+      (error) => isGitHubCommandInputError(error),
+      command,
+    );
+  }
+});
+
+test("keeps the credential placeholder out of the lock owner, temp paths, and argv", async () => {
+  const runs: Parameters<SandboxSession["run"]>[0][] = [];
+  const lockCommands: string[] = [];
+  const writtenBodyFiles: string[] = [];
+  const run = () =>
+    executeGitHubShell(
+      { ...READ, command: "gh pr create --repo vercel/internal-agents --body-file body.md" },
+      {
+        ...CONFIG,
+        attribution: () => ({ name: "octocat", email: "1+octocat@users.noreply.github.com" }),
+      },
+      {
+        context: {} as ToolContext,
+        sessionId: "session-1",
+        async getConnectToken() {
+          return "secret-token";
+        },
+        async getSandbox() {
+          return {
+            ...fakeSandbox(runs, { exitCode: 0, stdout: "", stderr: "" }, [], lockCommands),
+            async readTextFile() {
+              return "PR body";
+            },
+            async writeTextFile(options) {
+              writtenBodyFiles.push(options.path);
+            },
+          } as SandboxSession;
+        },
+      },
+    );
+  await run();
+  await run();
+  const owner = /printf '%s' '([^']+)'/u.exec(lockCommands[0]!)![1]!;
+  const [first, second] = runs.map((input) => input.env!);
+  const secret = first!.GH_TOKEN!.replace(/^eve-github-/u, "");
+  const bodyFile = writtenBodyFiles[0]!;
+  assert.notEqual(secret, owner);
+  for (const visible of [...lockCommands, runs[0]!.command, first!.GH_CONFIG_DIR!, bodyFile]) {
+    assert.ok(!visible.includes(secret), visible);
+  }
+  assert.ok(!first!.GH_CONFIG_DIR!.includes(owner));
+  assert.ok(!bodyFile.includes(owner));
+  assert.ok(!runs[0]!.command.includes(first!.GH_CONFIG_DIR!));
+  assert.notEqual(first!.GH_CONFIG_DIR, second!.GH_CONFIG_DIR);
+  assert.notEqual(writtenBodyFiles[0], writtenBodyFiles[1]);
+});
+
+test(
+  "creates a private GitHub config directory and refuses one that already exists",
+  { skip: process.platform === "win32" && "POSIX paths and directory modes" },
+  async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "eve-git-config-"));
+    try {
+      const run = (precreate: boolean) =>
+        executeGitHubShell({ ...READ, workingDirectory: "missing" }, CONFIG, {
+          sessionId: "session-config",
+          async getConnectToken() {
+            return "secret-token";
+          },
+          async getSandbox() {
+            return {
+              ...fakeSandbox([], { exitCode: 0, stdout: "", stderr: "" }),
+              resolvePath: (path: string) => (path.startsWith("/") ? path : join(workDir, path)),
+              async run(input: Parameters<SandboxSession["run"]>[0]) {
+                if (input.command.includes(LEASE_LOCK_PATH)) {
+                  return { exitCode: 0, stdout: "", stderr: "" };
+                }
+                const configDir = join(workDir, "gh-config");
+                if (precreate) mkdirSync(configDir);
+                const result = await runShell(input.command, {
+                  ...process.env,
+                  ...input.env,
+                  GH_CONFIG_DIR: configDir,
+                });
+                const created = existsSync(configDir) ? statSync(configDir).mode & 0o777 : null;
+                rmSync(configDir, { recursive: true, force: true });
+                return { ...result, stdout: String(created) };
+              },
+            } as SandboxSession;
+          },
+        });
+      const fresh = await run(false);
+      assert.equal(fresh.stdout, String(0o700));
+      assert.doesNotMatch(fresh.stderr, /File exists/u);
+      const existing = await run(true);
+      assert.notEqual(existing.exitCode, 0);
+      assert.match(existing.stderr, /File exists/u);
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("singleflights concurrent Connect app token requests for identical scopes without caching across calls", async () => {
+  let tokenCalls = 0;
+  let releaseFirst!: () => void;
+  const firstInFlight = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let startedFirst!: () => void;
+  const firstStarted = new Promise<void>((resolve) => {
+    startedFirst = resolve;
+  });
+
+  const getConnectToken = async (_connector: string, options?: unknown): Promise<string> => {
+    tokenCalls += 1;
+    const callNumber = tokenCalls;
+    const details = (
+      options as { readonly authorizationDetails?: readonly { readonly repositories?: string[] }[] }
+    )?.authorizationDetails?.[0];
+    const repo = details?.repositories?.[0] ?? "owner-only";
+    if (callNumber === 1) {
+      startedFirst();
+      await firstInFlight;
+    }
+    return `token-${repo}-${callNumber}`;
+  };
+
+  const runRead = (sessionId: string, repository: string) =>
+    executeGitHubShell(
+      { ...READ, command: `gh pr view 1 --repo ${repository}`, repository },
+      CONFIG,
+      {
+        sessionId,
+        getConnectToken,
+        getSandbox: async () => fakeSandbox([], { exitCode: 0, stdout: "ok", stderr: "" }),
+      },
+    );
+
+  const sameA = runRead("sf-a", "vercel/internal-agents");
+  await firstStarted;
+  const sameB = runRead("sf-b", "vercel/internal-agents");
+  const otherRepo = runRead("sf-c", "vercel/other-repo");
+
+  assert.equal((await otherRepo).exitCode, 0);
+  assert.equal(tokenCalls, 2);
+
+  releaseFirst();
+  const [resA, resB] = await Promise.all([sameA, sameB]);
+  assert.equal(resA.exitCode, 0);
+  assert.equal(resB.exitCode, 0);
+  assert.equal(tokenCalls, 2);
+
+  await runRead("sf-after", "vercel/internal-agents");
+  assert.equal(tokenCalls, 3);
 });

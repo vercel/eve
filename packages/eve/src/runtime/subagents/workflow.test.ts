@@ -14,6 +14,8 @@ const agent = vi.hoisted(() => ({
   delivered: [] as WorkflowToolRunMessage[],
   models: [] as unknown[],
   read: [] as string[],
+  reasonings: [] as unknown[],
+  replyIds: [] as Array<string | undefined>,
   turns: [] as Array<(payload: RuntimeActionResultHookPayload) => void>,
 }));
 
@@ -32,12 +34,18 @@ vi.mock("#execution/agent-sessions/steps.js", () => ({
   openAgentSessionStep: async ({
     message,
     model,
+    reasoning,
+    replyId,
   }: {
     readonly message: string;
     readonly model?: unknown;
+    readonly reasoning?: unknown;
+    readonly replyId?: string;
   }) => {
     agent.models.push(model);
+    agent.reasonings.push(reasoning);
     agent.read.push(message);
+    agent.replyIds.push(replyId);
     return {
       address: {
         kind: "local",
@@ -48,27 +56,38 @@ vi.mock("#execution/agent-sessions/steps.js", () => ({
       deliveryId: `delivery-${String(agent.read.length)}`,
     };
   },
-  sendAgentSessionMessageStep: async ({ message }: { readonly message: string }) => {
+  sendAgentSessionMessageStep: async ({
+    message,
+    replyId,
+  }: {
+    readonly message: string;
+    readonly replyId?: string;
+  }) => {
     agent.read.push(message);
+    agent.replyIds.push(replyId);
     return { deliveryId: `delivery-${String(agent.read.length)}`, sessionId: "reviewer-session" };
   },
 }));
-vi.mock("#compiled/@workflow/core/index.js", () => ({
-  createHook: () => {
-    let report: (payload: RuntimeActionResultHookPayload) => void = () => {};
-    const reported = new Promise<RuntimeActionResultHookPayload>((resolve) => {
-      report = resolve;
-    });
-    agent.turns.push(report);
-    return {
-      [Symbol.asyncIterator]: () => ({
-        next: async () => ({ done: false, value: await reported }),
-      }),
-      dispose: async () => {},
-      token: `agent-turn-${String(agent.turns.length)}`,
-    };
-  },
-}));
+vi.mock("#compiled/@workflow/core/index.js", () => {
+  let hookCount = 0;
+  return {
+    createHook: () => {
+      hookCount += 1;
+      return {
+        [Symbol.asyncIterator]: () => ({
+          next: async () => {
+            const value = await new Promise<RuntimeActionResultHookPayload>((resolve) => {
+              agent.turns.push(resolve);
+            });
+            return { done: false, value };
+          },
+        }),
+        dispose: async () => {},
+        token: `agent-turn-${String(hookCount)}`,
+      };
+    },
+  };
+});
 
 const agentContext = {
   agents: {},
@@ -115,6 +134,7 @@ function turnEnded(
   result: AgentTurnResult,
   usageDelta: TokenUsage = usage(0, 0),
 ): RuntimeActionResultHookPayload {
+  const replyId = agent.replyIds.at(-1);
   return {
     kind: "runtime-action-result",
     results: [
@@ -124,6 +144,7 @@ function turnEnded(
         origin: "child",
         outcome: { kind: "parked", result, usageDelta },
         output: result.kind === "succeeded" ? result.output : "",
+        ...(replyId !== undefined && { replyId }),
         subagentName: "reviewer",
       },
     ],
@@ -145,24 +166,32 @@ function replies(): Array<{ readonly callId: string; readonly output: unknown }>
 async function startReview(): Promise<ReturnType<typeof startServeBody>> {
   agent.delivered.length = 0;
   agent.models.length = 0;
+  agent.reasonings.length = 0;
   agent.read.length = 0;
+  agent.replyIds.length = 0;
   agent.turns.length = 0;
   const started = startServeBody(input);
   await settle();
   return started;
 }
 
-async function startModelReview(model?: string): Promise<ReturnType<typeof startServeBody>> {
+async function startModelReview(
+  model?: string,
+  reasoning?: string,
+): Promise<ReturnType<typeof startServeBody>> {
   agent.delivered.length = 0;
   agent.models.length = 0;
+  agent.reasonings.length = 0;
   agent.read.length = 0;
+  agent.replyIds.length = 0;
   agent.turns.length = 0;
   return startServeBody({
     ...input,
-    input:
-      model === undefined
-        ? { message: "Review the release plan." }
-        : { message: "Review the release plan.", model },
+    input: {
+      message: "Review the release plan.",
+      ...(model !== undefined && { model }),
+      ...(reasoning !== undefined && { reasoning }),
+    },
     toolName: "agent",
     workflowId: "workflow//eve//agentModelsServeWorkflow",
   });
@@ -265,6 +294,67 @@ it.each([
   });
 });
 
+it("forwards model and reasoning when opening the root copy and allows repeating or omitting reasoning on continuation", async () => {
+  const started = await startModelReview("opus 5.5", "high");
+  await settle();
+  expect(agent.models).toEqual(["opus 5.5"]);
+  expect(agent.reasonings).toEqual(["high"]);
+
+  agent.turns[0]?.(turnEnded({ kind: "succeeded", output: "The plan looks ready." }));
+  await settle();
+  started.control.apply({
+    ...fridayCheck,
+    call: {
+      ...fridayCheck.call,
+      input: { message: fridayCheck.call.input.message, reasoning: "high" },
+    },
+  });
+  await settle();
+  agent.turns[1]?.(turnEnded({ kind: "succeeded", output: "Freeze check passed." }));
+  await settle();
+  started.control.apply({
+    ...fridayCheck,
+    call: {
+      ...fridayCheck.call,
+      callId: "call-3",
+      input: { message: "Confirm sign-off." },
+      sequence: 2,
+    },
+  });
+  await settle();
+  expect(agent.read).toEqual([
+    "Review the release plan.",
+    "Check it against the Friday freeze.",
+    "Confirm sign-off.",
+  ]);
+
+  started.control.apply({ kind: "end", reason: "The session ended." });
+  await started.outcome;
+});
+
+it.each([
+  ["a different reasoning effort", "high", "low"],
+  ["a reasoning effort for a task using default reasoning", undefined, "high"],
+])("rejects %s when continuing the task", async (_case, startedWith, continuedWith) => {
+  const started = await startModelReview(undefined, startedWith);
+  await settle();
+  started.control.apply({
+    ...fridayCheck,
+    call: {
+      ...fridayCheck.call,
+      input: { message: fridayCheck.call.input.message, reasoning: continuedWith },
+    },
+  });
+
+  await expect(started.outcome).resolves.toMatchObject({
+    error: {
+      message:
+        "An agent task keeps the reasoning effort it started with. This task has ended; start a new task to use another reasoning effort.",
+    },
+    status: "failed",
+  });
+});
+
 it("forwards a message that reaches the task at any point as the agent's turn ends", async () => {
   for (let offset = 0; ; offset += 1) {
     const answered = await sendAsTheTurnEnds(offset, { cancelled: false });
@@ -314,6 +404,27 @@ it("fails the task with the reason the agent's turn failed and how to retry", as
     status: "failed",
   });
 });
+
+it.each([
+  ["agentToolServeWorkflow", "reviewer", () => startReview()],
+  ["agentModelsServeWorkflow", "agent", () => startModelReview("haiku")],
+])(
+  "fails %s instead of replying empty when the agent's turn is cancelled on its own",
+  async (_workflow, toolName, start) => {
+    const started = await start();
+    await settle();
+    agent.turns[0]?.(turnEnded({ kind: "cancelled" }));
+    await settle();
+
+    expect(replies()).toEqual([]);
+    await expect(started.outcome).resolves.toMatchObject({
+      error: {
+        message: `The agent's turn was cancelled before it finished, so it has no result.\nThis task has ended; to retry, call ${toolName} without taskId.`,
+      },
+      status: "failed",
+    });
+  },
+);
 
 it("carries the task's running usage on each reply", async () => {
   const started = await startReview();

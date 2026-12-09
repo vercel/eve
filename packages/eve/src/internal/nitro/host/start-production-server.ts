@@ -25,9 +25,9 @@ function resolveOutputServerEntry(appRoot: string): string {
   return join(resolve(appRoot), ".output", "server", "index.mjs");
 }
 
-function readEnvironmentPort(): number | undefined {
-  const raw = process.env.PORT;
-
+export function readEnvironmentPort(
+  raw: string | undefined = process.env.PORT,
+): number | undefined {
   if (raw === undefined || raw.trim() === "") {
     return undefined;
   }

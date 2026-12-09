@@ -4,6 +4,7 @@ export interface SubagentAdapterState extends Record<string, unknown> {
   readonly callId: string;
   readonly parentContinuationToken: string;
   readonly parentSessionId: string;
+  readonly replyId?: string;
   readonly subagentName: string;
 }
 

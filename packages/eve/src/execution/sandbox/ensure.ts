@@ -14,9 +14,15 @@ import {
   untrackActiveSandboxConnection,
 } from "#execution/sandbox/active-connections.js";
 import { sandboxConnectionDisposal } from "#execution/sandbox/connection-disposal.js";
+import type {
+  SandboxConnectionPoolKey,
+  SandboxConnectionPoolScope,
+} from "#execution/sandbox/connection-pool.js";
 import { createConnectionSession } from "#execution/sandbox/session.js";
+import { emitSandboxLifecycle } from "#execution/sandbox/lifecycle.js";
 import { isToolSessionId } from "#execution/tool-session/id.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
+import { snapshotValue } from "#shared/value-delta.js";
 import {
   getRuntimeCompiledArtifactsSandboxAppRoot,
   type RuntimeCompiledArtifactsSource,
@@ -48,10 +54,15 @@ import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
 import { SandboxTemplateNotProvisionedError } from "#shared/sandbox-template-error.js";
 import { ToolSessionSandboxUnsupportedError } from "#shared/sandbox-tool-session-error.js";
 
+import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
+
 interface EnsureSandboxAccessInput {
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly appRoot?: string;
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
   readonly nodeId: string;
   readonly ownsSandbox?: boolean;
+  readonly pool?: SandboxConnectionPoolScope;
+  readonly preparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
   readonly registry: RuntimeSandboxRegistry;
   readonly sessionId: string;
   readonly state: SandboxState | null;
@@ -61,6 +72,7 @@ interface EnsureSandboxAccessInput {
 export interface EnsuredSandboxAccess extends SandboxAccess {
   readonly idleTimeoutMs: number | undefined;
   end(reason: SandboxSessionEndReason): Promise<void>;
+  markUnhealthy?(): void;
   release(): Promise<void>;
   settle(): Promise<void>;
   stopIdle(options: { readonly signal: AbortSignal }): Promise<void>;
@@ -120,12 +132,19 @@ export async function ensureSandboxAccess(
   let stopped: OpenedSandbox | undefined;
   let opening: Promise<OpenedSandbox> | undefined;
   let requiring: Promise<OpenedSandbox> | undefined;
+  let speculativeRequiring: Promise<OpenedSandbox> | undefined;
   const tracking = input.shutdownTracking ?? "session";
   const appRoot =
-    getRuntimeCompiledArtifactsSandboxAppRoot(input.compiledArtifactsSource) ?? process.cwd();
+    input.appRoot ??
+    (input.compiledArtifactsSource !== undefined
+      ? getRuntimeCompiledArtifactsSandboxAppRoot(input.compiledArtifactsSource)
+      : undefined) ??
+    process.cwd();
   const idle = input.ownsSandbox === false ? undefined : idleStop(input.registry, input.sessionId);
   const idleTimeoutMs = idle?.idleTimeoutMs;
-  let running = input.state?.running !== undefined;
+  const wasRunning = input.state?.running !== undefined;
+  let running = wasRunning;
+  let unhealthy = false;
   const captured = (): SandboxState =>
     running && idle !== undefined && recordedSandboxStopsIdle(idle.provider, persisted)
       ? { session: persisted, running: { idleTimeoutMs: idle.idleTimeoutMs } }
@@ -135,6 +154,7 @@ export async function ensureSandboxAccess(
       async captureState() {
         return captured();
       },
+      currentGeneration: () => null,
       async end() {},
       idleTimeoutMs,
       async get() {
@@ -145,6 +165,7 @@ export async function ensureSandboxAccess(
       },
       prepare() {},
       async release() {},
+      sessionId: input.sessionId,
       async settle() {},
       async stop() {},
       async stopIdle() {},
@@ -157,6 +178,23 @@ export async function ensureSandboxAccess(
     const pending = [...disposals];
     disposals.clear();
     await Promise.all(pending.map((dispose) => dispose()));
+  }
+
+  function poolKey(
+    provider: SandboxProviderRuntime,
+    sessionState: SandboxSessionState,
+  ): SandboxConnectionPoolKey {
+    return {
+      authScope: input.pool!.authScope,
+      ownerNodeId,
+      persisted: sessionState,
+      provider,
+      sessionId: input.sessionId,
+    };
+  }
+
+  function discardPooled(provider: SandboxProviderRuntime): void {
+    input.pool?.pool.discardSession({ ownerNodeId, provider, sessionId: input.sessionId });
   }
 
   function providerContext(turnId: string): SandboxSessionContext {
@@ -189,6 +227,7 @@ export async function ensureSandboxAccess(
     const artifact = await loadSandboxPreparedArtifact({
       compiledArtifactsSource: input.compiledArtifactsSource,
       nodeId: ownerNodeId,
+      preparedArtifacts: input.preparedArtifacts,
       providerName: provider.providerName,
     });
     if (artifact === undefined) {
@@ -240,6 +279,7 @@ export async function ensureSandboxAccess(
         state: result.state,
         stateProtocolVersion: provider.stateProtocolVersion,
       };
+      input.pool?.pool.remember(poolKey(provider, persisted), result.connection);
       return started;
     };
     opening = start().catch((error: unknown) => {
@@ -250,7 +290,10 @@ export async function ensureSandboxAccess(
     return opened.sandbox;
   }
 
-  async function resumePersisted(context: SandboxSessionContext) {
+  async function resumePersisted(
+    context: SandboxSessionContext,
+    reusePooled = idle === undefined || wasRunning,
+  ) {
     if (persisted === null) throw new Error("Sandbox session state is missing.");
     const provider = getSandboxEnvironmentRuntime(activeDefinition().environment);
     if (persisted.providerName !== provider.providerName) {
@@ -264,15 +307,29 @@ export async function ensureSandboxAccess(
         `Sandbox session state protocol ${persisted.stateProtocolVersion} is incompatible with provider "${provider.providerName}" protocol ${provider.stateProtocolVersion}.`,
       );
     }
-    const artifact = await loadArtifact(provider);
-    const state = persisted.state;
-    opening = provider.implementation
-      .resume(context, artifact, state)
-      .then((connection) => openSandbox(provider, context, connection, state))
-      .catch((error: unknown) => {
+    const state = snapshotValue(persisted.state);
+    const cached = reusePooled ? input.pool?.pool.reopen(poolKey(provider, persisted)) : undefined;
+    if (cached !== undefined) {
+      opening = openSandbox(provider, context, cached, state).catch((error: unknown) => {
         opening = undefined;
         throw error;
       });
+    } else {
+      if (!reusePooled) discardPooled(provider);
+      const artifact = await loadArtifact(provider);
+      const sessionState = persisted;
+      opening = provider.implementation
+        .resume(context, artifact, state)
+        .then(async (connection) => {
+          const started = await openSandbox(provider, context, connection, state);
+          input.pool?.pool.remember(poolKey(provider, sessionState), connection);
+          return started;
+        })
+        .catch((error: unknown) => {
+          opening = undefined;
+          throw error;
+        });
+    }
     opened = await opening;
     track(opened);
     return opened;
@@ -285,7 +342,7 @@ export async function ensureSandboxAccess(
     if (context.kind === "tool-session" && provider.implementation.toolSessions !== true) {
       throw new ToolSessionSandboxUnsupportedError(provider.providerName);
     }
-    if (isEveDevEnvironment() && input.compiledArtifactsSource.kind === "disk") {
+    if (isEveDevEnvironment() && input.compiledArtifactsSource?.kind === "disk") {
       await ensureDevelopmentSandboxesPrepared({
         compiledArtifactsSource: input.compiledArtifactsSource,
         nodeId: ownerNodeId,
@@ -303,6 +360,7 @@ export async function ensureSandboxAccess(
           providerName: persisted.providerName,
           sessionId: input.sessionId,
         });
+        emitSandboxLifecycle({ kind: "recreated", sessionId: input.sessionId });
         persisted = null;
       }
     }
@@ -311,7 +369,7 @@ export async function ensureSandboxAccess(
     let concurrentStart = pendingSandboxStarts.get(startKey);
     while (concurrentStart !== undefined) {
       persisted = await concurrentStart;
-      if (persisted !== null) return await resumePersisted(context);
+      if (persisted !== null) return await resumePersisted(context, true);
       concurrentStart = pendingSandboxStarts.get(startKey);
     }
 
@@ -344,6 +402,7 @@ export async function ensureSandboxAccess(
         throw new Error(`Sandbox "${definition.logicalPath}" must return the sandbox it opens.`);
       }
     } catch (error) {
+      discardPooled(getSandboxEnvironmentRuntime(definition.environment));
       await disposeConnections().catch(() => undefined);
       await opened?.close().catch(() => undefined);
       opened = undefined;
@@ -401,6 +460,7 @@ export async function ensureSandboxAccess(
     opened = undefined;
     opening = undefined;
     requiring = undefined;
+    speculativeRequiring = undefined;
     return current;
   }
 
@@ -416,12 +476,13 @@ export async function ensureSandboxAccess(
     const state =
       persisted?.providerName === provider.providerName &&
       persisted.stateProtocolVersion === provider.stateProtocolVersion
-        ? persisted.state
+        ? snapshotValue(persisted.state)
         : null;
     return await resolveRecordedSandboxProvider(provider, state, () =>
       loadSandboxPreparedArtifact({
         compiledArtifactsSource: input.compiledArtifactsSource,
         nodeId: ownerNodeId,
+        preparedArtifacts: input.preparedArtifacts,
         providerName: provider.providerName,
       }),
     );
@@ -430,9 +491,21 @@ export async function ensureSandboxAccess(
   return {
     environment: ownerDefinition.kind === "independent" ? ownerDefinition.environment : undefined,
     idleTimeoutMs,
+    sessionId: input.sessionId,
     async captureState() {
       if (opening !== undefined) await opening;
       return captured();
+    },
+    currentGeneration() {
+      if (persisted === null || ownerDefinition.kind !== "independent") return null;
+      const provider = getSandboxEnvironmentRuntime(ownerDefinition.environment);
+      if (
+        persisted.providerName !== provider.providerName ||
+        persisted.stateProtocolVersion !== provider.stateProtocolVersion
+      ) {
+        return null;
+      }
+      return persisted.generation ?? "";
     },
     async delete(deleteOptions) {
       if (input.ownsSandbox === false)
@@ -445,6 +518,7 @@ export async function ensureSandboxAccess(
     },
     async end(reason: SandboxSessionEndReason) {
       if (input.ownsSandbox === false) return;
+      unhealthy = true;
       await preparations;
       if (requiring !== undefined) await requiring.catch(() => undefined);
       await disposeConnections();
@@ -455,21 +529,46 @@ export async function ensureSandboxAccess(
         });
       });
       const provider = getSandboxEnvironmentRuntime(activeDefinition().environment);
+      discardPooled(provider);
       const recorded = await recordedProvider(provider);
-      await recorded?.implementation.onSessionEnd(
-        providerContext("sandbox-cleanup"),
-        recorded.state,
-        {
-          reason,
-        },
-      );
+      try {
+        await recorded?.implementation.onSessionEnd(
+          providerContext("sandbox-cleanup"),
+          recorded.state,
+          {
+            reason,
+          },
+        );
+      } finally {
+        emitSandboxLifecycle({
+          kind: "stopped",
+          reason: "session-end",
+          sessionId: input.sessionId,
+        });
+      }
       forgetSandbox(provider.providerName);
     },
     async get() {
       await preparations;
-      return await openSession();
+      const joined = requiring;
+      try {
+        return await openSession();
+      } catch (error) {
+        if (joined !== undefined && joined === speculativeRequiring) {
+          return await openSession();
+        }
+        throw error;
+      }
     },
-    open: openSession,
+    markUnhealthy() {
+      unhealthy = true;
+    },
+    async open() {
+      const started = requiring === undefined;
+      const pending = requireOpened();
+      if (started) speculativeRequiring = pending;
+      return (await pending).sandbox;
+    },
     prepare(work) {
       enqueue(work === undefined ? requireOpened : () => work(openSession));
     },
@@ -481,6 +580,13 @@ export async function ensureSandboxAccess(
       if (requiring !== undefined) await requiring.catch(() => undefined);
       await disposeConnections();
       const current = forgetOpened();
+      if (input.pool !== undefined && ownerDefinition.kind === "independent") {
+        const provider = getSandboxEnvironmentRuntime(ownerDefinition.environment);
+        if (unhealthy) discardPooled(provider);
+        else if (current !== undefined && persisted !== null) {
+          input.pool.pool.touch(poolKey(provider, persisted));
+        }
+      }
       if (stopped !== undefined && tracking !== "session") {
         untrackActiveSandboxConnection({
           connection: stopped,
@@ -498,6 +604,7 @@ export async function ensureSandboxAccess(
       await current.close();
     },
     async stop() {
+      unhealthy = true;
       await preparations;
       const current = await requireOpened();
       await current.stop();
@@ -515,14 +622,19 @@ export async function ensureSandboxAccess(
     },
     async stopIdle({ signal }) {
       if (idle === undefined) return;
-      const recorded = await recordedProvider(idle.provider);
-      await recorded?.implementation.onSessionIdle?.(
-        providerContext("sandbox-idle"),
-        recorded.state,
-        {
-          signal,
-        },
-      );
+      discardPooled(idle.provider);
+      try {
+        const recorded = await recordedProvider(idle.provider);
+        await recorded?.implementation.onSessionIdle?.(
+          providerContext("sandbox-idle"),
+          recorded.state,
+          {
+            signal,
+          },
+        );
+      } finally {
+        discardPooled(idle.provider);
+      }
     },
   };
 
@@ -535,7 +647,7 @@ export async function ensureSandboxAccess(
     const dispose = sandboxConnectionDisposal(connection);
     let session: SandboxSession;
     try {
-      session = createConnectionSession(connection);
+      session = createConnectionSession(connection, input.sessionId);
     } catch (error) {
       await dispose?.().catch(() => undefined);
       await connection.close?.().catch((closeError: unknown) => {
@@ -553,14 +665,24 @@ export async function ensureSandboxAccess(
       closable: connection.close !== undefined,
       close,
       async delete(options) {
+        unhealthy = true;
+        discardPooled(provider);
         try {
           await dispose?.();
           await close();
         } finally {
-          await provider.implementation.onSessionEnd(context, state, {
-            signal: options?.signal,
-            reason: "deleted",
-          });
+          try {
+            await provider.implementation.onSessionEnd(context, state, {
+              signal: options?.signal,
+              reason: "deleted",
+            });
+          } finally {
+            emitSandboxLifecycle({
+              kind: "stopped",
+              reason: "deleted",
+              sessionId: input.sessionId,
+            });
+          }
         }
       },
       providerName: provider.providerName,
@@ -570,6 +692,8 @@ export async function ensureSandboxAccess(
         () => current.stop(),
       ),
       async stop() {
+        unhealthy = true;
+        discardPooled(provider);
         try {
           await stopCompute();
         } finally {

@@ -89,10 +89,7 @@ async function runSession(input: {
       }),
       name: input.name,
     },
-    modules: Object.entries({ observe, ...input.hooks }).map(([name, hook]) => ({
-      loadNamespace: async () => ({ default: hook }),
-      logicalPath: `hooks/${name}.ts`,
-    })),
+    hooks: { observe, ...input.hooks },
   });
   const continuationToken = `http:${input.name}`;
   await runtime.run(async () => {

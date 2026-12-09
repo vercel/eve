@@ -1,9 +1,9 @@
 import { sessionTables, type SessionView } from "#protocol/session-projection/session-view.js";
 import { errorHintOf } from "#public/channels/reply.js";
-import { callLabel, showsActivity } from "#protocol/session-projection/selectors.js";
+import { callLabel, showsActivity } from "#protocol/session-projection/ui-selectors.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
-import { waiting } from "#protocol/session-projection/selectors.js";
+import { waiting } from "#protocol/session-projection/ui-selectors.js";
 import { workingTaskNames } from "#channel/task-card.js";
 import type { SessionAuthContext } from "#channel/types.js";
 
@@ -58,6 +58,7 @@ import {
   statusWritesSettled,
 } from "#public/channels/slack/thread-status.js";
 import { reasoningStatus } from "#channel/reasoning-status.js";
+import { startsReplyTurn } from "#channel/reply-turn.js";
 
 const log = createLogger("slack.defaults");
 const STATUS_HOLD_MS = 3_000;
@@ -271,6 +272,7 @@ export async function showSlackSignIn(event: SignIn, channel: SlackEventContext)
       cancel,
       displayName,
       instructions,
+      removeOnConnect: true,
       url: challengeUrl,
       userCode: event.userCode,
     };
@@ -501,11 +503,12 @@ export const defaultEvents: SlackChannelInternalEvents = {
     });
   },
 
-  "turn.started"(_event, ctx) {
+  "turn.started"(event, ctx) {
     const { channel } = ctx;
     channel.state.pendingTaskResults = null;
     channel.state.pendingToolCallMessage = null;
     streamByState.delete(channel.state);
+    if (startsReplyTurn(event, ctx.view)) return;
     turnsJustStarted.add(channel.state);
     showStatusBehindTurn(ctx, () => ({ text: "Thinking...", force: true }));
   },

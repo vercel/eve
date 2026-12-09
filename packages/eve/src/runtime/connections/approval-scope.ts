@@ -23,6 +23,10 @@ export function withConnectionApproval<T>(
   return withContextScopeValue(APPROVAL, approval, fn);
 }
 
+export function hasConnectionApproval(): boolean {
+  return contextScopeValue<ApprovedCall>(APPROVAL) !== undefined;
+}
+
 export function buildConnectionCallbackContext(): ConnectionCallbackContext {
   const approval = contextScopeValue<ApprovedCall>(APPROVAL);
   return { ...buildCallbackContext(), ...(approval !== undefined && { approval }) };

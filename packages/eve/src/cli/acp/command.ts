@@ -147,5 +147,5 @@ async function runAcp(
 }
 
 async function loadStartHost(): Promise<NonNullable<RegisterAcpCommandOptions["startHost"]>> {
-  return (await import("#cli/dev/local-server-process.js")).createDevelopmentServer;
+  return (await import("#cli/dev/in-process-dev.js")).createInProcessDevelopmentServer;
 }

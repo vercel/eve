@@ -132,6 +132,18 @@ export interface JustBashSandboxCreateOptions {
    */
   readonly autoInstall?: boolean;
   /**
+   * Enables just-bash's bundled `python3` and `python` commands, a
+   * stdlib-only CPython compiled to WebAssembly. Available in template
+   * preparation and in live sessions. Defaults to `false`.
+   */
+  readonly python?: boolean;
+  /**
+   * Enables just-bash's bundled `js-exec` command, which runs JavaScript in
+   * a QuickJS sandbox. Available in template preparation and in live
+   * sessions. Defaults to `false`.
+   */
+  readonly javascript?: boolean;
+  /**
    * just-bash-specific escape hatches. They expose just-bash's command and
    * filesystem contracts, so their shape follows just-bash rather than eve's
    * compatibility promise. Import their types from

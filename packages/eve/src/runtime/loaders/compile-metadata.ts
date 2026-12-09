@@ -6,7 +6,7 @@ import {
 } from "#compiler/artifact-contract.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { formatValidationError } from "#runtime/validation.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/artifact-paths.js";
+import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/bundled-artifacts.js";
 import { readBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 
 const compileArtifactDigestSchema = z
@@ -20,8 +20,7 @@ const compileMetadataSchema: z.ZodType<CompileMetadata> = z
   .object({
     compile: z
       .object({
-        manifest: compileArtifactDigestSchema,
-        moduleMap: compileArtifactDigestSchema,
+        agentEntry: compileArtifactDigestSchema,
       })
       .strict(),
     discovery: z
@@ -55,6 +54,23 @@ interface LoadCompileMetadataInput {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
 }
 
+export class CompileMetadataVersionMismatchError extends Error {
+  readonly expectedVersion: number;
+  readonly foundVersion: number;
+  readonly metadataPath?: string;
+
+  constructor(foundVersion: number, expectedVersion: number, metadataPath?: string) {
+    const location = metadataPath === undefined ? "compile metadata" : `"${metadataPath}"`;
+    super(
+      `Stale eve compile metadata in ${location} (found version ${foundVersion}, expected version ${expectedVersion}). Rebuild the agent to regenerate ".eve/".`,
+    );
+    this.name = "CompileMetadataVersionMismatchError";
+    this.expectedVersion = expectedVersion;
+    this.foundVersion = foundVersion;
+    if (metadataPath !== undefined) this.metadataPath = metadataPath;
+  }
+}
+
 class LoadCompileMetadataError extends Error {
   readonly metadataPath?: string;
 
@@ -71,6 +87,9 @@ class LoadCompileMetadataError extends Error {
 export async function loadCompileMetadata(
   input: LoadCompileMetadataInput,
 ): Promise<CompileMetadata | null> {
+  if (input.compiledArtifactsSource.kind === "memory") {
+    return input.compiledArtifactsSource.metadata;
+  }
   const metadataPath =
     input.compiledArtifactsSource.kind === "disk"
       ? resolveRuntimeCompilerArtifactPaths(input.compiledArtifactsSource.appRoot)
@@ -99,6 +118,19 @@ export async function loadCompileMetadata(
 }
 
 function parseCompileMetadata(value: unknown, metadataPath: string): CompileMetadata {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { readonly kind?: unknown }).kind === COMPILE_METADATA_KIND &&
+    typeof (value as { readonly version?: unknown }).version === "number" &&
+    (value as { readonly version: number }).version !== COMPILE_METADATA_VERSION
+  ) {
+    throw new CompileMetadataVersionMismatchError(
+      (value as { readonly version: number }).version,
+      COMPILE_METADATA_VERSION,
+      metadataPath,
+    );
+  }
   const parsed = compileMetadataSchema.safeParse(value);
 
   if (!parsed.success) {

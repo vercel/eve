@@ -6,10 +6,24 @@
 ARG EVE_IMAGE
 FROM ${EVE_IMAGE}
 
+ARG GH_VERSION=2.106.0
+ARG GH_SHA256_AMD64=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
+ARG GH_SHA256_ARM64=5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67
+
 USER root
 RUN set -eux; \
-  apt-get update; \
-  apt-get install -y --no-install-recommends gh; \
-  rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*; \
-  gh --version | head -1
+  arch="$(dpkg --print-architecture)"; \
+  case "${arch}" in \
+    amd64) gh_sha256="${GH_SHA256_AMD64}" ;; \
+    arm64) gh_sha256="${GH_SHA256_ARM64}" ;; \
+    *) echo "Unsupported architecture: ${arch}" >&2; exit 1 ;; \
+  esac; \
+  gh_dir="gh_${GH_VERSION}_linux_${arch}"; \
+  gh_file="${gh_dir}.tar.gz"; \
+  curl -fsSLO "https://github.com/cli/cli/releases/download/v${GH_VERSION}/${gh_file}"; \
+  echo "${gh_sha256}  ${gh_file}" | sha256sum -c -; \
+  tar -xzf "${gh_file}" --no-same-owner -O "${gh_dir}/bin/gh" >/usr/bin/gh; \
+  chmod 0755 /usr/bin/gh; \
+  rm -f "${gh_file}"; \
+  /usr/bin/gh --version | head -1
 USER vercel-sandbox

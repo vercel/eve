@@ -1,6 +1,6 @@
 import type { ModelMessage, ToolSet, TypedToolError, TypedToolResult } from "ai";
 
-import type { RuntimeToolResultActionResult } from "#shared/action-types.js";
+import type { RuntimeToolResultActionResult } from "#shared/runtime-action-types.js";
 import { toError } from "#shared/errors.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
 import {
@@ -8,7 +8,7 @@ import {
   isAuthorizationSignal,
   isAuthorizationPendingModelOutput,
 } from "#harness/authorization.js";
-import { withToolOutputSerializationError } from "#harness/tool-output-serialization.js";
+import { withToolOutputSerializationError } from "#shared/tool-output-serialization.js";
 
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];
 type ToolResultPart = Extract<ToolResponsePart, { type: "tool-result" }>;

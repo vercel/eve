@@ -16,8 +16,8 @@ import type {
 } from "#channel/types.js";
 import type { Session } from "#channel/session.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
-import { isV26Line } from "#protocol/v26-lines.js";
-import { v26LineStream } from "#execution/v26-history.js";
+import { isV26Line } from "#backcompat/v26/lines.js";
+import { v26LineStream } from "#backcompat/v26/history.js";
 import { parseSessionCallback } from "#channel/session-callback.js";
 import { hasInternalRefScheme } from "#internal/attachments/url-refs.js";
 import { isRunExpired, isRunMissing } from "#shared/run-errors.js";

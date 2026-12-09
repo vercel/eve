@@ -47,7 +47,7 @@ describe("Vercel workspace subagent compilation", () => {
     );
 
     const result = await compileAgent({ startPath: join(app.appRoot, "agents", "support") });
-    expect(result.manifest.remoteAgents).toEqual([
+    expect(result.hostMetadata.nodes.__root__!.remoteAgents).toEqual([
       expect.objectContaining({ description: "Research product questions.", name: "research" }),
     ]);
   });
@@ -66,7 +66,7 @@ describe("Vercel workspace subagent compilation", () => {
     );
 
     const result = await compileAgent({ startPath: join(app.appRoot, "agents", "support") });
-    expect(result.manifest.remoteAgents).toEqual([
+    expect(result.hostMetadata.nodes.__root__!.remoteAgents).toEqual([
       expect.objectContaining({
         description: "Research urgent support escalations.",
         name: "research",

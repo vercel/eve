@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import type { Plugin } from "rolldown";
 import { mapConcurrent } from "#shared/map-concurrent.js";
 
-import type { CompiledExtensionMount } from "#compiler/manifest.js";
+import type { ExtensionMountMetadata } from "#compiler/host-metadata.js";
 import {
   resolvePackageSourceDirectoryPath,
   resolveWorkflowModulePath,
@@ -63,7 +63,7 @@ export interface WorkflowArtifacts {
 export class WorkflowBundleBuilder {
   readonly #authoredWorkflowModules: AuthoredWorkflowModules;
   readonly #compiledArtifactsBootstrapPath: string;
-  readonly #extensionMounts: readonly CompiledExtensionMount[];
+  readonly #extensionMounts: readonly ExtensionMountMetadata[];
   readonly #extensionOverridePaths: ReadonlyMap<string, string>;
   readonly #outDir: string;
   readonly #queueNamespace: string;
@@ -72,6 +72,7 @@ export class WorkflowBundleBuilder {
 
   constructor(options: WorkflowBundleBuilderOptions) {
     const dirs = [
+      resolvePackageSourceDirectoryPath("src/backcompat"),
       resolvePackageSourceDirectoryPath("src/execution"),
       resolvePackageSourceDirectoryPath("src/runtime/subagents"),
       resolvePackageSourceDirectoryPath("src/runtime/subscriptions"),
@@ -104,7 +105,7 @@ export class WorkflowBundleBuilder {
 
     if (frameworkInputFiles.length === 0) {
       throw new Error(
-        `Expected framework workflow source files under eve's execution, runtime/subagents, subagents, or tools/provided source directories.`,
+        `Expected framework workflow source files under eve's backcompat, execution, runtime/subagents, subagents, or tools/provided source directories.`,
       );
     }
 

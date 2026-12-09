@@ -33,13 +33,14 @@ export async function resolveSandboxModelPath(input: {
   if (prefix === undefined) return input.path;
 
   const home = await resolveSandboxHome(input.sandbox);
-  if (home !== null) return replacePrefix(input.path, prefix, home);
-
-  if (input.path === MODEL_SKILL_ROOT || input.path.startsWith(`${MODEL_SKILL_ROOT}/`)) {
+  if (
+    (home === null || home === "/") &&
+    (input.path === MODEL_SKILL_ROOT || input.path.startsWith(`${MODEL_SKILL_ROOT}/`))
+  ) {
     return input.sandbox.resolvePath(`skills${input.path.slice(MODEL_SKILL_ROOT.length)}`);
   }
 
-  return input.path;
+  return home === null ? input.path : replacePrefix(input.path, prefix, home);
 }
 
 export async function resolveSandboxSkillWritePath(input: {
@@ -77,7 +78,10 @@ async function resolveSandboxHome(sandbox: SandboxSession): Promise<string | nul
 
 async function probeSandboxHome(sandbox: SandboxSession): Promise<string | null> {
   try {
-    const result = await runInternalCommand(sandbox, { command: HOME_PROBE_COMMAND });
+    const result = await runInternalCommand(sandbox, {
+      command: HOME_PROBE_COMMAND,
+      readOnly: true,
+    });
     if (result.exitCode !== 0) return null;
     const home = result.stdout.trim();
     return isUsableSandboxDirectory(home) ? normalizeSandboxDirectory(home) : null;

@@ -6,8 +6,8 @@ import { ToolStubPlaybackKey } from "#context/providers/tool-stubs-key.js";
 import { toolStubPlayback } from "#execution/tool-stub-host.js";
 import { workflowToolStubs } from "#execution/workflow-host/tool-stubs.js";
 import { appendTaskContext } from "#execution/tasks/model-step.js";
-import { toolCallModelOutput } from "#harness/tool-call-io.js";
-import { toolModelOutputContext } from "#harness/tool-model-output.js";
+import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
+import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import {
   createTask,
   readTaskTable,
@@ -26,6 +26,7 @@ import {
   readStubFailure,
   readMatchedStubRules,
 } from "#execution/tool-stubs/steps.js";
+import { withToolStub } from "#tool-stubs/execute.js";
 import { STUB_CONTEXT_KEY } from "#tool-stubs/types.js";
 
 describe("durable tool stub playback", () => {
@@ -157,9 +158,9 @@ describe("durable tool stub playback", () => {
               },
             };
             if (!recover) {
-              await expect(toolCallModelOutput(definition, "raw", "lookup")).rejects.toBe(
-                outputError,
-              );
+              await expect(
+                toolCallModelOutput(withToolStub(definition), "raw", "lookup"),
+              ).rejects.toBe(outputError);
               return;
             }
             const delivered = await appendTaskContext({

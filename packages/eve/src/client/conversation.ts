@@ -17,7 +17,8 @@ import {
   emptySessionView,
   foldReceivedEvent,
 } from "#protocol/session-projection/fold.js";
-import { conversation, runTurn } from "#protocol/session-projection/selectors.js";
+import { runTurn } from "#protocol/session-projection/selectors.js";
+import { conversation } from "#protocol/session-projection/ui-selectors.js";
 import type { SessionPreviews, SessionView } from "#protocol/session-projection/tables.js";
 import {
   snapshotOf,
@@ -28,7 +29,7 @@ import {
   interaction,
   interactionPlace,
   type Interaction,
-} from "#protocol/session-projection/reader.js";
+} from "#protocol/session-projection/ui-selectors.js";
 import type { Answer } from "#shared/input.js";
 import { answersDeliveryId } from "#shared/answers-delivery-id.js";
 

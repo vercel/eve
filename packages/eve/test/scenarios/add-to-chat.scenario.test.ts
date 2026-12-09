@@ -6,8 +6,8 @@ import { useTemporaryAppRoots } from "../../src/internal/testing/use-temporary-a
 import { createFakePrompter } from "../../src/internal/testing/fake-prompter.js";
 import { runRegistryFlow } from "../../src/setup/flows/registry.js";
 import { compileAgent } from "../../src/compiler/compile-agent.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "../../src/runtime/compiled-artifacts-source.js";
 import { getCompiledRuntimeAgentBundle } from "../../src/runtime/sessions/compiled-agent-cache.js";
-import { createAuthoredSourceRuntimeCompiledArtifactsSource } from "../../src/internal/application/runtime-compiled-artifacts-source.js";
 const createAppRoot = useTemporaryAppRoots();
 it("installs an addressed addition without a review and makes it available to the agent", async () => {
   const { appRoot, agentRoot } = await createAppRoot("eve-add-chat-");
@@ -44,7 +44,7 @@ it("installs an addressed addition without a review and makes it available to th
     expect(await readFile(join(agentRoot, "skills/greeting.md"), "utf8")).toBe(content);
     await compileAgent({ startPath: appRoot });
     const bundle = await getCompiledRuntimeAgentBundle({
-      compiledArtifactsSource: createAuthoredSourceRuntimeCompiledArtifactsSource(appRoot),
+      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(appRoot),
     });
     expect(bundle.resolvedAgent.skills).toEqual(
       expect.arrayContaining([expect.objectContaining({ name: "greeting" })]),

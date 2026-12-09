@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 
 import { taskCards, type TaskCard } from "#channel/task-card.js";
+import { openInteractions } from "#protocol/session-projection/selectors.js";
 import {
   callLabel,
   callOutputSource,
   callState,
-  openInteractions,
-} from "#protocol/session-projection/selectors.js";
+} from "#protocol/session-projection/ui-selectors.js";
 import type { CallRow, InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 
@@ -222,6 +222,8 @@ function outputLine(card: RenderCard, row: CallRow): string | undefined {
 
 function stoppedLine(reason: CallRow["reason"]): string {
   switch (reason) {
+    case "superseded-by-message":
+      return "Stopped when a new message arrived";
     case "task-cancel":
       return "Stopped early since it was no longer needed";
     case "turn-cancelled":

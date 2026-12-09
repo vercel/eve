@@ -52,6 +52,8 @@ const HITL_CODE_CHANNEL_ROUTE_PREFIX = `${ANSWER_ACTION_PREFIX}code:`;
 export type SlackHitlRoute = SlackSessionTarget;
 
 const RADIO_SELECT_OPTION_LIMIT = 6;
+const CARD_ACTION_LIMIT = 3;
+const CARD_BUTTON_LABEL_MAX_LENGTH = 24;
 const BUTTON_ACTION_ID_RE = /^(?:(?<kind>tool-approval):)?(?<requestId>.+):button:\d+$/u;
 const TOOL_INPUT_PREFIX = "*Tool input*\n```\n";
 const TOOL_INPUT_SUFFIX = "\n```";
@@ -215,7 +217,11 @@ export function renderInteractionBlocks(
   const acceptsFreeform =
     request.request.allowFreeform === true || !options || options.length === 0;
 
-  if (options && options.length > 0 && request.request.display === "select") {
+  if (
+    options &&
+    options.length > 0 &&
+    (request.request.display === "select" || !fitsCard(options))
+  ) {
     const widget: Record<string, unknown> =
       options.length <= RADIO_SELECT_OPTION_LIMIT
         ? { type: "radio_buttons", action_id: actionId, options: options.map(buildOption) }
@@ -272,6 +278,16 @@ export function renderInteractionBlocks(
   }
 
   return [prompt];
+}
+
+function fitsCard(options: readonly SlackInteractionOption[]): boolean {
+  return (
+    options.length <= CARD_ACTION_LIMIT &&
+    options.every(
+      (option) =>
+        option.description === undefined && option.label.length <= CARD_BUTTON_LABEL_MAX_LENGTH,
+    )
+  );
 }
 
 export function renderInteractionPostParts(
@@ -409,17 +425,7 @@ function renderApprovalContainerBlock(
 }
 
 function cardButtonOptions(request: Interaction): CardButtonOption[] {
-  const options = request.request.options ?? [];
-  if (!isApprovalRequest(request)) return options.map(toCardButtonOption);
-
-  const allow = options.find((option) => option.id === "approve");
-  const deny = options.find((option) => option.id === "deny");
-  if (!allow || !deny) return options.map(toCardButtonOption);
-
-  return [
-    { id: deny.id, label: "Deny" },
-    { id: allow.id, label: "Approve", style: "primary" },
-  ];
+  return (request.request.options ?? []).map(toCardButtonOption);
 }
 
 function toCardButtonOption(option: SlackInteractionOption): CardButtonOption {

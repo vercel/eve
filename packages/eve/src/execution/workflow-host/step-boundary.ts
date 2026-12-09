@@ -2,7 +2,15 @@ import {
   dehydrateStepArguments,
   hydrateStepArguments,
 } from "#compiled/@workflow/core/serialization.js";
-import type { StepBoundary } from "#execution/in-process/step-boundary.js";
+
+export interface Crossing {
+  readonly carried: unknown;
+}
+
+export interface StepBoundary {
+  send(value: unknown): Promise<Crossing>;
+  receive(crossing: Crossing): Promise<unknown>;
+}
 
 const IN_PROCESS_RUN_ID = "in-process";
 

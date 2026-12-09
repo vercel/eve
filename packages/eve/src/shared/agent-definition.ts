@@ -1,5 +1,6 @@
 import type { JsonObject } from "#shared/json.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
+import type { Harness } from "#shared/harness-definition.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { DefinedModel } from "#models/definition.js";
@@ -45,18 +46,12 @@ export type AnthropicPromptCacheTtl = "5m" | "1h";
 
 export const ANTHROPIC_PROMPT_CACHE_TTLS: readonly AnthropicPromptCacheTtl[] = ["5m", "1h"];
 
-/**
- * Provider-agnostic reasoning effort forwarded to the AI SDK model call.
- * The AI SDK's `max` level is not supported yet: eve's manifest and agent info list the levels.
- */
-export type AgentReasoningDefinition =
-  | "provider-default"
-  | "none"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh";
+import type { AgentReasoningDefinition } from "#shared/reasoning.js";
+export {
+  EXPLICIT_REASONING_LEVELS,
+  type AgentReasoningDefinition,
+  type ExplicitReasoningLevel,
+} from "#shared/reasoning.js";
 
 export type ModelRouting =
   | { kind: "gateway"; target: string; byok?: string }
@@ -65,9 +60,11 @@ export type ModelRouting =
 export type InternalAgentModelDefinition = {
   id: string;
   contextWindowTokens?: number;
+  maxOutputTokens?: number;
   source?: ModuleSourceRef;
   sourceField?: "compaction.model";
   sourceModelOption?: string;
+  sourceModelResolver?: true;
   providerOptions?: Record<string, JsonObject>;
   promptCache?: AgentPromptCacheDefinition;
   credentialed?: true;
@@ -227,6 +224,10 @@ export interface AgentExperimentalDefinition {
    * Durable Workflow runtime configuration.
    */
   readonly workflow?: AgentWorkflowDefinition;
+  /**
+   * Custom harness stack authored with `defineHarness()` from `eve/experimental/harness`.
+   */
+  readonly harness?: Harness;
 }
 
 /**
@@ -331,6 +332,10 @@ export interface AgentWorkflowDefinition {
  */
 export type AgentToolExposure = boolean | "deferred";
 
+export type InternalAgentExperimentalDefinition = Omit<AgentExperimentalDefinition, "harness"> & {
+  readonly harness?: true;
+};
+
 export type InternalAgentDefinition = {
   name: string;
   approval?: boolean;
@@ -338,7 +343,7 @@ export type InternalAgentDefinition = {
   build?: AgentBuildDefinition;
   compaction?: InternalAgentCompactionDefinition;
   defaultTools?: boolean;
-  experimental?: AgentExperimentalDefinition;
+  experimental?: InternalAgentExperimentalDefinition;
   model: InternalAgentModelDefinition;
   reasoning?: AgentReasoningDefinition;
   source?: ModuleSourceRef;

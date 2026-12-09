@@ -63,6 +63,7 @@ export interface DeliveryRow extends Introduced, Ended {
   readonly deliveryId: string;
   readonly principal?: Principal;
   readonly source?: DeliverySource;
+  readonly reply?: true;
   readonly status: "admitted" | "consumed" | "settled";
   /** The turn that consumed it, or the turn its settlement points at. */
   readonly turnId?: string;

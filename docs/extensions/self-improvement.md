@@ -1,17 +1,18 @@
 ---
 title: "Self-Improvement"
-description: "Run scheduled analysis, propose tested improvements, and report nightly decisions with @eve/self-improvement."
+description: "Analyze recent runs on request, propose tested improvements, and report decisions with @eve/self-improvement."
 ---
 
 `@eve/self-improvement` is an optional extension for eve agents on Vercel. It
 uses minimized Agent Runs telemetry and tool outcomes to find reproducible
 problems, create tested GitHub PRs, and continue existing experiments. A quiet
-night produces `no-findings` or `insufficient-evidence`, without an arbitrary PR.
+window produces `no-findings` or `insufficient-evidence`, without an arbitrary PR.
 
 The coordinator, analyst, and maintainer run through Vercel Workflow and Sandbox.
 Private Vercel Blob stores observations, the experiment ledger, and recovery
 state. The agent's chat model remains separate from its analyst and maintainer
-models. Installing the package starts no job; mount it and deploy the host.
+models. Installing the package starts no job, and the extension has no built-in
+schedule: after deploying, ask the agent for a first run.
 
 ## Install and mount
 
@@ -39,7 +40,6 @@ export default selfImprovement({
     analyst: "openai/gpt-6.1-sol-fast",
     maintainer: "openai/gpt-6.1-sol",
   },
-  cron: "0 10 * * *",
 });
 ```
 
@@ -49,8 +49,40 @@ export { privateTelemetry as default } from "@eve/self-improvement/telemetry";
 
 Merge the telemetry policy with existing host instrumentation when present.
 The extension reads Agent Runs metadata and stores pseudonymized outcomes;
-it does not fetch conversation transcripts or raw tool arguments. The cron
-expression uses UTC, so a fixed expression shifts local time across DST.
+it does not fetch conversation transcripts or raw tool arguments. Pass optional `telemetry.classify(call)` to add short,
+content-free attributes to each tool observation, such as a subcommand or an
+error category, and to mark calls whose result reports a failure. Failed calls
+keep their error class and code, a non-zero `exitCode` counts as a failure,
+and delegated subagent calls are observed too. The analyst receives a
+pseudonymous breakdown of each finding and can close it with a `no-action`
+decision. Set `telemetry.traces` to also read recent Agent Runs traces and keep
+only content-free aggregates such as statuses, error codes, finish reasons,
+step counts and token usage. Pass optional `signals(window)` to merge host findings
+(such as thumbs-down feedback or online eval drops) into ranking.
+
+## Choose who can run it
+
+By default, the configured `owner` can invoke `self-improvement__cycle` ad-hoc
+in a private direct conversation or from a personal schedule. To let other people run it, replace `owner` with
+an `authorize` callback. It receives the operation (`cycle`, `status`, or
+`doctor`), the verified session `auth`, the conversation, and the schedule that
+started the session, if any:
+
+```ts title="agent/extensions/self-improvement.ts"
+export default selfImprovement({
+  // ...
+  authorize: ({ auth }) => auth.current?.principalType === "user",
+});
+```
+
+Decide from the verified identity, never from message text. An authorized
+cycle can run in a shared thread and reports back there. While another
+participant's message is steering the caller's turn, the tools refuse without
+asking `authorize`. The caller picks the
+evidence window with `hours` (default 24, at most 168 hours or the observation
+retention). The work always uses the configured service credentials, not the
+caller's. Delegated sessions continue only for the person who started the
+cycle.
 
 ## Connect services
 
@@ -63,7 +95,7 @@ Configure these additional secrets in the host environment:
 
 | Variable                            | Access                                                                                                       |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `EVE_SELF_IMPROVEMENT_HMAC_SECRET`  | At least 32 random characters for pseudonymizing identifiers and argument fingerprints                       |
+| `EVE_SELF_IMPROVEMENT_HMAC_SECRET`  | Optional. At least 32 random characters for pseudonymizing identifiers; otherwise the store generates a key  |
 | `EVE_SELF_IMPROVEMENT_GITHUB_TOKEN` | Repository read, contents/PR write, reviews/checks read, and normal merge authority when shipping is enabled |
 | `EVE_SELF_IMPROVEMENT_VERCEL_TOKEN` | The configured team's Agent Runs, Sandbox, and deployment access                                             |
 
@@ -75,7 +107,7 @@ Proposal mode is the default. The maintainer edits code in a hosted sandbox and
 publishes through the server's constrained signed-PR tool. Independent candidate
 verification uses a fresh sandbox and the pinned package manager.
 
-## Send nightly reports to Slack
+## Send reports to Slack
 
 Configure `report` on the mount with a trusted callback that sends through the
 host agent's bot. It receives the date, decision, findings, PR/release links,
@@ -87,16 +119,21 @@ as a stable delivery key, reconcile uncertain sends, and return a confirmed
 `{ status: "sent" | "already-sent", id, url }` receipt. The callback owns message
 formatting. Types are available from `@eve/self-improvement/core`.
 
-## Verify the first occurrence
+## Run it the first time
 
-Deploy with [eve CLI](/docs/guides/deployment/vercel). As the configured owner,
-ask the agent to call `self-improvement__doctor` with `sandbox: true`. Inspect
+Deploy with [eve CLI](/docs/guides/deployment/vercel). As an authorized caller,
+ask the agent to call `self-improvement__doctor` with `checkout: true`, then ask
+for a first run, such as "run self-improvement for the last 24 hours". Inspect
 `self-improvement__status` for findings, PRs, exact heads, checks, and next actions.
+`last completed cycle` stays pending until a cycle runs, then reports how
+long ago the last one completed.
 
-Observe the next real scheduled occurrence: its runtime identity, cycle tool
-call, completed coordinator, matching stored decision, and configured report
-receipt. Setup checks remain pending until those actions run. A successful
-schedule HTTP response alone does not prove the cycle completed.
+There is no built-in schedule. After an ad-hoc run, the agent asks whether you
+want recurring runs and, in a chat channel such as Slack, where results should
+go. Choose a cadence that fits your traffic; the schedule is yours, created with
+the host agent's scheduling tools, and runs with your authorization. Under the
+default `owner` policy, the schedule must run privately; channel delivery comes
+from the `report` callback.
 
 ## Enable automatic shipping
 
@@ -105,7 +142,11 @@ checks, authenticated smoke test, changed-behavior proof, runtime inspection,
 publisher verification, report callback, and trusted `release.deploy` service.
 The release service runs eve CLI outside candidate/build sandboxes. The
 controller verifies the deployed identity and preserves the known-good release
-for rollback. Monitoring runs immediately and on later scheduled cycles.
+for rollback.
+
+> ⚠️ **Release monitoring and rollback run only when a cycle runs.** Keep a
+> recurring schedule while shipping is enabled. In ship mode, `doctor` fails
+> `last completed cycle` when no cycle completed in the last 48 hours.
 
 See the [package README](https://github.com/vercel/eve/tree/main/packages/eve-self-improvement)
 for callback contracts, retention settings, optional Postgres compatibility,

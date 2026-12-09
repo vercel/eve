@@ -36,19 +36,23 @@ export function inlineArgumentSuggestions(appRoot: string) {
       const catalog = await fetchGatewayCatalog().catch(() => undefined);
       return modelOptionsFromCatalog(catalog).map((option) => {
         const capabilities = gatewayModelCapabilities(catalog, option.value);
-        return {
+        const item: {
+          value: string;
+          label: string;
+          hint?: string;
+          next?: { value: string; label: string }[];
+        } = {
           value: option.value,
           label: option.value,
           hint: option.hint,
-          ...(capabilities?.reasoning
-            ? {
-                next: [
-                  { value: "default", label: "default" },
-                  ...capabilities.reasoningLevels.map((value) => ({ value, label: value })),
-                ],
-              }
-            : {}),
         };
+        if (capabilities?.reasoning) {
+          item.next = [
+            { value: "default", label: "default" },
+            ...capabilities.reasoningLevels.map((value) => ({ value, label: value })),
+          ];
+        }
+        return item;
       });
     }
     const { browseRegistryCatalog } = await import("#cli/commands/registry.js");

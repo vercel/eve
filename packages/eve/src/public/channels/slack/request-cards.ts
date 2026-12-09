@@ -4,7 +4,7 @@ import {
   type RefusedAnswer,
   type RequestBatch,
 } from "#channel/interaction-prompts.js";
-import { responderOf } from "#protocol/session-projection/reader.js";
+import { responderOf } from "#protocol/session-projection/ui-selectors.js";
 import { createLogger, logError } from "#internal/logging.js";
 import { slackSessionTargetOf } from "#public/channels/slack/api.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";

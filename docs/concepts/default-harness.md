@@ -1,6 +1,11 @@
 ---
 title: "Default Harness"
 description: "How eve manages model context and compaction during an agent turn."
+related:
+  - /docs/concepts/built-in-tools
+  - /docs/concepts/execution-model-and-durability
+  - /docs/concepts/context-control
+  - /docs/memory
 ---
 
 The default harness is eve's built-in agent loop. It manages model calls, compaction, and tool execution. See [Built-in tools](./built-in-tools) for its model-facing defaults and opt-ins, and [Execution model and durability](./execution-model-and-durability) for how turns checkpoint and resume.
@@ -19,6 +24,8 @@ export default defineAgent({
 ```
 
 When history passes the threshold, eve summarizes the older turns. eve measures the space against the provider's last reported input token count, plus an estimate for new messages.
+
+This is eve's default compaction. To compact your own way, give the experimental [`experimental.harness`](../experimental/harness) a [`compact` stage](../experimental/compaction).
 
 The summary prompt asks the compaction model to separate completed progress and decisions from remaining work. It also asks the model to keep the constraints, preferences, data, and references needed to continue. A later compaction passes the previous summary in full and replaces it with an updated one. Omit `compaction.model` to summarize with the active turn model.
 
@@ -39,10 +46,3 @@ Clients and channels can request compaction between turns with `ClientSession.co
 After either kind of compaction, eve moves the idle session to a fresh workflow run on the same deployment. This keeps a long session's run history from growing. See [Execution model and durability](./execution-model-and-durability#compaction-handoff).
 
 To discard model-message history instead of summarizing it, call `clear()` on any of those handles. Clearing keeps the session identity, system prompt, configured tools and skills, [`defineState`](./state) values, limits, and sandbox. It removes recalled memory, but doesn't delete data from a memory provider's external store. On the stream, clear is a context change with `kind: "clear"`: `context.started`, then `context.settled`.
-
-## What to read next
-
-- [Built-in tools](./built-in-tools): review the default and opt-in framework tools and configure the model-facing tool set
-- [Execution model and durability](./execution-model-and-durability): understand how turns checkpoint and resume
-- [Context control](./context-control): choose what the model sees and when
-- [Memory](../memory): recall context from earlier sessions on every turn

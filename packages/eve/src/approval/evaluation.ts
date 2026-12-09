@@ -1,7 +1,7 @@
 import type { ApprovalContext, ApprovalPolicy, ApprovalStatus } from "#approval/definition.js";
 import { approvalDecision, type ApprovalDecision } from "#approval/status.js";
 import type { JsonValue } from "#shared/json.js";
-import { trackSteeredAsk } from "#tools/approval/policies.js";
+import { trackSteeredAsk } from "#approval/steered-marker.js";
 
 export interface RememberedApproval {
   readonly outcome: "accepted" | "declined";
@@ -69,21 +69,35 @@ export async function evaluateApproval(
   };
 }
 
-export function rememberDecision(
+export interface ApprovalDecisionRecord {
+  readonly at: number;
+  readonly outcome: RememberedApproval["outcome"];
+  readonly request: { readonly interactionId: string; readonly remember?: RememberRequest };
+}
+
+export function rememberDecisions(
   remembered: Readonly<Record<string, RememberedApproval>>,
-  request: { readonly interactionId: string; readonly remember?: RememberRequest },
-  outcome: RememberedApproval["outcome"],
+  decisions: readonly ApprovalDecisionRecord[],
 ): Readonly<Record<string, RememberedApproval>> {
-  const { remember } = request;
-  if (remember === undefined) return remembered;
-  return {
-    ...remembered,
-    [remember.key]: {
-      interactionId: request.interactionId,
-      outcome,
-      ...(remember.state !== undefined && { state: remember.state }),
-    },
-  };
+  if (decisions.length === 0) return remembered;
+  const declinedLast = (decision: ApprovalDecisionRecord) =>
+    decision.outcome === "declined" ? 1 : 0;
+  let next = remembered;
+  for (const { outcome, request } of [...decisions].sort(
+    (a, b) => a.at - b.at || declinedLast(a) - declinedLast(b),
+  )) {
+    const { remember } = request;
+    if (remember === undefined) continue;
+    next = {
+      ...next,
+      [remember.key]: {
+        interactionId: request.interactionId,
+        outcome,
+        ...(remember.state !== undefined && { state: remember.state }),
+      },
+    };
+  }
+  return next;
 }
 
 export function inheritApprovalContext<T extends ApprovalContext>(

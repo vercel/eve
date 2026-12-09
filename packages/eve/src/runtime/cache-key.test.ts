@@ -16,7 +16,7 @@ import {
 
 describe("resolveRuntimeCompiledArtifactsVersionedCacheKey", () => {
   it("follows the bundled snapshot installed in the runtime session", async () => {
-    const { manifest, moduleMap } = await compileFromMemory({
+    const { graph, hostMetadata } = await compileFromMemory({
       agentRoot: "/tmp/app/agent",
       appRoot: "/tmp/app",
       model: "openai/gpt-5.4",
@@ -27,9 +27,9 @@ describe("resolveRuntimeCompiledArtifactsVersionedCacheKey", () => {
 
     await withRuntimeSession(session, async () => {
       setRuntimeSessionCompiledArtifacts(session, {
-        manifest,
+        graph,
+        hostMetadata,
         metadata: compileMetadata("initial-graph"),
-        moduleMap,
       });
       await expect(resolveRuntimeCompiledArtifactsVersionedCacheKey(source)).resolves.toBe(
         "bundled:initial-graph",
@@ -39,12 +39,37 @@ describe("resolveRuntimeCompiledArtifactsVersionedCacheKey", () => {
       );
 
       setRuntimeSessionCompiledArtifacts(session, {
-        manifest,
+        graph,
+        hostMetadata,
         metadata: compileMetadata("updated-graph"),
-        moduleMap,
       });
       await expect(resolveRuntimeCompiledArtifactsVersionedCacheKey(source)).resolves.toBe(
         "bundled:updated-graph",
+      );
+    });
+  });
+
+  it("throws a rebuild error instead of swallowing stale compile metadata versions", async () => {
+    const { graph, hostMetadata } = await compileFromMemory({
+      agentRoot: "/tmp/app/agent",
+      appRoot: "/tmp/app",
+      model: "openai/gpt-5.4",
+      name: "test-agent",
+    });
+    const source = createBundledRuntimeCompiledArtifactsSource();
+    const session = createRuntimeSession("stale-metadata-key");
+
+    await withRuntimeSession(session, async () => {
+      setRuntimeSessionCompiledArtifacts(session, {
+        graph,
+        hostMetadata,
+        metadata: {
+          ...compileMetadata("old-graph"),
+          version: COMPILE_METADATA_VERSION - 1,
+        } as never,
+      });
+      await expect(resolveRuntimeCompiledArtifactsVersionedCacheKey(source)).rejects.toThrow(
+        /Stale eve compile metadata.*Rebuild the agent/,
       );
     });
   });
@@ -53,7 +78,7 @@ describe("resolveRuntimeCompiledArtifactsVersionedCacheKey", () => {
 function compileMetadata(sourceGraphHash: string): CompileMetadata {
   const digest = { path: "artifact", sha256: "digest" };
   return {
-    compile: { manifest: digest, moduleMap: digest },
+    compile: { agentEntry: digest },
     discovery: {
       diagnostics: digest,
       manifest: digest,

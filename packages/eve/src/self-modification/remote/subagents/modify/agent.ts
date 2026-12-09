@@ -1,5 +1,4 @@
 import { defineAgent, defineDynamic } from "eve";
-import { steered } from "eve/tools/approval";
 
 import { inheritParentModel } from "#runtime/subagents/inherit-parent-model.js";
 import { DEFAULT_AGENT_MODEL_ID, DEFAULT_AGENT_REASONING } from "#shared/default-agent-model.js";
@@ -34,11 +33,16 @@ const description = renderDescription([
   effectiveEdits,
 ]);
 
+function isSteeredByAnotherParticipant(steeredBy: readonly unknown[] | undefined): boolean {
+  return (steeredBy ?? []).length > 0;
+}
+
 export default defineDynamic(async (ctx) => {
   if (!isDeployedRuntime()) return null;
   const bound = selfModification.config;
   const config = resolveDeployedSelfModificationConfig(bound);
   if (config.credentials.kind === "pat" && !hasGitHubCredential()) return null;
+  if (isSteeredByAnotherParticipant(ctx.session.auth.steeredBy)) return null;
   const principal = ctx.session.auth.current;
   const authorized = await ctx.memo(["authorize", principal, ctx.turn?.id ?? null], async () => {
     try {
@@ -50,7 +54,6 @@ export default defineDynamic(async (ctx) => {
   if (!authorized) return null;
   const configuredModel = bound.model ?? ctx.model.id;
   const agent = defineAgent({
-    approval: steered(),
     description,
     model: configuredModel ?? DEFAULT_AGENT_MODEL_ID,
     reasoning:

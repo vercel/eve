@@ -28,11 +28,11 @@ Pass commands as simple argv with ordinary quoting. Do not use environment assig
 
 Find the repositories a task needs yourself, even when the requester does not name them or names them loosely. Search with \`gh repo list <owner>\`, \`gh search repos <query>\`, or \`gh search repos --owner <owner> <query>\`, and suggest the closest match when a name does not resolve. Do not ask the requester for an exact \`owner/name\` you can discover, and never default to the current agent's repository. Each command declares its own target, so cross-repository work uses separate commands.
 
-Clone with \`gh repo clone owner/name\`. Use authenticated \`git fetch\`, \`git pull\`, \`git push\`, and \`git ls-remote\` through the \`gh\` tool too. Local \`git status\`, \`diff\`, \`add\`, \`commit\`, and \`rebase\` remain ordinary \`bash\` commands because they need no GitHub credential.
+Clone with \`gh repo clone owner/name -- --depth=1 --single-branch\` by default (omit \`--depth=1\` only when full commit history is required; fetch another remote branch on demand with \`git fetch origin <branch>\` when needed, such as for a stacked base branch). For small read-only lookups in large repositories, prefer \`gh api\` or \`gh search code\` over cloning. If a checkout already exists in \`/workspace\`, update it with \`git fetch\` through the \`gh\` tool instead of re-cloning. Use authenticated \`git fetch\`, \`git pull\`, \`git push\`, and \`git ls-remote\` through the \`gh\` tool too. Local \`git status\`, \`diff\`, \`add\`, \`commit\`, and \`rebase\` remain ordinary \`bash\` commands because they need no GitHub credential.
 
 Use GitHub CLI commands through the \`gh\` tool for issues, pull requests, reviews, Actions, CI, authentication status, configuration, aliases, extensions, and API requests. Common commands include \`gh pr create --draft\`, \`gh pr checks\`, \`gh run rerun --failed\`, and \`gh pr review\`, but they are not restrictions.
 
-Repositories that require verified signatures reject ordinary sandbox commits. Stage the intended changes explicitly, run \`gh-signed-commit --repo owner/name --branch <branch> -m <headline>\` through the \`gh\` tool, then create the draft pull request through the same tool.
+Repositories that require verified signatures reject ordinary sandbox commits. Stage the intended changes explicitly, run \`gh-signed-commit --repo owner/name --branch <branch> -m <headline>\` through the \`gh\` tool, then create the draft pull request through the same tool. To merge another branch such as \`main\` into \`<branch>\`, run \`gh-signed-commit --repo owner/name --branch <branch> --merge <ref>\` through the \`gh\` tool; if there are conflicts, run \`git merge <ref>\` locally (after \`git fetch --unshallow\` in a shallow clone), resolve and stage the conflicted files with \`git add\`, then run \`gh-signed-commit --repo owner/name --branch <branch>\` to publish the signed merge.
 `;
 
 export function githubInstructions(github: boolean, callerScoped = false): string {
@@ -48,7 +48,7 @@ const SIGNED_COMMIT = `Stage only the intended changes. Repositories that requir
 gh-signed-commit --repo owner/name --branch <branch> --base <base> -m "<headline>" [-b "<body>"]
 \`\`\`
 
-The command commits only staged changes and synchronizes the checkout to the signed remote commit. Then write the PR body to a file and create one draft:`;
+The command commits only staged changes and synchronizes the checkout to the signed remote commit. To bring a branch up to date with another ref, run \`gh-signed-commit --repo owner/name --branch <branch> --merge <ref>\`; on conflicts, unshallow the clone if needed, resolve \`git merge <ref>\` locally, stage the resolved files, and run \`gh-signed-commit\` to publish the signed merge. Then write the PR body to a file and create one draft:`;
 
 const PLAIN_COMMIT = `Stage only the intended changes, commit them, and push the branch. Then write the PR body to a file and create one draft:`;
 

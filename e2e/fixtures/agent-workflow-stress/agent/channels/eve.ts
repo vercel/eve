@@ -1,3 +1,4 @@
+import { e2eEvalDriverAccess } from "@eve-e2e/config";
 import { localDev, vercelOidc, withAuthChallenges } from "eve/channels/auth";
 import { eveChannel, type EveAuthFn } from "eve/channels/eve";
 
@@ -12,4 +13,5 @@ export default eveChannel({
       [{ scheme: "Bearer" }],
     ),
   ),
+  sessionAccess: e2eEvalDriverAccess,
 });
