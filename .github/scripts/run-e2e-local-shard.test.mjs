@@ -3,7 +3,11 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { buildLegEvalCommands, runShardLegs } from "./run-e2e-local-shard.mjs";
+import {
+  buildLegEvalCommands,
+  parseShardConcurrency,
+  runShardLegs,
+} from "./run-e2e-local-shard.mjs";
 
 test("the shard CLI fails rather than passing without any eval legs", () => {
   const runner = fileURLToPath(new URL("./run-e2e-local-shard.mjs", import.meta.url));

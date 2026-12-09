@@ -240,26 +240,49 @@ jobs:
             if [ -n "$oidc_token" ]; then
               export EVE_EVAL_OIDC_TOKEN="$oidc_token"
             fi
-            npx eve eval --strict --verbose --exclude-tag real-model \
-              --url "$deployment_url" \
-              --junit "$EVE_EVAL_JUNIT_DIR/${fixture_name}.xml"
 
             # Redeploy-tagged evals rebuild and redeploy the fixture from inside
             # the eval body, repointing a run-scoped alias at each new
-            # deployment. They run against the alias (immutable deployment URLs
-            # never change what they serve) and are skipped in the main suite
-            # above because EVE_E2E_REDEPLOY_ALIAS is unset there.
+            # deployment. Because `$deployment_url` is immutable, the main suite
+            # and the redeploy suite are independent and can run concurrently.
             if npx eve eval --tag redeploy --list >/dev/null 2>&1; then
               local alias_host="eve-e2e-${fixture_name}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ strategy.job-index }}.vercel.app"
-              # vercel alias does not infer the team from the project link the way
-              # link/deploy do, so pass the scope explicitly.
-              run_vercel_with_retry "vercel alias set" \
-                vercel alias set "$deployment_url" "$alias_host" "${token_args[@]}" "${scope_args[@]}"
-              wait_for_target "https://$alias_host" "$oidc_token"
-              EVE_E2E_REDEPLOY_ALIAS="$alias_host" \
-                npx eve eval --tag redeploy --strict --verbose --exclude-tag real-model \
-                --url "https://$alias_host" \
-                --junit "$EVE_EVAL_JUNIT_DIR/${fixture_name}-redeploy.xml"
+              local main_log redeploy_log main_pid redeploy_pid main_rc=0 redeploy_rc=0
+              main_log="$(mktemp)"
+              redeploy_log="$(mktemp)"
+              (
+                npx eve eval --strict --verbose --exclude-tag real-model \
+                  --url "$deployment_url" \
+                  --junit "$EVE_EVAL_JUNIT_DIR/${fixture_name}.xml"
+              ) </dev/null >"$main_log" 2>&1 &
+              main_pid=$!
+              (
+                run_vercel_with_retry "vercel alias set" \
+                  vercel alias set "$deployment_url" "$alias_host" "${token_args[@]}" "${scope_args[@]}"
+                wait_for_target "https://$alias_host" "$oidc_token"
+                EVE_E2E_REDEPLOY_ALIAS="$alias_host" \
+                  npx eve eval --tag redeploy --strict --verbose --exclude-tag real-model \
+                  --url "https://$alias_host" \
+                  --junit "$EVE_EVAL_JUNIT_DIR/${fixture_name}-redeploy.xml"
+              ) </dev/null >"$redeploy_log" 2>&1 &
+              redeploy_pid=$!
+              set +e
+              wait "$main_pid"
+              main_rc=$?
+              wait "$redeploy_pid"
+              redeploy_rc=$?
+              set -e
+              cat "$main_log"
+              echo "--- redeploy evals ($fixture_name) ---"
+              cat "$redeploy_log"
+              rm -f "$main_log" "$redeploy_log"
+              if [ "$main_rc" -ne 0 ] || [ "$redeploy_rc" -ne 0 ]; then
+                exit 1
+              fi
+            else
+              npx eve eval --strict --verbose --exclude-tag real-model \
+                --url "$deployment_url" \
+                --junit "$EVE_EVAL_JUNIT_DIR/${fixture_name}.xml"
             fi
 
             node "$GITHUB_WORKSPACE/scripts/build-profile-report.mjs" \
@@ -277,9 +300,31 @@ jobs:
             }
             for (const { name, dir } of fixtures) console.log(`${name}\t${dir}`);
           ')"
+          fixture_count="$(printf '%s\n' "$fixture_entries" | wc -l | tr -d ' ')"
+          if [ "$fixture_count" -eq 1 ]; then
+            IFS=$'\t' read -r fixture_name fixture_dir <<< "$fixture_entries"
+            echo "::group::e2e-vercel ($fixture_name)"
+            run_fixture "$fixture_name" "$fixture_dir"
+            echo "::endgroup::"
+            exit 0
+          fi
+
           names=()
           pids=()
           logs=()
+          flush_remaining_logs() {
+            for idx_flush in "${!logs[@]}"; do
+              local lf="${logs[$idx_flush]}"
+              if [ -n "$lf" ] && [ -f "$lf" ]; then
+                echo "::group::e2e-vercel (${names[$idx_flush]} — partial)"
+                cat "$lf" || true
+                rm -f "$lf"
+                echo "::endgroup::"
+              fi
+            done
+          }
+          trap flush_remaining_logs EXIT INT TERM
+
           idx=0
           while IFS=$'\t' read -r fixture_name fixture_dir; do
             log_file="$(mktemp)"
@@ -306,12 +351,14 @@ jobs:
             echo "::group::e2e-vercel ($fixture_name)"
             cat "$log_file"
             rm -f "$log_file"
+            logs[$i]=""
             echo "::endgroup::"
             if [ "$rc" -ne 0 ]; then
               echo "::error::e2e-vercel ($fixture_name) failed with exit code $rc"
               failed+=("$fixture_name")
             fi
           done
+          trap - EXIT INT TERM
           if [ "${#failed[@]}" -gt 0 ]; then
             echo "Failed e2e-vercel fixtures: ${failed[*]}" >&2
             exit 1
