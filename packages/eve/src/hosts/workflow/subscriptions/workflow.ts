@@ -13,6 +13,7 @@ import {
   dispatchSubscriptionStep,
   fanOutEventStep,
   forwardJoinStep,
+  indexKeyStep,
   joinKeyStep,
   leaveKeyStep,
   openSubscriptionStep,
@@ -20,6 +21,7 @@ import {
   publishSubscriptionOwnerStep,
   retireOwnersStep,
   startSubscriptionDeliveryStep,
+  unindexKeyStep,
   type SubscriptionDeliveryInput,
 } from "#hosts/workflow/subscriptions/steps.js";
 import {
@@ -129,7 +131,8 @@ export async function subscriptionKeyWorkflow(input: {
 }): Promise<void> {
   "use workflow";
   const { source, key } = input;
-  const hook = createHook<SubscriptionKeyMessage>({ token: subscriptionKeyHookToken(source, key) });
+  const token = subscriptionKeyHookToken(source, key);
+  const hook = createHook<SubscriptionKeyMessage>({ token });
   try {
     await claimHookOwnership(hook);
   } catch (error) {
@@ -143,6 +146,7 @@ export async function subscriptionKeyWorkflow(input: {
     return;
   }
   const members = new Set([input.first]);
+  await indexKeyStep(token);
   await acknowledgeJoinStep(input.ackId);
   while (members.size > 0) {
     const message = await hook;
@@ -157,6 +161,7 @@ export async function subscriptionKeyWorkflow(input: {
       for (const gone of await fanOutEventStep({ bindingIds: [...members], event: message.event }))
         members.delete(gone);
   }
+  await unindexKeyStep(token);
   await disposeHook(hook);
 }
 
