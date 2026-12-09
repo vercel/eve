@@ -17,10 +17,16 @@ import {
   type GitHubHandle,
   type GitHubThread,
 } from "#public/channels/github/binding.js";
-import { getGitHubRepository, type GitHubApiOptions } from "#public/channels/github/api.js";
+import {
+  dispatchGitHubEvent,
+  sendToGitHubTarget,
+  type GitHubInboundEventContext,
+} from "#public/channels/github/event-context.js";
+import type { GitHubApiOptions } from "#public/channels/github/api.js";
 import {
   createGitHubBotNameResolver,
   createGitHubAppSlugResolver,
+  type GitHubBotNameResolver,
   type GitHubBotName,
   type GitHubChannelCredentials,
 } from "#public/channels/github/auth.js";
@@ -28,10 +34,13 @@ import { GITHUB_CHANNEL_DEFAULT_ROUTE } from "#public/channels/github/constants.
 import type { GitHubWebhookEventName } from "#public/channels/github/webhook-scopes.js";
 import { createDefaultEvents, defaultOnComment } from "#public/channels/github/defaults.js";
 import {
-  parseGitHubWebhookEvent,
+  isInferredGitHubDeliveryId,
+  parseGitHubInboundEvent,
+  parseGitHubWebhookEnvelope,
   type GitHubCheckRunEvent,
   type GitHubCheckSuiteEvent,
   type GitHubComment,
+  type GitHubCommitStatusEvent,
   type GitHubConversationRef,
   type GitHubDelivery,
   type GitHubInboundEvent,
@@ -39,11 +48,14 @@ import {
   type GitHubPullRequestEvent,
   type GitHubRepositoryRef,
   type GitHubUser,
+  type GitHubWebhookEnvelope,
+  type GitHubWebhookEvent,
   type GitHubWorkflowRunEvent,
 } from "#public/channels/github/inbound.js";
 import {
   dispatchCheckRun,
   dispatchCheckSuite,
+  dispatchCommitStatus,
   dispatchIssue,
   dispatchIssueComment,
   dispatchPullRequest,
@@ -52,16 +64,15 @@ import {
 } from "#public/channels/github/dispatch.js";
 import {
   applyDeliveredGitHubState,
-  continuationTokenFromState,
   conversationFromState,
   initialGitHubState,
-  stateFromReceiveTarget,
   type GitHubChannelState,
 } from "#public/channels/github/state.js";
 import type { GitHubPullRequestContextConfig } from "#public/channels/github/pr-context.js";
 import { verifyGitHubRequest } from "#public/channels/github/verify.js";
 import { defineChannel, POST, type Channel } from "#public/definitions/channel.js";
-import { readNonEmptyString } from "#shared/guards.js";
+import { markEventHandled } from "#channel/handled-events.js";
+import type { ChannelFrom } from "#channel/channel-operations.js";
 
 const log = createLogger("github.channel");
 
@@ -234,6 +245,18 @@ export interface GitHubChannelConfig {
   ): GitHubInboundResult | Promise<GitHubInboundResult>;
 
   /**
+   * Opt-in handler for `status` webhook events (commit statuses). There is no
+   * default dispatch. GitHub sends no pull request list with a commit status,
+   * so eve looks up the commit's pull requests before calling the hook, and
+   * only when this hook is set. A dispatched turn is anchored to the first
+   * associated pull request.
+   */
+  onStatus?(
+    ctx: GitHubInboundContext,
+    status: GitHubCommitStatusEvent,
+  ): GitHubInboundResult | Promise<GitHubInboundResult>;
+
+  /**
    * Opt-in handler for `issues` webhook events. There is no default dispatch;
    * define this to act on issues (e.g. `issue.action === "opened"`).
    */
@@ -260,6 +283,17 @@ export interface GitHubChannelConfig {
     ctx: GitHubInboundContext,
     workflowRun: GitHubWorkflowRunEvent,
   ): GitHubInboundResult | Promise<GitHubInboundResult>;
+
+  /**
+   * Opt-in handler for every signed webhook that no other hook claims, such as
+   * `merge_group`, `deployment_status`, `push`, edited comments, or an `issues`
+   * event when `onIssue` is unset. It runs after the webhook is acknowledged
+   * and dispatches nothing itself: call `ctx.send` to start a turn. Created
+   * comments always belong to `onComment` (or its default), and `ping` never
+   * reaches this hook. A redelivery of the same `x-github-delivery` runs the
+   * handler once per channel instance.
+   */
+  onEvent?(ctx: GitHubInboundEventContext, event: GitHubWebhookEvent): void | Promise<void>;
 }
 
 /** Concrete return type of {@link githubChannel}. */
@@ -278,6 +312,7 @@ export function githubChannel(config: GitHubChannelConfig = {}): GitHubChannel {
       ? undefined
       : githubEventDefinitions(config.experimental?.subscriptions?.events);
   const dispatchOptions = { botName };
+  const handledDeliveries = new Set<string>();
   const mergedEvents: GitHubChannelEvents = {
     ...createDefaultEvents({
       api: config.api,
@@ -320,7 +355,7 @@ export function githubChannel(config: GitHubChannelConfig = {}): GitHubChannel {
     routes: [
       POST<GitHubChannelState>(
         config.route ?? GITHUB_CHANNEL_DEFAULT_ROUTE,
-        async (req, { experimental, from, waitUntil }) => {
+        async (req, { experimental, from, resolveSession, waitUntil }) => {
           const body = await verifyInbound(req, config.credentials);
           if (body === null) return new Response("unauthorized", { status: 401 });
           const missingHeaders = missingGitHubWebhookHeaders(req.headers);
@@ -355,9 +390,9 @@ export function githubChannel(config: GitHubChannelConfig = {}): GitHubChannel {
             }
           }
 
-          let event: GitHubInboundEvent | null;
+          let envelope: GitHubWebhookEnvelope | null;
           try {
-            event = parseGitHubWebhookEvent({
+            envelope = parseGitHubWebhookEnvelope({
               body,
               contentType: req.headers.get("content-type") ?? undefined,
               headers: req.headers,
@@ -367,7 +402,7 @@ export function githubChannel(config: GitHubChannelConfig = {}): GitHubChannel {
             return jsonOk({ ignored: true, ok: true });
           }
 
-          if (event === null) {
+          if (envelope === null) {
             if (missingHeaders.length > 0) {
               log.warn("GitHub webhook ignored because standard headers were missing", {
                 missingHeaders,
@@ -377,159 +412,54 @@ export function githubChannel(config: GitHubChannelConfig = {}): GitHubChannel {
           }
           if (missingHeaders.length > 0) {
             log.warn("GitHub webhook missing standard headers; inferred metadata from payload", {
-              deliveryId: event.delivery.id,
-              event: event.delivery.event,
+              deliveryId: envelope.delivery.id,
+              event: envelope.delivery.event,
               missingHeaders,
-              repository: event.repository.fullName,
+              repository: envelope.repository?.fullName,
             });
           }
-          if (event.kind === "ping") return jsonOk({ ok: true });
+          if (envelope.delivery.event === "ping") return jsonOk({ ok: true });
 
-          if (event.kind === "issue_comment" && event.action === "created") {
-            waitUntil(
-              dispatchIssueComment({
-                botName,
-                config,
-                event,
-                handler:
-                  config.onComment ??
-                  ((ctx, comment) => defaultOnComment(ctx, comment, dispatchOptions)),
-                from,
-              }),
-            );
+          const event = parseGitHubInboundEvent(envelope);
+          const typedDispatch =
+            event === null
+              ? undefined
+              : dispatchTypedEvent({ botName, config, dispatchOptions, event, from });
+          if (typedDispatch !== undefined) {
+            waitUntil(typedDispatch);
             return jsonOk({ ok: true });
           }
 
-          if (event.kind === "pull_request_review_comment" && event.action === "created") {
-            waitUntil(
-              dispatchPullRequestReviewComment({
-                botName,
-                config,
-                event,
-                handler:
-                  config.onComment ??
-                  ((ctx, comment) => defaultOnComment(ctx, comment, dispatchOptions)),
-                from,
-              }),
-            );
+          if (config.onEvent === undefined) return jsonOk({ ignored: true, ok: true });
+          if (isDuplicateDelivery(envelope.delivery, handledDeliveries)) {
+            log.debug("GitHub duplicate webhook delivery ignored", {
+              deliveryId: envelope.delivery.id,
+              event: envelope.delivery.event,
+            });
             return jsonOk({ ok: true });
           }
-
-          if (event.kind === "issues" && config.onIssue !== undefined) {
-            waitUntil(
-              dispatchIssue({
-                botName,
-                config,
-                event,
-                handler: config.onIssue,
-                from,
-              }),
-            );
-            return jsonOk({ ok: true });
-          }
-
-          if (event.kind === "pull_request" && config.onPullRequest !== undefined) {
-            waitUntil(
-              dispatchPullRequest({
-                botName,
-                config,
-                event,
-                handler: config.onPullRequest,
-                from,
-              }),
-            );
-            return jsonOk({ ok: true });
-          }
-
-          if (event.kind === "check_suite" && config.onCheckSuite !== undefined) {
-            waitUntil(
-              dispatchCheckSuite({
-                botName,
-                config,
-                event,
-                handler: config.onCheckSuite,
-                from,
-              }),
-            );
-            return jsonOk({ ok: true });
-          }
-
-          if (event.kind === "check_run" && config.onCheckRun !== undefined) {
-            waitUntil(
-              dispatchCheckRun({
-                botName,
-                config,
-                event,
-                handler: config.onCheckRun,
-                from,
-              }),
-            );
-            return jsonOk({ ok: true });
-          }
-
-          if (event.kind === "workflow_run" && config.onWorkflowRun !== undefined) {
-            waitUntil(
-              dispatchWorkflowRun({
-                botName,
-                config,
-                event,
-                handler: config.onWorkflowRun,
-                from,
-              }),
-            );
-            return jsonOk({ ok: true });
-          }
-
-          return jsonOk({ ignored: true, ok: true });
+          waitUntil(
+            dispatchGitHubEvent({
+              config,
+              envelope,
+              from,
+              handler: config.onEvent,
+              resolveSession,
+            }),
+          );
+          return jsonOk({ ok: true });
         },
       ),
     ],
 
-    async receive({ message, target, ...send }, { from }) {
-      const receiveTarget = target as Partial<GitHubReceiveTarget>;
-      const owner = readNonEmptyString(receiveTarget.owner);
-      const repo = readNonEmptyString(receiveTarget.repo);
-      if (owner === undefined || repo === undefined) {
-        throw new Error("githubChannel().receive requires target.owner and target.repo.");
-      }
-
-      const destinationCount = [
-        receiveTarget.issueNumber !== undefined,
-        receiveTarget.pullRequestNumber !== undefined,
-      ].filter(Boolean).length;
-      if (destinationCount !== 1) {
-        throw new Error(
-          "githubChannel().receive requires exactly one of issueNumber or pullRequestNumber.",
-        );
-      }
-
-      const repositoryId =
-        receiveTarget.repositoryId ??
-        (
-          await getGitHubRepository({
-            api: config.api,
-            credentials: config.credentials,
-            installationId: receiveTarget.installationId,
-            owner,
-            repo,
-          })
-        ).id;
-
-      const state = stateFromReceiveTarget({
-        target: receiveTarget,
-        owner,
-        repo,
-        repositoryId,
-      });
-
-      if (receiveTarget.initialMessage !== undefined) {
-        const { thread } = buildGitHubBinding({ config, state });
-        await thread.post(receiveTarget.initialMessage);
-      }
-
-      return from(continuationTokenFromState(state)).send(message, {
-        ...send,
-        state,
+    receive({ message, target, ...send }, { from }) {
+      return sendToGitHubTarget({
+        config,
+        from,
+        message,
+        operation: "githubChannel().receive",
+        options: send,
+        target: target as GitHubReceiveTarget,
       });
     },
 
@@ -552,6 +482,61 @@ function rebuildGitHubContext(
     state,
     thread: binding.thread,
   };
+}
+
+function dispatchTypedEvent(input: {
+  readonly botName: GitHubBotNameResolver;
+  readonly config: GitHubChannelConfig;
+  readonly dispatchOptions: { readonly botName: GitHubBotNameResolver };
+  readonly event: GitHubInboundEvent;
+  readonly from: ChannelFrom<GitHubChannelState>;
+}): Promise<void> | undefined {
+  const { botName, config, dispatchOptions, event, from } = input;
+  const onComment: NonNullable<GitHubChannelConfig["onComment"]> =
+    config.onComment ?? ((ctx, comment) => defaultOnComment(ctx, comment, dispatchOptions));
+  switch (event.kind) {
+    case "issue_comment":
+      return event.action === "created"
+        ? dispatchIssueComment({ botName, config, event, handler: onComment, from })
+        : undefined;
+    case "pull_request_review_comment":
+      return event.action === "created"
+        ? dispatchPullRequestReviewComment({ botName, config, event, handler: onComment, from })
+        : undefined;
+    case "issues":
+      return config.onIssue === undefined
+        ? undefined
+        : dispatchIssue({ botName, config, event, handler: config.onIssue, from });
+    case "pull_request":
+      return config.onPullRequest === undefined
+        ? undefined
+        : dispatchPullRequest({ botName, config, event, handler: config.onPullRequest, from });
+    case "check_suite":
+      return config.onCheckSuite === undefined
+        ? undefined
+        : dispatchCheckSuite({ botName, config, event, handler: config.onCheckSuite, from });
+    case "check_run":
+      return config.onCheckRun === undefined
+        ? undefined
+        : dispatchCheckRun({ botName, config, event, handler: config.onCheckRun, from });
+    case "status":
+      return config.onStatus === undefined
+        ? undefined
+        : dispatchCommitStatus({ botName, config, event, handler: config.onStatus, from });
+    case "workflow_run":
+      return config.onWorkflowRun === undefined
+        ? undefined
+        : dispatchWorkflowRun({ botName, config, event, handler: config.onWorkflowRun, from });
+    case "ping":
+      return undefined;
+  }
+}
+
+function isDuplicateDelivery(delivery: GitHubDelivery, handledDeliveries: Set<string>): boolean {
+  if (isInferredGitHubDeliveryId(delivery.id)) return false;
+  if (handledDeliveries.has(delivery.id)) return true;
+  markEventHandled(delivery.id, handledDeliveries);
+  return false;
 }
 
 async function verifyInbound(

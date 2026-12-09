@@ -231,8 +231,9 @@ export function continuationTokenFromState(state: GitHubChannelState): string {
   });
 }
 
-function ciPayload(event: GitHubCiWebhookEvent): GitHubCiEvent {
+function ciPayload(event: GitHubCiWebhookEvent): Pick<GitHubCiEvent, "headSha" | "pullRequests"> {
   if (event.kind === "check_suite") return event.checkSuite;
   if (event.kind === "check_run") return event.checkRun;
+  if (event.kind === "status") return event.status;
   return event.workflowRun;
 }

@@ -148,7 +148,7 @@ import type {
 } from "#shared/conversation-context.js";
 import { slackConversationSpace } from "#public/channels/slack/space.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
-import { markEventHandled } from "./utils.js";
+import { markEventHandled } from "#channel/handled-events.js";
 
 export type {
   SlackRespondOptions,

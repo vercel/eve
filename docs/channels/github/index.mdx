@@ -89,7 +89,7 @@ export default githubChannel({
 });
 ```
 
-Subscribe the GitHub App to each event you handle, such as `issues` or `check_suite`. A CI turn replies on the first pull request in `pullRequests`, so return `null` when the list is empty.
+Subscribe the GitHub App to each event you handle, such as `issues`, `check_suite`, or `status`. A CI turn replies on the first pull request in `pullRequests`, so return `null` when the list is empty.
 
 ## Let sessions subscribe to GitHub events
 
