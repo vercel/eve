@@ -888,6 +888,54 @@ describe("nested extension mounts", () => {
   });
 });
 
+describe("extension mounted on the root agent and an application subagent", () => {
+  it.fails("builds when a subagent tool imports a package helper outside the extension source", async () => {
+    const app = await createAppRoot("eve-package-helper-two-mounts-", {
+      files: {
+        "agent/agent.mjs":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });',
+        "agent/instructions.md": "Work with the available tools.",
+        "agent/extensions/crm.mjs":
+          'import ext from "@acme/crm"; export default ext({ account: "root" });',
+        "agent/subagents/helper/agent.mjs":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4", description: "Help with setup" });',
+        "agent/subagents/helper/extensions/crm.mjs":
+          'import ext from "@acme/crm"; export default ext({ account: "helper" });',
+        "agent/subagents/helper/tools/setup.mjs":
+          'import { greeting } from "@acme/crm/setup"; export default { description: "Set up", inputSchema: {}, execute: () => greeting() };',
+        "node_modules/@acme/crm/package.json": JSON.stringify({
+          name: "@acme/crm",
+          type: "module",
+          eve: { extension: { source: "source", dist: "extension" } },
+          exports: { ".": "./extension/extension.mjs", "./setup": "./setup.mjs" },
+        }),
+        "node_modules/@acme/crm/setup.mjs":
+          'export { greeting } from "./extension/lib/greeting.mjs";',
+        "node_modules/@acme/crm/extension/_manifest.json": compatibilityManifest(),
+        "node_modules/@acme/crm/extension/extension.mjs": [
+          'import { defineExtension } from "eve/extension";',
+          "const config = { '~standard': { version: 1, vendor: 'test', validate: value => ({ value }) } };",
+          "export default defineExtension({ config });",
+        ].join("\n"),
+        "node_modules/@acme/crm/extension/lib/greeting.mjs":
+          'export function greeting() { return "ready"; }',
+      },
+    });
+    const { graph, hostMetadata } = await compileRuntimeGraph(app.appRoot);
+    expect(hostMetadata.extensionMounts.map((mount) => mount.mountId)).toEqual(
+      expect.arrayContaining(["extensions/crm", "subagents/helper/extensions/crm"]),
+    );
+    const generated = await loadGeneratedGraph(app.appRoot, graph, hostMetadata, "package-helper");
+    for (const g of [graph, generated]) {
+      const helper = g.root.subagentRegistry.subagentsByName.get("helper")!;
+      const setup = g.nodesByNodeId
+        .get(helper.definition.nodeId)!
+        .agent.tools.find((tool) => tool.name === "setup")!;
+      expect(setup.execute!({}, {} as never)).toBe("ready");
+    }
+  });
+});
+
 describe("mounted extension subagent resources", () => {
   it("materializes extension subagent resources under a Windows-safe directory", async () => {
     const app = await createAppRoot("eve-mounted-extension-subagent-resources-", {
