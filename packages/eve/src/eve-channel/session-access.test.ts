@@ -13,7 +13,7 @@ import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/s
 import { eveChannel } from "#eve-channel/index.js";
 import type { EveChannelConfig } from "#eve-channel/types.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { localDev } from "#public/channels/auth.js";
+import { localDev } from "#channels/auth.js";
 import {
   EVE_DESCENDANT_STREAM_ROUTE_PATTERN,
   EVE_SESSION_CANCEL_ROUTE_PATTERN,
@@ -26,14 +26,14 @@ import {
   EVE_SESSION_STUBS_ROUTE_PATTERN,
   EVE_SUBAGENT_STREAM_ROUTE_PATTERN,
 } from "#protocol/routes.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
-import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 
 const world = vi.hoisted(() => ({
   get: vi.fn(),
 }));
-vi.mock("#internal/workflow/runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#internal/workflow/runtime.js")>()),
+vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#hosts/workflow/runtime/runtime.js")>()),
   getWorld: async () => ({ runs: { get: world.get } }),
 }));
 

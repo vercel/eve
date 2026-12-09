@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 import { scheduleCollectionTools } from "#context/schedule-collection-tools.js";
 import { normalizeScheduleCollectionDefinition } from "#internal/authored-definition/schedule-collection.js";
-import { callableJsonSchema } from "#internal/testing/callable-schema.js";
+import { callableJsonSchema } from "#testing/callable-schema.js";
 import { defineDynamicSchedules } from "#public/schedules/subscription.js";
 import { inMemoryScheduleProvider } from "#public/schedules/providers/in-memory.js";
 import { defineJsonSchema, serializeInputSchema, toInputSchema } from "#tools/schema.js";

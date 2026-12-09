@@ -5,11 +5,11 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { createSession } from "#execution/local/dev-session.js";
+import { createSession } from "#hosts/local/dev-session.js";
 import { watchAgent } from "#embed/watch-agent.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const MODEL_GLOBAL = "__eveWatchAgentModel";
 

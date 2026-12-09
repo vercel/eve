@@ -6,10 +6,10 @@ import { readTaskTable, writeTaskTable } from "#execution/tasks/table.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import { emitStreamContent } from "#execution/model-port/stream/emission.js";
-import { eachEvent } from "#internal/testing/session-machine.js";
+import { eachEvent } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { HarnessSession } from "#harness/types.js";
-import { subagentTool } from "#internal/testing/catalog-fixtures.js";
+import { subagentTool } from "#testing/catalog-fixtures.js";
 
 const session: HarnessSession = {
   compaction: {},

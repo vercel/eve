@@ -6,7 +6,7 @@ import { requireClearance, type Clearance } from "#harness/clearance.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessToolLookup } from "#harness/types.js";
 import { admitWorkflowTask } from "#harness/workflow-admission.js";
-import { agentModelsServeWorkflow } from "#runtime/subagents/workflow.js";
+import { agentModelsServeWorkflow } from "#hosts/workflow/subagents/workflow.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";

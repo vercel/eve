@@ -1,7 +1,7 @@
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import { resumeHook } from "#internal/workflow/runtime.js";
+import { resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import type { WorkflowEntryResult } from "#execution/session/entry-input.js";
 
 export async function completeLegacyDriverStep(input: {

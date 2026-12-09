@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { callProgramAgent, type ProgramAgentCallInput } from "#execution/code-mode/agent-call.js";
 import { collectProgramWorkflowCalls } from "#execution/code-mode/program-calls.js";
 import { mintClearance } from "#harness/clearance.js";
-import { agentModelsServeWorkflow } from "#runtime/subagents/workflow.js";
+import { agentModelsServeWorkflow } from "#hosts/workflow/subagents/workflow.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
 describe("code-mode agent() calls", () => {

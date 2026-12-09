@@ -5,7 +5,7 @@ import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 
 import type { SessionCapabilities, TurnCaller } from "#channel/types.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
-import { publishDispatchedCallsStep } from "#execution/coordination-dispatch-step.js";
+import { publishDispatchedCallsStep } from "#hosts/workflow/runtime/coordination-dispatch-step.js";
 import type {
   CoordinationDispatchInput,
   CoordinationDispatchResult,
@@ -38,8 +38,8 @@ import type {
   AppliedRunMessage,
   ApplyRunMessagesInput,
   ApplyRunMessagesResult,
-} from "#execution/tools/workflow/apply-run-messages.js";
-import { interruptWorkflowToolRun } from "#execution/tools/workflow/interrupt.js";
+} from "#hosts/workflow/tools/apply-run-messages.js";
+import { interruptWorkflowToolRun } from "#hosts/workflow/tools/interrupt.js";
 import {
   isAgentSessionMessage,
   type WorkflowToolRunMessage,
@@ -64,7 +64,7 @@ import { nextTaskHold } from "#kernel/session-state.js";
 import { resolveRuntimeActionResultsForCallIds } from "#runtime/actions/results.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
-import { startTaskToolCallsStep } from "#execution/session/task-tool-tracing-step.js";
+import { startTaskToolCallsStep } from "#hosts/workflow/session/task-tool-tracing-step.js";
 
 export function hasDelegatedCallerContext(serializedContext: Record<string, unknown>): boolean {
   if (earlierRemoteCaller(serializedContext) !== undefined) return false;

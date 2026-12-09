@@ -5,11 +5,11 @@ import { describe, expect, it } from "vitest";
 
 import { recordUsage } from "#harness/usage-sink.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents, filterEventsByType } from "#internal/testing/events.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
+import { startTestSession } from "#testing/test-session-hosts.js";
 import { defineAgent } from "#public/definitions/agent.js";
 import { defineHook } from "#public/definitions/hook.js";
 import {

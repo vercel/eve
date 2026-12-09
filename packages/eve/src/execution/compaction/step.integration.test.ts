@@ -15,14 +15,14 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
-import { textStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestKernel } from "#internal/testing/kernel.js";
+import { textStreamResult } from "#testing/approval-resume.js";
+import { createTestKernel } from "#testing/kernel.js";
 import { eventsOf } from "#harness/publication.js";
 import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
 import type { HarnessSession, HarnessToolMap, StepFn } from "#harness/types.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { foldingHandler } from "#internal/testing/session-machine.js";
+import { foldingHandler } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import {

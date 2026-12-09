@@ -97,6 +97,7 @@ export function blobObjects(
 
 const DAY = 86400000;
 const MAX_PURGE_OBJECTS = 2000;
+const MAX_OBSERVATIONS = 10000;
 interface Entry {
   value: unknown;
   expiresAt: number;
@@ -114,6 +115,10 @@ interface Sample {
   value: Observation;
   expiresAt: number;
   index: string;
+}
+function failureName(error: unknown): string {
+  if (!(error instanceof Error)) return "UnknownError";
+  return error.name !== "Error" ? error.name : error.constructor.name;
 }
 function parseIndexPath(path: string): { at: number; expiry: number; hash: string } | null {
   const filename = path.split("/").at(-1);
@@ -360,8 +365,9 @@ export class BlobStore implements Storage {
   async observations(
     from: number,
     to: number,
-  ): Promise<{ values: Observation[]; complete: boolean }> {
+  ): Promise<{ values: Observation[]; complete: boolean; reasons?: string[] }> {
     if (to <= from) return { values: [], complete: true };
+    const started = Date.now();
     const first = Math.floor(from / DAY),
       last = Math.floor((to - 1) / DAY);
 
@@ -373,56 +379,77 @@ export class BlobStore implements Storage {
               `${this.prefix}index/${new Date((first + i) * DAY).toISOString().slice(0, 10)}/`,
           )
         : [`${this.prefix}index/`];
-    const values: Observation[] = [],
-      seen = new Set<string>();
-    let complete = true;
+    const markers: { path: string; at: number; hash: string }[] = [];
     for (const prefix of prefixes)
-      for await (const page of this.pages(prefix)) {
-        const markers = page.filter((object) => {
+      for await (const page of this.pages(prefix))
+        for (const object of page) {
           const parsed = parseIndexPath(object.path);
-          return (
-            parsed !== null && parsed.at >= from && parsed.at < to && parsed.expiry > this.now()
-          );
-        });
-        for (let i = 0; i < markers.length; i += 16) {
-          const settled = await Promise.allSettled(
-            markers.slice(i, i + 16).map(async (marker) => {
-              const parsed = parseIndexPath(marker.path)!;
-              const object = await this.readWithRetry(`${this.prefix}observations/${parsed.hash}`);
-              if (!object) {
-                complete = false;
-                return null;
-              }
-              const sample = parseSample(object.text);
-              if (!sample || sample.index !== marker.path) {
-                complete = false;
-                return null;
-              }
-              return sample;
-            }),
-          );
-          for (const outcome of settled) {
-            if (outcome.status !== "fulfilled") {
-              complete = false;
-              continue;
-            }
-            const sample = outcome.value;
-            if (
-              sample &&
-              sample.expiresAt > this.now() &&
-              sample.value.at >= from &&
-              sample.value.at < to &&
-              !seen.has(sample.value.id)
-            ) {
-              seen.add(sample.value.id);
-              values.push(sample.value);
-            }
-          }
-          if (values.length > 10000)
-            return { values: values.sort((a, b) => a.at - b.at).slice(0, 10000), complete: false };
+          if (parsed && parsed.at >= from && parsed.at < to && parsed.expiry > this.now())
+            markers.push({ path: object.path, at: parsed.at, hash: parsed.hash });
+        }
+    markers.sort((a, b) => b.at - a.at);
+    const selected = markers.slice(0, MAX_OBSERVATIONS);
+    const values: Observation[] = [],
+      seen = new Set<string>(),
+      failures = new Map<string, number>();
+    const fail = (reason: string): null => {
+      failures.set(reason, (failures.get(reason) ?? 0) + 1);
+      return null;
+    };
+    for (let i = 0; i < selected.length; i += 16) {
+      const settled = await Promise.allSettled(
+        selected.slice(i, i + 16).map(async (marker) => {
+          const object = await this.readWithRetry(`${this.prefix}observations/${marker.hash}`);
+          if (!object) return fail("missing body");
+          const sample = parseSample(object.text);
+          if (!sample || sample.index !== marker.path) return fail("unmatched body");
+          return sample;
+        }),
+      );
+      for (const outcome of settled) {
+        if (outcome.status !== "fulfilled") {
+          fail(failureName(outcome.reason));
+          continue;
+        }
+        const sample = outcome.value;
+        if (
+          sample &&
+          sample.expiresAt > this.now() &&
+          sample.value.at >= from &&
+          sample.value.at < to &&
+          !seen.has(sample.value.id)
+        ) {
+          seen.add(sample.value.id);
+          values.push(sample.value);
         }
       }
-    return { values: values.sort((a, b) => a.at - b.at), complete };
+    }
+    const reasons: string[] = [];
+    if (markers.length > selected.length)
+      reasons.push(
+        `Turn telemetry read the newest ${selected.length} of ${markers.length} observations; those before ${new Date(selected.at(-1)!.at).toISOString()} were not read`,
+      );
+    const failed = [...failures.values()].reduce((sum, count) => sum + count, 0);
+    if (failed) {
+      const byReason = [...failures.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .map(([reason, count]) => `${count}× ${reason}`);
+      reasons.push(
+        `Turn telemetry could not read ${failed} of ${selected.length} observations: ${byReason.join(", ")}`,
+      );
+    }
+    if (reasons.length)
+      console.warn("[self-improvement] observation reads incomplete:", {
+        listed: markers.length,
+        requested: selected.length,
+        failed: Object.fromEntries(failures),
+        durationMs: Date.now() - started,
+      });
+    return {
+      values: values.sort((a, b) => a.at - b.at),
+      complete: reasons.length === 0,
+      ...(reasons.length && { reasons }),
+    };
   }
   async secret(): Promise<string> {
     const path = `${this.prefix}secret.json`;

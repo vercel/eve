@@ -1,7 +1,7 @@
 import {
   collectAstReferencedIdentifiers,
   parseWorkflowSourceAst,
-} from "#internal/workflow-bundle/workflow-source-ast.js";
+} from "#hosts/workflow/source-ast.js";
 
 interface BannerLine {
   readonly importLine: string;

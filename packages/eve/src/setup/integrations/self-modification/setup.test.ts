@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import type { SelfModificationSetupOperations } from "#self-modification/setup.js";
 import { headlessAsker, interactiveAsker, withAnswers } from "#setup/ask.js";
 import type { ProjectResolution } from "#setup/project-resolution.js";

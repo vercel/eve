@@ -3,8 +3,8 @@ import { realpath } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 import { summarizeTurnEvents } from "#client/session-utils.js";
-import { hasKnownDevServerFailure, startEveDev } from "#internal/testing/dev-server-harness.js";
-import { type ScenarioAppDescriptor, useScenarioApp } from "#internal/testing/scenario-app.js";
+import { hasKnownDevServerFailure, startEveDev } from "#testing/dev-server-harness.js";
+import { type ScenarioAppDescriptor, useScenarioApp } from "#testing/scenario-app.js";
 import { sendDevelopmentMessage } from "../dev-client-harness/send-message.js";
 import { createDevelopmentSessionState } from "../dev-client-harness/session.js";
 import { DEV_SERVER_SCENARIO_TIMEOUT_MS } from "./dev-server-descriptors.js";

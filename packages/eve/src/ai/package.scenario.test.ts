@@ -3,8 +3,8 @@ import { join } from "node:path";
 
 import { expect, it } from "vitest";
 
-import { runPnpmCommand } from "#internal/testing/run-pnpm-command.js";
-import { useScenarioApp } from "#internal/testing/scenario-app.js";
+import { runPnpmCommand } from "#testing/run-pnpm-command.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 
 const scenarioApp = useScenarioApp();
 

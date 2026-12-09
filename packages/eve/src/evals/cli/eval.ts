@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 
 import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
-import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
+import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import {
   EVE_DEV_STATE_DIR_ENV,
   EVE_EVALUATION_ENV_FLAG,

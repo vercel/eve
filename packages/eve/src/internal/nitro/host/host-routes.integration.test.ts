@@ -11,8 +11,8 @@ import { EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#runtime/schedules/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
 import { createHostRouteTable, renderHostRoutes } from "#internal/nitro/host/host-routes.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
-import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-bundle/flow-route.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
+import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/bundle/flow-route.js";
 
 const routeModules = vi.hoisted(() => ({
   dispatchChannelRequest: vi.fn(

@@ -1,4 +1,4 @@
-import * as runtime from "#internal/workflow/runtime.js";
+import * as runtime from "#hosts/workflow/sdk-runtime.js";
 import { getInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
 
 /** The lifecycle state of a workflow run. */

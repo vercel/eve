@@ -1,6 +1,6 @@
 import { WORKFLOW_CANCELLATION_SETTLE_MS } from "#execution/tools/workflow/cancellation-policy.js";
 import type { WorkflowToolRunControlMessage } from "#execution/tools/workflow/messages.js";
-import type { WorkflowToolRunAddress } from "#execution/tools/workflow/types.js";
+import type { WorkflowToolRunAddress } from "#hosts/workflow/tools/types.js";
 import { isRunTargetGone } from "#shared/run-errors.js";
 import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
 import { runtimeWait, storedProjection, turnPosition } from "#harness/session-machine/view.js";

@@ -48,13 +48,13 @@ import { normalizeEsmImportSpecifier } from "#internal/application/import-specif
 import { resolvePackageSourceFilePath } from "#internal/application/package.js";
 import { buildSingleRolldownChunk, buildWithRolldown } from "#internal/bundler/rolldown.js";
 import { createNodeEsmCompatBannerPlugin } from "#internal/node-esm-compat-banner.js";
-import type { AuthoredWorkflowModules } from "#internal/workflow-bundle/builder-support.js";
-import { prepareAuthoredWorkflowDirectives } from "#internal/workflow-bundle/authored-workflow-directives.js";
+import type { AuthoredWorkflowModules } from "#hosts/workflow/build.js";
+import { prepareAuthoredWorkflowDirectives } from "#hosts/workflow/authored-directives.js";
 import {
   applyWorkflowTransform,
   isAuthoredApplicationModule,
   type WorkflowManifest,
-} from "#internal/workflow-bundle/workflow-builders.js";
+} from "#hosts/workflow/transform.js";
 
 export const AUTHORED_BUNDLED_MODULE_EXTENSION = /\.[cm]?[jt]sx?$/;
 export const AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH = join(

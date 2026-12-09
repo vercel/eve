@@ -2,7 +2,7 @@ import { PassThrough } from "node:stream";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { createTestAgentInfoResult } from "#internal/testing/agent-info-fixture.js";
+import { createTestAgentInfoResult } from "#testing/agent-info-fixture.js";
 import type { SessionHandle } from "#shared/session.js";
 
 import type { CommandLifecycle } from "../../shutdown.js";

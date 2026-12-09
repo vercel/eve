@@ -9,7 +9,7 @@ import { MockScreen } from "#cli/dev/tui/test/mock-terminal.js";
 import type { RunDevelopmentTuiInput } from "#cli/dev/tui/tui.js";
 import type { DevelopmentServerOptions } from "#internal/nitro/host/types.js";
 import { EVE_MESSAGE_STREAM_VERSION, EVE_STREAM_VERSION_HEADER } from "#protocol/session-http.js";
-import { encodeTestLine, testTurnFacts } from "#internal/testing/events.js";
+import { encodeTestLine, testTurnFacts } from "#testing/events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 function resolvedProject(appRoot: string) {

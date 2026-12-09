@@ -43,9 +43,9 @@ import {
 } from "#execution/agent-sessions/requests.js";
 import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import { signInsAnswered } from "#execution/hitl/sign-in-callbacks.js";
-import { relayedAnswers } from "#subagents/event-proxy-step.js";
+import { relayedAnswers } from "#hosts/workflow/subagents/event-proxy-step.js";
 import { respondToRemoteAgentSession } from "#execution/agent-sessions/remote.js";
-import { remoteAnswers } from "#execution/proxied-deliver-step.js";
+import { remoteAnswers } from "#hosts/workflow/runtime/proxied-deliver-step.js";
 import { V26_INPUT_REMOTE_AGENT_PROTOCOL } from "#protocol/remote-agent-protocol.js";
 import { protocolTwoAnswersSettledOnForward } from "#backcompat/v26/protocol-two-callback.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
@@ -59,7 +59,7 @@ import { initialSessionProjection } from "#protocol/session-projection.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { attachClientContext, readClientContext } from "#internal/client-context.js";
 import type { HarnessSession } from "#harness/types.js";
-import { withOpenTurn, withPublished, withQueuedInput } from "#internal/testing/session-machine.js";
+import { withOpenTurn, withPublished, withQueuedInput } from "#testing/session-machine.js";
 
 const BASE: HarnessSession = {
   compaction: {},
