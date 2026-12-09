@@ -24,8 +24,6 @@ import {
   endSessionSandboxStep,
   reportSessionSandboxCleanupFailureStep,
 } from "#execution/session/end-sandbox-step.js";
-import { resumeHookStep } from "#execution/tools/workflow/resume-hook-step.js";
-import { SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
 
 vi.mock("#execution/terminate-child-sessions-step.js", () => ({
   reportChildSessionTeardownFailureStep: vi.fn(async () => {}),
@@ -48,9 +46,6 @@ vi.mock("#execution/terminal-session-failure-step.js", () => ({
 vi.mock("#subagents/parent-notification.js", () => ({
   notifyCancelledTaskCallerStep: vi.fn(),
   notifyTurnCallerStep: vi.fn(),
-}));
-vi.mock("#execution/tools/workflow/resume-hook-step.js", () => ({
-  resumeHookStep: vi.fn(async () => {}),
 }));
 
 function withUsage(session: HarnessSession, inputTokens: number): HarnessSession {
@@ -405,49 +400,5 @@ describe("session finalization with an unsettled caller", () => {
       sessionId: "detector",
       usage,
     });
-  });
-
-  it("notifies the owning task run when an idle subagent ends, and skips when an active caller is notified", async () => {
-    const serializedContext = {
-      "eve.channel": {
-        kind: SUBAGENT_ADAPTER_KIND,
-        state: {
-          callId: "delegate",
-          parentContinuationToken: "reply-1",
-          parentSessionId: "root",
-          sessionEndedHook: "eve:task:root:detector-1",
-          sessionKey: "wrun_task:0",
-          subagentName: "detector",
-        },
-      },
-    };
-    await finalizeSession(
-      { kind: "expired" },
-      {
-        caller: undefined,
-        cursor: { serializedContext, sessionState: subagentSession() },
-        sessionWritable: new WritableStream(),
-      },
-    );
-    expect(resumeHookStep).toHaveBeenCalledExactlyOnceWith(
-      "eve:task:root:detector-1",
-      { kind: "agent-session-ended", sessionId: "detector", sessionKey: "wrun_task:0" },
-      { ifPresent: true },
-    );
-
-    vi.mocked(resumeHookStep).mockClear();
-    await finalizeSession(
-      { kind: "expired" },
-      {
-        caller: {
-          callId: "delegate",
-          replyTo: { kind: "hook", token: "reply-1" },
-          subagentName: "detector",
-        },
-        cursor: { serializedContext, sessionState: subagentSession() },
-        sessionWritable: new WritableStream(),
-      },
-    );
-    expect(resumeHookStep).not.toHaveBeenCalled();
   });
 });

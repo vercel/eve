@@ -52,7 +52,6 @@ export function buildSubagentRunInput(input: {
   readonly graph?: SubagentSandboxGraph;
   readonly sandboxSessionId?: string;
   readonly selfAgent: boolean;
-  readonly sessionEndedHook?: string;
   readonly parent: SubagentParentContext;
   readonly session: Pick<HarnessSession, "continuationToken" | "sandboxState" | "sessionId">;
   readonly source: SubagentInputSource;
@@ -75,10 +74,6 @@ export function buildSubagentRunInput(input: {
     parentContinuationToken: input.parent.continuationToken ?? session.continuationToken,
     parentSessionId: session.sessionId,
     subagentName: action.subagentName,
-    ...(input.sessionEndedHook !== undefined && {
-      sessionEndedHook: input.sessionEndedHook,
-      sessionKey: input.continuationKey,
-    }),
   };
   const reusesOwnerSandbox =
     input.graph?.nodesByNodeId.get(action.nodeId)?.sandboxRegistry.sandbox?.definition.kind ===

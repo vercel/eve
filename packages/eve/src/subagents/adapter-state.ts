@@ -1,13 +1,9 @@
-import { CHANNEL_CONTEXT_KEY_NAME } from "#context/key-names.js";
-
 export const SUBAGENT_ADAPTER_KIND = "subagent";
 
 export interface SubagentAdapterState extends Record<string, unknown> {
   readonly callId: string;
   readonly parentContinuationToken: string;
   readonly parentSessionId: string;
-  readonly sessionEndedHook?: string;
-  readonly sessionKey?: string;
   readonly subagentName: string;
 }
 
@@ -27,28 +23,4 @@ export function isSubagentAdapterState(value: unknown): value is SubagentAdapter
     typeof state.subagentName === "string" &&
     state.subagentName.length > 0
   );
-}
-
-export function readSubagentSessionEndedTarget(
-  serializedContext: Record<string, unknown>,
-): { readonly sessionKey: string; readonly token: string } | undefined {
-  const adapter = serializedContext[CHANNEL_CONTEXT_KEY_NAME];
-  if (
-    adapter === null ||
-    typeof adapter !== "object" ||
-    Reflect.get(adapter, "kind") !== SUBAGENT_ADAPTER_KIND
-  ) {
-    return undefined;
-  }
-  const state = Reflect.get(adapter, "state");
-  if (!isSubagentAdapterState(state)) return undefined;
-  if (
-    typeof state.sessionEndedHook !== "string" ||
-    state.sessionEndedHook.length === 0 ||
-    typeof state.sessionKey !== "string" ||
-    state.sessionKey.length === 0
-  ) {
-    return undefined;
-  }
-  return { sessionKey: state.sessionKey, token: state.sessionEndedHook };
 }

@@ -40,7 +40,7 @@ type AgentModelsTurnEvent =
 export async function agentToolServeWorkflow(
   receive: AgentToolReceive,
   ctx: WorkflowServeContext<string>,
-): Promise<string | undefined> {
+): Promise<never> {
   "use workflow";
 
   return await serveAgentTool(receive, ctx);
@@ -49,7 +49,7 @@ export async function agentToolServeWorkflow(
 export async function serveAgentTool(
   receive: AgentToolReceive,
   ctx: WorkflowServeContext<string>,
-): Promise<string | undefined> {
+): Promise<never> {
   const agent = ctx.agent(ctx.toolName);
   let turn = sendToAgent(agent, await receive());
   let next = receive();
@@ -72,10 +72,7 @@ export async function serveAgentTool(
         next = following;
         continue;
       }
-      if (event.result.sessionEnded) return event.result.reply ?? "";
       ctx.reply(event.result.reply ?? "");
-    } else if (event.result.sessionEnded) {
-      return undefined;
     }
     turn = sendToAgent(agent, await next);
     next = receive();
@@ -85,7 +82,7 @@ export async function serveAgentTool(
 export async function agentModelsServeWorkflow(
   receive: AgentModelsToolReceive,
   ctx: WorkflowServeContext<string>,
-): Promise<string | undefined> {
+): Promise<never> {
   "use workflow";
 
   const first = await receive();
@@ -112,10 +109,7 @@ export async function agentModelsServeWorkflow(
         next = following;
         continue;
       }
-      if (event.result.sessionEnded) return event.result.reply ?? "";
       ctx.reply(event.result.reply ?? "");
-    } else if (event.result.sessionEnded) {
-      return undefined;
     }
     turn = sendToModelAgent(agent, await next, model);
     next = receive();
