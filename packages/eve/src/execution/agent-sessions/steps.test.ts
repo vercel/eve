@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readAgentToolModels } from "#tools/agent-models.js";
 
 import { NonRetryableError } from "#shared/run-errors.js";
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
@@ -259,17 +260,11 @@ describe("openAgentSessionStep with an agent({ models }) option", () => {
       compiledArtifactsSource: { kind: "bundled" },
       graph: {},
       modelMetadata: async () => ({ fetchedAt: null, models: [] }),
-      moduleMap: {
-        nodes: {
-          __root__: {
-            modules: { "tools-agent": { default: tool }, "tools-reviewer": { default: {} } },
-          },
-        },
-      },
       resolvedAgent: {
         tools: [
           {
             ...toolSource,
+            agentToolModels: readAgentToolModels(tool),
             behavior: { handling: { kind: "workflow-tool" } },
             name: "agent",
           },
@@ -377,17 +372,11 @@ describe('openAgentSessionStep with open-ended agent({ models: "*" | fn })', () 
       compiledArtifactsSource: { kind: "bundled" },
       graph: {},
       modelMetadata: async () => ({ fetchedAt: null, models: [] }),
-      moduleMap: {
-        nodes: {
-          __root__: {
-            modules: { "tools-agent": { default: tool } },
-          },
-        },
-      },
       resolvedAgent: {
         tools: [
           {
             ...toolSource,
+            agentToolModels: readAgentToolModels(tool),
             behavior: { handling: { kind: "workflow-tool" } },
             name: "agent",
           },

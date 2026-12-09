@@ -471,6 +471,7 @@ function getLastAuthoredToolResult(prompt: BootstrapPrompt): BootstrapToolResult
       continue;
     }
 
+    let deniedFallback: BootstrapToolResult | undefined;
     for (const part of [...message.content].reverse()) {
       if (typeof part === "string" || part.type !== "tool-result") {
         continue;
@@ -480,7 +481,7 @@ function getLastAuthoredToolResult(prompt: BootstrapPrompt): BootstrapToolResult
         continue;
       }
 
-      return {
+      const candidate: BootstrapToolResult = {
         isError:
           part.output.type === "error-json" ||
           part.output.type === "error-text" ||
@@ -495,6 +496,14 @@ function getLastAuthoredToolResult(prompt: BootstrapPrompt): BootstrapToolResult
         toolCallId: part.toolCallId,
         toolName: part.toolName,
       };
+      if (part.output.type === "execution-denied") {
+        deniedFallback ??= candidate;
+        continue;
+      }
+      return candidate;
+    }
+    if (deniedFallback !== undefined) {
+      return deniedFallback;
     }
   }
 

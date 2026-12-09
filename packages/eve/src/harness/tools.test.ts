@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { mintClearance } from "#harness/clearance.js";
 import { asSchema, type JSONSchema7, jsonSchema, type LanguageModel } from "ai";
 import { MockLanguageModelV3 } from "ai/test";

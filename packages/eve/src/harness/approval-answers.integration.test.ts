@@ -165,7 +165,7 @@ describe("approval answers (real AI SDK)", () => {
         },
       ],
     });
-    while (typeof resumed.next === "function") resumed = await fixture.step(resumed.session);
+    while (resumed.outcome.kind === "continue") resumed = await fixture.step(resumed.session);
 
     const prompt = JSON.stringify(fixture.model.doStreamCalls.at(-1)?.prompt);
     const history = JSON.stringify(resumed.session.history);
@@ -200,7 +200,7 @@ describe("approval answers (real AI SDK)", () => {
     };
 
     const first = await fixture.step(parked.session, approve);
-    expect(typeof first.next).toBe("function");
+    expect(first.outcome.kind).toBe("continue");
     const result = await fixture.step(first.session, approve);
 
     expect(response).toHaveBeenCalledOnce();
@@ -225,7 +225,7 @@ describe("approval answers (real AI SDK)", () => {
         },
       ],
     });
-    expect(typeof first.next).toBe("function");
+    expect(first.outcome.kind).toBe("continue");
     const result = await fixture.step(first.session, {
       answers: [
         {
@@ -266,7 +266,7 @@ describe("approval answers (real AI SDK)", () => {
         answer("r-bob-notify", "notify", "bob"),
       ],
     });
-    while (typeof result.next === "function") result = await fixture.step(result.session);
+    while (result.outcome.kind === "continue") result = await fixture.step(result.session);
 
     const weighed = response.mock.calls.map(([input]) => [
       input.request.toolName,
@@ -402,10 +402,12 @@ describe("approval answers (real AI SDK)", () => {
       fixture.answer("delete_row", "deny", { clientContext: ["Page: /rows/3"], id: "cancel" }),
     );
     expect(fixture.model.doStreamCalls).toHaveLength(2);
-    expect(typeof afterCancel.next).toBe("function");
+    expect(afterCancel.outcome.kind).toBe("continue");
     const settled = await fixture.step(afterCancel.session);
-    expect(settled.next).toBeNull();
-    expect(settled.settledTurn).toEqual({ output: "Row 3 was not deleted." });
+    expect(settled.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Row 3 was not deleted." },
+    });
     expect(fixture.model.doStreamCalls).toHaveLength(3);
 
     const postCancelPrompt = JSON.stringify(fixture.model.doStreamCalls[1]?.prompt);
@@ -416,7 +418,7 @@ describe("approval answers (real AI SDK)", () => {
     expect(JSON.stringify(settled.session.history)).not.toContain("Page: /rows/3");
 
     const nextTurn = await fixture.step(settled.session, { message: "Next turn." });
-    expect(nextTurn.next).toBeNull();
+    expect(nextTurn.outcome.kind).not.toBe("continue");
     expect(JSON.stringify(fixture.model.doStreamCalls[3]?.prompt)).not.toContain("Page: /rows/3");
   });
 
@@ -438,8 +440,7 @@ describe("approval answers (real AI SDK)", () => {
         withDelivery: true,
       }),
     );
-    expect(refusedSync.next).toBeNull();
-    expect(refusedSync.held).toEqual({ kind: "request" });
+    expect(refusedSync.outcome).toEqual({ kind: "waiting", hold: { kind: "request" } });
     expect(queuedInput(refusedSync.session.state)).toBeUndefined();
 
     const replayedRefused = await fixture.step(
@@ -450,23 +451,20 @@ describe("approval answers (real AI SDK)", () => {
         withDelivery: true,
       }),
     );
-    expect(replayedRefused.next).toBeNull();
-    expect(replayedRefused.held).toEqual({ kind: "request" });
+    expect(replayedRefused.outcome).toEqual({ kind: "waiting", hold: { kind: "request" } });
     expect(queuedInput(replayedRefused.session.state)).toBeUndefined();
 
     const partial = await fixture.step(
       replayedRefused.session,
       fixture.answer("notify", "approve", { clientContext: ["Page: /notify"], id: "notify" }),
     );
-    expect(partial.next).toBeNull();
-    expect(partial.held).toEqual({ kind: "request" });
+    expect(partial.outcome).toEqual({ kind: "waiting", hold: { kind: "request" } });
 
     const refusedAfterPartial = await fixture.step(
       partial.session,
       fixture.answer("deploy", "bogus", { clientContext: ["Page: /stale-2"], id: "bogus-2" }),
     );
-    expect(refusedAfterPartial.next).toBeNull();
-    expect(refusedAfterPartial.held).toEqual({ kind: "request" });
+    expect(refusedAfterPartial.outcome).toEqual({ kind: "waiting", hold: { kind: "request" } });
 
     let refusedPolicy = await fixture.step(
       refusedAfterPartial.session,
@@ -476,11 +474,10 @@ describe("approval answers (real AI SDK)", () => {
         principalId: "bob",
       }),
     );
-    while (typeof refusedPolicy.next === "function") {
+    while (refusedPolicy.outcome.kind === "continue") {
       refusedPolicy = await fixture.step(refusedPolicy.session);
     }
-    expect(refusedPolicy.next).toBeNull();
-    expect(refusedPolicy.held).toEqual({ kind: "request" });
+    expect(refusedPolicy.outcome).toEqual({ kind: "waiting", hold: { kind: "request" } });
 
     let settled = await fixture.step(
       refusedPolicy.session,
@@ -490,8 +487,8 @@ describe("approval answers (real AI SDK)", () => {
         principalId: "alice",
       }),
     );
-    while (typeof settled.next === "function") settled = await fixture.step(settled.session);
-    expect(settled.next).toBeNull();
+    while (settled.outcome.kind === "continue") settled = await fixture.step(settled.session);
+    expect(settled.outcome.kind).not.toBe("continue");
     expect(fixture.model.doStreamCalls).toHaveLength(2);
     const resumedPrompt = JSON.stringify(fixture.model.doStreamCalls[1]?.prompt);
     expect(resumedPrompt).toContain("Page: /notify");
@@ -514,7 +511,7 @@ describe("approval answers (real AI SDK)", () => {
       parked.session,
       fixture.answer("deploy", "approve", { clientContext: ["Page: /deploy"], id: "approve" }),
     );
-    expect(running.next).toBeNull();
+    expect(running.outcome.kind).not.toBe("continue");
 
     const settled = await fixture.step(running.session, {
       runtimeActionResults: [
@@ -526,7 +523,7 @@ describe("approval answers (real AI SDK)", () => {
         },
       ],
     });
-    expect(settled.next).toBeNull();
+    expect(settled.outcome.kind).not.toBe("continue");
     expect(fixture.model.doStreamCalls).toHaveLength(2);
     expect(JSON.stringify(fixture.model.doStreamCalls[1]?.prompt)).toContain("Page: /deploy");
   });

@@ -441,7 +441,7 @@ it("strips a settled typed approval message on retry and closes open non-preserv
   ]);
 });
 
-it("reconciles task table and preserves superseded context when an interrupted attempt already ended a waiting subagent", async () => {
+it("reconciles a previous deployment's working task that the view already ended as superseded-by-message", async () => {
   const sessionId = "superseded-retry";
   const ctx = new ContextContainer();
   ctx.set(SessionIdKey, sessionId);

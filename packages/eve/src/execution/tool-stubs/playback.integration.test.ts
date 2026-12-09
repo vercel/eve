@@ -26,6 +26,7 @@ import {
   readStubFailure,
   readMatchedStubRules,
 } from "#execution/tool-stubs/steps.js";
+import { withToolStub } from "#tool-stubs/execute.js";
 import { STUB_CONTEXT_KEY } from "#tool-stubs/types.js";
 
 describe("durable tool stub playback", () => {
@@ -157,9 +158,9 @@ describe("durable tool stub playback", () => {
               },
             };
             if (!recover) {
-              await expect(toolCallModelOutput(definition, "raw", "lookup")).rejects.toBe(
-                outputError,
-              );
+              await expect(
+                toolCallModelOutput(withToolStub(definition), "raw", "lookup"),
+              ).rejects.toBe(outputError);
               return;
             }
             const delivered = await appendTaskContext({

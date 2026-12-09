@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { CompiledModuleMap } from "#compiler/module-map.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import { mockModel } from "#evals/mock-model.js";
 import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
 import { chatgpt, openai } from "#public/models/openai/index.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
+import {
+  registerLiveRuntimeModel,
+  resolveRuntimeModelReference,
+} from "#runtime/agent/resolve-model.js";
 import { inheritParentModel } from "#runtime/subagents/inherit-parent-model.js";
 
 import {
@@ -190,17 +192,56 @@ describe("a dynamic subagent that runs its parent's model", () => {
       expect(restored).toEqual({ ...parent, sourceNodeId: "root" });
 
       vi.stubEnv("NODE_ENV", "production");
-      const moduleMap: CompiledModuleMap = {
-        nodes: {
-          root: { modules: { "agent.ts": { default: defineAgent({ model: instance }) } } },
-          "subagents/editor": { modules: {} },
-        },
+      const liveModelId = registerLiveRuntimeModel(instance);
+      const graph = {
+        nodesByNodeId: new Map([
+          ["root", { agent: { config: { model: { ...parent, liveModelId } }, tools: [] } }],
+        ]),
       };
       await expect(
-        resolveRuntimeModelReference(restored, { moduleMap, nodeId: "subagents/editor" }),
+        resolveRuntimeModelReference(restored, { graph, nodeId: "subagents/editor" }),
       ).resolves.toBe(instance);
     },
   );
+
+  it("drops the parent's process-local live model so another process resolves it from the graph", async () => {
+    const instance = openai("gpt-5.4");
+    const durable: RuntimeModelReference = {
+      contextWindowTokens: 400_000,
+      id: formatLanguageModelGatewayId(instance),
+      source: agentSource,
+    };
+    const { ctx } = definitionSession({
+      model: { ...durable, liveModelId: "live-model:parent-process" },
+      subagents: [{ evaluate: followsParent, name: "editor" }],
+    });
+    await beforeModelCall(ctx);
+
+    const selection = readDynamicSubagentSelections(ctx)["subagents/editor"];
+    if (selection?.kind !== "subagent") throw new Error("Expected a local subagent.");
+    const restored = JSON.parse(
+      JSON.stringify(selection.agentConfig.model),
+    ) as RuntimeModelReference;
+    expect(restored).toEqual({ ...durable, sourceNodeId: "root" });
+
+    vi.stubEnv("NODE_ENV", "production");
+    const graph = {
+      nodesByNodeId: new Map([
+        [
+          "root",
+          {
+            agent: {
+              config: { model: { ...durable, liveModelId: registerLiveRuntimeModel(instance) } },
+              tools: [],
+            },
+          },
+        ],
+      ]),
+    };
+    await expect(
+      resolveRuntimeModelReference(restored, { graph, nodeId: "subagents/editor" }),
+    ).resolves.toBe(instance);
+  });
 
   it("routes a model string equal to the parent's id through Gateway", async () => {
     const { ctx } = definitionSession({

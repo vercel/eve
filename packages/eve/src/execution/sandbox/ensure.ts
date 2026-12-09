@@ -19,7 +19,7 @@ import type {
   SandboxConnectionPoolScope,
 } from "#execution/sandbox/connection-pool.js";
 import { createConnectionSession } from "#execution/sandbox/session.js";
-import { evictCachedRefs } from "#internal/attachments/sandbox-ref-cache.js";
+import { emitSandboxLifecycle } from "#execution/sandbox/lifecycle.js";
 import { isToolSessionId } from "#execution/tool-session/id.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { snapshotValue } from "#shared/value-delta.js";
@@ -360,7 +360,7 @@ export async function ensureSandboxAccess(
           providerName: persisted.providerName,
           sessionId: input.sessionId,
         });
-        evictCachedRefs(input.sessionId);
+        emitSandboxLifecycle({ kind: "recreated", sessionId: input.sessionId });
         persisted = null;
       }
     }
@@ -540,7 +540,11 @@ export async function ensureSandboxAccess(
           },
         );
       } finally {
-        evictCachedRefs(input.sessionId);
+        emitSandboxLifecycle({
+          kind: "stopped",
+          reason: "session-end",
+          sessionId: input.sessionId,
+        });
       }
       forgetSandbox(provider.providerName);
     },
@@ -673,7 +677,11 @@ export async function ensureSandboxAccess(
               reason: "deleted",
             });
           } finally {
-            evictCachedRefs(input.sessionId);
+            emitSandboxLifecycle({
+              kind: "stopped",
+              reason: "deleted",
+              sessionId: input.sessionId,
+            });
           }
         }
       },

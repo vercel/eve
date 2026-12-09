@@ -5,8 +5,8 @@ on:
   pull_request:
 
 concurrency:
-  group: e2e-local-${{ github.ref }}
-  cancel-in-progress: true
+  group: e2e-local-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

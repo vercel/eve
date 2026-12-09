@@ -20,12 +20,8 @@ import { withModelCall } from "#runtime/connections/identity-hold.js";
 import type { SandboxEnvironmentIdentity } from "#shared/sandbox-environment.js";
 import type { SandboxAccess } from "#sandbox/state.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
-import {
-  isAuthorizationSignal,
-  PendingAuthorizationResultKey,
-  AuthorizationHookKey,
-  CallbackBaseUrlKey,
-} from "#harness/authorization.js";
+import { isAuthorizationSignal, PendingAuthorizationResultKey } from "#harness/authorization.js";
+import { AuthorizationHookKey, CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
 import { createAuthorizationContext } from "#runtime/authorization-context.js";
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";

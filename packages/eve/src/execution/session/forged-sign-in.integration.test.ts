@@ -1,7 +1,5 @@
 // @linux-only: sign-in signal forgery guard
 import { describe, expect, it } from "vitest";
-
-import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import {
   sessionCommandHookToken,
@@ -204,13 +202,6 @@ async function createDocsRuntime(
 
   const tools = [readNote, readDocs];
   const runtime = await createTestRuntime({ agent: { name: agentName }, tools });
-  for (const tool of tools) {
-    const manifestTool = runtime.manifest.tools.find((entry) => entry.name === tool.name);
-    if (manifestTool === undefined) throw new Error(`Expected ${tool.name} in the manifest.`);
-    runtime.moduleMap.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules[manifestTool.sourceId] = {
-      default: { execute: tool.execute },
-    };
-  }
   return { docsReads: () => reads, runtime };
 }
 

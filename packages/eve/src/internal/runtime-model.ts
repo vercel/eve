@@ -1,11 +1,13 @@
 import type { LanguageModel } from "ai";
-import { isDefinedModel } from "#models/definition.js";
+import { isDefinedModel, type DefinedModel } from "#models/definition.js";
 import {
   EXPLICIT_REASONING_LEVELS,
   type AgentReasoningDefinition,
   type EveLanguageModel,
   type PublicAgentTurnModelDefinition,
 } from "#shared/agent-definition.js";
+
+export type RuntimeModel = LanguageModel | DefinedModel;
 
 export function formatLanguageModelGatewayId(model: PublicAgentTurnModelDefinition): string {
   if (typeof model === "string") {

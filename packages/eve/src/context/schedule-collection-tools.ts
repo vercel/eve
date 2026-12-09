@@ -31,7 +31,8 @@ import { scheduleCollectionToolPrefix } from "#shared/schedule-collection-tools.
 import { always } from "#tools/approval/policies.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import type { DynamicToolEntry } from "#tools/dynamic.js";
-import { rebaseLocalJsonSchemaRefs, serializeInputSchema, type ToolSchema } from "#tools/schema.js";
+import { rebaseLocalJsonSchemaRefs } from "#tools/json-schema-refs.js";
+import { serializeInputSchema, type ToolSchema } from "#tools/schema.js";
 
 const PreparedWritesKey = new ContextKey<Readonly<Record<string, PreparedScheduleWrite>>>(
   "eve.schedulePreparedWrites",

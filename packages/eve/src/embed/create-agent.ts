@@ -1,4 +1,4 @@
-import { buildAgentGraph } from "#agent-graph/build.js";
+import { buildAgentGraph } from "#compiler/build-agent-graph.js";
 import type {
   AgentExtensionEntry,
   AgentExtensionSpec,
@@ -10,7 +10,7 @@ import type {
   AgentSubagentSpec,
   AgentToolSpec,
 } from "#agent-graph/spec.js";
-import { isRemoteAgentDefinition } from "#compiler/normalize-subagent.js";
+import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import { fromAgentGraph } from "#definitions/compiled-agent.js";
 import { isDynamicSentinel, type DynamicSentinel } from "#dynamic/definition.js";
 import type { DynamicSubagentResult } from "#public/definitions/agent.js";

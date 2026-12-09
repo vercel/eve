@@ -1,24 +1,38 @@
+import "#runtime/register-eve-host.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { catalogLayer } from "#definitions/catalog.js";
+import { connectionsLayer } from "#definitions/connections.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import type { AgentSettings } from "#execution/effective-agent-config.js";
+import { compactHistory } from "#execution/compaction/control.js";
 import { createKernel } from "#execution/kernel-host.js";
 import { foldPublication } from "#harness/session-machine/current.js";
-import type { KernelConfig, StepFn, StepResult } from "#harness/types.js";
+import type { KernelConfig, StepFn } from "#harness/types.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { CompactionStrategy } from "#shared/compaction-strategy.js";
+import { defineHarness } from "#shared/harness-definition.js";
 
 export interface TestKernelConfig extends KernelConfig {
+  readonly compactOnly?: boolean;
   readonly agent: {
+    readonly compactionStrategy?: CompactionStrategy;
     readonly instructions?: string;
     readonly model: RuntimeModelReference;
   } & AgentSettings;
 }
 
-export function createTestKernel({ agent, ...config }: TestKernelConfig): StepFn {
-  const step = createKernel(config);
+export function createTestKernel({ agent, compactOnly, ...config }: TestKernelConfig): StepFn {
+  const effectiveConfig: KernelConfig = {
+    continuations: defaultContinuationDrivers(),
+    ...(compactOnly === true && { control: compactHistory }),
+    ...config,
+  };
+  const step = createKernel(effectiveConfig);
   const run: StepFn = async (session, input) => {
     const ctx = contextStorage.getStore();
     if (ctx !== undefined) {
@@ -26,57 +40,77 @@ export function createTestKernel({ agent, ...config }: TestKernelConfig): StepFn
       if (!ctx.has(ConnectionRegistryKey)) {
         ctx.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
       }
-      return continued(await step(session, input));
+      return await step(session, input);
     }
     const own = new ContextContainer();
     own.set(SessionAgentKey, testAgent(agent));
     own.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
     const folding = createKernel({
-      ...config,
+      ...effectiveConfig,
       handleEvent: async (publication, messages) => {
         foldPublication(own, publication);
         await config.handleEvent?.(publication, messages);
       },
     });
-    return continued(await contextStorage.run(own, () => folding(session, input)));
+    return await contextStorage.run(own, () => folding(session, input));
   };
-  const continued = (result: StepResult): StepResult =>
-    typeof result.next === "function" ? { ...result, next: run } : result;
   return run;
 }
 
 function testAgent(agent: TestKernelConfig["agent"]): SessionAgent {
-  return fromCompiledBundle({
-    graph: { nodesByNodeId: new Map() },
-    modelMetadata: async () => ({}),
-    nodeId: "root",
-    resolvedAgent: {
-      channels: [],
-      config: {
-        compaction: { thresholdPercent: agent.thresholdPercent },
-        experimental: { compaction: agent.compactionStrategy },
-      },
-      definitions: [],
-      instructions:
-        agent.instructions === undefined
-          ? []
-          : [
-              {
-                content: agent.instructions,
-                name: "instructions/test",
-                owner: { kind: "application" },
-                role: "system",
-              },
-            ],
-      skills: [],
+  const { agent: base } = createCoreAgent({
+    ...(agent.thresholdPercent !== undefined && {
+      compaction: { threshold: agent.thresholdPercent },
+    }),
+    ...(agent.compactionStrategy !== undefined && {
+      harness: defineHarness({ compact: agent.compactionStrategy }),
+    }),
+    instructions: agent.instructions,
+    model: agent.model.id,
+    reasoning: agent.reasoning,
+  });
+  return {
+    ...base,
+    harness: async () => {
+      const stack = await base.harness();
+      return {
+        ...stack,
+        layers: [
+          catalogLayer,
+          connectionsLayer,
+          ...stack.layers.map((layer) =>
+            layer.id === "core.model"
+              ? { ...layer, resolveModel: () => ({ reference: agent.model }) }
+              : layer,
+          ),
+        ],
+      };
     },
-    subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
-    toolRegistry: { toolsByName: new Map() },
-    turnAgent: {
-      compactionModel: agent.compactionModel,
-      id: "agent",
-      model: agent.model,
-      reasoning: agent.reasoning,
+    get id() {
+      return base.id;
     },
-  } as never);
+    get name() {
+      return base.name;
+    },
+    get nodeId() {
+      return base.nodeId;
+    },
+    get reference() {
+      return base.reference;
+    },
+    get settings() {
+      return {
+        ...base.settings,
+        ...((agent.compactionModel !== undefined || agent.thresholdPercent !== undefined) && {
+          compaction: {
+            ...base.settings.compaction,
+            ...(agent.compactionModel !== undefined && { model: agent.compactionModel }),
+            ...(agent.thresholdPercent !== undefined && {
+              thresholdPercent: agent.thresholdPercent,
+            }),
+          },
+        }),
+      };
+    },
+  };
 }

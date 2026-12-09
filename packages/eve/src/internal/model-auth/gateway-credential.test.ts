@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { classifyModelCallError } from "#execution/model-port/call/errors.js";
 import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";

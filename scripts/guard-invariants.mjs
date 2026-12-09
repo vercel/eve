@@ -117,7 +117,7 @@
  *             running work, and only its two owners read or write it:
  *             `execution/tasks/table*.ts` for tasks and
  *             `execution/tools/workflow/runs.ts` for the runs a turn waits on.
- *             `execution/session/checkpoint-migrations.ts` may also name it:
+ *             `backcompat/checkpoints/checkpoint-migrations.ts` may also name it:
  *             its upgrades pin the shapes released builds wrote.
  *             The model-facing task markers appear only in
  *             `execution/tasks/render.ts`, which holds all of the tasks'
@@ -218,7 +218,7 @@
  *             owner-boot,checkpoint,step-state-delta}.ts`), the inbox
  *             (`execution/session-inbox/inbox.ts`), the host registry and tool
  *             stub port (`execution/{hosts,tool-stub-host}.ts`), and the in-process
- *             test host (`execution/in-process/`) import none of
+ *             test host (`execution/local/`) import none of
  *             rule 61's specifiers, nor `#execution/workflow-runtime.js`, nor
  *             Workflow's side of a port (`#execution/workflow-host/*`,
  *             `#execution/session/workflow-host.js`,
@@ -252,6 +252,10 @@
  *   rule 71 — `packages/eve/src/kernel/` stays synchronous: AST check bans
  *             `async` modifiers, `await` expressions, `Promise`, and
  *             `PromiseLike` references in all kernel production files.
+ *   rule 72 — `public/server/` routes session operations through the active
+ *             host runtime, not direct imports of Workflow session modules.
+ *   rule 73 — `kernel/`, `harness/`, `definitions/`, and `embed/` cannot
+ *             import quarantined `backcompat/` code or `eve/internal/legacy-events`.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
@@ -522,7 +526,7 @@ const BROWSER_ENTRIES = [
   "packages/eve/src/svelte/index.ts",
   "packages/eve/src/solid/index.ts",
   "packages/eve/src/public/events/index.ts",
-  "packages/eve/src/internal/legacy-events.ts",
+  "packages/eve/src/backcompat/v26/legacy-events.ts",
 ];
 const NODE_BUILTINS = new Set(require("node:module").builtinModules);
 

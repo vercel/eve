@@ -1,4 +1,4 @@
-import type { RuntimeToolResultActionResult } from "#shared/action-types.js";
+import type { RuntimeToolResultActionResult } from "#shared/runtime-action-types.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { SessionStateMap } from "#harness/types.js";
 import type { ContinuationSummary } from "#kernel/continuation.js";
@@ -124,7 +124,7 @@ export function workflowToolContinuations(
   state: SessionStateMap | undefined,
   turnId?: string,
 ): readonly ContinuationSummary[] {
-  return getBlockingWorkflowToolRuns(state, turnId).map((entry) => ({
+  return getBlockingWorkflowToolRuns(state, turnId).map((entry): ContinuationSummary => ({
     callId: entry.callId,
     kind: "workflow-tool",
     onSteer: "keep",

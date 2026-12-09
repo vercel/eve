@@ -1,6 +1,6 @@
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { signInEndedText, signInOf } from "#channel/sign-in.js";
-import { callLabel, showsActivity } from "#protocol/session-projection/selectors.js";
+import { callLabel, showsActivity } from "#protocol/session-projection/ui-selectors.js";
 import { failureNotice } from "#public/channels/reply.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import { promptQueue } from "#channel/prompt-queue.js";

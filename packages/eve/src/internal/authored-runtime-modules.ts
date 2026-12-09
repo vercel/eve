@@ -1,11 +1,12 @@
-import type { AuthoredWorkflowModules } from "#internal/workflow-bundle/builder-support.js";
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
+import type { HostBuildMetadata } from "#compiler/host-metadata.js";
 import {
+  bundleAuthoredAgentEntryForGeneration,
   bundleAuthoredModuleForGeneration,
-  bundleAuthoredModuleMapForGeneration,
 } from "#internal/authored-module-loader.js";
 import { collectHostTracedDependencies } from "#internal/host-traced-dependencies.js";
 import { resolveInstrumentationLayout } from "#internal/instrumentation-layout.js";
+import type { AuthoredWorkflowModules } from "#internal/workflow-bundle/builder-support.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import { mapConcurrent } from "#shared/map-concurrent.js";
 
 interface PreparedAuthoredRuntimeInstrumentation {
@@ -14,30 +15,33 @@ interface PreparedAuthoredRuntimeInstrumentation {
 }
 
 export interface PreparedAuthoredRuntimeModules {
+  readonly agentEntryCode: string;
   readonly authoredWorkflowModules: AuthoredWorkflowModules;
-  readonly instrumentation: PreparedAuthoredRuntimeInstrumentation;
-  readonly moduleMapCode: string;
   readonly hostBundledPackageRoots: readonly string[];
+  readonly instrumentation: PreparedAuthoredRuntimeInstrumentation;
 }
 
 export async function prepareAuthoredRuntimeModules(input: {
+  readonly agentEntryPath: string;
   readonly appRoot: string;
-  readonly manifest: CompiledAgentManifest;
-  readonly moduleMapPath: string;
+  readonly graph: ResolvedAgentGraphBundle;
+  readonly hostMetadata: HostBuildMetadata;
 }): Promise<PreparedAuthoredRuntimeModules> {
   const hostBundle = {
-    tracedDependencies: collectHostTracedDependencies(input.manifest),
+    tracedDependencies: collectHostTracedDependencies(input.hostMetadata),
     externalPackageRoots: new Set<string>(),
   };
-  const { authoredWorkflowModules, code: moduleMapCode } =
-    await bundleAuthoredModuleMapForGeneration({
+  const { authoredWorkflowModules, code: agentEntryCode } =
+    await bundleAuthoredAgentEntryForGeneration({
+      agentEntryPath: input.agentEntryPath,
       appRoot: input.appRoot,
-      manifest: input.manifest,
-      moduleMapPath: input.moduleMapPath,
+      data: "factory",
+      graph: input.graph,
       hostBundle,
+      hostMetadata: input.hostMetadata,
     });
-  const layout = resolveInstrumentationLayout({ agentRoot: input.manifest.agentRoot });
-  const externalDependencies = input.manifest.config.build?.externalDependencies ?? [];
+  const layout = resolveInstrumentationLayout({ agentRoot: input.hostMetadata.agentRoot });
+  const externalDependencies = input.hostMetadata.externalDependencies;
   const bundleInstrumentationModule = async (sourcePath: string): Promise<string> =>
     await bundleAuthoredModuleForGeneration(sourcePath, { externalDependencies, hostBundle });
   const moduleCodeBySlot = Object.fromEntries(
@@ -49,9 +53,9 @@ export async function prepareAuthoredRuntimeModules(input: {
   const instrumentation = { kind: "directory", moduleCodeBySlot } as const;
 
   return {
+    agentEntryCode,
     authoredWorkflowModules,
     hostBundledPackageRoots: [...hostBundle.externalPackageRoots].sort(),
     instrumentation,
-    moduleMapCode,
   };
 }

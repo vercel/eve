@@ -149,7 +149,7 @@ function setup(
     contextStorage.run(ctx, () => createTestKernel(config)(current, recorder.admit(input)));
   const run = async (current: HarnessSession, input?: HarnessStepInput): Promise<StepResult> => {
     let result = await runStep(current, input);
-    while (typeof result.next === "function") result = await runStep(result.session);
+    while (result.outcome.kind === "continue") result = await runStep(result.session);
     return result;
   };
   return { model, run, session };
@@ -169,7 +169,7 @@ describe("an endsTurn call beside provider-tool siblings", () => {
     const result = await fixture.run(parked.session, deployed);
 
     expect(fixture.model.doStreamCalls).toHaveLength(1);
-    expect(result.settledTurn?.output).toBe("");
+    expect(result.outcome).toEqual({ kind: "settled", turn: { output: "" } });
   });
 
   it("lets the model read a message that arrives with the parked results while a provider result is still to come", async () => {
@@ -184,6 +184,6 @@ describe("an endsTurn call beside provider-tool siblings", () => {
     const lastPrompt = JSON.stringify(fixture.model.doStreamCalls.at(-1)?.prompt);
     expect(fixture.model.doStreamCalls).toHaveLength(3);
     expect(lastPrompt).toContain("Alice asks for the total too.");
-    expect(result.settledTurn?.output).toBe("Nothing was posted.");
+    expect(result.outcome).toEqual({ kind: "settled", turn: { output: "Nothing was posted." } });
   });
 });

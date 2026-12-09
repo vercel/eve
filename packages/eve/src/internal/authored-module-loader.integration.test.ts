@@ -5,23 +5,19 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
 import { compileAgent } from "#compiler/compile-agent.js";
-import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
-import type { CompiledModuleMap } from "#compiler/module-map.js";
-import { compileAgentManifest } from "#compiler/normalize-manifest.js";
+import type { BundledAgentEntry } from "#compiler/host-metadata.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { resolveDiscoveryProject } from "#discover/project.js";
 import { createAuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import {
+  bundleAuthoredAgentEntryForGeneration,
   bundleAuthoredModuleCode,
   bundleAuthoredModuleForGeneration,
-  bundleAuthoredModuleMapForGeneration,
   loadAuthoredModuleNamespace,
 } from "#internal/authored-module-loader.js";
-import { loadCompiledModuleMapFromAuthoredSource } from "#internal/authored-module-map-loader.js";
 import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
 
 describe("loadAuthoredModuleNamespace", () => {
   const createAppRoot = useTemporaryAppRoots();
@@ -52,7 +48,7 @@ describe("loadAuthoredModuleNamespace", () => {
         agentRoot: join(app.appRoot, "agent"),
         appRoot: app.appRoot,
       });
-      await expect(compileAgentManifest(discovered.manifest)).rejects.toThrow(
+      await expect(buildAgentGraphFromSource(discovered.manifest)).rejects.toThrow(
         "Workflow executors require defineWorkflowTool()",
       );
     },
@@ -76,7 +72,7 @@ async function handler() {
       agentRoot: join(app.appRoot, "agent"),
       appRoot: app.appRoot,
     });
-    await expect(compileAgentManifest(discovered.manifest)).rejects.toThrow(
+    await expect(buildAgentGraphFromSource(discovered.manifest)).rejects.toThrow(
       '"use workflow" is not supported on channel callbacks',
     );
   });
@@ -109,7 +105,7 @@ ${helper}`,
         agentRoot: join(app.appRoot, "agent"),
         appRoot: app.appRoot,
       });
-      await expect(compileAgentManifest(discovered.manifest)).rejects.toThrow(
+      await expect(buildAgentGraphFromSource(discovered.manifest)).rejects.toThrow(
         "requires a compiled workflow executor",
       );
     },
@@ -134,8 +130,10 @@ export default ${definer}({ description: "Probe", inputSchema: {}, execute: run 
       agentRoot: join(app.appRoot, "agent"),
       appRoot: app.appRoot,
     });
-    const compiled = await compileAgentManifest(discovered.manifest);
-    expect(compiled.tools.find((tool) => tool.name === "probe")?.behavior?.handling).toEqual({
+    const { graph: compiled } = await buildAgentGraphFromSource(discovered.manifest);
+    expect(
+      compiled.root.agent.tools.find((tool) => tool.name === "probe")?.behavior?.handling,
+    ).toEqual({
       entryPoint: "execute",
       kind: "workflow-tool",
       workflowId: "workflow//./agent/lib/run//run",
@@ -170,7 +168,7 @@ export default defineDynamic(() => ${tool});`,
         agentRoot: join(app.appRoot, "agent"),
         appRoot: app.appRoot,
       });
-      await expect(compileAgentManifest(discovered.manifest)).rejects.toThrow(
+      await expect(buildAgentGraphFromSource(discovered.manifest)).rejects.toThrow(
         'without "use workflow"',
       );
     },
@@ -192,7 +190,7 @@ export default defineDynamic(() => ({ probe }));`,
       agentRoot: join(app.appRoot, "agent"),
       appRoot: app.appRoot,
     });
-    await expect(compileAgentManifest(discovered.manifest)).resolves.toBeDefined();
+    await expect(buildAgentGraphFromSource(discovered.manifest)).resolves.toBeDefined();
   });
 
   it("compiles inline workflow methods of top-level const tools a defineDynamic() returns", async () => {
@@ -211,7 +209,7 @@ export default defineDynamic(() => ({ escalate, review }));`,
       agentRoot: join(app.appRoot, "agent"),
       appRoot: app.appRoot,
     });
-    await expect(compileAgentManifest(discovered.manifest)).resolves.toBeDefined();
+    await expect(buildAgentGraphFromSource(discovered.manifest)).resolves.toBeDefined();
 
     const namespace = (await loadAuthoredModuleNamespace(
       join(app.appRoot, "agent", "tools", "support.ts"),
@@ -241,7 +239,7 @@ export default defineWorkflowTool({ description: "Probe", inputSchema: { type: "
       agentRoot: join(app.appRoot, "agent"),
       appRoot: app.appRoot,
     });
-    await expect(compileAgentManifest(discovered.manifest)).resolves.toBeDefined();
+    await expect(buildAgentGraphFromSource(discovered.manifest)).resolves.toBeDefined();
   });
 
   it.each([
@@ -276,7 +274,7 @@ export default defineWorkflowTool({ description: "Probe", inputSchema: { type: "
         agentRoot: join(app.appRoot, "agent"),
         appRoot: app.appRoot,
       });
-      await expect(compileAgentManifest(discovered.manifest)).rejects.toThrow(
+      await expect(buildAgentGraphFromSource(discovered.manifest)).rejects.toThrow(
         `"use workflow" is not supported on ${kind} callbacks`,
       );
     },
@@ -1090,7 +1088,7 @@ export const result = true;
 
       const compiled = await compileAgent({ startPath: app.appRoot });
       expect(
-        compiled.manifest.tools
+        compiled.graph.root.agent.tools
           .filter((tool) => tool.name.startsWith("one__") || tool.name.startsWith("two__"))
           .sort((left, right) => left.name.localeCompare(right.name))
           .map((tool) => [tool.name, tool.description]),
@@ -1706,12 +1704,13 @@ export const result = true;
         agentRoot: join(app.appRoot, "agent"),
         appRoot: app.appRoot,
       });
-      const manifest = await compileAgentManifest(discovered.manifest);
+      const { graph, hostMetadata } = await buildAgentGraphFromSource(discovered.manifest);
 
-      expect(manifest.config.build?.externalDependencies).toEqual(["external-only"]);
+      expect(graph.root.agent.config?.build?.externalDependencies).toEqual(["external-only"]);
       expect(
-        manifest.tools.filter(
-          (tool) => manifest.bindings[tool.sourceId]?.owner.kind === "application",
+        graph.root.agent.tools.filter(
+          (tool) =>
+            hostMetadata.nodes.__root__?.bindings[tool.sourceId]?.owner.kind === "application",
         ),
       ).toHaveLength(1);
     } finally {
@@ -1813,17 +1812,19 @@ export const result = true;
         agentRoot: join(app.appRoot, "agent"),
         appRoot: app.appRoot,
       });
-      const manifest = await compileAgentManifest(discovered.manifest);
-      const subagent = manifest.subagents[0];
-      if (subagent?.configResolver !== undefined) {
+      const { graph, hostMetadata } = await buildAgentGraphFromSource(discovered.manifest);
+      const subagentNode = [...graph.nodesByNodeId.entries()].find(([id]) => id !== "__root__");
+      if (subagentNode === undefined) {
         throw new Error("expected a static subagent");
       }
 
-      expect(manifest.config.build?.externalDependencies).toEqual(["external-only"]);
-      expect(subagent?.agent.config.build?.externalDependencies).toEqual(["external-only"]);
+      expect(graph.root.agent.config?.build?.externalDependencies).toEqual(["external-only"]);
+      expect(subagentNode[1].agent.config?.build?.externalDependencies).toEqual(["external-only"]);
       expect(
-        subagent?.agent.tools.filter(
-          (tool) => subagent.agent.bindings[tool.sourceId]?.owner.kind === "application",
+        subagentNode[1].agent.tools.filter(
+          (tool) =>
+            hostMetadata.nodes[subagentNode[0]]?.bindings[tool.sourceId]?.owner.kind ===
+            "application",
         ),
       ).toHaveLength(1);
     } finally {
@@ -1855,15 +1856,17 @@ export const result = true;
       appRoot: app.appRoot,
     });
 
-    const compiled = await compileAgentManifest(discovered.manifest);
+    const { graph: compiled } = await buildAgentGraphFromSource(discovered.manifest);
 
-    expect(compiled.tools.find((tool) => tool.logicalPath === "tools/legacy.cjs")).toMatchObject({
+    expect(
+      compiled.root.agent.tools.find((tool) => tool.logicalPath === "tools/legacy.cjs"),
+    ).toMatchObject({
       description: "Legacy tool.",
-      hasExecute: true,
+      execute: expect.any(Function),
     });
   });
 
-  it("resolves transpiled CommonJS authored modules from the runtime module map", async () => {
+  it("resolves transpiled CommonJS authored modules from the runtime agent entry", async () => {
     const esModuleFlag = 'Object.defineProperty(exports, "__esModule", { value: true });';
     const app = await createApp({
       files: {
@@ -1886,28 +1889,27 @@ export const result = true;
       },
       name: "commonjs-runtime-module-map",
     });
-    const { manifest } = await compileAgent({ startPath: app.appRoot });
-    const moduleMapPath = join(app.appRoot, ".eve", "compile", "generation-module-map.mjs");
-    const { code } = await bundleAuthoredModuleMapForGeneration({
+    const compiled = await compileAgent({ startPath: app.appRoot });
+    const entryPath = join(app.appRoot, ".eve", "compile", "generation-agent-entry.mjs");
+    const { code } = await bundleAuthoredAgentEntryForGeneration({
+      agentEntryPath: entryPath,
       appRoot: app.appRoot,
-      manifest,
-      moduleMapPath,
+      graph: compiled.graph,
+      hostMetadata: compiled.hostMetadata,
     });
-    await writeFile(moduleMapPath, code);
-    const moduleMaps = {
-      generation: (
-        (await import(pathToFileURL(moduleMapPath).href)) as { default: CompiledModuleMap }
-      ).default,
-      authoredSource: await loadCompiledModuleMapFromAuthoredSource({
-        compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
-      }),
+    await writeFile(entryPath, code);
+    const loadedEntry = (
+      (await import(pathToFileURL(entryPath).href)) as { default: BundledAgentEntry }
+    ).default;
+    const graphs = {
+      generation: await loadedEntry.buildGraph(),
+      direct: compiled.graph,
     };
 
-    for (const [path, moduleMap] of Object.entries(moduleMaps)) {
-      const { root } = await resolveRuntimeAgentGraph({ manifest, moduleMap });
-      const tool = root.agent.tools.find((entry) => entry.logicalPath === "tools/legacy.cjs");
+    for (const [path, graph] of Object.entries(graphs)) {
+      const tool = graph.root.agent.tools.find((entry) => entry.logicalPath === "tools/legacy.cjs");
       expect(await tool?.execute?.({}, {} as never), path).toBe("ok");
-      expect(root.agent.sandbox, path).toMatchObject({ logicalPath: "sandbox/sandbox.cjs" });
+      expect(graph.root.agent.sandbox, path).toMatchObject({ logicalPath: "sandbox/sandbox.cjs" });
     }
   });
 
@@ -1949,7 +1951,7 @@ export const result = true;
     const scope = globalThis as Record<string, unknown>;
 
     try {
-      await compileAgentManifest(discovered.manifest);
+      await buildAgentGraphFromSource(discovered.manifest);
 
       expect(scope[evaluationsKey]).toBe(1);
     } finally {
@@ -1994,7 +1996,7 @@ export const result = true;
       appRoot: app.appRoot,
     });
 
-    await expect(compileAgentManifest(discovered.manifest)).resolves.toBeDefined();
+    await expect(buildAgentGraphFromSource(discovered.manifest)).resolves.toBeDefined();
   });
 
   it("loads authored modules that use asset imports", async () => {
@@ -2328,8 +2330,8 @@ export const result = true;
       agentRoot: join(app.appRoot, "agent"),
       appRoot: app.appRoot,
     });
-    const manifest = await compileAgentManifest(discovered.manifest);
-    expect(manifest.tools.map((tool) => tool.name)).toEqual(
+    const { graph: compiledGraph } = await buildAgentGraphFromSource(discovered.manifest);
+    expect(compiledGraph.root.agent.tools.map((tool) => tool.name)).toEqual(
       expect.arrayContaining(["probe", "forms", "barrel_only"]),
     );
 
@@ -2438,26 +2440,23 @@ export const result = true;
       agentRoot: join(app.appRoot, "agent"),
       appRoot: app.appRoot,
     });
-    const manifest = await compileAgentManifest(discovered.manifest);
-    const moduleMapPath = join(app.appRoot, ".eve", "compile", "external-cjs-map.mjs");
-    const { code } = await bundleAuthoredModuleMapForGeneration({
+    const { graph: cjsGraph, hostMetadata } = await buildAgentGraphFromSource(discovered.manifest);
+    const entryPath = join(app.appRoot, ".eve", "compile", "external-cjs-entry.mjs");
+    const { code } = await bundleAuthoredAgentEntryForGeneration({
+      agentEntryPath: entryPath,
       appRoot: app.appRoot,
-      manifest,
-      moduleMapPath,
+      graph: cjsGraph,
+      hostMetadata,
       resolveExternalPaths: true,
     });
     await mkdir(join(app.appRoot, ".eve", "compile"), { recursive: true });
-    await writeFile(moduleMapPath, code);
-    const loadedMap = (await import(pathToFileURL(moduleMapPath).href)) as {
-      readonly default: CompiledModuleMap;
+    await writeFile(entryPath, code);
+    const loadedEntry = (await import(pathToFileURL(entryPath).href)) as {
+      readonly default: BundledAgentEntry;
     };
-    const tool = manifest.tools.find((entry) => entry.name === "use_external_cjs")!;
-    const toolDefinition = loadedMap.default.nodes[ROOT_COMPILED_AGENT_NODE_ID]?.modules[
-      tool.sourceId
-    ]?.default as {
-      execute(): Promise<string>;
-    };
-    await expect(toolDefinition.execute()).resolves.toBe("from-external-dirname");
+    const loadedGraph = await loadedEntry.default.buildGraph();
+    const tool = loadedGraph.root.agent.tools.find((entry) => entry.name === "use_external_cjs")!;
+    await expect(tool.execute!({}, {} as never)).resolves.toBe("from-external-dirname");
   });
 
   it("preserves native ESM behavior for typeless .js packages with ESM syntax", async () => {
@@ -2584,17 +2583,20 @@ export default defineWorkflowTool({ description: "Probe", inputSchema: { type: "
     });
     await rm(workspace.agentRoot, { recursive: true });
     const project = await resolveDiscoveryProject(join(workspace.appRoot, "agents", "assistant"));
-    const manifest = await compileAgentManifest((await discoverAgent(project)).manifest);
-    const generation = await bundleAuthoredModuleMapForGeneration({
+    const { graph, hostMetadata } = await buildAgentGraphFromSource(
+      (await discoverAgent(project)).manifest,
+    );
+    const generation = await bundleAuthoredAgentEntryForGeneration({
+      agentEntryPath: join(project.appRoot, ".eve", "compile", "agent-entry.mjs"),
       appRoot: project.appRoot,
-      manifest,
-      moduleMapPath: join(project.appRoot, ".eve", "compile", "module-map.mjs"),
+      graph,
+      hostMetadata,
     });
-    return { generation, manifest, project };
+    return { generation, graph, hostMetadata, project };
   }
 
   it("compiles root and subagent tool ids that match the generation bundle", async () => {
-    const { generation, manifest } = await compileMember({
+    const { generation, graph } = await compileMember({
       "agents/assistant/agent/agent.ts": `import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });
 `,
       "agents/assistant/agent/tools/plan.ts": workflowTool,
@@ -2602,15 +2604,17 @@ export default defineWorkflowTool({ description: "Probe", inputSchema: { type: "
 `,
       "agents/assistant/agent/subagents/reviewer/tools/approve.ts": workflowTool,
     });
-    const reviewer = manifest.subagents.find((subagent) => subagent.name === "reviewer");
+    const reviewer = graph.nodesByNodeId.get("subagents/reviewer");
     const toolId = "workflow//./agent/tools/plan//execute";
     const subagentToolId = "workflow//./agent/subagents/reviewer/tools/approve//execute";
 
-    expect(manifest.tools.find((tool) => tool.name === "plan")?.behavior?.handling).toEqual({
-      entryPoint: "execute",
-      kind: "workflow-tool",
-      workflowId: toolId,
-    });
+    expect(graph.root.agent.tools.find((tool) => tool.name === "plan")?.behavior?.handling).toEqual(
+      {
+        entryPoint: "execute",
+        kind: "workflow-tool",
+        workflowId: toolId,
+      },
+    );
     expect(
       reviewer?.agent.tools.find((tool) => tool.name === "approve")?.behavior?.handling,
     ).toEqual({ entryPoint: "execute", kind: "workflow-tool", workflowId: subagentToolId });
@@ -2619,7 +2623,7 @@ export default defineWorkflowTool({ description: "Probe", inputSchema: { type: "
   });
 
   it("compiles workflow modules from the shared package but not from sibling packages", async () => {
-    const { generation, manifest, project } = await compileMember({
+    const { generation, graph, project } = await compileMember({
       "agents/assistant/agent/agent.ts": `import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });
 `,
       "agents/assistant/agent/tools/plan.ts": `import { defineWorkflowTool } from "eve/tools";
@@ -2639,11 +2643,13 @@ export async function run() { "use workflow"; return add(1); }
     const workflowId = "workflow//../../lib/run//run";
     const sharedModule = (name: string) => join(project.appRoot, "..", "..", "lib", name);
 
-    expect(manifest.tools.find((tool) => tool.name === "plan")?.behavior?.handling).toEqual({
-      entryPoint: "execute",
-      kind: "workflow-tool",
-      workflowId,
-    });
+    expect(graph.root.agent.tools.find((tool) => tool.name === "plan")?.behavior?.handling).toEqual(
+      {
+        entryPoint: "execute",
+        kind: "workflow-tool",
+        workflowId,
+      },
+    );
     expect(generation.code).toContain(JSON.stringify(workflowId));
     expect(generation.authoredWorkflowModules).toEqual({
       directiveModules: [sharedModule("run.ts"), sharedModule("steps.ts")],

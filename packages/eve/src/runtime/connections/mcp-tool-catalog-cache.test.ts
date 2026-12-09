@@ -9,7 +9,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionKey, SteeredByKey, type Session } from "#context/keys.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
-import { DefinitionsStateKey } from "#definitions/state.js";
+import { DefinitionsStateKey } from "#definitions/cached-slot.js";
 import { completeConnectionSignIn } from "#execution/catalog/connection-auth.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";

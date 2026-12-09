@@ -6,8 +6,6 @@ import { describe, expect, it } from "vitest";
 
 import { compileAgent } from "#compiler/compile-agent.js";
 import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
 
 const createAppRoot = useTemporaryAppRoots();
 
@@ -31,13 +29,10 @@ describe("materializeWorkspaceResources", () => {
     await symlink("notes.txt", join(app.agentRoot, "sandbox/workspace/data/current.txt"));
     await symlink("guide.md", join(app.agentRoot, "skills/review/references/latest.md"));
 
-    const { paths } = await compileAgent({ startPath: app.appRoot });
-    const manifest = await loadCompiledManifest({
-      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
-    });
+    const { graph, paths } = await compileAgent({ startPath: app.appRoot });
     const resourceRoot = join(
       paths.compileDirectoryPath,
-      manifest.workspaceResourceRoot.logicalPath,
+      graph.root.agent.workspaceResourceRoot.logicalPath,
     );
 
     expect(await readlink(join(resourceRoot, "workspace/data/current.txt"))).toBe("notes.txt");
@@ -108,13 +103,10 @@ describe("materializeWorkspaceResources", () => {
       throw error;
     }
 
-    const { paths } = await compileAgent({ startPath: app.appRoot });
-    const manifest = await loadCompiledManifest({
-      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
-    });
+    const { graph, paths } = await compileAgent({ startPath: app.appRoot });
     const resourceRoot = join(
       paths.compileDirectoryPath,
-      manifest.workspaceResourceRoot.logicalPath,
+      graph.root.agent.workspaceResourceRoot.logicalPath,
     );
 
     expect(await readFile(join(resourceRoot, "skills/linked-package/SKILL.md"), "utf8")).toContain(
@@ -161,13 +153,10 @@ describe("materializeWorkspaceResources", () => {
       throw error;
     }
 
-    const { paths } = await compileAgent({ startPath: app.appRoot });
-    const manifest = await loadCompiledManifest({
-      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
-    });
+    const { graph, paths } = await compileAgent({ startPath: app.appRoot });
     const resourceRoot = join(
       paths.compileDirectoryPath,
-      manifest.workspaceResourceRoot.logicalPath,
+      graph.root.agent.workspaceResourceRoot.logicalPath,
     );
 
     expect(await readFile(join(resourceRoot, "skills/review/SKILL.md"), "utf8")).toContain(

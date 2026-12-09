@@ -19,7 +19,7 @@ import {
   resolveLegacyInbox,
   resumeLegacyInbox,
   UnsupportedLegacySessionError,
-} from "#execution/legacy-session/inbox.js";
+} from "#backcompat/v26/legacy-session/inbox.js";
 import {
   logicalSessionInboxToken,
   logicalSessionToken,
@@ -36,7 +36,7 @@ import {
   StrandedSessionOwnerError,
   strandedIfDeploymentDeleted,
 } from "#execution/session-inbox/owner.js";
-import { withPreV27Answers } from "#execution/session-inbox/pre-v27.js";
+import { withPreV27Answers } from "#backcompat/v26/pre-v27-inbox.js";
 import { isOwnerDeploymentDeletedError } from "#internal/workflow/owner-deployment-deleted.js";
 import { getHookByToken, getWorld, resumeHook, type Hook } from "#internal/workflow/runtime.js";
 import { isObject } from "#shared/guards.js";

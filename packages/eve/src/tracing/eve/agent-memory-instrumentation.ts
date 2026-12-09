@@ -9,7 +9,7 @@ import { normalizeChannelAudience } from "#shared/channel-audience.js";
 import {
   applyLiveDeliveryAudienceCeiling,
   resolveForwardedTraceSeed,
-} from "#shared/forwarded-trace-policy.js";
+} from "#shared/trace-policy.js";
 import type { ConversationEnvironment } from "#shared/conversation-context.js";
 import type { AgentTraceStateStore } from "#tracing/eve/agent-trace-state.js";
 import { withChannelAudience } from "#tracing/eve/channel-audience-context.js";

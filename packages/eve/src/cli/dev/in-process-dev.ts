@@ -15,10 +15,10 @@ import type { InProcessHttpServerHandle } from "#cli/dev/in-process-http.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
 import type { SessionAuthContext } from "#context/keys.js";
-import type { EmbeddedSession } from "#embed/session.js";
+import type { EmbeddedSession } from "#execution/local/dev-session.js";
 import type { WatchAgentReloadEvent, WatchedAgent } from "#embed/watch-agent.js";
-import type { InProcessRuntime } from "#execution/in-process/runtime.js";
-import type { createInProcessSubscriptionOwners } from "#execution/in-process/subscriptions.js";
+import type { LocalRuntime } from "#execution/local/runtime.js";
+import type { createInProcessSubscriptionOwners } from "#execution/local/subscriptions.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
 import { findEveProjectRoot } from "#internal/eve-project-root.js";
 import { createLogger, logError } from "#internal/logging.js";
@@ -224,7 +224,7 @@ export async function startInProcessDev(
     watched,
     async createSession(): Promise<SessionHandle> {
       const [{ createSession }] = await Promise.all([
-        import("#embed/session.js"),
+        import("#execution/local/dev-session.js"),
         ensureInstrumentation(),
       ]);
       const session = await createSession(watched.agent, { identity: LOCAL_DEV_IDENTITY });
@@ -252,9 +252,9 @@ export function createInProcessDevelopmentServer(
   let bootDevPromise: Promise<void> | undefined;
   let readyPromise: Promise<void> | undefined;
   let bootHttpPromise: Promise<InProcessHttpServerHandle> | undefined;
-  let sharedRuntime: InProcessRuntime | undefined;
-  let bootRuntimePromise: Promise<InProcessRuntime> | undefined;
-  let ensureRuntimeFn: (() => Promise<InProcessRuntime>) | undefined;
+  let sharedRuntime: LocalRuntime | undefined;
+  let bootRuntimePromise: Promise<LocalRuntime> | undefined;
+  let ensureRuntimeFn: (() => Promise<LocalRuntime>) | undefined;
   let releaseAgent: (() => void) | undefined;
   let unregisterRuntime: (() => void) | undefined;
   let unregisterSubscriptions: (() => void) | undefined;
@@ -473,20 +473,19 @@ export function createInProcessDevelopmentServer(
               ? holdSessionAgent(dev.watched.agent)
               : () => {};
 
-          const ensureRuntime = (): Promise<InProcessRuntime> => {
+          const ensureRuntime = (): Promise<LocalRuntime> => {
             if (closed) {
               return Promise.reject(new Error("In-process development server is closed."));
             }
             bootRuntimePromise ??= (async () => {
-              const [{ createInProcessRuntime }, { passThroughBoundary }] = await Promise.all([
-                import("#execution/in-process/runtime.js"),
-                import("#execution/in-process/step-boundary.js"),
+              const [{ createLocalRuntime }] = await Promise.all([
+                import("#execution/local/runtime.js"),
                 dev.ensureInstrumentation(),
               ]);
               assertOpen();
-              const created = createInProcessRuntime(
+              const created = createLocalRuntime(
                 { agent: liveAgent },
-                { callbackBaseUrl: boundUrl, stepBoundary: passThroughBoundary },
+                { callbackBaseUrl: boundUrl },
               );
               sharedRuntime = created;
               return created;
@@ -502,7 +501,7 @@ export function createInProcessDevelopmentServer(
             if (closed) {
               return Promise.reject(new Error("In-process development server is closed."));
             }
-            bootSubscriptionsPromise ??= import("#execution/in-process/subscriptions.js")
+            bootSubscriptionsPromise ??= import("#execution/local/subscriptions.js")
               .then(({ createInProcessSubscriptionOwners }) => {
                 assertOpen();
                 const created = createInProcessSubscriptionOwners();
@@ -622,12 +621,12 @@ export function createInProcessDevelopmentServer(
               { PollingQueueClient },
               { createScheduleCollectionConsumer },
               { createEveScheduleQueueTrigger, hasVercelScheduleCollections },
-              { loadCompiledManifest },
+              { declared },
             ] = await Promise.all([
               import("#compiled/@vercel/queue/index.js"),
               import("#internal/nitro/routes/schedule-collection-consumer.js"),
               import("#internal/schedules/consumer-route.js"),
-              import("#runtime/loaders/manifest.js"),
+              import("#runtime/types.js"),
             ]);
             assertOpen();
             const endpoint = new URL(queueBaseUrl);
@@ -651,11 +650,15 @@ export function createInProcessDevelopmentServer(
               try {
                 const bundle = dev.watched.agent.compiled;
                 if (!closedPoller && bundle !== undefined) {
-                  const manifest = await loadCompiledManifest({
-                    compiledArtifactsSource: bundle.compiledArtifactsSource,
-                  });
-                  if (hasVercelScheduleCollections(manifest)) {
-                    const trigger = createEveScheduleQueueTrigger(manifest.config.name);
+                  const scheduleCollections = declared(bundle.resolvedAgent, "schedules").map(
+                    (c) => ({ providerKind: c.definition.provider.kind }),
+                  );
+                  const agentName = bundle.resolvedAgent.config?.name;
+                  if (
+                    agentName !== undefined &&
+                    hasVercelScheduleCollections({ scheduleCollections })
+                  ) {
+                    const trigger = createEveScheduleQueueTrigger(agentName);
                     await queue.receive(
                       trigger.topic,
                       trigger.topic,
@@ -776,7 +779,7 @@ export function createInProcessDevelopmentServer(
         throw new Error("In-process development server is not running.");
       }
       const [{ createSession }, runtime] = await Promise.all([
-        import("#embed/session.js"),
+        import("#execution/local/dev-session.js"),
         ensureRuntimeFn(),
       ]);
       return await createSession(devHandle.watched.agent, {

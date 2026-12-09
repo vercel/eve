@@ -72,7 +72,7 @@ export default defineAgent({
 
 See [Default harness](/docs/concepts/default-harness#compaction) for how the loop applies it.
 
-To replace how eve compacts, set [`experimental.compaction`](/docs/experimental/compaction), an experimental API. A strategy can call eve's own compaction, which keeps using this block.
+To replace how eve compacts, set a [`compact` stage](/docs/experimental/compaction) on `experimental.harness`, an experimental API. A strategy can call eve's own compaction, which keeps using this block.
 
 ## Runtime limits
 

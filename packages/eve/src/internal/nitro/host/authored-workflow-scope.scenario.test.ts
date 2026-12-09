@@ -125,7 +125,7 @@ export async function deliver() {
     try {
       const host = await prepareProductionApplicationHost(workspace);
       const builder = new WorkflowBundleBuilder({
-        agentName: host.compileResult.manifest.config.name,
+        agentName: host.compileResult.hostMetadata.agentName,
         appRoot,
         compiledArtifactsBootstrapPath: host.compiledArtifacts.bootstrapPath,
         outDir: workspace.workflow.buildDir,

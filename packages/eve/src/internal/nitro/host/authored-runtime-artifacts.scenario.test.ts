@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import type { CompiledModuleMap } from "#compiler/module-map.js";
+import type { BundledAgentEntry } from "#compiler/host-metadata.js";
 import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
@@ -16,7 +16,7 @@ import { useScenarioApp } from "#internal/testing/scenario-app.js";
 describe("authored runtime artifacts", () => {
   const scenarioApp = useScenarioApp();
 
-  it("keeps compile-only asset imports out of the production module map and loads runtime assets from a foreign cwd", async () => {
+  it("keeps compile-only asset imports out of the production agent entry and loads runtime assets from a foreign cwd", async () => {
     const app = await scenarioApp({
       files: {
         "assets/runtime.bin": "BINARY",
@@ -55,34 +55,32 @@ describe("authored runtime artifacts", () => {
 
     try {
       const productionHost = await prepareProductionApplicationHost(workspace);
-      const manifest = productionHost.compileResult.manifest;
-      const instructions = manifest.instructions.find(
+      const rootMeta = productionHost.compileResult.hostMetadata.nodes.__root__!;
+      const instructions = productionHost.compileResult.graph.root.agent.instructions.find(
         (entry) => entry.logicalPath === "instructions.ts",
       )!;
-      const tool = manifest.tools.find((entry) => entry.name === "read_assets")!;
 
-      expect(manifest.bindings[instructions.sourceId]?.usage).toEqual({
+      expect(rootMeta.bindings[instructions.sourceId]?.usage).toEqual({
         compile: true,
         runtimeEntry: false,
       });
       expect(await readFile(lifecycleLogPath, "utf8")).toBe("evaluated\n");
 
       process.chdir(foreignCwd);
-      const productionModulePath = join(
+      const productionEntryPath = join(
         workspace.host.artifactsDir,
-        "compiled-artifacts-module-map.mjs",
+        "compiled-artifacts-agent-entry.mjs",
       );
       const productionNamespace = (await import(
-        `${pathToFileURL(productionModulePath).href}?scenario=foreign-cwd`
-      )) as { readonly default: CompiledModuleMap };
-      const productionMap = productionNamespace.default;
-      const productionRoot = productionMap.nodes.__root__;
-      if (productionRoot === undefined) {
-        throw new Error("Expected root module-map scope.");
-      }
+        `${pathToFileURL(productionEntryPath).href}?scenario=foreign-cwd`
+      )) as { readonly createAgentEntry: (data: unknown) => BundledAgentEntry };
+      const { agentEntryData } = JSON.parse(
+        await readFile(join(workspace.host.artifactsDir, "compiled-artifacts-data.json"), "utf8"),
+      ) as { readonly agentEntryData: unknown };
+      const graph = await productionNamespace.createAgentEntry(agentEntryData).buildGraph();
+      const tool = graph.root.agent.tools.find((entry) => entry.name === "read_assets")!;
 
-      expect(productionRoot.modules[instructions.sourceId]).toBeUndefined();
-      expect(await executeAssetTool(productionMap, tool.sourceId)).toEqual({
+      expect(await tool.execute!({}, {} as never)).toEqual({
         binary: "data:application/octet-stream;base64,QklOQVJZ",
         text: "runtime text\n",
       });
@@ -137,11 +135,3 @@ describe("authored runtime artifacts", () => {
     }
   });
 });
-
-async function executeAssetTool(moduleMap: CompiledModuleMap, sourceId: string): Promise<unknown> {
-  const namespace = moduleMap.nodes.__root__?.modules[sourceId] as
-    | { readonly default?: { readonly execute?: () => unknown } }
-    | undefined;
-  if (namespace?.default?.execute === undefined) throw new Error("Asset tool is not executable.");
-  return await namespace.default.execute();
-}

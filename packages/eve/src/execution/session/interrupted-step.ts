@@ -1,3 +1,8 @@
+import {
+  MAX_TURN_INTERRUPTIONS,
+  turnInterruptions,
+  withTurnInterruptions,
+} from "#kernel/session-state.js";
 import type { ContextContainer } from "#context/container.js";
 import { serializeContext } from "#context/serialize.js";
 import {
@@ -12,7 +17,7 @@ import { reconcileSessionContinuationToken } from "#execution/reconcile-session-
 import { resolveSessionStepResult } from "#execution/session/turn-step-result.js";
 import type { DurableStepResult } from "#execution/session/turn-step-types.js";
 import { formatSupersededTasksContext } from "#execution/tasks/session.js";
-import { reconcileInterruptedTasks } from "#execution/tasks/steps.js";
+import { reconcileInterruptedTasks } from "#backcompat/superseded-tasks/reconcile-interrupted-tasks.js";
 import { interruptedAttemptNote, type InterruptedCall } from "#harness/interrupted-attempt.js";
 import {
   createImportedHistoryMessages,
@@ -21,11 +26,17 @@ import {
   normalizeMessage,
   TOOL_RESULT_BOUNDARY,
 } from "#harness/messages.js";
-import { compactInput, isEmptyInput, withoutSettledInput } from "#harness/hitl/index.js";
+import {
+  compactInput,
+  isEmptyInput,
+  typedResponseId,
+  withoutHistory,
+} from "#harness/hitl/index.js";
+import type { SessionView as PublicSessionView } from "#protocol/session-projection/tables.js";
 import { supersede } from "#harness/session-machine/cascade.js";
+import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import { isProgramCall, programsOf } from "#execution/code-mode/programs.js";
-import { stepCallIds } from "#harness/session-machine/suspended-steps.js";
-import { answeredCallIds } from "#harness/session-machine/view.js";
+import { batchApprovalAsks } from "#harness/session-machine/view.js";
 import { rowOf, type Ref } from "#protocol/session-projection/tree.js";
 import {
   applyTransition,
@@ -37,10 +48,9 @@ import {
 import { currentProjection, saveSessionProjection } from "#harness/session-machine/current.js";
 import {
   clearedByAttempt,
-  fail,
-  receive,
   stopInterruptedSteps,
-} from "#harness/session-machine/transitions.js";
+} from "#harness/session-machine/host-transitions.js";
+import { fail, receive } from "#harness/session-machine/transitions.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import { failInterruptedControl } from "#harness/session-machine/deliveries.js";
 import type {
@@ -49,7 +59,6 @@ import type {
   HarnessSession,
   HarnessStepInput,
   SessionPublication,
-  SessionStateMap,
   StepResult,
 } from "#harness/types.js";
 import { createErrorId, createLogger } from "#internal/logging.js";
@@ -189,8 +198,8 @@ export async function recoverInterruptedStep(input: {
 
   if (attempt.sessionEnded !== undefined) {
     return finish({
-      next: {
-        done: true,
+      outcome: {
+        kind: "ended",
         isError: attempt.sessionEnded === "failed",
         output: attempt.settledTurn?.text ?? "",
       },
@@ -212,7 +221,7 @@ export async function recoverInterruptedStep(input: {
     if (delivery !== undefined && status !== "settled") {
       await publish(failInterruptedControl(delivery, kind, { recorded: status !== undefined }));
     }
-    return finish({ next: null, session });
+    return finish({ outcome: { kind: "idle" }, session });
   }
 
   const { settledTurn } = attempt;
@@ -246,22 +255,30 @@ export async function recoverInterruptedStep(input: {
       });
     }
     return finish({
-      next: null,
+      outcome: {
+        kind: "settled",
+        turn: { isError: settledTurn.failed, output: settledTurn.text ?? "" },
+      },
       session,
-      settledTurn: { isError: settledTurn.failed, output: settledTurn.text ?? "" },
     });
   }
 
-  const stop = stopInterruptedSteps(view(), attempt);
+  const stop = stopInterruptedSteps(view(), attempt, defaultContinuationDrivers());
   const programs = programsOf(stop.turn).map(({ callId }) => callId);
   const programCall = (callId: string) =>
     programs.some((program) => isProgramCall(program, callId));
   const asked = new Set(
-    stop.stopped.flatMap((step) => step.requests.map((request) => request.interactionId)),
+    stop.stopped.flatMap((batch) =>
+      batchApprovalAsks(batch).map((request) => request.interactionId),
+    ),
   );
   const stoppedCalls = new Set([
-    ...stop.stopped.flatMap((step) => [...stepCallIds(step)]),
-    ...stop.turn.suspended.flatMap((step) => [...answeredCallIds(step.messages)]),
+    ...stop.stopped.flatMap((batch) => Object.keys(batch.work)),
+    ...stop.turn.batches.flatMap((batch) =>
+      Object.entries(batch.work).flatMap(([callId, work]) =>
+        work.phase.kind === "settled" ? [callId] : [],
+      ),
+    ),
   ]);
   await closeAttempt(({ family, id }, row) => {
     switch (family) {
@@ -338,7 +355,7 @@ export async function recoverInterruptedStep(input: {
   );
   if (deliveries.length > 0) await publish(commitTransitions([receive(view(), { deliveries })]));
   const failing = activeTurnIdOf(currentProjection(ctx));
-  if (failing === undefined) return finish({ next: null, session });
+  if (failing === undefined) return finish({ outcome: { kind: "idle" }, session });
   session = await preserveStoppedTurnMessage(ctx, session, stepInput);
   const failure =
     input.failed === undefined
@@ -360,7 +377,10 @@ export async function recoverInterruptedStep(input: {
     turnId: failing,
   });
   session = await applyTransition(session, fail(view(), failure), publish);
-  return finish({ next: null, session, settledTurn: { isError: true, output: failure.message } });
+  return finish({
+    outcome: { kind: "settled", turn: { isError: true, output: failure.message } },
+    session,
+  });
 }
 
 interface OpenRow {
@@ -368,21 +388,38 @@ interface OpenRow {
   readonly taskId?: string;
 }
 
-const INTERRUPTIONS_STATE_KEY = "eve.turn-interruptions";
-
-export const MAX_TURN_INTERRUPTIONS = 3;
-
-function turnInterruptions(state: SessionStateMap | undefined, turnId: string): number {
-  const stored = state?.[INTERRUPTIONS_STATE_KEY] as
-    | { readonly turnId: string; readonly count: number }
-    | undefined;
-  return stored?.turnId === turnId ? stored.count : 0;
-}
-
-function withTurnInterruptions(
-  session: HarnessSession,
-  turnId: string,
-  count: number,
-): HarnessSession {
-  return { ...session, state: { ...session.state, [INTERRUPTIONS_STATE_KEY]: { count, turnId } } };
+export function withoutSettledInput(
+  view: PublicSessionView,
+  settledInteractions: ReadonlySet<string>,
+  stepInput: HarnessStepInput | undefined,
+  options?: { readonly coalescedDeliveryId?: string; readonly since?: number },
+): HarnessStepInput | undefined {
+  if (stepInput === undefined) return undefined;
+  const answers = stepInput.answers?.filter(
+    (answer) => !settledInteractions.has(answer.interactionId),
+  );
+  const since = options?.since ?? 0;
+  const settledTyped = (deliveryId: string, approvalOnly: boolean) => {
+    const response = view.responses[typedResponseId(deliveryId, 0)];
+    return (
+      response !== undefined &&
+      response.introducedAt >= since &&
+      settledInteractions.has(response.interactionId) &&
+      (!approvalOnly || view.interactions[response.interactionId]?.request.kind === "approval")
+    );
+  };
+  const typedSettled =
+    stepInput.deliveries?.some((delivery) => settledTyped(delivery.deliveryId, false)) === true ||
+    (options?.coalescedDeliveryId !== undefined && settledTyped(options.coalescedDeliveryId, true));
+  if (!typedSettled) {
+    return answers?.length === stepInput.answers?.length ? stepInput : { ...stepInput, answers };
+  }
+  return {
+    ...stepInput,
+    answers,
+    context: undefined,
+    deliveries: withoutHistory(stepInput.deliveries),
+    history: undefined,
+    message: undefined,
+  };
 }

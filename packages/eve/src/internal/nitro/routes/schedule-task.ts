@@ -1,14 +1,15 @@
-import { expectScheduleRun, ScheduleDispatcher } from "#channel/schedule.js";
-import { installedInProcessRuntime } from "#execution/hosts.js";
+import { ScheduleDispatcher } from "#channel/schedule.js";
+import { activeSessionRuntime } from "#execution/hosts.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
-import { loadResolvedModuleExport } from "#runtime/resolve-helpers.js";
+import { createLogger } from "#internal/logging.js";
+import {
+  resolveNitroCompiledArtifactsSource,
+  type NitroArtifactsConfig,
+} from "#internal/nitro/routes/runtime-artifacts.js";
+import { areSchedulesDisabled, EVE_SCHEDULES_DISABLED_ENV } from "#internal/schedules/disabled.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { loadResolvedCompiledScheduleByTaskName } from "#runtime/schedules/resolve-schedule.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
-import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
-import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { createLogger } from "#internal/logging.js";
-import { areSchedulesDisabled, EVE_SCHEDULES_DISABLED_ENV } from "#internal/schedules/disabled.js";
 
 const log = createLogger("schedule.dispatch");
 let loggedSchedulesDisabled = false;
@@ -45,7 +46,10 @@ export async function dispatchScheduleTaskFromArtifacts(
   });
 
   const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
-  const runtime = installedInProcessRuntime() ?? createWorkflowRuntime({ compiledArtifactsSource });
+  const runtime = activeSessionRuntime({
+    compiledArtifactsSource,
+    createRuntime: createWorkflowRuntime,
+  });
   const dispatcher = new ScheduleDispatcher({
     runtime,
     channels: bundle.graph.root.channels,
@@ -53,11 +57,14 @@ export async function dispatchScheduleTaskFromArtifacts(
 
   const dispatchInput: {
     scheduleId: string;
-    run?: Awaited<ReturnType<typeof loadScheduleRun>>;
+    run?: typeof schedule.run;
     markdown?: string;
   } = { scheduleId: schedule.name };
   if (schedule.hasRun) {
-    dispatchInput.run = await loadScheduleRun(schedule, bundle.moduleMap);
+    if (schedule.run === undefined) {
+      throw new Error(`Schedule "${schedule.name}" claims hasRun but has no resolved run handler.`);
+    }
+    dispatchInput.run = schedule.run;
   }
   if (schedule.markdown !== undefined) {
     dispatchInput.markdown = schedule.markdown;
@@ -69,27 +76,4 @@ export async function dispatchScheduleTaskFromArtifacts(
     scheduleId: schedule.name,
     sessionIds: result.sessions.map((session) => session.sessionId),
   };
-}
-
-async function loadScheduleRun(
-  schedule: Awaited<ReturnType<typeof loadResolvedCompiledScheduleByTaskName>>,
-  moduleMap: Awaited<ReturnType<typeof getCompiledRuntimeAgentBundle>>["moduleMap"],
-) {
-  if (schedule.sourceKind !== "module") {
-    throw new Error(
-      `Schedule "${schedule.name}" claims hasRun but is not a module-backed schedule.`,
-    );
-  }
-  const moduleSchedule = schedule as Extract<typeof schedule, { sourceKind: "module" }>;
-  const exportValue = await loadResolvedModuleExport({
-    definition: {
-      exportName: moduleSchedule.exportName,
-      logicalPath: moduleSchedule.logicalPath,
-      sourceId: moduleSchedule.sourceId,
-    },
-    kindLabel: "schedule",
-    moduleMap,
-    nodeId: undefined,
-  });
-  return expectScheduleRun(exportValue, moduleSchedule.logicalPath, moduleSchedule.exportName);
 }

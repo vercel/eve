@@ -1,9 +1,5 @@
-import {
-  stageAttachmentsToSandbox,
-  stageHistoryAttachments,
-  stageToolResultMedia,
-} from "#execution/attachments/staging.js";
-import { stepCatalog } from "#definitions/step.js";
+import { coreAttachments } from "#execution/core-host.js";
+import { stepCatalog } from "#definitions/harness/stack.js";
 import { forgetFinishedRuns, runtimeResultCalls } from "#execution/tool-port/coordination.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
 import { callsEndTurn } from "#execution/step/after-model.js";
@@ -22,14 +18,25 @@ import {
 } from "#harness/messages.js";
 import { finishRun, settle } from "#harness/session-machine/transitions.js";
 import { recordLateSpend as recordLateSpendFact } from "#harness/session-machine/runs.js";
-import { activeTurnId, parkedCallsAnswered, runtimeWait } from "#harness/session-machine/view.js";
-import { stepCallIds } from "#harness/session-machine/suspended-steps.js";
+import { activeTurnId, runtimeWait } from "#harness/session-machine/view.js";
 import { getTurnClientContextState } from "#harness/turn-client-context.js";
 import type { HarnessStepInput } from "#harness/types.js";
 import { readClientContext } from "#internal/client-context.js";
+import { nextTaskHold } from "#kernel/session-state.js";
 import { resolveRuntimeActionResultsForCallIds } from "#runtime/actions/results.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/step-session.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+
+export function consumeTaskWake(runtime: StepRuntime, store: SessionStore): boolean {
+  const session = store.session();
+  const hold = nextTaskHold.read(session.state);
+  if (hold === undefined) return false;
+  store.setSession({ ...session, state: nextTaskHold.write(session.state, undefined) });
+  if (hold.turnId !== store.position().turnId) return false;
+  if (hold.woke === true) return true;
+  const working = runtime.hostPorts.backgroundTasks.workingTaskIds(session);
+  return hold.taskIds.some((taskId) => !working.includes(taskId));
+}
 
 export async function settleRuntimeWork(
   runtime: Pick<StepRuntime, "config" | "ctx" | "endsTurn" | "finalReplyOnly">,
@@ -61,15 +68,15 @@ export async function settleRuntimeWork(
   const catalog = await stepCatalog(stepSourceOf(runtime, store));
   const view = store.view();
   const rawResultCalls = new Set([
-    ...view.turn.suspended.flatMap((parked) =>
-      parked.program === undefined ? [] : [...stepCallIds(parked)],
+    ...view.turn.batches.flatMap((batch) =>
+      batch.owner === undefined ? [] : Object.keys(batch.work),
     ),
     ...ready.flatMap((result) =>
       view.projection.view.calls[result.callId]?.taskId !== undefined ? [result.callId] : [],
     ),
   ]);
   const results = await runtimeResultCalls(ready, catalog, rawResultCalls);
-  const staged = await stageToolResultMedia([
+  const staged = await coreAttachments().stageToolResultMedia([
     { role: "tool", content: results.map(({ part }) => part) },
   ]);
   const parts = staged.flatMap((message) =>
@@ -77,20 +84,28 @@ export async function settleRuntimeWork(
   );
   const usage = input?.delegatedUsage ?? {};
   await recordLateSpend(store, usage, new Set(results.map(({ part }) => part.toolCallId)));
-  const suspended = store.view().turn.suspended;
+  const batches = store.view().turn.batches;
   await store.apply(
-    settle(store.view(), {
-      results: results.map((result, index) => ({
-        ...result,
-        part: parts[index]!,
-        usage: usage[result.part.toolCallId],
-      })),
-    }),
+    settle(
+      store.view(),
+      {
+        results: results.map((result, index) => ({
+          ...result,
+          part: parts[index]!,
+          usage: usage[result.part.toolCallId],
+        })),
+      },
+      runtime.config.continuations,
+    ),
   );
   const settledIds = new Set(results.map(({ part }) => part.toolCallId));
   const endsTurn =
-    suspended.length > 0 &&
-    parkedCallsAnswered(suspended, settledIds) &&
+    batches.length > 0 &&
+    batches.every((batch) =>
+      Object.entries(batch.work).every(
+        ([callId, work]) => work.phase.kind === "settled" || settledIds.has(callId),
+      ),
+    ) &&
     (await callsEndTurn(
       results.map(({ part, result }) => ({
         failed: result.isError === true,
@@ -137,7 +152,7 @@ export async function prepareTurnInput(
     (clientContext ?? storedClientContext?.messages)?.map((content) =>
       createFrameworkUserMessage("context.instruction", content),
     ) ?? [];
-  const imported = await stageHistoryAttachments(
+  const imported = await coreAttachments().stageHistoryAttachments(
     createImportedHistoryMessages(input?.history ?? [], session.history),
   );
   const messages: HarnessModelMessage[] = [
@@ -150,7 +165,7 @@ export async function prepareTurnInput(
   const content = normalizeMessage(input?.message);
   const staged =
     content !== undefined && !options.consumedMessage
-      ? await stageAttachmentsToSandbox(userContentOf(content))
+      ? await coreAttachments().stageAttachmentsToSandbox(userContentOf(content))
       : undefined;
   const hasUserMessage = staged !== undefined && kind === undefined;
   if (hasUserMessage && followsToolResults(imported)) {

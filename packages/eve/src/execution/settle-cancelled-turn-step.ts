@@ -1,5 +1,5 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
-import { forgetSessionLive } from "#definitions/state.js";
+import { forgetSessionLive } from "#definitions/cached-slot.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import {
   publishFromSessionStep,

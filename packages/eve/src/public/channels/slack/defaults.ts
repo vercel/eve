@@ -1,9 +1,9 @@
 import { sessionTables, type SessionView } from "#protocol/session-projection/session-view.js";
 import { errorHintOf } from "#public/channels/reply.js";
-import { callLabel, showsActivity } from "#protocol/session-projection/selectors.js";
+import { callLabel, showsActivity } from "#protocol/session-projection/ui-selectors.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
-import { waiting } from "#protocol/session-projection/selectors.js";
+import { waiting } from "#protocol/session-projection/ui-selectors.js";
 import { workingTaskNames } from "#channel/task-card.js";
 import type { SessionAuthContext } from "#channel/types.js";
 

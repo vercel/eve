@@ -9,7 +9,7 @@ import type {
 } from "#channel/types.js";
 import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
 import { registerHost, type HostedRoute } from "#execution/hosts.js";
-import { routeProxiedDeliverStep } from "#execution/proxied-deliver-step.js";
+import { ingestDeliveryStep } from "#execution/session/ingest-delivery-step.js";
 import { restoreSessionStep } from "#execution/publish-session-events.js";
 import { StrandedSessionOwnerError } from "#execution/session-inbox/owner.js";
 import type { OwnerRun } from "#execution/session-inbox/runnable-owner.js";
@@ -117,7 +117,7 @@ async function createParentWithRelays(prompts: readonly RelayedPrompt[]) {
       kind: "deliver",
       payloads: [...payloads],
     };
-    const result = await routeProxiedDeliverStep({ ...step, delivery });
+    const result = await ingestDeliveryStep({ ...step, delivery });
     const { serializedContext, sessionState } = applySessionStateDelta(
       { ...step, history: [] },
       result.stateDelta,
@@ -146,7 +146,7 @@ async function createParentWithRelays(prompts: readonly RelayedPrompt[]) {
   };
 }
 
-describe("routeProxiedDeliverStep stale child routes", () => {
+describe("ingestDeliveryStep stale child routes", () => {
   it("withdraws a stale local child relay when a late or duplicate answer hits a disposed hook", async () => {
     await runtime.run(async () => {
       let goneChildLive = true;
@@ -197,9 +197,9 @@ describe("routeProxiedDeliverStep stale child routes", () => {
         "late",
       );
 
-      expect(routed.kind).toBe("continue");
-      if (routed.kind === "continue") {
-        expect(routed.remainder?.payloads).toEqual([{ message: "also check staging" }]);
+      expect(routed.kind).toBe("queue");
+      if (routed.kind === "queue") {
+        expect(routed.delivery.payloads).toEqual([{ message: "also check staging" }]);
       }
       const view = storedProjection(parent.state()).view;
       expect(view.interactions["gone-1"]).toMatchObject({
@@ -282,7 +282,7 @@ describe("routeProxiedDeliverStep stale child routes", () => {
         { answers: [{ interactionId: "approval-stranded", optionId: "approve" }] },
       ]);
 
-      expect(routed.kind).toBe("continue");
+      expect(routed.kind).toBe("consumed");
       expect(storedProjection(parent.state()).view.interactions["approval-stranded"]).toMatchObject(
         {
           outcome: "withdrawn",
@@ -310,8 +310,7 @@ describe("routeProxiedDeliverStep stale child routes", () => {
         { answers: [{ interactionId: "budget-1", optionId: "deny" }] },
       ]);
 
-      expect(routed.kind).toBe("continue");
-      if (routed.kind === "continue") expect(routed.remainder).toBeUndefined();
+      expect(routed.kind).toBe("consumed");
       expect(storedProjection(parent.state()).view.interactions["budget-1"]).toMatchObject({
         outcome: "withdrawn",
         reason: "asker-ended",
@@ -407,8 +406,7 @@ describe("routeProxiedDeliverStep stale child routes", () => {
         { answers: [{ interactionId: "approval-1", optionId: "approve" }] },
       ]);
 
-      expect(routed.kind).toBe("continue");
-      if (routed.kind === "continue") expect(routed.remainder).toBeUndefined();
+      expect(routed.kind).toBe("consumed");
       const view = storedProjection(parent.state()).view;
       expect(view.interactions["approval-1"]).toMatchObject({
         outcome: "withdrawn",

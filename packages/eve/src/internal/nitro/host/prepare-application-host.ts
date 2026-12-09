@@ -24,7 +24,7 @@ export async function prepareProductionApplicationHost(
     },
     startPath: workspace.appRoot,
   });
-  const schedules = await resolveSchedules({ manifest: compileResult.manifest });
+  const schedules = resolveSchedules({ graph: compileResult.graph });
 
   const compiledArtifacts = await writeCompiledArtifactsFiles({
     compileResult,

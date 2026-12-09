@@ -7,12 +7,8 @@ import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.j
 import { captureLogRecords } from "#internal/testing/log-records.js";
 import type { SandboxAccess } from "#sandbox/state.js";
 import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import {
-  toolOutput,
-  toolOutputPart,
-  type ToolModelOutput,
-  type ToolModelOutputContext,
-} from "#tools/model-output.js";
+import { toolOutput, toolOutputPart } from "#tools/model-output-builders.js";
+import type { ToolModelOutput, ToolModelOutputContext } from "#tools/model-output.js";
 import { offloadContent } from "#tools/offload-content.js";
 
 function fakeSandbox() {

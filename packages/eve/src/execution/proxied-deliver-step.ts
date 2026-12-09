@@ -1,9 +1,10 @@
 import { userPartsOf } from "#execution/attachments/user-parts.js";
-import { selectDeliveryPayloads } from "#harness/messages.js";
-import { routeAnswer } from "#harness/session-machine/transitions.js";
+import { selectDeliveryPayloads } from "#execution/session/delivery-batches.js";
+import { routeAnswer } from "#harness/session-machine/host-transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { principalOf } from "#execution/session/delivery-facts.js";
-import { activeTurn, interactionOwner, waiting } from "#protocol/session-projection/selectors.js";
+import { activeTurn, interactionOwner } from "#protocol/session-projection/selectors.js";
+import { waiting } from "#protocol/session-projection/ui-selectors.js";
 import type { ResponseSubmittedData } from "#protocol/session-events/families/response.js";
 import { logicalSessionToken, type SessionInboxAddress } from "#execution/session-inbox/address.js";
 import { StrandedSessionOwnerError } from "#execution/session-inbox/owner.js";
@@ -11,7 +12,8 @@ import { isOwnerDeploymentDeletedError } from "#internal/workflow/owner-deployme
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
 import { buildAdapterContext } from "#channel/adapter-context.js";
 import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
-import { AuthKey, TurnDeliveryIdsKey } from "#context/keys.js";
+import { AuthKey } from "#context/keys.js";
+import { appendSerializedTurnDeliveryIds } from "#context/turn-authority-host.js";
 import { setChannelContext } from "#execution/channel-context.js";
 import { coalesceDeliverPayloads } from "#execution/deliver-payloads.js";
 import { type DurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
@@ -43,10 +45,11 @@ import {
   staleRelayedAnswerReason,
 } from "#kernel/relay.js";
 import { V26_INPUT_REMOTE_AGENT_PROTOCOL } from "#protocol/remote-agent-protocol.js";
-import { protocolTwoAnswersSettledOnForward } from "#subagents/protocol-two-callback.js";
+import { protocolTwoAnswersSettledOnForward } from "#backcompat/v26/protocol-two-callback.js";
 import { resumeRoutedSessionInbox } from "#execution/hosts.js";
 import { sendWorkflowAskAnswers } from "#execution/tools/workflow/answer.js";
-import { forwardedShareId, type Relay, type WorkflowAskRoute } from "#harness/hitl/relays.js";
+import type { Relay, WorkflowAskRoute } from "#harness/hitl/relays.js";
+import { forwardedShareId } from "#harness/session-machine/host-transitions.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import { commitSessionStep, publishSessionEvents } from "#execution/publish-session-events.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
@@ -76,14 +79,7 @@ interface ChildBucket {
   readonly answeredBy: Map<string, Set<string | undefined>>;
 }
 
-export async function routeProxiedDeliverStep(
-  input: SessionStepInput & { readonly delivery: DeliverHookPayload },
-): Promise<WithSessionStateDelta<RoutedDeliverResult>> {
-  "use step";
-  return await withSessionStateDelta(input, routeProxiedDeliver);
-}
-
-async function routeProxiedDeliver(
+export async function routeProxiedDeliver(
   input: SessionStepState & { readonly delivery: DeliverHookPayload },
 ): Promise<RoutedDeliverResult> {
   const durableSession = readDurableSession(input.sessionState);
@@ -480,8 +476,7 @@ function joinAnswerToTurn(
     );
   }
   if (answer.deliveryIds.length > 0) {
-    const current = (joined[TurnDeliveryIdsKey.name] as readonly string[] | undefined) ?? [];
-    joined[TurnDeliveryIdsKey.name] = [...new Set([...current, ...answer.deliveryIds])];
+    appendSerializedTurnDeliveryIds(joined, answer.deliveryIds);
   }
   return joined;
 }
@@ -560,10 +555,9 @@ async function deliverChannelAnswers(
   }
   if (!mapped) return input;
 
-  const session = await deserializeContext(input.serializedContext);
-  setChannelContext(session, { ...adapter, state });
+  setChannelContext(ctx, { ...adapter, state });
   return {
     delivery: { ...input.delivery, payloads },
-    serializedContext: serializeContext(session),
+    serializedContext: serializeContext(ctx),
   };
 }

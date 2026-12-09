@@ -1,16 +1,11 @@
 // @linux-only: MCP protocol over loopback HTTP
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  ROOT_COMPILED_AGENT_NODE_ID,
-  type CompiledConnectionDefinition,
-} from "#compiler/manifest.js";
-import { normalizeMcpClientConnectionDefinition } from "#internal/authored-definition/connection.js";
 import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
 import {
-  resolveConnectionDefinition,
+  resolveConnectionValue,
   resolveDynamicConnectionValue,
-} from "#runtime/resolve-connection.js";
+} from "#runtime/resolve-resources.js";
 import { McpConnectionClient } from "#runtime/connections/mcp-client.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey } from "#context/keys.js";
@@ -36,30 +31,20 @@ describe.each(["static", "dynamic"] as const)(
         protocolVersionDiscovery,
         url: "https://mcp.example.com/mcp",
       });
-      const normalized = normalizeMcpClientConnectionDefinition(authored, "Invalid connection:");
-      const compiled: CompiledConnectionDefinition = {
+      const source = {
         connectionName: "plain",
-        description: normalized.description,
         logicalPath: "connections/plain.ts",
-        protocol: "mcp",
         sourceId: "connections/plain",
-        sourceKind: "module",
-        url: normalized.url,
+        sourceKind: "module" as const,
       };
       const resolved =
         kind === "dynamic"
-          ? resolveDynamicConnectionValue(authored, compiled)
-          : await resolveConnectionDefinition(
-              compiled,
-              {
-                nodes: {
-                  [ROOT_COMPILED_AGENT_NODE_ID]: {
-                    modules: { [compiled.sourceId]: { default: authored } },
-                  },
-                },
-              },
-              undefined,
-            );
+          ? resolveDynamicConnectionValue(authored, source)
+          : (() => {
+              const res = resolveConnectionValue(source, authored, { kind: "application" });
+              if (res.kind !== "connection") throw new Error("Expected static connection.");
+              return res.definition;
+            })();
       client = new McpConnectionClient(resolved);
       return client;
     }

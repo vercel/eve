@@ -284,7 +284,7 @@ describe("tool loop cancellation (real AI SDK)", () => {
       },
     );
 
-    expect(inertResult.next).toBe(bareResult.next);
+    expect(inertResult.outcome).toEqual(bareResult.outcome);
     expect(inert.events.map((event) => event.type)).toEqual(bare.events.map((event) => event.type));
   });
 });

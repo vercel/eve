@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { Interaction } from "#protocol/session-projection/reader.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 import {
   answerLabelOf,
   buildAnsweredBlocks,

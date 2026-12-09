@@ -10,7 +10,7 @@ import {
   EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
   EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
 } from "../../src/compiler/extension-compatibility.js";
-import { loadCompiledModuleMapFromAuthoredSource } from "../../src/internal/authored-module-map-loader.js";
+import { loadAgent } from "../../src/embed/load-agent.js";
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
@@ -19,22 +19,15 @@ import {
   useTemporaryAppRoots,
   useTemporaryDirectories,
 } from "../../src/internal/testing/use-temporary-app-roots.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "../../src/runtime/compiled-artifacts-source.js";
-import { loadCompiledManifest } from "../../src/runtime/loaders/manifest.js";
-import { resolveRuntimeAgentGraph } from "../../src/runtime/resolve-agent-graph.js";
-import { loadResolvedModuleExport } from "../../src/runtime/resolve-helpers.js";
 
 const createAppRoot = useTemporaryAppRoots();
 const createScratchDirectory = useTemporaryDirectories();
 
 async function compileRuntimeGraph(appRoot: string) {
   await compileAgent({ startPath: appRoot });
-  const compiledArtifactsSource = createDiskRuntimeCompiledArtifactsSource(appRoot);
-  const [manifest, moduleMap] = await Promise.all([
-    loadCompiledManifest({ compiledArtifactsSource }),
-    loadCompiledModuleMapFromAuthoredSource({ compiledArtifactsSource }),
-  ]);
-  return { graph: await resolveRuntimeAgentGraph({ manifest, moduleMap }), manifest, moduleMap };
+  const agent = await loadAgent(join(appRoot, "agent"), { appRoot });
+  const compiled = agent.compiled!;
+  return { graph: compiled.graph, hostMetadata: compiled.hostMetadata! };
 }
 
 const PACKAGE_NAME = "@acme/installed-crm";
@@ -275,7 +268,7 @@ describe("mounted extension installed under node_modules", () => {
       },
     });
 
-    const { graph, manifest, moduleMap } = await compileRuntimeGraph(app.appRoot);
+    const { graph } = await compileRuntimeGraph(app.appRoot);
 
     const echo = graph.root.agent.tools.find((entry) => entry.name === "crm__echo");
     expect(echo).toBeDefined();
@@ -302,27 +295,19 @@ describe("mounted extension installed under node_modules", () => {
     });
     await expect(response.text()).resolves.toBe("sk-installed");
 
-    const sync = manifest.schedules.find((entry) => entry.name === "crm__sync");
+    const sync = (graph.root.agent.schedules ?? []).find((entry) => entry.name === "crm__sync");
     expect(sync).toMatchObject({
       cron: "0 9 * * *",
       hasRun: true,
       sourceId: "ext:crm:schedules/sync.mjs",
     });
-    if (sync === undefined) throw new Error("Expected the extension schedule to compile.");
-    const syncDefinition = (await loadResolvedModuleExport({
-      definition: sync,
-      kindLabel: "schedule",
-      moduleMap,
-      nodeId: undefined,
-    })) as {
-      run(input: { waitUntil(task: Promise<unknown>): void }): Promise<void> | void;
-    };
+    if (sync?.run === undefined) throw new Error("Expected the extension schedule to compile.");
     let scheduledTask: Promise<unknown> | undefined;
-    await syncDefinition.run({
-      waitUntil(task) {
+    await sync.run({
+      waitUntil(task: Promise<unknown>) {
         scheduledTask = task;
       },
-    });
+    } as never);
     await expect(scheduledTask).resolves.toBe("sk-installed");
 
     const reviewer = graph.root.subagentRegistry.subagentsByName.get("crm__reviewer");
@@ -397,7 +382,7 @@ describe("mounted extension installed under node_modules", () => {
       content: string;
     };
     expect(producedInstructions.content).toBe("Treat CRM results as authoritative.");
-    expect(manifest.instructions.map((entry) => entry.content).join("\n")).toContain(
+    expect(graph.root.agent.instructions.map((entry) => entry.content).join("\n")).toContain(
       "Prefer the CRM tools for account questions.",
     );
   });

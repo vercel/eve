@@ -138,7 +138,7 @@ const DEPLOYABLE_BUILD_OPTIONS = { skipSandboxPrewarm: false } as const;
 
 async function createPreparedHost(appRoot: string): Promise<PreparedApplicationHost> {
   const agentRoot = join(appRoot, "agent");
-  const { manifest } = await compileFromMemory({
+  const { graph, hostMetadata } = await compileFromMemory({
     agentRoot,
     appRoot,
     model: "openai/gpt-5.4",
@@ -147,7 +147,10 @@ async function createPreparedHost(appRoot: string): Promise<PreparedApplicationH
   return {
     appRoot,
     compileResult: {
-      manifest,
+      diagnostics: [],
+      graph,
+      hostMetadata,
+      metadata: {} as never,
       paths: {
         compileDirectoryPath: join(
           appRoot,
@@ -158,13 +161,13 @@ async function createPreparedHost(appRoot: string): Promise<PreparedApplicationH
           ".eve",
           "compile",
         ),
-      },
+      } as never,
       project: {
         agentRoot,
         appRoot,
         layout: "nested" as const,
       },
-    } as PreparedApplicationHost["compileResult"],
+    },
     compiledArtifacts: {
       bootstrapPath: join(appRoot, ".eve", "compile", "compiled-artifacts-bootstrap.mjs"),
       workflowWorldPluginPath: join(
@@ -842,7 +845,7 @@ describe("buildApplication", () => {
     const { defineChannel, POST } = await import("#public/definitions/channel.js");
     const { eveChannel } = await import("#eve-channel/index.js");
     const { none } = await import("#public/channels/auth.js");
-    const { manifest } = await compileFromMemory({
+    const { graph, hostMetadata } = await compileFromMemory({
       agentRoot,
       appRoot,
       model: "openai/gpt-5.4",
@@ -865,7 +868,7 @@ describe("buildApplication", () => {
         const prepared = await createPreparedHost(workspace.appRoot);
         return {
           ...prepared,
-          compileResult: { ...prepared.compileResult, manifest },
+          compileResult: { ...prepared.compileResult, graph, hostMetadata },
         };
       },
     );

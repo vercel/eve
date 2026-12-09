@@ -11,8 +11,8 @@ import {
 } from "#internal/testing/approval-resume.js";
 import { withInterruptedSession } from "#internal/testing/interrupted-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { viewOfEvents } from "#protocol/session-projection/fold.js";
-import { waiting } from "#protocol/session-projection/selectors.js";
+import { viewOfEvents } from "#protocol/session-projection/fold-events.js";
+import { waiting } from "#protocol/session-projection/ui-selectors.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
 import type { ToolContext } from "#tools/definition.js";
 

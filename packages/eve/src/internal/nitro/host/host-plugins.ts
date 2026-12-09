@@ -15,7 +15,7 @@ import {
 } from "#internal/bundler/extension-mount-plugin.js";
 import { createExtensionScopePlugin } from "#internal/bundler/extension-scope-plugin.js";
 import { createPseudoPackagePlugin } from "#internal/bundler/pseudo-packages.js";
-import type { CompiledExtensionMount } from "#compiler/manifest.js";
+import type { ExtensionMountMetadata } from "#compiler/host-metadata.js";
 import { escapeRegex, exactRegex, pathsRegex } from "#internal/bundler/filters.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
@@ -28,7 +28,7 @@ export interface HostPluginsInput {
   readonly appRoot: string;
   readonly authoredPackageRoot: string;
   readonly externals: ExternalsPolicy;
-  readonly extensionMounts: readonly CompiledExtensionMount[];
+  readonly extensionMounts: readonly ExtensionMountMetadata[];
   readonly extensionOverridePaths: ReadonlyMap<string, string>;
   readonly instrumentationEntryPlugin?: NitroBuildPlugin;
   readonly instrumentationSourcePaths?: readonly string[];
@@ -248,7 +248,7 @@ function createSideEffectModulesPlugin(
 function createStepTransformPlugin(
   rootDir: string,
   stepTargets: readonly string[],
-  extensionMounts: readonly CompiledExtensionMount[],
+  extensionMounts: readonly ExtensionMountMetadata[],
 ) {
   const { idFilter, match } = createModulePathMatcher(rootDir, stepTargets);
   return {

@@ -1,9 +1,9 @@
 import type {
-  CompiledChannelDefinition,
-  CompiledChannelPreflightDefinition,
-  CompiledChannelRoutePlan,
-  CompiledShadowedChannelRoute,
-} from "#compiler/manifest.js";
+  ChannelPreflightRoute,
+  ChannelRouteDescriptor,
+  ChannelRoutePlan,
+  ShadowedChannelRoute,
+} from "#compiler/host-metadata.js";
 import type {
   AgentModuleBinding,
   AgentSourceDescriptor,
@@ -22,14 +22,14 @@ import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 
 export function createCompiledChannelRoutePlan(input: {
   readonly bindings?: Readonly<Record<string, AgentModuleBinding>>;
-  readonly channels: readonly CompiledChannelDefinition[];
+  readonly channels: readonly ChannelRouteDescriptor[];
   readonly diagnostics?: CompilerDiagnostic[];
   readonly nodeId: string;
   readonly ownerKinds?: Readonly<Record<string, AgentSourceOwner["kind"]>>;
   readonly sources?: Readonly<Record<string, AgentSourceDescriptor>>;
-}): CompiledChannelRoutePlan {
-  const effective: CompiledChannelDefinition[] = [];
-  const shadowed: CompiledShadowedChannelRoute[] = [];
+}): ChannelRoutePlan {
+  const effective: ChannelRouteDescriptor[] = [];
+  const shadowed: ShadowedChannelRoute[] = [];
 
   for (const channel of input.channels) {
     const reserved = HOST_HTTP_INVENTORY.find((host) => routesOverlap(channel, host));
@@ -98,9 +98,7 @@ export function createCompiledChannelRoutePlan(input: {
   };
 }
 
-function derivePreflights(
-  effective: readonly CompiledChannelDefinition[],
-): CompiledChannelPreflightDefinition[] {
+function derivePreflights(effective: readonly ChannelRouteDescriptor[]): ChannelPreflightRoute[] {
   const corsRoutes = effective.filter(
     (channel) => channel.method !== "WEBSOCKET" && channel.cors !== undefined,
   );
@@ -119,14 +117,14 @@ function derivePreflights(
     }
   }
 
-  const byPath = new Map<string, CompiledChannelDefinition[]>();
+  const byPath = new Map<string, ChannelRouteDescriptor[]>();
   for (const channel of corsRoutes) {
     const identity = normalizeRoutePattern(channel.urlPath);
     const routes = byPath.get(identity) ?? [];
     routes.push(channel);
     byPath.set(identity, routes);
   }
-  const preflights: CompiledChannelPreflightDefinition[] = [];
+  const preflights: ChannelPreflightRoute[] = [];
   for (const routes of byPath.values()) {
     const first = routes[0]!;
     const normalizedCors = JSON.stringify(first.cors);
@@ -154,7 +152,7 @@ function derivePreflights(
   return preflights;
 }
 
-function rejectWebSocketParameterMismatches(effective: readonly CompiledChannelDefinition[]): void {
+function rejectWebSocketParameterMismatches(effective: readonly ChannelRouteDescriptor[]): void {
   for (const websocket of effective.filter((route) => route.method === "WEBSOCKET")) {
     const pattern = normalizeRoutePattern(websocket.urlPath);
     const get = effective.find(

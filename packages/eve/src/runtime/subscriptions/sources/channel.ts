@@ -2,7 +2,11 @@ import { deliveryIdempotencyKey } from "#runtime/subscriptions/keys.js";
 import { SUBSCRIPTION_CHANNEL_KIND } from "#channel/delivery-metadata.js";
 import { createAttachSessionFn } from "#channel/session.js";
 import { SessionNotActiveError } from "#channel/session-not-active-error.js";
-import { installedInProcessRuntime, installedSubscriptionOwners } from "#execution/hosts.js";
+import {
+  activeSessionRuntime,
+  installedInProcessRuntime,
+  installedSubscriptionOwners,
+} from "#execution/hosts.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import {
   requireCompiledBundle,
@@ -74,14 +78,19 @@ export const channelSource: SubscriptionSourceRuntime = {
       throw new Error(
         `The "${source.name}" channel's onEvent must return a message or null, not ${decision === "" ? "an empty string" : typeof decision}.`,
       );
-    const runtime = installedInProcessRuntime();
-    if (runtime === undefined && bundle.compiledArtifactsSource.kind === "memory") {
+    if (
+      installedInProcessRuntime() === undefined &&
+      bundle.compiledArtifactsSource.kind === "memory"
+    ) {
       throw new Error(
         `Channel subscription "${source.name}" requires an active in-process runtime for memory-backed agents.`,
       );
     }
     const attach = createAttachSessionFn(
-      runtime ?? createWorkflowRuntime({ compiledArtifactsSource: bundle.compiledArtifactsSource }),
+      activeSessionRuntime({
+        compiledArtifactsSource: bundle.compiledArtifactsSource,
+        createRuntime: createWorkflowRuntime,
+      }),
       {
         turnPolicy: "queue",
         channelKind: SUBSCRIPTION_CHANNEL_KIND,

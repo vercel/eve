@@ -1,6 +1,4 @@
-import { createHash } from "node:crypto";
-
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { omitPromptCaching } from "#execution/model-port/prompt-cache.js";
 import type { HarnessSession } from "#harness/types.js";
@@ -8,6 +6,7 @@ import { invocationOwnerKey } from "#internal/invocation/metadata.js";
 import { resolveConversationId } from "#shared/conversation-identity.js";
 import { isObject } from "#shared/guards.js";
 import { mergeObjects } from "#shared/objects.js";
+import { sha256Base64Url } from "#shared/sha256.js";
 
 export function mergeProviderSafetyIdentifier(
   provider: string,
@@ -62,7 +61,7 @@ function mergeOpenAIPromptCacheKey(
   providerOptions: Readonly<Record<string, unknown>> | undefined,
   sessionId: string,
 ): Record<string, unknown> {
-  const promptCacheKey = createHash("sha256").update(sessionId, "utf8").digest("base64url");
+  const promptCacheKey = sha256Base64Url(sessionId);
   return mergeObjects({ openai: { promptCacheKey } }, providerOptions);
 }
 

@@ -95,7 +95,7 @@ describe("saved tool history", () => {
         },
       );
       const first = await run(initial);
-      expect(first.next).toBeNull();
+      expect(first.outcome.kind).toBe("settled");
       expect(results(first.session.history)).toEqual(
         partial ? [sibling, unknownResult] : [unknownResult],
       );
@@ -168,7 +168,7 @@ describe("saved tool history", () => {
     enterSessionProjection(ctx, session.state);
     const next = await contextStorage.run(ctx, () => step(session, { message: "continue" }));
 
-    expect(next.next).toBeNull();
+    expect(next.outcome.kind).toBe("settled");
     const prompt = doStream.mock.calls[0]![0].prompt;
     const callIndex = prompt.findIndex(
       (message) =>

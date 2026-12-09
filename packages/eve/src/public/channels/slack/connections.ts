@@ -1,4 +1,4 @@
-import { signInEnding } from "#protocol/session-projection/reader.js";
+import { signInEnding } from "#protocol/session-projection/ui-selectors.js";
 import type { InteractionOutcome } from "#protocol/session-events/families/interaction.js";
 import { truncatePlainText } from "#public/channels/slack/limits.js";
 import {

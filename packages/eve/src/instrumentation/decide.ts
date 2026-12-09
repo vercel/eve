@@ -17,12 +17,9 @@ import {
 } from "#instrumentation/ai-sdk-telemetry.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
-import { resolveInstrumentationTraceDecision } from "#instrumentation/trace-decision.js";
+import { resolveInstrumentationTraceDecision } from "#instrumentation/content-policy.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import {
-  applyLiveDeliveryAudienceCeiling,
-  defaultContentCapture,
-} from "#shared/forwarded-trace-policy.js";
+import { applyLiveDeliveryAudienceCeiling, defaultContentCapture } from "#shared/trace-policy.js";
 import { readSessionTraceDecision } from "#tracing/eve/agent-trace-context-store.js";
 import { withChannelAudience } from "#tracing/eve/channel-audience-context.js";
 import { withOperationTraceContext } from "#tracing/eve/conversation-context.js";

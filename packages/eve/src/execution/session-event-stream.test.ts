@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installWorkflowHost } from "#execution/workflow-host/host.js";
 
+import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
 import { SessionStrandedError } from "#channel/session-stranded-error.js";
 import {
   HookNotFoundError,
@@ -8,6 +9,7 @@ import {
   WorkflowRunNotFoundError,
 } from "#compiled/@workflow/errors/index.js";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
+import { readSessionEventStream } from "#execution/session-event-stream.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { sessions } from "#public/server/index.js";
@@ -45,7 +47,7 @@ function storedLines(count: number): StoredLine[] {
   }));
 }
 
-function mockSessionStream(stored: readonly StoredLine[], options: { open?: boolean } = {}) {
+function mockSessionStream(stored: readonly unknown[], options: { open?: boolean } = {}) {
   const startIndexes: Array<number | undefined> = [];
   const cancelled: Array<number | undefined> = [];
   getRunMock.mockImplementation(() => ({
@@ -84,6 +86,25 @@ afterEach(() => {
   getHookByTokenMock.mockReset();
   getRunMock.mockReset();
   getRunMetadataMock.mockReset();
+});
+
+describe("readSessionEventStream", () => {
+  it("translates v26 replies after a resume cursor at their original stored positions", async () => {
+    const current = storedLines(2)[1]!;
+    mockSessionStream([...KITCHEN_SINK.slice(0, 8), current]);
+
+    const events = await collect(readSessionEventStream("wrun_legacy", 5));
+    expect(events[0]).toMatchObject({
+      type: "content.completed",
+      data: { kind: "text", value: "Echo: hello there" },
+      meta: { position: { line: 5 } },
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: "delivery.admitted",
+      data: { deliveryId: "delivery_1" },
+      meta: { position: { line: 8 } },
+    });
+  });
 });
 
 describe("sessions.attach().stream()", () => {

@@ -1,10 +1,13 @@
 import type { Runtime } from "#channel/types.js";
-import type { StepFaults } from "#execution/in-process/step-attempts.js";
 import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
 import { sessionLineStore } from "#execution/hosts.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { workflowEntry } from "#execution/session/entry.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
+import { createTestInProcessRuntime } from "#internal/testing/workflow-emulator/runtime.js";
+import {
+  createFaultedStepAttempts,
+  type StepFaults,
+} from "#internal/testing/workflow-emulator/step-faults.js";
 import { startSessionOwner } from "#internal/testing/workflow-test-helpers.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
@@ -42,7 +45,9 @@ export async function startTestSession(
     { compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource() },
     {
       callbackBaseUrl: options.callbackBaseUrl ?? TEST_CALLBACK_BASE_URL,
-      ...(options.stepFaults !== undefined && { stepFaults: options.stepFaults }),
+      ...(options.stepFaults !== undefined && {
+        stepAttempts: createFaultedStepAttempts(options.stepFaults),
+      }),
     },
   );
   for (const { body, workflowId } of options.workflows ?? [])

@@ -4,7 +4,8 @@ import type { InternalSession } from "#channel/session.js";
 import { followStreamLines, type FollowedLine } from "#client/open-stream.js";
 import { createSessionStreamResponse, rememberCurrentSession } from "#eve-channel/request.js";
 import { registerSessionLineStore } from "#execution/hosts.js";
-import { createMemoryLineStore } from "#execution/in-process/line-store.js";
+import { createStoredLineStore } from "#execution/core-actors/session-lines.js";
+import { createMemoryStorage } from "#execution/core-actors/storage.js";
 import { readSessionRecords, readSessionStreamTailIndex } from "#execution/session-event-stream.js";
 
 it.each([0, 1])(
@@ -12,7 +13,7 @@ it.each([0, 1])(
   async (history) => {
     vi.useFakeTimers();
     const sessionId = `session_stream_handoff_${history}`;
-    const store = createMemoryLineStore();
+    const store = createStoredLineStore(createMemoryStorage());
     const writer = store.open(sessionId).getWriter();
     const unregister = registerSessionLineStore(sessionId, store);
     const controller = new AbortController();

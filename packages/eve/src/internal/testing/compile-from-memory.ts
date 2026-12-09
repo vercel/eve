@@ -8,13 +8,13 @@ import type {
   AgentSubagentSpec,
   AgentToolSpec,
 } from "#agent-graph/spec.js";
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
+import { buildAgentGraph } from "#compiler/build-agent-graph.js";
+import type { HostBuildMetadata } from "#compiler/host-metadata.js";
 import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
-import type { CompiledModuleMap } from "#compiler/module-map.js";
-import { compileAgentSpec } from "#compiler/normalize-manifest.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { AgentDefinition } from "#public/definitions/agent.js";
 import { defineSkill } from "#public/definitions/skill.js";
+import type { AgentGraph } from "#runtime/graph.js";
 import type { ResolvedToolDefinition } from "#runtime/types.js";
 import type { JsonObject } from "#shared/json.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
@@ -60,9 +60,9 @@ export interface CompileFromMemorySkillInput {
 }
 
 interface CompileFromMemoryResult {
-  readonly manifest: CompiledAgentManifest;
+  readonly graph: AgentGraph;
+  readonly hostMetadata: HostBuildMetadata;
   readonly modelMetadata: ModelMetadata;
-  readonly moduleMap: CompiledModuleMap;
 }
 
 export function toToolSpecRecord(
@@ -153,8 +153,8 @@ export async function compileFromMemory(
     ...(input.subagents !== undefined && { subagents: input.subagents }),
     ...(tools !== undefined && { tools }),
   };
-  const [{ manifest, moduleMap }, modelMetadata] = await Promise.all([
-    compileAgentSpec(
+  const [graph, modelMetadata] = await Promise.all([
+    buildAgentGraph(
       { appRoot, root },
       {
         ...(input.agentRoot !== undefined && { agentRoot: input.agentRoot }),
@@ -165,5 +165,5 @@ export async function compileFromMemory(
     ),
     modelCatalog.loadModelMetadata(),
   ]);
-  return { manifest, modelMetadata, moduleMap };
+  return { graph, hostMetadata: graph.hostMetadata!, modelMetadata };
 }

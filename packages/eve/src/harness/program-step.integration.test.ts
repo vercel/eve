@@ -8,7 +8,7 @@ import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-san
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#internal/testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
+import { createTestInProcessRuntime } from "#internal/testing/workflow-emulator/runtime.js";
 import { createStatefulMcpServer } from "#internal/testing/stateful-mcp-server.js";
 import {
   deployServiceBody,

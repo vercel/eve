@@ -16,6 +16,7 @@ import {
   pollBashJobOnSandbox,
   timeoutBashJobOnSandbox,
 } from "./bash.js";
+import { withSessionFastPaths } from "./internal-shell.js";
 import { createConnectionSession } from "./session.js";
 
 const createScratchDirectory = useTemporaryDirectories();
@@ -61,7 +62,9 @@ describe("executeBashOnSandbox with a real shell", () => {
     const { sandbox } = await createHostSandbox();
     const runSpy = vi.spyOn(sandbox, "run");
 
-    const large = await executeBashOnSandbox(sandbox, { command: "seq 1 5000" });
+    const large = await executeBashOnSandbox(sandbox, {
+      command: "seq 1 5000; seq 5000 -1 1 >&2",
+    });
     const huge = await executeBashOnSandbox(sandbox, {
       command:
         "yes '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' | head -n 9000",
@@ -71,19 +74,21 @@ describe("executeBashOnSandbox with a real shell", () => {
     expect(runSpy).not.toHaveBeenCalled();
     if (large.status !== "completed") throw new Error(`expected completed: ${large.status}`);
     if (huge.status !== "completed") throw new Error(`expected completed: ${huge.status}`);
-    const largePath =
-      /^\[stdout truncated: showing last \d+ of 5000 lines; full output: (\S+)\]\n/u.exec(
-        large.stdout,
-      )?.[1];
-    const hugePath =
-      /^\[stdout truncated: showing last \d+ of 9000 lines; full output: (\S+)\]\n/u.exec(
-        huge.stdout,
-      )?.[1];
+    const largePath = /^\[stdout truncated: showing last \d+ lines; full output: (\S+)\]\n/u.exec(
+      large.stdout,
+    )?.[1];
+    const hugePath = /^\[stdout truncated: showing last \d+ lines; full output: (\S+)\]\n/u.exec(
+      huge.stdout,
+    )?.[1];
     expect(largePath).toBeDefined();
     expect(hugePath).toBeDefined();
     try {
       expect(readFileSync(largePath!, "utf8").split("\n")).toHaveLength(5001);
       expect(large.stdout.endsWith("4999\n5000\n")).toBe(true);
+      const stderrPath = join(largePath!, "..", "stderr");
+      expect(large.stderr).toContain(`full output: ${stderrPath}`);
+      expect(readFileSync(stderrPath, "utf8").split("\n")).toHaveLength(5001);
+      expect(large.stderr.endsWith("2\n1\n")).toBe(true);
       expect(huge.stderr).toBe("");
     } finally {
       await rm(join(largePath!, ".."), { force: true, recursive: true });
@@ -91,6 +96,20 @@ describe("executeBashOnSandbox with a real shell", () => {
     }
     expect(small).toMatchObject({ exitCode: 0, truncated: false });
     expect(small.stdout).not.toContain("full output");
+  });
+
+  it("returns truncated output without a full output path when the jobs directory cannot be created", async () => {
+    const { home, sandbox } = await createHostSandbox();
+    const jobsRoot = join(home, "not-a-directory");
+    await writeFile(jobsRoot, "");
+
+    const result = await executeBashOnSandbox(withSessionFastPaths(sandbox, { jobsRoot }), {
+      command: "seq 1 5000; exit 3",
+    });
+
+    expect(result).toMatchObject({ status: "completed", exitCode: 3, stderr: "", truncated: true });
+    expect(result.stdout).toMatch(/^\[stdout truncated: showing last \d+ lines\]\n/u);
+    expect(result.stdout.endsWith("4999\n5000\n")).toBe(true);
   });
 
   it("leaves a slow command running, and kill stops its whole process group", async () => {
@@ -291,7 +310,7 @@ describe("executeBashOnSandbox with a real shell", () => {
     if (result.status !== "completed") return;
     expect(result.exitCode).toBe(124);
     expect(result.truncated).toBe(true);
-    const path = /^\[stdout truncated: showing last \d+ of \d+ lines; full output: (\S+)\]\n/u.exec(
+    const path = /^\[stdout truncated: showing last \d+ lines; full output: (\S+)\]\n/u.exec(
       result.stdout,
     )?.[1];
     expect(path).toBeDefined();
@@ -325,7 +344,7 @@ describe("executeBashOnSandbox with a real shell", () => {
     if (polled.status !== "completed") return;
     try {
       expect(polled.result.truncated).toBe(true);
-      expect(polled.result.stdout).toContain("showing last 2000 of 2001 lines; full output:");
+      expect(polled.result.stdout).toContain("showing last 2000 lines; full output:");
       expect(existsSync(join(handoff.directory, "stdout"))).toBe(true);
     } finally {
       await rm(handoff.directory, { force: true, recursive: true });

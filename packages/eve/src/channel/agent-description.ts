@@ -1,4 +1,3 @@
-import type { CompiledAgentManifest, CompiledToolDefinition } from "#compiler/manifest.js";
 import {
   comparePaths,
   createCompiledSkillFileSource,
@@ -6,13 +5,12 @@ import {
   type SkillFileSource,
   SkillReadError,
 } from "#channel/skill-files.js";
-import { isInvocableCompiledTool } from "#channel/tool-eligibility.js";
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
 import {
   getRuntimeCompiledArtifactsCacheKey,
   type RuntimeCompiledArtifactsSource,
 } from "#runtime/compiled-artifacts-source.js";
-import { loadCompiledManifest } from "#runtime/loaders/manifest.js";
+import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { getActiveRuntimeSession } from "#runtime/sessions/runtime-session.js";
 import type { ResolvedAgent } from "#runtime/types.js";
 import type { JsonObject } from "#shared/json.js";
@@ -76,12 +74,12 @@ export async function loadDescribedAgent(
   const version = await resolveRuntimeCompiledArtifactsVersionedCacheKey(compiledArtifactsSource);
   const cached = session.describedAgents.get(sourceKey);
   if (cached?.version === version) return await cached.agent;
-  const agent = loadCompiledManifest({ compiledArtifactsSource }).then(
-    (manifest): DescribedAgent => ({
-      description: describeCompiledAgent(manifest),
+  const agent = getCompiledRuntimeAgentBundle({ compiledArtifactsSource }).then(
+    (bundle): DescribedAgent => ({
+      description: describeResolvedAgent(bundle.resolvedAgent),
       files: createCompiledSkillFileSource({
         compiledArtifactsSource,
-        workspaceResourceRoot: manifest.workspaceResourceRoot,
+        workspaceResourceRoot: bundle.resolvedAgent.workspaceResourceRoot,
       }),
     }),
   );
@@ -175,10 +173,10 @@ export function createResolvedAgentDescriptionRouteArgs(
     const { agent, compiledArtifactsSource, fallbackName } = resolveAgent();
     const files =
       compiledArtifactsSource?.kind === "memory" &&
-      compiledArtifactsSource.manifest.workspaceResourceRoot.contentHash !== undefined
+      agent.workspaceResourceRoot.contentHash !== undefined
         ? createCompiledSkillFileSource({
             compiledArtifactsSource,
-            workspaceResourceRoot: compiledArtifactsSource.manifest.workspaceResourceRoot,
+            workspaceResourceRoot: agent.workspaceResourceRoot,
           })
         : createResolvedSkillFileSource(agent);
     return {
@@ -224,34 +222,4 @@ export function describeResolvedAgent(
     result.description = agent.config.description;
   }
   return result;
-}
-
-export function describeCompiledAgent(manifest: CompiledAgentManifest): AgentDescription {
-  const tools = manifest.tools
-    .filter((tool) => isInvocableCompiledTool(manifest, tool))
-    .sort((left, right) => comparePaths(left.name, right.name))
-    .map(describeTool);
-  const skills = [...manifest.skills]
-    .sort((left, right) => comparePaths(left.name, right.name))
-    .map(({ name, description }) => ({ name, description }));
-  const description: { -readonly [K in keyof AgentDescription]: AgentDescription[K] } = {
-    name: manifest.config.name,
-    tools,
-    skills,
-  };
-  if (manifest.config.description !== undefined) {
-    description.description = manifest.config.description;
-  }
-  return description;
-}
-
-function describeTool(tool: CompiledToolDefinition): AgentToolDescription {
-  const description: { -readonly [K in keyof AgentToolDescription]: AgentToolDescription[K] } = {
-    name: tool.name,
-    description: tool.description,
-    inputSchema: tool.inputSchema ?? {},
-    approval: tool.requiresApproval,
-  };
-  if (tool.outputSchema !== undefined) description.outputSchema = tool.outputSchema;
-  return description;
 }

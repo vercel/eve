@@ -177,6 +177,7 @@ describe("WorkflowBundleBuilder", () => {
     expect(builder.snapshot.projectRoot).toBe(appRoot);
     expect(builder.snapshot.workingDir).toBe(rootDir);
     expect(builder.snapshot.dirs).toEqual([
+      resolvePackageSourceDirectoryPath("src/backcompat"),
       resolvePackageSourceDirectoryPath("src/execution"),
       resolvePackageSourceDirectoryPath("src/runtime/subagents"),
       resolvePackageSourceDirectoryPath("src/runtime/subscriptions"),
