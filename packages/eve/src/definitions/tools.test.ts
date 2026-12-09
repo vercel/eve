@@ -20,6 +20,7 @@ import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { agent } from "#public/tools/agent.js";
 import { bash } from "#tools/provided/bash.js";
+import { noReply } from "#tools/provided/no-reply.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { nativeCatalog } from "#testing/catalog-fixtures.js";
 
@@ -227,6 +228,18 @@ describe("dynamic tools", () => {
 
     expect(catalog.advertised.has(TASK_WAIT_TOOL_NAME)).toBe(true);
     expect(catalog.advertised.has(TASK_CANCEL_TOOL_NAME)).toBe(true);
+  });
+
+  // Regression for #7538: the fix removes `.fails`.
+  it.fails("keeps interactionOnly on an interaction-only tool returned from defineDynamic", async () => {
+    const { ctx } = definitionSession({
+      tools: [{ evaluate: () => ({ no_reply: noReply }), slug: "no_reply" }],
+    });
+    await beforeModelCall(ctx);
+    const [live] = await dynamicTools(ctx);
+
+    expect(live?.name).toBe("no_reply");
+    expect(live?.interactionOnly).toBe(true);
   });
 
   it("registers dynamic tool objects for toolResultFrom across single, namespaced, and shared mounts", async () => {
