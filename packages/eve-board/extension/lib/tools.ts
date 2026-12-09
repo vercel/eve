@@ -17,6 +17,7 @@ import type {
   BoardToolName,
 } from "./authorize.ts";
 import {
+  configuredSyncEntries,
   listAccessibleBoards,
   matchesBoard,
   resolveBoards,
@@ -1016,6 +1017,7 @@ export function defineBoardWatchTool(settings: Settings) {
         id: id ?? watchIdOf(ctx.session.id, ctx.callId),
         instructions,
         routeBase: config.registrationRouteBase,
+        sync: configuredSyncEntries(config.sync),
         tail: tailOf(filter),
         watchChannel,
       };
@@ -1112,6 +1114,7 @@ export function defineBoardUnwatchTool(settings: Settings) {
         client: deployment,
         id,
         routeBase: config.registrationRouteBase,
+        sync: configuredSyncEntries(config.sync),
         watchChannel,
       });
     },

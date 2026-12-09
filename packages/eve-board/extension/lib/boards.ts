@@ -1,3 +1,5 @@
+import type { SyncProvider } from "@vercel/board/sync";
+
 import type { BoardAuthorize, BoardClaimAuthorize } from "./authorize.ts";
 import {
   BOARD_ID_PATTERN,
@@ -8,6 +10,7 @@ import {
   setCached,
   type BoardCan,
   type BoardSettings,
+  type BoardSyncEntry,
   type ListedBoard,
   type ListedBoardsResult,
 } from "./client.ts";
@@ -34,8 +37,19 @@ export interface ResolvedBoardConfig {
   readonly watchChannel: string;
   readonly authorize?: BoardAuthorize;
   readonly authorizeClaim?: BoardClaimAuthorize;
+  readonly sync?: Readonly<Record<string, SyncProvider>>;
   readonly routeBase: string;
   readonly registrationRouteBase: string;
+}
+
+export function configuredSyncEntries(
+  sync?: Readonly<Record<string, SyncProvider>>,
+): readonly BoardSyncEntry[] | undefined {
+  if (sync === undefined) return undefined;
+  const entries = Object.entries(sync)
+    .map(([key, provider]) => ({ key, platform: provider.platform }))
+    .sort((a, b) => a.key.localeCompare(b.key));
+  return entries.length > 0 ? entries : undefined;
 }
 
 export interface ResolvedBoardFallback {
@@ -306,6 +320,7 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
     (settings.id !== undefined ||
       settings.name !== undefined ||
       settings.url !== undefined ||
+      settings.sync !== undefined ||
       pinnedByEnv)
   ) {
     return singleBoardSet(routeBase, {
@@ -315,6 +330,7 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
       ...(settings.id !== undefined && { id: settings.id }),
       ...(settings.name !== undefined && { name: settings.name }),
       profile: settings.profile,
+      ...(settings.sync !== undefined && { sync: settings.sync }),
       team: settings.team,
       url: settings.url,
       watchChannel: settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
@@ -345,6 +361,7 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
       registrationRouteBase: `${routeBase}/${key}`,
       routeBase,
       shorthand: false,
+      ...(entry.sync !== undefined && { sync: entry.sync }),
       team: entry.team ?? settings.team,
       url: entry.url,
       watchChannel: entry.watchChannel ?? settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,

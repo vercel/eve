@@ -6,12 +6,14 @@ import {
   board as boardHandle,
   listBoards,
   type Board as BoardHandle,
+  type BoardOptions,
   type MatchView,
   type MessageView,
   type ScheduleView,
   type Written,
 } from "@vercel/board";
 import { compileAccess, type Can } from "@vercel/board/access";
+import type { SyncProvider } from "@vercel/board/sync";
 
 export interface BoardAuthor {
   readonly actor: string;
@@ -206,6 +208,7 @@ export interface BoardMatch {
   readonly lease: string;
   readonly attempt: number;
   readonly event: BoardEvent;
+  readonly raw?: MatchView;
 }
 
 export interface BoardSyncEntry {
@@ -310,6 +313,9 @@ export interface BoardClient {
   claim(taskId: string, lease?: number): Promise<BoardClaimedTask>;
   held(claim: BoardClaim): BoardHeldTask;
   createTask(channel: string, task: BoardNewTask): Promise<BoardMessage>;
+  handleWebhook(request: Request): Promise<Response>;
+  deliverSync(match: BoardMatch): Promise<void>;
+  pullSyncInbox(): Promise<number>;
 }
 
 /** Which board the agent reads and writes, and as whom. */
@@ -402,9 +408,39 @@ export function setCached<T>(
 
 type BoardRef = Pick<BoardSettings, "id" | "name" | "team" | "url" | "profile"> & {
   readonly ensure?: boolean;
+  readonly registrationRouteBase?: string;
+  readonly sync?: Readonly<Record<string, SyncProvider>>;
 };
 
-function handleKey({ ensure, id, name, team, url }: BoardRef): string {
+type ManualRegistrationBoardOptions = BoardOptions & {
+  readonly registration?: "auto" | "manual";
+};
+
+interface ManualSyncBoardHandle extends BoardHandle {
+  readonly deliverSync?: (match: MatchView) => Promise<void>;
+  readonly pullSyncInbox?: () => Promise<number>;
+}
+
+const syncProviderIds = new WeakMap<SyncProvider, number>();
+let nextSyncProviderId = 1;
+
+function syncKeyPart(sync?: Readonly<Record<string, SyncProvider>>): string | null {
+  if (sync === undefined) return null;
+  const entries = Object.entries(sync).sort(([a], [b]) => a.localeCompare(b));
+  if (entries.length === 0) return null;
+  return JSON.stringify(
+    entries.map(([key, provider]) => {
+      let id = syncProviderIds.get(provider);
+      if (id === undefined) {
+        id = nextSyncProviderId++;
+        syncProviderIds.set(provider, id);
+      }
+      return [key, provider.platform, id];
+    }),
+  );
+}
+
+function handleKey({ ensure, id, name, registrationRouteBase, sync, team, url }: BoardRef): string {
   return JSON.stringify([
     id ?? null,
     id !== undefined ? null : (name ?? null),
@@ -414,23 +450,34 @@ function handleKey({ ensure, id, name, team, url }: BoardRef): string {
     process.env.BOARD_TOKEN ?? null,
     process.env.VERCEL_ORG_ID ?? null,
     process.env.VERCEL_AUTH_TOKEN ?? null,
+    syncKeyPart(sync),
+    sync !== undefined ? (registrationRouteBase ?? null) : null,
   ]);
 }
 
 function createBoardHandle(board: BoardRef): BoardHandle {
-  const { ensure, id, name, team, url } = board;
+  const { ensure, id, name, registrationRouteBase, sync, team, url } = board;
   if (id !== undefined && url === undefined && Boolean(process.env.BOARD_URL?.trim())) {
     throw new Error(
       `Cannot target board "${id}" by ID while BOARD_URL is set; unset BOARD_URL to reach Vercel Board by ID.`,
     );
   }
-  const options =
+  const hasSync = sync !== undefined && Object.keys(sync).length > 0;
+  const syncOptions = hasSync
+    ? {
+        ...(registrationRouteBase !== undefined && { basePath: registrationRouteBase }),
+        registration: "manual" as const,
+        sync: { ...sync },
+      }
+    : {};
+  const options: ManualRegistrationBoardOptions =
     id !== undefined
-      ? { id, ...(team !== undefined && { team }) }
+      ? { id, ...(team !== undefined && { team }), ...syncOptions }
       : {
           ...(name !== undefined && { name }),
           ...(name !== undefined && ensure !== undefined && { ensure }),
           ...(team !== undefined && { team }),
+          ...syncOptions,
         };
   if (url === undefined) return boardHandle(options);
   const previous = process.env.BOARD_URL;
@@ -638,6 +685,28 @@ export function createBoardClient(board: BoardRef, can?: BoardCan): BoardClient 
       });
       return messageOf(created.task);
     },
+    handleWebhook: async (request) => await base.fetch(request),
+    async deliverSync(match) {
+      const manual: ManualSyncBoardHandle = base;
+      if (typeof manual.deliverSync !== "function") {
+        throw new Error(
+          "This version of @vercel/board does not support deliverSync(); upgrade @vercel/board to a release with manual registration support.",
+        );
+      }
+      if (match.raw === undefined) {
+        throw new Error(`Sync match ${match.id} is missing its raw board payload.`);
+      }
+      await manual.deliverSync(match.raw);
+    },
+    async pullSyncInbox() {
+      const manual: ManualSyncBoardHandle = base;
+      if (typeof manual.pullSyncInbox !== "function") {
+        throw new Error(
+          "This version of @vercel/board does not support pullSyncInbox(); upgrade @vercel/board to a release with manual registration support.",
+        );
+      }
+      return await manual.pullSyncInbox();
+    },
   };
 }
 
@@ -748,6 +817,7 @@ function matchOf(match: MatchView): BoardMatch {
     },
     id: match.id,
     lease: match.lease,
+    raw: match,
     watcher: match.watcher,
   };
 }
