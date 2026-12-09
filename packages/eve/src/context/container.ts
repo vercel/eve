@@ -125,7 +125,7 @@ function scopesConflict(incoming: unknown, active: unknown): boolean {
 }
 
 export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
-  const stack: { readonly id: number; readonly store: T; pending: boolean }[] = [];
+  const stack: { active: boolean; readonly id: number; readonly store: T; pending: boolean }[] = [];
   let nextId = 0;
   return {
     getStore: () => stack.at(-1)?.store,
@@ -135,9 +135,10 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
           "Concurrent async context scopes require native AsyncLocalStorage or TC39 AsyncContext.",
         );
       }
-      const frame = { id: (nextId += 1), pending: false, store };
+      const frame = { active: true, id: (nextId += 1), pending: false, store };
       stack.push(frame);
       const pop = () => {
+        frame.active = false;
         frame.pending = false;
         const index = stack.lastIndexOf(frame);
         if (index !== -1) stack.splice(index, 1);
@@ -156,7 +157,7 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
       const saved = stack.splice(0, stack.length);
       const restore = () => {
         for (const frame of saved) {
-          if (frame.pending) stack.push(frame);
+          if (frame.active) stack.push(frame);
         }
       };
       let asyncResult = false;

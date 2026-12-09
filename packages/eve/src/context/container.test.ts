@@ -205,4 +205,20 @@ describe("createFallbackScopeStorage", () => {
     });
     expect(after).toBe(ctxB);
   });
+
+  it("preserves live synchronous ancestor frames across synchronous suspend", () => {
+    const fallback = createFallbackScopeStorage<{ readonly context?: ContextContainer }>();
+    const outer = new ContextContainer();
+    const inner = new ContextContainer();
+
+    const observed = fallback.run({ context: outer }, () => {
+      const during = fallback.suspend!(() =>
+        fallback.run({ context: inner }, () => fallback.getStore()?.context),
+      );
+      return [during, fallback.getStore()?.context];
+    });
+
+    expect(observed).toEqual([inner, outer]);
+    expect(fallback.getStore()).toBeUndefined();
+  });
 });
