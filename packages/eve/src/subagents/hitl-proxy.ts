@@ -30,8 +30,11 @@ export interface RoutedDeliverPayload {
 
 const CONSUMED_MESSAGE_KEYS: ReadonlySet<string> = new Set(["context", "message", inputTextKey]);
 
+export const ASKER_ONLY_FEEDBACK = "Only the person who asked this question can answer it.";
+
 export function routeDeliverPayload(input: {
   readonly allowRoute?: (interactionId: string) => boolean;
+  readonly answeredByAnotherPerson?: boolean;
   readonly payload: DeliverPayload;
   readonly resolveMessage?: boolean;
   readonly state: SessionStateMap | undefined;
@@ -66,9 +69,13 @@ export function routeDeliverPayload(input: {
       }
       continue;
     }
+    const kind = projection.view.interactions[answer.interactionId]?.request.kind;
+    if (input.answeredByAnotherPerson === true && kind === "question") {
+      refused.push(answer);
+      continue;
+    }
     if (routed.has(answer.interactionId)) continue;
     routed.add(answer.interactionId);
-    const kind = projection.view.interactions[answer.interactionId]?.request.kind;
     if (kind === "budget" && answer.optionId === DENY_OPTION_ID) {
       parentActions.push({ answer, kind: "cancel-turn" });
     }

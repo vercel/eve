@@ -471,4 +471,100 @@ describe("workflow typed answers", () => {
     },
     60_000,
   );
+
+  it.each([
+    {
+      execute: confirmDeployWorkflow,
+      inputSchema: undefined,
+      message: 'Run confirm_deploy with service "api"',
+      options: { alice: { optionId: "approve" }, bob: { optionId: "cancel" } },
+      output: { approved: true, service: "api" },
+      toolName: "confirm_deploy",
+    },
+    {
+      execute: executeAskQuestionTool,
+      inputSchema: ASK_QUESTION_INPUT_SCHEMA,
+      message: "Run ask_question and ask which region to deploy to.",
+      options: { alice: { text: "us-east" }, bob: { text: "eu-west" } },
+      output: { answer: "us-east", status: "answered" },
+      toolName: "ask_question",
+    },
+  ])(
+    "refuses another principal's pressed answer to the question $toolName asked",
+    async ({ execute, inputSchema, message, options, output, toolName }) => {
+      const alice = {
+        attributes: {},
+        authenticator: "test",
+        principalId: "alice",
+        principalType: "user" as const,
+      };
+      const bob = { ...alice, principalId: "bob" };
+      const runtime = await createWorkflowToolRuntime({
+        agentName: `workflow-tool-foreign-press-${toolName}`,
+        execute,
+        inputSchema,
+        toolName,
+      });
+
+      await runtime.run(async () => {
+        const run = await startTestSession(
+          "in-process",
+          {
+            kind: "initial",
+            ownerDeploymentId: "dpl_inline",
+            input: { message },
+            serializedContext: {
+              ...buildWorkflowToolSerializedContext({
+                continuationToken: `http:workflow-tool-foreign-press-${toolName}`,
+                requestInput: true,
+              }),
+              "eve.auth": alice,
+            },
+          },
+          { workflows: WORKFLOWS },
+        );
+        const stream = captureTurnEvents(run);
+        try {
+          const asked = await stream.nextTurn();
+          const question = filterEventsByType(asked, "interaction.opened").find(
+            (event) => event.data.request.kind === "question",
+          );
+          expect(question).toBeDefined();
+          const { interactionId } = question!.data;
+          const inbox = sessionInboxHookToken(sessionCommandHookToken(run.runId));
+          await resumeRoutedHook(inbox, {
+            auth: bob,
+            delivery: { channelKind: "http", channelName: "test", deliveryId: "bob-press" },
+            kind: "send",
+            payload: { answers: [{ interactionId, ...options.bob }] },
+          });
+          const refused = await stream.nextUntil(
+            (event) => event.type === "delivery.settled" && event.data.deliveryId === "bob-press",
+          );
+          expect(filterEventsByType(refused, "delivery.settled").at(-1)?.data).toMatchObject({
+            outcome: "refused",
+            reason: "Only the person who asked this question can answer it.",
+          });
+          expect(filterEventsByType(refused, "call.settled")).toHaveLength(0);
+
+          await resumeRoutedHook(inbox, {
+            auth: alice,
+            delivery: { channelKind: "http", channelName: "test", deliveryId: "alice-press" },
+            kind: "send",
+            payload: { answers: [{ interactionId, ...options.alice }] },
+          });
+          const answered = await stream.nextUntil(
+            (event) => event.type === "delivery.settled" && event.data.deliveryId === "alice-press",
+          );
+          expect(
+            filterEventsByType(answered, "call.settled").map((event) => event.data.output),
+          ).toEqual([output]);
+        } finally {
+          stream.dispose();
+          await run.cancel();
+        }
+      });
+    },
+    60_000,
+  );
 });

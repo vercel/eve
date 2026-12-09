@@ -18,7 +18,12 @@ import { setChannelContext } from "#execution/channel-context.js";
 import { coalesceDeliverPayloads } from "#execution/deliver-payloads.js";
 import { type DurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
 import { isSteeringDelivery } from "#execution/session/input-queue.js";
-import { continueTurnAuth, resolveTurnPrincipal } from "#execution/session/principal.js";
+import {
+  ANONYMOUS_PRINCIPAL,
+  continueTurnAuth,
+  principalOf as turnPrincipalOf,
+  resolveTurnPrincipal,
+} from "#execution/session/principal.js";
 import {
   type PublishedSessionEvents,
   type SessionStepInput,
@@ -38,7 +43,11 @@ import {
   respondToRemoteAgentSession,
 } from "#execution/agent-sessions/remote.js";
 import { isRunTargetGone } from "#shared/run-errors.js";
-import { routeDeliverPayload, type RoutedDeliverPayload } from "#subagents/hitl-proxy.js";
+import {
+  ASKER_ONLY_FEEDBACK,
+  routeDeliverPayload,
+  type RoutedDeliverPayload,
+} from "#subagents/hitl-proxy.js";
 import {
   hasDeliverableParentContent,
   isStaleRelayedOrBudgetAnswer,
@@ -94,12 +103,17 @@ export async function routeProxiedDeliver(
   const parentPayloads = new Map<number, DeliverPayload>();
   const children = new Map<string, ChildBucket>();
   const parentActions: RoutedDeliverPayload["parentActions"][number][] = [];
+  const turnPrincipal = resolveTurnPrincipal(undefined, serializedContext);
+  const answeredByAnotherPerson =
+    sourceDelivery.auth !== undefined &&
+    turnPrincipal !== ANONYMOUS_PRINCIPAL &&
+    turnPrincipalOf(sourceDelivery.auth) !== turnPrincipal;
   const resolveMessage =
     !hasDelegatedSessionContext(serializedContext) &&
     !(sourceDelivery.deliveryMetadata ?? []).some((metadata) => metadata.hook !== undefined) &&
     isSteeringDelivery(
       sourceDelivery,
-      { callerCallId: undefined, principal: resolveTurnPrincipal(undefined, serializedContext) },
+      { callerCallId: undefined, principal: turnPrincipal },
       { heldOnPerson: true },
     );
   const resolvedRequests = new Set<string>();
@@ -126,6 +140,7 @@ export async function routeProxiedDeliver(
   for (const [sourcePayloadIndex, payload] of sourceDelivery.payloads.entries()) {
     const routed = routeDeliverPayload({
       allowRoute: (interactionId) => !resolvedRequests.has(interactionId),
+      answeredByAnotherPerson,
       payload,
       resolveMessage,
       state: durableSession.state,
@@ -139,10 +154,15 @@ export async function routeProxiedDeliver(
       routed.refused.length > 0 &&
       !hasDeliverableParentContent(routed.forSelf);
     if (refusedOnly) {
-      const reason = staleRelayedAnswerReason(
-        routed.refused.map((answer) => answer.interactionId),
-        tables,
-      );
+      const reason = routed.refused.some(
+        ({ interactionId }) =>
+          answeredByAnotherPerson && tables.interactions[interactionId]?.status === "open",
+      )
+        ? ASKER_ONLY_FEEDBACK
+        : staleRelayedAnswerReason(
+            routed.refused.map((answer) => answer.interactionId),
+            tables,
+          );
       for (const metadata of payloadMetadata) {
         refusedDeliveries.push({
           deliveryId: metadata.deliveryId,
