@@ -21,7 +21,7 @@ import { APP_HOST } from "../model";
 import type { LocalizedFields, RawEntry } from "../types";
 import type { ReadAssetFile } from "./files";
 import { resolveAssetFields } from "./placeholders";
-import { prepareAssetUploads } from "./uploads";
+import { identifyStagedFiles, prepareAssetUploads } from "./uploads";
 import type { AssetUploadState } from "./uploads";
 import {
   assetResults,
@@ -81,7 +81,8 @@ export interface ContentfulAssetCreationResult {
   };
   /** Operation failure or cancellation detail, rather than a thrown execution error. */
   error: string | null;
-  outcome: "created" | "existing";
+  /** created when this call wrote the entry, existing when it was already confirmed, null when no entry is confirmed. */
+  outcome: "created" | "existing" | null;
   publicationTarget: "draft" | "published";
   recoveryId: string;
 }
@@ -120,27 +121,39 @@ export const contentfulCreationInputsMatch = (
  * @param recoveryId - Stable operation ID used to derive reserved entry and asset IDs.
  * @param signal - Optional cancellation during model and existing-reference reads.
  * @param localeContext - Explicit locale selection and per-operation schema cache.
+ * @param readFile - Session attachment reader used to fingerprint staged files into their reserved IDs.
  * @returns A serializable plan with resolved fields and all resources marked unattempted.
  * @throws {@link Error} If input, placeholders, model fields, or existing references are invalid, or a read fails.
  * @remarks IDs are reserved locally, not created in CMA. Persist the plan before execution;
  * existing references must already be live. Page plans can have no assets and stop at draft creation.
+ * Fields are validated before any attachment is read.
  */
 export const prepareContentfulAssetCreation = async (
   input: JsonValue,
   recoveryId: string,
   signal?: AbortSignal,
-  localeContext?: LocaleContext
+  localeContext?: LocaleContext,
+  readFile?: ReadAssetFile
 ): Promise<ContentfulAssetCreationPlan> => {
   const parsed = contentfulCreateInputSchema.parse(input);
   updateFieldIdSchema.parse(recoveryId);
-  const assets = reserveAssets(parsed, recoveryId);
-  const fields = resolveAssetFields(parsed.fields, assets);
-  const prepared = await prepareCreation(
-    contentfulCreateInputSchema.parse({ ...parsed, fields }),
-    signal,
-    new Set(assets.map(({ id }) => id)),
-    localeContext
-  );
+  const prepareWith = (assets: ContentfulAssetPlan["assets"]) =>
+    prepareCreation(
+      contentfulCreateInputSchema.parse({
+        ...parsed,
+        fields: resolveAssetFields(parsed.fields, assets),
+      }),
+      signal,
+      new Set(assets.map(({ id }) => id)),
+      localeContext
+    );
+  let assets = reserveAssets(parsed, recoveryId);
+  let prepared = await prepareWith(assets);
+  const files = await identifyStagedFiles(parsed, readFile);
+  if (files.size > 0) {
+    assets = reserveAssets(parsed, recoveryId, files);
+    prepared = await prepareWith(assets);
+  }
   if (!parsed.assets && prepared.publicationTarget !== "draft") {
     throw new Error("A supporting-entry creation plan requires assets.");
   }
@@ -169,6 +182,18 @@ const refreshCreationEntry = async (
   if (!raw) {
     return;
   }
+  if (plan.entry.version === null) {
+    Object.assign(
+      plan.entry,
+      verifyExistingCreatedEntry(raw, {
+        contentTypeId: plan.input.contentTypeId,
+        entryId: plan.entry.id,
+        fields: plan.fields,
+        publicationTarget: plan.publicationTarget ?? "published",
+      })
+    );
+    return;
+  }
   if (
     raw.sys.contentType?.sys.id !== plan.input.contentTypeId ||
     !isDeepStrictEqual(raw.fields, plan.fields)
@@ -185,13 +210,13 @@ const refreshCreationEntry = async (
  * Report saved resource progress without reading or writing Contentful.
  *
  * @param plan - Saved plan, including the last error and confirmed versions.
- * @param outcome - Whether this call wrote the entry or an earlier identical creation did.
+ * @param wroteEntry - Whether this call's create-only PUT wrote the entry.
  * @returns Resource IDs/stages and target; `complete` requires the target entry stage, published assets, and no error.
  * @remarks A reserved ID or in-progress stage does not confirm successful creation/publication.
  */
 export const contentfulAssetCreationResult = (
   plan: ContentfulAssetCreationPlan,
-  outcome: ContentfulAssetCreationResult["outcome"]
+  wroteEntry: boolean
 ): ContentfulAssetCreationResult => {
   const publicationTarget = plan.publicationTarget ?? "published";
   const complete =
@@ -210,7 +235,11 @@ export const contentfulAssetCreationResult = (
       version: plan.entry.version,
     },
     error: plan.error,
-    outcome,
+    outcome: wroteEntry
+      ? "created"
+      : plan.entry.version === null
+        ? null
+        : "existing",
     publicationTarget,
     recoveryId: plan.recoveryId,
   };
@@ -241,7 +270,7 @@ export const executeContentfulAssetCreation = async (
 ): Promise<ContentfulAssetCreationResult> => {
   const record = () => save(structuredClone(plan));
   plan.error = null;
-  let outcome: ContentfulAssetCreationResult["outcome"] = "created";
+  let wroteEntry = false;
   try {
     signal?.throwIfAborted();
     const prepared = await prepareCreation(
@@ -264,14 +293,11 @@ export const executeContentfulAssetCreation = async (
     if (plan.entry.stage !== "notAttempted") {
       await refreshCreationEntry(plan, signal);
     }
-    if (plan.entry.version !== null) {
-      outcome = "existing";
-    }
     record();
     const files = await prepareAssetUploads(plan, readFile, record, signal);
     await publishAssets(plan, files, record, signal, localeContext);
-    if (contentfulAssetCreationResult(plan, outcome).complete) {
-      return contentfulAssetCreationResult(plan, outcome);
+    if (contentfulAssetCreationResult(plan, wroteEntry).complete) {
+      return contentfulAssetCreationResult(plan, wroteEntry);
     }
     signal?.throwIfAborted();
     if (plan.entry.version === null) {
@@ -301,6 +327,7 @@ export const executeContentfulAssetCreation = async (
         // SAFETY: verifyCreationVersion above checked the entry identity and positive safe-integer version.
         plan.entry.version = raw.sys.version as number;
         plan.entry.stage = "created";
+        wroteEntry = true;
         record();
       } catch (error) {
         if (!(error instanceof ContentfulApiError && error.status === 409)) {
@@ -317,7 +344,6 @@ export const executeContentfulAssetCreation = async (
           fields: plan.fields,
           publicationTarget: prepared.publicationTarget,
         });
-        outcome = "existing";
         plan.entry.version = verified.version;
         plan.entry.stage = verified.stage;
         record();
@@ -339,5 +365,5 @@ export const executeContentfulAssetCreation = async (
     plan.error = error instanceof Error ? error.message : String(error);
     record();
   }
-  return contentfulAssetCreationResult(plan, outcome);
+  return contentfulAssetCreationResult(plan, wroteEntry);
 };

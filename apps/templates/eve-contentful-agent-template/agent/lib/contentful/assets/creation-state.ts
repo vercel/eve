@@ -93,19 +93,28 @@ export const createContentfulEntryWithAssets = async (
     );
   }
   if (plan && parsed.resumeFrom === null) {
-    return contentfulAssetCreationResult(plan, "existing");
+    return contentfulAssetCreationResult(plan, false);
   }
   const save = (value: ContentfulAssetCreationPlan) =>
     creations.update((current) => ({
       ...current,
       [recoveryId]: structuredClone(value),
     }));
+  const reads = new Map<string, Promise<Uint8Array>>();
+  const readOnce: ReadAssetFile | undefined =
+    readFile &&
+    ((path) => {
+      const read = reads.get(path) ?? readFile(path);
+      reads.set(path, read);
+      return read;
+    });
   if (!plan) {
     plan = await prepareContentfulAssetCreation(
       parsed,
       recoveryId,
       signal,
-      localeContext
+      localeContext,
+      readOnce
     );
     save(plan);
   }
@@ -113,7 +122,7 @@ export const createContentfulEntryWithAssets = async (
     structuredClone(plan),
     save,
     signal,
-    readFile,
+    readOnce,
     localeContext
   );
 };

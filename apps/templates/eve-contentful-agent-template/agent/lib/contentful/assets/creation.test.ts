@@ -1,3 +1,5 @@
+import type { SandboxSession } from "eve/sandbox";
+import { Bash } from "just-bash";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -150,6 +152,29 @@ const containsBytes = <T>(value: T): boolean =>
   (isObject(value) &&
     value !== null &&
     Object.values(value).some(containsBytes));
+
+/* A just-bash session sandbox holding the staged attachment, read through the tool's real reader. */
+const stagedFileContext = (callId: string, bytes: Uint8Array = png) => {
+  const bash = new Bash({ files: { [fileAsset.sourcePath]: bytes } });
+  const sandbox: Pick<SandboxSession, "run" | "readFile"> = {
+    readFile: async ({ path }) =>
+      new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(await bash.fs.readFileBuffer(path));
+          controller.close();
+        },
+      }),
+    run: ({ command }) => bash.exec(command),
+  };
+  const context = toolContext();
+  return {
+    ...context,
+    callId,
+    // SAFETY: The attachment reader uses only run and readFile from the session sandbox.
+    getSandbox: async () =>
+      (await sandbox) as Awaited<ReturnType<typeof context.getSandbox>>,
+  };
+};
 
 const create = async (
   value: JsonValue = input,
@@ -509,7 +534,7 @@ describe("page draft creation", () => {
       });
       f.fetch.mockClear();
       const replay = await create(pageInput);
-      expect(replay).toEqual({ ...first, outcome: "existing" });
+      expect(replay).toEqual(first);
       expect(f.fetch).not.toHaveBeenCalled();
       const recovered = await create(
         { ...pageInput, resumeFrom: first.recoveryId },
@@ -761,10 +786,9 @@ describe("creating entries with binary attachments", () => {
     expect(f.uploads.size).toBe(1);
     f.fetch.mockClear();
     const reader = vi.fn();
-    expect(await create(fileInput, "binary", undefined, reader)).toEqual({
-      ...result,
-      outcome: "existing",
-    });
+    expect(await create(fileInput, "binary", undefined, reader)).toEqual(
+      result
+    );
     expect(f.fetch).not.toHaveBeenCalled();
     const resumed = await create(
       { ...fileInput, resumeFrom: result.recoveryId },
@@ -1711,16 +1735,16 @@ describe("asset-backed creation recovery", () => {
           const id = request.id ?? "";
           // SAFETY: request.body is the localized JSON fields payload built by executeContentfulAssetCreation.
           const { fields = {} } = request.body as Partial<CmaResource>;
-          f.entries.set(id, {
-            fields,
-            sys: {
-              contentType: link("author", "ContentType"),
-              id,
-              ...(existingState === "published"
-                ? { publishedVersion: 1, version: 2 }
-                : { version: 1 }),
-            },
-          });
+          const sys: CmaResource["sys"] = {
+            contentType: link("author", "ContentType"),
+            id,
+            version: 1,
+          };
+          if (existingState === "published") {
+            sys.publishedVersion = 1;
+            sys.version = 2;
+          }
+          f.entries.set(id, { fields, sys });
           return proceed();
         },
         1
@@ -1835,6 +1859,228 @@ describe("asset-backed creation recovery", () => {
       expect(f.entries.size).toBe(1);
     }
   );
+  it("recovers a staged-file asset created before processing when saved state is lost", async () => {
+    const f = cma();
+    f.failWhen(
+      (request) => request.action === "process",
+      new Error("Process killed"),
+      1
+    );
+    await createTool.execute(fileInput, stagedFileContext("call-1"));
+    const [assetId] = f.assets.keys();
+    expect(f.assets.get(assetId)?.sys.version).toBe(1);
+
+    testState.reset();
+    f.fetch.mockClear();
+    const replayed = await createTool.execute(
+      fileInput,
+      stagedFileContext("call-2")
+    );
+    expect(replayed).toMatchObject({
+      assets: [
+        {
+          assetId,
+          stage: "published",
+          upload: { id: "upload-1", status: "uploaded" },
+          version: 3,
+        },
+      ],
+      complete: true,
+      entry: { stage: "published", version: 2 },
+      error: null,
+      outcome: "created",
+    });
+    expect([f.assets.size, f.entries.size, f.uploads.size]).toEqual([1, 1, 2]);
+  });
+
+  it("completes concurrent identical staged-file creations with one asset and entry", async () => {
+    const f = cma();
+    const results = await Promise.all(
+      ["call-1", "call-2"].map((callId) =>
+        createTool.execute(fileInput, stagedFileContext(callId))
+      )
+    );
+    expect(results).toMatchObject([
+      { complete: true, error: null },
+      { complete: true, error: null },
+    ]);
+    expect(
+      results
+        .map((result) => ("outcome" in result ? result.outcome : null))
+        .toSorted()
+    ).toEqual(["created", "existing"]);
+    expect([f.assets.size, f.entries.size]).toEqual([1, 1]);
+  });
+
+  it.each([
+    [
+      "has an edited title",
+      (asset: CmaResource) => {
+        asset.fields.title = { "en-US": "Edited externally" };
+      },
+      "metadata",
+    ],
+    [
+      "was edited without processing",
+      (asset: CmaResource) => {
+        asset.sys.version = 2;
+      },
+      "changed outside",
+    ],
+    [
+      "links an unknown upload",
+      (asset: CmaResource) => {
+        asset.fields.file = {
+          "en-US": {
+            contentType: "image/png",
+            fileName: "headshot.png",
+            uploadFrom: link("upload-unknown", "Upload"),
+          },
+        };
+      },
+      "404",
+    ],
+  ] as const)(
+    "refuses a staged-file asset at the reserved ID that %s",
+    async (_case, mutate, message) => {
+      const f = cma();
+      f.failWhen(
+        (request) => request.action === "process",
+        new Error("Process killed"),
+        1
+      );
+      await createTool.execute(fileInput, stagedFileContext("call-1"));
+      const [existing] = f.assets.values();
+      mutate(existing);
+
+      testState.reset();
+      f.fetch.mockClear();
+      const replayed = await createTool.execute(
+        fileInput,
+        stagedFileContext("call-2")
+      );
+      expect(replayed).toMatchObject({
+        complete: false,
+        entry: { stage: "notAttempted", version: null },
+        outcome: null,
+      });
+      expect("error" in replayed && replayed.error).toContain(message);
+      expect(
+        f.writes().filter((request) => request.action === "process")
+      ).toHaveLength(0);
+      expect([f.assets.size, f.entries.size]).toEqual([1, 0]);
+    }
+  );
+
+  it.each([
+    ["processed", isAssetPublish, 1, "created"],
+    ["published", isEntryCreate, 0, "created"],
+  ] as const)(
+    "resumes a saved creating asset that a lost attempt already %s",
+    async (_case, crashAt, assetPublishes, outcome) => {
+      const f = cma();
+      f.failWhen(crashAt, new Error("Process killed"), 1);
+      await createTool.execute(input, { ...toolContext(), callId: "call-1" });
+      testState.reset();
+      f.failWhen(isAssetCreate, new Error("Connection reset"), 1);
+      const interrupted = await createTool.execute(input, {
+        ...toolContext(),
+        callId: "call-2",
+      });
+      expect(interrupted).toMatchObject({
+        assets: [{ stage: "creating", version: null }],
+        complete: false,
+      });
+
+      f.fetch.mockClear();
+      const resumed = await createTool.execute(
+        {
+          ...input,
+          resumeFrom: "recoveryId" in interrupted ? interrupted.recoveryId : "",
+        },
+        { ...toolContext(), callId: "call-3" }
+      );
+      expect(resumed).toMatchObject({
+        assets: [{ stage: "published", version: 3 }],
+        complete: true,
+        error: null,
+        outcome,
+      });
+      expect(f.writes().filter(isAssetPublish)).toHaveLength(assetPublishes);
+      expect([f.assets.size, f.entries.size]).toEqual([1, 1]);
+    }
+  );
+
+  it.each([
+    [
+      "an already-published entry",
+      () => undefined,
+      {
+        complete: true,
+        entry: { stage: "published", version: 2 },
+        error: null,
+        outcome: "existing",
+      },
+    ],
+    [
+      "an entry edited after publication",
+      (entry: CmaResource) => {
+        entry.sys.version = 3;
+      },
+      {
+        complete: false,
+        entry: { stage: "creating", version: null },
+        error: expect.stringContaining("unexpected publication state"),
+        outcome: null,
+      },
+    ],
+  ] as const)(
+    "resumes a saved creating entry by reading %s",
+    async (_case, mutate, expected) => {
+      const f = cma();
+      await createTool.execute(input, { ...toolContext(), callId: "call-1" });
+      testState.reset();
+      f.failWhen(isEntryCreate, new Error("Connection reset"), 1);
+      const interrupted = await createTool.execute(input, {
+        ...toolContext(),
+        callId: "call-2",
+      });
+      expect(interrupted).toMatchObject({
+        complete: false,
+        entry: { stage: "creating", version: null },
+      });
+      const [entry] = f.entries.values();
+      mutate(entry);
+
+      f.fetch.mockClear();
+      const resumed = await createTool.execute(
+        {
+          ...input,
+          resumeFrom: "recoveryId" in interrupted ? interrupted.recoveryId : "",
+        },
+        { ...toolContext(), callId: "call-3" }
+      );
+      expect(resumed).toMatchObject(expected);
+      expect(f.writes()).toHaveLength(0);
+      expect(f.entries.size).toBe(1);
+    }
+  );
+
+  it("reports no outcome when the operation fails before writing the entry", async () => {
+    const f = cma();
+    f.failWhen(isAssetPublish, 422, 1);
+    const result = await createTool.execute(input, {
+      ...toolContext(),
+      callId: "call-1",
+    });
+    expect(result).toMatchObject({
+      complete: false,
+      entry: { stage: "notAttempted", version: null },
+      outcome: null,
+    });
+    expect("error" in result && result.error).toContain("422");
+    expect(f.entries.size).toBe(0);
+  });
 });
 
 beforeEach(installTestState);
