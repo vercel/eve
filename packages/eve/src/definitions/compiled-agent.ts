@@ -26,6 +26,7 @@ import {
 } from "./compiled-stack.js";
 import { connectionLayer } from "./connections.js";
 import { defaultEveHarness } from "#execution/default-harness.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { stackOf, type HarnessLayer } from "./harness/stack.js";
 import { hookLayer } from "./hooks.js";
 import { dynamicInstructionsLayer } from "./instructions.js";
@@ -180,14 +181,14 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
   const agent = bundle.resolvedAgent;
   const model = await loadDynamicModelLayer(bundle);
   const staticModel = staticModelLayer(bundle);
-  const agentHarness = agent.config?.experimental?.harness;
+  const compaction = agent.config?.experimental?.compaction;
   const harness = stackOf(
     [
-      ...(agentHarness === undefined
+      ...(compaction === undefined
         ? []
         : [
             {
-              harness: agentHarness,
+              harness: defineHarness({ compact: compaction }),
               label: agent.config?.source?.logicalPath ?? "agent.ts",
             },
           ]),

@@ -60,16 +60,6 @@ const missingFinalOutput = defineModelRetryLayer(
   (ctx) => ctx.continuations < MAX_MISSING_FINAL_OUTPUT_RETRIES,
 );
 
-/**
- * eve's default harness: model-call resilience (`eve/compact-on-overflow`, `eve/degrade-images`,
- * `eve/max-output-tokens`, `eve/unsupported-provider-tools`, `eve/empty-response`, `eve/retry`),
- * turn continuations (`eve/length-continuation`, `eve/missing-final-output`), default compaction
- * (`eve/compaction`), and answer admission (`eve/text-answers`, `eve/stale-answers`). The session
- * usage limit runs below every harness, so no layer can lift it.
- *
- * Composed underneath any user harness unless `extends: false` is set. Individual named layers can
- * be replaced in place via `defineHarness({ name, ... })` or removed via `disable: [...]`.
- */
 export const defaultEveHarness: Harness = defineHarness({
   use: [
     ...defaultRecoveryLayers,

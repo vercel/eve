@@ -21,7 +21,7 @@ export type DefaultCompactionOptions = TextCompactionOptions;
  *
  * ```ts
  * experimental: {
- *   harness: defineHarness({ compact: defaultCompaction({ threshold: 0.8 }) }),
+ *   compaction: defaultCompaction({ threshold: 0.8 }),
  * },
  * ```
  */

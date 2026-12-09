@@ -80,8 +80,7 @@ export interface CompactionContext {
 export type Below<T> = () => Promise<T>;
 
 /**
- * A compaction strategy, set as a harness `compact` stage: `defineHarness({ compact })` from
- * `eve/experimental/harness`, on `experimental.harness`. eve asks it once before
+ * A compaction strategy, set on an agent as `experimental.compaction`. eve asks it once before
  * every model call (a retry after an empty response or a context-overflow error included) and
  * when a client calls `session.compact()`. It decides from `ctx` whether the history is due and
  * returns the history to keep, or `undefined` to keep it as it is. `below()` runs eve's built-in
@@ -96,6 +95,13 @@ export type CompactionStrategy = (
   | Promise<readonly StoredHistoryMessage[] | undefined>
   | readonly StoredHistoryMessage[]
   | undefined;
+
+export function compactionStrategy(value: unknown, field: string): CompactionStrategy {
+  if (typeof value !== "function") {
+    throw new Error(`"${field}" must be a compaction strategy: a function.`);
+  }
+  return value as CompactionStrategy;
+}
 
 export interface NativeCompaction {
   compact(
