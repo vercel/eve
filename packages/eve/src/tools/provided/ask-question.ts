@@ -16,7 +16,7 @@ export const ASK_QUESTION_TOOL_DESCRIPTION = [
   '- For a decision, offer 2-3 mutually exclusive options. Put the option you recommend first and end its label with "(Recommended)".',
   '- Do not add an "Other" option; the user can always type their own answer.',
   "- The result's `answer` is the chosen option's label or the user's own words.",
-  "- The result's `responder` is the person who answered. Check that they may answer this question before acting on the answer.",
+  "- The result's `responder` is the person who answered. Check that they may answer this question before acting on the answer. If `responder` is missing, the person who answered isn't signed in.",
   "- If the question stopped early because a new message arrived, respond to that message instead.",
   '- If the status is "unavailable", no one can answer in this session; continue with your best judgment and state the assumption you made.',
 ].join("\n");
