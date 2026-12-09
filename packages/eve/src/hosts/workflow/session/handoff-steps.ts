@@ -42,7 +42,7 @@ import {
   resolvePersistedSandboxSessionState,
 } from "#sandbox/state.js";
 import { sessionAgent } from "#definitions/agent.js";
-import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
+import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
 import { traceSessionHandover } from "#hosts/workflow/session/handover-tracing.js";
 import { readSessionStreamTailIndex } from "#execution/session-event-stream.js";
 import { stopRuns } from "#execution/stop-runs.js";

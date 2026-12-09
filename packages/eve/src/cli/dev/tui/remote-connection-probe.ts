@@ -7,7 +7,7 @@ import {
 import {
   formatAgentInfoForbiddenMessage,
   isAgentInfoForbidden,
-} from "#shared/agent-info-access.js";
+} from "#client/agent-info-access.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 

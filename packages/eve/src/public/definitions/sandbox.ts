@@ -1,4 +1,4 @@
-import type { SandboxSelector } from "#shared/sandbox-environment.js";
+import type { SandboxSelector } from "#context/sandbox-environment.js";
 
 export type {
   SandboxCommandResult,
@@ -21,7 +21,7 @@ export type {
   SandboxEnvironment,
   SandboxSelector,
   SandboxSelectorContext,
-} from "#shared/sandbox-environment.js";
+} from "#context/sandbox-environment.js";
 
 const SELECTOR = Symbol.for("eve.sandbox-selector");
 const PARENT = Symbol.for("eve.sandbox-parent-definition");

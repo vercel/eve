@@ -47,7 +47,7 @@ import {
 import {
   getSandboxEnvironmentRuntime,
   runWithSandboxConstructorRuntime,
-} from "#shared/sandbox-environment.js";
+} from "#context/sandbox-environment.js";
 import { isSandboxPreparedArtifact, type SandboxDeleteOptions } from "#shared/sandbox-provider.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";

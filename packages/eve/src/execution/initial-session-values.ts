@@ -4,7 +4,7 @@ import { createSession, projectToDurableSession } from "#execution/session.js";
 import { withPendingHistory } from "#execution/session/pending-history.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { JsonObject } from "#shared/json.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 
 export interface InitialSessionValues {
   readonly history: HarnessModelMessage[];

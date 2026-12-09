@@ -10,7 +10,7 @@ import type {
   DockerSandboxSession,
 } from "#public/sandbox/docker-sandbox.js";
 import { defineSandboxProvider, type SandboxProvider } from "#public/sandbox/provider.js";
-import type { SandboxEnvironment } from "#shared/sandbox-environment.js";
+import type { SandboxEnvironment } from "#context/sandbox-environment.js";
 
 export type {
   DockerSandboxEnvironmentOptions,

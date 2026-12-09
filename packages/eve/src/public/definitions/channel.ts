@@ -74,7 +74,7 @@ export type {
   ConversationSpaceContext,
   ConversationSpaceType,
   ConversationSpaceVisibility,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 export type {
   SessionReplyOptions,
   SessionRespondOptions,

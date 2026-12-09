@@ -13,4 +13,4 @@ export type {
   ConversationSpace,
   ConversationSpaceType,
   ConversationSpaceVisibility,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";

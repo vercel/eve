@@ -300,7 +300,7 @@ function normalizeAgentModelOptions(
 import {
   normalizeAgentPromptCache,
   normalizeInstructionsDefinition,
-} from "#shared/authored-guards.js";
+} from "#internal/authored-guards.js";
 
 export { normalizeAgentPromptCache, normalizeInstructionsDefinition };
 

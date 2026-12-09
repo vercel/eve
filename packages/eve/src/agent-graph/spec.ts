@@ -22,7 +22,7 @@ import type { RemoteAgentDefinition } from "#public/definitions/remote-agent.js"
 import type { SkillDefinition } from "#public/definitions/skill.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { AgentToolExposure } from "#shared/agent-definition.js";
-import type { SandboxEnvironment, SandboxSelector } from "#shared/sandbox-environment.js";
+import type { SandboxEnvironment, SandboxSelector } from "#context/sandbox-environment.js";
 import type { WorkflowToolDefinition } from "#tools/workflow-definition.js";
 
 export type AgentInstructionSpec =

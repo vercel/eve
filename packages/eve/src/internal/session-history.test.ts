@@ -4,7 +4,7 @@ import {
   InvalidSessionHistoryError,
   toImportedHistoryMessages,
   validateSessionHistory,
-} from "#shared/session-history.js";
+} from "#internal/session-history.js";
 
 describe("validateSessionHistory", () => {
   it("normalizes shorthand text entries and accepts empty history", () => {

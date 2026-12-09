@@ -7,7 +7,7 @@ import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
 import { createWorkspacePromptSection } from "#runtime/workspace/spec.js";
 import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
-import { normalizeInstructionsDefinition } from "#shared/authored-guards.js";
+import { normalizeInstructionsDefinition } from "#internal/authored-guards.js";
 import { isBrandedInstructionsEntry } from "#shared/instructions-definition.js";
 import {
   authoredEvaluate,

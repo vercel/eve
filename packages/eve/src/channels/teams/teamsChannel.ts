@@ -1,4 +1,4 @@
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 import type { TeamsChannelCredentials } from "#channels/teams/credentials.js";
 export type { TeamsChannelCredentials } from "#channels/teams/credentials.js";
 import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";

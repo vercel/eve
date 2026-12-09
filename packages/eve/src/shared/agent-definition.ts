@@ -4,11 +4,8 @@ import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { DefinedModel } from "#models/definition.js";
-import {
-  isDynamicSentinel,
-  type DynamicModelContext,
-  type DynamicSentinel,
-} from "#dynamic/definition.js";
+import type { DynamicModelContext, DynamicSentinel } from "#dynamic/definition.js";
+import { hasDynamicSentinel } from "#shared/dynamic-sentinel.js";
 
 /**
  * Optional overrides that eve forwards to the AI SDK model runtime call for
@@ -128,7 +125,7 @@ export type PublicAgentDynamicModelDefinition = DynamicSentinel<
 export function isDynamicModelDefinition(
   value: unknown,
 ): value is PublicAgentDynamicModelDefinition {
-  return isDynamicSentinel(value);
+  return hasDynamicSentinel(value);
 }
 
 /**

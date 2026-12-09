@@ -27,7 +27,7 @@ import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import type { SlackHitlRoute } from "#channels/slack/hitl.js";
 import type { SessionContext } from "#public/definitions/callback-context.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 import type { ChannelContinuationOps } from "#public/definitions/channel.js";
 
 import { maxBytesOf } from "#internal/attachments/limited-read.js";
@@ -145,7 +145,7 @@ import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-
 import type {
   ConversationSpaceType,
   ConversationSpaceVisibility,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 import { slackConversationSpace } from "#channels/slack/space.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { markEventHandled } from "./utils.js";

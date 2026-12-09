@@ -13,7 +13,7 @@ import {
   ConversationContextKey,
   resolveConversationContext,
   type ConversationContext,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 import {
   formatTraceContentCeiling,
   readForwardedTraceAssertion,

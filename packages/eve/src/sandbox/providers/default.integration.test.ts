@@ -18,7 +18,10 @@ import { writeSandboxPreparedArtifactsManifest } from "#runtime/sandbox/prepared
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { DefaultSandbox, type DefaultSandboxSession } from "#sandbox/providers/default.js";
 import type { SandboxState } from "#sandbox/state.js";
-import { getSandboxEnvironmentRuntime, type SandboxSelector } from "#shared/sandbox-environment.js";
+import {
+  getSandboxEnvironmentRuntime,
+  type SandboxSelector,
+} from "#context/sandbox-environment.js";
 
 vi.mock("#sandbox/runtime/bindings/local.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#sandbox/runtime/bindings/local.js")>()),

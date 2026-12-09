@@ -8,12 +8,12 @@ import type { AppType, ConfigEnv, Plugin, UserConfig } from "vite";
 
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import type { VercelServicesConfig } from "#internal/vercel/vercel-services-config.js";
-import { resolveSharedEveDevServer } from "#shared/framework-eve-server.js";
+import { resolveSharedEveDevServer } from "#framework/eve-server.js";
 
 import { createEveVitePlugin } from "./vite-eve-plugin.js";
 
-vi.mock("#shared/framework-eve-server.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#shared/framework-eve-server.js")>()),
+vi.mock("#framework/eve-server.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#framework/eve-server.js")>()),
   resolveSharedEveDevServer: vi.fn(async () => ({ origin: "http://127.0.0.1:49152" })),
 }));
 

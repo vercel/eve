@@ -1,5 +1,5 @@
 import type { MemoryScopeContext } from "#public/memory/index.js";
-import { principalScope } from "#shared/principal-scope.js";
+import { principalScope } from "#context/principal-scope.js";
 
 /**
  * A memory scope that gives each signed-in caller separate memory. It turns memory off for

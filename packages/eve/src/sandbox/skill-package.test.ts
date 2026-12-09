@@ -6,7 +6,7 @@ import {
   removeSkillPackageFromSandbox,
   writeSkillPackagesToSandbox,
   writeSkillPackageToSandbox,
-} from "#shared/skill-package.js";
+} from "#sandbox/skill-package.js";
 
 const HOME_PROBE_COMMAND = `printf '%s\\n' "$HOME"`;
 

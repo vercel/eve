@@ -17,7 +17,7 @@ import { ownerReference } from "#execution/agent-sessions/owner.js";
 import { resolveSessionAgent } from "#runtime/sessions/runtime-context-keys.js";
 import { runtimeNodeId, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import { withModelCall } from "#runtime/connections/identity-hold.js";
-import type { SandboxEnvironmentIdentity } from "#shared/sandbox-environment.js";
+import type { SandboxEnvironmentIdentity } from "#context/sandbox-environment.js";
 import type { SandboxAccess } from "#sandbox/state.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { isAuthorizationSignal, PendingAuthorizationResultKey } from "#harness/authorization.js";

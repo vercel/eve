@@ -20,7 +20,7 @@ import { otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
 import type { RegisteredOtelPipeline } from "#tracing/eve/otel-registration.js";
 import { registerOtel } from "#tracing/eve/otel-registration.js";
 import { eveOutputMapping } from "#tracing/eve/profile.js";
-import { readConversationId } from "#shared/conversation-identity.js";
+import { readConversationId } from "#context/conversation-identity.js";
 
 const log = createLogger("tracing.install-instrumentation-runtime");
 

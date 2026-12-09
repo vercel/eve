@@ -115,7 +115,7 @@ import type {
   ToolFilterDefinition,
 } from "#shared/connection-types.js";
 import { toErrorMessage } from "#shared/errors.js";
-import { getBoundSandboxEnvironment, isSandboxEnvironment } from "#shared/sandbox-environment.js";
+import { getBoundSandboxEnvironment, isSandboxEnvironment } from "#context/sandbox-environment.js";
 import {
   isScheduleCollectionDefinition,
   stampScheduleCollectionSource,

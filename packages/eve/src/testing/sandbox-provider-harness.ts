@@ -16,7 +16,7 @@ import type {
 import {
   getSandboxEnvironmentRuntime,
   type SandboxEnvironmentIdentity,
-} from "#shared/sandbox-environment.js";
+} from "#context/sandbox-environment.js";
 import { resolveRecordedSandboxProvider } from "#sandbox/state.js";
 import type { SandboxProviderResourceFile } from "#shared/sandbox-provider.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";

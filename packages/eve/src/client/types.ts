@@ -57,7 +57,7 @@ export type ClientAuth =
   | { readonly bearer: TokenValue }
   | { readonly vercelOidc: { readonly token: TokenValue } };
 
-export const VERCEL_TRUSTED_OIDC_IDP_TOKEN_HEADER = "x-vercel-trusted-oidc-idp-token";
+export { VERCEL_TRUSTED_OIDC_IDP_TOKEN_HEADER } from "#shared/vercel-oidc-header.js";
 
 /** Redirect modes supported by the configured fetch implementation. */
 export type ClientRedirectPolicy = NonNullable<RequestInit["redirect"]>;

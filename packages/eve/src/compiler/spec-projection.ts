@@ -46,7 +46,7 @@ import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { readExtensionSourceRoot, readMountedExtensionConfig } from "#shared/extension-source.js";
 import { INSTRUCTIONS_BRAND } from "#shared/instructions-definition.js";
 import type { JsonObject } from "#shared/json.js";
-import { isSandboxEnvironment } from "#shared/sandbox-environment.js";
+import { isSandboxEnvironment } from "#context/sandbox-environment.js";
 import { SKILL_BRAND } from "#shared/skill-definition.js";
 
 export interface SpecExtraModule {

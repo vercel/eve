@@ -8,7 +8,7 @@ export {
   type SessionHistoryToolPart,
   type SessionHistoryUserMessage,
   type SessionHistoryUserPart,
-} from "#shared/session-history.js";
+} from "#internal/session-history.js";
 export {
   defineChannel,
   disableRoute,

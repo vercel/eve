@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
-import { addEveVercelServices } from "./framework-eve-integration.js";
+import { addEveVercelServices } from "./eve-integration.js";
 
 const createTemporaryDirectory = useTemporaryDirectories();
 

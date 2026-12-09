@@ -1,5 +1,8 @@
 import { CHANNEL_AUDIENCES, type ChannelAudience } from "#shared/channel-audience.js";
-import type { ConversationContext, ConversationEnvironment } from "#shared/conversation-context.js";
+import type {
+  ConversationContext,
+  ConversationEnvironment,
+} from "#context/conversation-context.js";
 
 export type InstrumentationDecision =
   | { readonly action: "drop" }

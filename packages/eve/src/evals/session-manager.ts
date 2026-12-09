@@ -12,7 +12,7 @@ import { cleanupEvalSessions } from "#evals/session-cleanup.js";
 import type { EveEvalSessionOptions, EveEvalSessionResult } from "#evals/types.js";
 import { createEveSessionStubsRoutePath, EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import { isObject, readNonEmptyString } from "#shared/guards.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 
 const log = createLogger("eve.evals");
 

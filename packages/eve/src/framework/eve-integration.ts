@@ -19,7 +19,7 @@ import {
   resolveSharedEveDevServer,
   type EveFrameworkHost,
   type EveProcessHandle,
-} from "#shared/framework-eve-server.js";
+} from "#framework/eve-server.js";
 import { resolveEveBinaryPath } from "#shared/resolve-eve-binary.js";
 import { readOptionalFile } from "#shared/read-optional-file.js";
 import { findClosestLinkedVercelDirectory } from "#shared/vercel-output-directory.js";

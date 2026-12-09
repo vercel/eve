@@ -25,7 +25,7 @@ import { steeredModelCall, turnSteeredMessage } from "#runtime/connections/ident
 import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
 import type { ResolvedMemoryDefinition } from "#runtime/types.js";
-import { trackPrincipalScope } from "#shared/principal-scope.js";
+import { trackPrincipalScope } from "#context/principal-scope.js";
 import {
   createMemoryScope,
   type NormalizedMemoryRecallMessage,

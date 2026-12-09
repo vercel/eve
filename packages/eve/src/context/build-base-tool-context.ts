@@ -1,7 +1,7 @@
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import type { SessionContext } from "#context/session-context.js";
 import { resolvedCoreHost } from "#execution/core-host.js";
-import type { SandboxEnvironment } from "#shared/sandbox-environment.js";
+import type { SandboxEnvironment } from "#context/sandbox-environment.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 
 type BaseToolContext = SessionContext & {

@@ -4,7 +4,7 @@ import type { HarnessModelMessage } from "#harness/messages.js";
 import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { skillTarget } from "#shared/action-request-name.js";
 import { isObject } from "#shared/guards.js";
-import { MODEL_SKILL_ROOT } from "#shared/skill-paths.js";
+import { MODEL_SKILL_ROOT } from "#sandbox/skill-paths.js";
 
 export interface AvailableSkillDescription {
   readonly description: string;

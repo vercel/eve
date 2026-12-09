@@ -10,7 +10,7 @@ import {
   applyLiveDeliveryAudienceCeiling,
   resolveForwardedTraceSeed,
 } from "#shared/trace-policy.js";
-import type { ConversationEnvironment } from "#shared/conversation-context.js";
+import type { ConversationEnvironment } from "#context/conversation-context.js";
 import type { AgentTraceStateStore } from "#tracing/eve/agent-trace-state.js";
 import { withChannelAudience } from "#tracing/eve/channel-audience-context.js";
 import { eveTurnIdentity } from "#tracing/eve/operation-input.js";

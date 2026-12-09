@@ -21,8 +21,8 @@ import {
   resolveEveAgentDevServer,
   resolveEveAgents,
   type EveFrameworkAgent,
-} from "#shared/framework-eve-integration.js";
-import { resolveDevServerTimeout, type EveFrameworkHost } from "#shared/framework-eve-server.js";
+} from "#framework/eve-integration.js";
+import { resolveDevServerTimeout, type EveFrameworkHost } from "#framework/eve-server.js";
 import { readOptionalFile } from "#shared/read-optional-file.js";
 
 const spawnedDevServers = new Map<string, ChildProcess>();

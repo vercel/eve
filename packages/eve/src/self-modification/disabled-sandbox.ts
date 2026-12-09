@@ -1,6 +1,6 @@
 import { defineSandbox } from "#public/definitions/sandbox.js";
 import { defineSandboxProvider } from "#public/sandbox/provider.js";
-import { bindSandboxEnvironment, type SandboxSelector } from "#shared/sandbox-environment.js";
+import { bindSandboxEnvironment, type SandboxSelector } from "#context/sandbox-environment.js";
 
 const unavailable = async (): Promise<never> => {
   throw new Error("Self-modification sandbox is disabled in this environment.");

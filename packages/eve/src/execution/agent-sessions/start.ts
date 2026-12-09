@@ -13,7 +13,7 @@ import type { JsonObject } from "#shared/json.js";
 import type { SubagentParentContext } from "#subagents/invocation.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import { buildSubagentRunInput } from "#subagents/tool.js";
-import { resolveConversationId } from "#shared/conversation-identity.js";
+import { resolveConversationId } from "#context/conversation-identity.js";
 import { stubToolPath } from "#tool-stubs/target.js";
 
 export type AgentSessionAddress =

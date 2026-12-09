@@ -1,6 +1,7 @@
 import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
 
-import { type TokenValue, VERCEL_TRUSTED_OIDC_IDP_TOKEN_HEADER } from "#client/types.js";
+import type { TokenValue } from "#client/types.js";
+import { VERCEL_TRUSTED_OIDC_IDP_TOKEN_HEADER } from "#shared/vercel-oidc-header.js";
 
 /**
  * Outbound request auth hook for remote agent dispatch. Runs once per

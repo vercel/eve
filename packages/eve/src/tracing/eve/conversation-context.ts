@@ -1,6 +1,6 @@
 import { createContextKey, type Context } from "#compiled/@opentelemetry/api/index.js";
 import { readBaggageMember, replaceBaggageMember } from "#protocol/baggage.js";
-import { readConversationId, resolveConversationId } from "#shared/conversation-identity.js";
+import { readConversationId, resolveConversationId } from "#context/conversation-identity.js";
 
 const BAGGAGE_KEY = "eve.conversation.id";
 const CONVERSATION_KEY = createContextKey("eve.trace.conversation.id");

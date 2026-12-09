@@ -13,8 +13,8 @@ import {
   readEveBaseUrlOrigin,
   resolveEveAgentDevServer,
   resolveEveAgents,
-} from "#shared/framework-eve-integration.js";
-import { resolveDevServerTimeout, type EveFrameworkHost } from "#shared/framework-eve-server.js";
+} from "#framework/eve-integration.js";
+import { resolveDevServerTimeout, type EveFrameworkHost } from "#framework/eve-server.js";
 
 import { resolveProductionTarget } from "./production-origin.js";
 

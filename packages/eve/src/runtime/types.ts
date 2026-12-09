@@ -48,7 +48,7 @@ import type {
 } from "#runtime/agent/bootstrap.js";
 import type { InternalToolDefinitionWithExecuteFn } from "#tools/definition.js";
 import type { CompiledToolBehavior } from "#tools/behavior.js";
-import type { SandboxEnvironmentIdentity, SandboxSelector } from "#shared/sandbox-environment.js";
+import type { SandboxEnvironmentIdentity, SandboxSelector } from "#context/sandbox-environment.js";
 import type { ToolSchema } from "#tools/schema.js";
 import type { AgentSourceOwner } from "#compiler/source-graph.js";
 import type { DynamicSchedulesDefinition } from "#public/schedules/subscription.js";

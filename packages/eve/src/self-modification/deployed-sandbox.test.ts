@@ -4,7 +4,7 @@ import { createSandboxEnvironmentHarness } from "#testing/sandbox-provider-harne
 import {
   getBoundSandboxEnvironment,
   type SandboxSelectorContext,
-} from "#shared/sandbox-environment.js";
+} from "#context/sandbox-environment.js";
 
 import type { DeployedSelfModificationConfig } from "./remote/config.js";
 import { defineDeployedSelfModificationSandbox } from "./deployed-sandbox.js";

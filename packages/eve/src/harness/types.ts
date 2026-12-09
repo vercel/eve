@@ -18,7 +18,7 @@ import type { SessionUsageLimit } from "#shared/agent-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { InstrumentationStepScope, SessionInstrumentation } from "#instrumentation/runtime.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 
 export type SessionStateMap = Readonly<Record<string, unknown>>;
 

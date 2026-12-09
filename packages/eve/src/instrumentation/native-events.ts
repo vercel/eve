@@ -32,7 +32,7 @@ import { instrumentationPrincipal } from "#instrumentation/principal-summary.js"
 import type { HandleEventFn } from "#harness/types.js";
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
-import type { ConversationEnvironment } from "#shared/conversation-context.js";
+import type { ConversationEnvironment } from "#context/conversation-context.js";
 import { shouldCaptureInstrumentationContent } from "#shared/trace-policy.js";
 import { authorizationReasonCode } from "#tracing/eve/connection-authorization.js";
 

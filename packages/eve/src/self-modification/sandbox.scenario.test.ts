@@ -10,7 +10,7 @@ import {
   getBoundSandboxEnvironment,
   runWithSandboxConstructorRuntime,
   type SandboxSelectorContext,
-} from "#shared/sandbox-environment.js";
+} from "#context/sandbox-environment.js";
 
 import { defineSelfModificationSandbox } from "./sandbox.js";
 
