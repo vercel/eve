@@ -1,5 +1,5 @@
-import type { RgbColor, TerminalKey } from "../key-stream.js";
-import type { Theme } from "../theme.js";
+import type { RgbColor, TerminalKey } from "../terminal/key-stream.js";
+import type { Theme } from "../terminal/theme.js";
 import type { TraceStore, TraceStoreEntry } from "./trace-store.js";
 import { createTraceStore } from "./trace-store.js";
 import { conversationItemLineCount } from "./trace-conversation.js";

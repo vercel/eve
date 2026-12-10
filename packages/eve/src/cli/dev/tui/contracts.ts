@@ -1,13 +1,13 @@
 import type { AgentInfoResult } from "#client/index.js";
 import type { ModelAccessChange } from "#shared/model-connection.js";
 
-import type { AgentTUIConversationView } from "./conversation-view.js";
-import type { PromptCommand, PromptCommandSpec } from "./prompt-commands.js";
-import type { RemoteConnectionSnapshot } from "./remote-connection-types.js";
-import type { SetupFlowRenderer } from "./setup-flow.js";
+import type { AgentTUIConversationView } from "./transcript/conversation-view.js";
+import type { PromptCommand, PromptCommandSpec } from "./composer/prompt-commands.js";
+import type { RemoteConnectionSnapshot } from "./session/remote-connection-types.js";
+import type { SetupFlowRenderer } from "./setup/setup-flow.js";
 import type { TraceViewerRenderer } from "./traces/trace-viewer-session.js";
 import type { LogDisplayMode } from "./types.js";
-import type { VercelStatusSnapshot, VercelStatusEffect } from "./vercel-status.js";
+import type { VercelStatusSnapshot, VercelStatusEffect } from "./session/vercel-status.js";
 
 export type TerminalInput = {
   isTTY?: boolean;

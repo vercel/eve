@@ -6,8 +6,8 @@ import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-
 import type { SessionHandle } from "#shared/session.js";
 
 import type { CommandLifecycle } from "../../shutdown.js";
-import type { AgentTUIConversationView } from "./conversation-view.js";
-import { interruptedError } from "./errors.js";
+import type { AgentTUIConversationView } from "./transcript/conversation-view.js";
+import { interruptedError } from "./session/errors.js";
 import { EveTUIRunner, type AgentTUIAgentHeader, type AgentTUIRenderer } from "./runner.js";
 import { TerminalRenderer } from "./terminal-renderer.js";
 import { createStubSessionHandle, replyEvents } from "#testing/tui/stub-session.js";

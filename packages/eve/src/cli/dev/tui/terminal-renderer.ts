@@ -2,11 +2,11 @@ import { eveVersionTag } from "#cli/banner.js";
 import { clipVisible, stripTerminalControls } from "#shared/terminal-text.js";
 
 import type { DevDiagnostics } from "../diagnostics.js";
-import { buildAgentHeader } from "./agent-header.js";
-import { BlockStream } from "./block-stream.js";
-import type { Block, DisplayBlock } from "./block-types.js";
-import { leadsWithGap, renderBlockLines, type PreviousBlock } from "./blocks.js";
-import { copyTextToClipboard } from "./clipboard.js";
+import { buildAgentHeader } from "./session/agent-header.js";
+import { BlockStream } from "./transcript/block-stream.js";
+import type { Block, DisplayBlock } from "./transcript/block-types.js";
+import { leadsWithGap, renderBlockLines, type PreviousBlock } from "./transcript/blocks.js";
+import { copyTextToClipboard } from "./terminal/clipboard.js";
 import type {
   AgentTUIAgentHeader,
   AgentTUIInput,
@@ -21,22 +21,27 @@ import type {
   TerminalInput,
   TerminalOutput,
 } from "./contracts.js";
-import type { AgentTUIConversationView, TokenUsage } from "./conversation-view.js";
-import { interruptedError } from "./errors.js";
-import type { renderTransientDrawer } from "./flow-drawer.js";
-import { progressPulseGlyph, renderFooter, turnStatsBody, type StartupPhase } from "./footer.js";
+import type { AgentTUIConversationView, TokenUsage } from "./transcript/conversation-view.js";
+import { interruptedError } from "./session/errors.js";
+import type { renderTransientDrawer } from "./modals/flow-drawer.js";
+import {
+  progressPulseGlyph,
+  renderFooter,
+  turnStatsBody,
+  type StartupPhase,
+} from "./session/footer.js";
 import {
   runCommandPickerModal,
   runInfoPanelModal,
   runInputQuestionModal,
   runToolApprovalModal,
   type ModalContext,
-} from "./hitl-modals.js";
+} from "./modals/hitl-modals.js";
 import {
   BACKGROUND_COLOR_QUERY,
   stripPromptControlCharacters,
   type TerminalKey,
-} from "./key-stream.js";
+} from "./terminal/key-stream.js";
 import {
   deleteForward,
   EMPTY_LINE,
@@ -45,40 +50,43 @@ import {
   movePromptLine,
   PromptHistory,
   type LineState,
-} from "./line-editor.js";
-import { LogCapture } from "./log-capture.js";
-import { detectMarkdownRendering } from "./markdown.js";
-import { MessageQueue } from "./message-queue.js";
+} from "./terminal/line-editor.js";
+import { LogCapture } from "./session/log-capture.js";
+import { detectMarkdownRendering } from "./terminal/markdown.js";
+import { MessageQueue } from "./composer/message-queue.js";
 import {
   isPromptControlCommand,
   parsePromptCommand,
   PROMPT_COMMANDS,
   promptCommandSpec,
   type PromptCommandSpec,
-} from "./prompt-commands.js";
-import { initialPromptPlaceholder } from "./prompt-placeholder.js";
-import { inputContextLabel } from "./question-panel.js";
-import type { RemoteConnectionSnapshot } from "./remote-connection-types.js";
-import type { SetupFlowRenderer } from "./setup-flow.js";
-import { SetupFlowHost } from "./setup-flow-host.js";
-import { renderTaskPanelRows } from "./task-activity.js";
-import { TerminalHost } from "./terminal-host.js";
-import { createTheme, detectUnicode, type Theme } from "./theme.js";
+} from "./composer/prompt-commands.js";
+import { initialPromptPlaceholder } from "./composer/prompt-placeholder.js";
+import { inputContextLabel } from "./modals/question-panel.js";
+import type { RemoteConnectionSnapshot } from "./session/remote-connection-types.js";
+import type { SetupFlowRenderer } from "./setup/setup-flow.js";
+import { SetupFlowHost } from "./setup/setup-flow-host.js";
+import { renderTaskPanelRows } from "./transcript/task-activity.js";
+import { TerminalHost } from "./terminal/terminal-host.js";
+import { createTheme, detectUnicode, type Theme } from "./terminal/theme.js";
 import {
   TraceViewerSession,
   type TraceViewerOpenOptions,
   type TraceViewerRenderer,
 } from "./traces/trace-viewer-session.js";
-import { turnActivity, type TranscriptOptions } from "./transcript.js";
-import { TurnClock } from "./turn-clock.js";
-import { TypeaheadController, type ArgumentSuggestionProvider } from "./typeahead-controller.js";
+import { turnActivity, type TranscriptOptions } from "./transcript/transcript.js";
+import { TurnClock } from "./session/turn-clock.js";
+import {
+  TypeaheadController,
+  type ArgumentSuggestionProvider,
+} from "./composer/typeahead-controller.js";
 import type {
   AssistantResponseStatsMode,
   LogDisplayMode,
   SubagentDisplayMode,
   TerminalPartDisplayMode,
 } from "./types.js";
-import type { VercelStatusSnapshot } from "./vercel-status.js";
+import type { VercelStatusSnapshot } from "./session/vercel-status.js";
 
 export type { TerminalInput, TerminalOutput } from "./contracts.js";
 
