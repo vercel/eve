@@ -1,4 +1,4 @@
-import { waitFactsOf } from "#execution/step-session.js";
+import { waitFactsOf } from "#execution/core/step-session.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput, StepResult } from "#harness/types.js";

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { createCoreAgent } from "#embed/core-agent.js";
-import { runCoreStep } from "#execution/core-step.js";
+import { runCoreStep } from "#execution/core/core-step.js";
 import type { HarnessSession } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { openRequests } from "#protocol/session-projection/reader.js";

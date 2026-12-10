@@ -1,6 +1,6 @@
 import type { ToolResultPart } from "ai";
 
-import type { SessionStore, StepRuntime } from "#execution/step-session.js";
+import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
   endContinuation,

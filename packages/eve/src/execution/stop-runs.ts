@@ -2,7 +2,7 @@ import { WORKFLOW_CANCELLATION_SETTLE_MS } from "#execution/tools/workflow/cance
 import type { WorkflowToolRunControlMessage } from "#execution/tools/workflow/messages.js";
 import type { WorkflowToolRunAddress } from "#execution/tools/workflow/types.js";
 import { isRunTargetGone } from "#shared/run-errors.js";
-import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
+import { getBlockingWorkflowToolRuns } from "#execution/core/workflow-tool-runs.js";
 import { runtimeWait, storedProjection, turnPosition } from "#harness/session-machine/view.js";
 import type { SessionStateMap } from "#harness/types.js";
 import { cancelRoutedRun, resumeRoutedHook, routedRunLive } from "#execution/hosts.js";

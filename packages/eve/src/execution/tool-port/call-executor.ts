@@ -34,7 +34,7 @@ import {
   startContinuation,
   type ContinuationDriver,
   type ContinuationStartInput,
-} from "#execution/continuation-driver.js";
+} from "#execution/core/continuation-driver.js";
 import { isWorkflowTool } from "#execution/tasks/tool-entry-point.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";

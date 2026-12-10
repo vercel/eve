@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { readRunningWork, writeRunningWork } from "#execution/running-work.js";
+import { readRunningWork, writeRunningWork } from "#execution/core/running-work.js";
 
 const call = { callId: "call_1" };
 const task = { taskId: "task_1" };

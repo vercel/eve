@@ -25,7 +25,7 @@ import {
   type AgentLayers,
 } from "./compiled-stack.js";
 import { connectionLayer } from "./connections.js";
-import { defaultEveHarness } from "#execution/default-harness.js";
+import { defaultEveHarness } from "#execution/core/default-harness.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { stackOf, type HarnessLayer } from "#definitions/harness/stack.js";
 import { hookLayer } from "./hooks.js";

@@ -11,7 +11,7 @@ import {
 import {
   DefaultModelRetryLayer,
   type ModelRetryDefinition,
-} from "#execution/default-model-retry-layer.js";
+} from "#execution/core/default-model-retry-layer.js";
 import { enforceBudget, humanInputContext, parkBatch } from "#execution/hitl/intake.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
@@ -22,7 +22,7 @@ import {
   stepSourceOf,
   type SessionStore,
   type StepRuntime,
-} from "#execution/step-session.js";
+} from "#execution/core/step-session.js";
 import { executeCalls } from "#execution/tool-port/call-executor.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { isToolResultError } from "#harness/action-result-helpers.js";

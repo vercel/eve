@@ -8,7 +8,7 @@ import {
 } from "#execution/model-port/model-profile.js";
 import { resolveCallProviderOptions } from "#execution/model-port/provider-safety.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
-import type { SessionStore, StepRuntime } from "#execution/step-session.js";
+import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import type { JsonObject } from "#shared/json.js";

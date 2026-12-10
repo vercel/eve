@@ -11,7 +11,7 @@ import {
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
-import type { SessionStore, StepRuntime } from "#execution/step-session.js";
+import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { KernelConfig } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";

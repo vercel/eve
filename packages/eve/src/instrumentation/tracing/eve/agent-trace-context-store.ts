@@ -13,7 +13,7 @@ import type {
 } from "#instrumentation/tracing/eve/agent-trace-state.js";
 import { actionIdempotencyKey } from "#instrumentation/lifecycle.js";
 import type { SessionStateMap } from "#harness/types.js";
-import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
+import { getBlockingWorkflowToolRuns } from "#execution/core/workflow-tool-runs.js";
 
 import { createLogger } from "#context/logging.js";
 import type { InstrumentationDecision } from "#shared/trace-policy.js";

@@ -5,11 +5,11 @@ import { deserializeContext, serializeContext } from "#context/serialize.js";
 import { harnessContext } from "#definitions/harness/context.js";
 import { EMPTY_TOOLS } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
-import type { ContinuationDriver } from "#execution/continuation-driver.js";
+import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { withCoreHost, type HostPorts } from "#context/core-host.js";
-import { clearSession, createKernel } from "#execution/kernel-host.js";
-import { runSlice } from "#execution/model-call-batching.js";
-import { waitOf } from "#execution/step-session.js";
+import { clearSession, createKernel } from "#execution/core/kernel-host.js";
+import { runSlice } from "#execution/core/model-call-batching.js";
+import { waitOf } from "#execution/core/step-session.js";
 import { withToolStartCheckpoint } from "#execution/tool-port/call-executor.js";
 import { createUserMessage, normalizeMessage, userContentOf } from "#harness/messages.js";
 import {

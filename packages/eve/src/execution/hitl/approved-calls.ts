@@ -3,7 +3,7 @@ import type { ModelMessage, TelemetryOptions } from "ai";
 
 import type { SessionAuthContext } from "#shared/session-types.js";
 
-import type { ContinuationDriver } from "#execution/continuation-driver.js";
+import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import {
   executeCalls,
   type CallBatch,

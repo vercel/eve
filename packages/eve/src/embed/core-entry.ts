@@ -43,12 +43,12 @@ export {
   type CoreControl,
   type CoreStepInput,
   type CoreStepResult,
-} from "#execution/core-step.js";
+} from "#execution/core/core-step.js";
 export {
   type ContinuationDriver,
   type ContinuationStartInput,
-} from "#execution/continuation-driver.js";
-export { defaultEveHarness } from "#execution/default-harness.js";
+} from "#execution/core/continuation-driver.js";
+export { defaultEveHarness } from "#execution/core/default-harness.js";
 export { defineState, type StateHandle } from "#definitions/authoring/state.js";
 export {
   defineHarness,

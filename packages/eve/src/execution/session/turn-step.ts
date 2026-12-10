@@ -128,7 +128,7 @@ import {
   readDurableSession,
 } from "#execution/durable-session-store.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
-import { clearSession, createKernel } from "#execution/kernel-host.js";
+import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { compactHistory } from "#execution/compaction/control.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
@@ -142,7 +142,7 @@ import { reconcileSessionContinuationToken } from "#execution/reconcile-session-
 import { hydrateDurableSession } from "#execution/session.js";
 import { toolStubPlayback, type ToolStubHost } from "#execution/tool-stub-host.js";
 import { ToolStubPlaybackKey } from "#context/providers/tool-stubs-key.js";
-import { canContinueModelCallBatch, runSlice } from "#execution/model-call-batching.js";
+import { canContinueModelCallBatch, runSlice } from "#execution/core/model-call-batching.js";
 import {
   createCancelledModelCallBatchResult,
   type CompletedModelCallCheckpoint,

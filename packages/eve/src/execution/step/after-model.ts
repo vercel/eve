@@ -19,7 +19,7 @@ import {
   hasQueuedTurnInput,
   type SessionStore,
   type StepRuntime,
-} from "#execution/step-session.js";
+} from "#execution/core/step-session.js";
 import { complete, fail } from "#harness/session-machine/transitions.js";
 import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
@@ -33,7 +33,7 @@ import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
 } from "#execution/tool-port/tool-call-input-errors.js";
-import { runNextStage } from "#execution/harness-next.js";
+import { runNextStage } from "#execution/core/harness-next.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import { createLogger } from "#context/logging.js";

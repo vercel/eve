@@ -4,7 +4,7 @@ import {
   findBlockingWorkflowToolRun,
   getBlockingWorkflowToolRuns,
   isInboxToolResultFromRecordedWorkflowToolRun,
-} from "#execution/tools/workflow/runs.js";
+} from "#execution/core/workflow-tool-runs.js";
 import { describe, expect, it } from "vitest";
 
 import type { HarnessSession } from "#harness/types.js";

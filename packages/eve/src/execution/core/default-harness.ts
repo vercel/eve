@@ -1,7 +1,7 @@
 import {
   DefaultModelRetryLayer,
   type ModelRetryDefinition,
-} from "#execution/default-model-retry-layer.js";
+} from "#execution/core/default-model-retry-layer.js";
 import { defaultRecoveryLayers } from "#execution/model-port/default-policies.js";
 import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
 import { staleAnswersPolicy, textAnswersPolicy } from "#harness/hitl/index.js";

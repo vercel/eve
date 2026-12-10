@@ -6,7 +6,7 @@ import {
   stepSourceOf,
   type SessionStore,
   type StepRuntime,
-} from "#execution/step-session.js";
+} from "#execution/core/step-session.js";
 import type { StepResult } from "#harness/types.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { ScopedAuthorizationRequiredError } from "#shared/authorization-errors.js";

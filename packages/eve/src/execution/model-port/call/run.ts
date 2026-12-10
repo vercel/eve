@@ -26,7 +26,7 @@ import type { StepCatalog } from "#shared/step-catalog.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
 import { coreAttachments, coreHost } from "#context/core-host.js";
-import { agentSettings } from "#execution/effective-agent-config.js";
+import { agentSettings } from "#execution/core/effective-agent-config.js";
 import { enforceBudget, humanInputContext } from "#execution/hitl/intake.js";
 import {
   modelIdentity,
@@ -50,7 +50,7 @@ import {
   stepSourceOf,
   type SessionStore,
   type StepRuntime,
-} from "#execution/step-session.js";
+} from "#execution/core/step-session.js";
 import type { TurnInput } from "#execution/step/intake.js";
 import {
   commitTurnInput,

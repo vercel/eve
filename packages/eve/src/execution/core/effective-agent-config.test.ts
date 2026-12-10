@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
 import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
-import { agentLimits, agentSettings } from "#execution/effective-agent-config.js";
+import { agentLimits, agentSettings } from "#execution/core/effective-agent-config.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 

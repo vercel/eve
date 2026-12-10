@@ -15,7 +15,7 @@ import {
   type StepSource,
 } from "#definitions/harness/stack.js";
 import { resolvedCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
-import { inspectContinuations } from "#execution/continuation-driver.js";
+import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { withClientContext, type Prompt } from "#execution/step/prompt.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
 import {

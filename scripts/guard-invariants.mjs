@@ -113,10 +113,10 @@
  *             same tool. Files that predate the rule are baselined and may
  *             only leave the baseline.
  *   rule 46 — Running work owns its record, and tasks their words. Only
- *             `execution/running-work.ts` names the session's one record of
+ *             `execution/core/running-work.ts` names the session's one record of
  *             running work, and only its two owners read or write it:
  *             `execution/tasks/table*.ts` for tasks and
- *             `execution/tools/workflow/runs.ts` for the runs a turn waits on.
+ *             `execution/core/workflow-tool-runs.ts` for the runs a turn waits on.
  *             `backcompat/checkpoints/checkpoint-migrations.ts` may also name it:
  *             its upgrades pin the shapes released builds wrote.
  *             The model-facing task markers appear only in

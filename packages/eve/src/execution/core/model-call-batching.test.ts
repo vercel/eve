@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { runSlice } from "#execution/model-call-batching.js";
+import { runSlice } from "#execution/core/model-call-batching.js";
 import type { HarnessSession, StepResult } from "#harness/types.js";
 
 describe("model call batching and steering", () => {

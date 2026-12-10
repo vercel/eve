@@ -2,7 +2,7 @@ import type { RuntimeToolResultActionResult } from "#shared/runtime-action-types
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { SessionStateMap } from "#harness/types.js";
 import type { ContinuationSummary } from "#kernel/continuation.js";
-import { readRunningWork, writeRunningWork } from "#execution/running-work.js";
+import { readRunningWork, writeRunningWork } from "#execution/core/running-work.js";
 
 export interface BlockingWorkflowToolRun {
   readonly callId: string;

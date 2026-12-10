@@ -1,7 +1,7 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { type AlsContext, contextStorage } from "#context/container.js";
-import { inspectContinuations } from "#execution/continuation-driver.js";
-import { runNextStage } from "#execution/harness-next.js";
+import { inspectContinuations } from "#execution/core/continuation-driver.js";
+import { runNextStage } from "#execution/core/harness-next.js";
 import { withCoreHost } from "#context/core-host.js";
 import { admitHumanInput, applyHumanDecisions, settleHumanInput } from "#execution/hitl/intake.js";
 import { runModelStep } from "#execution/model-port/call/run.js";
@@ -17,7 +17,7 @@ import {
   type SessionStore,
   type StepRuntime,
   waitOf,
-} from "#execution/step-session.js";
+} from "#execution/core/step-session.js";
 import { GenerationSteering } from "#harness/generation-steering.js";
 import {
   compactInput,

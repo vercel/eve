@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createCoreAgent } from "#embed/core-agent.js";
-import { runCoreStep } from "#execution/core-step.js";
+import { runCoreStep } from "#execution/core/core-step.js";
 import { writeTurnState } from "#harness/session-machine/state.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { withOpenTurn } from "#testing/session-machine.js";

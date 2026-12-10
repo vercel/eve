@@ -24,7 +24,7 @@ import type { HarnessStepInput } from "#harness/types.js";
 import { readClientContext } from "#shared/client-context.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 import { resolveRuntimeActionResultsForCallIds } from "#runtime/actions/results.js";
-import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/step-session.js";
+import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
 export function consumeTaskWake(runtime: StepRuntime, store: SessionStore): boolean {
