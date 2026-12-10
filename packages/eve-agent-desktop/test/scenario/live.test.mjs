@@ -23,8 +23,12 @@ test(
     });
     const ctx = { session: { id: "live-desktop" }, getSandbox: async () => sandbox };
 
-    const launched = await tools.launch.execute({ app: "gnome-calculator", activate: true }, ctx);
+    const launched = await tools.launch.execute({ app: "gnome-calculator" }, ctx);
     assert.equal(launched.app, "gnome-calculator");
+    await tools.wait.execute(
+      { condition: "window", target: "Calculator", app: "gnome-calculator" },
+      ctx,
+    );
 
     const press = async (name) => {
       const found = await tools.find.execute(
