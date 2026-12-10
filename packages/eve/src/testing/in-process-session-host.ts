@@ -17,9 +17,12 @@ export interface TestSessionRun {
   readonly runId: string;
   readonly readable: ReadableStream<Uint8Array>;
   cancel(): Promise<void>;
+  readonly runtime: Runtime;
+}
+
+export interface InProcessTestSessionRun extends TestSessionRun {
   flushDeliveries(): Promise<void>;
   waitForTurnStepIdle(): Promise<void>;
-  readonly runtime: Runtime;
 }
 
 export interface TestSessionOptions {
@@ -31,7 +34,7 @@ export interface TestSessionOptions {
 export async function startInProcessTestSession(
   entry: InitialWorkflowEntryInput,
   options: TestSessionOptions = {},
-): Promise<TestSessionRun> {
+): Promise<InProcessTestSessionRun> {
   const deliveries = batchedDeliveries();
   const baseStepHost = workflowStepHost({
     ...(options.stepFaults !== undefined && {
