@@ -6,9 +6,8 @@ import {
   type SearchActionOption,
   type SelectState,
 } from "#setup/cli/select-state.js";
-import type { PlannerNavigation, SelectMetadata, SelectNotice } from "#setup/prompter.js";
+import type { SelectMetadata, SelectNotice } from "#setup/prompter.js";
 
-import type { ProviderPickerPhase } from "./provider-picker.js";
 import { maskLine, visibleLine, type LineState } from "./line-editor.js";
 import type { Theme } from "./theme.js";
 import {
@@ -31,7 +30,6 @@ interface SetupQuestionPanelBase {
   metadata?: readonly SelectMetadata[];
   error?: string;
   notices?: readonly SelectNotice[];
-  navigation?: PlannerNavigation;
 }
 
 interface SetupSelectPanelBase extends SetupQuestionPanelBase {
@@ -40,7 +38,6 @@ interface SetupSelectPanelBase extends SetupQuestionPanelBase {
   searchAction?: SearchActionOption;
   select: SelectState;
   loadingFrame?: string;
-  cursorBadge?: string;
   caretVisible?: boolean;
   footerHints?: readonly string[];
 }
@@ -48,17 +45,12 @@ interface SetupSelectPanelBase extends SetupQuestionPanelBase {
 interface SetupInlineEditRow {
   optionValue: string;
   caretVisible: boolean;
-  editor:
-    | {
-        kind: "rename";
-        editor: LineState;
-        defaultValue: string;
-        formatHint: (value: string) => string;
-      }
-    | {
-        kind: "key";
-        phase: ProviderPickerPhase;
-      };
+  editor: {
+    kind: "rename";
+    editor: LineState;
+    defaultValue: string;
+    formatHint: (value: string) => string;
+  };
 }
 
 type SetupOptionSelectPanelState =
@@ -137,7 +129,6 @@ export type FlowPanelContent =
 
 export interface FlowPanelState {
   title: string;
-  navigation?: PlannerNavigation;
   lines: readonly FlowPanelLine[];
   content: FlowPanelContent;
 }
@@ -219,9 +210,6 @@ export function renderFlowPanel(state: FlowPanelState, theme: Theme, width: numb
       }
     }
     rows.push("");
-  }
-  if (state.navigation?.kind === "planner") {
-    rows.push(...plannerStepRows(state.navigation, undefined, theme));
   }
 
   rows.push(...flowMessageRows(state.lines, theme));
@@ -325,46 +313,6 @@ function selectPresentation(state: SetupOptionSelectPanelState): SelectPresentat
   }
 }
 
-function canNavigateBack(navigation: PlannerNavigation): boolean {
-  return navigation.activeStep > (navigation.firstNavigableStep ?? 0);
-}
-
-function canNavigateForward(navigation: PlannerNavigation): boolean {
-  return (
-    navigation.activeStep >= (navigation.firstNavigableStep ?? 0) &&
-    navigation.activeStep < navigation.steps.length - 1
-  );
-}
-
-function plannerStepRows(
-  navigation: Extract<SetupQuestionPanelBase["navigation"], { kind: "planner" }>,
-  activeCount: number | undefined,
-  theme: Theme,
-): string[] {
-  const labels = navigation.steps.map((step, index) => {
-    const resolvedCount = index === navigation.activeStep ? activeCount : step.count;
-    const count = resolvedCount === undefined || resolvedCount === 0 ? "" : ` (${resolvedCount})`;
-    const complete = step.complete === true ? `${theme.glyph.success} ` : "";
-    const text = `${complete}${step.label}${count}`;
-    return index === navigation.activeStep
-      ? theme.colors.bold(` ${text}`)
-      : step.complete === true
-        ? theme.colors.green(text)
-        : theme.colors.dim(text);
-  });
-  const progress = labels.flatMap((label, index) => {
-    if (index === labels.length - 1) return [label];
-    const separator =
-      navigation.activeStep === index && canNavigateForward(navigation)
-        ? "  →  "
-        : navigation.activeStep === index + 1 && canNavigateBack(navigation)
-          ? "  ←  "
-          : "  ·  ";
-    return [label, theme.colors.dim(separator)];
-  });
-  return [`  ${progress.join("")}`, ""];
-}
-
 function selectMessageRows(
   message: string,
   layout: SelectLayout,
@@ -450,7 +398,7 @@ function noticeBody(notice: SelectNotice, layout: SelectLayout, theme: Theme): s
 function renameHint(
   option: SetupPanelOption,
   caretVisible: boolean,
-  rename: Extract<SetupInlineEditRow["editor"], { kind: "rename" }>,
+  rename: SetupInlineEditRow["editor"],
   theme: Theme,
 ): SetupPanelOption {
   const value = rename.editor.text || rename.defaultValue;
@@ -466,57 +414,14 @@ function renameHint(
   return { ...option, hint: rename.formatHint(editableValue) };
 }
 
-function keyHint(
-  option: SetupPanelOption,
-  caretVisible: boolean,
-  key: Extract<SetupInlineEditRow["editor"], { kind: "key" }>,
-  theme: Theme,
-  maxHintWidth: number,
-): SetupPanelOption {
-  const phase = key.phase;
-  if (phase.kind === "inactive") return option;
-
-  const c = theme.colors;
-  const display = maskLine(phase.editor);
-  const cursorEnabled = phase.kind !== "validating" && phase.kind !== "invalid";
-  let suffix = "";
-  if (phase.kind === "editing") {
-    suffix = `  ${enterBadge(theme, "validate")}`;
-  } else if (phase.kind === "validating") {
-    suffix = `  ${c.yellow(theme.glyph.validating)} ${c.dim("validating")}`;
-  } else if (phase.kind === "invalid") {
-    suffix = `  ${c.red(`${theme.glyph.error} API key is not valid`)}`;
-  }
-
-  const rail = `${c.dim(theme.glyph.elbow)} `;
-  const placeholder = phase.editor.text.length === 0 ? "type your key" : undefined;
-  const cursorLine = placeholder === undefined ? display : { text: placeholder, cursor: 0 };
-  const inputWidth = Math.max(1, maxHintWidth - visibleLength(`${rail}${suffix}`));
-  const visible = visibleLine(cursorLine, inputWidth, theme.glyph.ellipsis);
-  const value = cursorEnabled
-    ? renderInputWithBlockCursor({
-        ...visible,
-        visible: caretVisible,
-        inverse: theme.colors.inverse,
-      })
-    : renderInputText(`${visible.before}${visible.under}${visible.after}`);
-  return { ...option, hint: `${rail}${value}${suffix}` };
-}
-
 function inlineEditOption(
   option: SetupPanelOption,
   isCursor: boolean,
   edit: SetupInlineEditRow | undefined,
   theme: Theme,
-  maxHintWidth: number,
 ): SetupPanelOption {
   if (!isCursor || edit === undefined || option.value !== edit.optionValue) return option;
-  switch (edit.editor.kind) {
-    case "rename":
-      return renameHint(option, edit.caretVisible, edit.editor, theme);
-    case "key":
-      return keyHint(option, edit.caretVisible, edit.editor, theme, maxHintWidth);
-  }
+  return renameHint(option, edit.caretVisible, edit.editor, theme);
 }
 
 function appendSelectOptionRows(input: {
@@ -528,52 +433,22 @@ function appendSelectOptionRows(input: {
   end: number;
   cursor: number;
   visibleLabelWidth: number;
-  width: number;
   theme: Theme;
-}): boolean {
-  const {
-    rows,
-    state,
-    presentation,
-    visible,
-    start,
-    end,
-    cursor,
-    visibleLabelWidth,
-    width,
-    theme,
-  } = input;
-  let renderedTrailingTaskAction = false;
+}): void {
+  const { rows, state, presentation, visible, start, end, cursor, visibleLabelWidth, theme } =
+    input;
 
   for (let index = start; index < end; index += 1) {
     const option = visible[index]!;
     const isCursor = index === cursor;
-    const isTrailingTaskAction =
-      presentation.layout === "task-list" && option.trailingAction === true;
-    if (isTrailingTaskAction) {
-      appendSelectNotices(rows, state.notices, presentation.layout, theme, width);
-      renderedTrailingTaskAction = true;
-    }
-    if (isTrailingTaskAction && (index > start || (state.notices?.length ?? 0) > 0)) {
-      rows.push("");
-    }
-
-    const inlineHintWidth =
-      presentation.layout === "stacked"
-        ? Math.max(1, width - 6)
-        : Math.max(1, width - Math.max(visibleLabelWidth, option.label.length) - 9);
-    const rendered = inlineEditOption(option, isCursor, presentation.edit, theme, inlineHintWidth);
-    const editingKey = presentation.edit?.editor.kind === "key" && isCursor;
+    const rendered = inlineEditOption(option, isCursor, presentation.edit, theme);
     const rowOption = {
       ...rendered,
       hint: (
         rendered.hint ?? (isCursor || option.disabled ? option.description : undefined)
       )?.replace(/\s*\n\s*/gu, " "),
     };
-    if (editingKey) rowOption.hint = undefined;
     const railed = isRailedSearch(presentation);
-    const rowBadge = state.cursorBadge;
-    const badge = isCursor && rowBadge !== undefined ? ` ${rowBadge}` : "";
     rows.push(
       `  ${optionRow({
         option: rowOption,
@@ -585,12 +460,9 @@ function appendSelectOptionRows(input: {
         railed,
         hintPadding: Math.max(0, visibleLabelWidth - rowOption.label.length),
         theme,
-      })}${badge}`,
+      })}`,
     );
-
-    if (editingKey && rendered.hint) rows.push(`     ${rendered.hint}`);
   }
-  return renderedTrailingTaskAction;
 }
 
 function appendSubmitRow(rows: string[], cursor: number, submitIndex: number, theme: Theme): void {
@@ -625,38 +497,17 @@ function selectFooterHints(
   presentation: SelectPresentation,
   visible: readonly SetupPanelOption[],
   cursor: number,
-  plannerNavigation: PlannerNavigation | undefined,
 ): string[] {
   const hints: string[] = [];
-  let cancelHint = "esc to cancel";
   const edit = presentation.edit;
   if (edit !== undefined && visible[cursor]?.value === edit.optionValue) {
-    if (edit.editor.kind === "key") {
-      const phase = edit.editor.phase;
-      if (phase.kind !== "inactive" && phase.editor.text.length > 0) {
-        cancelHint = "esc to clear";
-      }
-      if (phase.kind === "validating") return [cancelHint];
-      hints.push("type your key");
-    } else {
-      hints.push("type to rename");
-    }
+    hints.push("type to rename");
   }
   if (presentation.filter !== undefined) hints.push("type to filter");
   hints.push("↑/↓ move");
-  if (plannerNavigation !== undefined) {
-    const canGoBack = canNavigateBack(plannerNavigation);
-    const canGoForward = canNavigateForward(plannerNavigation);
-    hints.push(presentation.selection === "multiple" ? "space/enter toggle" : "enter to select");
-    if (canGoBack && canGoForward) hints.push("←/→ steps");
-    else if (canGoBack) hints.push("← back");
-    else if (canGoForward) hints.push("→ next");
-    hints.push(cancelHint);
-    return hints;
-  }
   hints.push(presentation.selection === "multiple" ? "space to toggle" : "enter to select");
   if (presentation.selection === "multiple") hints.push("enter on Submit to confirm");
-  hints.push(cancelHint);
+  hints.push("esc to cancel");
   return hints;
 }
 
@@ -695,24 +546,11 @@ export function renderSelectQuestion(
   const visible = presentation.filter
     ? filterOptions(state.options, state.select.filter, state.searchAction)
     : state.options;
-  const plannerNavigation = state.navigation?.kind === "planner" ? state.navigation : undefined;
-  const submitIndex =
-    presentation.selection === "multiple" && plannerNavigation === undefined
-      ? submitRowIndex(visible)
-      : -1;
+  const submitIndex = presentation.selection === "multiple" ? submitRowIndex(visible) : -1;
   const cursor = state.select.cursor;
 
   const railed = isRailedSearch(presentation);
-  const rows = [
-    ...(state.navigation?.kind === "planner"
-      ? plannerStepRows(
-          state.navigation,
-          presentation.selection === "multiple" ? state.select.selected.size : undefined,
-          theme,
-        )
-      : []),
-    ...selectMessageRows(state.message, presentation.layout, theme, width),
-  ];
+  const rows = selectMessageRows(state.message, presentation.layout, theme, width);
   if (state.description !== undefined || state.metadata !== undefined) {
     if (rows.at(-1) === "") rows.pop();
     if (state.description !== undefined) {
@@ -764,7 +602,7 @@ export function renderSelectQuestion(
     rows.push(`  ${c.dim("(no matches)")}`);
   }
 
-  const renderedTrailingTaskAction = appendSelectOptionRows({
+  appendSelectOptionRows({
     rows,
     state,
     presentation,
@@ -773,22 +611,15 @@ export function renderSelectQuestion(
     end,
     cursor,
     visibleLabelWidth,
-    width,
     theme,
   });
   appendSubmitRow(rows, cursor, submitIndex, theme);
-  if (plannerNavigation !== undefined && presentation.selection === "multiple") {
-    const count = state.select.selected.size;
-    rows.push("", `  ${c.dim(`${count} selected`)}`);
-  }
 
   if (!railed && visible.length > end - start) {
     rows.push(`  ${c.dim(`↑↓ ${visible.length} options, showing ${start + 1}–${end}`)}`);
   }
 
-  if (!renderedTrailingTaskAction) {
-    appendSelectNotices(rows, state.notices, presentation.layout, theme, width);
-  }
+  appendSelectNotices(rows, state.notices, presentation.layout, theme, width);
 
   if (state.helpText) {
     rows.push("");
@@ -806,19 +637,12 @@ export function renderSelectQuestion(
   rows.push(
     ...questionFooter(
       state.footerHints ??
-        (railed
-          ? ["Enter select", "Esc back"]
-          : selectFooterHints(presentation, visible, cursor, plannerNavigation)),
+        (railed ? ["Enter select", "Esc back"] : selectFooterHints(presentation, visible, cursor)),
       theme,
       width,
     ),
   );
   return rows.map((row) => clip(row, width));
-}
-
-export function enterBadge(theme: Theme, label?: string): string {
-  const c = theme.colors;
-  return c.dim(label === undefined ? theme.glyph.enter : `${theme.glyph.enter} ${label}`);
 }
 
 export function renderTextQuestion(

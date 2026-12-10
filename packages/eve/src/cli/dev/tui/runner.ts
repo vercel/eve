@@ -30,7 +30,6 @@ import type { InteractionOption } from "#protocol/session-events/families/intera
 import type { Answer } from "#shared/input.js";
 import { renderApplicationInfo } from "#cli/commands/info.js";
 import type { EveCliSetupStepEvent, EveCliSetupTerminalEvent } from "#cli/telemetry/index.js";
-import type { OnboardingScreenEvent } from "./setup-commands.js";
 import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
 import { inspectApplication } from "#services/inspect-application.js";
 import { toErrorMessage } from "#shared/errors.js";
@@ -98,11 +97,6 @@ import {
   type VercelStatusTracker,
   type VercelStatusTrackerOptions,
 } from "./vercel-status.js";
-import {
-  createMcpConnectionStatusTracker,
-  type McpConnectionProbe,
-  type McpConnectionStatusTracker,
-} from "./mcp-connection-status.js";
 import type { detectProjectIdentity } from "#setup/project-resolution.js";
 import { getVercelAuthStatus, type VercelAuthStatus } from "#setup/vercel-project.js";
 import type { DevDiagnostics } from "../diagnostics.js";
@@ -213,11 +207,8 @@ export interface PromptCommandHandlerContext {
   readonly renderer: AgentTUIRenderer;
   readonly title: string;
   readonly initialModelStep?: "provider";
-  readonly onOnboardingScreen?: (input: OnboardingScreenEvent) => void;
-  readonly chatGptAccountLabel?: string;
   readonly settleOutcome?: (outcome: PromptCommandOutcome) => Promise<PromptCommandOutcome>;
   readonly withExclusiveTerminal?: <T>(task: () => Promise<T>) => Promise<T>;
-  readonly disabledConnectionReasons?: Readonly<Record<string, string>>;
 }
 
 export type CommandPresentation =
@@ -244,7 +235,6 @@ type TuiStartup = {
 };
 
 export type EveTUIRunnerOptions = TuiDisplayOptions & {
-  probeMcpConnection?: McpConnectionProbe;
   client?: Client;
   initialSessionId?: string;
   session?: SessionHandle;
@@ -339,7 +329,6 @@ export class EveTUIRunner {
   #bootIssues: SetupIssue[] = [];
   #authIssue: SetupIssue | undefined;
   readonly #vercelStatus?: VercelStatusTracker;
-  readonly #mcpConnectionStatus?: McpConnectionStatusTracker;
   #agentInfo?: AgentInfoResult;
   #inputController?: AbortController;
   readonly #dismissedInputs = new Set<string>();
@@ -404,12 +393,6 @@ export class EveTUIRunner {
         trackerOptions.detectIdentity = options.detectProjectIdentity;
       }
       this.#vercelStatus = createVercelStatusTracker(trackerOptions);
-      if (options.probeMcpConnection !== undefined) {
-        this.#mcpConnectionStatus = createMcpConnectionStatusTracker({
-          onChange: () => {},
-          probe: options.probeMcpConnection,
-        });
-      }
     }
     if (options.promptCommandHandler !== undefined) {
       this.#promptCommandHandler = options.promptCommandHandler;
@@ -533,7 +516,6 @@ export class EveTUIRunner {
       detachSessionStore(this.#store);
       this.#renderer.shutdown?.();
       this.#vercelStatus?.dispose();
-      this.#mcpConnectionStatus?.dispose();
       this.#remoteConnection?.dispose();
     }
   }
@@ -547,7 +529,6 @@ export class EveTUIRunner {
       this.#renderer.setStartupPhase?.("compiling");
       this.#reportBeforeFirstPaint();
       this.#vercelStatus?.refreshIdentity();
-      this.#mcpConnectionStatus?.refresh();
       const startup = this.#startup?.finish();
       initialDraft = startup?.draft ?? this.#initialInput;
       prompt = coalesceQueuedMessages(startup?.queued ?? []);
@@ -563,7 +544,6 @@ export class EveTUIRunner {
       this.#renderer.setStartupPhase?.("starting");
       await this.#loadInitialAgentInfo();
       this.#vercelStatus?.refreshIdentity();
-      this.#mcpConnectionStatus?.refresh();
 
       const initialAgentOnboarding = this.#needsInitialAgentOnboarding(this.#agentInfo);
       let startupOutcome: PromptCommandOutcome | undefined;
@@ -1247,22 +1227,12 @@ export class EveTUIRunner {
     if (handler === undefined)
       return { message: `/${command.name} is not available in this session.` };
 
-    const endpoint = this.#agentInfo?.agent.model.endpoint;
-    const baseContext: PromptCommandHandlerContext = {
+    const context: PromptCommandHandlerContext = {
       ...input,
       renderer: this.#renderer,
       settleOutcome: (outcome) => this.#settleCommandOutcome(outcome),
-      chatGptAccountLabel:
-        endpoint?.kind === "chatgpt" && endpoint.state === "ready"
-          ? endpoint.accountLabel
-          : undefined,
       withExclusiveTerminal: this.#withExclusiveTerminal,
     };
-    const disabledConnectionReasons = this.#mcpConnectionStatus?.current();
-    const context: PromptCommandHandlerContext =
-      disabledConnectionReasons !== undefined && Object.keys(disabledConnectionReasons).length > 0
-        ? { ...baseContext, disabledConnectionReasons }
-        : baseContext;
     return await handler.handle(command, context);
   }
 
@@ -1310,9 +1280,6 @@ export class EveTUIRunner {
     input: {
       readonly trigger: "startup" | "command";
       readonly initialModelStep?: "provider";
-      readonly onOnboardingScreen?: PromptCommandHandlerContext["onOnboardingScreen"];
-      readonly suppressSuccessfulTranscript?: true;
-      readonly suppressCancelledTranscript?: true;
     },
   ): Promise<PromptCommandOutcome | undefined> {
     if (this.#isStopped()) return undefined;
@@ -1329,10 +1296,7 @@ export class EveTUIRunner {
     const pendingOutcome = await this.#handleExtensionCommand(command, { ...input, title });
     const outcome =
       pendingOutcome === undefined ? undefined : await this.#settleCommandOutcome(pendingOutcome);
-    const suppressTranscript =
-      (input.suppressSuccessfulTranscript === true && outcome?.failed !== true) ||
-      (input.suppressCancelledTranscript === true && outcome?.cancelled === true);
-    if (!suppressTranscript && input.trigger !== "startup") {
+    if (input.trigger !== "startup") {
       if (outcome === undefined) this.#finishCommand({ kind: "result" });
       else
         this.#finishCommand({ kind: "result", message: outcome.message, summary: outcome.summary });
@@ -1473,14 +1437,11 @@ export class EveTUIRunner {
     void this.#refreshAgentInfo();
   }
 
-  async #refreshAgentInfo(notify = false): Promise<void> {
-    const previousInfo = this.#agentInfo;
+  async #refreshAgentInfo(): Promise<void> {
     const revision = ++this.#agentInfoRevision;
     const nextInfo = await this.#readAgentInfo();
     if (this.#disposed || revision !== this.#agentInfoRevision || nextInfo === undefined) return;
     this.#replaceAgentInfo(nextInfo);
-    if (notify && !this.#renderer.renderAgentHeader)
-      this.#renderer.renderNotice?.(formatAgentUpdateNotice(previousInfo, nextInfo));
     void this.#refreshSetupAttention(this.#agentInfo);
   }
 
@@ -1595,20 +1556,6 @@ function createRenderer(options: EveTUIRunnerOptions): AgentTUIRenderer {
     diagnostics: options.diagnostics,
     onExitRequest: options.lifecycle?.requestStop,
   });
-}
-
-function formatAgentUpdateNotice(
-  previousInfo: AgentInfoResult | undefined,
-  nextInfo: AgentInfoResult | undefined,
-): string {
-  const previousModel = previousInfo?.agent.model.id;
-  const nextModel = nextInfo?.agent.model.id;
-
-  if (previousModel !== undefined && nextModel !== undefined && previousModel !== nextModel) {
-    return `Agent updated: Model ${previousModel} -> ${nextModel}`;
-  }
-
-  return "Agent updated.";
 }
 
 function registryHandoffs(

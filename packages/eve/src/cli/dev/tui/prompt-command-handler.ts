@@ -125,14 +125,10 @@ export function createPromptCommandHandler(
         command: command.name,
         appRoot: target.workspaceRoot,
         withExclusiveTerminal: context.withExclusiveTerminal,
-        chatGptAccountLabel: context.chatGptAccountLabel,
       };
       if (target.agentRoot !== undefined) commandInput.agentRoot = target.agentRoot;
       if (context.initialModelStep !== undefined) {
         commandInput.initialModelStep = context.initialModelStep;
-      }
-      if (context.onOnboardingScreen !== undefined) {
-        commandInput.onOnboardingScreen = context.onOnboardingScreen;
       }
       if (command.name === "add") commandInput.initialRegistryAddress = command.argument;
       if (loginConnection !== undefined) commandInput.initialLoginConnection = loginConnection;

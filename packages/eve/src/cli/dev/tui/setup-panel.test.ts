@@ -19,11 +19,6 @@ const OPTIONS = [
   { value: "new", label: "Create a new project", hint: "fastest" },
   { value: "link", label: "Link an existing project" },
 ];
-const PLANNER_NAVIGATION = {
-  kind: "planner" as const,
-  activeStep: 0,
-  steps: [{ label: "Channels" }, { label: "Integrations" }, { label: "Review" }],
-};
 
 describe("renderFlowPanel", () => {
   it.each(["Add to your agent", "Connect a model"])("renders %s only once", (title) => {
@@ -449,7 +444,6 @@ describe("renderSelectQuestion", () => {
         focusHint: "Already installed",
       },
       { value: "slack", label: "Slack", hint: "Creates slackbot and deploys to Vercel" },
-      { value: "done", label: "Done", trailingAction: true },
     ];
     const rows = renderSelectQuestion(
       {
@@ -469,16 +463,13 @@ describe("renderSelectQuestion", () => {
 
     expect(rows).toContain("   › Terminal UI · Already installed");
     expect(rows).toContain("   ✓ Web Chat");
-    expect(rows).toContain("     Done");
     const warning = rows.indexOf("  ⚠ Overwrote /tmp/weather-agent");
     const success = rows.indexOf("  ✓ Scaffolded channel: web");
-    const done = rows.indexOf("     Done");
     const slack = rows.indexOf("     Slack       · Creates slackbot and deploys to Vercel");
     expect(slack).toBeGreaterThanOrEqual(0);
     expect(slack).toBeLessThan(warning);
     expect(warning).toBeLessThan(success);
-    expect(success).toBeLessThan(done);
-    expect([rows[warning - 1], rows[done - 1]]).toEqual(["", ""]);
+    expect(rows[warning - 1]).toBe("");
     expect(rows.at(-1)).toContain("↑/↓ move · enter to select · esc to cancel");
 
     const coloredRows = renderSelectQuestion(
@@ -698,48 +689,6 @@ describe("renderSelectQuestion", () => {
     expect(stripAnsi(edited.join("\n"))).toBe(stripAnsi(editedOff.join("\n")));
   });
 
-  it("keeps a long masked key's inline failure visible within a narrow panel", () => {
-    const options = [
-      {
-        value: "ai-gateway-key",
-        label: "AI Gateway via AI_GATEWAY_API_KEY",
-        hint: ">  type your key",
-      },
-    ];
-    const width = 44;
-    const rows = renderSelectQuestion(
-      {
-        kind: "inline-edit",
-        layout: "stacked",
-        message: "Provider",
-        options,
-        select: initialSelectState({ options }),
-        edit: {
-          optionValue: "ai-gateway-key",
-          caretVisible: false,
-          editor: {
-            kind: "key",
-            phase: {
-              kind: "invalid",
-              editor: lineOf(`sk-${"x".repeat(80)}`),
-              message: "The AI Gateway rejected this key.",
-            },
-          },
-        },
-      },
-      colorTheme,
-      width,
-    );
-    const row = rows.find((line) => line.includes("API key is not valid"));
-    const plain = stripAnsi(row ?? "");
-
-    expect(plain).toContain("…");
-    expect(plain).toContain("⨯ API key is not valid");
-    expect(plain).toContain("└ ");
-    expect(plain.length).toBeLessThanOrEqual(width);
-    expect(row).toContain(colorTheme.colors.red(`${colorTheme.glyph.error} API key is not valid`));
-  });
-
   it("hides the rename cursor and hint when the cursor is off the editable row", () => {
     const options = [
       { value: "new", label: "Create a new project", hint: "Name: weather-agent" },
@@ -821,33 +770,6 @@ describe("renderSelectQuestion", () => {
     expect(text).toContain("✓ Link an existing project");
     expect(text).toContain("Submit");
     expect(text).toContain("space to toggle");
-  });
-
-  it("shows beyond featured planner choices in its initial compact viewport", () => {
-    const options = [
-      { value: "web", label: "Web Chat", featured: true },
-      { value: "slack", label: "Slack", featured: true },
-      { value: "github", label: "GitHub", featured: true },
-      { value: "linear-agent", label: "Linear Agent", featured: true },
-      { value: "discord", label: "Discord" },
-      { value: "telegram", label: "Telegram" },
-    ];
-    const text = renderSelectQuestion(
-      {
-        kind: "searchable-multi",
-        navigation: PLANNER_NAVIGATION,
-        message: "Where should people reach your agent?",
-        options,
-        placeholder: "Search channels",
-        select: initialSelectState({ options }),
-      },
-      theme,
-      100,
-    ).join("\n");
-
-    expect(text).toContain("Linear Agent");
-    expect(text).toContain("Discord");
-    expect(text).toContain("Telegram");
   });
 
   it("windows the compact list to five rows with a selection hint", () => {

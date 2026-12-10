@@ -1,4 +1,3 @@
-import { PlannerNavigationError } from "#setup/prompter.js";
 import type {
   EditableSelectOptions,
   EditableSelectResult,
@@ -34,7 +33,6 @@ function setupSelectRequest<T extends PrompterValue>(
   if (opts.metadata !== undefined) base.metadata = opts.metadata;
   const withContext = <Request extends SetupSelectRequest>(request: Request): Request => {
     if (opts.notices !== undefined) request.notices = opts.notices;
-    if (opts.navigation !== undefined) request.navigation = opts.navigation;
     return request;
   };
 
@@ -103,9 +101,6 @@ export function createTuiPrompter(renderer: TuiPrompterRenderer): Prompter {
     const request = setupSelectRequest(opts, codec.options, codec.encode, codec.encodeOptions);
 
     const result = guardCancel(await renderer.readSelect(request));
-    if ("kind" in result) {
-      throw new PlannerNavigationError(result.direction, result.values.map(codec.decode));
-    }
     const values = result.map((key) => {
       const query = searchActionQuery(key);
       if (query !== undefined && opts.multiple !== true && opts.searchAction !== undefined) {
@@ -191,8 +186,6 @@ export function createTuiPrompter(renderer: TuiPrompterRenderer): Prompter {
     outro() {},
 
     replaceContent: (content) => renderer.replaceContent?.(content),
-
-    withInheritedStdio: (task) => renderer.withInheritedStdio(task),
 
     withExclusiveTerminal: (task) => renderer.withExclusiveTerminal?.(task) ?? task(),
 

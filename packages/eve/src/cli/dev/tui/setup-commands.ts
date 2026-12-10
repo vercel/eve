@@ -27,24 +27,12 @@ import type { PromptCommandExtensionName } from "./prompt-commands.js";
 import type { SetupFlowRenderer } from "./setup-flow.js";
 import type { VercelStatusEffect } from "./vercel-status.js";
 
-export type TuiSetupCommand = Exclude<PromptCommandExtensionName, "model">;
+type TuiSetupCommand = Exclude<PromptCommandExtensionName, "model">;
 
 export type TuiSetupCommandRenderer = TuiPrompterRenderer &
-  Pick<SetupFlowRenderer, "readProviderPicker" | "setNavigation" | "waitForInterrupt">;
+  Pick<SetupFlowRenderer, "waitForInterrupt">;
 
-type MuteableSetupRenderer = TuiPrompterRenderer &
-  Pick<SetupFlowRenderer, "readProviderPicker" | "setNavigation">;
-
-export type OnboardingScreenEvent = {
-  screen:
-    | "model_provider"
-    | "model_settings"
-    | "registry_channels"
-    | "registry_integrations"
-    | "registry_review"
-    | "registry_install";
-  registrySelectedCount?: number;
-};
+type MuteableSetupRenderer = TuiPrompterRenderer;
 
 export interface TuiSetupCommandInput {
   command: TuiSetupCommand;
@@ -54,8 +42,6 @@ export interface TuiSetupCommandInput {
   initialModelStep?: "provider";
   initialLoginConnection?: ModelConnectionSelection;
   initialRegistryAddress?: string;
-  onOnboardingScreen?: (input: OnboardingScreenEvent) => void;
-  chatGptAccountLabel?: string;
   withExclusiveTerminal?<T>(task: () => Promise<T>): Promise<T>;
   signal?: AbortSignal;
   createPrompter?: (renderer: TuiPrompterRenderer) => Prompter;
@@ -94,8 +80,6 @@ function muteableRenderer(
       isMuted() ? Promise.resolve(undefined) : renderer.readSelect(options),
     readEditableSelect: (options) =>
       isMuted() ? Promise.resolve(undefined) : renderer.readEditableSelect(options),
-    readProviderPicker: (options) =>
-      isMuted() ? Promise.resolve(undefined) : renderer.readProviderPicker(options),
     readText: (options) => (isMuted() ? Promise.resolve(undefined) : renderer.readText(options)),
     readAcknowledge: (options) =>
       isMuted() ? Promise.resolve() : renderer.readAcknowledge(options),
@@ -103,9 +87,6 @@ function muteableRenderer(
       isMuted()
         ? { choice: Promise.resolve(undefined), close: () => {} }
         : renderer.readChoice(options),
-    setNavigation: (navigation) => {
-      if (!isMuted()) renderer.setNavigation?.(navigation);
-    },
     setStatus: (text) => {
       if (!isMuted()) renderer.setStatus(text);
     },
@@ -121,7 +102,6 @@ function muteableRenderer(
     renderOutput: (text) => {
       if (!isMuted()) renderer.renderOutput(text);
     },
-    withInheritedStdio: (task) => renderer.withInheritedStdio(task),
     withExclusiveTerminal: (task) => withSuspendedRuntime?.(task) ?? task(),
   };
 }
@@ -281,7 +261,6 @@ async function executeSetupCommand(
             installRoot: input.agentRoot,
             prompter,
             signal,
-            onScreen: input.onOnboardingScreen,
             onItemStart: registryItemProgress(renderer),
             runItem: runRegistryItem,
             ...overrides,

@@ -15,7 +15,6 @@ function fakeRenderer(overrides: Partial<TuiPrompterRenderer> = {}): TuiPrompter
     setStatus: vi.fn(),
     renderLine: vi.fn(),
     renderOutput: vi.fn(),
-    withInheritedStdio: (task) => task(),
     ...overrides,
   };
 }
@@ -156,32 +155,6 @@ describe("createTuiPrompter", () => {
     expect(renderer.readSelect).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "searchable-multi", layout: "stacked" }),
     );
-  });
-
-  it("returns decoded selections with a planner navigation request", async () => {
-    const renderer = fakeRenderer({
-      readSelect: vi.fn(async () => ({
-        kind: "navigate" as const,
-        direction: "forward" as const,
-        values: ["option-1"],
-      })),
-    });
-    const prompter = createTuiPrompter(renderer);
-
-    await expect(
-      prompter.select({
-        message: "Select channels",
-        multiple: true,
-        options: [
-          { value: "web", label: "Web Chat" },
-          { value: "slack", label: "Slack" },
-        ],
-      }),
-    ).rejects.toMatchObject({
-      name: "PlannerNavigationError",
-      direction: "forward",
-      values: ["slack"],
-    });
   });
 
   it("round-trips an inline-edited select value", async () => {

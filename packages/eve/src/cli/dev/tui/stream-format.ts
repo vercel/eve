@@ -274,28 +274,6 @@ interface AssistantResponseStats {
   tokensPerSecond: number | undefined;
 }
 
-export async function* takeUntil<T>(
-  source: AsyncIterable<T>,
-  stop: Promise<void>,
-): AsyncIterable<T> {
-  const iterator = source[Symbol.asyncIterator]();
-  const stopped = stop.then(
-    () => ({ done: true, value: undefined as T }) satisfies IteratorResult<T>,
-  );
-
-  try {
-    while (true) {
-      const next = iterator.next();
-      void next.catch(() => {});
-      const nextValue = await Promise.race([next, stopped]);
-      if (nextValue.done) break;
-      yield nextValue.value;
-    }
-  } finally {
-    void iterator.return?.()?.catch(() => {});
-  }
-}
-
 export function formatCompactTokenCount(count: number): string {
   if (count < 1000) return `${count}`;
   const scaled = count < 1_000_000 ? count / 1000 : count / 1_000_000;

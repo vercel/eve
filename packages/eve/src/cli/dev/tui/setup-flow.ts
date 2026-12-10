@@ -1,7 +1,6 @@
 import type { ChannelSetupChoice, ChannelSetupChoiceOptions } from "#setup/cli/index.js";
 import type { SearchActionOption } from "#setup/cli/select-state.js";
-import type { ProviderPickerChoice, ProviderPickerRequest } from "#setup/flows/provider.js";
-import type { PlannerNavigation, SelectMetadata, SelectNotice } from "#setup/prompter.js";
+import type { SelectMetadata, SelectNotice } from "#setup/prompter.js";
 
 import type { SetupPanelOption } from "./setup-panel.js";
 
@@ -16,7 +15,6 @@ interface SetupSelectRequestBase {
   metadata?: readonly SelectMetadata[];
   options: readonly SetupPanelOption[];
   notices?: readonly SelectNotice[];
-  navigation?: PlannerNavigation;
 }
 
 interface SetupSingleSelectRequest extends SetupSelectRequestBase {
@@ -56,16 +54,12 @@ export type SetupSelectRequest =
   | SetupMultiSelectRequest
   | SetupSearchableMultiSelectRequest;
 
-export type SetupSelectResult =
-  | readonly string[]
-  | { kind: "navigate"; direction: "back" | "forward"; values: readonly string[] }
-  | undefined;
+export type SetupSelectResult = readonly string[] | undefined;
 
 export type SetupFlowInterrupt = "escape" | "ctrl-c";
 
 export interface SetupFlowRenderer {
   begin(title: string): void;
-  setNavigation?(navigation: PlannerNavigation | undefined): void;
   end(options?: { preserveDiagnostics?: boolean }): void;
   readSelect(options: SetupSelectRequest): Promise<SetupSelectResult>;
   readEditableSelect(options: {
@@ -79,7 +73,6 @@ export interface SetupFlowRenderer {
       validate?: (value: string) => string | undefined;
     };
   }): Promise<SetupEditableSelectResult | undefined>;
-  readProviderPicker(options: ProviderPickerRequest): Promise<ProviderPickerChoice | undefined>;
   readText(options: {
     message: string;
     placeholder?: string;
@@ -97,7 +90,6 @@ export interface SetupFlowRenderer {
     facts: readonly { label: string; value: string }[];
   }): void;
   renderOutput(text: string): void;
-  withInheritedStdio<T>(task: () => Promise<T>): Promise<T>;
   withExclusiveTerminal?<T>(task: () => Promise<T>): Promise<T>;
   waitForInterrupt(options?: { interruptible?: boolean }): {
     promise: Promise<SetupFlowInterrupt>;
@@ -116,6 +108,5 @@ export type SetupFlowPrompterRenderer = Pick<
   | "renderLine"
   | "replaceContent"
   | "renderOutput"
-  | "withInheritedStdio"
   | "withExclusiveTerminal"
 >;

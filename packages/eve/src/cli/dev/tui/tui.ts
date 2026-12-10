@@ -22,7 +22,6 @@ import type { SessionHandle } from "#shared/session.js";
 import { createPromptCommandHandler } from "./prompt-command-handler.js";
 import { promptCommandsFor } from "./prompt-commands.js";
 import { formatRemoteAuthChallengeMessage } from "#setup/remote-auth/remote-auth-result.js";
-import { probeMcpConnection } from "./mcp-connection-status.js";
 import { EveTUIRunner, type EveTUIRunnerOptions } from "./runner.js";
 import { createDevDiagnostics } from "../diagnostics.js";
 import { inlineArgumentSuggestions, type DevelopmentTuiStartup } from "./startup.js";
@@ -154,7 +153,6 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
   }
   if (prepared.kind === "local") {
     options.appRoot = prepared.target.workspaceRoot;
-    options.probeMcpConnection = probeMcpConnection;
   } else {
     options.remote = prepared.remote;
   }

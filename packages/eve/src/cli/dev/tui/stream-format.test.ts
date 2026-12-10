@@ -10,7 +10,6 @@ import {
   sanitizePastedText,
   stripPasteStart,
   stripPromptControlCharacters,
-  takeUntil,
 } from "./stream-format.js";
 
 const FLOW_GLYPHS = { arrowUp: "↑", arrowDown: "↓" };
@@ -243,103 +242,5 @@ describe("stripPromptControlCharacters", () => {
     expect(stripPromptControlCharacters("safe\u001b[2Jafter\nnext\tvalue\u007f")).toBe(
       "safe[2Jafternextvalue",
     );
-  });
-});
-
-describe("takeUntil", () => {
-  it("releases the source iterator when stop wins, absorbing the late pull", async () => {
-    let returned = false;
-    let rejectNext: (error: Error) => void = () => {};
-    const source: AsyncIterable<number> = {
-      [Symbol.asyncIterator]() {
-        return {
-          next: () =>
-            new Promise<IteratorResult<number>>((_, reject) => {
-              rejectNext = reject;
-            }),
-          return: () => {
-            returned = true;
-            return Promise.resolve({ done: true as const, value: undefined });
-          },
-        };
-      },
-    };
-
-    let stop: () => void = () => {};
-    const stopped = new Promise<void>((resolve) => {
-      stop = resolve;
-    });
-
-    const consumed: number[] = [];
-    const consume = (async () => {
-      for await (const value of takeUntil(source, stopped)) consumed.push(value);
-    })();
-
-    stop();
-    await consume;
-    expect(consumed).toEqual([]);
-    expect(returned).toBe(true);
-
-    rejectNext(new Error("aborted"));
-    await new Promise((resolve) => setImmediate(resolve));
-  });
-
-  it("releases a generator source blocked in next() once the pending pull settles", async () => {
-    let cleaned = false;
-    let rejectPull: (error: Error) => void = () => {};
-    const gate = new Promise<never>((_, reject) => {
-      rejectPull = reject;
-    });
-    async function* source(): AsyncGenerator<number> {
-      try {
-        yield 1;
-        await gate;
-        yield 2;
-      } finally {
-        cleaned = true;
-      }
-    }
-
-    let stop: () => void = () => {};
-    const stopped = new Promise<void>((resolve) => {
-      stop = resolve;
-    });
-    const consumed: number[] = [];
-    const consume = (async () => {
-      for await (const value of takeUntil(source(), stopped)) consumed.push(value);
-    })();
-
-    await new Promise((resolve) => setImmediate(resolve));
-    stop();
-    await consume;
-    expect(consumed).toEqual([1]);
-    expect(cleaned).toBe(false);
-
-    rejectPull(new Error("aborted"));
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(cleaned).toBe(true);
-  });
-
-  it("runs the source generator's cleanup when the consumer breaks", async () => {
-    let cleaned = false;
-    async function* source(): AsyncGenerator<number> {
-      try {
-        let i = 0;
-        while (true) {
-          yield i;
-          i += 1;
-        }
-      } finally {
-        cleaned = true;
-      }
-    }
-
-    const never = new Promise<void>(() => {});
-    for await (const value of takeUntil(source(), never)) {
-      if (value === 2) break;
-    }
-
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(cleaned).toBe(true);
   });
 });

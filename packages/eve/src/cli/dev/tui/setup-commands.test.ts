@@ -24,16 +24,13 @@ function fakePanelRenderer(): TuiSetupCommandRenderer & {
   return {
     readSelect: vi.fn(async () => []),
     readEditableSelect: vi.fn(async () => undefined),
-    readProviderPicker: vi.fn(async () => undefined),
     readText: vi.fn(async () => ""),
     readAcknowledge: vi.fn(async () => {}),
     readChoice: vi.fn(() => ({ choice: Promise.resolve(undefined), close: vi.fn() })),
-    setNavigation: vi.fn(),
     setStatus: vi.fn(),
     renderLine: vi.fn(),
     replaceContent: vi.fn(),
     renderOutput: vi.fn(),
-    withInheritedStdio: (task) => task(),
     waitForInterrupt: vi.fn(() => ({
       promise: new Promise<"escape" | "ctrl-c">((resolve) => {
         fire = resolve;
@@ -174,7 +171,6 @@ describe("runTuiSetupCommand", () => {
 
     await run({ command: "add", flows: fakeFlows({ runRegistryFlow }), renderer });
 
-    expect(renderer.setNavigation).toHaveBeenCalledWith(undefined);
     expect(renderer.replaceContent).toHaveBeenCalledWith(undefined);
     expect(renderer.setStatus).toHaveBeenCalledWith("Adding Web Chat · 1 of 4");
   });
