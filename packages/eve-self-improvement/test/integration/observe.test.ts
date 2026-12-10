@@ -609,7 +609,9 @@ test("a non-zero exit code is a degraded result that is written immediately with
   );
   assert.equal(samples.length, 1);
   assert.equal(samples[0].degraded, true);
-  assert.deepEqual(samples[0].attributes, { exitCode: 1, status: "done" });
+  const { errorShape, ...attributes } = samples[0].attributes ?? {};
+  assert.deepEqual(attributes, { exitCode: 1, status: "done", failure: "git__gh:other" });
+  assert.match(String(errorShape), /^[0-9a-f]{12}$/);
   assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
 });
 
@@ -833,4 +835,48 @@ test("observeBatch stops waiting on a slow purge when the flush signal aborts", 
     releasePurge();
     purgeScope = "observe-fixture";
   }
+});
+
+test("default failure attributes categorize errors, record HTTP status and group unknown errors", async () => {
+  const { failureAttributes } = await import("../../extension/lib/classify.js");
+  const facts = (error: string, extra: Record<string, unknown> = {}) => ({
+    name: "git__gh",
+    outcome: "failed",
+    delegated: false,
+    error: { code: "ACTION_RESULT_FAILED", message: error },
+    ...extra,
+  });
+  assert.deepEqual(
+    failureAttributes(facts("gh: Not Found (HTTP 404) PRIVATE repo"), {
+      program: "gh",
+      subcommand: "run view",
+    }),
+    { errorCategory: "not_found", httpStatus: 404, failure: "gh run view:not_found" },
+  );
+  assert.deepEqual(
+    failureAttributes(facts("You have exceeded a secondary rate limit"), {
+      service: "slack",
+      capability: "search_messages",
+      errorCategory: "other",
+    }),
+    { errorCategory: "rate_limit", failure: "slack.search_messages:rate_limit" },
+  );
+  assert.deepEqual(
+    failureAttributes(
+      { name: "bash", outcome: "completed", delegated: false, output: { exitCode: 127 } },
+      { exitCode: 127, program: "pnpm" },
+    ),
+    { errorCategory: "command_not_found", failure: "pnpm:command_not_found" },
+  );
+  const first = failureAttributes(facts("frobnicate: gizmo 42 at /PRIVATE/a.ts wobbled"), {});
+  const second = failureAttributes(facts("frobnicate: gizmo 7 at /other/b.ts wobbled"), {});
+  assert.match(String(first.errorShape), /^[0-9a-f]{12}$/);
+  assert.equal(first.errorShape, second.errorShape, "the same unknown error groups together");
+  assert.equal(first.failure, "git__gh:other");
+  assert.ok(!JSON.stringify(first).includes("PRIVATE"));
+  assert.deepEqual(
+    failureAttributes(facts("PRIVATE ratelimited"), { errorCategory: "permission" }),
+    { failure: "git__gh:permission" },
+    "a host category wins",
+  );
 });

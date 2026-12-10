@@ -433,3 +433,34 @@ test("a declined or interrupted retry does not count as recovery", () => {
   assert.equal(described.recovery.recoveredInTurn, 0);
   assert.equal(described.recovery.unrecovered, 2);
 });
+
+test("uncategorized failures are counted with their most common unknown error shapes", async () => {
+  const { uncategorizedFailures } = await import("../../extension/lib/analyze.js");
+  const failed = (id: string, attributes: Record<string, string | number> = {}) => ({
+    id,
+    at: 1,
+    session: "s",
+    turn: "t",
+    principal: "p",
+    kind: "tool" as const,
+    target: "bash",
+    outcome: "completed",
+    degraded: true,
+    attributes,
+  });
+  const result = uncategorizedFailures([
+    failed("a", { errorShape: "aaa" }),
+    failed("b", { errorShape: "aaa" }),
+    failed("c", { errorCategory: "other", errorShape: "bbb" }),
+    failed("d", { errorCategory: "not_found" }),
+    { ...failed("e"), degraded: false },
+  ]);
+  assert.deepEqual(result, {
+    failures: 4,
+    uncategorized: 3,
+    shapes: [
+      { shape: "aaa", count: 2 },
+      { shape: "bbb", count: 1 },
+    ],
+  });
+});

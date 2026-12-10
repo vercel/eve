@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Config } from "./config.js";
 import type { ObservationAttributes, ToolCallClassification, ToolCallFacts } from "./types.js";
 
@@ -67,6 +68,118 @@ export function sanitizeAttributes(value: unknown): ObservationAttributes | unde
   return kept ? result : undefined;
 }
 
+const errorCategories: readonly (readonly [string, RegExp])[] = [
+  ["rate_limit", /rate[ _-]?limit|ratelimited|too many requests|submitted too quickly|\b429\b/iu],
+  [
+    "auth",
+    /unauthori[sz]ed|authentication (?:required|failed)|bad credentials|invalid[_ ]auth|not[_ ]authed|token[_ ](?:expired|revoked)|saml|\b401\b/iu,
+  ],
+  [
+    "permission",
+    /forbidden|permission denied|access denied|not authorized|missing[_ ]scope|not[_ ]allowed|resource not accessible|\b403\b/iu,
+  ],
+  [
+    "not_found",
+    /not[ _]found|no such file|does not exist|could not resolve|unknown revision|did not match any|not a git repository|\b404\b/iu,
+  ],
+  [
+    "conflict",
+    /conflict|non-fast-forward|already exists|updates were rejected|not mergeable|was modified|would be overwritten|\b409\b|\b412\b/iu,
+  ],
+  [
+    "invalid_request",
+    /invalid|bad request|validation|unprocessable|usage:|unknown (?:flag|option|command|shorthand)|\b400\b|\b422\b/iu,
+  ],
+  ["timeout", /timed? ?out|deadline exceeded|etimedout/iu],
+  [
+    "network",
+    /econnreset|econnrefused|enotfound|eai_again|socket hang up|network is unreachable/iu,
+  ],
+  [
+    "unavailable",
+    /service unavailable|bad gateway|internal server error|upstream error|\b50[0-4]\b/iu,
+  ],
+  ["resource_limit", /out of memory|enomem|no space left|disk quota exceeded/iu],
+];
+
+const exitCategories: ReadonlyMap<number, string> = new Map([
+  [124, "timeout"],
+  [126, "not_executable"],
+  [127, "command_not_found"],
+  [130, "interrupted"],
+  [137, "killed"],
+]);
+
+const httpStatusPattern =
+  /\bHTTP\/?[\d.]*\s+(\d{3})\b|\bstatus(?: code)?[:= ]+(\d{3})\b|\bfailed with (\d{3})\b/iu;
+
+function errorText(facts: ToolCallFacts): string | undefined {
+  if (facts.error?.message) return facts.error.message;
+  if (typeof facts.output === "string") return facts.output;
+  const output = record(facts.output);
+  for (const key of ["stderr", "error", "message"])
+    if (typeof output?.[key] === "string" && output[key]) return output[key] as string;
+  return undefined;
+}
+
+function errorTemplate(text: string): string {
+  const line =
+    text
+      .split("\n")
+      .map((part) => part.trim())
+      .find((part) => part.length > 0) ?? "";
+  return line
+    .toLowerCase()
+    .replace(/https?:\/\/\S+/gu, "<url>")
+    .replace(/(["'`]).*?\1/gu, "<value>")
+    .replace(/(?:[\w.-]*\/)+[\w.-]*/gu, "<path>")
+    .replace(/\b[0-9a-f]{7,}\b/gu, "<id>")
+    .replace(/\d+/gu, "<n>")
+    .replace(/\s+/gu, " ")
+    .slice(0, 200);
+}
+
+export function failureAttributes(
+  facts: ToolCallFacts,
+  attributes: ObservationAttributes,
+): ObservationAttributes {
+  const added: ObservationAttributes = {};
+  const text = errorText(facts);
+  let category =
+    typeof attributes.errorCategory === "string" && attributes.errorCategory !== "other"
+      ? attributes.errorCategory
+      : undefined;
+  if (category === undefined && text !== undefined)
+    category = errorCategories.find(([, pattern]) => pattern.test(text))?.[0];
+  if (category === undefined && typeof attributes.exitCode === "number")
+    category = exitCategories.get(attributes.exitCode);
+  if (category !== undefined && attributes.errorCategory !== category)
+    added.errorCategory = category;
+  if (attributes.httpStatus === undefined && text !== undefined) {
+    const match = httpStatusPattern.exec(text);
+    const status = Number(match?.[1] ?? match?.[2] ?? match?.[3]);
+    if (status >= 100 && status <= 599) added.httpStatus = status;
+  }
+  if (category === undefined && text !== undefined && attributes.errorShape === undefined)
+    added.errorShape = createHash("sha256").update(errorTemplate(text)).digest("hex").slice(0, 12);
+  if (attributes.failure === undefined) {
+    const named = (key: string) =>
+      typeof attributes[key] === "string" ? (attributes[key] as string) : undefined;
+    const service = named("service"),
+      capability = named("capability"),
+      program = named("program"),
+      subcommand = named("subcommand");
+    const command =
+      service !== undefined
+        ? [service, capability].filter(Boolean).join(".")
+        : program !== undefined
+          ? [program, subcommand].filter(Boolean).join(" ")
+          : (subcommand ?? facts.name);
+    added.failure = `${command}:${category ?? "other"}`;
+  }
+  return added;
+}
+
 export function classifyCall(
   c: Config,
   facts: ToolCallFacts,
@@ -81,8 +194,11 @@ export function classifyCall(
       failed = true;
     }
   }
-  const attributes = sanitizeAttributes({ ...base.attributes, ...host?.attributes });
+  const merged = { ...base.attributes, ...host?.attributes };
   const degraded = typeof host?.degraded === "boolean" ? host.degraded : base.degraded;
+  const attributes = sanitizeAttributes(
+    degraded === true || facts.error ? { ...merged, ...failureAttributes(facts, merged) } : merged,
+  );
   return {
     ...(attributes && { attributes }),
     ...(degraded !== undefined && { degraded }),

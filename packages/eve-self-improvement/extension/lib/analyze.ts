@@ -310,6 +310,30 @@ export function describeFinding(
   };
 }
 
+export function uncategorizedFailures(observations: readonly Observation[]): {
+  failures: number;
+  uncategorized: number;
+  shapes: { shape: string; count: number }[];
+} {
+  const failed = observations.filter((o) => o.kind === "tool" && isFailure(o));
+  const shapes = new Map<string, number>();
+  let uncategorized = 0;
+  for (const o of failed) {
+    const category = o.attributes?.errorCategory;
+    if (o.error?.code && o.error.code !== "ACTION_RESULT_FAILED" && category === undefined)
+      continue;
+    if (category !== undefined && category !== "other") continue;
+    uncategorized++;
+    const shape = o.attributes?.errorShape;
+    if (typeof shape === "string") shapes.set(shape, (shapes.get(shape) ?? 0) + 1);
+  }
+  return {
+    failures: failed.length,
+    uncategorized,
+    shapes: top(shapes, 5, (count) => count).map(([shape, count]) => ({ shape, count })),
+  };
+}
+
 export function telemetryGaps(observations: readonly Observation[]): number {
   return observations.reduce((sum, o) => (o.kind === "gap" ? sum + (o.count ?? 0) : sum), 0);
 }
