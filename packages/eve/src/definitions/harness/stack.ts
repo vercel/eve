@@ -2,6 +2,7 @@ import type { LanguageModel, ModelMessage } from "ai";
 
 import { ContextContainer } from "#context/container.js";
 import { ContextKey, resolveKey, type ContextAccessor, type ContextReader } from "#context/key.js";
+import { runInReadOnlyState } from "#context/read-only-state.js";
 import {
   AgentSessionRuntimeOverridesKey,
   DynamicSubagentAgentConfigKey,
@@ -472,31 +473,33 @@ export async function runHarnessObservers(
   if (events.length === 0) return;
   const stack = await sessionHarness(ctx);
   let observerContext: Omit<HarnessContext, "harness"> | undefined;
-  for (const layer of stack.layers.toReversed()) {
-    const handlers = layer.definition?.on as Readonly<Record<string, unknown>> | undefined;
-    if (handlers === undefined) continue;
-    for (const event of events) {
-      const handler = handlers[event.type];
-      if (typeof handler !== "function") continue;
-      try {
-        if (observerContext === undefined) {
-          const { harness: _harness, ...frame } = harnessContext(ctx, {
-            history,
-            system: async () => [],
-            tools: async () => EMPTY_TOOLS,
+  await runInReadOnlyState(async () => {
+    for (const layer of stack.layers.toReversed()) {
+      const handlers = layer.definition?.on as Readonly<Record<string, unknown>> | undefined;
+      if (handlers === undefined) continue;
+      for (const event of events) {
+        const handler = handlers[event.type];
+        if (typeof handler !== "function") continue;
+        try {
+          if (observerContext === undefined) {
+            const { harness: _harness, ...frame } = harnessContext(ctx, {
+              history,
+              system: async () => [],
+              tools: async () => EMPTY_TOOLS,
+            });
+            observerContext = frame;
+          }
+          await handler(event, observerContext);
+        } catch (error) {
+          log.warn("Harness event observer failed.", {
+            error: toErrorMessage(error),
+            event: event.type,
+            layer: layer.label,
           });
-          observerContext = frame;
         }
-        await handler(event, observerContext);
-      } catch (error) {
-        log.warn("Harness event observer failed.", {
-          error: toErrorMessage(error),
-          event: event.type,
-          layer: layer.label,
-        });
       }
     }
-  }
+  });
 }
 
 export type StageName = keyof Omit<

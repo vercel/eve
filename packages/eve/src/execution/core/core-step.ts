@@ -1,6 +1,7 @@
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import { CapabilitiesKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import { runInReadOnlyState } from "#context/read-only-state.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
 import { harnessContext } from "#definitions/harness/context.js";
 import { EMPTY_TOOLS } from "#definitions/harness/stack.js";
@@ -67,7 +68,7 @@ export type CoreControl = "clear" | "compact" | { readonly kind: "end"; readonly
 export interface CoreSnapshot {
   readonly session: HarnessSession;
   readonly serializedContext: Record<string, unknown>;
-  readonly react: (facts: readonly SessionEvent[]) => Promise<Record<string, unknown> | undefined>;
+  readonly react: (facts: readonly SessionEvent[]) => Promise<void>;
 }
 
 export interface CoreStepInput {
@@ -364,34 +365,34 @@ async function reactTo(
   agent: SessionAgent,
   facts: readonly SessionEvent[],
   history: HarnessSession["history"],
-): Promise<Record<string, unknown> | undefined> {
-  if (facts.length === 0) return undefined;
+): Promise<void> {
+  if (facts.length === 0) return;
   try {
     const layers = (await agent.harness()).layers.filter((layer) => layer.definition?.on);
-    if (layers.length === 0) return undefined;
-    await contextStorage.run(ctx, async () => {
-      const { harness: _harness, ...eventCtx } = harnessContext(ctx, {
-        history,
-        system: async () => [],
-        tools: async () => EMPTY_TOOLS,
-      });
-      for (const layer of layers.toReversed()) {
-        const handlers = layer.definition!.on as Readonly<
-          Record<string, ((event: SessionEvent, ctx: unknown) => unknown) | undefined>
-        >;
-        for (const fact of facts) {
-          try {
-            await handlers[fact.type]?.(fact, eventCtx);
-          } catch (error) {
-            log.warn("a harness event handler failed", { error, event: fact.type });
+    if (layers.length === 0) return;
+    await contextStorage.run(ctx, () =>
+      runInReadOnlyState(async () => {
+        const { harness: _harness, ...eventCtx } = harnessContext(ctx, {
+          history,
+          system: async () => [],
+          tools: async () => EMPTY_TOOLS,
+        });
+        for (const layer of layers.toReversed()) {
+          const handlers = layer.definition!.on as Readonly<
+            Record<string, ((event: SessionEvent, ctx: unknown) => unknown) | undefined>
+          >;
+          for (const fact of facts) {
+            try {
+              await handlers[fact.type]?.(fact, eventCtx);
+            } catch (error) {
+              log.warn("a harness event handler failed", { error, event: fact.type });
+            }
           }
         }
-      }
-    });
-    return serializeCoreContext(ctx);
+      }),
+    );
   } catch (error) {
     log.warn("the harness event handlers could not run", { error });
-    return undefined;
   }
 }
 
