@@ -1,12 +1,12 @@
 import "#hosts/workflow/runtime/builtins.js";
 
-import { normalizeEveAttributes, type EveAttributeValue } from "#runtime/attributes/normalize.js";
+import { normalizeEveAttributes, type EveAttributeValue } from "#shared/normalize-attributes.js";
 
 export {
   EVE_ATTRIBUTE_VALUE_MAX_BYTES,
   type EveAttributeValue,
   truncateForTag,
-} from "#runtime/attributes/normalize.js";
+} from "#shared/normalize-attributes.js";
 
 let WARNED_ABOUT_TAG_FAILURE = false;
 

@@ -7,8 +7,13 @@ import {
   changedSkillAnnouncements,
   dynamicSkillAnnouncements,
 } from "#execution/skills/instructions.js";
-import { cachedSlot } from "./cached-slot.js";
-import type { HarnessLayer, InternalLayerRun, StepInfo, ToolTable } from "./harness/stack.js";
+import { cachedSlot } from "#definitions/cached-slot.js";
+import type {
+  HarnessLayer,
+  InternalLayerRun,
+  StepInfo,
+  ToolTable,
+} from "#definitions/harness/stack.js";
 import { modelSkillRootOf } from "./skills.js";
 
 const SPEC = { id: "eve.catalog", label: "eve's catalog tools" };

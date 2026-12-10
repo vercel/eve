@@ -28,7 +28,7 @@ import { initialSessionProjection } from "#protocol/session-projection.js";
 import { foldLine } from "#protocol/session-projection/fold.js";
 import type { HookContext } from "#definitions/authoring/hook.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import {
   ChannelKey,
   compiledBundleOf,
@@ -36,7 +36,7 @@ import {
 } from "#runtime/sessions/runtime-context-keys.js";
 import { defineTool } from "#tools/definition.js";
 import { runApprovedCalls } from "#execution/hitl/approved-calls.js";
-import { takeTurnFailure } from "#definitions/intents.js";
+import { takeTurnFailure } from "#compiler/stack/intents.js";
 import { announcedNext, dynamicTools } from "#testing/definition-session.js";
 import {
   MEMOS_CAP,

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createMockAuthoredRuntimeModel,
   shouldMockAuthoredRuntimeModels,
-} from "#runtime/agent/mock-model-adapter.js";
+} from "#runtime/agent/mock-model/mock-model-adapter.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();

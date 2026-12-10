@@ -12,15 +12,15 @@ import type { HeadersValue } from "#client/types.js";
 import {
   assertStaticConnectionOwnership,
   assertSubscriptionSourceNamesDistinct,
-} from "#compiler/connection-ownership.js";
+} from "#shared/connection-ownership.js";
 import {
   disabledToolNames,
   type BundledAgentEntry,
   type ChannelRouteDescriptor,
   type ChannelRoutePlan,
   type HostBuildMetadata,
-} from "#compiler/host-metadata.js";
-import type { AgentSourceOwner, ProgrammaticModuleNamespace } from "#compiler/source-graph.js";
+} from "#shared/host-metadata.js";
+import type { AgentSourceOwner, ProgrammaticModuleNamespace } from "#shared/agent-source.js";
 import type { DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
 import { stripLogicalPathExtension } from "#discover/filesystem.js";
 import type {

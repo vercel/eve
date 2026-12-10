@@ -11,7 +11,7 @@ import {
   scheduleCollectionTools,
   scheduleScopesTools,
 } from "#context/schedule-collection-tools.js";
-import { agentContentsOf } from "#definitions/compiled-agent.js";
+import { agentContentsOf } from "#compiler/stack/compiled-agent.js";
 import { z } from "#compiled/zod/index.js";
 import {
   resolveApprovalPolicy,

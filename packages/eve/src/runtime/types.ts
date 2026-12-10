@@ -23,7 +23,7 @@ import type {
   ToolFilterDefinition,
 } from "#shared/connection-types.js";
 import type { OpenAPISpecSource } from "#definitions/authoring/connections/openapi.js";
-import type { WorkspaceRuntimeSpec } from "#runtime/workspace/types.js";
+import type { WorkspaceRuntimeSpec } from "#sandbox/workspace-types.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { Optional } from "#shared/optional.js";
 import type { Node } from "#shared/node.js";
@@ -50,7 +50,7 @@ import type { InternalToolDefinitionWithExecuteFn } from "#tools/definition.js";
 import type { CompiledToolBehavior } from "#tools/behavior.js";
 import type { SandboxEnvironmentIdentity, SandboxSelector } from "#context/sandbox-environment.js";
 import type { ToolSchema } from "#tools/schema.js";
-import type { AgentSourceOwner } from "#compiler/source-graph.js";
+import type { AgentSourceOwner } from "#shared/agent-source.js";
 import type { DynamicSchedulesDefinition } from "#schedules/subscription.js";
 import type { MemoryDefinition } from "#memory/index.js";
 import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";

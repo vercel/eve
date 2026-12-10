@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { Plugin } from "rolldown";
 
 import { createAgentEntrySource } from "#compiler/agent-entry.js";
-import { extensionOverridePaths, type HostBuildMetadata } from "#compiler/host-metadata.js";
+import { extensionOverridePaths, type HostBuildMetadata } from "#shared/host-metadata.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import {
   createAuthoredModuleBuildOptions,

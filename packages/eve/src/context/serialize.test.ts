@@ -12,7 +12,7 @@ import {
   compiledBundleOf,
   SessionAgentKey,
 } from "#runtime/sessions/runtime-context-keys.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
 import * as manifestLoader from "#runtime/loaders/bundled-artifacts.js";
 

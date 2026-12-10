@@ -1,5 +1,5 @@
 import { isRemoteAgentDefinition } from "#compiler/normalize-subagent.js";
-import { assertNotConnectionOwned } from "#connections/ownership.js";
+import { assertNotConnectionOwned } from "#shared/connection-ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import type { DurableDynamicSubagentSelection } from "#context/keys.js";
@@ -26,9 +26,9 @@ import {
   sessionConnectionNames,
   slotsOf,
   slotValueOf,
-} from "./cached-slot.js";
-import type { HarnessLayer } from "./harness/stack.js";
-import { bindingOf } from "./remote.js";
+} from "#definitions/cached-slot.js";
+import type { HarnessLayer } from "#definitions/harness/stack.js";
+import { bindingOf } from "#definitions/remote.js";
 
 type Selection = Exclude<DurableDynamicSubagentSelection, null>;
 

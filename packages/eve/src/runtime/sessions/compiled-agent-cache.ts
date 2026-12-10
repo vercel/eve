@@ -1,4 +1,4 @@
-import type { HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";

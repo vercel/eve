@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#compiler/host-metadata.js";
+import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#shared/host-metadata.js";
 import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import {
   EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,

@@ -4,8 +4,8 @@ import {
   isFrameworkAnnouncementText,
 } from "#runtime/agent/bootstrap-model-utils.js";
 import { TASK_ID_INPUT } from "#execution/tasks/task-id-input.js";
-import { createJsonSchemaSample } from "#runtime/agent/mock-structured-output.js";
-import { getSkillLoads } from "#runtime/agent/mock-model-skill-selection.js";
+import { createJsonSchemaSample } from "#runtime/agent/mock-model/mock-structured-output.js";
+import { getSkillLoads } from "#runtime/agent/mock-model/mock-model-skill-selection.js";
 
 export interface AvailableBootstrapTool {
   readonly description?: string;

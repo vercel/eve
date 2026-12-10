@@ -27,10 +27,10 @@ import {
 import { connectionLayer } from "./connections.js";
 import { defaultEveHarness } from "#execution/default-harness.js";
 import { defineHarness } from "#shared/harness-definition.js";
-import { stackOf, type HarnessLayer } from "./harness/stack.js";
+import { stackOf, type HarnessLayer } from "#definitions/harness/stack.js";
 import { hookLayer } from "./hooks.js";
 import { dynamicInstructionsLayer } from "./instructions.js";
-import { createSessionAgent } from "./session-agent.js";
+import { createSessionAgent } from "#definitions/session-agent.js";
 import { skillLayer } from "./skills.js";
 import { subagentLayer } from "./subagents.js";
 import { toolLayer, toolsLayer } from "./tools.js";

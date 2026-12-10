@@ -23,7 +23,7 @@ type NetworkPolicySandboxSession = SandboxSession & {
 };
 import type { SandboxAccess, SandboxState } from "#sandbox/state.js";
 import { bufferToStream, streamToBuffer } from "#sandbox/runtime/stream-utils.js";
-import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
+import { WORKSPACE_ROOT } from "#sandbox/workspace-types.js";
 
 interface MockSandboxInput {
   readonly delete?: () => Promise<void> | void;

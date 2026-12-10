@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import type { CompileMetadata } from "#compiler/artifact-contract.js";
+import type { CompileMetadata } from "#shared/compile-artifact.js";
 import {
   writeCompilerArtifacts,
   type CompilerArtifactLocations,
@@ -8,7 +8,7 @@ import {
 } from "#compiler/artifacts.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
 import { summarizeCompilerDiagnostics, type CompilerDiagnostic } from "#compiler/diagnostics.js";
-import type { HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { resolveDiscoveryProject, type ResolvedDiscoveryProject } from "#discover/project.js";
 import { createDiskProjectSource, type ProjectSource } from "#discover/project-source.js";

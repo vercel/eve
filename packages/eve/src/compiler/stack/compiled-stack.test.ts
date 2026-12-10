@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { buildAgentStack, settingsOf, type AgentLayers } from "./compiled-stack.js";
-import type { HarnessLayer } from "./harness/stack.js";
+import type { HarnessLayer } from "#definitions/harness/stack.js";
 
 const layer = (id: string, label = id): HarnessLayer => ({ id, label });
 

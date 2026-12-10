@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { assertNotConnectionOwned } from "#connections/ownership.js";
+import { assertNotConnectionOwned } from "#shared/connection-ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import { registerCodeWorkflow } from "#hosts/local/code-workflows.js";
@@ -48,9 +48,9 @@ import {
   sessionConnectionNames,
   slotsOf,
   type InternalContext,
-} from "./cached-slot.js";
-import type { HarnessLayer, ToolEntry } from "./harness/stack.js";
-import { namedEntries, type EntryKind } from "./named.js";
+} from "#definitions/cached-slot.js";
+import type { HarnessLayer, ToolEntry } from "#definitions/harness/stack.js";
+import { namedEntries, type EntryKind } from "#definitions/named.js";
 
 const makeStaticToolsLayer = (authoredOnly: boolean): HarnessLayer => ({
   id: "eve.tools",

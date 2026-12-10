@@ -42,7 +42,7 @@ import {
   type CreateVercelSandbox,
   type VercelSandboxCreateParams,
 } from "#sandbox/runtime/bindings/vercel-create-sdk.js";
-import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
+import { WORKSPACE_ROOT } from "#sandbox/workspace-types.js";
 import {
   isVercelSandboxConnectionUnhealthyError,
   isVercelSandboxMissingError,

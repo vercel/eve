@@ -5,7 +5,7 @@ import { mapConcurrent } from "#shared/map-concurrent.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 import { compareFrameworkWorkflowFilenames } from "#internal/workflow-build/workflow-file-identity.js";
 
-import type { ExtensionMountMetadata } from "#compiler/host-metadata.js";
+import type { ExtensionMountMetadata } from "#shared/host-metadata.js";
 import {
   resolvePackageSourceDirectoryPath,
   resolveWorkflowModulePath,

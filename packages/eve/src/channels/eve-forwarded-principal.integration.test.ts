@@ -20,7 +20,7 @@ import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { isConnectionAuthorizationFailedError } from "#public/connections/errors.js";
 import { principalKey, resolveConnectionPrincipal } from "#connections/runtime/principal.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { eveChannel, type EveChannelConfig } from "#channels/eve.js";
 import { attachRouteSessionCreator } from "#channel/route-context.js";
 import { captureLogRecords } from "#testing/log-records.js";

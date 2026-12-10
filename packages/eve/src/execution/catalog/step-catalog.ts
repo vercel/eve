@@ -6,7 +6,7 @@ import {
   withAgentApprovalOnEntries,
 } from "#approval/agent.js";
 import { normalizeApprovalStatus } from "#approval/status.js";
-import { connectionToolName } from "#connections/ownership.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
 import { dynamicConnectionVersions } from "#definitions/cached-slot.js";
 import type { ToolTable } from "#definitions/harness/stack.js";
 

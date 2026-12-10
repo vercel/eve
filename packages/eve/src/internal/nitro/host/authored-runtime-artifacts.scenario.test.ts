@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import type { BundledAgentEntry } from "#compiler/host-metadata.js";
+import type { BundledAgentEntry } from "#shared/host-metadata.js";
 import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,

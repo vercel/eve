@@ -51,7 +51,7 @@ import {
 import { assertStartClaims, pinRunId } from "#hosts/workflow/runtime/start-claim.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
-import { normalizeEveAttributes } from "#runtime/attributes/normalize.js";
+import { normalizeEveAttributes } from "#shared/normalize-attributes.js";
 import {
   assertSessionHistoryReadable,
   readSessionEventHistory,

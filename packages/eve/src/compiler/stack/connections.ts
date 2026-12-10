@@ -1,4 +1,4 @@
-import { assertNotConnectionOwned } from "#connections/ownership.js";
+import { assertNotConnectionOwned } from "#shared/connection-ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
@@ -15,9 +15,9 @@ import {
   dynamicSlotLayer,
   sessionConnectionNames,
   slotsOf,
-} from "./cached-slot.js";
-import type { HarnessLayer } from "./harness/stack.js";
-import { namedEntries, type EntryKind } from "./named.js";
+} from "#definitions/cached-slot.js";
+import type { HarnessLayer } from "#definitions/harness/stack.js";
+import { namedEntries, type EntryKind } from "#definitions/named.js";
 import { dynamicToolNames } from "./tools.js";
 
 export { dynamicConnectionVersions, sessionConnectionNames };

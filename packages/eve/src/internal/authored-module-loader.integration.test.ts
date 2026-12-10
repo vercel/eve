@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
 import { compileAgent } from "#compiler/compile-agent.js";
-import type { BundledAgentEntry } from "#compiler/host-metadata.js";
+import type { BundledAgentEntry } from "#shared/host-metadata.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { resolveDiscoveryProject } from "#discover/project.js";
 import { createAuthoredModuleGraph } from "#internal/authored-module-graph.js";

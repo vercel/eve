@@ -15,7 +15,7 @@ import {
   isConnectionAuthorizationFailedError,
   isConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
-import { connectionToolName } from "#connections/ownership.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
 import { loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { isTurnSteered } from "#context/turn-authority.js";

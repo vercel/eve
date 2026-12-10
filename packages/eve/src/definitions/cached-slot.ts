@@ -37,9 +37,9 @@ import {
   type ToolEntry,
   type ToolTable,
 } from "./harness/stack.js";
-import { bindOpeningCancel, settleHookCommands } from "./hooks.js";
-import { staticUserInstructions } from "./instructions.js";
-import { reportEffectFailure } from "./intents.js";
+import { bindOpeningCancel, settleHookCommands } from "#compiler/stack/hooks.js";
+import { staticUserInstructions } from "#compiler/stack/instructions.js";
+import { reportEffectFailure } from "#compiler/stack/intents.js";
 import { digestOf, MEMOS_CAP, memoBytes } from "./memo-version.js";
 import { openMemos } from "./memos.js";
 

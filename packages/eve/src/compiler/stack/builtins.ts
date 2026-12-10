@@ -1,8 +1,13 @@
 import { sessionOffersTasks } from "#execution/catalog/step-catalog.js";
 import { withTaskTools } from "#execution/tasks/model-step.js";
 import { FINAL_REPLY_TASK_SYSTEM_BLOCK, TASK_SYSTEM_BLOCK } from "#execution/tasks/render.js";
-import { cachedSlot } from "./cached-slot.js";
-import type { HarnessLayer, InternalLayerRun, StepInfo, ToolEntry } from "./harness/stack.js";
+import { cachedSlot } from "#definitions/cached-slot.js";
+import type {
+  HarnessLayer,
+  InternalLayerRun,
+  StepInfo,
+  ToolEntry,
+} from "#definitions/harness/stack.js";
 
 const SPEC = { id: "eve.builtins", label: "eve's builtins" };
 

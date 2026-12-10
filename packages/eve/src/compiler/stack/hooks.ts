@@ -41,7 +41,7 @@ import {
   reportEffectFailure,
   takeIntents,
   type Command,
-} from "#definitions/intents.js";
+} from "#compiler/stack/intents.js";
 import { sessionFrameOf } from "#definitions/frame.js";
 import { openMemos } from "#definitions/memos.js";
 import {
@@ -53,7 +53,7 @@ import {
   type LayerRegistryEntry,
   writeDefinitionsState,
 } from "#definitions/cached-slot.js";
-import type { CommitInput, Effect, HarnessLayer } from "./harness/stack.js";
+import type { CommitInput, Effect, HarnessLayer } from "#definitions/harness/stack.js";
 
 const neverAborted = new AbortController().signal;
 

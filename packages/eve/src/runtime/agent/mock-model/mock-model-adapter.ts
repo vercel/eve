@@ -15,7 +15,7 @@ import {
   formatToolOutput,
   resolveMockFixtureToken,
   resolveWeatherCity,
-} from "#runtime/agent/mock-model-fixtures.js";
+} from "#runtime/agent/mock-model/mock-model-fixtures.js";
 import {
   type BootstrapGenerateResult,
   type BootstrapPrompt,
@@ -32,8 +32,8 @@ import {
   getActivatedSkillIds,
   getAvailableSkills,
   getSkillLoads,
-} from "#runtime/agent/mock-model-skill-selection.js";
-import { createJsonSchemaSample } from "#runtime/agent/mock-structured-output.js";
+} from "#runtime/agent/mock-model/mock-model-skill-selection.js";
+import { createJsonSchemaSample } from "#runtime/agent/mock-model/mock-structured-output.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { readTaskResults } from "#execution/tasks/render.js";
 import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";

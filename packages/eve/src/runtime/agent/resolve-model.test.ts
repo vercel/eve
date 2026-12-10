@@ -429,7 +429,7 @@ describe("agent({ models }) option references", () => {
     vi.stubEnv("EVE_MOCK_AUTHORED_MODELS", "");
     vi.resetModules();
     let adapterLoaded = false;
-    vi.doMock("./mock-model-adapter.js", async (importOriginal) => {
+    vi.doMock("./mock-model/mock-model-adapter.js", async (importOriginal) => {
       adapterLoaded = true;
       return await importOriginal();
     });
@@ -449,7 +449,7 @@ describe("agent({ models }) option references", () => {
         provider: "eve-runtime-mock",
       });
     } finally {
-      vi.doUnmock("./mock-model-adapter.js");
+      vi.doUnmock("./mock-model/mock-model-adapter.js");
       vi.resetModules();
     }
   });

@@ -5,7 +5,7 @@ import { expectDockerSuccess } from "#sandbox/runtime/bindings/docker-utils.js";
 import { withDevelopmentSandboxTags } from "#sandbox/runtime/development-run.js";
 import type { DockerSandboxNetworkPolicy } from "#sandbox/contracts/docker-sandbox.js";
 import { SANDBOX_AGENT_ENV } from "#public/sandbox/provider.js";
-import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
+import { WORKSPACE_ROOT } from "#sandbox/workspace-types.js";
 
 export const DOCKER_SANDBOX_LABEL = "eve.sandbox";
 

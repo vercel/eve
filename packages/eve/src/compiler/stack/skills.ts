@@ -1,4 +1,4 @@
-import type { AgentSourceOwner } from "#compiler/source-graph.js";
+import type { AgentSourceOwner } from "#shared/agent-source.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import {
@@ -30,9 +30,14 @@ import {
   mergeSkills,
   slotsOf,
   slotValueOf,
-} from "./cached-slot.js";
-import { section, SECTION_ORDER, type HarnessLayer, type Section } from "./harness/stack.js";
-import { namedEntries, type EntryKind } from "./named.js";
+} from "#definitions/cached-slot.js";
+import {
+  section,
+  SECTION_ORDER,
+  type HarnessLayer,
+  type Section,
+} from "#definitions/harness/stack.js";
+import { namedEntries, type EntryKind } from "#definitions/named.js";
 
 export function owningSandboxProviderOf(container: Pick<ContextReader, "get">): string | undefined {
   const bundle = compiledBundleOf(container);

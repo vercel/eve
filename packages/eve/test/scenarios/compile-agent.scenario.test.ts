@@ -9,14 +9,14 @@ import { describe, expect, it } from "vitest";
 import {
   COMPILE_METADATA_KIND,
   COMPILE_METADATA_VERSION,
-} from "../../src/compiler/artifact-contract.js";
+} from "../../src/shared/compile-artifact.js";
 import {
   createCompileMetadata,
   resolveCompilerArtifactPaths,
   writeCompilerArtifacts,
 } from "../../src/compiler/artifacts.js";
 import { CompileAgentError, compileAgent } from "../../src/compiler/compile-agent.js";
-import type { HostBuildMetadata } from "../../src/compiler/host-metadata.js";
+import type { HostBuildMetadata } from "../../src/shared/host-metadata.js";
 import { createDiscoverWarningDiagnostic } from "../../src/discover/diagnostics.js";
 import {
   createAgentSourceManifest,

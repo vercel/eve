@@ -35,7 +35,7 @@ import { type DurableSessionState, readDurableSession } from "#execution/durable
 import { hydrateDurableSession } from "#execution/session.js";
 import { buildSubagentRunInput } from "#subagents/tool.js";
 import type { WorkflowToolRunOwner } from "#execution/tools/workflow/messages.js";
-import { readDynamicSubagentSelections } from "#definitions/subagents.js";
+import { readDynamicSubagentSelections } from "#compiler/stack/subagents.js";
 import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
 import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 

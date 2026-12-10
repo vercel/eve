@@ -23,7 +23,7 @@ import type {
   AgentToolResolvedModelSelection,
 } from "#tools/agent-models.js";
 import { builtinsLayer } from "./builtins.js";
-import { authoredEvaluate, cachedSlot, dynamicSlotLayer } from "./cached-slot.js";
+import { authoredEvaluate, cachedSlot, dynamicSlotLayer } from "#definitions/cached-slot.js";
 import { catalogLayerFor } from "./catalog.js";
 import { connectionsLayer } from "./connections.js";
 import {
@@ -36,7 +36,7 @@ import {
   type HarnessStack,
   type InternalLayerRun,
   type ModelChoice,
-} from "./harness/stack.js";
+} from "#definitions/harness/stack.js";
 import { instructionsLayer, workspaceLayer } from "./instructions.js";
 import { skillsLayer } from "./skills.js";
 import { authoredStaticToolsLayer, staticToolsLayer } from "./tools.js";

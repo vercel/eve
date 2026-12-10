@@ -41,7 +41,7 @@ import {
 } from "#definitions/cached-slot.js";
 import { effectiveModelId, type HarnessLayer } from "#definitions/harness/stack.js";
 import { createFrameworkUserMessage } from "#harness/messages.js";
-import { toolsLayer } from "#definitions/tools.js";
+import { toolsLayer } from "#compiler/stack/tools.js";
 import type { MemoryToolsContext } from "#memory/index.js";
 import { isBrandedToolEntry } from "#tools/dynamic.js";
 import { recordMemoryToolStore } from "#instrumentation/tracing/eve/agent-memory-instrumentation.js";

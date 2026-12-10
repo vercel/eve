@@ -2,11 +2,11 @@ import type { AlsContext } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { InstructionsDefinition } from "#definitions/authoring/instructions.js";
-import { agentInstructionsOf, renderInstructionsBlock } from "#runtime/prompt/compose.js";
+import { agentInstructionsOf, renderInstructionsBlock } from "./compose-prompt.js";
 import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
 import { createWorkspacePromptSection } from "#runtime/workspace/spec.js";
-import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
+import { WORKSPACE_ROOT } from "#sandbox/workspace-types.js";
 import { normalizeInstructionsDefinition } from "#internal/authored-guards.js";
 import { isBrandedInstructionsEntry } from "#shared/instructions-definition.js";
 import {
@@ -15,13 +15,13 @@ import {
   digestOf,
   dynamicSlotLayer,
   mergeAnnouncements,
-} from "./cached-slot.js";
+} from "#definitions/cached-slot.js";
 import {
   section,
   SECTION_ORDER,
   type HarnessLayer,
   type InternalLayerRun,
-} from "./harness/stack.js";
+} from "#definitions/harness/stack.js";
 import { owningSandboxProviderOf } from "./skills.js";
 
 type Instruction = { readonly role: "system" | "user"; readonly content: string };

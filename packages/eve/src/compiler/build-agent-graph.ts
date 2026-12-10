@@ -23,7 +23,7 @@ import {
   type HostRemoteAgentMetadata,
   type HostSubagentMetadata,
   type SandboxWorkspaceSource,
-} from "#compiler/host-metadata.js";
+} from "#shared/host-metadata.js";
 import type {
   CompiledBindingNamespaceLoader,
   ExtensionCompileMount,

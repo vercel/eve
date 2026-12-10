@@ -1,5 +1,5 @@
 import type { Approval } from "#approval/definition.js";
-import { assertNotConnectionOwned } from "#connections/ownership.js";
+import { assertNotConnectionOwned } from "#shared/connection-ownership.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { McpConnectionClient } from "#connections/runtime/mcp-client.js";
 import type { McpClientPool } from "#connections/runtime/mcp-client-pool.js";

@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 
-import type { ExtensionMountMetadata } from "#compiler/host-metadata.js";
+import type { ExtensionMountMetadata } from "#shared/host-metadata.js";
 import { atomicWriteFile } from "#shared/atomic-write-file.js";
 
 import {

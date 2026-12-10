@@ -5,7 +5,11 @@ import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { createLogger } from "#context/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { coalesceDeliveries } from "#execution/session/delivery-batches.js";
-import { readDefinitionsState, writeDefinitionsState, type PendingIntent } from "./cached-slot.js";
+import {
+  readDefinitionsState,
+  writeDefinitionsState,
+  type PendingIntent,
+} from "#definitions/cached-slot.js";
 
 const log = createLogger("hooks");
 
