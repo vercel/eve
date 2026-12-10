@@ -16,14 +16,15 @@ export function expectHealthyTurn(turn: EveEvalTurn) {
   );
 }
 
-/** How {@link expectCacheReuse} treats a request that reads none of its prefix from the cache. */
+/** How {@link expectCacheReuse} treats a request that misses or lags the provider cache. */
 export interface CacheReuseOptions {
   /**
-   * How many requests may read none of the preceding input from the provider
-   * cache. Providers sometimes route a request to a server without the cached
-   * prefix. A one-time change to the tool list or the system prompt looks the
-   * same, so allow misses only in evals that check message-history reuse.
-   * Defaults to 0.
+   * How many requests may miss the provider cache (0% read) or read an earlier
+   * request's full prefix due to replica lag before recovering on the next
+   * request. Providers sometimes route a request to a server without the latest
+   * cached prefix. A one-time change to the tool list or the system prompt
+   * looks the same as a miss, so allow misses only in evals that check
+   * message-history reuse. Defaults to 0.
    */
   readonly allowedMisses?: number;
 }
@@ -31,9 +32,11 @@ export interface CacheReuseOptions {
 /**
  * Asserts that every parent request after the first reads at least 98% of the
  * preceding request's input from the provider cache, across the given turns.
- * With `allowedMisses`, up to that many requests may instead read none of it;
- * a partial read still fails, since that's what a changed prompt prefix looks
- * like.
+ * With `allowedMisses`, up to that many requests may instead miss the cache
+ * (0% read) or read an earlier request's full prefix due to provider replica
+ * lag, provided the next request reads the full preceding prefix again; any
+ * other partial read still fails, since that's what a changed prompt prefix
+ * looks like.
  */
 export function expectCacheReuse(
   t: EveEvalContext,
@@ -62,13 +65,11 @@ export function expectCacheReuse(
   // Allow a small margin for differences in provider token counts.
   const cached = (ratio: number) => ratio >= 0.98;
   const missed = (ratio: number) => ratio < 0.02;
-  const matchesPrefix = (cacheReadTokens: number, inputTokens: number) => {
-    const ratio = cacheReadTokens / inputTokens;
-    return ratio >= 0.98 && ratio <= 1.02;
-  };
-  const firstInput = usageOf(0)?.inputTokens ?? 0;
+  const matchesPrefix = (read: number, input: number) =>
+    read / input >= 0.98 && read / input <= 1.02;
   type CacheOutcome = "cached" | "missed" | "partial" | "replica-lag";
   const outcomes: CacheOutcome[] = [];
+  const earlierInputs: number[] = [];
   for (let index = 1; index < runs.length; index += 1) {
     const previousInput = usageOf(index - 1)?.inputTokens;
     const usage = usageOf(index);
@@ -86,39 +87,35 @@ export function expectCacheReuse(
       );
       continue;
     }
-    if (cached(ratio)) {
-      outcomes.push("cached");
-    } else if (missed(ratio)) {
-      outcomes.push("missed");
-    } else {
-      let matchedEarlierPrefix = false;
-      if (usage.cacheReadTokens >= 0.98 * firstInput) {
-        for (let earlier = 0; earlier < index - 1; earlier += 1) {
-          const earlierInput = usageOf(earlier)?.inputTokens;
-          if (earlierInput !== undefined && matchesPrefix(usage.cacheReadTokens, earlierInput)) {
-            matchedEarlierPrefix = true;
-            break;
-          }
-        }
-      }
-      outcomes.push(matchedEarlierPrefix ? "replica-lag" : "partial");
-    }
+    outcomes.push(
+      cached(ratio)
+        ? "cached"
+        : missed(ratio)
+          ? "missed"
+          : earlierInputs.some((input) => matchesPrefix(usage.cacheReadTokens, input))
+            ? "replica-lag"
+            : "partial",
+    );
+    earlierInputs.push(previousInput);
   }
   if (allowedMisses === 0) return;
+  const resolved: CacheOutcome[] = outcomes.map((outcome, index) =>
+    outcome === "replica-lag" && outcomes[index + 1] !== "cached" ? "partial" : outcome,
+  );
   t.check(
-    outcomes,
+    resolved,
     satisfies(
       (values: readonly CacheOutcome[]) => values.every((outcome) => outcome !== "partial"),
       "no request reads only part of the preceding input from the provider cache",
     ),
   );
   t.check(
-    outcomes,
+    resolved,
     satisfies(
       (values: readonly CacheOutcome[]) =>
         values.filter((outcome) => outcome !== "cached").length <= allowedMisses &&
         values.some((outcome) => outcome === "cached"),
-      `at most ${String(allowedMisses)} request(s) miss the provider cache, and the rest read at least 98% of the preceding input`,
+      `at most ${String(allowedMisses)} request(s) miss or lag the provider cache, and the rest read at least 98% of the preceding input`,
     ),
   );
 }

@@ -51,18 +51,17 @@ async function measureReferenceScenario(): Promise<{
 }
 
 describe("FencedActor SQLite exhaustive every-CAS-write failpoint recovery", () => {
-  it.each(["before-cas", "after-cas"] as const)(
-    "recovers cleanly from a simulated crash %s for every CAS write 1..N during send()",
-    async (mode) => {
-      captureConsoleOutput();
-      const { referenceHistory, sendCasWrites } = await measureReferenceScenario();
-      expect(sendCasWrites).toBeGreaterThanOrEqual(10);
+  it("recovers cleanly from a simulated crash before and after every CAS write 1..N during send()", async () => {
+    captureConsoleOutput();
+    const { referenceHistory, sendCasWrites } = await measureReferenceScenario();
+    expect(sendCasWrites).toBeGreaterThanOrEqual(10);
 
-      const crashWrites =
-        process.platform === "win32"
-          ? [...new Set([1, 3, 6, 10, sendCasWrites].filter((n) => n <= sendCasWrites))]
-          : Array.from({ length: sendCasWrites }, (_unused, index) => index + 1);
+    const crashWrites =
+      process.platform === "win32"
+        ? [...new Set([1, 3, 6, 10, sendCasWrites].filter((n) => n <= sendCasWrites))]
+        : Array.from({ length: sendCasWrites }, (_unused, index) => index + 1);
 
+    for (const mode of ["before-cas", "after-cas"] as const) {
       for (const crashAtWrite of crashWrites) {
         let clock = 5_000;
         const counters = createFailpointCounters();
@@ -128,7 +127,6 @@ describe("FencedActor SQLite exhaustive every-CAS-write failpoint recovery", () 
           }
         });
       }
-    },
-    60_000,
-  );
+    }
+  }, 120_000);
 });
