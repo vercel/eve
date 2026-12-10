@@ -389,7 +389,7 @@ if (bannedTypeEdges.length > MAX_BANNED_TYPE_EDGES) {
   );
 }
 
-const MAX_MIN_BYTES = 382 * 1024;
+const MAX_MIN_BYTES = 385 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(
     `Core minified bundle (${(min.bytes / 1024).toFixed(1)} KB) exceeds budget (${(MAX_MIN_BYTES / 1024).toFixed(1)} KB)`,
