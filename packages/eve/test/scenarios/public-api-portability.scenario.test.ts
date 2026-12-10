@@ -199,7 +199,7 @@ export default defineMemory({
   {
     descriptor: GITHUB_ROUTE_PORTABILITY_DESCRIPTOR,
     include: ["src/public/channels/github/index.ts", "src/definitions/authoring/channel.ts"],
-    name: "lets tsc typecheck a default-exported githubChannel without extra annotations",
+    name: "lets tsc typecheck a default-exported githubChannel and callGitHubApi without extra annotations",
     packageExports: {
       "./channels/github": {
         types: "./dist/src/public/channels/github/index.d.ts",
