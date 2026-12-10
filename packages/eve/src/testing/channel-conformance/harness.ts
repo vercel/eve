@@ -789,6 +789,7 @@ async function converse(
       async cancelRunsInWorld() {
         await waitForStepsToFinish(host, [...sessions.values()], wait);
         await Promise.all([...sessions.keys()].map((runId) => host.cancelRunOutsideEve(runId)));
+        await host.settled();
         runsCancelledInWorld = true;
         sessions.clear();
       },

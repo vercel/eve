@@ -533,6 +533,7 @@ jobs:
               redeploy_log="$(mktemp)"
               (
                 ./node_modules/.bin/eve eval --strict --verbose --exclude-tag real-model \
+                  --max-concurrency 2 \
                   --url "$deployment_url" \
                   --junit "$EVE_EVAL_JUNIT_DIR/${fixture_name}.xml"
               ) </dev/null >"$main_log" 2>&1 &
