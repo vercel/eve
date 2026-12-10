@@ -20,6 +20,9 @@ type Shared = typeof globalThis & { [KEY]?: WeakMap<SessionView, Snapshot> };
 const snapshots = ((globalThis as Shared)[KEY] ??= new WeakMap());
 const immutableRows = new WeakMap<object, object>();
 
+const EMPTY_TABLE: Readonly<Record<string, never>> = Object.freeze({});
+const EMPTY_LIST: readonly never[] = Object.freeze([]);
+
 function immutable<T>(value: T): T {
   if (value === null || typeof value !== "object") return value;
   const existing = immutableRows.get(value);
@@ -44,15 +47,18 @@ function immutable<T>(value: T): T {
 function table<TRow extends object>(
   rows: Readonly<Record<string, TRow>>,
 ): Readonly<Record<string, TRow>> {
-  return Object.freeze(
-    Object.fromEntries(Object.entries(rows).map(([id, row]) => [id, immutable(row)])),
-  );
+  let out: Record<string, TRow> | undefined;
+  for (const id in rows) {
+    if (!Object.hasOwn(rows, id)) continue;
+    (out ??= {})[id] = immutable(rows[id]!);
+  }
+  return out === undefined ? EMPTY_TABLE : Object.freeze(out);
 }
 
 export function snapshotOf(
   view: Tables,
   previews: SessionPreviews = emptyPreviews(),
-  pending: readonly ReceivedEvent[] = [],
+  pending: readonly ReceivedEvent[] = EMPTY_LIST,
 ): SessionView {
   const snapshot = Object.freeze({}) as SessionView;
   snapshots.set(snapshot, {
@@ -62,7 +68,7 @@ export function snapshotOf(
       calls: table(view.calls),
       changes: table(view.changes),
       children: table(view.children),
-      data: immutable(view.data ?? []),
+      data: view.data?.length ? immutable(view.data) : EMPTY_LIST,
       deliveries: table(view.deliveries),
       interactions: table(view.interactions),
       parts: table(view.parts),
@@ -74,7 +80,7 @@ export function snapshotOf(
       selection: immutable(view.selection),
     }),
     previews: Object.freeze({ calls: table(previews.calls), parts: table(previews.parts) }),
-    pending: immutable(pending),
+    pending: pending.length ? immutable(pending) : EMPTY_LIST,
   });
   return snapshot;
 }

@@ -10,6 +10,7 @@ import {
   type EmitDataOptions,
 } from "#protocol/session-events/families/data.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { isProgressType } from "#protocol/session-events/catalog.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { ContextAccessor } from "#context/key.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
@@ -172,17 +173,35 @@ export function createSession(
     readonly turnPolicy?: TurnPolicy;
   } = {},
 ): InternalSession {
+  let observedStreamIndex = 0;
+  const observeEvent = (event: SessionStreamEvent): void => {
+    if (event.meta?.endOfLine !== true || isProgressType(event.type)) return;
+    const nextIndex = event.meta.position.line + 1;
+    if (nextIndex > observedStreamIndex) observedStreamIndex = nextIndex;
+  };
+  const deliveryOptions = (
+    canSkipPrefix: boolean,
+    extra: { readonly follow?: boolean } = {},
+  ): {
+    readonly follow?: boolean;
+    readonly onEvent: (event: SessionStreamEvent) => void;
+    readonly startIndex?: number;
+  } => ({
+    ...extra,
+    onEvent: observeEvent,
+    ...(canSkipPrefix && observedStreamIndex > 0 && { startIndex: observedStreamIndex }),
+  });
+
   return {
     id,
     async send(message, options) {
       validateDeliveryIdempotencyKey(options.idempotencyKey);
-      const delivery = createDelivery(
-        metadata,
-        (options as InternalSessionDeliveryOptions).deliveryId,
-      );
-      const caller = sessionCallbackToTurnCaller(
-        (options as InternalSessionDeliveryOptions).callback,
-      );
+      const internalOptions = options as InternalSessionDeliveryOptions;
+      const canSkipPrefix =
+        options.idempotencyKey === undefined && internalOptions.deliveryId === undefined;
+      const startOptions = deliveryOptions(canSkipPrefix);
+      const delivery = createDelivery(metadata, internalOptions.deliveryId);
+      const caller = sessionCallbackToTurnCaller(internalOptions.callback);
       const history = prepareSessionHistory(options.history);
       const payload = attachClientContext<{
         context?: readonly string[];
@@ -206,15 +225,16 @@ export function createSession(
       const result = await runtime.dispatchSession({
         command: caller === undefined ? commandWithoutCaller : { ...commandWithoutCaller, caller },
         sessionId: id,
-        inbox: (options as InternalSessionDeliveryOptions).inbox,
+        inbox: internalOptions.inbox,
       });
-      return commandDelivery(runtime, result, delivery.deliveryId);
+      return commandDelivery(runtime, result, delivery.deliveryId, startOptions);
     },
     async reply(text, options) {
       validateDeliveryIdempotencyKey(options.idempotencyKey);
       if (typeof text !== "string" || text.trim().length === 0) {
         throw new Error("reply() requires nonempty text.");
       }
+      const startOptions = deliveryOptions(options.idempotencyKey === undefined);
       const delivery = createDelivery(metadata);
       const result = await runtime.dispatchSession({
         command: {
@@ -229,7 +249,7 @@ export function createSession(
         },
         sessionId: id,
       });
-      return commandDelivery(runtime, result, delivery.deliveryId);
+      return commandDelivery(runtime, result, delivery.deliveryId, startOptions);
     },
     async respond(answers, options) {
       validateDeliveryIdempotencyKey(options.idempotencyKey);
@@ -237,13 +257,12 @@ export function createSession(
         throw new Error("respond() requires at least one answer.");
       }
       const validatedAnswers = parseAnswers(answers);
-      const caller = sessionCallbackToTurnCaller(
-        (options as InternalSessionDeliveryOptions).callback,
-      );
-      const delivery = createDelivery(
-        metadata,
-        (options as InternalSessionDeliveryOptions).deliveryId,
-      );
+      const internalOptions = options as InternalSessionDeliveryOptions;
+      const canSkipPrefix =
+        options.idempotencyKey === undefined && internalOptions.deliveryId === undefined;
+      const startOptions = deliveryOptions(canSkipPrefix);
+      const caller = sessionCallbackToTurnCaller(internalOptions.callback);
+      const delivery = createDelivery(metadata, internalOptions.deliveryId);
       const payload = attachClientContext<{
         context?: readonly string[];
         answers: readonly Answer[];
@@ -262,14 +281,15 @@ export function createSession(
       const result = await runtime.dispatchSession({
         command: caller === undefined ? commandWithoutCaller : { ...commandWithoutCaller, caller },
         sessionId: id,
-        inbox: (options as InternalSessionDeliveryOptions).inbox,
+        inbox: internalOptions.inbox,
       });
-      return commandDelivery(runtime, result, delivery.deliveryId);
+      return commandDelivery(runtime, result, delivery.deliveryId, startOptions);
     },
     async cancel(options) {
+      const startOptions = deliveryOptions(true);
       const command = controlCommand({ kind: "cancel" as const, turnId: options?.turnId }, options);
       const result = await runtime.dispatchSession({ command, sessionId: id });
-      return commandDelivery(runtime, result, command.deliveryId);
+      return commandDelivery(runtime, result, command.deliveryId, startOptions);
     },
     async prewarm() {
       return await runtime.dispatchSession({
@@ -278,19 +298,22 @@ export function createSession(
       });
     },
     async compact(options) {
+      const startOptions = deliveryOptions(true);
       const command = controlCommand({ kind: "compact" as const }, options);
       const result = await runtime.dispatchSession({ command, sessionId: id });
-      return commandDelivery(runtime, result, command.deliveryId);
+      return commandDelivery(runtime, result, command.deliveryId, startOptions);
     },
     async clear(options) {
+      const startOptions = deliveryOptions(true);
       const command = controlCommand({ kind: "clear" as const }, options);
       const result = await runtime.dispatchSession({ command, sessionId: id });
-      return commandDelivery(runtime, result, command.deliveryId);
+      return commandDelivery(runtime, result, command.deliveryId, startOptions);
     },
     async end(options) {
+      const startOptions = deliveryOptions(true, { follow: false });
       const command = controlCommand({ kind: "reset" as const, reason: options?.reason }, options);
       const result = await runtime.dispatchSession({ command, sessionId: id });
-      return commandDelivery(runtime, result, command.deliveryId, { follow: false });
+      return commandDelivery(runtime, result, command.deliveryId, startOptions);
     },
     emitData(kind: string, value: JsonValue, options?: Pick<EmitDataOptions, "id">) {
       return emitSessionData(runtime, id, kind, value, options);
@@ -303,7 +326,9 @@ export function createSession(
             async next() {
               reader ??= runtime.getEventStream(id, options).then((stream) => stream.getReader());
               const result = await (await reader).read();
-              return result.done ? { done: true, value: undefined } : result;
+              if (result.done) return { done: true, value: undefined };
+              observeEvent(result.value);
+              return result;
             },
             async return() {
               await (await reader?.catch(() => undefined))?.cancel();
