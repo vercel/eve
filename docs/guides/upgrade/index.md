@@ -1,10 +1,10 @@
 ---
 title: "Upgrade to 1.0"
-description: "Move an eve project from 0.91 or earlier to 1.0: the upgrade order, which guide pages apply to your project, rollout, verification, and troubleshooting."
-navTitle: "Upgrade to 1.0"
+description: "Move an eve project from 0.91 or earlier to 1.0, or between 1.x releases: the upgrade order, which guide pages apply to your project, rollout, verification, troubleshooting, and 1.x release notes."
+navTitle: "Overview"
 ---
 
-Already on 1.x? See [Upgrade within 1.x](/docs/guides/upgrade/within-1x) for each minor release's migration steps and notable fixes.
+Already on 1.x? See [Upgrade within 1.x](#upgrade-within-1x) for each minor release's migration steps and notable fixes.
 
 This guide moves a project from eve 0.91 or earlier to 1.0. On eve 0.84 through 0.91, start with [Upgrade from 0.84 through 0.91](#upgrade-from-084-through-091). From 0.83 or earlier, most of the work is mechanical: renamed APIs, moved imports, and stricter definitions that `eve build` and your typechecker point out. Two areas need more care, because mistakes there compile cleanly:
 
@@ -113,3 +113,63 @@ Remote agent calls use protocol 3. While you upgrade deployments one at a time, 
 See [Upgrading callers and remote agents](/docs/guides/remote-agents#upgrading-callers-and-remote-agents).
 
 If the caller is protected by Vercel Deployment Protection and the remote agent is in another project, its callbacks need two settings. On the caller, configure Trusted Sources to admit the remote's project and environment. On the remote deployment, list the caller's origins in `EVE_CALLBACK_TRUSTED_ORIGINS`. Callback URLs don't carry the caller's deployment protection bypass secret. See [How remote dispatch and callbacks work](/docs/guides/remote-agents#how-remote-dispatch-and-callbacks-work).
+
+## Upgrade within 1.x
+
+These notes cover the migration steps, behavior changes, and fixes that remove workarounds in each 1.x minor release. Read every release newer than the one you run. The [eve changelog](https://github.com/vercel/eve/blob/main/packages/eve/CHANGELOG.md) lists every change.
+
+On the Postgres world, run `@workflow/world-postgres`'s `bootstrap` before you deploy 1.2 or 1.5, and before 1.8 if the database was created before 5.0.
+
+### 1.10
+
+- Session routes serve only the session's members, the principals recorded when it was created, so sending a message no longer lets a caller use a session it didn't create. To let teammates answer approvals or share sessions, or let tooling such as `eve eval --url` watch sessions others start, return `true` for them from `eveChannel({ sessionAccess })`; see [Session access](/docs/channels/eve#session-access). Older sessions stay open to every authenticated caller until they age out ([#7345](https://github.com/vercel/eve/pull/7345)).
+- Remove trace filters you added for `ai.prompt.messages`, `ai.request.text`, and `ai.decision.*`: eve redacts them from destinations that declined content ([#7210](https://github.com/vercel/eve/pull/7210)).
+- MCP clients and sandbox connections stay warm across steps and turns ([#7072](https://github.com/vercel/eve/pull/7072)).
+- `localDev()` refuses callers on other machines that reach `eve dev` through a framework dev proxy ([#7343](https://github.com/vercel/eve/pull/7343)), and `eve dev` drops `--resume` ([#7355](https://github.com/vercel/eve/pull/7355)).
+- Telegram groups share one session per chat or forum topic, and existing message-anchored group sessions aren't resumed ([#7258](https://github.com/vercel/eve/pull/7258)).
+
+### 1.9
+
+No migration steps.
+
+### 1.8
+
+- Anthropic no longer rejects turns that end on an assistant message, such as after an approval ([#4802](https://github.com/vercel/eve/pull/4802)).
+- `withEve` writes `.vercel/output/config.json` only during `next build` ([#4751](https://github.com/vercel/eve/pull/4751)).
+
+### 1.7
+
+- Remove `modelContextWindowTokens` overrides you set for Vertex AI or Bedrock models on AI Gateway: eve reads the context window from Gateway metadata ([#7120](https://github.com/vercel/eve/pull/7120)).
+- OpenAI Responses models compact on OpenAI. Set `compaction.model`, or use `textCompaction()`, to keep text summaries ([#6811](https://github.com/vercel/eve/pull/6811)).
+- `httpBasic()` rejects requests when its username or password is unset ([#7018](https://github.com/vercel/eve/pull/7018)), and `installCodeTooling()` requires GitHub CLI 2.82.1 or newer ([#7159](https://github.com/vercel/eve/pull/7159)).
+
+### 1.6
+
+- **Breaking for MCP `experimental.events`.** Find events with `eve__search`, then call `eve__subscribe` with `{ source, event, input, ttlMs }` ([#6638](https://github.com/vercel/eve/pull/6638)).
+- Local self-modification requires a POSIX host, and its subagent is renamed from `agent` to `modify` ([#6945](https://github.com/vercel/eve/pull/6945)).
+- Vercel builds fail when agents in one deployment run different eve versions; install one version ([#6847](https://github.com/vercel/eve/pull/6847)).
+
+### 1.5
+
+- `routeAuth` honors only `HttpError`. Throw `HttpError` from `eve/channels/auth` instead of an error with a `response` property ([#6814](https://github.com/vercel/eve/pull/6814)).
+- New Workflow runs use spec 10; set `WORKFLOW_SPEC_VERSION=8` to keep spec 8 ([#6837](https://github.com/vercel/eve/pull/6837)).
+
+### 1.4
+
+- On self-hosted Workflow Worlds, upgrading retires connection event subscriptions, so the agent must watch those events again ([#6754](https://github.com/vercel/eve/pull/6754)).
+
+### 1.3
+
+- A message to a pre-1.0 session's address on a local or self-hosted World starts a fresh session ([#6653](https://github.com/vercel/eve/pull/6653)).
+
+### 1.2
+
+- The default `WORKFLOW_ORCHESTRATOR_LINGER_MS` drops to 5 seconds ([#6657](https://github.com/vercel/eve/pull/6657)).
+- `eveVite()` single-page app builds need a root `index.html` ([#6620](https://github.com/vercel/eve/pull/6620)).
+
+### 1.1
+
+- eve stops a sandbox after 5 idle minutes, ending its processes. Remove `turn.settled` hooks that stop the sandbox, and set `idleTimeoutMs` to change the window ([#6560](https://github.com/vercel/eve/pull/6560)).
+- The local world moves to SQLite, so sessions in progress before the upgrade can't resume ([#6561](https://github.com/vercel/eve/pull/6561)).
+- `eve dev --no-ui` prints `[DEV] ready at <url>` instead of `server listening at` ([#6578](https://github.com/vercel/eve/pull/6578)).
+- Test fixtures that build `ChannelEventContext` by hand add `waitUntil: () => {}` ([#6529](https://github.com/vercel/eve/pull/6529)).

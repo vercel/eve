@@ -1,5 +1,5 @@
 {
-  "title": "Upgrade",
+  "title": "Upgrade to 1.0",
   "defaultOpen": false,
   "pages": [
     "agent-files",
@@ -7,7 +7,6 @@
     "clients",
     "channels",
     "evals-and-cli",
-    "saved-history",
-    "within-1x"
+    "saved-history"
   ]
 }
