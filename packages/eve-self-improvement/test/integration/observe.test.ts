@@ -879,6 +879,11 @@ test("default failure attributes categorize errors, record HTTP status and group
     "a fixed shell exit code wins over error text",
   );
   assert.equal(categorize("Request failed with status code 503"), "unavailable");
+  assert.deepEqual(
+    failureAttributes(facts("upstream said no"), { httpStatus: 403 }, secret),
+    { errorCategory: "permission", failure: "git__gh:permission" },
+    "a host HTTP status selects the category",
+  );
   assert.equal(
     categorize("GraphQL: Could not resolve to a PullRequest with the number of 401."),
     "not_found",
