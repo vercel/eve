@@ -226,6 +226,8 @@ const NON_BUNDLE_SMOKE_SCRIPTS_BY_TEMPLATE = {
   "personal-agent-template": ["test:markdown", "test:regression"],
 };
 
+const isTestFile = (file) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
+
 const shouldSkipUnchangedWebBuild = (template) => {
   const changed = resolveChangedFilesFromMain();
   if (changed === null) return false;
@@ -233,7 +235,8 @@ const shouldSkipUnchangedWebBuild = (template) => {
   return !changed.some(
     (file) =>
       file.startsWith(templatePrefix) ||
-      WEB_BUNDLE_SENSITIVE_PREFIXES.some((prefix) => file.startsWith(prefix)) ||
+      (!isTestFile(file) &&
+        WEB_BUNDLE_SENSITIVE_PREFIXES.some((prefix) => file.startsWith(prefix))) ||
       file === "packages/eve/package.json" ||
       file === "scripts/check-template-compatibility.mjs",
   );
