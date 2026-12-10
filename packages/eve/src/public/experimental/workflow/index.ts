@@ -6,4 +6,4 @@ export {
 export {
   setSubscriptionKeyIndex,
   type SubscriptionKeyIndex,
-} from "#hosts/workflow/subscriptions/key-index.js";
+} from "#hosts/workflow/subscription-key-index.js";

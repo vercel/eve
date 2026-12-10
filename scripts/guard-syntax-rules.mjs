@@ -1557,7 +1557,7 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "internal/workflow-build/builder.ts": ["runtime/queue-namespace.js"],
     "internal/workflow-build/workflow-builders.ts": ["runtime/stable-workflow-names.js"],
     "internal/workflow-build/workflow-transformer.ts": ["runtime/workflow-registry.js"],
-    "public/experimental/workflow/index.ts": ["rate-limit.js"],
+    "public/experimental/workflow/index.ts": ["rate-limit.js", "subscription-key-index.js"],
     "public/internal/workflow-step-execution.ts": ["tools/step-execution.js"],
     "public/workflow/api.ts": ["public-api.js"],
     "public/workflow/index.ts": ["public-sdk.js"],
