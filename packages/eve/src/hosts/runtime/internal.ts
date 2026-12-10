@@ -1,9 +1,9 @@
 import type { PrincipalPolicy, SessionAuthContext, TurnMode } from "#channel/types.js";
-import type { SessionHistoryMessage } from "#channel/send-input.js";
 import type { HostPorts } from "#context/core-host.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
 import type { DefinedAgent } from "#definitions/authoring/agent.js";
 import type { AuthorizationCallbackInput, KernelConfig } from "#harness/types.js";
+import type { SessionHistoryMessage } from "#channel/send-input.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import type { Delivery } from "#shared/delivery.js";
@@ -81,7 +81,6 @@ export interface RuntimeBackend {
     sessionId: string,
     options?: RuntimeLineStreamOptions,
   ): AsyncIterable<{ readonly line: StoredLine; readonly seq: number }>;
-  deliverStepInput?(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
   handleQueueRequest?(request: Request): Promise<Response>;
   handleAuthorizationCallback?(
     request: Request,
@@ -93,6 +92,8 @@ export interface RuntimeBackend {
     callback: AuthorizationCallbackInput,
     options?: { readonly waitUntil?: (promise: Promise<unknown>) => void },
   ): Promise<void>;
+  deliverStepInput?(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
+  seedHistory?(sessionId: string, history: readonly SessionHistoryMessage[]): Promise<boolean>;
   hasPendingSignIn?(sessionId: string, connectionName: string, attemptId: string): Promise<boolean>;
   setCallbackBaseUrl?(baseUrl: string, sessionId?: string): void;
   info(): Promise<{ readonly agentId: string; readonly agentName?: string }>;

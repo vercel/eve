@@ -13,8 +13,12 @@ import {
   streamStoredEvents,
   type StoredLineStore,
 } from "#hosts/fenced/session-lines.js";
+import { createImportedHistoryMessages } from "#harness/messages.js";
 import {
+  casSessionRecord,
+  createInitialSessionRecord,
   parseSessionRecord,
+  saveHistoryChunks,
   scanAlarmIndex,
   sessionStorageKey,
 } from "#hosts/fenced/session-record.js";
@@ -372,6 +376,23 @@ export function createStorageStrategy(
             streamEvents: streamEventsFor,
             track: inflight.track,
           }),
+        async seedHistory(sessionId, history) {
+          if ((await storage.get(sessionStorageKey(sessionId))) !== undefined) {
+            return false;
+          }
+          const imported = history.length > 0 ? createImportedHistoryMessages(history) : [];
+          const historyChunkIds =
+            imported.length > 0 ? await saveHistoryChunks(storage, sessionId, imported, []) : [];
+          return await casSessionRecord(storage, sessionId, (existing) =>
+            existing !== undefined
+              ? { kind: "done", result: false }
+              : {
+                  kind: "write",
+                  record: { ...createInitialSessionRecord(sessionId, init.now()), historyChunkIds },
+                  result: true,
+                },
+          );
+        },
         ...(options.handleQueueRequest !== undefined && {
           handleQueueRequest: (request: Request) =>
             options.handleQueueRequest!(request, {
