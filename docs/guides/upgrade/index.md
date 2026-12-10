@@ -140,7 +140,7 @@ No migration steps.
 ### 1.7
 
 - Remove `modelContextWindowTokens` overrides you set for Vertex AI or Bedrock models on AI Gateway: eve reads the context window from Gateway metadata ([#7120](https://github.com/vercel/eve/pull/7120)).
-- OpenAI Responses models compact on OpenAI. Set `compaction.model`, or use `textCompaction()`, to keep text summaries ([#6811](https://github.com/vercel/eve/pull/6811)).
+- OpenAI Responses models compact on OpenAI. Set `compaction.model`, or set `experimental.compaction` to `textCompaction()`, to keep text summaries ([#6811](https://github.com/vercel/eve/pull/6811)).
 - `httpBasic()` rejects requests when its username or password is unset ([#7018](https://github.com/vercel/eve/pull/7018)), and `installCodeTooling()` requires GitHub CLI 2.82.1 or newer ([#7159](https://github.com/vercel/eve/pull/7159)).
 
 ### 1.6
@@ -169,7 +169,7 @@ No migration steps.
 
 ### 1.1
 
-- eve stops a sandbox after 5 idle minutes, ending its processes. Remove `turn.settled` hooks that stop the sandbox, and set `idleTimeoutMs` to change the window ([#6560](https://github.com/vercel/eve/pull/6560)).
+- eve stops a sandbox after 5 idle minutes, ending its processes. Remove `turn.settled` hooks that stop the sandbox, and set `idleTimeoutMs` on the sandbox environment to change the window ([#6560](https://github.com/vercel/eve/pull/6560)).
 - The local world moves to SQLite, so sessions in progress before the upgrade can't resume ([#6561](https://github.com/vercel/eve/pull/6561)).
 - `eve dev --no-ui` prints `[DEV] ready at <url>` instead of `server listening at` ([#6578](https://github.com/vercel/eve/pull/6578)).
 - Test fixtures that build `ChannelEventContext` by hand add `waitUntil: () => {}` ([#6529](https://github.com/vercel/eve/pull/6529)).
