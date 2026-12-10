@@ -45,8 +45,8 @@ runs:
       if: runner.os == 'Windows'
       shell: pwsh
       env:
-        PINNED_VERSION: "12.25.1"
-        PINNED_SHA256: "729c9e30a2d00c1d8fb36e179e7e90d1d0da885da6ce4df8c22fb393c390d101"
+        PINNED_VERSION: "12.28.0"
+        PINNED_SHA256: "5082ff8539cf12b5a47e860c70e474659c9947c0ef73a57dcc8f4dd1ea85c61a"
       run: |
         $ErrorActionPreference = "Stop"
         $packageManager = (Get-Content -Raw package.json | ConvertFrom-Json).packageManager

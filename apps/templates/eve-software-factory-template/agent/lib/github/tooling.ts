@@ -6,7 +6,7 @@ import type { VercelSandboxSession } from "eve/sandbox/vercel";
 const INSTALL_SCRIPT = [
   "set -e",
   "command -v git >/dev/null",
-  "command -v pnpm >/dev/null 2>&1 || npm install --ignore-scripts -g pnpm@12.25.1 || sudo -n npm install --ignore-scripts -g pnpm@12.25.1",
+  "command -v pnpm >/dev/null 2>&1 || npm install --ignore-scripts -g pnpm@12.28.0 || sudo -n npm install --ignore-scripts -g pnpm@12.28.0",
   "git --version",
   "pnpm --version",
 ].join("\n");

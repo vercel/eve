@@ -34,7 +34,7 @@
     "typescript": "7.0.2",
     "ultracite": "^7.10.5"
   },
-  "packageManager": "pnpm@12.25.1",
+  "packageManager": "pnpm@12.28.0",
   "engines": {
     "node": ">=24"
   }
