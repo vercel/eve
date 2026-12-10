@@ -209,4 +209,39 @@ describe("Slack thread status coalescing", () => {
     await statusWritesSettled(channel);
     expect(calls).toEqual(["Bash"]);
   });
+
+  it("does not strand a status enqueued in the microtask right as the pump finishes", async () => {
+    const { calls, channel, ctx, gates, waitUntilTasks } = createHarness();
+
+    showStatusBehindTurn(ctx, () => ({ text: "Step 1" }));
+    const enqueued = waitUntilTasks[0]!.then(() => {
+      showStatusBehindTurn(ctx, () => ({ text: "Step 2" }));
+    });
+
+    gates[0]!.resolve();
+    await enqueued;
+
+    await vi.waitFor(() => expect(calls).toEqual(["Step 1", "Step 2"]), { timeout: 250 });
+    gates[1]!.resolve();
+    await statusWritesSettled(channel);
+    await Promise.all(waitUntilTasks);
+    expect(channel.state.threadStatus?.text).toBe("Step 2");
+  });
+
+  it("recovers cleanly if the initial status callback throws synchronously", async () => {
+    const { calls, channel, ctx, gates, waitUntilTasks } = createHarness();
+    const boom = new Error("bad_spec");
+
+    showStatusBehindTurn(ctx, () => {
+      throw boom;
+    });
+    const firstHandled = waitUntilTasks[0]!.catch((error: unknown) => error);
+    await expect(firstHandled).resolves.toBe(boom);
+
+    showStatusBehindTurn(ctx, () => ({ text: "Recovered" }));
+    expect(calls).toEqual(["Recovered"]);
+    gates[0]!.resolve();
+    await statusWritesSettled(channel);
+    expect(channel.state.threadStatus?.text).toBe("Recovered");
+  });
 });

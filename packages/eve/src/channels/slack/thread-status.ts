@@ -56,23 +56,28 @@ function dropPendingStatus(channel: SlackEventContext): void {
 }
 
 function startPump(channel: SlackEventContext, queue: StatusQueue, initial: PendingStatus): void {
-  const run = (async () => {
-    let current: PendingStatus | undefined = initial;
-    while (current !== undefined) {
-      try {
-        const { text, ...options } = current.next();
-        await writeStatus(channel, text, options);
-        current.resolve();
-      } catch (error) {
-        current.reject(error);
+  let finished = false;
+  let run: Promise<void> | undefined;
+  run = (async () => {
+    try {
+      let current: PendingStatus | undefined = initial;
+      while (current !== undefined) {
+        try {
+          const { text, ...options } = current.next();
+          await writeStatus(channel, text, options);
+          current.resolve();
+        } catch (error) {
+          current.reject(error);
+        }
+        current = queue.pending;
+        queue.pending = undefined;
       }
-      current = queue.pending;
-      queue.pending = undefined;
+    } finally {
+      finished = true;
+      if (run !== undefined && queue.inFlight === run) queue.inFlight = undefined;
     }
-  })().finally(() => {
-    if (queue.inFlight === run) queue.inFlight = undefined;
-  });
-  queue.inFlight = run;
+  })();
+  if (!finished) queue.inFlight = run;
 }
 
 export async function statusWritesSettled(
