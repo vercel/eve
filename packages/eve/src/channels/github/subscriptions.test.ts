@@ -132,7 +132,7 @@ const commentPayload = (body: string, pull = true) =>
   });
 
 const scopesOf = (emit: ReturnType<typeof vi.fn<EmitChannelEventFn>>) =>
-  emit.mock.calls.map(([name, scope]) => [name, scope]);
+  emit.mock.calls.flatMap(([name, scopes]) => [scopes].flat().map((scope) => [name, scope]));
 
 describe("GitHub channel subscriptions", () => {
   it("makes nothing subscribable and emits nothing without onEvent", async () => {
@@ -233,7 +233,7 @@ describe("GitHub channel subscriptions", () => {
           declaredEvents: [definition],
           emit,
         });
-        const scopes = emit.mock.calls.map(([, emitted]) => emitted);
+        const scopes = emit.mock.calls.flatMap(([, emitted]) => [emitted].flat());
         const widest = scopes.at(-1);
         const offered = Object.keys(jsonSchemaOf(definition).properties);
         expect(Object.keys(widest ?? {}), definition.name).toEqual(offered);
@@ -343,7 +343,13 @@ describe("GitHub channel subscriptions", () => {
       sender: "octocat",
       payload: { check_suite: { conclusion: "failure" } },
     });
-    for (const call of emit.mock.calls) expect(call[2]).toEqual(occurrence);
+  });
+
+  it("hands every scope of a webhook to one emit call, so a batching host looks all its subscription keys up together", async () => {
+    const emit = await deliver({ event: "check_suite", body: checkSuite("failure", [7, 9]) });
+
+    expect(emit).toHaveBeenCalledOnce();
+    expect(emit.mock.calls[0]![1]).toHaveLength(4);
   });
 
   it.each([
@@ -498,6 +504,52 @@ describe("GitHub channel subscriptions", () => {
       emit,
     });
     expect(emit).not.toHaveBeenCalled();
+  });
+
+  it("rejects an event type the channel does not declare before parsing its body", async () => {
+    const emit = vi.fn<EmitChannelEventFn>().mockResolvedValue(true);
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      await emitGitHubWebhook({
+        body: JSON.stringify(checkSuite("failure", [7])),
+        contentType: "application/json",
+        headers: new Headers({ "x-github-delivery": "d1", "x-github-event": "check_suite" }),
+        appSlug: async () => undefined,
+        declaredEvents: githubEventDefinitions(["pull_request"]),
+        emit,
+      });
+      expect(parse).not.toHaveBeenCalled();
+
+      await emitGitHubWebhook({
+        body: JSON.stringify(checkSuite("failure", [7])),
+        contentType: "application/json",
+        headers: new Headers({ "x-github-delivery": "d1", "x-github-event": "check_suite" }),
+        appSlug: async () => undefined,
+        declaredEvents: githubEventDefinitions(["check_suite.completed"]),
+        emit,
+      });
+      expect(parse).toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+    expect(emit).toHaveBeenCalled();
+  });
+
+  it("skips the account-wide scope when subscriptions require a repo", async () => {
+    const emit = vi.fn<EmitChannelEventFn>().mockResolvedValue(true);
+    await emitGitHubWebhook({
+      body: JSON.stringify(checkSuite("failure", [7])),
+      contentType: "application/json",
+      headers: new Headers({ "x-github-delivery": "d1", "x-github-event": "check_suite" }),
+      appSlug: async () => undefined,
+      declaredEvents: githubEventDefinitions(),
+      requireRepo: true,
+      emit,
+    });
+    expect(scopesOf(emit)).toEqual([
+      ["check_suite.completed", { owner: "vercel", repo: "eve" }],
+      ["check_suite.completed", { owner: "vercel", repo: "eve", number: 7 }],
+    ]);
   });
 
   it("emits nothing for a ping", async () => {

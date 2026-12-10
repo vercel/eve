@@ -544,12 +544,12 @@ export function createInProcessDevelopmentServer(
                 : await (
                     await bootSubscriptionsPromise
                   ).owners.deliver(bindingId, from, occurrence, source),
-            emit: async (channelName, key, occurrence, source) =>
+            emit: async (channelName, keys, occurrence, source) =>
               bootSubscriptionsPromise === undefined
                 ? false
                 : await (
                     await bootSubscriptionsPromise
-                  ).owners.emit(channelName, key, occurrence, source),
+                  ).owners.emit(channelName, keys, occurrence, source),
             find: async (bindingId) =>
               bootSubscriptionsPromise === undefined
                 ? undefined
