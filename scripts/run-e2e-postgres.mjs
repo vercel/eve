@@ -10,7 +10,7 @@
  * fixtures' source aside, so the build consumes the same agent-shaped dist
  * trees registry packages ship.
  */
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import {
   closeSync,
   existsSync,
@@ -23,8 +23,11 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 
 import { resolveSandboxImage } from "./resolve-sandbox-image.mjs";
+
+const execFileAsync = promisify(execFile);
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const fixture = basename(process.cwd());
@@ -43,6 +46,22 @@ const stagedSources = process.env.CI
 
 const run = (command, args, options = {}) =>
   execFileSync(command, args, { stdio: "inherit", ...options });
+const runAsync = (command, args, options = {}) =>
+  new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(command, args, { stdio: "inherit", ...options });
+    child.once("error", rejectPromise);
+    child.once("close", (code, signal) => {
+      if (code === 0) {
+        resolvePromise();
+        return;
+      }
+      rejectPromise(
+        new Error(
+          `${command} ${args.join(" ")} ${signal === null ? `exited with code ${code}` : `was killed by ${signal}`}`,
+        ),
+      );
+    });
+  });
 const capture = (command, args) => execFileSync(command, args, { encoding: "utf8" }).trim();
 const request = (path) =>
   fetch(`${url}${path}`, { signal: AbortSignal.timeout(2_000) }).then(
@@ -78,25 +97,6 @@ try {
     );
   }
   resolveSandboxImage();
-  let ready = false;
-  for (let attempt = 0; attempt < 900 && !ready; attempt++) {
-    try {
-      execFileSync(
-        "docker",
-        ["exec", container, "pg_isready", "--host=127.0.0.1", "--username=world", "--dbname=world"],
-        { stdio: "ignore" },
-      );
-      ready = true;
-    } catch {
-      await sleep(200);
-    }
-  }
-  if (!ready) {
-    throw new Error(
-      `PostgreSQL in container ${container} was not ready after 180 seconds. @eve-e2e/postgres#postgres starts it; run this through \`turbo run <fixture>#e2e:postgres\`.`,
-    );
-  }
-
   const env = {
     ...process.env,
     AI_GATEWAY_API_KEY: "invalid-e2e-world-suite-key",
@@ -111,8 +111,40 @@ try {
     moved.push(source);
     console.log(`Moved ${source} aside, so the build uses that extension's dist tree.`);
   }
-  run("pnpm", ["exec", "bootstrap"], { env });
-  run("pnpm", ["exec", "eve", "build"], { env });
+
+  const waitForPostgresAndBootstrap = async () => {
+    let ready = false;
+    for (let attempt = 0; attempt < 900 && !ready; attempt++) {
+      try {
+        await execFileAsync("docker", [
+          "exec",
+          container,
+          "pg_isready",
+          "--host=127.0.0.1",
+          "--username=world",
+          "--dbname=world",
+        ]);
+        ready = true;
+      } catch {
+        await sleep(200);
+      }
+    }
+    if (!ready) {
+      throw new Error(
+        `PostgreSQL in container ${container} was not ready after 180 seconds. @eve-e2e/postgres#postgres starts it; run this through \`turbo run <fixture>#e2e:postgres\`.`,
+      );
+    }
+    await runAsync("pnpm", ["exec", "bootstrap"], { env });
+  };
+
+  // `eve build` does not connect to PostgreSQL, so overlapping it with waiting
+  // for the container and bootstrapping the Workflow schema hides ~10s of DB startup.
+  const prepareResults = await Promise.allSettled([
+    waitForPostgresAndBootstrap(),
+    runAsync("pnpm", ["exec", "eve", "build"], { env }),
+  ]);
+  const prepareFailure = prepareResults.find((result) => result.status === "rejected");
+  if (prepareFailure?.status === "rejected") throw prepareFailure.reason;
 
   const log = openSync(serverLog, "w");
   server = spawn(
