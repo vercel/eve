@@ -630,6 +630,8 @@ export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult
     }
     const startOptions = {
       ...options,
+      allowSpeculativeDecisions:
+        options?.allowSpeculativeDecisions ?? defaultAllowSpeculativeDecisions(),
       allowReservedAttributes: true,
       attributes: { ...options?.attributes, [EVE_VERSION_ATTRIBUTE]: EVE_PACKAGE_INFO.version },
       deploymentId,
@@ -649,6 +651,11 @@ export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult
     }
     return run;
   });
+}
+
+function defaultAllowSpeculativeDecisions(): boolean {
+  const raw = process.env.WORKFLOW_ALLOW_SPECULATIVE_DECISIONS?.trim();
+  return raw !== "0" && raw !== "false";
 }
 
 export async function resolveCurrentWorkflowDeploymentId(): Promise<string> {

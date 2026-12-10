@@ -611,6 +611,7 @@ describe("createWorkflowRuntime#createSession", () => {
         },
       ],
       {
+        allowSpeculativeDecisions: true,
         allowReservedAttributes: true,
         attributes: {
           "$eve.direct_reply": "1",
@@ -857,6 +858,7 @@ describe("createWorkflowRuntime#createSession", () => {
         },
       ],
       {
+        allowSpeculativeDecisions: true,
         allowReservedAttributes: true,
         attributes: {
           "$eve.channel_request_id": "req_run",
@@ -910,6 +912,7 @@ describe("createWorkflowRuntime#createSession", () => {
     });
 
     expect(startMock).toHaveBeenCalledWith(workflowEntryReference, expect.any(Array), {
+      allowSpeculativeDecisions: true,
       allowReservedAttributes: true,
       attributes: {
         "$eve.direct_reply": "1",
@@ -950,6 +953,7 @@ describe("createWorkflowRuntime#createSession", () => {
 
     expect(startMock).toHaveBeenCalledTimes(1);
     expect(startMock).toHaveBeenCalledWith(workflowEntryReference, expect.any(Array), {
+      allowSpeculativeDecisions: true,
       allowReservedAttributes: true,
       attributes: {
         "$eve.direct_reply": "1",
