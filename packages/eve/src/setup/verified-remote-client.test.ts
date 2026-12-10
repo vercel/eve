@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { resolveTestVercelTarget } from "#testing/verified-vercel-target.js";
+import { resolveTestVercelTarget } from "#testing/auth-oidc/verified-vercel-target.js";
 
 import { resolveVerifiedRemoteDevelopmentClient } from "./verified-remote-client.js";
 

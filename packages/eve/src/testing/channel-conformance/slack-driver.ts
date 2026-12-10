@@ -14,7 +14,7 @@ import {
   type SentFile,
   serveFile,
 } from "#testing/channel-conformance/harness.js";
-import { decodeSlackApiBody } from "#testing/slack-api-body.js";
+import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 
 const SIGNING_SECRET = "slack-conformance-secret";
 const PERSON = "U_ALICE";

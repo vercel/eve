@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Card, CardText } from "#channels/slack/cards.js";
-import { decodeSlackApiBody } from "#testing/slack-api-body.js";
+import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 import {
   buildSlackBinding,
   fetchSlackFileInfo,

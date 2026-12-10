@@ -26,7 +26,7 @@ import {
   BUILTIN_DURABLE_CONTINUATION_KIND,
   createBuiltinDurableDriver,
 } from "#hosts/fenced/durable-tools.js";
-import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
+import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 
 const catalog = vi.hoisted(() => ({ tools: new Map<string, unknown>() }));
 

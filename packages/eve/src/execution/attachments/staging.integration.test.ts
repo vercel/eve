@@ -17,7 +17,7 @@ import {
 } from "#execution/attachments/staging.js";
 import { createImportedHistoryMessages } from "#harness/messages.js";
 import { captureLogRecords } from "#testing/log-records.js";
-import { pngBytes } from "#testing/media-fixtures.js";
+import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { requestPublicUrl } from "#execution/web-fetch/request.js";
 
 vi.mock("#execution/web-fetch/request.js", () => ({ requestPublicUrl: vi.fn() }));

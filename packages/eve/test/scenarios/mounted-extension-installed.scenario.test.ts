@@ -15,10 +15,7 @@ import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
 } from "../../src/internal/nitro/host/build-extension.js";
-import {
-  useTemporaryAppRoots,
-  useTemporaryDirectories,
-} from "../../src/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots, useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
 const createScratchDirectory = useTemporaryDirectories();

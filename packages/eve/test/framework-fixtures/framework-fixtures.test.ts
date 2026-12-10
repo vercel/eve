@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, it } from "vitest";
 
-import { runPnpmCommand } from "../../src/testing/run-pnpm-command.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../..", import.meta.url));
 

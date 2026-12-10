@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { materializeWorkspaceDirectory } from "#runtime/workspace/seed-files.js";
 import { createSandboxPrepareContext } from "#sandbox/runtime/prewarm.js";
-import { populatedPaths } from "#testing/sandbox-provider-harness.js";
+import { populatedPaths } from "#testing/sandbox/sandbox-provider-harness.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 

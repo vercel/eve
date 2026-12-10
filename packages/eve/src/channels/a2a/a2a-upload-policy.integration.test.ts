@@ -5,7 +5,7 @@ import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { requestPublicUrl } from "#execution/web-fetch/request.js";
 import { stageAttachmentsToSandbox } from "#execution/attachments/staging.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { pngBytes } from "#testing/media-fixtures.js";
+import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { none } from "#channels/auth.js";
 import { a2aChannel } from "#channels/a2a/index.js";

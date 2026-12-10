@@ -6,7 +6,7 @@ import {
   sessionInboxForceClaimWorkflow,
   sessionInboxTakeoverWorkflow,
 } from "#testing/session-inbox-workflow.js";
-import { sessionHookPumpWorkflow } from "#testing/session-hook-pump-workflow.js";
+import { sessionHookPumpWorkflow } from "#testing/workflow-fixtures/session-hook-pump-workflow.js";
 import { waitForHook, startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { getHookByToken, resumeHook, start } from "#hosts/workflow/runtime/runtime.js";
 import { sessionCommandHookToken } from "#execution/session-inbox/address.js";

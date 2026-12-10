@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { compileAgentInWorkspace } from "#compiler/compile-agent.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
-import { populatedPaths } from "#testing/sandbox-provider-harness.js";
+import { populatedPaths } from "#testing/sandbox/sandbox-provider-harness.js";
 import type { SandboxPrepareContext } from "#sandbox/provider.js";
 import { prewarmAppSandboxes } from "#sandbox/runtime/prewarm.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
