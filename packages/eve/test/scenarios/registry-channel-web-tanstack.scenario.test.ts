@@ -4,8 +4,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { type ScenarioAppDescriptor, useScenarioApp } from "../../src/testing/scenario-app.js";
-import { runPnpmCommand } from "../../src/testing/run-pnpm-command.js";
+import { type ScenarioAppDescriptor, useScenarioApp } from "#testing/scenario-app.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
 const REGISTRY_ROOT = fileURLToPath(new URL("../../../../apps/docs/", import.meta.url));
 const WEB_ROOT = "apps/web";

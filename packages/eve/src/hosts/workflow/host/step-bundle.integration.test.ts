@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
 import { sessionLineStore } from "#execution/hosts.js";
-import { stepRetryHostWorkflow } from "#testing/step-retry-host-workflow.js";
+import { stepRetryHostWorkflow } from "#testing/workflow-fixtures/step-retry-host-workflow.js";
 import { start } from "#hosts/workflow/runtime/runtime.js";
 
 it("a Workflow step bundle installs Workflow's host with its steps, so a retry reads as one", async () => {

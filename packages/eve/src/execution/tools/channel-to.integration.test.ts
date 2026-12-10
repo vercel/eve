@@ -17,7 +17,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import {
   buildWorkflowToolSerializedContext,
   createWorkflowToolRuntime,
-} from "#testing/workflow-tool-run-harness.js";
+} from "#testing/workflow-fixtures/workflow-tool-run-harness.js";
 import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { defineChannel, isChannel, POST } from "#channels/index.js";
 import { callSlackApi, openCodeChannel } from "#channels/slack/index.js";

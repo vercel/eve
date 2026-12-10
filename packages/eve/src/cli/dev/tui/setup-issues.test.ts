@@ -10,7 +10,7 @@ import {
   normalizeLocalModelEndpoint,
   type BootDetectionContext,
 } from "./setup-issues.js";
-import { createTestAgentInfoResult } from "#testing/agent-info-fixture.js";
+import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
 
 function context(overrides: Partial<BootDetectionContext> = {}): BootDetectionContext {
   return { appRoot: "/nonexistent", env: {}, ...overrides };

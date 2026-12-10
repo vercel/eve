@@ -19,7 +19,7 @@ import { executeAskQuestionTool } from "#hosts/workflow/tools/provided/ask-quest
 import {
   buildWorkflowToolSerializedContext,
   createWorkflowToolRuntime,
-} from "#testing/workflow-tool-run-harness.js";
+} from "#testing/workflow-fixtures/workflow-tool-run-harness.js";
 
 const WORKFLOWS = [confirmDeployBody(), reportingDeployBody()];
 

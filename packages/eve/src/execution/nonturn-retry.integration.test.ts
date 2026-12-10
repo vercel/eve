@@ -19,7 +19,7 @@ import {
   publishStart,
   settleTurn,
   type TestStepAttempt,
-} from "#testing/nonturn-retry-steps.js";
+} from "#testing/workflow-fixtures/nonturn-retry-steps.js";
 import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";

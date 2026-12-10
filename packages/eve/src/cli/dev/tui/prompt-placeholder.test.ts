@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { AgentInfoResult } from "#client/index.js";
-import { createTestAgentInfoResult } from "#testing/agent-info-fixture.js";
+import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
 import { AGENT_INSTRUCTIONS_TEMPLATE } from "#setup/scaffold/create/instructions-template.js";
 import { initialPromptPlaceholder } from "./prompt-placeholder.js";
 

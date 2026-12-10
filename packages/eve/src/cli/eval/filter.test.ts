@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { filterEvalsByTags } from "#evals/cli/filter.js";
+import { filterEvalsByTags } from "#cli/eval/filter.js";
 import type { EveEval } from "#evals/types.js";
 
 function createEval(id: string, tags?: readonly string[]): EveEval {

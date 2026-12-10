@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createEvalStateDirectory } from "#evals/cli/eval-state-directory.js";
+import { createEvalStateDirectory } from "#cli/eval/eval-state-directory.js";
 
 const temporaryRoots: string[] = [];
 

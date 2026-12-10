@@ -6,7 +6,7 @@ import { SandboxKey } from "#context/keys.js";
 import { executeReadFileOnSandbox } from "#sandbox/runtime/read-file.js";
 import { stageToolResultMedia } from "#execution/attachments/staging.js";
 import { decodeSandboxRef } from "#shared/attachments/sandbox-refs.js";
-import { pngBytes } from "#testing/media-fixtures.js";
+import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { readFile } from "#tools/provided/read-file.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";

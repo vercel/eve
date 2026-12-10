@@ -4,8 +4,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, it } from "vitest";
 
-import { materializeScenarioApp } from "../../src/testing/scenario-app.js";
-import { runPnpmCommand } from "../../src/testing/run-pnpm-command.js";
+import { materializeScenarioApp } from "#testing/scenario-app.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
 const REGISTRY_ROOT = fileURLToPath(new URL("../../../../apps/docs/", import.meta.url));
 const ITEMS = ["memory/hindsight", "memory/memanto", "memory/arcana", "memory/supermemory"];

@@ -13,7 +13,7 @@ import {
 } from "#runtime/sessions/runtime-context-keys.js";
 import { ContextContainer } from "#context/container.js";
 import { sandboxProvider } from "#context/providers/sandbox.js";
-import { createStubSandboxRegistry } from "#testing/stub-sandbox-registry.js";
+import { createStubSandboxRegistry } from "#testing/sandbox/stub-sandbox-registry.js";
 
 vi.mock("../../sandbox/runtime/ensure.js", () => ({
   ensureSandboxAccess: vi.fn(),

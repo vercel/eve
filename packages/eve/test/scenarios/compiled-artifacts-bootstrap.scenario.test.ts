@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { compileAgent } from "../../src/compiler/compile-agent.js";
 import { writeCompiledArtifactsFiles } from "../../src/internal/application/compiled-artifacts.js";
 import { resolvePackageSourceFilePath } from "../../src/internal/application/package.js";
-import { useTemporaryAppRoots } from "../../src/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
 

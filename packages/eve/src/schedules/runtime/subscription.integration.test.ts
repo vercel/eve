@@ -25,7 +25,7 @@ import { textStreamResult } from "#testing/approval-resume.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import { callableJsonSchema } from "#testing/callable-schema.js";
-import { decodeSlackApiBody } from "#testing/slack-api-body.js";
+import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 import { slackChannel } from "#channels/slack/index.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { byPrincipal, defineDynamicSchedules, schedules } from "#public/schedules/index.js";

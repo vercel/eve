@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { stripAnsi, visibleLength } from "#setup/cli/terminal-text.js";
+import { stripAnsi, visibleLength } from "#shared/terminal-text.js";
 import type { LocalTrace, LocalTraceSpan } from "#instrumentation/tracing/local/trace-reader.js";
 
 import { createTheme } from "../theme.js";

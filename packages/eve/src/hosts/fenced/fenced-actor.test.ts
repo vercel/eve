@@ -3,7 +3,7 @@ import { z } from "#compiled/zod/index.js";
 
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
-import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
+import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import { createFencedActorRuntime, type FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import {
   deleteHistoryChunks,

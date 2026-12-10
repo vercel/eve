@@ -37,6 +37,7 @@ export async function startInProcessTestSession(
 ): Promise<InProcessTestSessionRun> {
   const deliveries = batchedDeliveries();
   const baseStepHost = workflowStepHost({
+    deliveries: "immediate",
     ...(options.stepFaults !== undefined && {
       stepAttempts: createFaultedStepAttempts(options.stepFaults),
     }),

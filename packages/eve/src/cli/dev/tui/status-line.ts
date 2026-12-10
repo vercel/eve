@@ -1,4 +1,4 @@
-import { clipVisible, stripAnsi, visibleLength } from "#setup/cli/terminal-text.js";
+import { clipVisible, stripAnsi, visibleLength } from "#shared/terminal-text.js";
 import type { Theme } from "./theme.js";
 import type { LogDisplayMode } from "./log-display-mode.js";
 import type { RemoteConnectionSnapshot } from "./remote-connection.js";

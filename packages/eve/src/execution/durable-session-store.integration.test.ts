@@ -5,7 +5,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import {
   durableSessionRetryFixtureWorkflow,
   durableSessionStoreFixtureWorkflow,
-} from "#testing/durable-session-workflow.js";
+} from "#testing/workflow-fixtures/durable-session-workflow.js";
 
 describe("durableSessionStore integration", () => {
   it("each step's readDurableSession returns the immediately-preceding write", async () => {

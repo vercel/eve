@@ -8,8 +8,9 @@ import {
 import type { EveInteractionPart, EveToolPart, EveMessage } from "#client/message-types.js";
 import { activity, callOutputSource } from "#protocol/session-projection/ui-selectors.js";
 import type { TaskRow, CallRow, SessionView } from "#protocol/session-projection/tables.js";
-import { stripTerminalControls } from "#setup/cli/terminal-text.js";
+import { clipVisible, stripTerminalControls } from "#shared/terminal-text.js";
 import type { Block } from "./blocks.js";
+import type { Theme } from "./theme.js";
 import type { AgentTUIConversationView, AgentTUIFailure, ToolLabels } from "./conversation-view.js";
 import { FileContentCache } from "./file-content-cache.js";
 import { signInLabel, waitingLabel, type TaskEntry } from "./task-activity.js";
@@ -683,4 +684,32 @@ function nestedCalls(message: EveMessage): {
 
 function sameKey(left: readonly unknown[], right: readonly unknown[]): boolean {
   return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+export function clipLiveRows(
+  rows: readonly string[],
+  maxRows: number,
+  width: number,
+  theme: Theme,
+): string[] {
+  if (maxRows <= 0) return [];
+  if (rows.length <= maxRows) return [...rows];
+  if (maxRows <= 1) {
+    return [clipVisible(hiddenRowsMarker(rows.length, theme), width)];
+  }
+
+  const visibleTailCount = maxRows - 1;
+  const hidden = rows.length - visibleTailCount;
+  return [
+    clipVisible(hiddenRowsMarker(hidden, theme), width),
+    ...rows.slice(rows.length - visibleTailCount),
+  ];
+}
+
+export function hiddenRowsMarker(hidden: number, theme: Theme): string {
+  const count = hidden.toLocaleString();
+  const noun = hidden === 1 ? "row" : "rows";
+  return theme.colors.dim(
+    `${theme.glyph.dot} ${theme.glyph.ellipsis} ${count} earlier ${noun} hidden while streaming`,
+  );
 }

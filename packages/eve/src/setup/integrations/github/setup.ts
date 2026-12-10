@@ -2,7 +2,7 @@ import { join } from "node:path";
 
 import type { MultiSelectQuestion } from "#setup/ask.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
-import { deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
+import { connectChannelTemplate, deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
 import { writeTextFile } from "#setup/scaffold/files.js";
 
 import {
@@ -81,16 +81,15 @@ function connectTemplate(
   },`
       : undefined,
   ].filter((handler): handler is string => handler !== undefined);
-  const defaultAuthImport = handlers.length > 0 ? ", defaultGitHubAuth" : "";
-  const handlerBlock = handlers.length > 0 ? `\n${handlers.join("\n")}` : "";
-  return `import { connectGitHubCredentials } from "@vercel/connect/eve";
-import { githubChannel${defaultAuthImport} } from "eve/channels/github";
-
-export default githubChannel({
-  botName: ${JSON.stringify(appSlug)},
-  credentials: connectGitHubCredentials(${JSON.stringify(uid)}),${handlerBlock}
-});
-`;
+  return connectChannelTemplate({
+    channel: "github",
+    channelExport: "githubChannel",
+    credentialsExport: "connectGitHubCredentials",
+    connectorUid: uid,
+    extraChannelImports: handlers.length > 0 ? ["defaultGitHubAuth"] : [],
+    leadingProperties: [`  botName: ${JSON.stringify(appSlug)},`],
+    trailingProperties: handlers,
+  });
 }
 
 interface GitHubSetupPlan {

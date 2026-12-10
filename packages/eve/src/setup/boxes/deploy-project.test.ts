@@ -4,7 +4,7 @@ import { HumanActionRequiredError } from "#setup/human-action.js";
 import type { DeploymentInfo } from "#setup/project-resolution.js";
 
 import { createFakePrompter } from "#testing/fake-prompter.js";
-import { packageInstallResult } from "#testing/package-process.js";
+import { packageInstallResult } from "#testing/process-cli/package-process.js";
 
 import type { Prompter } from "../prompter.js";
 import { createDefaultSetupState, type SetupState } from "../state.js";

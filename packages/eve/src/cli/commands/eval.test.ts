@@ -21,12 +21,12 @@ vi.mock("#cli/dev/in-process-dev.js", () => ({
     start: vi.fn(async () => ({ url: "http://127.0.0.1:4000" })),
   })),
 }));
-vi.mock("#evals/cli/eval-client.js", () => ({ createEvalClient: vi.fn(async () => ({})) }));
+vi.mock("#cli/eval/eval-client.js", () => ({ createEvalClient: vi.fn(async () => ({})) }));
 vi.mock("#evals/target.js", () => ({ resolveEvalTargetHandle: vi.fn(async () => ({})) }));
 vi.mock("#evals/runner/run-evals.js", () => ({
   runEvals: vi.fn(async () => ({ failed: 0, scored: 0 })),
 }));
-vi.mock("#evals/cli/eval-state-directory.js", () => ({
+vi.mock("#cli/eval/eval-state-directory.js", () => ({
   createEvalStateDirectory: vi.fn(async () => "/app/.eve/eval-servers/run_1"),
   removeEvalStateDirectory: vi.fn(async () => {}),
 }));
@@ -37,7 +37,7 @@ vi.mock("#sandbox/runtime/active-connections.js", () => ({
 const { discoverAndImportEvals } = vi.mocked(await import("#evals/runner/discover.js"), {
   partial: true,
 });
-const { removeEvalStateDirectory } = vi.mocked(await import("#evals/cli/eval-state-directory.js"));
+const { removeEvalStateDirectory } = vi.mocked(await import("#cli/eval/eval-state-directory.js"));
 
 function createEval(id: string, tags?: readonly string[]): EveEval {
   return { _tag: "EveEval", id, tags, test: async () => {} };

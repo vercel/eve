@@ -1,6 +1,6 @@
 import type { TaskRow, SessionView } from "#protocol/session-projection/tables.js";
 import type { EveToolPart } from "#client/message-types.js";
-import { stripTerminalControls } from "#setup/cli/terminal-text.js";
+import { stripTerminalControls } from "#shared/terminal-text.js";
 import { agentDisplayName, presentTool } from "./tool-presentation.js";
 import { agentTaskSummary, labelContext, type TaskRecord } from "./transcript-parts.js";
 

@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 import { parseWithRolldownAst } from "../../src/internal/bundler/rolldown.js";
-import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 const createTemporaryRoot = useTemporaryAppRoots();
