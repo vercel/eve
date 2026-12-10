@@ -248,7 +248,7 @@ on when one exists. Do not create an issue solely to accompany a pull request.
 
 Releases are managed with [Changesets](https://github.com/changesets/changesets) by the maintainers.
 
-When a minor release ships, add its migration steps and fixes that remove workarounds to [Upgrade within 1.x](./docs/guides/upgrade/index.md#upgrade-within-1x).
+When a release ships, add its migration steps and fixes that remove workarounds to [Upgrade within 1.x](./docs/guides/upgrade/index.md#upgrade-within-1x).
 
 ### Versioning
 
