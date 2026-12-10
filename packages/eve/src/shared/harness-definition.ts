@@ -9,6 +9,12 @@ import type { HookEvent, HookEventType } from "#shared/hook-events.js";
 import type { JsonObject } from "#shared/json.js";
 import type { DynamicToolEntry } from "#tools/dynamic.js";
 
+export {
+  isModelCallError,
+  type ModelCallError,
+  type ModelErrorReason,
+} from "#shared/model-error.js";
+
 const HARNESS: unique symbol = Symbol.for("eve:harness");
 const TOOL_BRAND = Symbol.for("eve:tool-brand");
 

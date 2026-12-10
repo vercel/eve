@@ -94,7 +94,7 @@ import {
 import { discardAttempt } from "#harness/session-machine/transitions.js";
 import { activeTurnId, suspendedSteps } from "#harness/session-machine/view.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
-import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
+import { isTurnCancellation, throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { StepResult } from "#harness/types.js";
 import { createLogger, logError } from "#context/logging.js";
 import { CALL_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
@@ -134,7 +134,9 @@ import {
   isNoOutputGeneratedError,
   ModelStreamStalledError,
   rejectsCredential,
+  toModelCallError,
 } from "./errors.js";
+import { isModelCallError } from "#shared/model-error.js";
 import { modelCallErrorInfo, reportCompactionFailure, reportModelCallFailure } from "./failure.js";
 import {
   buildGatewayAttributionHeaders,
@@ -175,9 +177,25 @@ export function streamModelAttempt(
   });
 }
 
+function classifyAttemptError(error: unknown, abortSignal?: AbortSignal): unknown {
+  if (
+    abortSignal?.aborted === true ||
+    isModelCallError(error) ||
+    error instanceof CompactionStageError ||
+    error instanceof DefinitionFailedError ||
+    isTurnCancellation(error) ||
+    credentialErrorIn(error) !== undefined ||
+    (error instanceof Error && error.name === "AbortError")
+  ) {
+    return error;
+  }
+  return toModelCallError(error);
+}
+
 export function modelAttempts<TResult>(
   execute: (override: HarnessCallRequest) => Promise<TResult>,
   options: {
+    readonly abortSignal?: AbortSignal;
     readonly renew: CredentialedModel["renew"];
     readonly checkFailure?: () => void;
     readonly beforeRetry?: (error: unknown) => Promise<void>;
@@ -204,8 +222,9 @@ export function modelAttempts<TResult>(
           throwIfSessionStreamDead(error);
           options.checkFailure?.();
           if (options.renew === undefined || !rejectsCredential(error)) {
-            failure = { error };
-            throw error;
+            const classified = classifyAttemptError(error, options.abortSignal);
+            failure = { error: classified };
+            throw classified;
           }
           await options.renew(error);
           await options.beforeRetry?.(error);
@@ -547,6 +566,7 @@ export async function runModelStep(
     await prepareMessages();
     initialMessages = fromAiSdkMessages(request.nonSystemMessages);
     const attempts = modelAttempts(runAttempt, {
+      abortSignal: runtime.config.abortSignal,
       beforeRetry: prepareRetry,
       checkFailure: () => {
         if (compactionFailure !== undefined)
