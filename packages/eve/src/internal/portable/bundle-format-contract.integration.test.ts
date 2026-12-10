@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { compilePortableBundle } from "#internal/portable-bundle/portable-bundle.js";
+import { compilePortableBundle } from "#internal/portable/portable.js";
 import { createFrameworkModuleCandidates } from "#framework/sources/registry.js";
 import { useTemporaryAppRoots, useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 

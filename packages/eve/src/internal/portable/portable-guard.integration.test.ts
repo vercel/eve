@@ -7,7 +7,7 @@ import {
   assertNoHostLocalText,
   assertPortableMetadata,
   canonicalHostRoots,
-} from "#internal/portable-bundle/portable-bundle-guard.js";
+} from "#internal/portable/portable-guard.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createTemporaryDirectory = useTemporaryDirectories();

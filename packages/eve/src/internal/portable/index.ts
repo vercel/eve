@@ -3,4 +3,4 @@ export {
   compilePortableBundle,
   type CompilePortableBundleInput,
   type PortableBundle,
-} from "#internal/portable-bundle/portable-bundle.js";
+} from "#internal/portable/portable.js";

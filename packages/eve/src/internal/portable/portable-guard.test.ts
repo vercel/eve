@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   assertNoHostLocalText,
   assertPortableAgentEntryCode,
-} from "#internal/portable-bundle/portable-bundle-guard.js";
+} from "#internal/portable/portable-guard.js";
 
 describe("assertNoHostLocalText", () => {
   it("rejects the host root, with either slash style, and a file URL or pnpm store path", () => {

@@ -1844,6 +1844,22 @@ importers:
         specifier: 7.0.2
         version: 7.0.2
 
+  examples/portable-bundle:
+    dependencies:
+      eve:
+        specifier: workspace:*
+        version: link:../../packages/eve
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.6
+        version: 26.6.6
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+
   packages/eve:
     dependencies:
       '@linqapp/sdk':

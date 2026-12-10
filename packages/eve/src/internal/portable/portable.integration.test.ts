@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import { BUNDLE_FORMAT_VERSION, IncompatibleBundleFormatError } from "#shared/bundle-format.js";
-import { compilePortableBundle } from "#internal/portable-bundle/portable-bundle.js";
+import { compilePortableBundle } from "#internal/portable/portable.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
@@ -209,6 +209,27 @@ describe("compilePortableBundle", () => {
     expect(entry).toContain('"specifier": "eve/extensions/git"');
     expect(entry).not.toContain(resolvePackageRoot());
     expect(entry).not.toContain(app.appRoot);
+  });
+
+  it("refuses an output directory that reaches the app's own compile directory through a symlink", async () => {
+    const app = await createAppRoot("eve-portable-alias-", { files: FIXTURE });
+    const linkParent = await createDirectory("eve-portable-alias-link-");
+    const alias = join(linkParent, "app");
+    await symlink(app.appRoot, alias, "dir");
+
+    await expect(
+      compilePortableBundle({ startPath: app.appRoot, outDir: alias, prewarmSandboxes: false }),
+    ).rejects.toThrow(/must not resolve to the app's own \.eve\/compile/u);
+    await expect(
+      compilePortableBundle({
+        startPath: app.appRoot,
+        outDir: join(alias, "."),
+        prewarmSandboxes: false,
+      }),
+    ).rejects.toThrow(/must not resolve/u);
+    expect((await stat(join(app.appRoot, ".eve", "compile", "agent-entry.mjs"))).isFile()).toBe(
+      true,
+    );
   });
 
   it("carries the prepared just-bash sandbox templates into the bundle", async () => {
