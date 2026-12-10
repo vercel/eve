@@ -254,12 +254,12 @@ describe("reactions", () => {
           : [],
       );
     expect(texts(prompts[0]!).slice(-2)).toEqual([
-      `${RECALLED} (turn 1)`,
+      `<recalled_memory slot="notes">\n${RECALLED} (turn 1)\n</recalled_memory>`,
       "Look up the first thing.",
     ]);
     expect(prompts[1]!.slice(0, prompts[0]!.length)).toEqual(prompts[0]);
     expect(texts(prompts[2]!).slice(-2)).toEqual([
-      `${RECALLED} (turn 2)`,
+      `<recalled_memory slot="notes">\n${RECALLED} (turn 2)\n</recalled_memory>`,
       "Look up the second thing.",
     ]);
     expect(JSON.stringify(prompts[2])).not.toContain("(turn 1)");
