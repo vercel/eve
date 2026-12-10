@@ -277,6 +277,9 @@
  *   rule 84 — Peer host isolation: `hosts/workflow/` cannot import `hosts/local/`
  *             or `hosts/fenced/`, and `hosts/fenced/` cannot import
  *             `hosts/workflow/`, `hosts/local/`, or `embed/`.
+ *   rule 85 — Every publishable package under `packages/` must be declared as a
+ *             `"workspace:*"` `devDependency` of `apps/package-artifacts/package.json`
+ *             so Vercel affected-project builds trigger `eve-pkg` deployments.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
@@ -291,6 +294,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { load as loadYaml } from "js-yaml";
+import { publishablePackages } from "../apps/package-artifacts/lib/package.mjs";
 import { parseSummary } from "./changeset-format.mjs";
 import { syncExtensions } from "../packages/eve/scripts/sync-extensions.mjs";
 import { createSourceFileCache, lineOf } from "./guard-ast.mjs";
@@ -939,6 +943,39 @@ async function checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames
   return violations;
 }
 
+// ---------- Rule 85: apps/package-artifacts declares all publishable packages ----------
+
+/** @returns {Promise<Violation[]>} */
+async function checkRule85PackageArtifactsDependencies() {
+  const packagesRoot = join(REPO_ROOT, "packages");
+  const entries = await readdir(packagesRoot, { withFileTypes: true });
+  const packageJsons = (
+    await Promise.all(
+      entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => readJsonIfExists(join(packagesRoot, entry.name, "package.json"))),
+    )
+  ).filter(Boolean);
+
+  const artifactsManifest = await readJsonIfExists(
+    join(REPO_ROOT, "apps/package-artifacts/package.json"),
+  );
+  const devDependencies = artifactsManifest?.devDependencies ?? {};
+  /** @type {Violation[]} */
+  const violations = [];
+
+  for (const { name } of publishablePackages(packageJsons)) {
+    if (devDependencies[name] === "workspace:*") continue;
+    violations.push({
+      rule: 85,
+      file: "apps/package-artifacts/package.json",
+      message: `missing \`"${name}": "workspace:*"\` in \`devDependencies\`. \`eve-pkg\` uses Vercel affected-project deployments, so every publishable package under \`packages/\` must be declared here or changes to it will skip \`pkg.eve.dev\` builds.`,
+    });
+  }
+
+  return violations;
+}
+
 /**
  * @param {string[]} packageDirs
  * @returns {Promise<Set<string>>}
@@ -1150,6 +1187,7 @@ async function main() {
     rule38,
     rule65,
     rule69,
+    rule85,
     publicExportIssues,
     commentIssues,
   ] = await Promise.all([
@@ -1160,6 +1198,7 @@ async function main() {
     checkRule38NoNestedEveBuild(workspacePackageDirs),
     checkRule65(sourceFileCache),
     checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames),
+    checkRule85PackageArtifactsDependencies(),
     publicExportsPromise,
     commentsPromise,
   ]);
@@ -1172,6 +1211,7 @@ async function main() {
     ...rule38,
     ...rule65,
     ...rule69,
+    ...rule85,
     ...commentIssues,
   );
 
