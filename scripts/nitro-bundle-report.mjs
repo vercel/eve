@@ -14,8 +14,6 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createNitroBundleReportComparison } from "./nitro-bundle-report-compare.mjs";
-import { collectInitInstallReportFromTarball } from "./init-install-report.mjs";
-import { collectPublishedPackageReportFromPack, runPack } from "./package-publish-report.mjs";
 
 function normalizePath(path) {
   return path.replaceAll("\\", "/");
@@ -1525,12 +1523,22 @@ async function collectPackageReports(options) {
     };
   }
 
+  const [
+    { collectInitInstallReportFromTarball },
+    { collectPublishedPackageReportFromPack, runPack },
+  ] = await Promise.all([
+    import("./init-install-report.mjs"),
+    import("./package-publish-report.mjs"),
+  ]);
+
   const packageRoot = resolve(options.packageRoot);
   const packDirectory = await mkdtemp(join(tmpdir(), "eve-package-pack-"));
   const installDirectory = await mkdtemp(join(tmpdir(), "eve-package-install-"));
 
   try {
-    const packResult = await runPack(packageRoot, packDirectory);
+    const packResult = await runPack(packageRoot, packDirectory, {
+      skipPrepack: options.skipPrepack === true,
+    });
     const tarballFilename = typeof packResult.filename === "string" ? packResult.filename : null;
 
     if (!tarballFilename) {
@@ -1538,18 +1546,20 @@ async function collectPackageReports(options) {
     }
 
     const tarballPath = join(packDirectory, tarballFilename);
-    const publishedPackage = await collectPublishedPackageReportFromPack({
-      installDirectory,
-      packageLabel: options.packageLabel,
-      packageRoot,
-      packResult,
-      tarballPath,
-    });
-    const initInstall = await collectInitInstallReportFromTarball({
-      packageLabel: options.packageLabel,
-      packageRoot,
-      tarballPath,
-    });
+    const [publishedPackage, initInstall] = await Promise.all([
+      collectPublishedPackageReportFromPack({
+        installDirectory,
+        packageLabel: options.packageLabel,
+        packageRoot,
+        packResult,
+        tarballPath,
+      }),
+      collectInitInstallReportFromTarball({
+        packageLabel: options.packageLabel,
+        packageRoot,
+        tarballPath,
+      }),
+    ]);
 
     return {
       initInstall,
@@ -1806,13 +1816,15 @@ export function renderNitroBundleReportMarkdown(report) {
 function printUsage() {
   process.stdout.write(
     [
-      "Usage: node ./scripts/nitro-bundle-report.mjs --app <path> [options]",
+      "Usage: node ./scripts/nitro-bundle-report.mjs (--app <path> | --input-json <path>) [options]",
       "",
       "Options:",
       "  --app <path>              Application root to inspect",
+      "  --input-json <path>       Load a pre-generated report JSON instead of inspecting --app",
       "  --app-label <label>       Display label used in the report",
       "  --package <path>          Package root to inspect with pack/install publish analysis",
       "  --package-label <label>   Display label used for the package section",
+      "  --skip-prepack            Skip package prepack scripts when packing an already-staged package",
       "  --baseline-json <path>    Compare the current report to a baseline JSON snapshot",
       "  --baseline-label <label>  Display label used for the baseline comparison",
       "  --size-budget-acknowledged  Mark size budget failures as acknowledged in Markdown",
@@ -1826,9 +1838,10 @@ function printUsage() {
 }
 
 function parseArguments(argv) {
-  /** @type {{ appLabel?: string; appRoot?: string; baselineLabel?: string; baselineReportJsonPath?: string; outputDirectory?: string; outputJsonPath?: string; outputMarkdownPath?: string; packageLabel?: string; packageRoot?: string; sizeBudgetAcknowledged: boolean }} */
+  /** @type {{ appLabel?: string; appRoot?: string; baselineLabel?: string; baselineReportJsonPath?: string; inputReportJsonPath?: string; outputDirectory?: string; outputJsonPath?: string; outputMarkdownPath?: string; packageLabel?: string; packageRoot?: string; sizeBudgetAcknowledged: boolean; skipPrepack: boolean }} */
   const parsedArguments = {
     sizeBudgetAcknowledged: false,
+    skipPrepack: false,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -1844,6 +1857,11 @@ function parseArguments(argv) {
       continue;
     }
 
+    if (argument === "--skip-prepack") {
+      parsedArguments.skipPrepack = true;
+      continue;
+    }
+
     const value = argv[index + 1];
 
     if (value === undefined) {
@@ -1852,6 +1870,12 @@ function parseArguments(argv) {
 
     if (argument === "--app") {
       parsedArguments.appRoot = value;
+      index += 1;
+      continue;
+    }
+
+    if (argument === "--input-json") {
+      parsedArguments.inputReportJsonPath = value;
       index += 1;
       continue;
     }
@@ -1907,8 +1931,12 @@ function parseArguments(argv) {
     throw new Error(`Unknown argument "${argument}".`);
   }
 
-  if (!parsedArguments.appRoot) {
-    throw new Error('The "--app" option is required.');
+  if (parsedArguments.appRoot && parsedArguments.inputReportJsonPath) {
+    throw new Error('The "--app" and "--input-json" options are mutually exclusive.');
+  }
+
+  if (!parsedArguments.appRoot && !parsedArguments.inputReportJsonPath) {
+    throw new Error('Either "--app" or "--input-json" is required.');
   }
 
   return parsedArguments;
@@ -1923,13 +1951,16 @@ async function writeOutputFile(path, contents) {
 
 async function main() {
   const argumentsResult = parseArguments(process.argv.slice(2));
-  const report = await collectNitroBundleReport({
-    appLabel: argumentsResult.appLabel ?? normalizePath(argumentsResult.appRoot),
-    appRoot: argumentsResult.appRoot,
-    outputDirectory: argumentsResult.outputDirectory,
-    packageLabel: argumentsResult.packageLabel,
-    packageRoot: argumentsResult.packageRoot,
-  });
+  const report = argumentsResult.inputReportJsonPath
+    ? await readJson(resolve(argumentsResult.inputReportJsonPath))
+    : await collectNitroBundleReport({
+        appLabel: argumentsResult.appLabel ?? normalizePath(argumentsResult.appRoot),
+        appRoot: argumentsResult.appRoot,
+        outputDirectory: argumentsResult.outputDirectory,
+        packageLabel: argumentsResult.packageLabel,
+        packageRoot: argumentsResult.packageRoot,
+        skipPrepack: argumentsResult.skipPrepack,
+      });
   const baselineReport = argumentsResult.baselineReportJsonPath
     ? await readJson(resolve(argumentsResult.baselineReportJsonPath))
     : null;

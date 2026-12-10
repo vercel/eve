@@ -6,25 +6,18 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isPrepackedTarballFresh } from "../setup/prepacked-tarball.ts";
 import { theme } from "./lib/theme.ts";
+import { MockScreen, MockUserInput } from "../../src/testing/tui/mock-terminal.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(root, "..", "..");
 
 process.env.EVE_TUI_UNICODE = "1";
 
-interface PackedTuiHarness {
+interface PackedTuiRunnerModule {
   EveTUIRunner: new (options: Record<string, unknown>) => { run(): Promise<void> };
-  MockScreen: new (size: { columns: number; rows: number }) => {
-    waitForText(text: string, timeoutMs: number): Promise<unknown>;
-    waitForIdlePrompt(timeoutMs: number): Promise<unknown>;
-    snapshot(): string;
-  };
-  MockUserInput: new () => {
-    type(text: string): void;
-    enter(): void;
-    send(sequence: string): void;
-    ctrlC(): void;
-  };
+}
+
+interface PackedPromptCommandHandlerModule {
   createPromptCommandHandler: (options: {
     target: { kind: "local"; serverUrl: string; workspaceRoot: string };
   }) => unknown;
@@ -90,10 +83,11 @@ void (async () => {
       writeFile(join(agentRoot, "instructions.md"), "Help Alice with her questions.\n"),
     ]);
 
-    const harnessPath = join(consumerRoot, "node_modules/eve/dist/src/cli/dev/tui/test/index.js");
-    const { EveTUIRunner, MockScreen, MockUserInput, createPromptCommandHandler } = (await import(
-      pathToFileURL(harnessPath).href
-    )) as PackedTuiHarness;
+    const tuiRoot = join(consumerRoot, "node_modules/eve/dist/src/cli/dev/tui");
+    const [{ EveTUIRunner }, { createPromptCommandHandler }] = (await Promise.all([
+      import(pathToFileURL(join(tuiRoot, "runner.js")).href),
+      import(pathToFileURL(join(tuiRoot, "prompt-command-handler.js")).href),
+    ])) as [PackedTuiRunnerModule, PackedPromptCommandHandlerModule];
     console.log(theme.muted("[tui-packed-install] installed TUI harness imported"));
 
     const screen = new MockScreen({ columns: 100, rows: 40 });

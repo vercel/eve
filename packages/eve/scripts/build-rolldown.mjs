@@ -100,7 +100,6 @@ const EXCLUDED_FILE_PATTERNS = [
   /\.scenario\.test\.ts$/,
   /\.e2e\.test\.ts$/,
   /\/setup\/build\.ts$/,
-  /\/hosts\/workflow\/host\/step-boundary\.ts$/,
 ];
 
 const EXCLUDED_DIRECTORIES = new Set(["testing"]);

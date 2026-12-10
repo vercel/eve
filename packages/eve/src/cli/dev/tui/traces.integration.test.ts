@@ -8,7 +8,7 @@ import { startTuiRunner, waitForScreenCondition } from "#testing/tui-runner-harn
 
 import { createPromptCommandHandler } from "./prompt-command-handler.js";
 import { promptCommandsFor } from "./prompt-commands.js";
-import { createStubSessionHandle } from "./test/stub-session.js";
+import { createStubSessionHandle } from "#testing/tui/stub-session.js";
 
 const copiedTexts = vi.hoisted(() => [] as string[]);
 

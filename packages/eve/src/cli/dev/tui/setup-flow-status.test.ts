@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 
 import { TerminalRenderer } from "./terminal-renderer.js";
-import { MockScreen, MockUserInput } from "./test/mock-terminal.js";
+import { MockScreen, MockUserInput } from "#testing/tui/mock-terminal.js";
 
 it("shows eve init's install beneath an open onboarding question until it finishes", async () => {
   const screen = new MockScreen({ columns: 80, rows: 24 });

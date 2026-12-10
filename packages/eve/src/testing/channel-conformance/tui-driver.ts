@@ -1,7 +1,7 @@
 import { Client } from "#client/client.js";
 import { EveTUIRunner } from "#cli/dev/tui/runner.js";
 import { TerminalRenderer } from "#cli/dev/tui/terminal-renderer.js";
-import { MockScreen, MockUserInput } from "#cli/dev/tui/test/mock-terminal.js";
+import { MockScreen, MockUserInput } from "#testing/tui/mock-terminal.js";
 import type { ClientDriver, RenderedOption } from "#testing/channel-conformance/harness.js";
 
 const FREEFORM_FOOTER = "Enter submit · Esc dismiss";

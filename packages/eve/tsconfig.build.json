@@ -13,7 +13,6 @@
     "src/**/*.integration.test.ts",
     "src/testing/**/*.ts",
     "src/hosts/local/**/*.ts",
-    "src/hosts/workflow/host/step-boundary.ts",
     "src/setup/build.ts"
   ]
 }

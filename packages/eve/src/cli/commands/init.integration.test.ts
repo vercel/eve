@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { MockScreen, MockUserInput } from "#cli/dev/tui/test/mock-terminal.js";
+import { MockScreen, MockUserInput } from "#testing/tui/mock-terminal.js";
 import { TerminalRenderer } from "#cli/dev/tui/terminal-renderer.js";
 import { EveTUIRunner } from "#cli/dev/tui/runner.js";
 import { createDevBootProgressReporter } from "#cli/dev/boot-progress.js";

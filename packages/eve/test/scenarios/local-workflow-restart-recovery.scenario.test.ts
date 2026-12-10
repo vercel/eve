@@ -15,7 +15,7 @@ import { resolveLocalWorkflowWorldDataDirectory } from "../../src/hosts/workflow
 import { startPackagedEveStart } from "./eve-start-harness.js";
 
 const AUTH = { basic: { username: "alice", password: "fixture" } };
-const SLEEP_SECONDS = 15;
+const SLEEP_SECONDS = 5;
 
 let app: Awaited<ReturnType<typeof materializeScenarioApp>>;
 

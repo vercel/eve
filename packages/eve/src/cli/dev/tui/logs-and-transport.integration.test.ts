@@ -8,7 +8,7 @@ import {
 import { startTuiRunner } from "#testing/tui-runner-harness.js";
 import type { SessionHandle } from "#shared/session.js";
 
-import { createStubSessionHandle } from "./test/stub-session.js";
+import { createStubSessionHandle } from "#testing/tui/stub-session.js";
 
 async function snapshotForLogMode(
   mode: "all" | "error" | "none",
