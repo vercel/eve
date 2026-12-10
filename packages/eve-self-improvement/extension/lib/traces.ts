@@ -57,6 +57,7 @@ interface ToolTotals {
 }
 
 export class TraceAccumulator {
+  constructor(private readonly window?: Window) {}
   private runs = 0;
   private contentOmitted = 0;
   private runStatus = new Map<string, number>();
@@ -92,6 +93,14 @@ export class TraceAccumulator {
     if (record(body?.meta)?.contentOmitted === true) this.contentOmitted++;
     const turns = list(record(trace?.eve)?.turns);
     if (!trace || !turns.length) return "unavailable";
+    const inWindow = turns.filter((raw) => {
+      const started = time(record(raw)?.startedAt);
+      return (
+        !this.window ||
+        started === undefined ||
+        (started >= this.window.from * 1000 && started < this.window.to * 1000)
+      );
+    });
     this.runs++;
     bump(this.runStatus, run.status);
     bump(this.runTrigger, run.trigger ?? "unknown");
@@ -108,7 +117,7 @@ export class TraceAccumulator {
       if (run.status === "failed") entry.failed++;
       this.commits.set(commit, entry);
     }
-    for (const raw of turns) this.addTurn(record(raw) ?? {});
+    for (const raw of inWindow) this.addTurn(record(raw) ?? {});
     return "read";
   }
 
@@ -256,7 +265,7 @@ export async function readTraces(
   const options = c.telemetry.traces || { maxRuns: 0, concurrency: 1 };
   const selected = [...runs].sort((a, b) => b.createdAt - a.createdAt).slice(0, options.maxRuns);
   const token = await credential(c, "vercel");
-  const accumulator = new TraceAccumulator();
+  const accumulator = new TraceAccumulator(window);
   const reasons = new Map<string, number>();
   let unavailable = 0,
     failed = 0,
