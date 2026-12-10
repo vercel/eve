@@ -103,6 +103,23 @@ export default defineTool({
 
 Channels show this prompt in their approval UI. Slack shows it as the title of one approval card that also lists the tool input, one field per line and shortened to a fixed size, above the **Approve** and **Deny** buttons.
 
+### Expire an unanswered approval
+
+By default an approval waits for an answer as long as the session lives, and its turn stays paused. Set `expiresAfterMs` in the object form so an unanswered request settles on its own:
+
+```ts title="agent/tools/refund_charge.ts"
+approval: {
+  request: always(),
+  expiresAfterMs: 15 * 60_000,
+},
+```
+
+The deadline counts from the request's `interaction.opened` event. When it passes, eve settles the request as `expired` and the call as `rejected` without running it. The model reads a `TOOL_EXECUTION_DENIED` result whose `approval.status` is `expired`, and the turn continues. Channels mark the request `Expired`.
+
+- An answer eve accepts before it expires the request still decides it.
+- Each call gets its own deadline, so a turn with several approvals can expire some and wait on others.
+- Connection approvals accept the same field.
+
 ### Write your own policy
 
 When the decision depends on the input, pass a function. It receives `session`, the same as `ctx.session` in `execute`, plus `{ toolName, toolInput, callId, abortSignal }`. Connection tools also get `toolAnnotations`.

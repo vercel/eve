@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { Conversation } from "#client/conversation.js";
@@ -1793,6 +1793,69 @@ describe("createCoreSession unified session surface", () => {
     expect(finished.status).toBe("idle");
     expect(finished.settledTurn?.output).toBe("Deployed to prod.");
     expect(await session.pending()).toEqual([]);
+  });
+
+  it("expires an unanswered approval as a denied call at its deadline and continues the turn", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const askedAt = Date.parse("2026-12-01T09:00:00.000Z");
+      vi.setSystemTime(askedAt);
+      let refunds = 0;
+      const scripted = createScriptedModel([
+        { toolCall: { id: "refund-1", input: { chargeId: "ch_1" }, name: "refund" } },
+        "Nobody approved the refund in time, so I didn't issue it.",
+      ]);
+      const session = createCoreSession({
+        agent: {
+          model: scripted.model,
+          modelContextWindowTokens: 128_000,
+          tools: {
+            refund: defineTool({
+              approval: { expiresAfterMs: 60_000, request: () => "user-approval" },
+              description: "Refund a charge.",
+              execute: async ({ chargeId }) => {
+                refunds += 1;
+                return { refunded: chargeId };
+              },
+              inputSchema: z.object({ chargeId: z.string() }),
+            }),
+          },
+        },
+        storage: memory(),
+      });
+
+      const parked = await session.send("Refund ch_1 once Alice approves");
+      expect(parked.status).toBe("parked");
+      expect(parked.wakeAt).toBe(askedAt + 60_000);
+      const [open] = await session.pending();
+
+      vi.setSystemTime(askedAt + 59_999);
+      const early = await session.wake();
+      expect(early).toMatchObject({
+        openInteractionIds: [open!.interactionId],
+        status: "parked",
+        wakeAt: askedAt + 60_000,
+      });
+      expect(scripted.callCount()).toBe(1);
+
+      vi.setSystemTime(askedAt + 60_000);
+      const woke = await session.wake();
+
+      expect(woke?.settledTurn?.output).toBe(
+        "Nobody approved the refund in time, so I didn't issue it.",
+      );
+      expect(refunds).toBe(0);
+      expect(await session.pending()).toEqual([]);
+      const record = await session.runtime.getRecord(session.sessionId);
+      expect(storedProjection(record?.state).view.interactions[open!.interactionId]).toMatchObject({
+        outcome: "expired",
+        status: "settled",
+      });
+      expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain("approval request expired");
+      session.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("compacts history on demand with compact() and resets it cleanly with clear()", async () => {

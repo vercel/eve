@@ -1,4 +1,5 @@
 import { sessionView } from "#harness/session-machine/commit.js";
+import { approvalDeadline } from "#harness/hitl/view.js";
 import { runtimeWait, ownOpenRequestIds } from "#harness/session-machine/view.js";
 import type { TaskToolCall } from "#protocol/task-calls.js";
 import type { HarnessSession } from "#harness/types.js";
@@ -9,6 +10,7 @@ export type TurnPause =
       readonly on: "interaction";
       readonly attemptIds: readonly string[];
       readonly requestIds: readonly string[];
+      readonly wakeAt?: number;
     }
   | { readonly on: "tasks"; readonly taskIds: readonly string[] }
   | {
@@ -22,13 +24,15 @@ export function pausedOnInteraction(
   session: HarnessSession,
   projection: SessionProjection,
 ): TurnPause {
-  const challenges = sessionView(projection, session.state).signIns;
+  const view = sessionView(projection, session.state);
+  const wakeAt = approvalDeadline(view);
   return {
-    attemptIds: challenges.flatMap((challenge) =>
+    attemptIds: view.signIns.flatMap((challenge) =>
       challenge.attemptId === undefined ? [] : [challenge.attemptId],
     ),
     on: "interaction",
-    requestIds: [...ownOpenRequestIds(sessionView(projection, session.state))],
+    requestIds: [...ownOpenRequestIds(view)],
+    ...(wakeAt !== undefined && { wakeAt }),
   };
 }
 

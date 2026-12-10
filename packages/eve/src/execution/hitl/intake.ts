@@ -56,6 +56,7 @@ import {
   clearQueuedInput,
   compactInput,
   dispatch,
+  expireApprovals,
   isEmptyInput,
   openLimit,
   queueInput,
@@ -265,6 +266,8 @@ export async function settleHumanInput(
   const limit = settleLimit(store.view());
   if (limit.events.length > 0) await store.apply(limit);
   if (store.view().turn.batches.length > 0) await toolsOf(runtime, store);
+  const expired = expireApprovals(store.view(), Date.now());
+  if (expired.events.length > 0) await store.apply(expired);
   const settled = settleApprovals(store.view(), {
     steer: intake.steer,
   });
