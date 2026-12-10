@@ -3,6 +3,7 @@ import type { HostSubagentMetadata } from "#compiler/host-metadata.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import type { ResolvedInstructionsDefinition, ResolvedToolDefinition } from "#runtime/types.js";
 import { type ApplicationInspection, inspectApplication } from "#services/inspect-application.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import type { JsonObject } from "#shared/json.js";
 
@@ -15,6 +16,7 @@ export interface PrintApplicationInfoOptions {
 }
 
 export interface ApplicationInfoJson {
+  eveVersion: string;
   appRoot: string;
   agentRoot: string | null;
   layout: string | null;
@@ -51,6 +53,7 @@ export function buildApplicationInfoJson(inspection: ApplicationInspection): App
   const rootAgent = compiledState?.graph.root.agent;
   const rootMeta = compiledState?.hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID];
   return {
+    eveVersion: resolveInstalledPackageInfo().version,
     appRoot: info.appRoot,
     agentRoot: compiledState?.project.agentRoot ?? null,
     layout: compiledState?.project.layout ?? null,

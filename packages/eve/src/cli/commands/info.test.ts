@@ -155,8 +155,7 @@ describe("buildApplicationInfoJson", () => {
     expect(json.artifacts?.agentEntry).toContain("agent-entry.mjs");
   });
 
-  // Regression for #7549: expected failure until `eveVersion` is part of the JSON contract.
-  test.fails("includes the installed eve version", () => {
+  test("includes the installed eve version", () => {
     const json = buildApplicationInfoJson({
       application: getApplicationInfo(APP_ROOT),
       compiledState: null,

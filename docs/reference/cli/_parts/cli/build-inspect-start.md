@@ -16,6 +16,7 @@ Run `eve info` first when something behaves unexpectedly. It shows which files e
 
 | Field              | Type             | Description                                                                      |
 | ------------------ | ---------------- | -------------------------------------------------------------------------------- |
+| `eveVersion`       | string           | Installed `eve` package version, as printed by `eve --version`                   |
 | `appRoot`          | string           | Application root                                                                 |
 | `agentRoot`        | string or `null` | Agent directory, or `null` when the project could not be compiled                |
 | `layout`           | string or `null` | Project layout                                                                   |
