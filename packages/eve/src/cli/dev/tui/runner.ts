@@ -19,8 +19,7 @@ import {
 } from "#client/session-store.js";
 import type { SessionHandle } from "#shared/session.js";
 import { isAbortError } from "#client/session-store-helpers.js";
-import { formatStrandedSessionNotice } from "./stranded-session.js";
-import { isTerminalToolCallPart } from "./terminal-tool-part.js";
+import { isTerminalToolCallPart } from "./transcript-parts.js";
 import { isSelfModificationAgent } from "./tool-presentation.js";
 import { isTaskAdmissionRefused } from "#protocol/task-tools.js";
 import type { SendTurnPayload } from "#client/types.js";
@@ -37,7 +36,6 @@ import {
   conversationView,
   isWorking,
   tuiSessionData,
-  type AgentTUIConversationView,
   type TuiFailure,
 } from "./conversation-view.js";
 import { devBootPhase, type DevBootProgressReporter } from "#internal/dev-boot-progress.js";
@@ -45,6 +43,7 @@ import { devBootPhase, type DevBootProgressReporter } from "#internal/dev-boot-p
 import {
   formatFailureDetail,
   formatFailureMessage,
+  formatStrandedSessionNotice,
   interruptedError,
   isInterruptedError,
   localFailureHint,
@@ -66,7 +65,6 @@ import {
   createRemoteConnectionController,
   type RemoteConnectionController,
   type RemoteConnectionControllerOptions,
-  type RemoteConnectionSnapshot,
 } from "./remote-connection.js";
 import type { RemoteAuthFlow } from "#setup/remote-auth/remote-auth.js";
 import { describeRemoteAuthCompletedMutations } from "#setup/remote-auth/remote-auth-result.js";
@@ -85,15 +83,27 @@ import {
   type BootDetectionContext,
   type SetupIssue,
 } from "./setup-issues.js";
-import type { SetupFlowRenderer } from "./setup-flow.js";
-import type { TraceViewerRenderer } from "./traces/trace-viewer-session.js";
 import type { RemoteDevelopmentTarget } from "./target.js";
-import type { LogDisplayMode, TuiDisplayOptions } from "./types.js";
-import { TerminalRenderer, type TerminalInput, type TerminalOutput } from "./terminal-renderer.js";
+import type { TuiDisplayOptions } from "./types.js";
+import type {
+  AgentTUIAgentHeader,
+  AgentTUIInput,
+  AgentTUIInputContext,
+  AgentTUIInputOption,
+  AgentTUIInputQuestion,
+  AgentTUIRenderer,
+  AgentTUISessionOptions,
+  AgentTUIToolApprovalRequest,
+  CommandPresentation,
+  PromptCommandHandler,
+  PromptCommandHandlerContext,
+  PromptCommandOutcome,
+  TerminalInput,
+  TerminalOutput,
+} from "./contracts.js";
+import { TerminalRenderer } from "./terminal-renderer.js";
 import {
   createVercelStatusTracker,
-  type VercelStatusEffect,
-  type VercelStatusSnapshot,
   type VercelStatusTracker,
   type VercelStatusTrackerOptions,
 } from "./vercel-status.js";
@@ -102,133 +112,22 @@ import { getVercelAuthStatus, type VercelAuthStatus } from "#setup/vercel-projec
 import type { DevDiagnostics } from "../diagnostics.js";
 import type { CommandLifecycle } from "../../shutdown.js";
 
-export type AgentTUISessionOptions = {
-  title?: string;
-  initialDraft?: string;
-  signal?: AbortSignal;
-};
-
-export type AgentTUIInput =
-  | { type: "submit"; text: string }
-  | { type: "cancel" }
-  | { type: "interrupt" };
-
-export type AgentTUIInputContext = {
-  position?: { index: number; total: number };
-  requester?: string;
-  taskId?: string;
-};
-
-export type AgentTUIToolApprovalRequest = {
-  approvalId: string;
-  toolCallId: string;
-  toolName: string;
-  prompt: string;
-  input: unknown;
-  context?: AgentTUIInputContext;
-};
-
-export type AgentTUIToolApprovalResponse = {
-  approved: boolean;
-  reason?: string;
-};
-
-export type AgentTUIInputOption = {
-  id: string;
-  label: string;
-  description?: string;
-  style?: "primary" | "danger" | "default";
-};
-
-export type AgentTUIInputQuestion = {
-  requestId: string;
-  prompt: string;
-  display: "select" | "text";
-  options?: ReadonlyArray<AgentTUIInputOption>;
-  initialOptionId?: string;
-  allowFreeform?: boolean;
-  context?: AgentTUIInputContext;
-};
-
-export type AgentTUIInputQuestionResponse = {
-  optionId?: string;
-  text?: string;
-};
-
-export type AgentTUIAgentHeader = {
-  name: string;
-  serverUrl: string;
-  info?: AgentInfoResult;
-  localDevelopment?: boolean;
-};
-
-export type AgentTUIRenderer = {
-  renderAgentHeader?(header: AgentTUIAgentHeader): void;
-  setStartupPhase?(phase: "starting" | "compiling" | "connecting" | "updating" | undefined): void;
-  setQueuedMessages?(messages: readonly string[]): void;
-  renderNotice?(text: string): void;
-  restoreDraft?(
-    text: string,
-    options?: { readonly merge?: boolean; readonly notice?: boolean },
-  ): void;
-  renderSessionBoundary?(): void;
-  renderSetupWarning?(text: string): void;
-  clearSetupWarning?(): void;
-  renderCommandInvocation?(text: string): void;
-  finishCommand?(outcome: CommandPresentation): void;
-  choosePromptCommand?(commands: readonly PromptCommandSpec[]): Promise<string | undefined>;
-  showInfoPanel?(text: string): Promise<void>;
-  readonly setupFlow?: SetupFlowRenderer;
-  readonly traceViewer?: TraceViewerRenderer;
-  readInput?(options?: AgentTUISessionOptions): Promise<AgentTUIInput | undefined>;
-  renderConversation?(view: AgentTUIConversationView): void;
-  renderError?(title: string, message: string): void;
-  setSessionId?(sessionId: string): void;
-  readToolApproval?(
-    request: AgentTUIToolApprovalRequest,
-    options?: AgentTUISessionOptions,
-  ): Promise<AgentTUIToolApprovalResponse>;
-  readInputQuestion?(
-    question: AgentTUIInputQuestion,
-    options?: AgentTUISessionOptions,
-  ): Promise<AgentTUIInputQuestionResponse | undefined>;
-  logDisplayMode?(): LogDisplayMode;
-  setLogDisplayMode?(mode: LogDisplayMode): void;
-  flushDelayedDevBuildErrors?(): void;
-  setVercelStatus?(status: VercelStatusSnapshot): void;
-  setRemoteConnectionStatus?(status: RemoteConnectionSnapshot): void;
-  reset?(): void;
-  shutdown?(): void;
-  requestInterrupt?(): void;
-  exitRequested?(): boolean;
-};
-
-export interface PromptCommandHandlerContext {
-  readonly renderer: AgentTUIRenderer;
-  readonly title: string;
-  readonly initialModelStep?: "provider";
-  readonly settleOutcome?: (outcome: PromptCommandOutcome) => Promise<PromptCommandOutcome>;
-  readonly withExclusiveTerminal?: <T>(task: () => Promise<T>) => Promise<T>;
-}
-
-export type CommandPresentation =
-  | { kind: "dismiss" }
-  | { kind: "result"; message?: string; summary?: string };
-
-export interface PromptCommandOutcome {
-  message?: string;
-  failed?: true;
-  summary?: string;
-  effect?: VercelStatusEffect | ModelAccessChange;
-  cancelled?: true;
-}
-
-export interface PromptCommandHandler {
-  handle(
-    command: Extract<PromptCommand, { type: "extension" }>,
-    context: PromptCommandHandlerContext,
-  ): Promise<PromptCommandOutcome | undefined>;
-}
+export type {
+  AgentTUIAgentHeader,
+  AgentTUIInput,
+  AgentTUIInputContext,
+  AgentTUIInputOption,
+  AgentTUIInputQuestion,
+  AgentTUIInputQuestionResponse,
+  AgentTUIRenderer,
+  AgentTUISessionOptions,
+  AgentTUIToolApprovalRequest,
+  AgentTUIToolApprovalResponse,
+  CommandPresentation,
+  PromptCommandHandler,
+  PromptCommandHandlerContext,
+  PromptCommandOutcome,
+} from "./contracts.js";
 
 type TuiStartup = {
   finish(): { draft: string; queued: readonly string[] };

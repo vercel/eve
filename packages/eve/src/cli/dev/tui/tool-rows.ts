@@ -1,8 +1,7 @@
-import type { DisplayBlock, RenderBlockContext, ToolGroupItem, ToolStatus } from "./blocks.js";
+import type { DisplayBlock, RenderBlockContext, ToolGroupItem, ToolStatus } from "./block-types.js";
 import type { ToolDetailLine } from "./line-diff.js";
-import type { Theme } from "./theme.js";
+import { elisionText, type Theme } from "./theme.js";
 import { formatValuePretty, truncate } from "./tool-format.js";
-import { elisionText } from "./rail.js";
 import { clipVisible, visibleLength, wrapVisibleLine } from "#shared/terminal-text.js";
 
 export function renderTool(

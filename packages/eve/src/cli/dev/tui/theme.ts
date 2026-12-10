@@ -194,3 +194,9 @@ export function detectUnicode(env: NodeJS.ProcessEnv = process.env): boolean {
   }
   return true;
 }
+
+export const TOOL_COLUMN_LEAD = "  ";
+
+export function elisionText(hidden: number, theme: Theme): string {
+  return theme.colors.dim(`${theme.glyph.ellipsis} (${hidden} more)`);
+}

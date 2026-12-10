@@ -21,7 +21,7 @@ import { WizardCancelledError } from "#setup/step.js";
 import type { RegistrySessionResult } from "#setup/flows/registry-session.js";
 
 import { registryCommandOutcome, registryItemProgress } from "./registry-result-message.js";
-import type { PromptCommandOutcome } from "./runner.js";
+import type { PromptCommandOutcome } from "./contracts.js";
 import { createTuiPrompter, type TuiPrompterRenderer } from "./tui-prompter.js";
 import type { PromptCommandExtensionName } from "./prompt-commands.js";
 import type { SetupFlowRenderer } from "./setup-flow.js";

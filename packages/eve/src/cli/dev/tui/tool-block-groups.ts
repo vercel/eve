@@ -1,4 +1,4 @@
-import type { Block, DisplayBlock, ToolGroupItem } from "./blocks.js";
+import type { Block, DisplayBlock, ToolGroupItem } from "./block-types.js";
 import { toolBaseName } from "./tool-presentation.js";
 
 interface ToolBlockDisplayGroup {

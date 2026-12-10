@@ -10,7 +10,7 @@ import type {
   PromptCommandHandler,
   PromptCommandHandlerContext,
   PromptCommandOutcome,
-} from "./runner.js";
+} from "./contracts.js";
 import { isPromptCommandAvailableFor, type PromptCommand } from "./prompt-commands.js";
 import { runSetupFlowCommand } from "./run-setup-flow-command.js";
 import type { TuiSetupCommandInput, TuiSetupFlows } from "./setup-commands.js";

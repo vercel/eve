@@ -11,7 +11,10 @@ import type {
   AgentTUIToolApprovalRequest,
   AgentTUIToolApprovalResponse,
   CommandPresentation,
-} from "./runner.js";
+  TerminalInput,
+  TerminalOutput,
+} from "./contracts.js";
+export type { TerminalInput, TerminalOutput } from "./contracts.js";
 import type { AgentTUIConversationView, TokenUsage } from "./conversation-view.js";
 import {
   clipLiveRows,
@@ -150,45 +153,23 @@ import {
   formatAssistantResponseStats,
   formatTokenFlow,
   formatTurnDuration,
+} from "./format-metrics.js";
+import {
+  BACKGROUND_COLOR_QUERY,
   isIncompleteOsc,
   isIncompletePaste,
   nextKey,
+  parseBackgroundColorReply,
   sanitizePastedText,
   stripPasteStart,
   stripPromptControlCharacters,
-  type TerminalKey,
-} from "./stream-format.js";
-import {
-  BACKGROUND_COLOR_QUERY,
-  parseBackgroundColorReply,
   type RgbColor,
-} from "./terminal-background.js";
+  type TerminalKey,
+} from "./key-stream.js";
 
 type SetupOptionPanelState = Exclude<SetupSelectPanelState, { kind: "actions" }>;
 
 const ARGUMENT_CATALOG_LOADING_DELAY_MS = 500;
-
-export type TerminalInput = {
-  isTTY?: boolean;
-  on(event: "data", listener: (chunk: Buffer) => void): TerminalInput;
-  off(event: "data", listener: (chunk: Buffer) => void): TerminalInput;
-  resume(): TerminalInput;
-  pause(): TerminalInput;
-  setRawMode?: (mode: boolean) => TerminalInput;
-};
-
-export type TerminalOutput = {
-  isTTY?: boolean;
-  columns?: number;
-  rows?: number;
-  write(
-    chunk: string | Uint8Array,
-    encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
-    callback?: (error?: Error | null) => void,
-  ): boolean;
-  on(event: "resize", listener: () => void): TerminalOutput;
-  off(event: "resize", listener: () => void): TerminalOutput;
-};
 
 function isMultiSelectRequest(
   options: SetupSelectRequest,

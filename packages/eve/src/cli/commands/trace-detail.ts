@@ -1,4 +1,4 @@
-import { formatCompactTokenCount } from "#cli/dev/tui/stream-format.js";
+import { formatCompactTokenCount } from "#cli/dev/tui/format-metrics.js";
 import { formatAttributeContent } from "#cli/dev/tui/traces/trace-content.js";
 import { formatElapsed } from "#cli/format-elapsed.js";
 import { sanitizeForTerminal } from "#cli/ui/output.js";

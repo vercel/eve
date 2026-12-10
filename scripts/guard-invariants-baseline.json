@@ -76,7 +76,7 @@
     "packages/eve/src/cli/dev/tui/setup-commands.ts": 7,
     "packages/eve/src/cli/dev/tui/setup-issues.ts": 1,
     "packages/eve/src/cli/dev/tui/startup.ts": 1,
-    "packages/eve/src/cli/dev/tui/stranded-session.ts": 1,
+    "packages/eve/src/cli/dev/tui/errors.ts": 1,
     "packages/eve/src/cli/dev/tui/tui.ts": 3
   },
   "rule91_workflowDeepImportsByFile": {

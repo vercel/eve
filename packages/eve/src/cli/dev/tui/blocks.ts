@@ -1,12 +1,9 @@
 import { renderMarkdown, renderHyperlink } from "./markdown.js";
-import type { ToolDetailLine } from "./line-diff.js";
-import type { TaskKind } from "./task-activity.js";
-import type { Theme } from "./theme.js";
-import type { ToolGroupPresentation } from "./tool-presentation.js";
+import type { Block, BlockKind, DisplayBlock, RenderBlockContext } from "./block-types.js";
+import { elisionText, TOOL_COLUMN_LEAD, type Theme } from "./theme.js";
 import { isPromptControlCommand } from "./prompt-commands.js";
 import { renderTool, renderToolHeader } from "./tool-rows.js";
 import { truncate } from "./tool-format.js";
-import { elisionText, TOOL_COLUMN_LEAD } from "./rail.js";
 import {
   clipVisible,
   sliceVisible,
@@ -14,74 +11,14 @@ import {
   wrapVisibleLine,
 } from "#shared/terminal-text.js";
 
-export type ToolStatus = "running" | "done" | "error" | "denied" | "approval";
-
-export type BlockKind =
-  | "user"
-  | "assistant"
-  | "reasoning"
-  | "tool"
-  | "error"
-  | "notice"
-  | "warning"
-  | "result"
-  | "flow"
-  | "command"
-  | "question"
-  | "task"
-  | "subagent-step"
-  | "subagent-tool"
-  | "connection-auth"
-  | "sandbox"
-  | "log"
-  | "turn-stats"
-  | "session-boundary"
-  | "agent-header";
-
-export interface Block {
-  kind: BlockKind;
-  id?: string;
-  depth?: number;
-  live?: boolean;
-
-  title?: string;
-  doneTitle?: string;
-  subtitle?: string;
-  body?: string;
-  promptOrigin?: "steer" | "queue";
-  reasoning?: string;
-  result?: string;
-  detail?: string;
-  hint?: string;
-
-  status?: ToolStatus;
-  link?: string;
-  preformatted?: boolean;
-  expanded?: boolean;
-  logVisibility?: "summary" | "all-only";
-  logLevel?: "error" | "warn" | "info" | "debug";
-  toolInput?: unknown;
-  toolOutput?: unknown;
-  toolName?: string;
-  toolGroup?: ToolGroupPresentation;
-  detailLines?: readonly ToolDetailLine[];
-  keepDetailWhenDone?: boolean;
-  subagentCallId?: string;
-  parentCallId?: string;
-  agentName?: string;
-  taskKind?: TaskKind;
-  updateSeq?: number;
-}
-
-export interface DisplayBlock extends Block {
-  toolGroupItems?: readonly ToolGroupItem[];
-  elided?: number;
-}
-
-export interface ToolGroupItem {
-  readonly text: string;
-  readonly result?: string;
-}
+export type {
+  Block,
+  BlockKind,
+  DisplayBlock,
+  RenderBlockContext,
+  ToolGroupItem,
+  ToolStatus,
+} from "./block-types.js";
 
 export type PreviousBlock = { kind: BlockKind; title?: string; subagentCallId?: string };
 
@@ -124,14 +61,6 @@ export function leadsWithGap(block: Block, previous: PreviousBlock | undefined):
     default:
       return false;
   }
-}
-
-export interface RenderBlockContext {
-  activityPulse: string;
-  setupFlowOpen?: boolean;
-  transientPanelOpen?: boolean;
-  renderMarkdown?: boolean;
-  previous?: PreviousBlock;
 }
 
 export function renderBlockLines(
