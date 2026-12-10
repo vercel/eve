@@ -546,10 +546,10 @@ async function scanRepo(state, sourceFileCache, inlineFactTypes) {
 
 const BROWSER_ENTRIES = [
   "packages/eve/src/client/index.ts",
-  "packages/eve/src/react/index.ts",
-  "packages/eve/src/vue/index.ts",
-  "packages/eve/src/svelte/index.ts",
-  "packages/eve/src/solid/index.ts",
+  "packages/eve/src/public/react/index.ts",
+  "packages/eve/src/public/vue/index.ts",
+  "packages/eve/src/public/svelte/index.ts",
+  "packages/eve/src/public/solid/index.ts",
   "packages/eve/src/public/events/index.ts",
   "packages/eve/src/backcompat/v26/legacy-events.ts",
 ];

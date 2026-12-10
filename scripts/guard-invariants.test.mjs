@@ -437,8 +437,12 @@ test("rules 74–79 reject upward and cross-domain imports without changing test
     ["testing/example.ts", 'import("#testing/fixture.js");', undefined],
     ["execution/example.test.ts", 'import("#testing/fixture.js");', undefined],
     ["execution/example.ts", 'import("#computer-use/commands.js");', 78],
-    ["internal/git.ts", 'export * from "#extensions/git/extension/lib/tooling.js";', undefined],
-    ["internal/git.ts", 'export * from "#extensions/new-extension/index.js";', 78],
+    [
+      "public/internal/git.ts",
+      'export * from "#extensions/git/extension/lib/tooling.js";',
+      undefined,
+    ],
+    ["public/internal/git.ts", 'export * from "#extensions/new-extension/index.js";', 78],
     ["client/example.ts", 'import("#evals/runner/run-evals.js");', 78],
     ["cli/run.ts", 'import("#evals/runner/run-evals.js");', undefined],
     ["evals/cli/eval-client.ts", 'import("#evals/mock.js");', undefined],
@@ -531,8 +535,8 @@ test("rules 81–82 keep built-in adapters out of runtime and public entries thi
     ["runtime/example.ts", 'import("#public/memory/index.js");', 82],
     ["sandbox/providers/docker.ts", 'import("#public/sandbox/provider.js");', undefined],
     ["tools/provided/sleep.ts", 'import("#public/tools/index.js");', undefined],
-    ["react/index.ts", 'export * from "#client/frameworks/react/index.js";', undefined],
-    ["react/index.ts", 'export * from "#client/frameworks/vue/index.js";', 82],
+    ["public/react/index.ts", 'export * from "#client/frameworks/react/index.js";', undefined],
+    ["public/react/index.ts", 'export * from "#client/frameworks/vue/index.js";', 82],
   ];
   for (const [file, code, expected] of cases) {
     const violations = [];

@@ -9,7 +9,7 @@ import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import type { AgentNodeBundle } from "#runtime/graph-types.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 import type {
   AgentReasoningDefinition,

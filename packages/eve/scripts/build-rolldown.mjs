@@ -304,7 +304,7 @@ function isFrameworkBindingBuildExternal(source) {
 }
 
 for (const binding of ["vue", "svelte", "solid"]) {
-  const bindingSourceFiles = await collectSourceFiles(join(SRC_ROOT, binding));
+  const bindingSourceFiles = await collectSourceFiles(join(SRC_ROOT, "public", binding));
 
   if (bindingSourceFiles.length === 0) {
     continue;

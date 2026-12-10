@@ -97,7 +97,6 @@ const ALLOWED_CORE_TYPE_FILES = new Set([
   "runtime/graph-types.ts",
   "runtime/sandbox/registry.ts",
   "runtime/sessions/turn.ts",
-  "runtime/types.ts",
   "sandbox/state.ts",
   "tools/auth.ts",
   "tools/behavior.ts",

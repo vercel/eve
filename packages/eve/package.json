@@ -73,24 +73,24 @@
       "default": "./dist/src/public/sessions/index.js"
     },
     "./react": {
-      "types": "./dist/src/react/index.d.ts",
-      "import": "./dist/src/react/index.js",
-      "default": "./dist/src/react/index.js"
+      "types": "./dist/src/public/react/index.d.ts",
+      "import": "./dist/src/public/react/index.js",
+      "default": "./dist/src/public/react/index.js"
     },
     "./vue": {
-      "types": "./dist/src/vue/index.d.ts",
-      "import": "./dist/src/vue/index.js",
-      "default": "./dist/src/vue/index.js"
+      "types": "./dist/src/public/vue/index.d.ts",
+      "import": "./dist/src/public/vue/index.js",
+      "default": "./dist/src/public/vue/index.js"
     },
     "./svelte": {
-      "types": "./dist/src/svelte/index.d.ts",
-      "import": "./dist/src/svelte/index.js",
-      "default": "./dist/src/svelte/index.js"
+      "types": "./dist/src/public/svelte/index.d.ts",
+      "import": "./dist/src/public/svelte/index.js",
+      "default": "./dist/src/public/svelte/index.js"
     },
     "./solid": {
-      "types": "./dist/src/solid/index.d.ts",
-      "import": "./dist/src/solid/index.js",
-      "default": "./dist/src/solid/index.js"
+      "types": "./dist/src/public/solid/index.d.ts",
+      "import": "./dist/src/public/solid/index.js",
+      "default": "./dist/src/public/solid/index.js"
     },
     "./next": {
       "types": "./dist/src/public/next/index.d.ts",
@@ -340,20 +340,20 @@
       "default": "./dist/src/public/context/index.js"
     },
     "./internal/workflow-step-execution": {
-      "types": "./dist/src/execution/tools/workflow/step-execution.d.ts",
-      "import": "./dist/src/execution/tools/workflow/step-execution.js",
-      "default": "./dist/src/execution/tools/workflow/step-execution.js"
+      "types": "./dist/src/public/internal/workflow-step-execution.d.ts",
+      "import": "./dist/src/public/internal/workflow-step-execution.js",
+      "default": "./dist/src/public/internal/workflow-step-execution.js"
     },
     "./internal/programmatic-source-loader": {
-      "types": "./dist/src/internal/programmatic-source-loader.d.ts",
-      "import": "./dist/src/internal/programmatic-source-loader.js",
-      "default": "./dist/src/internal/programmatic-source-loader.js"
+      "types": "./dist/src/public/internal/programmatic-source-loader.d.ts",
+      "import": "./dist/src/public/internal/programmatic-source-loader.js",
+      "default": "./dist/src/public/internal/programmatic-source-loader.js"
     },
     "./internal/mount-state": {
-      "eve-source": "./src/internal/mount-state.ts",
-      "types": "./dist/src/internal/mount-state.d.ts",
-      "import": "./dist/src/internal/mount-state.js",
-      "default": "./dist/src/internal/mount-state.js"
+      "eve-source": "./src/public/internal/mount-state.ts",
+      "types": "./dist/src/public/internal/mount-state.d.ts",
+      "import": "./dist/src/public/internal/mount-state.js",
+      "default": "./dist/src/public/internal/mount-state.js"
     },
     "./local-dev": {
       "types": "./dist/src/public/local-dev.d.ts",
@@ -593,28 +593,28 @@
       "default": "./dist/src/backcompat/v26/legacy-events.js"
     },
     "./internal/scaffold": {
-      "eve-source": "./src/internal/scaffold.ts",
-      "types": "./dist/src/internal/scaffold.d.ts",
-      "import": "./dist/src/internal/scaffold.js",
-      "default": "./dist/src/internal/scaffold.js"
+      "eve-source": "./src/public/internal/scaffold.ts",
+      "types": "./dist/src/public/internal/scaffold.d.ts",
+      "import": "./dist/src/public/internal/scaffold.js",
+      "default": "./dist/src/public/internal/scaffold.js"
     },
     "./internal/channels": {
-      "eve-source": "./src/internal/channels.ts",
-      "types": "./dist/src/internal/channels.d.ts",
-      "import": "./dist/src/internal/channels.js",
-      "default": "./dist/src/internal/channels.js"
+      "eve-source": "./src/public/internal/channels.ts",
+      "types": "./dist/src/public/internal/channels.d.ts",
+      "import": "./dist/src/public/internal/channels.js",
+      "default": "./dist/src/public/internal/channels.js"
     },
     "./internal/git": {
-      "eve-source": "./dist/src/internal/git.js",
-      "types": "./dist/src/internal/git.d.ts",
-      "import": "./dist/src/internal/git.js",
-      "default": "./dist/src/internal/git.js"
+      "eve-source": "./dist/src/public/internal/git.js",
+      "types": "./dist/src/public/internal/git.d.ts",
+      "import": "./dist/src/public/internal/git.js",
+      "default": "./dist/src/public/internal/git.js"
     },
     "./internal/tools/bash": {
-      "eve-source": "./src/internal/tools/bash.ts",
-      "types": "./dist/src/internal/tools/bash.d.ts",
-      "import": "./dist/src/internal/tools/bash.js",
-      "default": "./dist/src/internal/tools/bash.js"
+      "eve-source": "./src/public/internal/tools/bash.ts",
+      "types": "./dist/src/public/internal/tools/bash.d.ts",
+      "import": "./dist/src/public/internal/tools/bash.js",
+      "default": "./dist/src/public/internal/tools/bash.js"
     },
     "./tools/agent_router": {
       "types": "./dist/src/public/tools/agent-router.d.ts",
