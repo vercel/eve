@@ -25,21 +25,17 @@ const hasRef = (name) => {
 };
 
 const DOCS_BUILD_PATH_RE =
-  /^(apps\/docs\/|docs\/|packages\/eve\/public-api\/|packages\/eve\/src\/public\/|packages\/eve-recall\/)/;
+  /^(apps\/docs\/|docs\/|packages\/eve-catalog\/|packages\/eve-recall\/|packages\/eve-agent-browser\/|packages\/eve-agent-desktop\/|packages\/eve-board\/|packages\/eve-self-improvement\/|packages\/eve\/public-api\/|packages\/eve\/src\/public\/|scripts\/materialize-registry-release-requirements|scripts\/validate-public-registry-requirements|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)/;
 
 try {
-  let base;
+  let base = "";
   const target = ["origin/main", "main"].find(hasRef);
   if (target) {
     base = git(["merge-base", "HEAD", target]);
   } else {
-    try {
-      git(["fetch", "--no-tags", "--depth=64", "origin", "main"]);
-      if (hasRef("FETCH_HEAD")) {
-        base = git(["merge-base", "HEAD", "FETCH_HEAD"]);
-      }
-    } catch {
-      base = hasRef("HEAD^") ? git(["rev-parse", "HEAD^"]) : "";
+    git(["fetch", "--no-tags", "--depth=64", "origin", "main"]);
+    if (hasRef("FETCH_HEAD")) {
+      base = git(["merge-base", "HEAD", "FETCH_HEAD"]);
     }
   }
   const head = git(["rev-parse", "HEAD"]);
@@ -51,7 +47,7 @@ try {
     process.exit(1);
   }
   process.stdout.write(
-    "[eve-docs] Skipping preview deploy (no docs, apps/docs, public API, or @eve/recall changes).\n",
+    "[eve-docs] Skipping preview deploy (no docs, apps/docs, catalog, recall, extension, public API, or lockfile changes).\n",
   );
   process.exit(0);
 } catch {

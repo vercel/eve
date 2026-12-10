@@ -623,9 +623,16 @@ const checkTemplate = async (
     const skipWebBundle = skipUnchangedWebBuild && shouldSkipUnchangedWebBuild(template);
     if (skipWebBundle) {
       process.stdout.write(
-        `[${template}] Skipping web production bundle (template, frontend, framework, and public exports unchanged; agent build, typecheck, and smoke tests still run)\n`,
+        `[${template}] Skipping web production bundle (template, frontend, framework, and public exports unchanged; agent build, typecheck, and non-bundle tests still run)\n`,
       );
-    } else if (hasVercelTs) {
+      for (const scriptName of ["test:markdown", "test:regression"]) {
+        if (manifest.scripts?.[scriptName]) {
+          await run(template, "pnpm", ["run", scriptName], { cwd: destination });
+        }
+      }
+      return;
+    }
+    if (hasVercelTs) {
       const services = loadVercelServiceRunners(template, destination);
       await Promise.all([
         ...services.python.map((fn) => fn()),
