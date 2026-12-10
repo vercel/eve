@@ -3,17 +3,20 @@ import { join, resolve } from "node:path";
 
 import { resolveEveProjectContext } from "#internal/project-context.js";
 import { writeMultiAgentSummary } from "#internal/vercel-agent-summary.js";
-import { assembleEveVercelServices } from "#internal/vercel/assemble-eve-services.js";
-import { quoteVercelShellArgument, toVercelRelativePath } from "#internal/vercel/build-command.js";
+import { assembleEveVercelServices } from "#framework/adapters/vercel/assemble-eve-services.js";
+import {
+  quoteVercelShellArgument,
+  toVercelRelativePath,
+} from "#framework/adapters/vercel/build-command.js";
 import {
   createEveHomeRouteSrc,
   createEveServiceName,
   createEveServiceRouteSrc,
-} from "#internal/vercel/eve-service-contribution.js";
+} from "#framework/adapters/vercel/eve-service-contribution.js";
 import {
   createServiceConfigRecord,
   type VercelServicesConfig,
-} from "#internal/vercel/vercel-services-config.js";
+} from "#framework/adapters/vercel/vercel-services-config.js";
 import { resolveEveBinaryPath } from "#shared/resolve-eve-binary.js";
 
 /** A route accepted by eve's Vercel configuration composer. */

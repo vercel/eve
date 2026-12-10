@@ -3,10 +3,13 @@ import { join } from "node:path";
 
 import type { AgentWorkspace } from "#internal/project-context.js";
 import { writeMultiAgentSummary } from "#internal/vercel-agent-summary.js";
-import { assembleEveVercelServices } from "#internal/vercel/assemble-eve-services.js";
+import { assembleEveVercelServices } from "#framework/adapters/vercel/assemble-eve-services.js";
 import { buildMultiAgentLandingPage } from "#internal/vercel/build-multi-agent-landing-page.js";
-import { quoteVercelShellArgument, toVercelRelativePath } from "#internal/vercel/build-command.js";
-import { readVercelJsonFile } from "#internal/vercel/vercel-services-config.js";
+import {
+  quoteVercelShellArgument,
+  toVercelRelativePath,
+} from "#framework/adapters/vercel/build-command.js";
+import { readVercelJsonFile } from "#framework/adapters/vercel/vercel-services-config.js";
 import { resolveEveBinaryPath } from "#shared/resolve-eve-binary.js";
 
 const VERCEL_BUILD_OUTPUT_VERSION = 3;

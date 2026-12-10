@@ -3,8 +3,7 @@ import type { MessageContent } from "#shared/message-content.js";
 import type { StandardJSONSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 
 import type { CancelTurnResult } from "#protocol/cancel-turn.js";
-import type { ClearStatus } from "#protocol/clear-session.js";
-import type { CompactStatus } from "#protocol/compact-session.js";
+import type { ClearStatus, CompactStatus } from "#protocol/session-control.js";
 import type { TurnMode } from "#protocol/turn-mode.js";
 export type { TurnMode };
 import type { Answer } from "#shared/input.js";

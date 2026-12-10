@@ -11,7 +11,7 @@ import { stampDevelopmentProxyPeerHeader } from "#internal/nitro/dev-client-addr
 import {
   parseVercelServicesConfig,
   type VercelServicesConfig,
-} from "#internal/vercel/vercel-services-config.js";
+} from "#framework/adapters/vercel/vercel-services-config.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { joinEveRoutePath, normalizePublicEveRoutePath } from "#shared/eve-route-path.js";
 import {

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   createServiceConfigRecord,
   parseVercelServicesConfig,
-} from "#internal/vercel/vercel-services-config.js";
+} from "#framework/adapters/vercel/vercel-services-config.js";
 
 describe("parseVercelServicesConfig", () => {
   it("normalizes named service arrays", () => {

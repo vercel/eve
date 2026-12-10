@@ -99,6 +99,7 @@ const EXCLUDED_FILE_PATTERNS = [
   /\.integration\.test\.ts$/,
   /\.scenario\.test\.ts$/,
   /\.e2e\.test\.ts$/,
+  /\.fixtures\.ts$/,
   /\/setup\/build\.ts$/,
 ];
 

@@ -5,14 +5,14 @@ import {
   createEveRequestPathRoute,
   createEveServiceName,
   type EveVercelAgentTarget,
-} from "#internal/vercel/eve-service-contribution.js";
+} from "#framework/adapters/vercel/eve-service-contribution.js";
 import {
   createServiceConfigRecord,
   type VercelRouteConfig,
   type VercelServiceConfig,
   type VercelServicesCollection,
   type VercelServicesConfig,
-} from "#internal/vercel/vercel-services-config.js";
+} from "#framework/adapters/vercel/vercel-services-config.js";
 import { parseJsonObject, type JsonValue } from "#shared/json.js";
 
 export function resolveServicePrefix(service: VercelServiceConfig | undefined): string | undefined {
