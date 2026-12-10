@@ -1,0 +1,33 @@
+{
+  "dataset": "tb4-30",
+  "description": "The 27 single-container, 4-vCPU runnable tasks from tb4-30 (excludes lake-temp-glm >4 vCPUs, risk-scorer-replay, and rs-archive-clone).",
+  "tasks": [
+    "wal-recovery-ordering",
+    "mvcc-lsm-compaction",
+    "session-window-debug",
+    "bun-sourcemap-leak",
+    "react-lead-form",
+    "retro-console-soc",
+    "photonic-waveguide-routing",
+    "vf2-speedup-networkx",
+    "ontology-kg-querying",
+    "telecom-entity-resolution",
+    "data-anonymization",
+    "production-planning",
+    "fin-saccr-rwa",
+    "cargo-flight-dispatch",
+    "ks-solver-cpp",
+    "biped-contact-dynamics",
+    "sound-change-cascade",
+    "foodstuff-beta-activity",
+    "roy-polymorph-cn",
+    "glycan-ms2-elucidation",
+    "batched-eval-parity",
+    "embedding-drift-monitor",
+    "mp-checkpoint-consolidation",
+    "music-harmony",
+    "satb-audio-transcription",
+    "layout-config-recreation2",
+    "cad-model"
+  ]
+}

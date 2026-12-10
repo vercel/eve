@@ -22,86 +22,40 @@ permissions:
   contents: read
 
 jobs:
+  wait:
+    name: Wait for TB4-30 run #48604127693
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 300
+    steps:
+      - name: Poll run #48604127693 until completed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          while true; do
+            status=$(gh run view 48604127693 -R "$GITHUB_REPOSITORY" --json status -q .status)
+            echo "$(date -u +%H:%M:%SZ) run 48604127693 status=$status"
+            if [ "$status" = "completed" ]; then
+              break
+            fi
+            sleep 60
+          done
+
   benchmark:
-    name: TB4-30 ${{ matrix.label }} (${{ matrix.arm }})
+    name: TB4-27 Claude Code (--effort high) ${{ matrix.label }}
+    needs: [wait]
     strategy:
       fail-fast: false
-      # 3 parallel jobs × 8 sandboxes = 24 active sandboxes max (cleanly within team vCPU quota).
-      max-parallel: 3
+      max-parallel: 2
       matrix:
         include:
           - label: claude-opus-5.5
             model: anthropic/claude-opus-5.5
-            arm: claude-code
-            harness: claude-code
-            agent_path: ""
-            eve_version: ""
-          - label: claude-opus-5.5
-            model: anthropic/claude-opus-5.5
-            arm: stock
-            harness: eve
-            agent_path: '["apps/bench-agent"]'
-            eve_version: ""
-          - label: claude-opus-5.5
-            model: anthropic/claude-opus-5.5
-            arm: freehand
-            harness: eve
-            agent_path: '["apps/templates/eve-freehand-template"]'
-            eve_version: "1.10.0"
-          - label: gpt-6-astra
-            model: openai/gpt-6-astra
-            arm: codex
-            harness: codex
-            agent_path: ""
-            eve_version: ""
-          - label: gpt-6-astra
-            model: openai/gpt-6-astra
-            arm: stock
-            harness: eve
-            agent_path: '["apps/bench-agent"]'
-            eve_version: ""
-          - label: gpt-6-astra
-            model: openai/gpt-6-astra
-            arm: freehand
-            harness: eve
-            agent_path: '["apps/templates/eve-freehand-template"]'
-            eve_version: "1.10.0"
           - label: claude-haiku-5.5
             model: anthropic/claude-haiku-5.5
-            arm: claude-code
-            harness: claude-code
-            agent_path: ""
-            eve_version: ""
-          - label: claude-haiku-5.5
-            model: anthropic/claude-haiku-5.5
-            arm: stock
-            harness: eve
-            agent_path: '["apps/bench-agent"]'
-            eve_version: ""
-          - label: claude-haiku-5.5
-            model: anthropic/claude-haiku-5.5
-            arm: freehand
-            harness: eve
-            agent_path: '["apps/templates/eve-freehand-template"]'
-            eve_version: "1.10.0"
-          - label: gpt-6.2-sol
-            model: openai/gpt-6.2-sol
-            arm: codex
-            harness: codex
-            agent_path: ""
-            eve_version: ""
-          - label: gpt-6.2-sol
-            model: openai/gpt-6.2-sol
-            arm: stock
-            harness: eve
-            agent_path: '["apps/bench-agent"]'
-            eve_version: ""
-          - label: gpt-6.2-sol
-            model: openai/gpt-6.2-sol
-            arm: freehand
-            harness: eve
-            agent_path: '["apps/templates/eve-freehand-template"]'
-            eve_version: "1.10.0"
     runs-on: ubuntu-latest
     environment:
       name: eve-bench
@@ -116,94 +70,23 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Run tb4-30 arm
+      - name: Run claude-code (--effort high) on tb4-27
         uses: ./apps/eve-bench
         with:
-          harness: ${{ matrix.harness }}
+          harness: claude-code
           agent-repository: vercel/eve
-          agent-paths: ${{ matrix.agent_path }}
           agent-ref: ${{ github.sha }}
-          dataset: tb4-30
-          eve: ${{ matrix.eve_version }}
+          cohort: tb4-27
           model: ${{ matrix.model }}
           reasoning: high
           attempts: "1"
-          concurrency: "8"
+          concurrency: "10"
           vcpus: "4"
           native-build: "false"
           publish: "false"
-          artifact-name: tb4-30-${{ matrix.label }}-${{ matrix.arm }}
+          artifact-name: tb4-27-${{ matrix.label }}-claude-code-high
           gateway-key: ${{ secrets.AI_GATEWAY_API_KEY }}
           github-token: ${{ github.token }}
           vercel-token: ${{ secrets.VERCEL_TOKEN }}
           vercel-team-id: ${{ secrets.VERCEL_ORG_ID }}
           vercel-project-id: ${{ secrets.VERCEL_PROJECT_ID }}
-
-  summary:
-    name: Summarize TB4-30 results
-    needs: [benchmark]
-    if: always()
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - name: Download artifacts and print comparison table
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/ab"
-          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/ab" || true
-          node -e '
-            const fs = require("node:fs");
-            const path = require("node:path");
-            const root = process.env.RUNNER_TEMP + "/ab";
-            const order = [
-              ["claude-opus-5.5", "claude-code"],
-              ["claude-opus-5.5", "stock"],
-              ["claude-opus-5.5", "freehand"],
-              ["gpt-6-astra", "codex"],
-              ["gpt-6-astra", "stock"],
-              ["gpt-6-astra", "freehand"],
-              ["claude-haiku-5.5", "claude-code"],
-              ["claude-haiku-5.5", "stock"],
-              ["claude-haiku-5.5", "freehand"],
-              ["gpt-6.2-sol", "codex"],
-              ["gpt-6.2-sol", "stock"],
-              ["gpt-6.2-sol", "freehand"],
-            ];
-            const lines = [
-              "## Terminal-Bench 4 (`tb4-30`, 30 tasks × 1 attempt, 30m cap, reasoning: high)",
-              "",
-              "| Model | Arm | Harness | Resolved | Rate | Cost ($) | Input tok / t | 1st-Step In | Steps / Tools |",
-              "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
-            ];
-            for (const [model, arm] of order) {
-              const file = path.join(root, `tb4-30-${model}-${arm}`, "report.json");
-              if (!fs.existsSync(file)) {
-                lines.push(`| ${model} | ${arm} | — | missing | — | — | — | — | — |`);
-                continue;
-              }
-              const report = JSON.parse(fs.readFileSync(file, "utf8"));
-              const name = (report.harnesses ?? [])[0];
-              const h = report.results?.[name];
-              const oh = report.overhead?.[name] ?? {};
-              const res = h?.summary?.resolved ?? "?";
-              const att = h?.summary?.attempts ?? 30;
-              const rate = typeof res === "number" ? `${((res / att) * 100).toFixed(1)}%` : "—";
-              const cost = h?.usage?.costUsd;
-              const costStr = typeof cost === "number" ? `$${cost.toFixed(2)}` : "—";
-              const inTok = h?.usage?.inputTokens;
-              const inStr = typeof inTok === "number" ? `${(inTok / att / 1e6).toFixed(2)}M` : "—";
-              const firstIn = oh.firstStepInputTokens?.median != null ? Math.round(oh.firstStepInputTokens.median) : "—";
-              const steps = oh.modelSteps?.median ?? "—";
-              const tools = oh.toolCalls?.median ?? "—";
-              lines.push(`| ${model} | ${arm} | ${name} | ${res}/${att} | ${rate} | ${costStr} | ${inStr} | ${firstIn} | ${steps} / ${tools} |`);
-            }
-            const md = lines.join("\n") + "\n";
-            console.log(md);
-            if (process.env.GITHUB_STEP_SUMMARY) {
-              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
-            }
-          '

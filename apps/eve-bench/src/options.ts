@@ -153,7 +153,7 @@ export function selectHarness(
     return createEveHarness({ agentDir: resolve(agentDir), eve: parseEveSource(eve), reasoning });
   }
   if (name === "codex") return createCodexHarness({ reasoning });
-  if (name === "claude-code") return createClaudeCodeHarness({});
+  if (name === "claude-code") return createClaudeCodeHarness({ reasoning });
   if (name === "opencode") return createOpenCodeHarness({ reasoning });
   if (name === "pi") return createCliHarness("pi", { version: "1.7.0", reasoning });
   if (name === "hermes") return createHermesHarness();

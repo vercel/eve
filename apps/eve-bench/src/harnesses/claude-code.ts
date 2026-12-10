@@ -9,6 +9,7 @@ import type {
   HarnessPrepareContext,
   HarnessRunContext,
   HarnessSettings,
+  ReasoningLevel,
 } from "../core/harness.ts";
 import { buildBundle, hashInputs } from "./bundle.ts";
 import { ensureNodeRuntime } from "./node-runtime.ts";
@@ -20,6 +21,7 @@ const NODE_VERSION = "24.19.0";
 
 export interface ClaudeCodeHarnessOptions {
   readonly version?: string;
+  readonly reasoning?: ReasoningLevel;
 }
 
 export interface ClaudeCodeResult {
@@ -38,16 +40,18 @@ export interface ClaudeCodeResult {
 /** Packages the vanilla Claude Code CLI with a Linux Node runtime for each architecture. */
 export function createClaudeCodeHarness(options: ClaudeCodeHarnessOptions = {}): Harness {
   const version = options.version ?? CLAUDE_CODE_VERSION;
+  const reasoning = options.reasoning;
   return {
     name: "claude-code",
     supportsMcpServers: false,
-    prepare: (ctx) => prepare(version, ctx),
+    prepare: (ctx) => prepare(version, reasoning, ctx),
     command: (ctx) => `sh ${ctx.installDir}/run.sh`,
     env: (ctx: HarnessRunContext) => ({
       CLAUDE_CODE_INSTRUCTION_PATH: ctx.instructionPath,
       CLAUDE_CODE_LOGS_DIR: ctx.logsDir,
       CLAUDE_CODE_MODEL: mapClaudeCodeModel(ctx.model),
       CLAUDE_CODE_TASK_WORKDIR: ctx.taskWorkdir,
+      ...(reasoning ? { CLAUDE_CODE_EFFORT: reasoning } : {}),
       ...agentBudgetEnv(ctx),
     }),
   };
@@ -161,11 +165,28 @@ function claudeCodeEvents(transcript: string): Record<string, unknown>[] {
   return events;
 }
 
-async function prepare(version: string, ctx: HarnessPrepareContext): Promise<HarnessBundle> {
+async function prepare(
+  version: string,
+  reasoning: ReasoningLevel | undefined,
+  ctx: HarnessPrepareContext,
+): Promise<HarnessBundle> {
   const key = (
-    await hashInputs("claude-code", version, NODE_VERSION, RUN_SH, RESULT_WRITER, SUPERVISE_MJS)
+    await hashInputs(
+      "claude-code",
+      version,
+      reasoning ?? "",
+      NODE_VERSION,
+      RUN_SH,
+      RESULT_WRITER,
+      SUPERVISE_MJS,
+    )
   ).slice(0, 16);
-  const provenance = { key, version, nodeVersion: NODE_VERSION };
+  const provenance = {
+    key,
+    version,
+    ...(reasoning ? { reasoning } : {}),
+    nodeVersion: NODE_VERSION,
+  };
   const node = await ensureNodeRuntime(ctx.cacheDir, NODE_VERSION);
   const dir = await buildBundle(ctx.cacheDir, `claude-code-${key}`, async (building) => {
     const app = join(building, "app");
@@ -182,12 +203,17 @@ async function prepare(version: string, ctx: HarnessPrepareContext): Promise<Har
     x64: await prepareArch(ctx.cacheDir, key, version, "x64", node.x64),
     arm64: await prepareArch(ctx.cacheDir, key, version, "arm64", node.arm64),
   };
-  return { dir, arch, provenance, settings: claudeCodeSettings(version) };
+  return { dir, arch, provenance, settings: claudeCodeSettings(version, reasoning) };
 }
 
-/** The adapter passes no reasoning option, so Claude Code uses its own default and records no level. */
-export function claudeCodeSettings(version: string): HarnessSettings {
-  return { version, nodeVersion: NODE_VERSION, usageSemantics: 2 };
+/** Records the pinned version and optional reasoning effort forwarded via `--effort`. */
+export function claudeCodeSettings(version: string, reasoning?: ReasoningLevel): HarnessSettings {
+  return {
+    version,
+    ...(reasoning ? { reasoning } : {}),
+    nodeVersion: NODE_VERSION,
+    usageSemantics: 2,
+  };
 }
 
 async function prepareArch(
@@ -242,7 +268,12 @@ mkdir -p "$CLAUDE_CONFIG_DIR"
 transcript="$CLAUDE_CODE_LOGS_DIR/transcript.ndjson"
 # stream-json (which -p accepts only with --verbose) writes each message as it happens, so a run
 # stopped at its deadline still shows whether the model answered.
-"$dir/arch/node" "$dir/supervise.mjs" "$CLAUDE_CODE_LOGS_DIR/agent-timeout.json" "$dir/arch/claude" -p --dangerously-skip-permissions --output-format stream-json --verbose --model "$CLAUDE_CODE_MODEL" "$(cat "$CLAUDE_CODE_INSTRUCTION_PATH")" > "$transcript"
+if [ -n "\${CLAUDE_CODE_EFFORT:-}" ]; then
+  set -- --effort "$CLAUDE_CODE_EFFORT"
+else
+  set --
+fi
+"$dir/arch/node" "$dir/supervise.mjs" "$CLAUDE_CODE_LOGS_DIR/agent-timeout.json" "$dir/arch/claude" "$@" -p --dangerously-skip-permissions --output-format stream-json --verbose --model "$CLAUDE_CODE_MODEL" "$(cat "$CLAUDE_CODE_INSTRUCTION_PATH")" > "$transcript"
 exit_code=$?
 cat "$transcript"
 "$dir/arch/node" "$dir/write-result.mjs" "$transcript" "$CLAUDE_CODE_LOGS_DIR/result.json" "$CLAUDE_CODE_TASK_WORKDIR/answer.json" "$exit_code" "$CLAUDE_CODE_LOGS_DIR/agent-timeout.json"
