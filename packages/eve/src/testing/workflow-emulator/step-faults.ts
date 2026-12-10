@@ -5,6 +5,7 @@ import {
   type StepAttempts,
 } from "#testing/workflow-emulator/step-attempts.js";
 import { NonRetryableError } from "#shared/run-errors.js";
+import { sessionStreamDrainOf, withSessionStreamDrain } from "#execution/session-stream-drain.js";
 
 const DEFAULT_MAX_RETRIES = 3;
 
@@ -62,16 +63,18 @@ export function createFaultedStepAttempts(faults: StepFaults): StepAttempts {
         forgetSessionLive(step.sessionId);
       }
     },
-    writable: (step, stream) =>
-      step.attempt === 1 && faults.failWrite === undefined
-        ? stream
-        : new WritableStream<Uint8Array>({
-            write: async (chunk) => {
-              if (faults.failWrite?.(step, chunk) === true)
-                throw new Error("The session stream is unavailable");
-              await withWriter(stream, (w) => w.write(chunk));
-            },
-            close: () => withWriter(stream, (w) => w.close()),
-          }),
+    writable(step, stream) {
+      if (step.attempt === 1 && faults.failWrite === undefined) return stream;
+      const wrapped = new WritableStream<Uint8Array>({
+        write: async (chunk) => {
+          if (faults.failWrite?.(step, chunk) === true)
+            throw new Error("The session stream is unavailable");
+          await withWriter(stream, (w) => w.write(chunk));
+        },
+        close: () => withWriter(stream, (w) => w.close()),
+      });
+      const drain = sessionStreamDrainOf(stream);
+      return drain === undefined ? wrapped : withSessionStreamDrain(wrapped, drain);
+    },
   };
 }

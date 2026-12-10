@@ -75,6 +75,7 @@ import type { Cause, ErrorInfo } from "#protocol/session-events/envelope.js";
 import type { ControlSettlement } from "#harness/facts.js";
 import { endSession } from "#harness/session-machine/deliveries.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
+import { sessionStreamDrainOf } from "#execution/session-stream-drain.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import { sessionAgent } from "#definitions/agent.js";
@@ -290,6 +291,7 @@ export interface WrittenEvent {
 
 interface StreamWriter extends SessionEventWriter {
   write(bytes: Uint8Array): Promise<void>;
+  stored(): Promise<void>;
 }
 
 export interface SessionEventDispatcher {
@@ -425,6 +427,14 @@ function sameLine(orphaned: StoredLine, line: StoredLine<SessionEvent, SessionEv
   );
 }
 
+function startsPersonApprovedCall(event: SessionEvent): boolean {
+  return (
+    event.type === "call.started" &&
+    event.data.clearedBy !== undefined &&
+    "interactionId" in event.data.clearedBy
+  );
+}
+
 export function openSessionEventPublisher(input: {
   readonly cancelTurn?: () => void;
   readonly ctx: ContextContainer;
@@ -444,6 +454,7 @@ export function openSessionEventPublisher(input: {
     if (before === undefined) before = copyView(currentView(ctx));
     const at = new Date().toISOString();
     const written: WrittenEvent[] = [];
+    let startsApprovedCall = false;
     const lines = committer.commit(currentView(ctx), publication, nextLinePosition(ctx), at);
     for (const { line, bytes } of lines) {
       const position = nextLinePosition(ctx);
@@ -468,12 +479,14 @@ export function openSessionEventPublisher(input: {
       });
       const lineEvents = eventsOfLine(line, position, at);
       recordPublishedLine(ctx, line, position, lineEvents);
+      if (lineEvents.some(startsPersonApprovedCall)) startsApprovedCall = true;
       const progress = "progress" in line;
       const view = currentView(ctx);
       lineEvents.forEach((event) =>
         written.push({ event, position: event.meta.position, progress, view }),
       );
     }
+    if (startsApprovedCall) await writer.stored();
     await dispatcher.deliver(written);
     return written;
   };
@@ -597,6 +610,7 @@ function createSessionEventDispatcher(input: {
 
 function openSessionEventWriter(sessionWritable: WritableStream<Uint8Array>): StreamWriter {
   const streamWriter = sessionWritable.getWriter();
+  const drain = sessionStreamDrainOf(sessionWritable);
 
   let released = false;
   const release = (): void => {
@@ -607,6 +621,13 @@ function openSessionEventWriter(sessionWritable: WritableStream<Uint8Array>): St
   return {
     async write(bytes) {
       await streamWriter.write(bytes).catch((error: unknown) => {
+        throw new SessionStreamWriteError(error);
+      });
+    },
+    async stored() {
+      if (drain === undefined)
+        throw new Error("The session stream cannot confirm that its writes are stored.");
+      await drain().catch((error: unknown) => {
         throw new SessionStreamWriteError(error);
       });
     },

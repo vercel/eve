@@ -1,4 +1,5 @@
 import type { SessionLineStore } from "#execution/session-line-store.js";
+import { withSessionStreamDrain } from "#execution/session-stream-drain.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { createEventReader } from "#protocol/session-lines.js";
@@ -252,11 +253,15 @@ export function createStoredLineStore(storage: SessionStorage): StoredLineStore 
       if (live.has(sessionId)) throw new Error(`Session "${sessionId}" already has a stream.`);
       const tail = newTail();
       live.set(sessionId, tail);
-      return new WritableStream<Uint8Array>({
-        async write(chunk) {
-          await written(tail, chunkKey(sessionId, tail.count), encode(chunk));
-          tail.count += 1;
-          wakeAll(tail.waiters);
+      let storing: Promise<void> = Promise.resolve();
+      const stream = new WritableStream<Uint8Array>({
+        write(chunk) {
+          storing = (async () => {
+            await written(tail, chunkKey(sessionId, tail.count), encode(chunk));
+            tail.count += 1;
+            wakeAll(tail.waiters);
+          })();
+          return storing;
         },
         async close() {
           await written(tail, closedKey(sessionId), "closed");
@@ -264,6 +269,7 @@ export function createStoredLineStore(storage: SessionStorage): StoredLineStore 
           wakeAll(tail.waiters);
         },
       });
+      return withSessionStreamDrain(stream, () => storing);
     },
     readable(sessionId, startIndex = 0) {
       if (live.get(sessionId)?.expired === true)
