@@ -71,114 +71,53 @@ The upload step keeps [`.eve/evals/`](./running#artifacts) when the run fails. I
 
 With `--url`, evals send requests to a deployed agent instead of a local server. The deployment calls models with its own environment variables, so the job needs no model credentials unless evals call the judge. The job needs a credential that gets through Vercel Deployment Protection and that the agent accepts.
 
-This workflow uses a GitHub Actions OIDC token, so the repository stores no long-lived Vercel secret. Set it in `EVE_EVAL_OIDC_TOKEN`, and eve sends it as both the bearer token and the trusted-IDP header for [Trusted Sources](https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/trusted-sources). See [Authentication](./targets#authentication).
+This workflow uses GitHub Actions OIDC tokens, so the repository stores no long-lived Vercel secret. A GitHub token expires about five minutes after it's minted, and model-backed suites often run longer. eve resolves `EVE_EVAL_OIDC_TOKEN` once and sends that same token on every request. So the workflow sets [`targetAuth`](./targets#short-lived-tokens) instead, and eve calls its token function before every request.
 
 ### Configure the deployment
 
-1. In the Vercel project's **Settings > Deployment Protection**, add a GitHub Actions service under **Trusted Sources > External Services**. Scope it to your repository and allow the Preview environment. The rule's default audience is `https://github.com/<owner>`, which matches `getIDToken()` called without an argument.
-2. Admit the same token in the agent's route auth. `oidc()` verifies tokens from any issuer and authenticates them as `principalType: "service"`:
+1. In the Vercel project's **Settings > Deployment Protection**, add a GitHub Actions service under **Trusted Sources > External Services**. Scope it to your repository, the `Preview evals` workflow name, and the `main` branch, and allow the Preview environment. The rule's default audience is `https://github.com/<owner>`, which matches `getIDToken()` called without an argument.
+2. In the GitHub repository's **Settings > Environments**, create a `preview-evals` environment with required reviewers. Store `AI_GATEWAY_API_KEY` as a secret of that environment.
+3. Admit the same token in the agent's route auth, on preview deployments only. `oidc()` verifies tokens from any issuer and authenticates them as `principalType: "service"`:
 
 ```ts title="agent/channels/eve.ts"
 import { localDev, oidc, vercelOidc } from "eve/channels/auth";
 import { eveChannel } from "eve/channels/eve";
 
+const previewEvals =
+  process.env.VERCEL_ENV === "preview"
+    ? [
+        oidc({
+          issuer: "https://token.actions.githubusercontent.com",
+          audiences: ["https://github.com/acme"],
+          claims: {
+            workflow_ref: [
+              "acme/support-agent/.github/workflows/preview-evals.yml@refs/heads/main",
+            ],
+            event_name: ["repository_dispatch"],
+            environment: ["preview-evals"],
+          },
+        }),
+      ]
+    : [];
+
 export default eveChannel({
-  auth: [
-    vercelOidc(),
-    oidc({
-      issuer: "https://token.actions.githubusercontent.com",
-      audiences: ["https://github.com/acme"],
-      claims: { repository: ["acme/support-agent"] },
-    }),
-    localDev(),
-  ],
+  auth: [vercelOidc(), ...previewEvals, localDev()],
 });
 ```
 
 Trusted Sources only lets the request through Deployment Protection; the agent still runs its own `auth` walk. The `oidc()` entry also covers `/eve/v1/info`, which `eve eval` checks before any eval starts. That route requires an operator caller, and a `service` principal is one. A `403` there stops the run. See [Agent info access](../guides/auth-and-route-protection#agent-info-access).
 
-Any workflow whose token matches the `claims` gets service access to the deployments running this channel. Keep `claims` narrow, for example by adding `ref` or `environment`. See [`oidc()`](../guides/auth-and-route-protection#oidc).
+Each listed claim must be present on the token and match one of the listed values. The claims identify this one job:
 
-### Wait for the preview and run evals
+- `workflow_ref` names the workflow file on `main`. GitHub runs `repository_dispatch` workflows from the default branch, so `ref` is always `refs/heads/main` and doesn't identify the job.
+- `event_name` admits only runs started by a `repository_dispatch` event, such as the Vercel deployment event.
+- `environment` admits only jobs that ran in the `preview-evals` environment, after a reviewer approved them.
 
-When a project is connected through the Vercel for GitHub integration, Vercel sends a `vercel.deployment.success` [`repository_dispatch` event](https://vercel.com/docs/git/vercel-for-github#repository-dispatch-events) once a deployment is ready. Its payload carries the deployment URL, environment, and commit, so the workflow starts only after the preview is live:
+The `VERCEL_ENV` check keeps the entry out of production deployments, so the token can't authenticate there. The Trusted Sources rule covers Preview only, and the agent's `auth` walk now does too. See [`oidc()`](../guides/auth-and-route-protection#oidc).
 
-```yaml title=".github/workflows/preview-evals.yml"
-name: Preview evals
+### Mint a fresh token for each request
 
-on:
-  repository_dispatch:
-    types: [vercel.deployment.success]
-
-permissions:
-  contents: read
-  id-token: write
-
-jobs:
-  evals:
-    if: github.event.client_payload.environment == 'preview'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.client_payload.git.sha }}
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - uses: actions/github-script@v7
-        id: oidc
-        with:
-          script: |
-            const token = await core.getIDToken();
-            core.setSecret(token);
-            core.setOutput("token", token);
-      - name: Run evals against the preview
-        run: |
-          host="${DEPLOYMENT_URL#https://}"
-          pnpm exec eve eval --strict --url "https://$host" --junit .eve/junit.xml
-        env:
-          DEPLOYMENT_URL: ${{ github.event.client_payload.url }}
-          EVE_EVAL_OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
-          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }} # only for the judge
-      - if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: eve-preview-evals
-          path: |
-            .eve/evals/
-            .eve/junit.xml
-          include-hidden-files: true
-```
-
-- `id-token: write` lets the job mint the OIDC token.
-- GitHub runs `repository_dispatch` workflows from the default branch, so merge the workflow before it runs. The `ref` input checks out the deployed commit, so the eval files match the deployment.
-- The run step normalizes the payload URL to one `https://` origin for `--url`.
-- Before running evals, `eve eval` waits for `/eve/v1/health` and checks `/eve/v1/info`.
-
-`EVE_EVAL_OIDC_TOKEN` skips eve's Vercel deployment lookup, so eve doesn't send `VERCEL_AUTOMATION_BYPASS_SECRET` with it. Use Trusted Sources for Deployment Protection here. To rely on the bypass secret instead, leave both overrides unset; eve then verifies the URL against your Vercel project and sends your Vercel credentials, as described in [Authentication](./targets#authentication). Set at most one of `EVE_EVAL_OIDC_TOKEN` and `EVE_EVAL_AUTH_TOKEN`.
-
-### Choose evals for a deployment
-
-Some eval features need a local development target:
-
-- `t.target.dispatchSchedule(id)` throws unless the target has dev routes enabled, and a preview deployment doesn't.
-- [`t.session({ history })`](./cases#starting-from-fixed-history) requires dev routes and a local development caller.
-- [Tool stubs](./tool-stubs) work against deployments, but only for a caller granted `allowToolStubs: true`. `oidc()` doesn't grant it; see [Permit tool replacement](./tool-stubs#permit-tool-replacement).
-
-Add a tag to those evals with `tags` in `defineEval` and skip them in the preview job with `--exclude-tag`, for example `eve eval --strict --url "https://$host" --exclude-tag local-only`.
-
-## Use `targetAuth` for short-lived tokens
-
-`EVE_EVAL_OIDC_TOKEN` and `EVE_EVAL_AUTH_TOKEN` hold one token for the whole run. Use [`targetAuth`](./targets#short-lived-tokens) in `evals.config.ts` instead when:
-
-- The token can expire before the run ends, such as a long suite or a run with `--repeat`.
-- The target needs a credential shape the environment variables don't send, such as `basic`.
-- The local server started by `eve eval` requires credentials. Local runs ignore both environment variables.
-
-eve calls the token function before every request, so it can mint a fresh token. This config mints GitHub Actions tokens with `getIDToken()` from the `@actions/core` package and sends them in the `vercelOidc` shape, which also sets the Trusted Sources header:
+This config mints GitHub Actions tokens with `getIDToken()` from the `@actions/core` package. Add it as a dev dependency. The config sends the tokens in the `vercelOidc` shape, which also sets the Trusted Sources header:
 
 ```ts title="evals/evals.config.ts"
 import { getIDToken } from "@actions/core";
@@ -203,12 +142,95 @@ export default defineEvalConfig({
 });
 ```
 
-- For `--url`, a `targetAuth` function must check `url.origin` before returning credentials. A preview URL changes per deployment, so the workflow passes the trusted origin in its own `PREVIEW_ORIGIN` variable. In the run step above, add `export PREVIEW_ORIGIN="https://$host"` before `eve eval`.
-- eve waits up to five seconds for each token function call, so the function caches the token until shortly before it expires.
+- For `--url`, a `targetAuth` function must check `url.origin` before returning credentials. A preview URL changes per deployment, so the workflow passes the trusted origin in its own `PREVIEW_ORIGIN` variable. Other targets, including local runs, get eve's default authentication.
+- eve waits up to five seconds for each token function call, so the function caches the token until a minute before it expires.
 - Every token must authenticate the same caller for the whole run. Tokens from one job keep the same subject.
-- Don't also set `EVE_EVAL_OIDC_TOKEN` or `EVE_EVAL_AUTH_TOKEN` in that job. For `--url`, either one overrides `targetAuth`, and eve prints a warning naming it.
 
-The job still needs `permissions: id-token: write` so `getIDToken()` can mint tokens.
+### Wait for the preview and run evals
+
+When a project is connected through the Vercel for GitHub integration, Vercel sends a `vercel.deployment.success` [`repository_dispatch` event](https://vercel.com/docs/git/vercel-for-github#repository-dispatch-events) once a deployment is ready. Its payload carries the deployment URL, environment, and commit, so the workflow starts only after the preview is live:
+
+```yaml title=".github/workflows/preview-evals.yml"
+name: Preview evals
+
+on:
+  repository_dispatch:
+    types: [vercel.deployment.success]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  evals:
+    if: github.event.client_payload.environment == 'preview'
+    runs-on: ubuntu-latest
+    environment: preview-evals
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.client_payload.git.sha }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run evals against the preview
+        run: |
+          host="${DEPLOYMENT_URL#https://}"
+          export PREVIEW_ORIGIN="https://$host"
+          pnpm exec eve eval --strict --url "$PREVIEW_ORIGIN" --junit .eve/junit.xml
+        env:
+          DEPLOYMENT_URL: ${{ github.event.client_payload.url }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }} # only for the judge
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eve-preview-evals
+          path: |
+            .eve/evals/
+            .eve/junit.xml
+          include-hidden-files: true
+```
+
+- `id-token: write` lets `getIDToken()` mint tokens during the run.
+- The job checks out the deployed commit, so the eval files match the deployment. It runs that commit's code, including eval files, `evals.config.ts`, and install scripts, with the OIDC token and `AI_GATEWAY_API_KEY`. The `preview-evals` environment holds each run until a reviewer approves it, so review the commit before you approve.
+- GitHub runs `repository_dispatch` workflows from the default branch, so merge the workflow before it runs.
+- The run step normalizes the payload URL to one `https://` origin for `--url` and `PREVIEW_ORIGIN`.
+- Before running evals, `eve eval` waits for `/eve/v1/health` and checks `/eve/v1/info`.
+
+`targetAuth` skips eve's Vercel deployment lookup, so eve doesn't send `VERCEL_AUTOMATION_BYPASS_SECRET`. Use Trusted Sources for Deployment Protection here. To rely on the bypass secret instead, leave `targetAuth` unset and set neither environment variable override; eve then verifies the URL against your Vercel project and sends your Vercel credentials, as described in [Authentication](./targets#authentication).
+
+### Use a single token
+
+For a suite that always finishes within about five minutes, you can skip `targetAuth`. Mint one token in a step before the run, and pass it in `EVE_EVAL_OIDC_TOKEN`:
+
+```yaml
+- uses: actions/github-script@v7
+  id: oidc
+  with:
+    script: |
+      const token = await core.getIDToken();
+      core.setSecret(token);
+      core.setOutput("token", token);
+```
+
+eve sends that one token on every request, including stream reads and the final tool stubs check. Requests start failing auth once it expires. For `--url`, `EVE_EVAL_OIDC_TOKEN` and `EVE_EVAL_AUTH_TOKEN` override `targetAuth`, and eve prints a warning naming the variable it uses. Set at most one of them.
+
+### Choose evals for a deployment
+
+Some eval features need a local development target:
+
+- `t.target.dispatchSchedule(id)` throws unless the target has dev routes enabled, and a preview deployment doesn't.
+- [`t.session({ history })`](./cases#starting-from-fixed-history) requires dev routes and a local development caller.
+- [Tool stubs](./tool-stubs) work against deployments, but only for a caller granted `allowToolStubs: true`. `oidc()` doesn't grant it; see [Permit tool replacement](./tool-stubs#permit-tool-replacement).
+
+Add a tag to those evals with `tags` in `defineEval` and skip them in the preview job with `--exclude-tag`, for example `eve eval --strict --url "$PREVIEW_ORIGIN" --exclude-tag local-only`.
+
+## Other uses of `targetAuth`
+
+Beyond short-lived tokens, use [`targetAuth`](./targets#short-lived-tokens) when the target needs a credential shape the environment variables don't send, such as `basic`, or when the local server started by `eve eval` requires credentials. Local runs ignore both environment variables.
 
 ## Reporters in CI
 
