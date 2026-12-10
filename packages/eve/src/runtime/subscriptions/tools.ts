@@ -25,6 +25,11 @@ import {
   closestEventsHint,
   readEventCatalog,
 } from "#runtime/subscriptions/event-definitions.js";
+import {
+  canonicalizeSubscriptionFilter,
+  withSubscriptionFilter,
+  type SubscriptionFilter,
+} from "#runtime/subscriptions/filter.js";
 import type { JsonObject } from "#shared/json.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
@@ -50,6 +55,7 @@ export interface SubscribeInput {
   readonly event: string;
   readonly input: JsonObject;
   readonly ttlMs: number | null;
+  readonly filter?: SubscriptionFilter;
 }
 
 export function ttlSchema() {
@@ -191,21 +197,26 @@ export async function subscribeToChannel(
     if (grant !== undefined) subscriptionInput = await checked(grant.input);
   }
   const key = channelEventKey(event, subscriptionInput);
-  const binding: SubscriptionBinding = {
-    id: channelSubscriptionId({ channelName, key, sessionId, executionPrincipal }),
-    source: {
-      kind: "channel",
-      name: channelName,
-      event,
-      key,
-      input: structuredClone(subscriptionInput),
-      ttlMs: input.ttlMs,
+  const filter =
+    input.filter === undefined ? undefined : canonicalizeSubscriptionFilter(input.filter);
+  const binding: SubscriptionBinding = withSubscriptionFilter(
+    {
+      id: channelSubscriptionId({ channelName, key, sessionId, executionPrincipal, filter }),
+      source: {
+        kind: "channel",
+        name: channelName,
+        event,
+        key,
+        input: structuredClone(subscriptionInput),
+        ttlMs: input.ttlMs,
+      },
+      sessionId,
+      executionPrincipal,
+      auth: structuredClone(auth),
+      traceSeed: ctx.get(SessionTraceSeedKey),
     },
-    sessionId,
-    executionPrincipal,
-    auth: structuredClone(auth),
-    traceSeed: ctx.get(SessionTraceSeedKey),
-  };
+    filter,
+  );
   const opened = await host.start(binding, requireCompiledBundle(ctx), signal);
   return opened === undefined ? pending(binding) : active(binding, opened);
 }
@@ -240,17 +251,23 @@ function channelOf(binding: SubscriptionBinding): ChannelSubscriptionSource {
 
 function active(binding: SubscriptionBinding, opened: OpenedSubscription) {
   const { name, event, input } = channelOf(binding);
-  return {
-    id: binding.id,
-    source: name,
-    event,
-    input,
-    status: "active" as const,
-    expiresAt: opened.expiresAt,
-  };
+  return withSubscriptionFilter(
+    {
+      id: binding.id,
+      source: name,
+      event,
+      input,
+      status: "active" as const,
+      expiresAt: opened.expiresAt,
+    },
+    binding.filter,
+  );
 }
 
 function pending(binding: SubscriptionBinding) {
   const { name, event, input } = channelOf(binding);
-  return { id: binding.id, source: name, event, input, status: "pending" as const };
+  return withSubscriptionFilter(
+    { id: binding.id, source: name, event, input, status: "pending" as const },
+    binding.filter,
+  );
 }

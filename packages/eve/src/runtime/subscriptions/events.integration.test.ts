@@ -29,6 +29,7 @@ import type {
   OpenedSubscription,
   SubscriptionEvent,
 } from "#runtime/subscriptions/state.js";
+import type { SubscriptionFilter } from "#runtime/subscriptions/filter.js";
 import {
   closeSubscriptionStep,
   dispatchSubscriptionStep,
@@ -525,12 +526,15 @@ async function watch(
   callId = "watch-1",
   ttlMs: number | null = TTL_MS,
   event: string = eventName(),
+  filter?: SubscriptionFilter,
 ) {
   return contextStorage.run(ctx, async () => {
     try {
       return (await actions.execute(
         EVENT_SUBSCRIBE_ACTION,
-        { event, arguments: { project: "ABC" }, ttlMs },
+        filter === undefined
+          ? { event, arguments: { project: "ABC" }, ttlMs }
+          : { event, arguments: { project: "ABC" }, ttlMs, filter },
         { callId },
       )) as ManagedEventSubscription & { subscriptionId: string };
     } finally {
@@ -1168,4 +1172,28 @@ it("delivers one upstream event to every session holding the same upstream subsc
       origin: expect.objectContaining({ subscriptionId: "sub_shared" }),
     }),
   );
+});
+
+it("holds a filter on a connection subscription's binding and echoes it, and a different filter is a separate subscription", async () => {
+  subscriber.mockImplementation(async (input: ManagedEventSubscribeInput) => ({
+    id: "sub_filtered",
+    name: input.name,
+    arguments: input.arguments,
+    status: "active",
+    expiresAt: null,
+  }));
+  const filter = (issue: string): SubscriptionFilter => ({
+    all: [{ path: "issue", eq: issue }],
+  });
+  const first = await watch("watch-first", TTL_MS, eventName(), filter("ABC-1"));
+  const firstBinding = initial.binding!;
+  const second = await watch("watch-second", TTL_MS, eventName(), filter("ABC-2"));
+  const secondBinding = initial.binding!;
+
+  expect(first).toMatchObject({ filter: filter("ABC-1") });
+  expect(second).toMatchObject({ filter: filter("ABC-2") });
+  expect(firstBinding.filter).toEqual(filter("ABC-1"));
+  expect(secondBinding.filter).toEqual(filter("ABC-2"));
+  expect(firstBinding.id).not.toBe(secondBinding.id);
+  expect(firstBinding.source.request).not.toHaveProperty("filter");
 });

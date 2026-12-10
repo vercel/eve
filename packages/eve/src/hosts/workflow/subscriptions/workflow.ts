@@ -22,6 +22,7 @@ import {
   startSubscriptionDeliveryStep,
   type SubscriptionDeliveryInput,
 } from "#hosts/workflow/subscriptions/steps.js";
+import { passesSubscriptionFilter } from "#runtime/subscriptions/filter.js";
 import {
   SESSION_KEY_SOURCE,
   sourceRef,
@@ -87,6 +88,7 @@ export async function subscriptionWorkflow(input: {
     if (message === undefined || message.kind === "retire") break;
     if (!fromThisSubscription(binding, opened, message.event) || seen.includes(message.event.id))
       continue;
+    if (!passesSubscriptionFilter(binding, message.event.data)) continue;
     seen.push(message.event.id);
     if (seen.length > REMEMBERED_EVENTS) seen.shift();
     await startSubscriptionDeliveryStep({ binding, event: message.event });

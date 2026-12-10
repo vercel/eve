@@ -347,6 +347,25 @@ it("reports an opened subscription as active with its expiry", async () => {
   });
 });
 
+it("holds a filter on the binding, echoes it, and makes it a separate subscription from an unfiltered one", async () => {
+  const filter = { all: [{ path: "conclusion", eq: "failure" }] };
+  const plain = (await subscribeAs("s1", "rui")) as { id: string };
+  const filtered = (await subscribeAs("s1", "rui", { ...subscribeInput, filter })) as {
+    id: string;
+    filter: unknown;
+  };
+
+  expect(filtered.id).not.toBe(plain.id);
+  expect(filtered.filter).toEqual(filter);
+  expect(host.start.mock.calls.at(-1)![0]).toMatchObject({ filter, id: filtered.id });
+  expect(host.start.mock.calls[0]![0].filter).toBeUndefined();
+  const again = (await subscribeAs("s1", "rui", {
+    ...subscribeInput,
+    filter: { all: [{ eq: "failure", path: "conclusion" }] },
+  })) as { id: string };
+  expect(again.id).toBe(filtered.id);
+});
+
 it("reports a subscription the host has not opened yet as pending", async () => {
   host.start.mockResolvedValue(undefined);
   await expect(subscribeAs("s1", "rui")).resolves.toMatchObject({

@@ -7,6 +7,7 @@ import type {
   ManagedEventSubscribeInput,
   ManagedEventSubscription,
 } from "#shared/connection-events.js";
+import type { SubscriptionFilter } from "#runtime/subscriptions/filter.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 
 export interface ConnectionSubscriptionSource {
@@ -47,6 +48,7 @@ export interface SubscriptionBinding {
   readonly sessionId: string;
   readonly executionPrincipal: string;
   readonly auth: SessionAuthContext | null;
+  readonly filter?: SubscriptionFilter;
   readonly traceSeed?: SessionTraceSeed;
 }
 

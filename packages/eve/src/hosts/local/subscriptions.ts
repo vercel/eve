@@ -5,6 +5,7 @@ import { AuthKey } from "#context/keys.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { createActorTimers } from "#hosts/local/actor.js";
 import { SessionAgentKey, type CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import { passesSubscriptionFilter } from "#runtime/subscriptions/filter.js";
 import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import { subscriptionSource } from "#runtime/subscriptions/sources/index.js";
@@ -23,6 +24,10 @@ interface ActiveEntry {
 }
 
 const channelKey = (channelName: string, key: string) => `${channelName}\0${key}`;
+
+function matchesFilter(entry: ActiveEntry, occurrence: SubscriptionOccurrence): boolean {
+  return passesSubscriptionFilter(entry.binding, occurrence.data);
+}
 
 function makeContext(binding: SubscriptionBinding, bundle: CompiledBundle): ContextContainer {
   const ctx = new ContextContainer();
@@ -77,6 +82,7 @@ export function createInProcessSubscriptionOwners(): {
       if (entry === undefined) return false;
       const owner = sourceRef(entry.binding.source);
       if (owner.kind !== from.kind || owner.name !== from.name) return false;
+      if (!matchesFilter(entry, occurrence)) return true;
       await deliverToEntry(entry, occurrence, source);
       return true;
     },
@@ -86,7 +92,8 @@ export function createInProcessSubscriptionOwners(): {
       const matched = [...ids]
         .map((id) => entries.get(id))
         .filter((e): e is ActiveEntry => e !== undefined);
-      for (const entry of matched) await deliverToEntry(entry, occurrence, source);
+      for (const entry of matched)
+        if (matchesFilter(entry, occurrence)) await deliverToEntry(entry, occurrence, source);
       return matched.length > 0;
     },
     async find(bindingId) {

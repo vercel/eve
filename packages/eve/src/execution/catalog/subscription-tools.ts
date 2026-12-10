@@ -1,6 +1,7 @@
 import { scopeApprovalEvaluation } from "#approval/evaluation.js";
 import { resolveApprovalPolicy, type Approval, type ApprovalPrompt } from "#approval/definition.js";
 import { requesterOnlyResponse } from "#approval/requester-only.js";
+import type { JsonObject } from "#shared/json.js";
 import type { ToolEntry } from "#definitions/harness/stack.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
@@ -19,6 +20,10 @@ import {
   type SubscribeInput,
 } from "#runtime/subscriptions/tools.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import {
+  subscriptionFilterJsonSchema,
+  validateSubscriptionFilter,
+} from "#runtime/subscriptions/filter.js";
 import { formatDuration } from "#shared/format-duration.js";
 import { isObject } from "#shared/guards.js";
 import { defineJsonSchema } from "#tools/schema.js";
@@ -71,37 +76,37 @@ export function subscriptionTools(
     agentApprovalIncluded: true,
     frameworkTool: true,
     rootOnly: true,
-    inputSchema: defineJsonSchema<SubscribeInput>({
-      type: "object",
-      additionalProperties: false,
-      required: ["source", "event", "input", "ttlMs"],
-      properties: {
-        source: {
-          type: "string",
-          description: `The channel or connection that emits the event, as ${SEARCH_TOOL_NAME} returns it.`,
+    inputSchema: defineJsonSchema<SubscribeInput>(
+      {
+        type: "object",
+        additionalProperties: false,
+        required: ["source", "event", "input", "ttlMs"],
+        properties: {
+          source: {
+            type: "string",
+            description: `The channel or connection that emits the event, as ${SEARCH_TOOL_NAME} returns it.`,
+          },
+          event: {
+            type: "string",
+            description: `The event's exact name, as ${SEARCH_TOOL_NAME} returns it.`,
+          },
+          input: {
+            type: "object",
+            description: `The event's input, matching the signature ${SEARCH_TOOL_NAME} returns.`,
+          },
+          ttlMs: ttlSchema(),
+          filter: subscriptionFilterJsonSchema(),
         },
-        event: {
-          type: "string",
-          description: `The event's exact name, as ${SEARCH_TOOL_NAME} returns it.`,
-        },
-        input: {
-          type: "object",
-          description: `The event's input, matching the signature ${SEARCH_TOOL_NAME} returns.`,
-        },
-        ttlMs: ttlSchema(),
       },
-    }),
+      (value) =>
+        value.filter === undefined ? undefined : validateSubscriptionFilter(value.filter),
+    ),
     label: { start: () => "Subscribe" },
     execute: (input: SubscribeInput, options) => {
       if (channelNames.has(input.source))
         return subscribeToChannel(channels, input, options.abortSignal);
       if (connectionNames.has(input.source))
-        return gate.run(
-          input.source,
-          EVENT_SUBSCRIBE_ACTION,
-          { event: input.event, arguments: input.input, ttlMs: input.ttlMs },
-          options,
-        );
+        return gate.run(input.source, EVENT_SUBSCRIBE_ACTION, subscribeArguments(input), options);
       throw new Error(
         `Unknown subscription source "${input.source}". Find sources and their events with ${SEARCH_TOOL_NAME}.`,
       );
@@ -110,6 +115,11 @@ export function subscriptionTools(
   return new Map<string, ToolEntry>(
     [subscribe, stopSubscriptionEntry(gate)].map((definition) => [definition.name, { definition }]),
   );
+}
+
+function subscribeArguments(input: SubscribeInput): JsonObject {
+  const base = { event: input.event, arguments: input.input, ttlMs: input.ttlMs };
+  return input.filter === undefined ? base : { ...base, filter: input.filter as JsonObject };
 }
 
 function defaultSubscribePrompt(input: Record<string, unknown>): string {
@@ -181,6 +191,7 @@ function subscribeDescription(): string {
     "Subscribe to future events from a channel or an MCP connection for `ttlMs` milliseconds, or pass `null` to keep the subscription until stopped.",
     `Find the source, the event name and the event's \`input\` with ${SEARCH_TOOL_NAME} first, for example { query: "subscriptions__<source>__" } or words such as "check suite"; an event the source does not emit is rejected with the closest names.`,
     "Channel events arrive in this conversation as queued messages after the current turn.",
-    "Subscribing again from this session with the same source, event, and input returns the existing subscription.",
+    "Pass an optional `filter` ({ all?, any? } of { path, eq?, neq?, in?, notIn?, exists? } on the event's data) to receive only events whose data matches; the others are dropped before they reach this session.",
+    "Subscribing again from this session with the same source, event, input, and filter returns the existing subscription.",
   ].join(" ");
 }

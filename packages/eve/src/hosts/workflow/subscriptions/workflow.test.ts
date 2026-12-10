@@ -246,6 +246,44 @@ it("forwards each delivery to the delivery step", async () => {
   expect(world.start).toHaveBeenCalledTimes(1);
 });
 
+const filteredBinding: SubscriptionBinding = {
+  ...binding,
+  filter: { all: [{ path: "conclusion", eq: "failure" }] },
+};
+const outcomeEvent = (id: string, conclusion: string) => ({
+  ...event(id),
+  data: { id, conclusion },
+});
+
+it("drops an event its filter rejects before it is remembered or delivered, and delivers a matching one once", async () => {
+  const run = subscriptionWorkflow({ binding: filteredBinding, serializedContext });
+  await vi.waitFor(() => expect(world.join).toHaveBeenCalled());
+  world.resume(ownerToken, { kind: "delivery", event: outcomeEvent("a", "success") });
+  world.resume(ownerToken, { kind: "delivery", event: outcomeEvent("b", "failure") });
+  world.resume(ownerToken, { kind: "delivery", event: outcomeEvent("b", "failure") });
+  world.resume(ownerToken, { kind: "delivery", event: outcomeEvent("a", "failure") });
+  await vi.waitFor(() => expect(world.start).toHaveBeenCalledTimes(2));
+  await settle();
+
+  expect(
+    world.start.mock.calls.map(([input]) => (input as { event: { id: string } }).event.id),
+  ).toEqual(["b", "a"]);
+
+  world.resume(ownerToken, { kind: "retire" });
+  await run;
+});
+
+it("delivers every event to a binding with no filter", async () => {
+  const run = subscriptionWorkflow({ binding, serializedContext });
+  await vi.waitFor(() => expect(world.join).toHaveBeenCalled());
+  world.resume(ownerToken, { kind: "delivery", event: outcomeEvent("a", "success") });
+  world.resume(ownerToken, { kind: "delivery", event: outcomeEvent("b", "failure") });
+  await vi.waitFor(() => expect(world.start).toHaveBeenCalledTimes(2));
+
+  world.resume(ownerToken, { kind: "retire" });
+  await run;
+});
+
 it("leaves its key and its session, then closes, when it is retired", async () => {
   const run = subscriptionWorkflow({ binding, serializedContext });
   await vi.waitFor(() => expect(world.publishOutcome).toHaveBeenCalled());
@@ -279,6 +317,36 @@ const connectionBinding: SubscriptionBinding = {
 const upstream = (id: string, subscriptionId = key) => ({
   id,
   data: { subscriptionId, deliveryId: id, event: { name: "issue.created" } },
+});
+
+it("filters a connection's events on the event's data and always delivers its control frames", async () => {
+  const filtered: SubscriptionBinding = {
+    ...connectionBinding,
+    filter: { all: [{ path: "issue", eq: "ABC-1" }] },
+  };
+  const delivery = (id: string, data: object) => ({
+    id,
+    data: { subscriptionId: key, deliveryId: id, event: { name: "issue.created", data } },
+  });
+  const control = {
+    id: "gap-1",
+    data: { subscriptionId: key, deliveryId: "gap-1", control: { type: "gap", cursor: null } },
+  };
+  const run = subscriptionWorkflow({ binding: filtered, serializedContext });
+  await vi.waitFor(() => expect(world.publishOutcome).toHaveBeenCalled());
+  const token = subscriptionHookToken(filtered.id);
+  world.resume(token, { kind: "delivery", event: delivery("a", { issue: "ABC-2" }) });
+  world.resume(token, { kind: "delivery", event: control });
+  world.resume(token, { kind: "delivery", event: delivery("b", { issue: "ABC-1" }) });
+  await vi.waitFor(() => expect(world.start).toHaveBeenCalledTimes(2));
+  await settle();
+
+  expect(
+    world.start.mock.calls.map(([input]) => (input as { event: { id: string } }).event.id),
+  ).toEqual(["gap-1", "b"]);
+
+  world.resume(token, { kind: "retire" });
+  await run;
 });
 
 it("delivers a connection's events straight to its own hook, joining and leaving only its session", async () => {
