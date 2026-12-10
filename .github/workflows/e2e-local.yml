@@ -50,6 +50,10 @@ jobs:
           GITHUB_EVENT_ACTION: ${{ github.event.action }}
         run: node .github/scripts/pr-run-gate.mjs
 
+      - name: Mark canonical run
+        if: github.event_name == 'pull_request' && steps.gate.outputs.duplicate != 'true'
+        run: echo "Canonical run proceeding."
+
       - name: Discover eval fixtures
         id: discover
         if: steps.gate.outputs.duplicate != 'true'

@@ -35,7 +35,11 @@
       "dependsOn": ["^build"],
       "inputs": [
         "package.json",
-        "scripts/vendor-compiled*",
+        "scripts/vendor-compiled.mjs",
+        "scripts/vendor-compiled/**",
+        "scripts/rolldown.mjs",
+        "scripts/sync-extensions.mjs",
+        "src/internal/bundler/vendored-dependency-log.ts",
         "$TURBO_ROOT$/packages/eve-code/extension/**",
         "$TURBO_ROOT$/packages/eve-git/extension/**",
         "$TURBO_ROOT$/packages/eve-custom-skills/extension/**",
