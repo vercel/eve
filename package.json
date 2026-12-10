@@ -22,7 +22,7 @@
     "check:templates:1": "node ./scripts/check-template-compatibility.mjs --mode=tarball --template=openinstinct --phase=agent",
     "check:templates:2": "node ./scripts/check-template-compatibility.mjs --mode=tarball --template=openinstinct --phase=web",
     "check:templates:3": "node ./scripts/check-template-compatibility.mjs --mode=tarball --template=personal-agent-template --phase=agent",
-    "check:templates:4": "node ./scripts/check-template-compatibility.mjs --mode=tarball --template=personal-agent-template --phase=web",
+    "check:templates:4": "node ./scripts/check-template-compatibility.mjs --mode=tarball --template=personal-agent-template --phase=web --skip-unchanged-web-build",
     "check:templates:5": "node ./scripts/check-template-compatibility.mjs --mode=tarball --exclude=openinstinct,personal-agent-template --shard=1/6",
     "check:templates:6": "node ./scripts/check-template-compatibility.mjs --mode=tarball --exclude=openinstinct,personal-agent-template --shard=2/6",
     "check:templates:7": "node ./scripts/check-template-compatibility.mjs --mode=tarball --exclude=openinstinct,personal-agent-template --shard=3/6",

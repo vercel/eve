@@ -102,6 +102,7 @@ const parseArgs = (argv) => {
   let mode = "all";
   let phase = "all";
   let shard = null;
+  let skipUnchangedWebBuild = false;
   let template = null;
   const exclude = new Set();
   for (const arg of argv) {
@@ -111,6 +112,10 @@ const parseArgs = (argv) => {
     }
     if (arg === "--dry-run") {
       dryRun = true;
+      continue;
+    }
+    if (arg === "--skip-unchanged-web-build") {
+      skipUnchangedWebBuild = true;
       continue;
     }
     if (arg.startsWith("--mode=")) {
@@ -165,7 +170,57 @@ const parseArgs = (argv) => {
   if (template !== null && shard !== null) {
     throw new Error("--template cannot be combined with --shard.");
   }
-  return { dryRun, exclude, help, mode, phase, shard, template };
+  return { dryRun, exclude, help, mode, phase, shard, skipUnchangedWebBuild, template };
+};
+
+const resolveChangedFilesFromMain = () => {
+  const ref = process.env.VERCEL_GIT_COMMIT_REF ?? process.env.GITHUB_REF ?? "";
+  if (ref === "main" || ref === "refs/heads/main") return null;
+  const git = (args) =>
+    execFileSync("git", args, {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  const hasRef = (name) => {
+    try {
+      git(["rev-parse", "--verify", "--quiet", `${name}^{commit}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    let target = ["origin/main", "main"].find(hasRef);
+    if (!target) {
+      git(["fetch", "--no-tags", "--depth=64", "origin", "main"]);
+      if (hasRef("FETCH_HEAD")) target = "FETCH_HEAD";
+    }
+    if (!target) return null;
+    const head = git(["rev-parse", "HEAD"]);
+    const base = git(["merge-base", "HEAD", target]);
+    if (!base || base === head) return null;
+    const committed = git(["diff", "--name-only", base, "HEAD"]).split("\n").filter(Boolean);
+    const working = git(["diff", "--name-only", "HEAD"]).split("\n").filter(Boolean);
+    return [...new Set([...committed, ...working])];
+  } catch {
+    return null;
+  }
+};
+
+const shouldSkipUnchangedWebBuild = (template) => {
+  const changed = resolveChangedFilesFromMain();
+  if (changed === null) return false;
+  const templatePrefix = `apps/templates/${template}/`;
+  return !changed.some(
+    (file) =>
+      file.startsWith(templatePrefix) ||
+      file.startsWith("packages/eve/src/frontend/") ||
+      file.startsWith("packages/eve/src/framework/") ||
+      file.startsWith("packages/eve/src/public/") ||
+      file === "packages/eve/package.json" ||
+      file === "scripts/check-template-compatibility.mjs",
+  );
 };
 
 // Assigns each solo-shard heavyweight template to its own dedicated shard when
@@ -501,7 +556,11 @@ const copyTemplateSource = (source, destination) => {
   });
 };
 
-const checkTemplate = async (template, destination, { mode, phase, tarball, tarballName }) => {
+const checkTemplate = async (
+  template,
+  destination,
+  { mode, phase, skipUnchangedWebBuild, tarball, tarballName },
+) => {
   const source = join(templatesDirectory, template);
   copyTemplateSource(source, destination);
 
@@ -561,7 +620,12 @@ const checkTemplate = async (template, destination, { mode, phase, tarball, tarb
 
   if (phase === "web") {
     await runPnpmInstall(template, ["install", "--no-frozen-lockfile"], { cwd: destination });
-    if (hasVercelTs) {
+    const skipWebBundle = skipUnchangedWebBuild && shouldSkipUnchangedWebBuild(template);
+    if (skipWebBundle) {
+      process.stdout.write(
+        `[${template}] Skipping web production bundle (template, frontend, framework, and public exports unchanged; agent build, typecheck, and smoke tests still run)\n`,
+      );
+    } else if (hasVercelTs) {
       const services = loadVercelServiceRunners(template, destination);
       await Promise.all([
         ...services.python.map((fn) => fn()),
@@ -647,6 +711,7 @@ try {
     mode,
     phase,
     shard,
+    skipUnchangedWebBuild,
     template: onlyTemplate,
   } = parseArgs(process.argv.slice(2));
   if (help) {
@@ -711,6 +776,7 @@ try {
           await checkTemplate(template, join(temporaryDirectory, template), {
             mode,
             phase,
+            skipUnchangedWebBuild,
             tarball,
             tarballName,
           });
