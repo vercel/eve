@@ -7,6 +7,7 @@
   "globalDependencies": [
     ".nvmrc",
     "pnpm-workspace.yaml",
+    "packages/tsconfig.extension.json",
     "scripts/install-ci-tools.mjs",
     "tsconfig.json"
   ],
