@@ -114,6 +114,7 @@ export class TerminalHost {
     readonly frameKept: boolean;
     readonly handingOff: boolean;
     readonly beforeRelease?: () => void;
+    readonly afterRelease?: () => void;
   }): void {
     this.detachInput();
     this.stopCaretBlink();
@@ -127,6 +128,7 @@ export class TerminalHost {
       this.live.clear();
       this.live.showCursor();
     }
+    options.afterRelease?.();
     if (!options.handingOff) this.live.newline();
 
     if (this.input.isTTY) {

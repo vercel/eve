@@ -1,13 +1,14 @@
-import { clipVisible, stripAnsi, stripTerminalControls } from "#shared/terminal-text.js";
+import { stripAnsi, stripTerminalControls } from "#shared/terminal-text.js";
 
-import type { Block, BlockKind, DisplayBlock } from "./block-types.js";
+import type { Block, DisplayBlock } from "./block-types.js";
+import { previousBlockOf, type PreviousBlock } from "./blocks.js";
 import type { CommandPresentation } from "./contracts.js";
 import type { AgentTUIConversationView } from "./conversation-view.js";
 import type { Theme } from "./theme.js";
 import { groupToolBlocksForDisplay } from "./tool-block-groups.js";
-import { ConversationTranscript, type TranscriptOptions } from "./transcript.js";
+import { clipLiveRows, ConversationTranscript, type TranscriptOptions } from "./transcript.js";
 
-export type PreviousBlock = { kind: BlockKind; title?: string; subagentCallId?: string };
+export type { PreviousBlock } from "./blocks.js";
 
 export class BlockStream {
   #blocks: Block[] = [];
@@ -335,72 +336,4 @@ export class BlockStream {
       liveRows: [...clipLiveRows(flat, maxBlockRows, width, theme), ...footer],
     };
   }
-}
-
-export function previousBlockOf(block: Block): PreviousBlock {
-  const previous: PreviousBlock = { kind: block.kind };
-  if (block.title !== undefined) previous.title = block.title;
-  if (block.subagentCallId !== undefined) previous.subagentCallId = block.subagentCallId;
-  return previous;
-}
-
-export function leadsWithGap(block: Block, previous: PreviousBlock | undefined): boolean {
-  if (
-    (block.kind === "tool" || block.kind === "task") &&
-    (previous?.kind === "user" || previous?.kind === "assistant" || previous?.kind === "question")
-  ) {
-    return true;
-  }
-  if (block.kind === "sandbox" && previous?.kind === "sandbox") {
-    return false;
-  }
-  if (previous?.kind === "sandbox" && block.kind !== "sandbox") return true;
-  if (previous?.kind === "log") return true;
-  switch (block.kind) {
-    case "user":
-    case "assistant":
-    case "reasoning":
-    case "error":
-    case "notice":
-    case "question":
-    case "connection-auth":
-    case "sandbox":
-    case "log":
-    case "command":
-    case "warning":
-    case "flow":
-    case "turn-stats":
-    case "session-boundary":
-    case "agent-header":
-      return true;
-    default:
-      return false;
-  }
-}
-
-function clipLiveRows(
-  rows: readonly string[],
-  maxRows: number,
-  width: number,
-  theme: Theme,
-): string[] {
-  if (maxRows <= 0) return [];
-  if (rows.length <= maxRows) return [...rows];
-  if (maxRows <= 1) {
-    return [clipVisible(hiddenRowsMarker(rows.length, theme), width)];
-  }
-  const visibleTailCount = maxRows - 1;
-  const hidden = rows.length - visibleTailCount;
-  return [
-    clipVisible(hiddenRowsMarker(hidden, theme), width),
-    ...rows.slice(rows.length - visibleTailCount),
-  ];
-}
-
-function hiddenRowsMarker(hidden: number, theme: Theme): string {
-  const count = hidden.toLocaleString();
-  const noun = hidden === 1 ? "row" : "rows";
-  return theme.colors.dim(
-    `${theme.glyph.dot} ${theme.glyph.ellipsis} ${count} earlier ${noun} hidden while streaming`,
-  );
 }

@@ -195,6 +195,7 @@ export function renderFooter(state: FooterState): string[] {
 
   const setupDrawer = state.setupFlowDrawer?.();
   if (setupDrawer !== undefined) {
+    rows.length = 0;
     rows.push(...setupDrawer.rows);
     if (setupDrawer.controls.length > 0) rows.push(...setupDrawer.controls);
     pushRemoteStatusLine(rows, width, theme, state.remoteConnection);

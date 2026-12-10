@@ -3,9 +3,9 @@ import { clipVisible, stripTerminalControls } from "#shared/terminal-text.js";
 
 import type { DevDiagnostics } from "../diagnostics.js";
 import { buildAgentHeader } from "./agent-header.js";
-import { BlockStream, leadsWithGap, type PreviousBlock } from "./block-stream.js";
+import { BlockStream } from "./block-stream.js";
 import type { Block, DisplayBlock } from "./block-types.js";
-import { renderBlockLines } from "./blocks.js";
+import { leadsWithGap, renderBlockLines, type PreviousBlock } from "./blocks.js";
 import { copyTextToClipboard } from "./clipboard.js";
 import type {
   AgentTUIAgentHeader,
@@ -779,6 +779,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
         this.#blocks.settleAllAnonymousLogs();
         this.#composerPending = false;
         this.#paint();
+      },
+      afterRelease: () => {
         this.#logCapture.remove();
       },
     });
