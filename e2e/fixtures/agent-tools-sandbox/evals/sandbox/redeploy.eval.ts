@@ -36,7 +36,12 @@ import type { EveEvalContext } from "eve/evals";
 // everywhere else.
 
 const ALIAS_ENV = "EVE_E2E_REDEPLOY_ALIAS";
+const PREDEPLOY_INSTRUCTIONS_ENV = "EVE_E2E_REDEPLOY_INSTRUCTIONS_URL";
+const PREDEPLOY_SKILL_ENV = "EVE_E2E_REDEPLOY_SKILL_URL";
 const ALIAS_SETTLE_MATCHES = 5;
+const ALIAS_POLL_INTERVAL_MS = 400;
+const VERCEL_API_ORIGIN = "https://api.vercel.com";
+const VERCEL_API_TIMEOUT_MS = 15_000;
 
 const FILE_PATH = "/workspace/redeploy-note.txt";
 const FILE_TOKEN = "sandbox-redeploy-ok-K4W";
@@ -80,27 +85,45 @@ export default defineEval({
       );
     }
 
-    const originalInstructions = await readFile(INSTRUCTIONS_PATH, "utf8");
-    const updatedInstructions = `${originalInstructions}\nRedeploy marker: ${INSTRUCTIONS_MARKER}.\n`;
+    const predeployedInstructionsUrl = readOptionalHttpsUrl(PREDEPLOY_INSTRUCTIONS_ENV);
+    const predeployedSkillUrl = readOptionalHttpsUrl(PREDEPLOY_SKILL_ENV);
 
-    // Pre-build and deploy both immutable variants in parallel from isolated
-    // sibling copies while t0 runs; only `vercel alias set` runs at t1 and t1'.
-    const instructionsDeploy = buildAndDeployVariant(t, "instructions", async (dir) => {
-      await writeFile(join(dir, "agent", "instructions.md"), updatedInstructions);
-    });
-    const skillDeploy = buildAndDeployVariant(t, "skill", async (dir) => {
-      await writeFile(join(dir, "agent", "instructions.md"), updatedInstructions);
-      await mkdir(join(dir, "agent", "skills"), { recursive: true });
-      await writeFile(join(dir, "agent", "skills", "deploy-note.md"), SKILL_MARKDOWN);
-    });
+    let updatedInstructions: string | undefined;
+    if (predeployedInstructionsUrl === undefined || predeployedSkillUrl === undefined) {
+      const originalInstructions = await readFile(INSTRUCTIONS_PATH, "utf8");
+      updatedInstructions = `${originalInstructions}\nRedeploy marker: ${INSTRUCTIONS_MARKER}.\n`;
+    }
+
+    // Reuse CI pre-deployed immutable variants when provided; otherwise build
+    // and deploy both variants in parallel from isolated sibling copies while t0 runs.
+    const instructionsDeploy =
+      predeployedInstructionsUrl !== undefined
+        ? Promise.resolve(predeployedInstructionsUrl)
+        : buildAndDeployVariant(t, "instructions", async (dir) => {
+            await writeFile(join(dir, "agent", "instructions.md"), updatedInstructions!);
+          });
+    const skillDeploy =
+      predeployedSkillUrl !== undefined
+        ? Promise.resolve(predeployedSkillUrl)
+        : buildAndDeployVariant(t, "skill", async (dir) => {
+            await writeFile(join(dir, "agent", "instructions.md"), updatedInstructions!);
+            await mkdir(join(dir, "agent", "skills"), { recursive: true });
+            await writeFile(join(dir, "agent", "skills", "deploy-note.md"), SKILL_MARKDOWN);
+          });
     void instructionsDeploy.catch(() => {});
     void skillDeploy.catch(() => {});
 
     try {
-      // Resolve a turn-scoped dynamic tool, then park that same turn inside a
-      // workflow tool. Resuming after the deployment switch below must restore
-      // the dynamic callback in the new process before the model calls it.
-      const dynamicParked = await t.send("DYNAMIC-TURN-REPLAY-START");
+      // t0: run both independent sessions concurrently — park a turn-scoped
+      // dynamic tool inside a workflow gate, and write a marker file into
+      // session A's sandbox workspace.
+      const [dynamicParked, write] = await Promise.all([
+        t.send("DYNAMIC-TURN-REPLAY-START"),
+        t.send(
+          `Run the bash command \`printf %s ${FILE_TOKEN} > ${FILE_PATH}\`. ` +
+            "Reply with the single word: done.",
+        ),
+      ]);
       const dynamicSession = dynamicParked.session;
       dynamicSession.requireInteraction({
         display: "confirmation",
@@ -109,11 +132,6 @@ export default defineEval({
       });
       dynamicParked.calledTool("dynamic-turn-replay-gate", { status: "pending", count: 1 });
 
-      // t0: write a marker file into this session's sandbox workspace.
-      const write = await t.send(
-        `Run the bash command \`printf %s ${FILE_TOKEN} > ${FILE_PATH}\`. ` +
-          "Reply with the single word: done.",
-      );
       const session = write.session;
       write.expectOk();
       write.calledTool("bash");
@@ -122,7 +140,14 @@ export default defineEval({
       await pointAlias(t, alias, await instructionsDeploy, "instructions");
       await waitForAliasToServe(t, INSTRUCTIONS_MARKER);
 
-      const dynamicResumed = await dynamicSession.respondAll("approve");
+      // t2: resume the parked dynamic-tool turn and reattach session A to the
+      // same sandbox in parallel.
+      const [dynamicResumed, persist] = await Promise.all([
+        dynamicSession.respondAll("approve"),
+        session.send(
+          `Run the bash command \`cat ${FILE_PATH}\` and reply with the file contents verbatim.`,
+        ),
+      ]);
       dynamicResumed.expectOk();
       dynamicResumed.calledTool("dynamic_turn_replay_probe", {
         count: 1,
@@ -130,10 +155,6 @@ export default defineEval({
       });
       dynamicResumed.messageIncludes(DYNAMIC_TURN_REPLAY_TOKEN);
 
-      // t2: the same session reattaches to the same sandbox.
-      const persist = await session.send(
-        `Run the bash command \`cat ${FILE_PATH}\` and reply with the file contents verbatim.`,
-      );
       persist.expectOk();
       persist.calledTool("bash", { output: new RegExp(FILE_TOKEN) });
       persist.messageIncludes(FILE_TOKEN);
@@ -178,6 +199,15 @@ const VARIANT_COPY_ENTRIES = [
 const VERCEL_CLI_RETRYABLE_ERROR_RE =
   /very fast pace|rate.?limit|too many requests|\b429\b|missing files|\b50[234]\b|ECONNRESET|ETIMEDOUT/iu;
 const VERCEL_CLI_RATE_LIMIT_RE = /very fast pace|rate.?limit|too many requests|\b429\b/iu;
+
+function readOptionalHttpsUrl(envName: string): string | undefined {
+  const value = process.env[envName]?.trim();
+  if (value === undefined || value.length === 0) return undefined;
+  if (!value.startsWith("https://")) {
+    throw new Error(`${envName} must be an https:// deployment URL; got: ${value}`);
+  }
+  return value;
+}
 
 async function runVercelWithRetry(
   t: EveEvalContext,
@@ -234,7 +264,7 @@ async function buildAndDeployVariant(
 
     // Mirror the workflow's build env. Sandbox templates key on
     // VERCEL_PROJECT_ID, which is already present in the environment.
-    await execFileAsync("pnpm", ["exec", "eve", "build"], {
+    await execFileAsync(join(tempDir, "node_modules", ".bin", "eve"), ["build"], {
       ...EXEC_OPTIONS,
       cwd: tempDir,
       env: {
@@ -245,15 +275,13 @@ async function buildAndDeployVariant(
       },
     });
 
-    const tokenArgs =
-      process.env.VERCEL_TOKEN === undefined ? [] : ["--token", process.env.VERCEL_TOKEN];
+    const token = process.env.VERCEL_TOKEN?.trim();
+    const tokenArgs = token ? ["--token", token] : [];
+    const model = process.env.EVE_E2E_MODEL?.trim();
+    const sandboxImageTag = process.env.EVE_SANDBOX_IMAGE_TAG?.trim();
     const deploymentEnvArgs = [
-      ...(process.env.EVE_E2E_MODEL === undefined
-        ? []
-        : ["--env", `EVE_E2E_MODEL=${process.env.EVE_E2E_MODEL}`]),
-      ...(process.env.EVE_SANDBOX_IMAGE_TAG === undefined
-        ? []
-        : ["--env", `EVE_SANDBOX_IMAGE_TAG=${process.env.EVE_SANDBOX_IMAGE_TAG}`]),
+      ...(model ? ["--env", `EVE_E2E_MODEL=${model}`] : []),
+      ...(sandboxImageTag ? ["--env", `EVE_SANDBOX_IMAGE_TAG=${sandboxImageTag}`] : []),
     ];
     const deploy = await runVercelWithRetry(
       t,
@@ -272,6 +300,61 @@ async function buildAndDeployVariant(
   }
 }
 
+function isRetryableVercelStatus(status: number): boolean {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+async function vercelApiJson<T>(
+  t: EveEvalContext,
+  path: string,
+  init: RequestInit,
+  token: string,
+  label: string,
+): Promise<T> {
+  const maxAttempts = 4;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const headers = new Headers(init.headers);
+      headers.set("Accept", "application/json");
+      headers.set("Authorization", `Bearer ${token}`);
+      if (init.body !== undefined) {
+        headers.set("Content-Type", "application/json");
+      }
+      const response = await fetch(`${VERCEL_API_ORIGIN}${path}`, {
+        ...init,
+        headers,
+        signal: AbortSignal.timeout(VERCEL_API_TIMEOUT_MS),
+      });
+      if (response.ok) {
+        return (await response.json()) as T;
+      }
+      const body = await response.text().catch(() => "");
+      if (attempt < maxAttempts && isRetryableVercelStatus(response.status)) {
+        const baseDelaySeconds = response.status === 429 ? attempt * 45 : attempt * 5;
+        const delayMs = (baseDelaySeconds + Math.floor(Math.random() * 5) + 1) * 1_000;
+        t.log(
+          `retrying ${label} after HTTP ${response.status} in ${Math.round(delayMs / 1_000)}s (attempt ${attempt + 1}/${maxAttempts})`,
+        );
+        await t.sleep(delayMs);
+        continue;
+      }
+      throw new Error(`Vercel API ${label} failed (${response.status}): ${body.slice(0, 500)}`);
+    } catch (error) {
+      if (
+        attempt < maxAttempts &&
+        error instanceof Error &&
+        !error.message.startsWith("Vercel API ")
+      ) {
+        const delayMs = attempt * 2_000;
+        t.log(`retrying ${label} after transport error (attempt ${attempt + 1}/${maxAttempts})`);
+        await t.sleep(delayMs);
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
 /** Repoints the run-scoped alias at an already-deployed preview URL. */
 async function pointAlias(
   t: EveEvalContext,
@@ -279,13 +362,44 @@ async function pointAlias(
   deploymentUrl: string,
   phase: string,
 ): Promise<void> {
-  const tokenArgs =
-    process.env.VERCEL_TOKEN === undefined ? [] : ["--token", process.env.VERCEL_TOKEN];
+  const token = process.env.VERCEL_TOKEN?.trim();
+  const orgId = process.env.VERCEL_ORG_ID?.trim();
+  t.log(`aliasing ${alias} -> ${deploymentUrl} (${phase})`);
+
+  if (token && orgId) {
+    const teamQuery = orgId.startsWith("team_")
+      ? `?teamId=${encodeURIComponent(orgId)}`
+      : `?slug=${encodeURIComponent(orgId)}`;
+    const host = new URL(deploymentUrl).host;
+    try {
+      const deployment = await vercelApiJson<{ readonly id?: string }>(
+        t,
+        `/v13/deployments/${encodeURIComponent(host)}${teamQuery}`,
+        { method: "GET" },
+        token,
+        `get deployment (${phase})`,
+      );
+      if (typeof deployment.id !== "string" || deployment.id.length === 0) {
+        throw new Error(`Vercel API get deployment (${phase}) returned no deployment id`);
+      }
+      await vercelApiJson<unknown>(
+        t,
+        `/v2/deployments/${encodeURIComponent(deployment.id)}/aliases${teamQuery}`,
+        { body: JSON.stringify({ alias }), method: "POST" },
+        token,
+        `assign alias (${phase})`,
+      );
+      return;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      t.log(`direct Vercel alias API failed (${message}); falling back to vercel alias set`);
+    }
+  }
+
+  const tokenArgs = token ? ["--token", token] : [];
   // vercel alias does not infer the team from the project link the way deploy
   // does, so pass the scope explicitly.
-  const scopeArgs =
-    process.env.VERCEL_ORG_ID === undefined ? [] : ["--scope", process.env.VERCEL_ORG_ID];
-  t.log(`aliasing ${alias} -> ${deploymentUrl} (${phase})`);
+  const scopeArgs = orgId ? ["--scope", orgId] : [];
   await runVercelWithRetry(
     t,
     ["alias", "set", deploymentUrl, alias, ...tokenArgs, ...scopeArgs],
@@ -319,7 +433,7 @@ async function waitForAliasToServe(t: EveEvalContext, marker: string): Promise<v
     } catch {
       consecutiveMatches = 0;
     }
-    await t.sleep(1_000);
+    await t.sleep(ALIAS_POLL_INTERVAL_MS);
   }
   throw new Error(
     `Timed out waiting for alias ${new URL(t.target.url).host} to serve marker ${marker}; ` +

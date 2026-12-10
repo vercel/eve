@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { classifyMutationRun, selectSpecs, validateCatalog } from "./guard-safety-mutations.mjs";
+import {
+  classifyMutationRun,
+  defaultConcurrency,
+  parseConcurrency,
+  runWithConcurrency,
+  selectSpecs,
+  validateCatalog,
+} from "./guard-safety-mutations.mjs";
 
 const SOURCE = "packages/eve/src/kernel/gate.ts";
 const FILES = new Map([
@@ -123,4 +130,28 @@ test("never counts a run that proves nothing as caught or survived", () => {
     assert.equal(classified.result, "error");
     assert.match(classified.reason, reason);
   }
+});
+
+test("bounds default concurrency and validates --concurrency values", () => {
+  assert.equal(defaultConcurrency(16), 6);
+  assert.equal(defaultConcurrency(4), 4);
+  assert.equal(defaultConcurrency(1), 1);
+  assert.equal(parseConcurrency("3"), 3);
+  for (const invalid of [undefined, "", "0", "-2", "abc", "1.5"]) {
+    assert.throws(() => parseConcurrency(invalid), /positive integer/);
+  }
+});
+
+test("runs workers concurrently up to the requested limit while preserving result order", async () => {
+  let active = 0;
+  let peak = 0;
+  const results = await runWithConcurrency([1, 2, 3, 4, 5], 2, async (item) => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await new Promise((resolve) => setTimeout(resolve, (6 - item) * 5));
+    active -= 1;
+    return item * 10;
+  });
+  assert.equal(peak, 2);
+  assert.deepEqual(results, [10, 20, 30, 40, 50]);
 });
