@@ -12,7 +12,10 @@ Expanded behavioral matrices run in-process in Vitest:
 - `packages/eve/src/harness/hitl/*.test.ts` and `packages/eve/src/harness/approved-call-recheck.integration.test.ts`
 
 Relayed workflow-tool rules live in
-[`agent-workflow-tools/evals/hitl`](../../../agent-workflow-tools/evals/hitl).
+`packages/eve/src/hosts/local/workflow-tools-evals.integration.test.ts`
+(in-process behavioral suite) and
+[`world-canary-core/evals/workflow`](../../../world-canary-core/evals/workflow)
+(deployed world canary).
 
 ## Coverage
 

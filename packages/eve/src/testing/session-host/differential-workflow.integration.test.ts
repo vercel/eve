@@ -431,16 +431,16 @@ async function runHostFeatureTrajectory(
 }
 
 describe("5-way differential trajectory oracle: fenced(memory) === fenced(sqlite) === local(immediate) === local(workflowStepHost) === workflow", () => {
-  it("produces identical projected outcomes across all five hosts on cancel, steer, compact, budget, clear, and end trajectories", async () => {
+  it("produces identical projected outcomes across all five hosts on cancel, follow-up while held, compact, budget, clear, and end trajectories", async () => {
     const trajectories: ReadonlyArray<readonly [string, readonly TrajectoryCommand[]]> = [
       [
-        "cancel-steer-compact-budget-end",
+        "cancel-withdraw-compact-budget-end",
         [
           { kind: "send", mode: "tool" },
           { kind: "send", mode: "approval" },
           { kind: "cancel" },
           { kind: "send", mode: "approval" },
-          { kind: "steer" },
+          { kind: "withdraw-approval" },
           { kind: "compact" },
           { kind: "send", mode: "budget" },
           { kind: "send", mode: "text" },

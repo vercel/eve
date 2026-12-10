@@ -372,10 +372,16 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               );
               const cancelledTurn = await live.result();
               cancelledTurn.event("turn.settled", { count: 1, data: { outcome: "cancelled" } });
+              cancelledTurn.eventOrder([{ data: { outcome: "cancelled" }, type: "turn.settled" }]);
               cancelledTurn.notEvent("turn.settled", { data: { outcome: "failed" } });
+              cancelledTurn.notEvent("model.settled", { data: { outcome: "failed" } });
+              cancelledTurn.notEvent("session.ended", { data: { outcome: "failed" } });
 
               const followUp = await session.send("Reply with exactly CANCELLATION-FOLLOW-UP-OK.");
               followUp.expectOk();
+              followUp.notEvent("turn.settled", { data: { outcome: "cancelled" } });
+              followUp.notEvent("turn.settled", { data: { outcome: "failed" } });
+              followUp.notEvent("session.ended", { data: { outcome: "failed" } });
               followUp.messageIncludes(/CANCELLATION-FOLLOW-UP-OK/i);
 
               const late = await session.cancel();
@@ -389,6 +395,9 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               );
               const afterLate = await session.send("Reply with exactly CANCELLATION-LATE-NOOP-OK.");
               afterLate.expectOk();
+              afterLate.notEvent("turn.settled", { data: { outcome: "cancelled" } });
+              afterLate.notEvent("turn.settled", { data: { outcome: "failed" } });
+              afterLate.notEvent("session.ended", { data: { outcome: "failed" } });
               afterLate.messageIncludes(/CANCELLATION-LATE-NOOP-OK/i);
               t.event("turn.settled", { count: 1, data: { outcome: "cancelled" } });
             },
@@ -418,13 +427,24 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               await live.waitForEvent("call.requested", {
                 data: { capability: { name: TOOL_NAME } },
               });
-              await postJson<{ readonly deliveryId?: string }>(
+              const stopped = await postJson<{ readonly deliveryId?: string }>(
                 t.target,
                 `/threads/${threadId}/stop`,
                 {},
               );
+              await t.require(
+                stopped,
+                satisfies(
+                  (value: typeof stopped) => typeof value.deliveryId === "string",
+                  "stop request accepted",
+                ),
+              );
               const cancelledTurn = await live.result();
               cancelledTurn.event("turn.settled", { count: 1, data: { outcome: "cancelled" } });
+              cancelledTurn.eventOrder([{ data: { outcome: "cancelled" }, type: "turn.settled" }]);
+              cancelledTurn.notEvent("turn.settled", { data: { outcome: "failed" } });
+              cancelledTurn.notEvent("model.settled", { data: { outcome: "failed" } });
+              cancelledTurn.notEvent("session.ended", { data: { outcome: "failed" } });
 
               const resumed = await postJson<{ readonly sessionId?: string }>(
                 t.target,
@@ -436,6 +456,9 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
                 .attach(sessionId, { startIndex: cancelledTurn.session.state!.streamIndex })
                 .watch()
                 .result();
+              followUp.notEvent("turn.settled", { data: { outcome: "cancelled" } });
+              followUp.notEvent("turn.settled", { data: { outcome: "failed" } });
+              followUp.notEvent("session.ended", { data: { outcome: "failed" } });
               followUp.messageIncludes(/CHANNEL-CANCEL-FOLLOW-UP-OK/i);
               t.succeeded();
             },
@@ -454,6 +477,8 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               );
               const previousSessionId = initial.sessionId!;
               const initialTurn = await t.target.attach(previousSessionId).watch().result();
+              initialTurn.notEvent("turn.settled", { data: { outcome: "failed" } });
+              initialTurn.notEvent("session.ended", { data: { outcome: "failed" } });
               initialTurn.messageIncludes(/RESET-INITIAL-OK/i);
 
               const reset = await postJson<{
@@ -461,8 +486,16 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
                 readonly deliveryId?: string;
                 readonly sessionId?: string;
               }>(t.target, `/threads/${threadId}/new`, {});
-              await t.require(reset.sessionId, equals(previousSessionId));
-              await t.require(reset.acknowledgement, equals("Started a new conversation."));
+              await t.require(
+                reset,
+                satisfies(
+                  (value: typeof reset) =>
+                    typeof value.deliveryId === "string" &&
+                    value.sessionId === previousSessionId &&
+                    value.acknowledgement === "Started a new conversation.",
+                  "reset retires previous session",
+                ),
+              );
 
               const afterReset = await postJson<{ readonly sessionId: string | null }>(
                 t.target,
@@ -482,6 +515,8 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
                 .attach(replacement.sessionId!)
                 .watch()
                 .result();
+              replacementTurn.notEvent("turn.settled", { data: { outcome: "failed" } });
+              replacementTurn.notEvent("session.ended", { data: { outcome: "failed" } });
               replacementTurn.messageIncludes(/RESET-REPLACEMENT-OK/i);
               t.succeeded();
             },
@@ -504,6 +539,8 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               );
               const sessionId = created.sessionId!;
               const initial = await t.target.attach(sessionId).watch().result();
+              initial.notEvent("turn.settled", { data: { outcome: "failed" } });
+              initial.notEvent("session.ended", { data: { outcome: "failed" } });
               initial.messageIncludes(/HTTP-SESSION-INITIAL-OK/i);
 
               const liveCancel = t.target
@@ -521,6 +558,8 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               await postJson(t.target, `/eve/v1/session/${sessionId}/cancel`, {}, 202);
               const cancelledTurn = await liveCancel.result();
               cancelledTurn.event("turn.settled", { count: 1, data: { outcome: "cancelled" } });
+              cancelledTurn.notEvent("turn.settled", { data: { outcome: "failed" } });
+              cancelledTurn.notEvent("session.ended", { data: { outcome: "failed" } });
 
               const settlesContext = (event: { readonly type: string }) =>
                 event.type === "context.settled";
@@ -533,6 +572,7 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
                 { data: { kind: "compaction" }, type: "context.started" },
                 { data: { kind: "compaction", outcome: "completed" }, type: "context.settled" },
               ]);
+              compacted.notEvent("turn.started");
 
               const liveClear = t.target
                 .attach(sessionId, { startIndex: compacted.session.state!.streamIndex })
@@ -543,6 +583,7 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
                 count: 1,
                 data: { kind: "clear", outcome: "completed" },
               });
+              cleared.notEvent("turn.started");
 
               const liveFollowUp = t.target
                 .attach(sessionId, { startIndex: cleared.session.state!.streamIndex })
@@ -554,6 +595,8 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
                 202,
               );
               const followUp = await liveFollowUp.result();
+              followUp.notEvent("turn.settled", { data: { outcome: "failed" } });
+              followUp.notEvent("session.ended", { data: { outcome: "failed" } });
               followUp.messageIncludes(/HTTP-SESSION-FOLLOW-UP-OK/i);
 
               const liveEnd = t.target
@@ -575,6 +618,33 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
                 409,
               );
               await t.require(rejected.code, equals("session_not_active"));
+
+              const replacement = await postJson<{
+                readonly deliveryId?: string;
+                readonly sessionId?: string;
+              }>(
+                t.target,
+                "/eve/v1/session",
+                { message: "Reply with exactly HTTP-SESSION-REPLACEMENT-OK." },
+                202,
+              );
+              await t.require(
+                replacement,
+                satisfies(
+                  (value: typeof replacement) =>
+                    typeof value.deliveryId === "string" &&
+                    typeof value.sessionId === "string" &&
+                    value.sessionId !== sessionId,
+                  "explicit replacement session created",
+                ),
+              );
+              const replacementTurn = await t.target
+                .attach(replacement.sessionId!)
+                .watch()
+                .result();
+              replacementTurn.notEvent("turn.settled", { data: { outcome: "failed" } });
+              replacementTurn.notEvent("session.ended", { data: { outcome: "failed" } });
+              replacementTurn.messageIncludes(/HTTP-SESSION-REPLACEMENT-OK/i);
               t.succeeded();
             },
           }),
@@ -600,17 +670,32 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               );
               const sessionId = started.sessionId!;
               const initial = await t.target.attach(sessionId).watch().result();
+              initial.notEvent("turn.settled", { data: { outcome: "failed" } });
+              initial.notEvent("session.ended", { data: { outcome: "failed" } });
 
               const liveClear = t.target
                 .attach(sessionId, { startIndex: nextLine(initial.events) })
                 .watch({ until: (event) => event.type === "context.settled" });
-              await postJson(t.target, `/threads/${threadId}/clear`, {});
+              const clearedResponse = await postJson<{
+                readonly deliveryId?: string;
+                readonly sessionId?: string;
+              }>(t.target, `/threads/${threadId}/clear`, {});
+              await t.require(
+                clearedResponse,
+                satisfies(
+                  (value: typeof clearedResponse) =>
+                    typeof value.deliveryId === "string" && value.sessionId === sessionId,
+                  "channel accepts clear",
+                ),
+              );
               const cleared = await liveClear.result();
               cleared.event("context.settled", {
                 count: 1,
                 data: { kind: "clear", outcome: "completed" },
               });
               cleared.notEvent("turn.started");
+              cleared.notEvent("turn.settled", { data: { outcome: "failed" } });
+              cleared.notEvent("session.ended", { data: { outcome: "failed" } });
 
               const followUpTurn = t.target
                 .attach(sessionId, { startIndex: nextLine(cleared.events) })
@@ -622,6 +707,8 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               );
               await t.require(resumed.sessionId, equals(sessionId));
               const followUp = await followUpTurn.result();
+              followUp.notEvent("turn.settled", { data: { outcome: "failed" } });
+              followUp.notEvent("session.ended", { data: { outcome: "failed" } });
               followUp.messageIncludes(/CLEAR-FOLLOW-UP-OK/i);
               t.succeeded();
             },
@@ -648,13 +735,27 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               );
               const sessionId = started.sessionId!;
               const initial = await t.target.attach(sessionId).watch().result();
+              initial.notEvent("turn.settled", { data: { outcome: "failed" } });
+              initial.notEvent("session.ended", { data: { outcome: "failed" } });
 
               const liveCompact = t.target
                 .attach(sessionId, { startIndex: nextLine(initial.events) })
                 .watch({ until: (event) => event.type === "context.settled" });
-              await postJson(t.target, `/threads/${threadId}/compact`, {});
+              const compactedResponse = await postJson<{
+                readonly deliveryId?: string;
+                readonly sessionId?: string;
+              }>(t.target, `/threads/${threadId}/compact`, {});
+              await t.require(
+                compactedResponse,
+                satisfies(
+                  (value: typeof compactedResponse) =>
+                    typeof value.deliveryId === "string" && value.sessionId === sessionId,
+                  "channel accepts compaction",
+                ),
+              );
               const compacted = await liveCompact.result();
               expectCompaction(compacted);
+              compacted.notEvent("turn.settled", { data: { outcome: "failed" } });
 
               const followUpTurn = t.target
                 .attach(sessionId, { startIndex: nextLine(compacted.events) })
@@ -666,6 +767,8 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               );
               await t.require(resumed.sessionId, equals(sessionId));
               const followUp = await followUpTurn.result();
+              followUp.notEvent("turn.settled", { data: { outcome: "failed" } });
+              followUp.notEvent("session.ended", { data: { outcome: "failed" } });
               followUp.messageIncludes(/COMPACT-FOLLOW-UP-OK/i);
               t.succeeded();
             },
@@ -685,12 +788,15 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
 
               const update = await session.send("Reply with exactly STATUS-AFTER-COMPACTION-OK.");
               update.expectOk();
+              update.notEvent("session.ended", { data: { outcome: "failed" } });
+              update.event("turn.started", { count: 1 });
               update.messageIncludes(/STATUS-AFTER-COMPACTION-OK/);
 
               expectCompaction(await session.compact());
 
               const recall = await session.send(CODE_WORD_QUESTION);
               recall.expectOk();
+              recall.notEvent("session.ended", { data: { outcome: "failed" } });
               recall.messageIncludes(/ORCHID-42/);
               session.event("session.started", { count: 1 });
               session.notEvent("session.ended");
@@ -730,6 +836,8 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               result.event("turn.started", { count: 1 });
               result.event("delivery.consumed", { count: 2 });
               result.notEvent("turn.settled", { data: { outcome: "cancelled" } });
+              result.notEvent("turn.settled", { data: { outcome: "failed" } });
+              result.notEvent("session.ended", { data: { outcome: "failed" } });
               result.messageIncludes(/CHANNEL-STEERING-REPLACEMENT-OK/i);
               t.succeeded();
             },
@@ -754,6 +862,8 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               result.event("turn.settled", { count: 1, data: { outcome: "completed" } });
               result.event("delivery.consumed", { count: 2 });
               result.notEvent("turn.settled", { data: { outcome: "cancelled" } });
+              result.notEvent("turn.settled", { data: { outcome: "failed" } });
+              result.notEvent("model.settled", { data: { outcome: "failed" } });
               result.messageIncludes("Corrected 2025 report");
               await t.require(
                 result.events.some(
@@ -811,9 +921,11 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               await postJson(t.target, `/threads/${threadId}/stop`, {});
               const cancelled = await active.result();
               cancelled.event("turn.settled", { count: 1, data: { outcome: "cancelled" } });
+              cancelled.notEvent("turn.settled", { data: { outcome: "failed" } });
 
               let cursor = active.session.state!.streamIndex;
               const turnIds = new Set<string>();
+              const deliveryIds = new Set<string>();
               for (const { actor, markers } of groups) {
                 const live = t.target.attach(sessionId, { startIndex: cursor }).watch();
                 const turn = await live.result();
@@ -830,14 +942,26 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
                     markers.map((marker) => `request=${marker};actor=${actor ?? "anonymous"}`),
                   ),
                 );
+                turn.notEvent("turn.settled", { data: { outcome: "cancelled" } });
+                turn.notEvent("turn.settled", { data: { outcome: "failed" } });
                 const received = turn.events.flatMap((event) =>
                   event.type === "delivery.consumed" ? [event.data] : [],
                 );
-                for (const delivery of received) turnIds.add(delivery.turnId);
+                await t.require(
+                  received.map(({ parts }) =>
+                    parts.map((part) => (part.kind === "text" ? part.text : "")).join(""),
+                  ),
+                  equals(markers.map(messageFor)),
+                );
+                for (const delivery of received) {
+                  turnIds.add(delivery.turnId);
+                  deliveryIds.add(delivery.deliveryId);
+                }
                 t.check(new Set(received.map((d) => d.turnId)).size, equals(1));
                 cursor = live.session.state!.streamIndex;
               }
               t.check(turnIds.size, equals(groups.length));
+              t.check(deliveryIds.size, equals(groups.flatMap((group) => group.markers).length));
               t.succeeded();
             },
           }),
@@ -855,11 +979,32 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               const cancelledTurn = await t.target.attach(started.data.sessionId).watch().result();
               cancelledTurn.event("turn.settled", { count: 1, data: { outcome: "cancelled" } });
               t.event("child.opened", { count: 2, data: { name: "sleeper" } });
+              t.eventsSatisfy("the restarted sleeper has its own task and session", (events) => {
+                const tasks = events.flatMap((event) =>
+                  event.type === "task.started" && event.data.name === "sleeper"
+                    ? [event.data.taskId]
+                    : [],
+                );
+                const children = events.flatMap((event) =>
+                  event.type === "child.opened" && event.data.name === "sleeper"
+                    ? [event.data.sessionId]
+                    : [],
+                );
+                return (
+                  tasks.length === 2 && new Set(tasks).size === 2 && new Set(children).size === 2
+                );
+              });
               t.event("task.ended", { count: 1, data: { outcome: "cancelled" } });
+              t.event("call.settled", {
+                count: 1,
+                data: { outcome: "interrupted" },
+                scope: { taskId: /./u },
+              });
               t.event("call.settled", {
                 count: 1,
                 data: { outcome: "completed", output: /SLEEPER-REMEMBERS=false/u },
               });
+              t.notEvent("turn.settled", { data: { outcome: "failed" } });
             },
           }),
           id: "cancellation/cancel-agent-task",
@@ -880,17 +1025,37 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               await child.waitForEvent("call.requested", {
                 data: { capability: { name: TOOL_NAME } },
               });
-              await parent.cancel();
+              const cancelled = await parent.cancel();
+              await t.require(
+                cancelled,
+                satisfies(
+                  (value: typeof cancelled) => typeof value.deliveryId === "string",
+                  "parent cancel request is accepted",
+                ),
+              );
               const [parentTurn, childTurn] = await Promise.all([parent.result(), child.result()]);
               childTurn.event("turn.settled", { count: 1, data: { outcome: "cancelled" } });
+              childTurn.eventOrder([{ data: { outcome: "cancelled" }, type: "turn.settled" }]);
+              childTurn.notEvent("turn.settled", { data: { outcome: "failed" } });
+              childTurn.notEvent("session.ended", { data: { outcome: "failed" } });
               parentTurn.event("turn.settled", { count: 1, data: { outcome: "cancelled" } });
+              parentTurn.eventOrder([{ data: { outcome: "cancelled" }, type: "turn.settled" }]);
+              parentTurn.notEvent("turn.settled", { data: { outcome: "failed" } });
+              parentTurn.notEvent("session.ended", { data: { outcome: "failed" } });
 
               const followUp = await session.send(
                 `Reply with exactly ${CANCELLED_TURN_FOLLOW_UP}.`,
               );
               followUp.expectOk();
+              followUp.notEvent("turn.settled", { data: { outcome: "cancelled" } });
               followUp.messageIncludes(/CANCELLATION-SUBAGENT-FOLLOW-UP-OK/i);
               t.event("turn.settled", { count: 2, data: { outcome: "cancelled" } });
+              t.event("child.opened", { count: 1, data: { name: "sleeper" } });
+              t.event("call.settled", {
+                count: 1,
+                data: { outcome: "interrupted" },
+                scope: { taskId: /./u },
+              });
             },
           }),
           id: "cancellation/cancel-subagent",
@@ -908,6 +1073,9 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
                 prompt: "What marker should the child return?",
                 toolName: "ask_question",
               });
+              if (request.request.kind !== "question") {
+                throw new Error("Child input request is not a question.");
+              }
               const turnId = parked.events.flatMap((event) =>
                 event.type === "turn.paused" &&
                 event.data.awaiting.some((entry) => entry.interactionId === request.interactionId)
@@ -931,6 +1099,7 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               }
               session.event("turn.settled", { count: 1, data: { outcome: "completed", turnId } });
               t.check(session.pendingInteractions.length, equals(0));
+              t.succeeded();
               t.calledTool("workflow", { count: 1 });
               t.event("call.settled", {
                 count: 1,
@@ -939,7 +1108,10 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
                   output: /CHILD_HITL_RESULT=.*GENERATED-HITL-MARKER/su,
                 },
               });
+              t.event("child.opened", { count: 1, data: { name: "sleeper" } });
+              t.messageIncludes("CHILD_HITL_RESULT=");
               t.messageIncludes("GENERATED-HITL-MARKER");
+              t.noFailedCalls();
             },
           }),
           id: "cancellation/generated-program-child-hitl",

@@ -42,14 +42,14 @@ async function assertParity(commands: readonly TrajectoryCommand[], label: strin
 }
 
 describe("differential trajectory oracle: fenced(memory) === fenced(sqlite) === local(immediate) === local(workflowStepHost)", () => {
-  it("matches across 15 seeded randomized trajectories covering tools, approvals, cancel, steer, compact, budget, clear, and end", async () => {
+  it("matches across 15 seeded randomized trajectories covering tools, approvals, cancel, follow-up while held, compact, budget, clear, and end", async () => {
     for (let i = 0; i < 15; i += 1) {
       const seed = 20_261_900 + i * 101;
       await assertParity(generateTrajectory(seed), `seed=${seed}`);
     }
   }, 60_000);
 
-  it("matches on cancel-while-held, steer-while-held, compact, budget continue/stop, and terminal session.end edge trajectories", async () => {
+  it("matches on cancel-while-held, follow-up-while-held, compact, budget continue/stop, and terminal session.end edge trajectories", async () => {
     const cases: ReadonlyArray<readonly [string, readonly TrajectoryCommand[]]> = [
       [
         "cancel-while-held-approval",
@@ -61,8 +61,12 @@ describe("differential trajectory oracle: fenced(memory) === fenced(sqlite) === 
         ],
       ],
       [
-        "steer-while-held-approval",
-        [{ kind: "send", mode: "approval" }, { kind: "steer" }, { kind: "send", mode: "tool" }],
+        "follow-up-while-held-approval",
+        [
+          { kind: "send", mode: "approval" },
+          { kind: "withdraw-approval" },
+          { kind: "send", mode: "tool" },
+        ],
       ],
       [
         "compact-after-turns-then-continue",

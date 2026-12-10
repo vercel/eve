@@ -33,7 +33,7 @@ import { defineTool } from "#tools/definition.js";
 
 export type TrajectoryCommand =
   | { readonly kind: "send"; readonly mode: "approval" | "budget" | "text" | "tool" }
-  | { readonly kind: "steer" }
+  | { readonly kind: "withdraw-approval" }
   | { readonly kind: "answer"; readonly decision: "approve" | "deny" }
   | { readonly kind: "cancel" }
   | { readonly kind: "compact" }
@@ -166,7 +166,7 @@ export function generateTrajectory(seed: number, length?: number): TrajectoryCom
       } else if (roll < 0.75) {
         commands.push({ kind: "cancel" });
       } else {
-        commands.push({ kind: "steer" });
+        commands.push({ kind: "withdraw-approval" });
       }
       pending = "none";
       continue;
@@ -248,14 +248,14 @@ export function decideScriptedAction(
     }
   }
   const latestUser = latestUserIndex >= 0 ? JSON.stringify(prompt[latestUserIndex]!.content) : "";
-  const match = /cmd:(text|tool|approval|budget|steer):(\d+)/.exec(latestUser);
+  const match = /cmd:(text|tool|approval|budget|follow-up):(\d+)/.exec(latestUser);
   if (!match) return { kind: "text", text: "default-reply", usage: DEFAULT_SCRIPTED_USAGE };
   const [, mode, id] = match;
   if (mode === "text") {
     return { kind: "text", text: `text-reply:${id}`, usage: DEFAULT_SCRIPTED_USAGE };
   }
-  if (mode === "steer") {
-    return { kind: "text", text: `steer-reply:${id}`, usage: DEFAULT_SCRIPTED_USAGE };
+  if (mode === "follow-up") {
+    return { kind: "text", text: `follow-up-reply:${id}`, usage: DEFAULT_SCRIPTED_USAGE };
   }
   if (mode === "budget") {
     return { kind: "text", text: `budget-reply:${id}`, usage: BUDGET_SCRIPTED_USAGE };
@@ -419,9 +419,9 @@ export async function runOnFencedHost(
       if (command.kind === "send") {
         serial += 1;
         await session.send(`cmd:${command.mode}:${serial}`);
-      } else if (command.kind === "steer") {
+      } else if (command.kind === "withdraw-approval") {
         serial += 1;
-        await session.send(`cmd:steer:${serial}`);
+        await session.send(`cmd:follow-up:${serial}`);
       } else if (command.kind === "answer") {
         const open = await session.pending();
         if (open.length > 0) {
@@ -526,9 +526,9 @@ export async function runOnLocalHost(
       if (command.kind === "send") {
         serial += 1;
         await (await session.send(`cmd:${command.mode}:${serial}`)).result();
-      } else if (command.kind === "steer") {
+      } else if (command.kind === "withdraw-approval") {
         serial += 1;
-        await (await session.send(`cmd:steer:${serial}`)).result();
+        await (await session.send(`cmd:follow-up:${serial}`)).result();
       } else if (command.kind === "answer") {
         const open = await session.pending();
         if (open.length > 0) {
@@ -587,9 +587,9 @@ export async function runOnRuntimeHost(
         await address.send(`cmd:${command.mode}:${serial}`, { auth: null })
       ).result();
       sessionId ??= result.sessionId;
-    } else if (command.kind === "steer") {
+    } else if (command.kind === "withdraw-approval") {
       serial += 1;
-      const result = await (await address.send(`cmd:steer:${serial}`, { auth: null })).result();
+      const result = await (await address.send(`cmd:follow-up:${serial}`, { auth: null })).result();
       sessionId ??= result.sessionId;
     } else if (command.kind === "answer") {
       if (sessionId === undefined) continue;
