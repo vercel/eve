@@ -17,10 +17,8 @@ import {
 import type { TurnPosition } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { RuntimeContextResolver } from "#instrumentation/tracing/eve/otel-declaration.js";
-import {
-  normalizeInstrumentationChannelKind,
-  resolveInstrumentationProjection,
-} from "#internal/instrumentation.js";
+import { resolveInstrumentationProjection } from "#internal/instrumentation.js";
+import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
 import { createLogger, formatError } from "#context/logging.js";
 import type {
   InstrumentationRuntimeContext,
