@@ -7,11 +7,9 @@ import { shellQuote } from "#sandbox/runtime/shell-quote.js";
 import { importOptionalEnginePackage } from "#internal/application/optional-package-import.js";
 import { loadOptionalEnginePackage } from "#internal/application/optional-package-install.js";
 import type {
-  JustBashFileStat,
   JustBashFilesystem,
   JustBashSandboxCreateOptions,
 } from "#sandbox/contracts/just-bash-sandbox.js";
-import { INLINE_PDF_MAX_BYTES } from "#shared/attachments/sandbox-refs.js";
 import { SANDBOX_AGENT_ENV, type SandboxConnection } from "#public/sandbox/provider.js";
 import { WORKSPACE_ROOT } from "#sandbox/workspace-types.js";
 import { isObject } from "#shared/guards.js";
@@ -141,24 +139,12 @@ export async function createBashSandbox(input: {
       });
     },
     async readFile({ path }) {
-      let stat: JustBashFileStat;
       try {
-        stat = await filesystem.stat(path);
+        return await filesystem.readFileBuffer(path);
       } catch (error) {
         if (!(await filesystem.exists(path))) return null;
         throw error;
       }
-      if (!stat.isFile && !stat.isDirectory) {
-        throw new Error(`Cannot read "${path}": the just-bash sandbox reads only regular files.`);
-      }
-      if (stat.isFile && stat.size > INLINE_PDF_MAX_BYTES) {
-        throw new Error(
-          `File "${path}" is ${stat.size} bytes; the just-bash sandbox reads files up to ` +
-            `${INLINE_PDF_MAX_BYTES / (1024 * 1024)} MiB. ` +
-            "Read part of it in the sandbox instead, for example with `head`, `tail`, or `sed -n`.",
-        );
-      }
-      return await filesystem.readFileBuffer(path);
     },
     async removePath(options) {
       await filesystem.rm(options.path, {

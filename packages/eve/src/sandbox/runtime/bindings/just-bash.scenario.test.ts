@@ -478,22 +478,6 @@ describe("just-bash sandbox file API", () => {
     expect(content).toBeNull();
   });
 
-  it("readFile rejects a file over the size limit before reading it", async () => {
-    const cacheDirectory = await createTemporaryCacheDirectory("file-api");
-    const handle = await createPrewarmedLocalHandle({
-      appRoot: cacheDirectory,
-      sandboxName: "session-oversized",
-    });
-    await handle.sandbox.writeBinaryFile({
-      content: new Uint8Array(20 * 1024 * 1024 + 1),
-      path: "huge.log",
-    });
-
-    await expect(handle.sandbox.readFile({ path: "huge.log" })).rejects.toThrow(
-      "the just-bash sandbox reads files up to 20 MiB",
-    );
-  });
-
   it("writeFile creates parent directories recursively", async () => {
     const cacheDirectory = await createTemporaryCacheDirectory("file-api");
     const handle = await createPrewarmedLocalHandle({
