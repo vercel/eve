@@ -551,6 +551,39 @@ test("thrown errors keep their class and code but never their message", async ()
   assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
 });
 
+test("a host classifier sees a failed call's message but only its category is stored", async () => {
+  samples.length = 0;
+  const seen: { error?: { message?: string } }[] = [];
+  activeConfig = config({
+    telemetry: {
+      classify: (facts: { error?: { message?: string } }) => {
+        seen.push(facts);
+        return {
+          attributes: {
+            errorCategory: /ratelimited/.test(facts.error?.message ?? "") ? "rate_limit" : "other",
+          },
+        };
+      },
+    },
+  });
+  try {
+    await settle(
+      viewWith({
+        outcome: "failed",
+        error: { name: "KitError", code: "ACTION_RESULT_FAILED", message: "PRIVATE ratelimited" },
+      }),
+      "failed",
+    );
+    assert.equal(seen[0]!.error?.message, "PRIVATE ratelimited");
+    assert.equal(samples.length, 1);
+    assert.deepEqual(samples[0].error, { name: "KitError", code: "ACTION_RESULT_FAILED" });
+    assert.equal(samples[0].attributes?.errorCategory, "rate_limit");
+    assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+  } finally {
+    activeConfig = c;
+  }
+});
+
 test("error classes and codes that are not short identifiers are never stored", async () => {
   samples.length = 0;
   await settle(

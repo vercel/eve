@@ -1,4 +1,4 @@
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { context as apiContext } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
@@ -8,12 +8,20 @@ import {
   context as otelContext,
   trace as otelTrace,
 } from "#compiled/@opentelemetry/api/index.js";
-import { HookNotFoundError, WorkflowRunNotFoundError } from "#compiled/@workflow/errors/index.js";
+import {
+  HookNotFoundError,
+  StreamError,
+  WorkflowRunNotFoundError,
+} from "#compiled/@workflow/errors/index.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
-import { ChannelRequestIdKey, SessionTitleKey } from "#context/keys.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { ChannelRequestIdKey, SessionIdKey, SessionTitleKey } from "#context/keys.js";
+import { enterSessionProjectionAt, recordPublishedLine } from "#harness/session-machine/current.js";
+import { initialSessionProjection } from "#protocol/session-projection.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   createWorkflowRuntime,
+  dispatchWorkflowSessionCommand,
   startWorkflowOnDeployment,
   startWorkflowOnCurrentDeployment,
 } from "#hosts/workflow/runtime/workflow-runtime.js";
@@ -22,7 +30,7 @@ import {
   workflowEntryReference,
   workflowToolRunWorkflowReference,
 } from "#hosts/workflow/runtime/workflow-references.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
@@ -1549,6 +1557,159 @@ describe("createWorkflowRuntime#getStreamVersion", () => {
 
     expect(version).toBe("27");
     expect(getRunRecordMock).toHaveBeenCalledWith("session-1", { resolveData: "none" });
+    expect(getRunMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("dispatchWorkflowSessionCommand#emit-data", () => {
+  const decoder = new TextDecoder();
+
+  it("writes out-of-band data directly to the session stream without closing it or resuming the inbox", async () => {
+    const getInfoMock = vi.fn().mockResolvedValue({ done: false, tailIndex: 2 });
+    getWorldMock.mockResolvedValue({
+      ...world,
+      streams: { getInfo: getInfoMock },
+    });
+    const written: Uint8Array[] = [];
+    const closeSpy = vi.fn();
+    let drained = false;
+    getRunMock.mockReturnValue({
+      getWritable: ({ ops }: { ops?: Promise<void>[] } = {}) => {
+        ops?.push(
+          Promise.resolve().then(() => {
+            drained = true;
+          }),
+        );
+        return new WritableStream<Uint8Array>({
+          write(chunk) {
+            written.push(chunk);
+          },
+          close: closeSpy,
+        });
+      },
+    });
+
+    const result = await dispatchWorkflowSessionCommand({
+      sessionId: "wrun_session-1",
+      command: {
+        kind: "emit-data",
+        data: {
+          kind: "session-title",
+          value: { title: "Instant title" },
+          id: "current",
+        },
+      },
+    });
+
+    expect(result).toEqual({ sessionId: "wrun_session-1", status: "accepted" });
+    expect(getInfoMock).toHaveBeenCalledWith("wrun_session-1", "strm_session-1_user");
+    expect(resumeHookMock).not.toHaveBeenCalled();
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(drained).toBe(true);
+    expect(written).toHaveLength(1);
+    expect(JSON.parse(decoder.decode(written[0]).trim())).toMatchObject({
+      outOfBand: true,
+      facts: [
+        {
+          type: "data.emitted",
+          data: { id: "current", kind: "session-title", value: { title: "Instant title" } },
+        },
+      ],
+    });
+  });
+
+  it.each([
+    {
+      label: "empty stream",
+      setup: () => vi.fn().mockResolvedValue({ done: false, tailIndex: -1 }),
+    },
+    {
+      label: "missing stream (404)",
+      setup: () => vi.fn().mockRejectedValue(new StreamError("Not found", { status: 404 })),
+    },
+  ])(
+    "falls back to the session inbox when the stream is not opened yet ($label)",
+    async ({ setup }) => {
+      getWorldMock.mockResolvedValue({
+        ...world,
+        streams: { getInfo: setup() },
+      });
+
+      const result = await dispatchWorkflowSessionCommand({
+        sessionId: "wrun_session-new",
+        command: {
+          kind: "emit-data",
+          data: {
+            kind: "session-title",
+            value: { title: "Early title" },
+          },
+        },
+      });
+
+      expect(result).toMatchObject({ sessionId: "wrun_session-new", status: "accepted" });
+      expect(resumeHookMock).toHaveBeenCalledTimes(1);
+      expect(getRunMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("returns no_active_session without writing when the session stream is already closed", async () => {
+    getWorldMock.mockResolvedValue({
+      ...world,
+      streams: { getInfo: vi.fn().mockResolvedValue({ done: true, tailIndex: 4 }) },
+    });
+
+    const result = await dispatchWorkflowSessionCommand({
+      sessionId: "wrun_session-ended",
+      command: {
+        kind: "emit-data",
+        data: {
+          kind: "session-title",
+          value: { title: "Late title" },
+        },
+      },
+    });
+
+    expect(result).toEqual({ status: "no_active_session" });
+    expect(resumeHookMock).not.toHaveBeenCalled();
+    expect(getRunMock).not.toHaveBeenCalled();
+  });
+
+  it("returns no_active_session without writing when invoked from an ended session's ambient context before stream close", async () => {
+    const getInfoMock = vi.fn().mockResolvedValue({ done: false, tailIndex: 2 });
+    getWorldMock.mockResolvedValue({
+      ...world,
+      streams: { getInfo: getInfoMock },
+    });
+
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "wrun_session-ending");
+    enterSessionProjectionAt(ctx, initialSessionProjection());
+    recordPublishedLine(
+      ctx,
+      {
+        at: "2026-12-08T00:00:00.000Z",
+        facts: [{ type: "session.ended", data: { outcome: "failed" } }],
+      },
+      1,
+      [{ type: "session.ended", data: { outcome: "failed" } }],
+    );
+
+    const result = await contextStorage.run(ctx, () =>
+      dispatchWorkflowSessionCommand({
+        sessionId: "wrun_session-ending",
+        command: {
+          kind: "emit-data",
+          data: {
+            kind: "session-title",
+            value: { title: "After session.ended" },
+          },
+        },
+      }),
+    );
+
+    expect(result).toEqual({ status: "no_active_session" });
+    expect(getInfoMock).not.toHaveBeenCalled();
+    expect(resumeHookMock).not.toHaveBeenCalled();
     expect(getRunMock).not.toHaveBeenCalled();
   });
 });

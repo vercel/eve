@@ -4,7 +4,7 @@ import { resumeWebhook } from "#hosts/workflow/runtime/runtime.js";
 import { WORKFLOW_WEBHOOK_ROUTE_PATTERN } from "#protocol/routes.js";
 import type { RouteContext } from "#definitions/authoring/channel.js";
 import { walkCauseChain } from "#shared/errors.js";
-import { getInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
+import { getInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 
 export { WORKFLOW_WEBHOOK_ROUTE_PATTERN };
 

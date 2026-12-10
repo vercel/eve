@@ -7,11 +7,11 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Plugin, PluginOption, ProxyOptions, UserConfig, ViteBuilder } from "vite";
 
 import { escapeRegex } from "#internal/bundler/filters.js";
-import { stampDevelopmentProxyPeerHeader } from "#internal/nitro/dev-client-address.js";
+import { stampDevelopmentProxyPeerHeader } from "#internal/http/dev-client-address.js";
 import {
   parseVercelServicesConfig,
   type VercelServicesConfig,
-} from "#internal/vercel/vercel-services-config.js";
+} from "#framework/adapters/vercel/vercel-services-config.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { joinEveRoutePath, normalizePublicEveRoutePath } from "#shared/eve-route-path.js";
 import {

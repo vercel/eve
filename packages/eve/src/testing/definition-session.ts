@@ -1,6 +1,6 @@
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { HistoryStateKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
 import {
   defineDynamic,
   type DynamicContext,
@@ -14,7 +14,7 @@ import { evaluateValues, stepDraft, stepMessages } from "#definitions/harness/st
 import type { CatalogSkill } from "#execution/catalog/skills.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 

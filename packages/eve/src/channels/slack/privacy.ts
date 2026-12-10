@@ -99,12 +99,6 @@ async function fetchSlackConversationKind(
   }
 }
 
-export async function isPrivateSlackConversation(
-  input: Parameters<typeof readSlackConversationKind>[0],
-): Promise<boolean> {
-  return (await readSlackConversationKind(input)).isPrivate;
-}
-
 function readConversationInfoSpaceType(
   response: SlackApiResponse,
 ): ConversationSpaceType | undefined {

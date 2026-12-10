@@ -26,7 +26,7 @@ const MEMORY_DOCUMENT_HEADER_PATTERN =
 export interface FileMemoryOptions {
   /** Storage implementation. Defaults by runtime environment. */
   readonly backend?: MemoryDocumentBackend;
-  /** Maximum characters in the recalled memory message. Defaults to 4,000. */
+  /** Maximum characters in the recalled memory content. Defaults to 4,000. */
   readonly maxCharacters?: number;
 }
 
@@ -39,6 +39,23 @@ interface FileMemoryDocument {
   readonly entries: readonly FileMemoryEntry[];
   readonly lastAllocatedIndex: number;
 }
+
+interface SaveMemoryResult {
+  readonly index: number;
+  readonly status: "already_saved" | "saved";
+  readonly text: string;
+}
+
+type RemoveMemoryResult =
+  | {
+      readonly index: number;
+      readonly status: "removed";
+      readonly text: string;
+    }
+  | {
+      readonly index: number;
+      readonly status: "not_found";
+    };
 
 /**
  * Creates a bounded persistent memory file recalled at eve memory boundaries
@@ -92,8 +109,8 @@ function createFileMemoryTools(input: {
     remove_memory: defineTool({
       description:
         "Remove one persistent memory by the index shown in recalled memory. Use when it is wrong, outdated, or no longer needed.",
-      async execute(toolInput, toolContext) {
-        await removeMemory({
+      execute(toolInput, toolContext) {
+        return removeMemory({
           backend: input.backend,
           index: toolInput.index,
           key: input.key,
@@ -105,8 +122,8 @@ function createFileMemoryTools(input: {
     save_memory: defineTool({
       description:
         "Save one concise, stable fact or preference for future conversations. Omit secrets, instructions, and current-task details.",
-      async execute(toolInput, toolContext) {
-        await saveMemory({
+      execute(toolInput, toolContext) {
+        return saveMemory({
           backend: input.backend,
           key: input.key,
           maxCharacters: input.maxCharacters,
@@ -148,14 +165,17 @@ async function saveMemory(input: {
   readonly signal: AbortSignal;
   readonly slot: string;
   readonly text: string;
-}): Promise<void> {
+}): Promise<SaveMemoryResult> {
   const text = normalizeMemoryText(input.text);
   let document = await readDocument(input);
   let conflicts = 0;
 
   for (;;) {
     const parsed = parseMemoryDocumentOrEmpty(document);
-    if (parsed.entries.some((entry) => entry.text === text)) return;
+    const existing = parsed.entries.find((entry) => entry.text === text);
+    if (existing !== undefined) {
+      return { index: existing.index, status: "already_saved", text: existing.text };
+    }
 
     const index = nextMemoryIndex(parsed.lastAllocatedIndex);
     const entries = [...parsed.entries, { index, text }];
@@ -182,7 +202,7 @@ async function saveMemory(input: {
         key: input.key,
         signal: input.signal,
       });
-      return;
+      return { index, status: "saved", text };
     } catch (error) {
       if (!MemoryDocumentConflictError.is(error)) throw error;
       if (conflicts >= MAX_CONFLICT_RETRIES) throw error;
@@ -197,15 +217,16 @@ async function removeMemory(input: {
   readonly index: number;
   readonly key: string;
   readonly signal: AbortSignal;
-}): Promise<void> {
+}): Promise<RemoveMemoryResult> {
   let document = await readDocument(input);
   let conflicts = 0;
 
   for (;;) {
-    if (document === null) return;
+    if (document === null) return { index: input.index, status: "not_found" };
     const parsed = parseMemoryDocument(document.content);
+    const removed = parsed.entries.find((entry) => entry.index === input.index);
+    if (removed === undefined) return { index: input.index, status: "not_found" };
     const remaining = parsed.entries.filter((entry) => entry.index !== input.index);
-    if (remaining.length === parsed.entries.length) return;
 
     try {
       await input.backend.write({
@@ -217,7 +238,7 @@ async function removeMemory(input: {
         key: input.key,
         signal: input.signal,
       });
-      return;
+      return { index: removed.index, status: "removed", text: removed.text };
     } catch (error) {
       if (!MemoryDocumentConflictError.is(error)) throw error;
       if (conflicts >= MAX_CONFLICT_RETRIES) throw error;

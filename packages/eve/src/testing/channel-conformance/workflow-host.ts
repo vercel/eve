@@ -1,4 +1,4 @@
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { getRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";

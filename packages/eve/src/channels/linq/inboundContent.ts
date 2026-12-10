@@ -3,7 +3,7 @@ import type { MessageContent } from "#shared/message-content.js";
 import type { Attachment, Message } from "#compiled/chat/index.js";
 import { requestPublicUrl } from "#execution/web-fetch/request.js";
 import { ResponseTooLargeError } from "#execution/public-destination.js";
-import { overLimit } from "#internal/attachments/limited-read.js";
+import { overLimit } from "#attachments/limited-read.js";
 import { messageContentOf } from "#channels/chat-sdk/index.js";
 import { fetchMessageBestEffort, type MessageLookup } from "#channels/chat-sdk/fetch-message.js";
 import type { QuotedMessage } from "#channels/chat-sdk/reply-context.js";

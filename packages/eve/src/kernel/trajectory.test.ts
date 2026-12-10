@@ -6,7 +6,7 @@ import { createCoreSession, memory, type CoreSessionHandle } from "#embed/core-s
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import type { ActorDeliverResult } from "#hosts/fenced/fenced-actor.js";
 import { eventsOf } from "#harness/publication.js";
-import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
+import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import { createScriptedModel, type ScriptedTurn } from "#testing/scripted-model.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";

@@ -63,6 +63,7 @@ Ask a question about the session, then select the relevant observations:
 | What happened to one call?                  | `call(view, callId)` / `callState(view, callId)`                               | Its observation or display state, or `undefined`                           |
 | What still needs a response?                | `openInteractions(view, { kind?, about? })`                                    | Open approvals, questions, and sign-ins, oldest first                      |
 | Did a person approve?                       | `interaction(view, interactionId)`                                             | Request, answer, status, and outcome when known                            |
+| What custom data was emitted?               | `latestData(view, kind)` / `data(view, { kind?, turnId? })`                    | Durable app-defined `data.emitted` values, reconciled by `id`              |
 | What did a turn reply?                      | `reply(view, turnId)`                                                          | Reply content parts in order, not joined text                              |
 | What did the model produce?                 | `parts(view, { runId?, turnId?, kind? })` / `part(view, partId)`               | Content observations with kind, phase, value, and references               |
 | What turns are retained?                    | `turns(view)` / `turn(view, turnId)`                                           | Turn status, outcome, error, and timing                                    |

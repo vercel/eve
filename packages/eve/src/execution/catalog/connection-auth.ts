@@ -4,7 +4,7 @@ import {
 } from "#connections/errors.js";
 import { getAuthorizationResults } from "#harness/authorization.js";
 import { createLogger } from "#context/logging.js";
-import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import { passesToolFilter } from "#connections/runtime/tool-filter.js";
 import { resolveConnectionAuthorization } from "#connections/runtime/resolve-authorization.js";
 import {
@@ -96,16 +96,17 @@ export async function withListingDeadline<T>(
   connectionName: string,
   subject: "events" | "tools",
   list: () => Promise<T>,
+  timeoutMs = LISTING_TIMEOUT_MS,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       reject(
         new ListingTimeoutError(
-          `"${connectionName}" did not list its ${subject} within ${LISTING_TIMEOUT_MS / 1000}s. Try again later.`,
+          `"${connectionName}" did not list its ${subject} within ${timeoutMs / 1000}s. Try again later.`,
         ),
       );
-    }, LISTING_TIMEOUT_MS);
+    }, timeoutMs);
   });
   try {
     return await Promise.race([list(), deadline]);
@@ -115,12 +116,15 @@ export async function withListingDeadline<T>(
 }
 
 export async function listToolMetadata(
-  connection: Pick<ResolvedConnectionDefinition, "connectionName" | "tools">,
+  connection: Pick<ResolvedConnectionDefinition, "connectionName" | "listingTimeoutMs" | "tools">,
   client: ConnectionClient,
   options?: { readonly refresh?: boolean },
 ): Promise<readonly ConnectionToolMetadata[]> {
-  const tools = await withListingDeadline(connection.connectionName, "tools", () =>
-    client.getToolMetadata(options),
+  const tools = await withListingDeadline(
+    connection.connectionName,
+    "tools",
+    () => client.getToolMetadata(options),
+    connection.listingTimeoutMs,
   );
   return tools.filter((tool) =>
     passesToolFilter(

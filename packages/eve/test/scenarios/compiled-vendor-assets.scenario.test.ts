@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 import { parseWithRolldownAst } from "../../src/internal/bundler/rolldown.js";
-import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 const createTemporaryRoot = useTemporaryAppRoots();
@@ -27,10 +27,10 @@ const COMPILED_VENDOR_ROOT = join(EVE_PACKAGE_ROOT, ".generated", "compiled");
 const DIST_SOURCE_ROOT = join(EVE_PACKAGE_ROOT, "dist", "src");
 const BROWSER_ENTRY_FILES = [
   "client/index.js",
-  "react/index.js",
-  "solid/index.js",
-  "svelte/index.js",
-  "vue/index.js",
+  "public/react/index.js",
+  "public/solid/index.js",
+  "public/svelte/index.js",
+  "public/vue/index.js",
 ] as const;
 
 function installedVersion(name: string, from: string): string {

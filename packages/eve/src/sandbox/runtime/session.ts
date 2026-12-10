@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 
 import type { SandboxConnection } from "#sandbox/provider.js";
-import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
+import { WORKSPACE_ROOT } from "#sandbox/workspace-types.js";
 import type {
   SandboxCommandResult,
   SandboxProcess,

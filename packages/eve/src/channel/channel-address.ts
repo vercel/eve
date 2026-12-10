@@ -28,7 +28,7 @@ import type {
 } from "#channel/types.js";
 import { controlCommand, DEFAULT_TURN_POLICY, storedTurnPolicy } from "#channel/types.js";
 import type { SessionControlOptions } from "#channel/types.js";
-import { isReservedSessionCommandToken } from "#execution/session-inbox/address.js";
+import { isReservedSessionCommandToken } from "#shared/session-inbox-address.js";
 import { contextStorage } from "#context/container.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
 

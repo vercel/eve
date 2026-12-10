@@ -37,5 +37,5 @@ export type {
   ScheduleDelivery,
   ScheduleDeliveryTarget,
   ScheduleProviderContext,
-} from "#schedules/runtime/provider-types.js";
+} from "#schedules/provider-types.js";
 export { byPrincipal } from "#schedules/scope.js";

@@ -1,7 +1,14 @@
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
 import { contextStorage } from "#context/container.js";
-import { SandboxKey, ToolChannelKey } from "#context/keys.js";
+import { HandleEventKey, SandboxKey, ToolChannelKey } from "#context/keys.js";
+import { commitDataFact } from "#harness/session-machine/data.js";
+import type { JsonValue } from "#protocol/session-events/envelope.js";
+import {
+  validateCustomDataPayload,
+  type EmitDataOptions,
+} from "#protocol/session-events/families/data.js";
+import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ApprovalResponseAuth } from "#approval/definition.js";
 import type {
@@ -38,21 +45,87 @@ type ToolExecuteWithAuthInput<TInput> = {
 export function createToolExecuteWithAuth<TInput>(input: ToolExecuteWithAuthInput<TInput>) {
   return (toolInput: TInput, options: ToolExecuteOptions) => {
     const auth = createAuthorizationContext({ scope: input.scope });
+    const base = buildBaseToolContext({ options, toolName: input.scope });
+    const store = contextStorage.getStore();
+    const handleEvent = store?.get(HandleEventKey);
+    let settled = false;
+    const pendingEmissions: Promise<void>[] = [];
     const ctx: ToolContext = {
-      ...buildBaseToolContext({ options, toolName: input.scope }),
+      ...base,
       messages: options.messages,
-      ...(contextStorage.getStore()?.get(ToolChannelKey) ?? {
+      ...(store?.get(ToolChannelKey) ?? {
         channel: { kind: "unknown", metadata: {} },
         to: unavailableChannelTo,
       }),
       getToken: auth.getToken,
       requireAuth: auth.requireAuth,
+      emitData: (kind: string, value: JsonValue, emitOptions?: EmitDataOptions) => {
+        if (settled) {
+          throw new Error(
+            `Tool "${input.scope}" called ctx.emitData() after its execution settled. Await the work that calls it before returning.`,
+          );
+        }
+        if (emitOptions?.scope === "turn" && base.session.turn?.id === undefined) {
+          throw new Error(
+            `Tool "${input.scope}" called ctx.emitData() with { scope: "turn" } while no turn is active. Omit scope or pass { scope: "session" }.`,
+          );
+        }
+        const turnId = emitOptions?.scope === "session" ? undefined : base.session.turn?.id;
+        const publication = commitDataFact(
+          validateCustomDataPayload(kind, value, emitOptions),
+          turnId === undefined ? undefined : { turnId },
+        );
+        if (handleEvent !== undefined) {
+          let pending: Promise<void>;
+          try {
+            pending = Promise.resolve(handleEvent(publication));
+          } catch (error) {
+            pending = Promise.reject(error);
+          }
+          pending.catch(() => undefined);
+          pendingEmissions.push(pending);
+        }
+      },
       ...(options.approval !== undefined && {
         approval: approvalOf(options.approval.responder, auth),
       }),
     };
+    const settle = (ok: boolean): Promise<void> | undefined => {
+      settled = true;
+      if (pendingEmissions.length === 0) return undefined;
+      return Promise.allSettled(pendingEmissions).then((results) => {
+        if (!ok) return;
+        const failure = results.find(
+          (result): result is PromiseRejectedResult => result.status === "rejected",
+        );
+        if (failure !== undefined) throw failure.reason;
+      });
+    };
+    const wrapIterable = async function* (iterable: AsyncIterable<unknown>) {
+      let ok = false;
+      try {
+        yield* iterable;
+        ok = true;
+      } finally {
+        await settle(ok);
+      }
+    };
     return auth.run(() => {
-      return input.execute(toolInput, ctx);
+      try {
+        const result = input.execute(toolInput, ctx);
+        if (isAsyncIterable(result)) return wrapIterable(result);
+        if (result instanceof Promise) {
+          return result.then(
+            (value) => settle(true)?.then(() => value) ?? value,
+            (error) => settle(false)?.then(() => Promise.reject(error)) ?? Promise.reject(error),
+          );
+        }
+        return settle(true)?.then(() => result) ?? result;
+      } catch (error) {
+        const pending = settle(false);
+        if (pending !== undefined) return pending.then(() => Promise.reject(error));
+        throw error;
+      }
     });
   };
 }

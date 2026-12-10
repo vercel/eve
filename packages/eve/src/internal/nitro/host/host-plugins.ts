@@ -15,14 +15,14 @@ import {
 } from "#internal/bundler/extension-mount-plugin.js";
 import { createExtensionScopePlugin } from "#internal/bundler/extension-scope-plugin.js";
 import { createPseudoPackagePlugin } from "#internal/bundler/pseudo-packages.js";
-import type { ExtensionMountMetadata } from "#compiler/host-metadata.js";
+import type { ExtensionMountMetadata } from "#shared/host-metadata.js";
 import { escapeRegex, exactRegex, pathsRegex } from "#internal/bundler/filters.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
 import { workflowHandlerPath } from "#internal/nitro/host/host-routes.js";
-import type { WorkflowArtifacts } from "#hosts/workflow/build.js";
+import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
 import type { NitroBuildPlugin } from "nitro/types";
-import { applyWorkflowTransform } from "#hosts/workflow/transform.js";
+import { applyWorkflowTransform } from "#internal/workflow-build/workflow-builders.js";
 
 export interface HostPluginsInput {
   readonly appRoot: string;

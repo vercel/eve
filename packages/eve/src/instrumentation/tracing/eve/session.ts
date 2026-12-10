@@ -28,7 +28,7 @@ import { eveTurnIdentity } from "#instrumentation/tracing/eve/operation-input.js
 import type { createEveCapturePolicy } from "#instrumentation/tracing/eve/policy.js";
 import type { AgentTurnTraceState } from "#instrumentation/tracing/eve/agent-trace-state.js";
 import { applyPrincipalTraceDecision } from "#instrumentation/principal-summary.js";
-import { normalizeInstrumentationChannelKind } from "#internal/instrumentation.js";
+import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
 import type { ConversationEnvironment } from "#context/conversation-context.js";
 import { ROOT_CONTEXT } from "#compiled/@opentelemetry/api/index.js";
 import { withChannelAudience } from "#instrumentation/tracing/eve/channel-audience-context.js";

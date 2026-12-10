@@ -176,8 +176,10 @@ coverage stays in `agent-subagents`.
 `agent-tasks` is the real-model gate for how models plan around tasks: waiting
 for a needed result, fanning out, keeping or correcting tasks after a new
 message, and ordering a side effect after the result it depends on. Every eval
-in it is tagged `real-model`. Deterministic task coverage lives with the
-surfaces it exercises, in `agent-workflow-tools` and `agent-subagents`.
+in it is tagged `real-model`. Deterministic task coverage lives in
+`packages/eve/src/hosts/local/workflow-tools-evals.integration.test.ts`
+(in-process behavioral suite) and
+[`world-canary-core`](./fixtures/world-canary-core) (deployed world canary).
 
 `agent-deferred-tools` owns the catalog: about 40 deferred tools (20 of them
 under the `ledger` namespace), agents, skills, and a connection, reached only

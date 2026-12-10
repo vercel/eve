@@ -1,6 +1,6 @@
 import { readDurableSession } from "#execution/durable-session-read.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
-import { workflowToolContinuations } from "#execution/tools/workflow/runs.js";
+import { workflowToolContinuations } from "#execution/core/workflow-tool-runs.js";
 import { holdsHitlRequests } from "#harness/hitl/view.js";
 import { queuedInput, storedProjection } from "#harness/session-machine/view.js";
 import { sessionWait } from "#kernel/wait.js";

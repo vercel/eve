@@ -11,7 +11,7 @@ import {
   principalKey,
   resolveConnectionPrincipalFromAuth,
 } from "#connections/runtime/principal.js";
-import { readHttpStatus } from "#connections/runtime/mcp-client.js";
+import { readHttpStatus } from "#shared/error-status.js";
 import { requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { retireSubscriptionOwner } from "#hosts/workflow/subscriptions/owner.js";
 import { connectionEventDestination } from "#runtime/subscriptions/path.js";

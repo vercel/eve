@@ -5,7 +5,7 @@ import { createSession } from "#channel/session.js";
 import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import {
   finalizeInstrumentationProviders,
   registerInstrumentationProvider,

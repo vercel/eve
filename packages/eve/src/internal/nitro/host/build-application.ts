@@ -9,18 +9,18 @@ import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
   type ApplicationBuildWorkspace,
-} from "#internal/application/build-workspace.js";
+} from "#internal/nitro/host/build-workspace.js";
 import {
   ApplicationBuildProfiler,
   createApplicationBuildProfile,
   measureApplicationBuildOutput,
   writeApplicationBuildProfile,
-} from "#internal/application/build-profile.js";
+} from "#internal/nitro/host/build-profile.js";
 import {
   publishApplicationBuildArtifacts,
   RecoverablePublicationError,
 } from "#internal/application/output-publication.js";
-import { stageProductionCompilerArtifacts } from "#internal/application/production-compiler-artifacts.js";
+import { stageProductionCompilerArtifacts } from "#internal/nitro/host/production-compiler-artifacts.js";
 import { stageBuildDeploymentId } from "#internal/nitro/host/stage-build-deployment-id.js";
 import { createHostNitro } from "#internal/nitro/host/create-host-nitro.js";
 import { createHostSpec } from "#internal/nitro/host/host-spec.js";
@@ -39,7 +39,7 @@ import {
 } from "#internal/nitro/host/prepare-application-host.js";
 import { createProductionNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { runVercelBuildPrewarm } from "#internal/nitro/host/vercel-build-prewarm.js";
-import { prewarmAppSandboxes } from "#sandbox/runtime/prewarm.js";
+import { prewarmAppSandboxes } from "#runtime/sandbox/prewarm.js";
 import type {
   ApplicationBuildOptions,
   PreparedApplicationHost,
@@ -47,8 +47,8 @@ import type {
 import { findClosestVercelOutputDirectory } from "#shared/vercel-output-directory.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { resolveDiscoveryProject } from "#discover/project.js";
-import { resolveEveServicePrefixByRoot } from "#internal/vercel/vercel-service-config-operations.js";
-import { parseVercelServicesConfig } from "#internal/vercel/vercel-services-config.js";
+import { resolveEveServicePrefixByRoot } from "#framework/adapters/vercel/vercel-service-config-operations.js";
+import { parseVercelServicesConfig } from "#framework/adapters/vercel/vercel-services-config.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { isObject } from "#shared/guards.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";

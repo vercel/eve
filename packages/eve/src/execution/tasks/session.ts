@@ -2,11 +2,16 @@ import type { DeliverHookPayload } from "#channel/types.js";
 import { pendingSessionEnd } from "#definitions/continuation.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
-import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
+import { getBlockingWorkflowToolRuns } from "#execution/core/workflow-tool-runs.js";
 import { taskToolResult, type TaskToolCall } from "#protocol/task-calls.js";
 import { renderTaskCancelResult, renderUnknownCancelTaskError } from "#execution/tasks/render.js";
-import { cancelTasksStep, type TaskRunMessage } from "#hosts/workflow/tasks/steps.js";
 import {
+  cancelTasksStep,
+  retireIdleTasksStep,
+  type TaskRunMessage,
+} from "#hosts/workflow/tasks/steps.js";
+import {
+  idleTasks,
   readTaskTable,
   taskCancelResult,
   workingTasks,
@@ -35,13 +40,18 @@ export function sessionTaskTable(cursor: SessionStateCursor): TaskTable {
 
 export async function cancelWorkingTasks(
   cursor: SessionStateCursor,
-  reason: Exclude<TaskCancelReason, "superseded-by-message" | "task-cancel">,
+  reason: Exclude<TaskCancelReason, "deployment-handoff" | "superseded-by-message" | "task-cancel">,
   options: { readonly turnCalls?: boolean } = {},
 ): Promise<void> {
   const taskIds = workingTasks(sessionTaskTable(cursor)).map((record) => record.id);
   const turnCalls = options.turnCalls === true && mayWaitOnWorkflowToolRuns(cursor);
   if (taskIds.length === 0 && !turnCalls) return;
   await cursor.advance((state) => cancelTasksStep({ ...state, reason, taskIds, turnCalls }));
+}
+
+export async function retireIdleTasks(cursor: SessionStateCursor): Promise<void> {
+  if (idleTasks(sessionTaskTable(cursor)).length === 0) return;
+  await cursor.advance(retireIdleTasksStep);
 }
 
 export function canSupersedeWaitingTasks(

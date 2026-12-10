@@ -1,5 +1,6 @@
 import type { Delivery } from "#shared/delivery.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { AppDataMap } from "#protocol/session-projection/public-view.js";
 import { createMemo, createSignal, getOwner, onCleanup, onSettled, type Accessor } from "solid-js";
 import type { MessageContent } from "#shared/message-content.js";
 
@@ -47,7 +48,8 @@ export type UseEveAgentStatus = SessionStoreStatus;
  * `useEveAgent` passes this shape to callbacks such as `onFinish`, but exposes
  * the same fields as individual Solid accessors on its return value.
  */
-export type UseEveAgentSnapshot = SessionStoreSnapshot;
+export type UseEveAgentSnapshot<TData extends AppDataMap = AppDataMap> =
+  SessionStoreSnapshot<TData>;
 
 /**
  * Reactive return value from `useEveAgent`.
@@ -55,14 +57,14 @@ export type UseEveAgentSnapshot = SessionStoreSnapshot;
  * The state fields are Solid accessors. Call them inside JSX, `createMemo`, or
  * `createEffect` and Solid tracks them as eve streams new events.
  */
-export interface UseEveAgentReturn {
+export interface UseEveAgentReturn<TData extends AppDataMap = AppDataMap> {
   /**
    * Request durable cancellation of the active turn while continuing to receive its events.
    * Offer it while `activeTurn(view())` returns a turn, including one waiting on a person.
    */
   readonly cancel: () => Promise<Delivery>;
   /** Rendered messages, local answers, native lifecycle tables, and followed agents. */
-  readonly messages: Accessor<SessionStoreSnapshot["messages"]>;
+  readonly messages: Accessor<SessionStoreSnapshot<TData>["messages"]>;
   readonly agents: Accessor<SessionStoreSnapshot["agents"]>;
   /** Last transport-level error, or `undefined` when healthy. */
   readonly error: Accessor<Error | undefined>;
@@ -108,7 +110,9 @@ export interface UseEveAgentReturn {
  * remounting, pass function values to `auth` or `headers`, which the client
  * resolves before each HTTP request.
  */
-export interface UseEveAgentOptions extends SessionStoreCallbacks {
+export interface UseEveAgentOptions<
+  TData extends AppDataMap = AppDataMap,
+> extends SessionStoreCallbacks<TData> {
   /**
    * Selects a named route on the current origin. The host must mount it, for
    * example with `withEve({ agents })` or from an `agents/` workspace.
@@ -171,7 +175,9 @@ export interface UseEveAgentOptions extends SessionStoreCallbacks {
  * connects once the component settles and disconnects when its owner is disposed. During server
  * rendering the accessors return the initial state and nothing connects.
  */
-export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn {
+export function useEveAgent<TData extends AppDataMap = AppDataMap>(
+  options: UseEveAgentOptions<TData> = {},
+): UseEveAgentReturn<TData> {
   if (options.resume && options.initialSession === undefined && options.session === undefined) {
     throw new Error("useEveAgent({ resume: true }) requires initialSession or session.");
   }
@@ -180,7 +186,7 @@ export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn
       "useEveAgent() must run inside a component or createRoot(). To share one conversation, create it inside createRoot() or a context provider.",
     );
   }
-  const store = new SessionStore({
+  const store = new SessionStore<TData>({
     auth: options.auth,
     headers: options.headers,
     baseUrl: resolveEveAgentBaseUrl({ agent: options.agent, baseUrl: options.baseUrl }),
@@ -194,6 +200,7 @@ export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn
   });
 
   store.setCallbacks({
+    onData: options.onData,
     onError: options.onError,
     onEvent: options.onEvent,
     onFinish: options.onFinish,

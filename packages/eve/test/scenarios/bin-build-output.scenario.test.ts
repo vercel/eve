@@ -6,8 +6,8 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
 
-import { useScenarioApp } from "../../src/testing/scenario-app.js";
-import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const EVE_BIN_PATH = fileURLToPath(new URL("../../bin/eve.js", import.meta.url));
 const createScratchDirectory = useTemporaryDirectories();

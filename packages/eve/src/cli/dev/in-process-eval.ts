@@ -1,6 +1,6 @@
 import type { Client } from "#client/client.js";
 import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
-import { createEvalClient } from "#evals/cli/eval-client.js";
+import { createEvalClient } from "#cli/eval/eval-client.js";
 import { executeEval } from "#evals/runner/execute-eval.js";
 import { resolveEvalTargetHandle } from "#evals/target.js";
 import type { EveEval, EveEvalResult } from "#evals/types.js";

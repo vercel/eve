@@ -9,9 +9,12 @@ const monorepoRoot = fileURLToPath(new URL("../../..", import.meta.url));
 
 const packageDocsDir = join(packageRoot, "docs");
 const oldDistDocsDir = join(packageRoot, "dist", "docs");
+const preferSource = process.argv.includes("--from-source");
 
 await rm(packageDocsDir, { recursive: true, force: true });
-await rm(oldDistDocsDir, { recursive: true, force: true });
+if (!preferSource) {
+  await rm(oldDistDocsDir, { recursive: true, force: true });
+}
 await cp(join(monorepoRoot, "docs"), packageDocsDir, { recursive: true });
 
 const INCLUDE_LINE_RE = /^\[([^\]]+)\]\((\.\/_parts\/[^\s)]+)\s+"eve:include"\)$/gm;
@@ -166,11 +169,26 @@ function generateApiIndex() {
     const declaration = typeof value === "object" ? value.types : value;
     if (typeof declaration !== "string" || !declaration.endsWith(".d.ts")) continue;
     const distDecl = resolve(packageRoot, declaration);
+    const srcDecl = resolve(packageRoot, declaration.replace(/^\.\/dist\//u, ""));
     const srcImpl = resolve(
       packageRoot,
       declaration.replace(/^\.\/dist\//u, "").replace(/\.d\.ts$/u, ".ts"),
     );
-    const sourcePath = existsSync(distDecl) ? distDecl : existsSync(srcImpl) ? srcImpl : null;
+    const sourcePath = preferSource
+      ? existsSync(srcImpl)
+        ? srcImpl
+        : existsSync(srcDecl)
+          ? srcDecl
+          : existsSync(distDecl)
+            ? distDecl
+            : null
+      : existsSync(distDecl)
+        ? distDecl
+        : existsSync(srcImpl)
+          ? srcImpl
+          : existsSync(srcDecl)
+            ? srcDecl
+            : null;
     if (!sourcePath) continue;
     const specifier = key === "." ? "eve" : `eve/${key.slice(2)}`;
     entries.push({ specifier, sourcePath });

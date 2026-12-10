@@ -2,7 +2,7 @@ import type {
   AgentSessionTraceState,
   AgentTurnTraceState,
 } from "#instrumentation/tracing/eve/agent-trace-state.js";
-import { normalizeInstrumentationChannelKind } from "#internal/instrumentation.js";
+import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
 import type { TurnInput } from "#compiled/@vercel/agent-runs/index.js";
 import { checkpointContent } from "#instrumentation/tracing/eve/operation-input.js";
 

@@ -1,4 +1,4 @@
-import { renderTextInteraction } from "#channel/resolve-text.js";
+import { renderTextInteraction } from "#shared/resolve-text.js";
 import { signInChallengeText, signInOf } from "#channel/sign-in.js";
 import { readSessionStreamTailIndex, streamSessionLines } from "#execution/session-event-stream.js";
 import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js";

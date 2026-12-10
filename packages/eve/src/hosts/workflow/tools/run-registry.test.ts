@@ -6,7 +6,7 @@ import {
   registerWorkflowToolRun,
   removeBlockingWorkflowToolRuns,
   type BlockingWorkflowToolRun,
-} from "../../../execution/tools/workflow/runs.js";
+} from "../../../execution/core/workflow-tool-runs.js";
 
 const waiting = (turnId: string): BlockingWorkflowToolRun => ({
   callId: "same-call",

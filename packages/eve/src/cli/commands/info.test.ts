@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 
-import { COMPILE_METADATA_KIND, COMPILE_METADATA_VERSION } from "#compiler/artifact-contract.js";
+import { COMPILE_METADATA_KIND, COMPILE_METADATA_VERSION } from "#shared/compile-artifact.js";
 import type { CompileAgentResult } from "#compiler/compile-agent.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";

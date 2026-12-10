@@ -1,7 +1,7 @@
 import type { Runtime } from "#channel/types.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
 import { resolveRemoteAgentStreamHeaders } from "#execution/agent-sessions/remote.js";
-import type { RemoteAgentStreamHeadersResolver } from "#internal/nitro/routes/channel-route-context.js";
+import type { RemoteAgentStreamHeadersResolver } from "#channel/route-context.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import {

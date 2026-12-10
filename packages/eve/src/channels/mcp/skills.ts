@@ -25,7 +25,7 @@ import {
   type McpServerFeature,
 } from "#channels/mcp/streamable-http-server.js";
 import type { JsonObject } from "#shared/json.js";
-import { mapWithConcurrency } from "#shared/map-with-concurrency.js";
+import { mapConcurrent } from "#shared/map-concurrent.js";
 
 export const MCP_SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
 
@@ -294,14 +294,18 @@ async function snapshotSkill(
   if (typeof paths === "string") return unserved(paths);
 
   const entries = [...paths.entries()].sort(([left], [right]) => comparePaths(left, right));
-  const read = await mapWithConcurrency(entries, READ_CONCURRENCY, async ([, authored]) => {
-    try {
-      return toServedFile(await source.readFile(skill.name, authored));
-    } catch (error) {
-      if (error instanceof SkillReadError) return error.message;
-      throw error;
-    }
-  });
+  const read = await mapConcurrent(
+    entries,
+    async ([, authored]) => {
+      try {
+        return toServedFile(await source.readFile(skill.name, authored));
+      } catch (error) {
+        if (error instanceof SkillReadError) return error.message;
+        throw error;
+      }
+    },
+    READ_CONCURRENCY,
+  );
   const failed = read.find((file): file is string => typeof file === "string");
   if (failed !== undefined) return unserved(`a file did not read (${failed})`);
   const files = read as ServedFile[];

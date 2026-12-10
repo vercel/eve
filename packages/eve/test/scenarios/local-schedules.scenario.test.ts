@@ -7,8 +7,12 @@ import { describe, expect, it } from "vitest";
 import { useScenarioApp } from "#testing/scenario-app.js";
 import { createScheduleCollectionPayload } from "#schedules/runtime/payload.js";
 import { deriveEveScheduleQueueTopic } from "#schedules/runtime/queue-namespace.js";
-import { startEveDev, waitForCondition, type RunningEveDev } from "#testing/dev-server-harness.js";
-import { DEV_SERVER_SCENARIO_TIMEOUT_MS } from "./dev-server-descriptors.js";
+import {
+  DEV_SERVER_SCENARIO_TIMEOUT_MS,
+  startEveDev,
+  waitForCondition,
+  type RunningEveDev,
+} from "#testing/dev-server-harness.js";
 
 const scenarioApp = useScenarioApp();
 const appDescriptor = {

@@ -29,7 +29,7 @@ import {
   showsActivity,
 } from "#protocol/session-projection/ui-selectors.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import { actionLabel } from "#shared/action-label.js";
+import { actionLabel } from "#acp/action-label.js";
 import { failureOf } from "#client/session-utils.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";

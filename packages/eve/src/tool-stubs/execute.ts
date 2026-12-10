@@ -2,7 +2,10 @@ import { findStubTarget, stubCallId } from "#tool-stubs/target.js";
 import { toolStubOutput } from "#tool-stubs/output.js";
 import { contextStorage } from "#context/container.js";
 import { SessionKey, ToolStubsKey } from "#context/keys.js";
-import { ToolStubPlaybackKey, type ToolStubPlayback } from "#context/providers/tool-stubs-key.js";
+import {
+  ToolStubPlaybackKey,
+  type ToolStubPlayback,
+} from "#execution/session/step-scope/providers/tool-stubs-key.js";
 import { normalizeToolModelOutput } from "#execution/tool-port/tool-model-output.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";

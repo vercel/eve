@@ -113,10 +113,10 @@
  *             same tool. Files that predate the rule are baselined and may
  *             only leave the baseline.
  *   rule 46 — Running work owns its record, and tasks their words. Only
- *             `execution/running-work.ts` names the session's one record of
+ *             `execution/core/running-work.ts` names the session's one record of
  *             running work, and only its two owners read or write it:
  *             `execution/tasks/table*.ts` for tasks and
- *             `execution/tools/workflow/runs.ts` for the runs a turn waits on.
+ *             `execution/core/workflow-tool-runs.ts` for the runs a turn waits on.
  *             `backcompat/checkpoints/checkpoint-migrations.ts` may also name it:
  *             its upgrades pin the shapes released builds wrote.
  *             The model-facing task markers appear only in
@@ -277,6 +277,38 @@
  *   rule 84 — Peer host isolation: `hosts/workflow/` cannot import `hosts/local/`
  *             or `hosts/fenced/`, and `hosts/fenced/` cannot import
  *             `hosts/workflow/`, `hosts/local/`, or `embed/`.
+ *   rule 85 — Every publishable package under `packages/` must be declared as a
+ *             `"workspace:*"` `devDependency` of `apps/package-artifacts/package.json`
+ *             so Vercel affected-project builds trigger `eve-pkg` deployments.
+ *   rule 86 — `context/` core purity: value imports leaving `packages/eve/src/context/`
+ *             stay within core-safe domains (`context/`, `shared/`, `protocol/`,
+ *             `approval/`, `kernel/`, `harness/`, `definitions/`, `execution/core/`,
+ *             `#compiled/`, external packages, and core session-agent modules).
+ *   rule 87 — Extended leaf isolation: `acp/`, `source-change/`, `setup/`,
+ *             `memory/`, and `framework/` are leaf domains reachable only from
+ *             their declared callers and exact allowlisted integration edges.
+ *   rule 88 — `discover -> runtime -> compiler` DAG: production code in
+ *             `discover/` and `runtime/` cannot import `#compiler/` (except the
+ *             single lazy `compiled-session-agent.ts` bridge).
+ *   rule 89 — `execution/core/` directional guard: value imports inside
+ *             `execution/core/` cannot reach `hosts/workflow/`, `internal/`,
+ *             `cli/`, `setup/`, `channels/`, `sandbox/`, or `execution/session/`.
+ *   rule 90 — Shrink-only ratchets on `#internal/*` inbound file counts per
+ *             domain and `cli/dev/tui/**` outbound `#setup/flows/*` / `#internal/*`
+ *             imports.
+ *   rule 91 — Shrink-only ratchets on `#hosts/workflow/*` step-body imports in
+ *             Rule 66's host-neutral/local files and deep `#hosts/workflow/<subdir>/*`
+ *             imports from outside `hosts/workflow/` (excluding `backcompat/v26/`
+ *             and `testing/`).
+ *   rule 92 — `client/` allowlist: production files under `packages/eve/src/client/`
+ *             may only import `#client/`, `#protocol/`, `#shared/`, `#compiled/`,
+ *             `#backcompat/`, and external packages.
+ *   rule 93 — Packaging and CI integrity: every non-test `.ts` file under
+ *             `packages/eve/src/public/**` is reachable from `package.json#exports`,
+ *             `testing/` and `*.fixtures.ts` stay excluded from `tsconfig.build.json`
+ *             and `build-rolldown.mjs`, and every sibling built-in extension package
+ *             appears in `.github/workflows/{bundle-analysis,ci}.yml` without stale
+ *             `src/extensions/computer-use/extension` paths.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
@@ -284,6 +316,7 @@
  * Rules 67 and 68 have no baseline.
  */
 import { execFile } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { glob, readFile, readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -291,8 +324,9 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { load as loadYaml } from "js-yaml";
+import { publishablePackages } from "../apps/package-artifacts/lib/package.mjs";
 import { parseSummary } from "./changeset-format.mjs";
-import { syncExtensions } from "../packages/eve/scripts/sync-extensions.mjs";
+import { builtInExtensions, syncExtensions } from "../packages/eve/scripts/sync-extensions.mjs";
 import { createSourceFileCache, lineOf } from "./guard-ast.mjs";
 import { runSyntaxRules } from "./guard-syntax-rules.mjs";
 
@@ -542,10 +576,10 @@ async function scanRepo(state, sourceFileCache, inlineFactTypes) {
 
 const BROWSER_ENTRIES = [
   "packages/eve/src/client/index.ts",
-  "packages/eve/src/react/index.ts",
-  "packages/eve/src/vue/index.ts",
-  "packages/eve/src/svelte/index.ts",
-  "packages/eve/src/solid/index.ts",
+  "packages/eve/src/public/react/index.ts",
+  "packages/eve/src/public/vue/index.ts",
+  "packages/eve/src/public/svelte/index.ts",
+  "packages/eve/src/public/solid/index.ts",
   "packages/eve/src/public/events/index.ts",
   "packages/eve/src/backcompat/v26/legacy-events.ts",
 ];
@@ -939,6 +973,39 @@ async function checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames
   return violations;
 }
 
+// ---------- Rule 85: apps/package-artifacts declares all publishable packages ----------
+
+/** @returns {Promise<Violation[]>} */
+async function checkRule85PackageArtifactsDependencies() {
+  const packagesRoot = join(REPO_ROOT, "packages");
+  const entries = await readdir(packagesRoot, { withFileTypes: true });
+  const packageJsons = (
+    await Promise.all(
+      entries
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => readJsonIfExists(join(packagesRoot, entry.name, "package.json"))),
+    )
+  ).filter(Boolean);
+
+  const artifactsManifest = await readJsonIfExists(
+    join(REPO_ROOT, "apps/package-artifacts/package.json"),
+  );
+  const devDependencies = artifactsManifest?.devDependencies ?? {};
+  /** @type {Violation[]} */
+  const violations = [];
+
+  for (const { name } of publishablePackages(packageJsons)) {
+    if (devDependencies[name] === "workspace:*") continue;
+    violations.push({
+      rule: 86,
+      file: "apps/package-artifacts/package.json",
+      message: `missing \`"${name}": "workspace:*"\` in \`devDependencies\`. \`eve-pkg\` uses Vercel affected-project deployments, so every publishable package under \`packages/\` must be declared here or changes to it will skip \`pkg.eve.dev\` builds.`,
+    });
+  }
+
+  return violations;
+}
+
 /**
  * @param {string[]} packageDirs
  * @returns {Promise<Set<string>>}
@@ -1019,6 +1086,227 @@ function printViolations(violations) {
   }
 }
 
+function collectPackageExportTargets(value, out) {
+  if (typeof value === "string") {
+    const distMatch = /^\.\/dist\/src\/(.+)\.(?:d\.ts|js)$/.exec(value);
+    if (distMatch !== null) out.add(`${distMatch[1]}.ts`);
+    const srcMatch = /^\.\/src\/(.+\.ts)$/.exec(value);
+    if (srcMatch !== null) out.add(srcMatch[1]);
+    return;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) {
+      collectPackageExportTargets(child, out);
+    }
+  }
+}
+
+/**
+ * Rule 93 — Packaging & CI integrity checks.
+ *
+ * @param {Set<string>} unexportedPublicAllowlist
+ * @param {string} [repoRoot]
+ * @returns {Promise<Violation[]>}
+ */
+export async function checkRule93PackagingAndCiIntegrity(
+  unexportedPublicAllowlist = new Set(),
+  repoRoot = REPO_ROOT,
+) {
+  /** @type {Violation[]} */
+  const violations = [];
+  const eveDir = join(repoRoot, "packages/eve");
+  const eveSrcDir = join(eveDir, "src");
+  const [pkgRaw, tsconfigRaw, rolldownRaw, bundleAnalysisRaw, ciRaw] = await Promise.all([
+    readFile(join(eveDir, "package.json"), "utf8"),
+    readFile(join(eveDir, "tsconfig.build.json"), "utf8"),
+    readFile(join(eveDir, "scripts/build-rolldown.mjs"), "utf8"),
+    readFile(join(repoRoot, ".github/workflows/bundle-analysis.yml"), "utf8"),
+    readFile(join(repoRoot, ".github/workflows/ci.yml"), "utf8"),
+  ]);
+
+  const pkg = JSON.parse(pkgRaw);
+  /** @type {Set<string>} */
+  const exportedTargets = new Set();
+  collectPackageExportTargets(pkg.exports ?? {}, exportedTargets);
+
+  // Follow direct re-exports from exported entries inside `src/index.ts` and `src/public/**`
+  // so barrel sub-modules re-exported by a public entry count as reachable from `exports`.
+  const reexportRe = /from\s+["'](#public\/[^"']+\.js|\.\/[^"']+\.js)["']/g;
+  const queue = [...exportedTargets].filter(
+    (rel) => rel === "index.ts" || rel.startsWith("public/"),
+  );
+  const visited = new Set(queue);
+  while (queue.length > 0) {
+    const rel = queue.pop();
+    if (rel === undefined) continue;
+    let content;
+    try {
+      content = await readFile(join(eveSrcDir, rel), "utf8");
+    } catch {
+      continue;
+    }
+    for (const match of content.matchAll(reexportRe)) {
+      const spec = match[1];
+      const resolved = spec.startsWith("#")
+        ? spec.slice(1).replace(/\.js$/, ".ts")
+        : toPosix(join(dirname(rel), spec)).replace(/\.js$/, ".ts");
+      exportedTargets.add(resolved);
+      if (!visited.has(resolved) && resolved.startsWith("public/")) {
+        visited.add(resolved);
+        queue.push(resolved);
+      }
+    }
+  }
+
+  for await (const entry of glob("**/*.ts", { cwd: join(eveSrcDir, "public") })) {
+    const posixRel = `public/${toPosix(entry)}`;
+    if (posixRel.endsWith(".test.ts") || posixRel.endsWith(".d.ts")) continue;
+    const repoRel = `packages/eve/src/${posixRel}`;
+    if (!exportedTargets.has(posixRel) && !unexportedPublicAllowlist.has(repoRel)) {
+      violations.push({
+        rule: 93,
+        file: repoRel,
+        message:
+          "public entry file is not referenced by any target in `packages/eve/package.json#exports`. Export it in `package.json#exports`, re-export it from an exported `public/` barrel, or remove the orphan file.",
+      });
+    }
+  }
+
+  const tsconfig = JSON.parse(tsconfigRaw);
+  const excludes = Array.isArray(tsconfig.exclude) ? tsconfig.exclude : [];
+  for (const requiredExclude of ["src/testing/**/*.ts", "src/**/*.fixtures.ts"]) {
+    if (!excludes.includes(requiredExclude)) {
+      violations.push({
+        rule: 93,
+        file: "packages/eve/tsconfig.build.json",
+        message: `missing required build exclude "${requiredExclude}" in packages/eve/tsconfig.build.json.`,
+      });
+    }
+  }
+  if (!/EXCLUDED_DIRECTORIES\s*=\s*new Set\(\[[^\]]*["']testing["']/.test(rolldownRaw)) {
+    violations.push({
+      rule: 93,
+      file: "packages/eve/scripts/build-rolldown.mjs",
+      message: 'must keep "testing" in EXCLUDED_DIRECTORIES so test helpers never ship in dist.',
+    });
+  }
+  if (!rolldownRaw.includes("/\\.fixtures\\.ts$/")) {
+    violations.push({
+      rule: 93,
+      file: "packages/eve/scripts/build-rolldown.mjs",
+      message: "must keep /\\.fixtures\\.ts$/ excluded so fixture files never ship in dist.",
+    });
+  }
+
+  const extEntries =
+    repoRoot === REPO_ROOT
+      ? builtInExtensions
+      : Object.entries(pkg.eve?.builtInExtensions ?? {})
+          .filter(([, { dist }]) => !dist.startsWith("./dist/src/self-modification/"))
+          .map(([subpath, { dist }]) => {
+            const name = subpath.split("/").at(-1);
+            return {
+              name,
+              source: join(repoRoot, "packages", `eve-${name}`, "extension"),
+              target: join(eveDir, dist.replace(/^\.\/dist\//u, "")),
+            };
+          });
+
+  const bundleAnalysisYaml = /** @type {Record<string, any> | null} */ (
+    loadYaml(bundleAnalysisRaw)
+  );
+  const ciYaml = /** @type {Record<string, any> | null} */ (loadYaml(ciRaw));
+  const bundlePathGroups = [
+    ["on.push.paths", bundleAnalysisYaml?.on?.push?.paths],
+    ["on.pull_request.paths", bundleAnalysisYaml?.on?.pull_request?.paths],
+  ];
+  /** @type {{ label: string; key: string; paths: Set<string> }[]} */
+  const ciCompiledCacheSteps = [];
+  for (const [jobName, job] of Object.entries(ciYaml?.jobs ?? {})) {
+    for (const step of job?.steps ?? []) {
+      const uses = typeof step?.uses === "string" ? step.uses : "";
+      const rawPath = typeof step?.with?.path === "string" ? step.with.path : "";
+      if (!uses.startsWith("actions/cache") || !rawPath.includes(".generated/compiled")) continue;
+      const label = `${jobName} / ${step?.name ?? uses}`;
+      const paths = new Set(
+        rawPath
+          .split(/\r?\n/u)
+          .map((line) => line.trim())
+          .filter(Boolean),
+      );
+      ciCompiledCacheSteps.push({
+        label,
+        key: typeof step?.with?.key === "string" ? step.with.key : "",
+        paths,
+      });
+    }
+  }
+  const ciHashCacheSteps = ciCompiledCacheSteps.filter((step) => step.key.includes("hashFiles("));
+
+  if (extEntries.length > 0 && ciCompiledCacheSteps.length === 0) {
+    violations.push({
+      rule: 93,
+      file: ".github/workflows/ci.yml",
+      message: "missing compiled eve assets cache step covering built-in extensions.",
+    });
+  }
+  if (extEntries.length > 0 && ciHashCacheSteps.length === 0) {
+    violations.push({
+      rule: 93,
+      file: ".github/workflows/ci.yml",
+      message: "missing compiled eve assets cache key hashing built-in extension sources.",
+    });
+  }
+
+  for (const ext of extEntries) {
+    const pkgGlob = `packages/eve-${ext.name}/extension/**`;
+    const targetRel = toPosix(relative(repoRoot, ext.target));
+    for (const [groupLabel, paths] of bundlePathGroups) {
+      if (!Array.isArray(paths) || !paths.includes(pkgGlob)) {
+        violations.push({
+          rule: 93,
+          file: ".github/workflows/bundle-analysis.yml",
+          message: `missing built-in extension path "${pkgGlob}" in ${groupLabel} derived from packages/eve/package.json#eve.builtInExtensions.`,
+        });
+      }
+    }
+    for (const step of ciHashCacheSteps) {
+      if (!step.key.includes(pkgGlob)) {
+        violations.push({
+          rule: 93,
+          file: ".github/workflows/ci.yml",
+          message: `cache step "${step.label}" is missing built-in extension hash input "${pkgGlob}" derived from packages/eve/package.json#eve.builtInExtensions.`,
+        });
+      }
+    }
+    for (const step of ciCompiledCacheSteps) {
+      if (!step.paths.has(targetRel)) {
+        violations.push({
+          rule: 93,
+          file: ".github/workflows/ci.yml",
+          message: `cache step "${step.label}" is missing built-in extension cache path "${targetRel}" derived from packages/eve/package.json#eve.builtInExtensions.`,
+        });
+      }
+    }
+  }
+
+  for (const [wfFile, wfContent] of [
+    [".github/workflows/ci.yml", ciRaw],
+    [".github/workflows/bundle-analysis.yml", bundleAnalysisRaw],
+  ]) {
+    if (wfContent.includes("src/extensions/computer-use/extension")) {
+      violations.push({
+        rule: 93,
+        file: wfFile,
+        message:
+          'references nonexistent cache path "src/extensions/computer-use/extension"; computer-use syncs to "packages/eve/src/computer-use/extension".',
+      });
+    }
+  }
+
+  return violations;
+}
+
 /**
  * @param {Map<string, number>} current
  * @param {Record<string, number>} baseline
@@ -1073,6 +1361,20 @@ async function main() {
     rule45Allowlist: new Set(baseline.rule45_providedToolPrivateImportAllowlist),
     rule51: { current: /** @type {Map<string, number>} */ (new Map()), violations },
     rule59Allowlist: new Set(baseline.rule59_nitroVirtualIdAllowlist),
+    rule66: {
+      baseline: baseline.rule66_workflowStepImportsByFile ?? {},
+      current: /** @type {Map<string, number>} */ (new Map()),
+    },
+    rule90: {
+      internalBaseline: baseline.rule90_internalInboundByDomain ?? {},
+      internalInboundByDomain: /** @type {Map<string, number>} */ (new Map()),
+      tuiBaseline: baseline.rule90_tuiOutboundByFile ?? {},
+      tuiOutboundByFile: /** @type {Map<string, number>} */ (new Map()),
+    },
+    rule91: {
+      baseline: baseline.rule91_workflowDeepImportsByFile ?? {},
+      workflowDeepImportsByFile: /** @type {Map<string, number>} */ (new Map()),
+    },
     symlinks: /** @type {string[]} */ ([]),
   };
 
@@ -1141,6 +1443,49 @@ async function main() {
     });
   }
 
+  // Rule 66 step-body baseline ratchet
+  for (const { file, was, now } of diffCounts(state.rule66.current, state.rule66.baseline)) {
+    violations.push({
+      rule: 66,
+      file,
+      message: `has ${now} \`#hosts/workflow/*\` import${now === 1 ? "" : "s"} in a host-neutral/local file (baseline: ${was}). Route Workflow access through host ports rather than adding new \`#hosts/workflow/*\` imports.`,
+    });
+  }
+
+  // Rule 90 shrink-only ratchets (#internal/* inbound by domain & cli/dev/tui outbound)
+  for (const { file, was, now } of diffCounts(
+    state.rule90.internalInboundByDomain,
+    state.rule90.internalBaseline,
+  )) {
+    violations.push({
+      rule: 90,
+      file,
+      message: `domain has ${now} production file${now === 1 ? "" : "s"} importing \`#internal/*\` (baseline: ${was}). Avoid adding new dependencies on \`packages/eve/src/internal/\`; move shared contracts to their owning domain.`,
+    });
+  }
+  for (const { file, was, now } of diffCounts(
+    state.rule90.tuiOutboundByFile,
+    state.rule90.tuiBaseline,
+  )) {
+    violations.push({
+      rule: 90,
+      file,
+      message: `TUI module has ${now} \`#setup/flows/*\` / \`#internal/*\` import${now === 1 ? "" : "s"} (baseline: ${was}). Keep \`cli/dev/tui/\` isolated behind CLI/controller seams.`,
+    });
+  }
+
+  // Rule 91 shrink-only ratchet (deep non-root #hosts/workflow/<subdir>/* imports)
+  for (const { file, was, now } of diffCounts(
+    state.rule91.workflowDeepImportsByFile,
+    state.rule91.baseline,
+  )) {
+    violations.push({
+      rule: 91,
+      file,
+      message: `has ${now} deep \`#hosts/workflow/<subdir>/*\` import${now === 1 ? "" : "s"} outside \`hosts/workflow/\` (baseline: ${was}). Route external callers through \`hosts/workflow/\` root facade barrels instead.`,
+    });
+  }
+
   const workspacePackageNames = await readWorkspacePackageNames(workspacePackageDirs);
   const [
     rule29,
@@ -1150,6 +1495,8 @@ async function main() {
     rule38,
     rule65,
     rule69,
+    rule85,
+    rule93,
     publicExportIssues,
     commentIssues,
   ] = await Promise.all([
@@ -1160,6 +1507,8 @@ async function main() {
     checkRule38NoNestedEveBuild(workspacePackageDirs),
     checkRule65(sourceFileCache),
     checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames),
+    checkRule85PackageArtifactsDependencies(),
+    checkRule93PackagingAndCiIntegrity(new Set(baseline.rule93_unexportedPublicFiles ?? [])),
     publicExportsPromise,
     commentsPromise,
   ]);
@@ -1172,6 +1521,8 @@ async function main() {
     ...rule38,
     ...rule65,
     ...rule69,
+    ...rule85,
+    ...rule93,
     ...commentIssues,
   );
 
@@ -1194,4 +1545,16 @@ async function main() {
   process.exit(1);
 }
 
-await main();
+function isDirectMainEntry() {
+  if (process.argv[1] === undefined) return false;
+  const selfPath = fileURLToPath(import.meta.url);
+  try {
+    return realpathSync(resolve(process.argv[1])) === realpathSync(selfPath);
+  } catch {
+    return resolve(process.argv[1]) === selfPath;
+  }
+}
+
+if (isDirectMainEntry()) {
+  await main();
+}

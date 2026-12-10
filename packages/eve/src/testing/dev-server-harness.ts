@@ -12,6 +12,8 @@ import {
 } from "#protocol/routes.js";
 import type { AgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
 
+export const DEV_SERVER_SCENARIO_TIMEOUT_MS = 360_000;
+
 export interface RunningEveDev {
   crash(): Promise<void>;
   readonly stderr: () => string;

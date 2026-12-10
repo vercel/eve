@@ -201,7 +201,8 @@ test("readTraces reads a trace too large to return whole by turn", async () => {
     return Response.json({ code: "trace_too_large" }, { status: 413 });
   });
   const c = config({ telemetry: { traces: { maxRuns: 1, concurrency: 1 } } });
-  const insights = await readTraces(c, [run("big")], { from: 1, to: 2 }, request);
+  const day = { from: Date.parse("2026-12-05") / 1000, to: Date.parse("2026-12-06") / 1000 };
+  const insights = await readTraces(c, [run("big")], day, request);
   assert.equal(insights.coverage.read, 1);
   assert.equal(insights.coverage.failed, 0);
   assert.equal(insights.turns.total, 2);
@@ -234,4 +235,25 @@ test("readTraces retries a rate-limited or unavailable trace read once", async (
   assert.deepEqual(Object.fromEntries(attempts), { busy: 2, down: 2 });
   assert.equal(insights.coverage.read, 1);
   assert.deepEqual(insights.coverage.reasons, ["1× HTTP 503"]);
+});
+
+test("trace aggregation counts only turns that started inside the window", () => {
+  const accumulator = new TraceAccumulator({
+    from: Date.parse("2026-12-05T00:00:00.000Z") / 1000,
+    to: Date.parse("2026-12-05T01:00:00.000Z") / 1000,
+  });
+  const before = { ...failingTurn, id: "before", startedAt: "2026-12-04T23:59:59.000Z" };
+  const inside = { ...failingTurn, id: "inside", startedAt: "2026-12-05T00:30:00.000Z" };
+  const after = { ...failingTurn, id: "after", startedAt: "2026-12-05T01:00:00.000Z" };
+  assert.equal(accumulator.addRun(run("one"), trace([before, inside, after])), "read");
+  const insights = accumulator.insights(
+    { from: 1, to: 2 },
+    { runs: 1, requested: 1, unavailable: 0, failed: 0, truncated: false, reasons: [] },
+  );
+  assert.equal(insights.coverage.read, 1);
+  assert.equal(insights.turns.total, 1);
+  assert.deepEqual(insights.tools.find((tool) => tool.name === "git__gh")!.statuses, {
+    failed: 1,
+    completed: 1,
+  });
 });

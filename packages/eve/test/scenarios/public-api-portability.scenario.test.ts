@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import { beforeAll, describe, it } from "vitest";
 
-import type { ScenarioAppDescriptor } from "../../src/testing/scenario-app.js";
+import type { ScenarioAppDescriptor } from "#testing/scenario-app.js";
 import {
   EVE_ROUTE_PORTABILITY_DESCRIPTOR,
   DISCORD_ROUTE_PORTABILITY_DESCRIPTOR,
@@ -15,8 +15,8 @@ import {
   TEAMS_ROUTE_PORTABILITY_DESCRIPTOR,
   TELEGRAM_ROUTE_PORTABILITY_DESCRIPTOR,
   TWILIO_ROUTE_PORTABILITY_DESCRIPTOR,
-} from "../../src/testing/scenario-apps/index.js";
-import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
+} from "#testing/scenario-apps/index.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const runFile = promisify(execFile);
 const createScratchDirectory = useTemporaryDirectories();
@@ -199,7 +199,7 @@ export default defineMemory({
   {
     descriptor: GITHUB_ROUTE_PORTABILITY_DESCRIPTOR,
     include: ["src/public/channels/github/index.ts", "src/definitions/authoring/channel.ts"],
-    name: "lets tsc typecheck a default-exported githubChannel without extra annotations",
+    name: "lets tsc typecheck a default-exported githubChannel and callGitHubApi without extra annotations",
     packageExports: {
       "./channels/github": {
         types: "./dist/src/public/channels/github/index.d.ts",

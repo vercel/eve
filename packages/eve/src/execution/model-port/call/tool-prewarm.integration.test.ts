@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SandboxKey, SessionKey, SteeredByKey } from "#context/keys.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
 import {
   createToolExecuteWithAuth,
   createToolPrewarmWithAuth,
@@ -17,7 +17,7 @@ import type { HarnessSession } from "#harness/types.js";
 import { createTestKernel } from "#testing/kernel.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
-import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type {
   ConnectionClient,

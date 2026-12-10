@@ -5,7 +5,7 @@ import type {
   MessageTextPart,
 } from "#shared/message-content.js";
 
-import { readLimitedBytes } from "#internal/attachments/limited-read.js";
+import { readLimitedBytes } from "#attachments/limited-read.js";
 import type { LinearFetch } from "#channels/linear/api.js";
 import { resolveLinearAccessToken, type LinearChannelCredentials } from "#channels/linear/auth.js";
 import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";

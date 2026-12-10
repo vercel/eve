@@ -5,7 +5,7 @@ import {
   extractCodexAccountLabelFromToken,
   readCodexJwtExpirationMs,
 } from "./auth.js";
-import { createUnsignedJwt } from "#testing/unsigned-jwt.js";
+import { createUnsignedJwt } from "#testing/auth-oidc/unsigned-jwt.js";
 
 describe("Codex token metadata", () => {
   it("reads JWT expiry without exposing token contents", () => {

@@ -39,7 +39,7 @@ import type {
   SlackEventContext,
   SlackInboundMessageContext,
   SlackMentionResult,
-} from "#channels/slack/slackChannel.js";
+} from "#channels/slack/types.js";
 import {
   clearStatus,
   hideStatus,

@@ -5,10 +5,7 @@ import type {
   SessionTimeoutHookPayload,
 } from "#channel/types.js";
 import { coalesceDeliverPayloads } from "#execution/deliver-payloads.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import {
   assertRunnableSessionOwner,
   DIRECT_REPLY_UNSUPPORTED_MESSAGE,

@@ -11,7 +11,7 @@ import type {
   AgentToolSpec,
 } from "#compiler/agent-graph/spec.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
-import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import { isDynamicSentinel, type DynamicSentinel } from "#dynamic/definition.js";
 import type { DynamicSubagentResult } from "#definitions/authoring/agent.js";
 import type {

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
-import type { AgentSourceOwner } from "#compiler/source-graph.js";
+import type { AgentSourceOwner } from "#shared/agent-source.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";

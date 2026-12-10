@@ -159,13 +159,6 @@ export function parseSlackEventEnvelope(body: string): SlackEventEnvelope | null
   return envelope as SlackEventEnvelope;
 }
 
-export function parseAppMentionEvent(envelope: SlackEventCallback): SlackMessage | null {
-  if (envelope.type !== "event_callback") return null;
-  const event = envelope.event;
-  if (!event || event.type !== "app_mention") return null;
-  return buildSlackMessage(event as SlackAppMentionEvent, envelope);
-}
-
 export function slackEventBotUserId(envelope: SlackEventCallback): string | undefined {
   const authorization = envelope.authorizations?.find(
     (entry) => entry.is_bot === true && typeof entry.user_id === "string",
@@ -267,23 +260,6 @@ const POSTED_MESSAGE_SUBTYPES: ReadonlySet<string> = new Set([
 
 function isPostedMessageSubtype(subtype: string | undefined): boolean {
   return subtype === undefined || subtype === "" || POSTED_MESSAGE_SUBTYPES.has(subtype);
-}
-
-export function parseDirectMessageEvent(envelope: SlackEventCallback): SlackMessage | null {
-  if (envelope.type !== "event_callback") return null;
-  const event = envelope.event;
-  if (!event || event.type !== "message") return null;
-
-  const message = event as SlackMessageEvent;
-  if (message.channel_type !== "im") return null;
-  if (!isHumanMessage(message)) return null;
-
-  return buildSlackMessage(message, envelope);
-}
-
-function isHumanMessage(message: SlackMessageEvent): boolean {
-  if (!isPostedMessageSubtype(message.subtype)) return false;
-  return !(typeof message.bot_id === "string" && message.bot_id.length > 0);
 }
 
 export function slackMessageFromWebhookPayload(

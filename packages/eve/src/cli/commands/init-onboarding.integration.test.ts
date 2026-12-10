@@ -4,8 +4,8 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MockScreen, MockUserInput } from "#cli/dev/tui/test/mock-terminal.js";
-import { LiveRegion } from "#setup/cli/live-region.js";
+import { MockScreen, MockUserInput } from "#testing/tui/mock-terminal.js";
+import { LiveRegion } from "#shared/live-region.js";
 import type * as Startup from "#cli/dev/tui/startup.js";
 import type * as StartupOnboarding from "#cli/dev/tui/startup-onboarding.js";
 

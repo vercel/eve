@@ -1,9 +1,9 @@
 import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
 import type { ChannelOnEvent, ChannelOnSubscribe } from "#shared/channel-subscriptions.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { SessionHistoryMessage } from "#internal/session-history.js";
 import type { ChannelContext } from "#shared/channel-context.js";
-import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
+import type { ChannelInboundResult } from "#channel/inbound-result.js";
+import type { TurnPolicy } from "#channel/types.js";
 import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
 
 import { createLogger, logError } from "#context/logging.js";
@@ -113,21 +113,7 @@ export interface GitHubEventContext extends GitHubChannelContext, ChannelContinu
  * dispatching; return `{ auth }` to dispatch. Optional `context` strings are
  * added as `role: "user"` messages before the dispatched turn.
  */
-export type GitHubInboundResult = {
-  readonly auth: SessionAuthContext | null;
-  readonly context?: readonly string[];
-  /** Prior conversation added as user and assistant turns before this message. */
-  readonly history?: readonly SessionHistoryMessage[];
-  /** Overrides the workflow run title without changing the message sent to the model. */
-  readonly title?: string;
-  /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
-  readonly turnPolicy?: TurnPolicy;
-} | null;
-
-/**
- * Return type of GitHub inbound hooks: a {@link GitHubInboundResult} or a
- * promise for one.
- */
+export type GitHubInboundResult = ChannelInboundResult;
 
 type GitHubEventHandler<T extends SessionEvent["type"]> = (
   event: ChannelEventOf<T>,

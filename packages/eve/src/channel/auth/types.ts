@@ -3,7 +3,7 @@ import type {
   RuntimeSessionAuthContext,
   RuntimeSessionAuthenticator,
   RuntimeSessionPrincipalType,
-} from "#shared/session-auth.js";
+} from "#channel/auth/session-auth.js";
 
 export type RouteAuthAttributes = RuntimeSessionAuthAttributes;
 

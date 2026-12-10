@@ -5,7 +5,8 @@
       "tags": ["ci"]
     },
     "test:integration": {
-      "dependsOn": ["eve#build"]
+      "dependsOn": ["eve#build"],
+      "tags": ["$TURBO_EXTENDS$", "ci:cpus:4"]
     },
     "typecheck": {
       "dependsOn": ["eve#build"]

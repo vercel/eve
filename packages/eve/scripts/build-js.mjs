@@ -26,6 +26,7 @@ const errors = results
   .map((result) => result.reason);
 if (errors.length > 0) throw new AggregateError(errors, "Failed to build eve.");
 await copyRuntimeAssets();
+await run(["./scripts/stamp-version-tokens.mjs"]);
 
 async function run(args) {
   await new Promise((resolve, reject) => {

@@ -19,6 +19,13 @@ inputs:
       workspace.
     required: false
     default: ""
+  save-cache:
+    description: >-
+      Whether a main-branch cache miss should save the store cache. Set to
+      "false" on sibling shards that share a cache-key so only one shard
+      uploads on main.
+    required: false
+    default: "true"
 
 runs:
   using: "composite"
@@ -56,7 +63,7 @@ runs:
     # Saved right after the install, so each job's store holds the packages it
     # installed and nothing else alongside the verified lockfile verdict.
     - name: Save this job's pnpm store and lockfile verdict
-      if: github.ref == 'refs/heads/main' && steps.store-cache.outputs.cache-hit != 'true'
+      if: inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.store-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |

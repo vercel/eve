@@ -55,6 +55,8 @@ function uiPart(part: EveMessagePart): UIMessage["parts"][number] | undefined {
         url: part.url ?? "",
         filename: part.filename,
       };
+    default:
+      return undefined;
   }
 }
 

@@ -5,9 +5,9 @@ import { describe, expect, it } from "vitest";
 
 import { createCoreAgent, type CoreAgentInput } from "#embed/core-agent.js";
 import { createCoreSession, type CoreSessionOptions } from "#embed/core-session.js";
-import { catalogLayer } from "#definitions/catalog.js";
+import { catalogLayer } from "#compiler/stack/catalog.js";
 import { codeModeContinuationDriver } from "#execution/code-mode/continuation-driver.js";
-import type { ContinuationDriver } from "#execution/continuation-driver.js";
+import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { readSessionEventStream } from "#execution/session-event-stream.js";

@@ -1,4 +1,5 @@
-import type { Principal } from "#protocol/session-events/envelope.js";
+import type { JsonValue, Principal } from "#protocol/session-events/envelope.js";
+import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { ToolExecutionOptions } from "ai";
 import type { HistoryMessage as ModelMessage } from "#shared/history-message.js";
 import type {
@@ -232,6 +233,11 @@ export type ToolContext = SessionContext & {
    * person approved it; absent for calls that needed no approval.
    */
   readonly approval?: ApprovedCall;
+  /**
+   * Streams an app-defined custom data event onto the session stream, scoped to the active turn.
+   * Pass `{ id }` to reconcile updates in place, or `{ scope: "session" }` for session-level data.
+   */
+  emitData(kind: string, value: JsonValue, options?: EmitDataOptions): void;
 };
 
 /**

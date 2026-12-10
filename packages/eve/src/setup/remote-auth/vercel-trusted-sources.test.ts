@@ -1,5 +1,5 @@
 import { createFakePrompter } from "#testing/fake-prompter.js";
-import { resolveTestVercelTarget } from "#testing/verified-vercel-target.js";
+import { resolveTestVercelTarget } from "#testing/auth-oidc/verified-vercel-target.js";
 import type { VercelCaptureResult } from "#setup/primitives/index.js";
 import type { Prompter, PrompterValue, SingleSelectOptions } from "#setup/prompter.js";
 import { trustedSourcesToJSON } from "#compiled/@vercel/sdk/index.js";

@@ -8,7 +8,7 @@ import {
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionKey, SteeredByKey, type Session } from "#context/keys.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { DefinitionsStateKey } from "#definitions/cached-slot.js";
 import { completeConnectionSignIn } from "#execution/catalog/connection-auth.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
@@ -21,7 +21,7 @@ import {
   McpToolCatalogCache,
   McpToolCatalogKey,
 } from "#connections/runtime/mcp-tool-catalog-cache.js";
-import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";

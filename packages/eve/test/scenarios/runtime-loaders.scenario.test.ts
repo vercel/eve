@@ -20,7 +20,7 @@ import {
   withRuntimeSession,
 } from "../../src/runtime/sessions/runtime-session.js";
 import type { ResolvedAgent } from "../../src/runtime/types.js";
-import { useTemporaryAppRoots } from "../../src/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
 

@@ -1,0 +1,9 @@
+{
+  "id": "37-connection-callback-token-guard",
+  "invariant": "The OAuth callback route rejects tokens that are not valid sign-in callback tokens before reading the request or resuming any workflow hook.",
+  "file": "packages/eve/src/execution/connections/callback-route.ts",
+  "find": "  if (!isSignInCallbackToken(token)) return callbackNotPending();",
+  "replace": "  if (false && !isSignInCallbackToken(token)) return callbackNotPending();",
+  "test": "src/connections/runtime/callback-route.test.ts",
+  "filter": "answers not pending for a hook authored code named"
+}

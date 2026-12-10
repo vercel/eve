@@ -11,7 +11,7 @@ paths+='|packages/(eve|eve-catalog|tracing)/|packages/(eve-code|eve-git|eve-comp
 paths+='|scripts/sandbox-image-tag\.mjs$|\.github/actions/(pnpm-install|sandbox-image)/|\.github/scripts/(discover-e2e-fixtures\.mjs|e2e-changes\.sh)$'
 paths+="|\\.github/workflows/e2e-$1\\.yml$"
 if [[ "$1" == local ]]; then
-  paths+='|\.github/scripts/run-e2e-local-shard\.mjs$'
+  paths+='|\.github/scripts/run-e2e-local-shard\.mjs$|packages/eve-self-improvement/|apps/docs/registry(\.json|/)'
 elif [[ "$1" == vercel ]]; then
   paths+='|scripts/(build-profile-report\.mjs|workflow-stress-report\.(mjs|test\.mjs))$'
 fi
@@ -20,11 +20,6 @@ fi
 changed=$(git diff --name-only HEAD^1 HEAD)
 if grep -qE "^($paths)" <<< "$changed"; then
   echo "relevant=true" >> "$GITHUB_OUTPUT"
-  # Give concurrency time to cancel the run before its matrix fans out when
-  # a stacked PR receives two events from simultaneous head and base updates.
-  if [[ "${GITHUB_BASE_REF:-main}" != main ]]; then
-    sleep 5
-  fi
 else
   echo "relevant=false" >> "$GITHUB_OUTPUT"
 fi

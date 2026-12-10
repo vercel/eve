@@ -15,9 +15,10 @@ import {
   readJsonSchemaEmitter,
   type SchemaDirection,
   type SchemaResult,
-} from "#tools/schema-emission.js";
+  type ToolSchemaSource,
+} from "#shared/schema-emission.js";
 
-export { serializeOutputSchema } from "#tools/schema-emission.js";
+export { serializeOutputSchema, type ToolSchemaSource } from "#shared/schema-emission.js";
 
 /**
  * eve-owned schema contract for tool input and output schemas: a Standard
@@ -27,8 +28,6 @@ export { serializeOutputSchema } from "#tools/schema-emission.js";
  */
 export type ToolSchema<Input = unknown, Output = Input> = StandardSchemaV1<Input, Output> &
   StandardJSONSchemaV1<Input, Output>;
-
-export type ToolSchemaSource = StandardJSONSchemaV1 | StandardSchemaV1 | Record<string, unknown>;
 
 export function toInputSchema<T extends ToolSchemaSource | null | undefined>(
   source: T,

@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const DEFAULT_SHARD_CONCURRENCY = 3;
+const DEFAULT_SHARD_CONCURRENCY = 5;
 
 function legLabel(leg) {
   const shardSuffix = leg.shard === undefined ? "" : ` [${leg.shard}]`;
@@ -105,7 +105,13 @@ export async function runShardLegs(
         legFailed = true;
       } else {
         for (const step of buildLegEvalCommands(leg, junitDir)) {
-          const exitCode = await invoke(step.command, step.args, { cwd: leg.dir, env: step.env });
+          let exitCode = await invoke(step.command, step.args, { cwd: leg.dir, env: step.env });
+          if (exitCode !== 0 && step.env.EVE_E2E_MODEL !== "mock") {
+            outputChunks.push(
+              `\n[e2e-local] Live-model eval failed (exit ${exitCode}); retrying once (${label})...\n`,
+            );
+            exitCode = await invoke(step.command, step.args, { cwd: leg.dir, env: step.env });
+          }
           if (exitCode !== 0) legFailed = true;
         }
       }
