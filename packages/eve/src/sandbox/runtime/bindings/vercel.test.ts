@@ -1,4 +1,4 @@
-import { cacheRefBytes, readCachedRefBytes } from "#internal/attachments/sandbox-ref-cache.js";
+import { cacheRefBytes, readCachedRefBytes } from "#attachments/sandbox-ref-cache.js";
 import { createConnectionSession } from "#sandbox/runtime/session.js";
 import { executeWriteFileOnSandbox } from "#sandbox/runtime/write-file.js";
 import { bindSandboxAbortSignal } from "#sandbox/runtime/abort-bound-session.js";
