@@ -953,9 +953,27 @@ importers:
         specifier: 2.9.0
         version: 2.9.0
     devDependencies:
+      '@eve/agent-browser':
+        specifier: workspace:*
+        version: link:../../packages/eve-agent-browser
+      '@eve/agent-desktop':
+        specifier: workspace:*
+        version: link:../../packages/eve-agent-desktop
+      '@eve/board':
+        specifier: workspace:*
+        version: link:../../packages/eve-board
+      '@eve/recall':
+        specifier: workspace:*
+        version: link:../../packages/eve-recall
+      '@eve/self-improvement':
+        specifier: workspace:*
+        version: link:../../packages/eve-self-improvement
       '@eve/video':
         specifier: workspace:*
         version: link:../../packages/eve-video
+      '@vercel/agent-runs':
+        specifier: workspace:*
+        version: link:../../packages/tracing
       eve:
         specifier: workspace:*
         version: link:../../packages/eve
