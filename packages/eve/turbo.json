@@ -118,7 +118,6 @@
         "!$TURBO_ROOT$/**/node_modules/**",
         "!$TURBO_ROOT$/**/.turbo/**"
       ],
-      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
       "tags": ["$TURBO_EXTENDS$", "ci:cpus:8"]
     },
     "test:scenario": {

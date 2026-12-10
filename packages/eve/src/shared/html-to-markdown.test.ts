@@ -140,10 +140,9 @@ describe("convertHtmlToMarkdown", () => {
       "<div>" + "<p>x</p>".repeat(200_000),
     ];
     for (const html of inputs) {
-      const started = process.threadCpuUsage();
+      const started = performance.now();
       convertHtmlToMarkdown(html);
-      const { user, system } = process.threadCpuUsage(started);
-      expect(user + system).toBeLessThan(2_000_000);
+      expect(performance.now() - started).toBeLessThan(2_000);
     }
     expect(convertHtmlToMarkdown("<div>".repeat(1_000) + "deep")).toBe("deep");
   }, 30_000);
