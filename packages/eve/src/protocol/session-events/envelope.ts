@@ -12,6 +12,8 @@ export interface CommitLine<TFact = unknown> {
   readonly at: string;
   /** Never empty. A fact may reference an entity an earlier fact in the same line introduced. */
   readonly facts: readonly TFact[];
+  /** Present on lines appended directly to the stream outside a session step. */
+  readonly outOfBand?: true;
 }
 
 /** A preview of a value a later fact completes. Any progress record may be missing. */
@@ -109,9 +111,9 @@ export const MAX_SESSION_LINE_BYTES = 8 * 1024 * 1024;
 export class SessionLineTooLargeError extends Error {
   readonly bytes: number;
 
-  constructor(bytes: number) {
+  constructor(bytes: number, limit: number = MAX_SESSION_LINE_BYTES) {
     super(
-      `Session commit is ${bytes} bytes; the limit is ${MAX_SESSION_LINE_BYTES}. ` +
+      `Session commit is ${bytes} bytes; the limit is ${limit}. ` +
         "A commit cannot be split. Reduce inline content or use a supported value reference.",
     );
     this.name = "SessionLineTooLargeError";

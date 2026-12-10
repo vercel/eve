@@ -1,14 +1,4 @@
 {
-  "compilerOptions": {
-    "target": "ES2023",
-    "module": "esnext",
-    "moduleResolution": "bundler",
-    "allowImportingTsExtensions": true,
-    "rewriteRelativeImportExtensions": true,
-    "types": ["node"],
-    "strict": true,
-    "skipLibCheck": true,
-    "noEmit": true
-  },
+  "extends": "../tsconfig.extension.json",
   "include": ["extension/**/*.ts", "test/**/*.ts"]
 }

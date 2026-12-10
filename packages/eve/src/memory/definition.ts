@@ -26,7 +26,7 @@ import {
   createMemoryScope,
   type NormalizedMemoryRecallMessage,
   validateMemoryRecallResult,
-} from "#shared/memory-state.js";
+} from "#memory/state.js";
 import {
   cachedSlot,
   committed,
@@ -41,7 +41,7 @@ import {
 } from "#definitions/cached-slot.js";
 import { effectiveModelId, type HarnessLayer } from "#definitions/harness/stack.js";
 import { createFrameworkUserMessage } from "#harness/messages.js";
-import { toolsLayer } from "#definitions/tools.js";
+import { toolsLayer } from "#compiler/stack/tools.js";
 import type { MemoryToolsContext } from "#memory/index.js";
 import { isBrandedToolEntry } from "#tools/dynamic.js";
 import { recordMemoryToolStore } from "#instrumentation/tracing/eve/agent-memory-instrumentation.js";
@@ -95,13 +95,17 @@ export function memoryLayer(memory: ResolvedMemoryDefinition): HarnessLayer {
         return { value: recalls.batches.length === 0 ? null : parseJsonValue(recalls) };
       });
       const added = (slotValueOf<Recalls | null | undefined>(kept?.value)?.batches ?? []).flatMap(
-        ({ messages, turnId }) =>
+        ({ delimited, messages, turnId }) =>
           messages.map(({ content, id: itemId }) => ({
             message: createFrameworkUserMessage(
               "memory.load",
-              append && itemId !== undefined
-                ? `Memory record ${memory.slot}/${itemId}. Use only the latest version of this record.\n\n${content}`
-                : content,
+              formatRecalledMemoryMessage({
+                append,
+                content,
+                delimited,
+                itemId,
+                slot: memory.slot,
+              }),
             ),
             turnId,
           })),
@@ -328,6 +332,7 @@ interface RecalledMessage {
 }
 
 interface RecallBatch {
+  readonly delimited?: true;
   readonly turnId: string;
   readonly messages: readonly RecalledMessage[];
 }
@@ -345,12 +350,16 @@ export function accumulate(
   append = false,
 ): Recalls {
   const earlier = previous as Recalls | null;
-  const kept =
+  const matching =
     earlier?.batches !== undefined &&
     earlier.cleared === recalled.cleared &&
     earlier.scope === recalled.scope
-      ? earlier.batches.filter(({ turnId }) => turnId !== recalled.turnId)
+      ? earlier.batches
       : [];
+  const legacyTurn = matching.some(
+    ({ delimited, turnId }) => turnId === recalled.turnId && delimited !== true,
+  );
+  const kept = matching.filter(({ turnId }) => turnId !== recalled.turnId);
   const live = new Map<string, string>();
   for (const batch of kept) {
     for (const message of batch.messages) {
@@ -362,7 +371,13 @@ export function accumulate(
     .map(({ content, itemKey }) =>
       itemKey === undefined ? { content } : { content, id: itemKey },
     );
-  if (added.length > 0) kept.push({ messages: added, turnId: recalled.turnId });
+  if (added.length > 0) {
+    kept.push(
+      legacyTurn
+        ? { messages: added, turnId: recalled.turnId }
+        : { delimited: true, messages: added, turnId: recalled.turnId },
+    );
+  }
   return {
     batches: append ? kept : latestBatches(kept),
     cleared: recalled.cleared,
@@ -384,6 +399,22 @@ function latestBatches(batches: readonly RecallBatch[]): RecallBatch[] {
     if (messages.length > 0) latest.push({ ...batch, messages });
   }
   return latest.reverse();
+}
+
+export function formatRecalledMemoryMessage(input: {
+  readonly append: boolean;
+  readonly content: string;
+  readonly delimited?: boolean | undefined;
+  readonly itemId?: string | undefined;
+  readonly slot: string;
+}): string {
+  const raw =
+    input.append && input.itemId !== undefined
+      ? `Memory record ${input.slot}/${input.itemId}. Use only the latest version of this record.\n\n${input.content}`
+      : input.content;
+  if (!input.delimited) return raw;
+  const body = raw.replaceAll(/<\/recalled_memory/gi, (match) => `<\\/${match.slice(2)}`);
+  return `<recalled_memory slot="${input.slot}">\n${body}\n</recalled_memory>`;
 }
 
 function pruneRecalls(ctx: ContextContainer, id: string): void {

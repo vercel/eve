@@ -105,8 +105,6 @@ export type TwilioInboundResult = {
   turnPolicy?: TurnPolicy;
 } | null;
 
-/** Sync or async {@link TwilioInboundResult}. */
-
 /** Phone-number allow list for inbound Twilio webhook triggers. `"*"` allows every sender. */
 export type TwilioAllowFrom =
   | string

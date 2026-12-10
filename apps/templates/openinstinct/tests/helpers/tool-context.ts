@@ -27,10 +27,13 @@ export function toolContextFor({
         turn: { id: "parent-turn", sequence: 0 },
       }
     : undefined;
-  return {
+  const context = {
     abortSignal,
     callId,
     channel,
+    emitData() {
+      throw new Error("Custom data emission is outside this focused test.");
+    },
     async getSandbox() {
       throw new Error("Sandbox access is outside this focused test.");
     },
@@ -52,4 +55,5 @@ export function toolContextFor({
     },
     toolName,
   };
+  return context;
 }

@@ -8,7 +8,7 @@ import {
   type BuiltinDurableContext,
 } from "#hosts/fenced/durable-tools.js";
 import { resolveCoreHost } from "#context/core-host.js";
-import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
+import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { createScriptedModel } from "#testing/scripted-model.js";

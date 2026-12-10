@@ -5,7 +5,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import {
   finalizeInstrumentationProviders,
   registerInstrumentationProvider,
@@ -17,7 +17,7 @@ import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume
 import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
@@ -96,7 +96,7 @@ async function runTwoTurns(): Promise<readonly Choice[]> {
   const continuationToken = "http:hook-state";
 
   await runtime.run(async () => {
-    const run = await startTestSession("in-process", {
+    const run = await startInProcessTestSession({
       kind: "initial",
       ownerDeploymentId: "dpl_inline",
       input: { message: "Use the first model." },

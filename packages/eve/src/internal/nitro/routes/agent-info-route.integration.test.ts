@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { buildAgentGraph } from "#compiler/build-agent-graph.js";
 import type { AgentNodeSpec } from "#compiler/agent-graph/spec.js";
-import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import type { AgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
 import { dispatchChannelRequest } from "#internal/nitro/routes/channel-dispatch.js";
 import { EVE_INFO_ROUTE_PATH, EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";

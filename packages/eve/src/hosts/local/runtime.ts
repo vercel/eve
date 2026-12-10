@@ -23,6 +23,7 @@ import {
 } from "#execution/hosts.js";
 import { prepareInitialEntry, type SessionRuntimeConfig } from "#execution/initial-entry.js";
 import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
+import { isRunExpired } from "#shared/run-errors.js";
 import {
   activeCommandResult,
   identifyCommand,
@@ -39,13 +40,14 @@ import {
 import {
   logicalSessionInboxToken,
   sessionCommandHookToken,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { bootInitialOwner } from "#execution/session/owner-boot.js";
 import { runPreparedSession, type SessionHost } from "#execution/session/program.js";
 import { turnStepOn } from "#execution/session/turn-step.js";
 import { applyRunMessagesOn } from "#hosts/workflow/tools/apply-run-messages.js";
+import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
 import type { WorkflowToolRunMessageBatch } from "#execution/tools/workflow/messages.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
 import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
@@ -79,6 +81,7 @@ export interface StepHost {
 export interface LocalRuntimeOptions {
   readonly callbackBaseUrl?: string;
   readonly disposeGraceMs?: number;
+  readonly now?: () => number;
   readonly storage?: SessionStorage;
   readonly stepHost?: StepHost;
 }
@@ -118,11 +121,13 @@ export function createLocalRuntime(
   options: LocalRuntimeOptions = {},
 ): LocalRuntime {
   const { stepHost } = options;
+  const now = options.now ?? Date.now;
   const cross = stepHost?.cross ?? (async <T>(value: T) => value);
   const actor = createLocalActor({
     cross,
     disposeGraceMs: options.disposeGraceMs,
     deliveries: stepHost?.deliveries,
+    now,
   });
   const { mailbox, timers } = actor;
   const lines = createStoredLineStore(options.storage ?? createMemoryStorage());
@@ -138,7 +143,7 @@ export function createLocalRuntime(
         },
       ));
     expirations.set(sessionId, expire);
-    timers.schedule(Date.now() + 50, () => void expire().catch(() => {}));
+    timers.schedule(now() + 50, () => void expire().catch(() => {}));
   };
   const toolStubs = createInProcessToolStubs();
   const streams = new Set<string>();
@@ -159,6 +164,21 @@ export function createLocalRuntime(
     command: TCommand,
   ): Promise<SessionCommandResult<TCommand>> => {
     const identified = identifyCommand(command);
+    if (identified.kind === "emit-data") {
+      const owner = mailbox.holder(token);
+      if (owner === undefined) return inactiveCommandResult(identified);
+      let tail = -1;
+      try {
+        tail = await lines.tail(owner);
+      } catch (error) {
+        if (isRunExpired(error)) return inactiveCommandResult(identified);
+      }
+      if (tail >= 0) {
+        return (await lines.appendActive(owner, buildOutOfBandDataLineBytes(identified.data)))
+          ? activeCommandResult(identified, owner)
+          : inactiveCommandResult(identified);
+      }
+    }
     const delivery = await mailbox.deliver(token, identified);
     if (delivery?.kind !== "delivered") return inactiveCommandResult(identified);
     if (identified.kind === "reset") await actor.settled(delivery.owner);

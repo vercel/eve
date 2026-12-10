@@ -14,7 +14,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { createAttachSessionFn, type Session } from "#channel/session.js";
-import { attachRouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
+import { attachRouteSessionCreator } from "#channel/route-context.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ConversationSpace } from "#context/conversation-context.js";
 import { eveChannel } from "#channels/eve.js";
@@ -585,7 +585,7 @@ async function converse(
     const entry = bundle.graph.root.channels.find((candidate) => candidate.name === channelName);
     if (entry?.adapter === undefined) throw new Error(`Expected the ${channelName} adapter.`);
     const { adapter, turnPolicy } = entry;
-    const host = conformanceHost(options.host ?? "workflow", compiledArtifactsSource);
+    const host = await conformanceHost(options.host ?? "in-process", compiledArtifactsSource);
     const sessionRuntime = host.runtime;
     const operations = createChannelOperations({
       adapter,
@@ -789,6 +789,7 @@ async function converse(
       async cancelRunsInWorld() {
         await waitForStepsToFinish(host, [...sessions.values()], wait);
         await Promise.all([...sessions.keys()].map((runId) => host.cancelRunOutsideEve(runId)));
+        await host.settled();
         runsCancelledInWorld = true;
         sessions.clear();
       },

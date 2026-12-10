@@ -1,7 +1,6 @@
 import { decideAfterModel } from "#kernel/after-model.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import { coreAttachments } from "#context/core-host.js";
-import type { ModelMessage, ToolSet, TypedToolCall, TypedToolError } from "ai";
+import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 
 import type { StepResult } from "#harness/types.js";
 import { FINAL_OUTPUT_BESIDE_PENDING_CALLS } from "#harness/final-output.js";
@@ -20,20 +19,21 @@ import {
   hasQueuedTurnInput,
   type SessionStore,
   type StepRuntime,
-} from "#execution/step-session.js";
+} from "#execution/core/step-session.js";
 import { complete, fail } from "#harness/session-machine/transitions.js";
 import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
 import {
   createToolResultMessagePartFromToolError,
   isToolResultError,
+  type ToolCallError,
 } from "#harness/action-result-helpers.js";
 import { parkBatch } from "#execution/hitl/intake.js";
 import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
 } from "#execution/tool-port/tool-call-input-errors.js";
-import { runNextStage } from "#execution/harness-next.js";
+import { runNextStage } from "#execution/core/harness-next.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import { createLogger } from "#context/logging.js";
@@ -42,8 +42,8 @@ const log = createLogger("harness.tool-loop");
 
 function getInvalidToolCallInputErrors(input: {
   readonly toolCalls: readonly TypedToolCall<ToolSet>[];
-}): readonly TypedToolError<ToolSet>[] {
-  const errors: TypedToolError<ToolSet>[] = [];
+}): readonly ToolCallError[] {
+  const errors: ToolCallError[] = [];
 
   for (const toolCall of input.toolCalls) {
     if (toolCall.toolName === REPLY_TOOL_NAME) {
@@ -91,7 +91,7 @@ export async function handleStepResult(
     profile: input.profile,
     providerExecutedOutcomeIds,
   });
-  const responseMessages = await coreAttachments().stageToolResultMedia(
+  const responseMessages = await runtime.hostPorts.attachments.stageToolResultMedia(
     normalizedProviderHistory.messages,
   );
 

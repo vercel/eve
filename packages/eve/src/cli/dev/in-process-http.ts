@@ -23,7 +23,7 @@ import {
   markEveDevHttpServer,
   resolveDevelopmentClientAddress,
   stampDevelopmentClientAddress,
-} from "#internal/nitro/dev-client-address.js";
+} from "#internal/http/dev-client-address.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
 import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import {

@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import { defineConfig } from "vitest/config";
 
-import { SHARED_STATE_USE } from "./test/setup/shared-state-use.js";
+import { SHARED_STATE_USE_FORKS } from "./test/setup/shared-state-use.js";
 import { isWorkflowIntegrationTest } from "./test/setup/workflow-use.js";
 import { workspaceChannelPackages } from "./test/setup/workspace-channel-packages.js";
 
@@ -19,6 +19,8 @@ const fastSharedTests: string[] = [];
 const workflowIsolatedTests: string[] = [];
 const workflowSharedTests: string[] = [];
 
+const ALWAYS_ISOLATED_INTEGRATION = new Set(["src/cli/dev/tui/setup-issues.integration.test.ts"]);
+
 for (const file of globSync(INTEGRATION_TESTS, { cwd: ROOT })
   .map((entry) => entry.replaceAll("\\", "/"))
   .sort()) {
@@ -28,7 +30,7 @@ for (const file of globSync(INTEGRATION_TESTS, { cwd: ROOT })
     if (reason === "") throw new Error(`${file} is marked Linux-only without a reason.`);
     linuxOnlyTests.push(file);
   }
-  const isolated = SHARED_STATE_USE.test(source);
+  const isolated = ALWAYS_ISOLATED_INTEGRATION.has(file) || SHARED_STATE_USE_FORKS.test(source);
   const usesWorkflow = isWorkflowIntegrationTest(file, source);
   if (usesWorkflow) {
     (isolated ? workflowIsolatedTests : workflowSharedTests).push(file);
@@ -61,11 +63,44 @@ const SHARED_SETUP_FILES = [
   "./test/setup/mock-ai-gateway.ts",
 ];
 
+function parseShard(raw: string | undefined): readonly [number, number] | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  const match = /^(\d+)\/(\d+)$/.exec(raw.trim());
+  if (match === null) throw new Error(`Invalid EVE_INTEGRATION_SHARD: ${raw}`);
+  const index = Number(match[1]);
+  const total = Number(match[2]);
+  if (total < 1 || index < 1 || index > total) {
+    throw new Error(`Invalid EVE_INTEGRATION_SHARD: ${raw}`);
+  }
+  return [index - 1, total];
+}
+
+function roundRobinShard(
+  files: readonly string[],
+  shard: readonly [number, number] | undefined,
+): string[] {
+  if (shard === undefined) return [...files];
+  const [slot, total] = shard;
+  return files.filter((_, index) => index % total === slot);
+}
+
+const INTEGRATION_SHARD = parseShard(process.env.EVE_INTEGRATION_SHARD);
+
 const PROJECT_SPECS: ReadonlyArray<readonly [string, string[], boolean, boolean]> = [
-  ["integration-fast-isolated", fastIsolatedTests, true, false],
-  ["integration-fast-shared", fastSharedTests, false, false],
-  ["integration-workflow-isolated", workflowIsolatedTests, true, true],
-  ["integration-workflow-shared", workflowSharedTests, false, true],
+  ["integration-fast-isolated", roundRobinShard(fastIsolatedTests, INTEGRATION_SHARD), true, false],
+  ["integration-fast-shared", roundRobinShard(fastSharedTests, INTEGRATION_SHARD), false, false],
+  [
+    "integration-workflow-isolated",
+    roundRobinShard(workflowIsolatedTests, INTEGRATION_SHARD),
+    true,
+    true,
+  ],
+  [
+    "integration-workflow-shared",
+    roundRobinShard(workflowSharedTests, INTEGRATION_SHARD),
+    false,
+    true,
+  ],
 ];
 
 export default defineConfig({
@@ -85,6 +120,8 @@ export default defineConfig({
   test: {
     env: { EVE_CHECK_SESSION_EVENTS: "1" },
     environment: "node",
+    globalSetup: ["./test/setup/sandbox-image.ts"],
+    maxWorkers: 4,
     server: {
       deps: {
         inline: [/@beeper\/chat-adapter-matrix/u],

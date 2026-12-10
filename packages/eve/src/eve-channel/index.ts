@@ -15,7 +15,7 @@ import {
   readAgentInfoRouteResponse,
   readRemoteAgentStreamHeadersResolver,
   readRouteSessionCreator,
-} from "#internal/nitro/routes/channel-route-context.js";
+} from "#channel/route-context.js";
 import { EVE_SESSION_ID_HEADER } from "#protocol/session-http.js";
 import {
   AGENT_INFO_FORBIDDEN_CODE,

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { stepMetadataWorkflow } from "#testing/step-metadata-workflow.js";
+import { stepMetadataWorkflow } from "#testing/workflow-fixtures/step-metadata-workflow.js";
 import { start } from "#hosts/workflow/runtime/runtime.js";
 
 it("getStepMetadata from eve/workflow reads each attempt of a retried step under one stepId", async () => {

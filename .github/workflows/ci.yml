@@ -1,4 +1,5 @@
 name: CI
+run-name: "${{ github.event_name == 'pull_request' && format('PR #{0} [base:{1}] {2}', github.event.pull_request.number, github.event.pull_request.base.sha, github.event.pull_request.title) || format('{0} ({1})', github.workflow, github.ref_name) }}"
 
 on:
   workflow_dispatch:
@@ -7,10 +8,6 @@ on:
   pull_request:
     branches: [main]
 
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions:
   contents: read
 
@@ -18,58 +15,152 @@ permissions:
 # integration tier, the framework build tests, the template checks, the TUI
 # smoke tests, the Postgres world suite, and the repository checks from the
 # `ci` tags in turbo.json. The jobs here run what
-# Vercel CI does not. test-scenario installs everything and shares
-# setup-node's pnpm cache. Every other job installs only the workspace packages
-# its commands read, each under its own pnpm store cache key. See
+# Vercel CI does not. Every job installs only the workspace packages its
+# commands read, each under its own pnpm store cache key. See
 # .github/actions/pnpm-install.
-# The pnpm store, lockfile verdict, and browser caches are restored on every run
-# and saved only on main, so pull requests don't fill the repository's cache.
+# The pnpm store, lockfile verdict, compiled vendor, and browser caches are
+# restored on every run and saved only on main, so pull requests don't fill the
+# repository's cache.
 
 jobs:
+  gate:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/pr-run-gate.yml
+    permissions:
+      contents: read
+      actions: write
+    with:
+      workflow-file: ci.yml
+
   test-integration-shard:
     name: test-integration (windows-latest, ${{ matrix.shard }})
+    needs: [gate]
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/2, 2/2, packages]
+        shard: [wf, 1/4, 2/4, 3/4, 4/4, packages-1, packages-2]
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          git init -q .
+          git config --local gc.auto 0
+          git remote add origin "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git"
+          $basic = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:GH_TOKEN"))
+          $hdr = "http.$env:GITHUB_SERVER_URL/.extraheader=AUTHORIZATION: basic $basic"
+          try {
+            git -c $hdr -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 origin "+${env:GITHUB_SHA}:refs/remotes/origin/target"
+            if ($LASTEXITCODE -ne 0) {
+              git -c $hdr -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 origin "+${env:GITHUB_REF}:refs/remotes/origin/target"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } finally {
+            $basic = $null
+            $hdr = $null
+          }
+          git checkout --force --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Setup pnpm
         uses: ./.github/actions/setup-pnpm
 
       - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version-file: .nvmrc
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $nodeVersion = (Get-Content -Raw .nvmrc).Trim().TrimStart("v")
+          $cachedDir = if ($env:AGENT_TOOLSDIRECTORY) { Join-Path $env:AGENT_TOOLSDIRECTORY "node\$nodeVersion\x64" } else { "" }
+          if ($cachedDir -and (Test-Path (Join-Path $cachedDir "node.exe"))) {
+            Add-Content $env:GITHUB_PATH $cachedDir
+            exit 0
+          }
+          $archiveName = "node-v$nodeVersion-win-x64.zip"
+          $baseUrl = "https://nodejs.org/dist/v$nodeVersion"
+          $zipPath = Join-Path $env:RUNNER_TEMP $archiveName
+          $nodeDir = Join-Path $env:RUNNER_TEMP "node"
+          $client = [System.Net.Http.HttpClient]::new()
+          try {
+            $zipTask = $client.GetByteArrayAsync("$baseUrl/$archiveName")
+            $shaTask = $client.GetStringAsync("$baseUrl/SHASUMS256.txt")
+            [System.Threading.Tasks.Task]::WaitAll(@($zipTask, $shaTask))
+            [System.IO.File]::WriteAllBytes($zipPath, $zipTask.Result)
+            $expected = ($shaTask.Result -split "`n" | Where-Object { $_ -match "\s+\*?$([regex]::Escape($archiveName))\s*$" } | Select-Object -First 1) -split "\s+" | Select-Object -First 1
+          } finally {
+            $client.Dispose()
+          }
+          if (-not $expected) { throw "Could not find SHA-256 for $archiveName in SHASUMS256.txt." }
+          $actual = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected.ToLowerInvariant()) {
+            throw "$archiveName SHA-256 $actual does not match expected $expected."
+          }
+          New-Item -ItemType Directory -Force -Path $nodeDir | Out-Null
+          tar -xf $zipPath -C $nodeDir --strip-components=1
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $nodeDir "node.exe"))) {
+            throw "Failed to extract $archiveName to $nodeDir."
+          }
+          Add-Content $env:GITHUB_PATH $nodeDir
 
-      # The integration tier of every package with one, plus the fixtures and
-      # registry sources their tests read. `apps/docs/registry` installs the
-      # adapter packages the registry templates import.
-      - name: Install dependencies
+      - name: Install eve dependencies
+        if: matrix.shard != 'packages-1' && matrix.shard != 'packages-2'
         uses: ./.github/actions/pnpm-install
         with:
-          cache-key: integration
+          cache-key: integration-eve
+          save-cache: ${{ matrix.shard == 'wf' }}
+          filters: |
+            eve...
+
+      - name: Install package-1 dependencies
+        if: matrix.shard == 'packages-1'
+        uses: ./.github/actions/pnpm-install
+        with:
+          cache-key: integration-packages-1
+          save-cache: "true"
           filters: |
             eve...
             @eve/code...
             @eve/git...
             @eve/custom-skills...
-            @eve/agent-browser...
             @eve/board...
+            @vercel/agent-runs...
+            @eve-e2e/config...
+
+      - name: Install package-2 dependencies
+        if: matrix.shard == 'packages-2'
+        uses: ./.github/actions/pnpm-install
+        with:
+          cache-key: integration-packages-2
+          save-cache: "true"
+          filters: |
+            eve...
+            @eve/agent-browser...
             @eve/self-improvement...
             @eve/agent-desktop...
             @eve/video...
-            @vercel/agent-runs...
-            @eve-e2e/config...
-            ./apps/fixtures/*
-            ./e2e/fixtures/*
-            ./apps/docs/registry
+
+      - name: Restore compiled eve assets
+        id: compiled-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            packages/eve/.generated/compiled
+            packages/eve/src/extensions/code/extension
+            packages/eve/src/extensions/git/extension
+            packages/eve/src/extensions/custom-skills/extension
+            packages/eve/src/computer-use/extension
+          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/package.json', 'packages/eve/scripts/vendor-compiled*', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+
+      - name: Compute shard cache key
+        id: shard-key
+        shell: pwsh
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: Add-Content $env:GITHUB_OUTPUT "key=$($env:SHARD -replace '/', '-')"
 
       # Vitest runs the files it has timings for longest first, and files
       # without timings by size. Restoring main's timings lets the longest
@@ -79,21 +170,56 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: packages/*/node_modules/.vite/vitest
-          key: vitest-results-${{ runner.os }}-integration-${{ strategy.job-index }}-${{ github.sha }}
-          restore-keys: vitest-results-${{ runner.os }}-integration-${{ strategy.job-index }}-
+          key: vitest-results-${{ runner.os }}-integration-${{ steps.shard-key.outputs.key }}-${{ github.sha }}
+          restore-keys: vitest-results-${{ runner.os }}-integration-${{ steps.shard-key.outputs.key }}-
 
-      # eve's integration suite splits by file across 1/2 and 2/2; the other
-      # workspace packages run concurrently in the `packages` shard.
+      # eve's Workflow integration tests run on the dedicated `wf` shard so the
+      # four fast shards never pay WorkflowBundleBuilder startup; sibling
+      # packages split across `packages-1` and `packages-2` and build only
+      # `eve#build:js` (skipping docs/staging/pruning/pack).
       - name: Run integration tests
-        shell: bash
+        shell: pwsh
         env:
           SHARD: ${{ matrix.shard }}
+          TURBO_DAEMON: "false"
         run: |
-          if [ "$SHARD" = "packages" ]; then
-            pnpm exec turbo run test:integration --filter='!eve'
-          else
-            pnpm exec turbo run test:integration --filter=eve -- --shard="$SHARD"
-          fi
+          $ErrorActionPreference = "Stop"
+          $pnpmCmd = Get-Command pnpm.exe, pnpm.cmd, pnpm -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $pnpmCmd) { throw "pnpm not found on PATH" }
+          $pnpm = $pnpmCmd.Source
+          function Invoke-Turbo {
+            & node .github/scripts/run-with-tree-cleanup.mjs $pnpm exec turbo run @args
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if ($env:SHARD -eq "packages-1") {
+            Invoke-Turbo build:js --filter=eve
+            Invoke-Turbo test:integration --only `
+              '--filter=!eve' '--filter=!@eve/video' '--filter=!@eve/agent-browser' `
+              '--filter=!@eve/agent-desktop' '--filter=!@eve/self-improvement' --concurrency=6
+          } elseif ($env:SHARD -eq "packages-2") {
+            Invoke-Turbo build:js --filter=eve
+            Invoke-Turbo build --only `
+              '--filter=@eve/video' '--filter=@eve/agent-browser' '--filter=@eve/agent-desktop' --concurrency=4
+            Invoke-Turbo test:integration --only `
+              '--filter=@eve/video' '--filter=@eve/agent-browser' `
+              '--filter=@eve/agent-desktop' '--filter=@eve/self-improvement' --concurrency=4
+          } elseif ($env:SHARD -eq "wf") {
+            Invoke-Turbo test:integration --filter=eve '--' --project integration-workflow-shared --project integration-workflow-isolated
+          } else {
+            Invoke-Turbo test:integration --filter=eve '--' --project integration-fast-shared --project integration-fast-isolated "--shard=$env:SHARD"
+          }
+
+      - name: Save compiled eve assets
+        if: github.ref == 'refs/heads/main' && matrix.shard == 'wf' && steps.compiled-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            packages/eve/.generated/compiled
+            packages/eve/src/extensions/code/extension
+            packages/eve/src/extensions/git/extension
+            packages/eve/src/extensions/custom-skills/extension
+            packages/eve/src/computer-use/extension
+          key: ${{ steps.compiled-cache.outputs.cache-primary-key }}
 
       - name: Save test file timings
         if: always() && github.ref == 'refs/heads/main'
@@ -105,21 +231,32 @@ jobs:
   test-integration:
     name: test-integration (windows-latest)
     runs-on: ubuntu-latest
-    needs: [test-integration-shard]
-    if: always()
+    needs: [gate, test-integration-shard]
+    if: ${{ !cancelled() }}
     steps:
       - name: Require all shards
         env:
+          GATE_RESULT: ${{ needs.gate.result }}
+          DUPLICATE: ${{ needs.gate.outputs.duplicate }}
+          DUPLICATE_OF: ${{ needs.gate.outputs.duplicate-of }}
           RESULT: ${{ needs.test-integration-shard.result }}
         run: |
+          if [ "$GATE_RESULT" != "success" ] && [ "$GATE_RESULT" != "skipped" ]; then
+            echo "PR run gate failed ($GATE_RESULT); canonical run did not succeed."
+            exit 1
+          fi
+          if [ "$DUPLICATE" = "true" ]; then
+            echo "Duplicate of verified succeeded run $DUPLICATE_OF."
+            exit 0
+          fi
           if [ "$RESULT" != "success" ]; then
             echo "Windows integration shards: $RESULT"
             exit 1
           fi
 
   # e2e-local and e2e-vercel install only the packages their fixtures read and
-  # never run on main, so this job saves their pnpm store from main. Keep its
-  # filters in step with theirs.
+  # never run on main, so this job saves their pnpm store and eve's compiled
+  # vendor artifacts from main. Keep its filters in step with theirs.
   e2e-store:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -147,8 +284,38 @@ jobs:
             {./apps/fixtures/*}...
             {./e2e/fixtures/*}...
 
+      - name: Check compiled vendor cache
+        id: compiled-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            packages/eve/.generated/compiled
+            packages/eve/src/extensions/code/extension
+            packages/eve/src/extensions/git/extension
+            packages/eve/src/extensions/custom-skills/extension
+            packages/eve/src/computer-use/extension
+          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/package.json', 'packages/eve/scripts/vendor-compiled*', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+
+      - name: Build compiled vendor artifacts
+        if: steps.compiled-cache.outputs.cache-hit != 'true'
+        run: pnpm build:compiled
+
+      - name: Save compiled vendor artifacts
+        if: steps.compiled-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            packages/eve/.generated/compiled
+            packages/eve/src/extensions/code/extension
+            packages/eve/src/extensions/git/extension
+            packages/eve/src/extensions/custom-skills/extension
+            packages/eve/src/computer-use/extension
+          key: ${{ steps.compiled-cache.outputs.cache-primary-key }}
+
   test-scenario-shard:
     name: test-scenario (${{ matrix.shard }})
+    needs: [gate]
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -168,7 +335,6 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .nvmrc
-          cache: "pnpm"
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -182,22 +348,28 @@ jobs:
         with:
           pull: "background"
 
-      - name: Restore the lockfile verification verdict
-        id: verdict-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Install eve dependencies
+        if: matrix.shard != 'packages'
+        uses: ./.github/actions/pnpm-install
         with:
-          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: pnpm-lock-verdict-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+          cache-key: scenario-eve
+          save-cache: ${{ matrix.shard == '1/3' }}
+          filters: |
+            eve...
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile --config.cache-dir="${{ runner.temp }}/pnpm-cache"
-
-      - name: Save the lockfile verification verdict
-        if: github.ref == 'refs/heads/main' && steps.verdict-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Install package dependencies
+        if: matrix.shard == 'packages'
+        uses: ./.github/actions/pnpm-install
         with:
-          path: ${{ runner.temp }}/pnpm-cache/lockfile-verified.jsonl
-          key: ${{ steps.verdict-cache.outputs.cache-primary-key }}
+          cache-key: scenario-packages
+          save-cache: "true"
+          filters: |
+            @eve/code...
+            @eve/git...
+            @eve/computer-use...
+            @eve/agent-desktop...
+            @eve/self-improvement...
+            agent-self-modification...
 
       # Vitest runs the files it has timings for longest first, and files
       # without timings by size. Restoring main's timings lets the longest
@@ -217,7 +389,13 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           if [ "$SHARD" = "packages" ]; then
-            pnpm exec turbo run test:scenario --filter='!eve'
+            pnpm exec turbo run test:scenario \
+              --filter=@eve/code \
+              --filter=@eve/git \
+              --filter=@eve/computer-use \
+              --filter=@eve/agent-desktop \
+              --filter=@eve/self-improvement \
+              --filter=agent-self-modification
           else
             pnpm exec turbo run test:scenario --filter=eve -- --shard="$SHARD"
           fi
@@ -231,13 +409,24 @@ jobs:
 
   test-scenario:
     runs-on: ubuntu-latest
-    needs: [test-scenario-shard]
-    if: always()
+    needs: [gate, test-scenario-shard]
+    if: ${{ !cancelled() }}
     steps:
       - name: Require both halves
         env:
+          GATE_RESULT: ${{ needs.gate.result }}
+          DUPLICATE: ${{ needs.gate.outputs.duplicate }}
+          DUPLICATE_OF: ${{ needs.gate.outputs.duplicate-of }}
           RESULT: ${{ needs.test-scenario-shard.result }}
         run: |
+          if [ "$GATE_RESULT" != "success" ] && [ "$GATE_RESULT" != "skipped" ]; then
+            echo "PR run gate failed ($GATE_RESULT); canonical run did not succeed."
+            exit 1
+          fi
+          if [ "$DUPLICATE" = "true" ]; then
+            echo "Duplicate of verified succeeded run $DUPLICATE_OF."
+            exit 0
+          fi
           if [ "$RESULT" != "success" ]; then
             echo "Scenario shards: $RESULT"
             exit 1
@@ -249,6 +438,8 @@ jobs:
   # required check counts as satisfied. eve changes that break the extension are
   # caught by the package's integration tests in test-integration.
   agent-desktop-changes:
+    needs: [gate]
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -323,6 +514,8 @@ jobs:
         run: pnpm --filter @eve/agent-desktop test:live
 
   test-webchat:
+    needs: [gate]
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' }}
     runs-on: ubuntu-latest
 
     steps:

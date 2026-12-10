@@ -1,6 +1,6 @@
 // @linux-only: approval requester identity; in-process
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -13,10 +13,7 @@ import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic } from "#definitions/authoring/model.js";
 import type { Approval, ApprovalResponsePolicy } from "#approval/definition.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
@@ -173,8 +170,7 @@ async function withChainRun(
   const stages: Stage[] = [];
 
   await runtime.run(async () => {
-    const run = await startTestSession(
-      "in-process",
+    const run = await startInProcessTestSession(
       {
         kind: "initial",
         ownerDeploymentId: "dpl_inline",

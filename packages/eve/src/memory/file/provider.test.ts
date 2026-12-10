@@ -82,7 +82,11 @@ describe("fileMemory", () => {
     const provider = fileMemory({ backend });
     const tools = await resolveTools(provider);
 
-    await expect(tools.remove_memory.execute({ index: 7 }, toolContext)).resolves.toBeUndefined();
+    await expect(tools.remove_memory.execute({ index: 7 }, toolContext)).resolves.toEqual({
+      index: 7,
+      status: "removed",
+      text: "Remove me.",
+    });
     await expect(backend.read({ key: "mem_scope", signal })).resolves.toMatchObject({
       content: storedDocument(7),
     });
@@ -96,20 +100,36 @@ describe("fileMemory", () => {
     });
   });
 
-  it("saves normalized memories without returning tool output", async () => {
+  it("saves normalized memories and returns confirmation results", async () => {
     const backend = inMemory();
     const provider = fileMemory({ backend });
     const tools = await resolveTools(provider);
 
+    await expect(tools.remove_memory.execute({ index: 0 }, toolContext)).resolves.toEqual({
+      index: 0,
+      status: "not_found",
+    });
     await expect(
       tools.save_memory.execute({ text: "  Prefers\n dark mode.  " }, toolContext),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({
+      index: 0,
+      status: "saved",
+      text: "Prefers dark mode.",
+    });
     await expect(
       tools.save_memory.execute({ text: "Likes concise answers." }, toolContext),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({
+      index: 1,
+      status: "saved",
+      text: "Likes concise answers.",
+    });
     await expect(
       tools.save_memory.execute({ text: "Likes concise answers." }, toolContext),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({
+      index: 1,
+      status: "already_saved",
+      text: "Likes concise answers.",
+    });
     await expect(backend.read({ key: "mem_scope", signal })).resolves.toMatchObject({
       content: storedDocument(1, ["0: Prefers dark mode.", "1: Likes concise answers."]),
     });
@@ -126,17 +146,28 @@ describe("fileMemory", () => {
     const provider = fileMemory({ backend });
     const tools = await resolveTools(provider);
 
-    await expect(tools.remove_memory.execute({ index: 2 }, toolContext)).resolves.toBeUndefined();
+    await expect(tools.remove_memory.execute({ index: 2 }, toolContext)).resolves.toEqual({
+      index: 2,
+      status: "removed",
+      text: "Third.",
+    });
     const removed = await backend.read({ key: "mem_scope", signal });
     expect(removed?.content).toBe(storedDocument(2, ["0: First.", "1: Second."]));
     expect(removed?.version).not.toBe(first.version);
 
-    await expect(tools.remove_memory.execute({ index: 9 }, toolContext)).resolves.toBeUndefined();
+    await expect(tools.remove_memory.execute({ index: 9 }, toolContext)).resolves.toEqual({
+      index: 9,
+      status: "not_found",
+    });
     await expect(backend.read({ key: "mem_scope", signal })).resolves.toEqual(removed);
 
-    await expect(
-      tools.save_memory.execute({ text: "Replacement." }, toolContext),
-    ).resolves.toBeUndefined();
+    await expect(tools.save_memory.execute({ text: "Replacement." }, toolContext)).resolves.toEqual(
+      {
+        index: 3,
+        status: "saved",
+        text: "Replacement.",
+      },
+    );
     await expect(backend.read({ key: "mem_scope", signal })).resolves.toMatchObject({
       content: storedDocument(3, ["0: First.", "1: Second.", "3: Replacement."]),
     });
@@ -161,10 +192,16 @@ describe("fileMemory", () => {
     await expect(tools.save_memory.execute({ text: "Third." }, toolContext)).rejects.toThrow(
       `configured ${maxCharacters}-character limit`,
     );
-    await expect(tools.remove_memory.execute({ index: 0 }, toolContext)).resolves.toBeUndefined();
-    await expect(
-      tools.save_memory.execute({ text: "Third." }, toolContext),
-    ).resolves.toBeUndefined();
+    await expect(tools.remove_memory.execute({ index: 0 }, toolContext)).resolves.toEqual({
+      index: 0,
+      status: "removed",
+      text: "First.",
+    });
+    await expect(tools.save_memory.execute({ text: "Third." }, toolContext)).resolves.toEqual({
+      index: 2,
+      status: "saved",
+      text: "Third.",
+    });
     await expect(backend.read({ key: "mem_scope", signal })).resolves.toMatchObject({
       content: storedDocument(2, ["1: Second.", "2: Third."]),
     });
@@ -202,10 +239,18 @@ describe("fileMemory", () => {
     if (maxCharacters === undefined) throw new Error("memory was not recalled");
 
     const tools = await resolveTools(fileMemory({ backend, maxCharacters }));
-    await expect(tools.remove_memory.execute({ index: 0 }, toolContext)).resolves.toBeUndefined();
+    await expect(tools.remove_memory.execute({ index: 0 }, toolContext)).resolves.toEqual({
+      index: 0,
+      status: "removed",
+      text: "é".repeat(1_000),
+    });
     await expect(
       tools.save_memory.execute({ text: "é".repeat(1_000) }, toolContext),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({
+      index: 1,
+      status: "saved",
+      text: "é".repeat(1_000),
+    });
   });
 
   it("enforces UTF-8 entry and document byte limits", async () => {
@@ -310,9 +355,11 @@ describe("fileMemory", () => {
     });
     const tools = await resolveTools(provider);
 
-    await expect(
-      tools.save_memory.execute({ text: "Mine." }, toolContext),
-    ).resolves.toBeUndefined();
+    await expect(tools.save_memory.execute({ text: "Mine." }, toolContext)).resolves.toEqual({
+      index: 1,
+      status: "saved",
+      text: "Mine.",
+    });
   });
 
   it("registers tools without reading storage", async () => {
@@ -329,9 +376,11 @@ describe("fileMemory", () => {
     const tools = await resolveTools(fileMemory({ backend }));
 
     expect(reads).toBe(0);
-    await expect(
-      tools.save_memory.execute({ text: "Remembered." }, toolContext),
-    ).resolves.toBeUndefined();
+    await expect(tools.save_memory.execute({ text: "Remembered." }, toolContext)).resolves.toEqual({
+      index: 0,
+      status: "saved",
+      text: "Remembered.",
+    });
     expect(reads).toBe(1);
   });
 });

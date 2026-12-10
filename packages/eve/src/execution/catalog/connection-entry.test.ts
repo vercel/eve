@@ -15,7 +15,7 @@ import { resolveHeaders } from "#connections/runtime/mcp-client.js";
 import { resolveProvidedArguments } from "#connections/runtime/provided-arguments.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";
 import { once } from "#tools/approval/policies.js";
-import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type {
   ConnectionCallbackContext,

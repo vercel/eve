@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   GitHubApiError,
-  callGitHubApi,
   createGitHubIssueComment,
   createGitHubReaction,
   createGitHubReviewCommentReply,
@@ -12,6 +11,7 @@ import {
   getGitHubRepository,
   listGitHubPullRequestFiles,
 } from "#channels/github/api.js";
+import { callGitHubApi } from "#channels/github/index.js";
 
 const credentials = {
   installationToken: "ghs_test",
@@ -99,6 +99,54 @@ describe("GitHub API helpers", () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
       "https://github.test/repos/vercel/eve/issues/comments/44/reactions",
     );
+  });
+
+  it("calls arbitrary REST paths from the public entry with JSON bodies and parsed responses", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ number: 8 }, { status: 201 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const api = { apiBaseUrl: "https://github.test", fetch: fetchMock };
+
+    const created = await callGitHubApi<{ readonly number: number }>({
+      api,
+      body: { title: "Flaky test" },
+      credentials,
+      method: "POST",
+      path: "/repos/vercel/eve/issues",
+    });
+    const removed = await callGitHubApi({
+      api,
+      credentials,
+      method: "DELETE",
+      path: "/repos/vercel/eve/issues/comments/9",
+    });
+
+    expect(created).toEqual({ body: { number: 8 }, ok: true, status: 201 });
+    expect(removed).toEqual({ body: null, ok: true, status: 204 });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://github.test/repos/vercel/eve/issues");
+    expect(init.method).toBe("POST");
+    const headers = new Headers(init.headers);
+    expect(headers.get("authorization")).toBe("Bearer ghs_test");
+    expect(headers.get("content-type")).toBe("application/json; charset=utf-8");
+    expect(requestBody(init)).toEqual({ title: "Flaky test" });
+  });
+
+  it("rejects a full URL before resolving credentials or sending a request", async () => {
+    const fetchMock = vi.fn();
+    const installationToken = vi.fn(async () => "ghs_test");
+
+    await expect(
+      callGitHubApi({
+        api: { fetch: fetchMock },
+        credentials: { installationToken },
+        method: "GET",
+        path: "https://api.github.com/repos/vercel/eve",
+      }),
+    ).rejects.toThrow('GitHub REST path must start with "/".');
+    expect(installationToken).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("fetches pull request metadata and bounded file lists", async () => {

@@ -527,3 +527,23 @@ test("Blob batches a flush into one object and one marker per hour", async () =>
   assert.equal(await db.purge(), 0);
   assert.equal(objects.values.size, 6, "purge keeps live batches and their markers");
 });
+
+test("Blob observations name single-observation objects from before batching", async () => {
+  const { db, objects } = fixture();
+  await db.observe(observation(1, { at: epoch }));
+  const value = observation(2, { at: epoch + 1 }),
+    expiresAt = epoch + DAY;
+  const index = `${db.prefix}index/${new Date(epoch).toISOString().slice(0, 10)}/${epoch + 1}_${expiresAt}_${digest(value.id)}.json`;
+  objects.values.set(index, { text: "{}", etag: String(++objects.version) });
+  objects.values.set(`${db.prefix}observations/${digest(value.id)}.json`, {
+    text: JSON.stringify({ value, expiresAt, index }),
+    etag: String(++objects.version),
+  });
+  const warn = mock.method(console, "warn", () => {});
+  const result = await db.observations(epoch, epoch + 2);
+  warn.mock.restore();
+  assert.deepEqual(result.values, [observation(1, { at: epoch })]);
+  assert.deepEqual(result.reasons, [
+    "Turn telemetry could not read 1 of 2 stored objects: 1× single-observation object from before batching",
+  ]);
+});

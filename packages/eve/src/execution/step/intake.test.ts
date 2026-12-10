@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { SessionStore, StepRuntime } from "#execution/step-session.js";
+import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import { settleRuntimeWork } from "#execution/step/intake.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 

@@ -11,7 +11,7 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 
 import { defineDynamic } from "#dynamic/definition.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { attachClientContext } from "#shared/client-context.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
@@ -254,12 +254,12 @@ describe("reactions", () => {
           : [],
       );
     expect(texts(prompts[0]!).slice(-2)).toEqual([
-      `${RECALLED} (turn 1)`,
+      `<recalled_memory slot="notes">\n${RECALLED} (turn 1)\n</recalled_memory>`,
       "Look up the first thing.",
     ]);
     expect(prompts[1]!.slice(0, prompts[0]!.length)).toEqual(prompts[0]);
     expect(texts(prompts[2]!).slice(-2)).toEqual([
-      `${RECALLED} (turn 2)`,
+      `<recalled_memory slot="notes">\n${RECALLED} (turn 2)\n</recalled_memory>`,
       "Look up the second thing.",
     ]);
     expect(JSON.stringify(prompts[2])).not.toContain("(turn 1)");

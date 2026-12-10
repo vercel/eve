@@ -4,7 +4,7 @@ import { ChannelInstrumentationKey, SandboxKey } from "#context/keys.js";
 import { copySerializedTurnAuthority } from "#context/turn-authority-host.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import { DefinitionsStateKey } from "#definitions/cached-slot.js";
-import { withContextScope } from "#context/run-step.js";
+import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import { serializeContext } from "#context/serialize.js";
 import { preserveCancelledTurnMessage } from "#execution/cancelled-turn-message.js";
 import { createDurableSessionValues } from "#execution/durable-session-store.js";

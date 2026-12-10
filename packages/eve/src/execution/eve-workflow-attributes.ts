@@ -7,7 +7,7 @@ import {
   SessionTraceSeedKey,
   type SessionTraceSeed,
 } from "#context/keys.js";
-import type { EveAttributeValue } from "#runtime/attributes/normalize.js";
+import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import { isNonEmptyString } from "#shared/guards.js";
 import { shouldCaptureInstrumentationContent } from "#shared/trace-policy.js";
 import type { InstrumentationDecision } from "#shared/trace-policy.js";

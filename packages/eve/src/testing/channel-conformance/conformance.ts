@@ -342,30 +342,25 @@ function inProcessGap(rule: string): string | undefined {
 
 const WORKFLOW_CHANNEL = "web-chat";
 
-function runsOn(host: ConformanceHostKind, channel: string | undefined, rule: string): boolean {
-  if (host === "in-process") return true;
-  return channel === WORKFLOW_CHANNEL || inProcessGap(rule) !== undefined;
-}
-
-const HOSTS: readonly ConformanceHostKind[] = ["in-process", "workflow"];
-
-export function describeChannelConformance(channel: keyof typeof channelConformance): void {
-  describeConformance(channelConformance[channel], channel);
-}
-
-export function describeConformance(
+function describeConformanceForHost(
   entries: readonly ConformanceChannel[],
+  host: ConformanceHostKind,
   channel?: string,
+  filterRule?: (rule: string) => boolean,
 ): void {
   afterAll(async () => {
     for (const entry of entries) await entry.driver().dispose?.();
   });
-  const cases = entries.flatMap((entry) =>
-    HOSTS.map((host) => ({ entry, host, name: entry.driver().name })),
-  );
-  describe.each(cases)("$name channel contract ($host)", ({ entry, host }) => {
+  const cases = entries.map((entry) => ({ entry, host, name: entry.driver().name }));
+  describe.each(cases)("$name channel contract ($host)", ({ entry }) => {
     for (const rule of channelContract) {
-      if (!runsOn(host, channel, rule.rule)) continue;
+      if (filterRule !== undefined && !filterRule(rule.rule)) continue;
+      if (
+        host === "workflow" &&
+        channel !== WORKFLOW_CHANNEL &&
+        inProcessGap(rule.rule) === undefined
+      )
+        continue;
       const gap = host === "in-process" ? inProcessGap(rule.rule) : undefined;
       const cell: Cell =
         gap === undefined ? cellOf(entry, rule) : { kind: "unsupported", reason: gap };
@@ -392,6 +387,40 @@ export function describeConformance(
       }
     }
   });
+}
+
+export function describeChannelConformance(channel: keyof typeof channelConformance): void {
+  describeConformance(channelConformance[channel], channel);
+}
+
+export function describeWorkflowChannelConformance(channel: keyof typeof channelConformance): void {
+  describeConformanceForHost(channelConformance[channel], "workflow", channel);
+}
+
+export function describeWorkflowRunEndedConformance(): void {
+  for (const [channel, entries] of Object.entries(channelConformance)) {
+    if (channel === WORKFLOW_CHANNEL) continue;
+    const relevant = entries.filter((entry) =>
+      channelContract.some(
+        (rule) =>
+          inProcessGap(rule.rule) !== undefined && cellOf(entry, rule).kind !== "unsupported",
+      ),
+    );
+    if (relevant.length === 0) continue;
+    describeConformanceForHost(
+      relevant,
+      "workflow",
+      channel,
+      (rule) => inProcessGap(rule) !== undefined,
+    );
+  }
+}
+
+export function describeConformance(
+  entries: readonly ConformanceChannel[],
+  channel?: string,
+): void {
+  describeConformanceForHost(entries, "in-process", channel);
 }
 
 const MATRIX_SYMBOLS = { broken: "❌", pass: "✅", unsupported: "—" } as const;

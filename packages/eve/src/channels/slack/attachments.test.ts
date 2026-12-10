@@ -403,6 +403,17 @@ describe("collectInboundFileParts", () => {
     };
   }
 
+  function stubAttachment(id: string): SlackAttachment {
+    return {
+      id,
+      type: "file",
+      url: undefined,
+      name: undefined,
+      mimeType: undefined,
+      size: undefined,
+    };
+  }
+
   it("collects files from every message since the previous mention, in thread order (#705)", async () => {
     const thread = makeSlackThread({
       refresh: vi.fn(),
@@ -553,6 +564,207 @@ describe("collectInboundFileParts", () => {
 
     expect(parts).toHaveLength(1);
     expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("fills a stub on the triggering message from files.info", async () => {
+    const fetchFileInfo = vi.fn(async (fileId: string) =>
+      slackFile(fileId, {
+        mimetype: "image/png",
+        name: "screenshot.png",
+        url_private: `https://files.slack.com/a/b/${fileId}/screenshot.png`,
+      }),
+    );
+    const thread = makeSlackThread({ refresh: vi.fn() });
+
+    const parts = await collect({
+      fetchFileInfo,
+      mention: { attachments: [stubAttachment("F123ABC456")], threadTs: "1.0", ts: "9.0" },
+      thread,
+      policy: DEFAULT_UPLOAD_POLICY,
+    });
+
+    expect(fetchFileInfo).toHaveBeenCalledTimes(1);
+    expect(fetchFileInfo).toHaveBeenCalledWith("F123ABC456");
+    expect(parts).toHaveLength(1);
+    expect(parts[0]?.filename).toBe("screenshot.png");
+    expect(parts[0]?.mediaType).toBe("image/png");
+    expect((parts[0]!.data as URL).href).toBe(
+      "https://files.slack.com/a/b/F123ABC456/screenshot.png",
+    );
+  });
+
+  it("fills every stub on a message, keeping the message's file order", async () => {
+    const fetchFileInfo = vi.fn(async (fileId: string) =>
+      slackFile(fileId, { mimetype: "image/png", name: `${fileId}.png` }),
+    );
+    const thread = makeSlackThread({ refresh: vi.fn() });
+
+    const parts = await collect({
+      fetchFileInfo,
+      mention: {
+        attachments: [stubAttachment("F11111111"), stubAttachment("F22222222")],
+        threadTs: "1.0",
+        ts: "9.0",
+      },
+      thread,
+      policy: DEFAULT_UPLOAD_POLICY,
+    });
+
+    expect(fetchFileInfo).toHaveBeenCalledTimes(2);
+    expect(parts.map((part) => part.filename)).toEqual(["F11111111.png", "F22222222.png"]);
+  });
+
+  it("does not look up attachments that already carry a url", async () => {
+    const fetchFileInfo = vi.fn();
+    const thread = makeSlackThread({ refresh: vi.fn() });
+
+    const parts = await collect({
+      fetchFileInfo,
+      mention: mentionWithFile,
+      thread,
+      policy: DEFAULT_UPLOAD_POLICY,
+    });
+
+    expect(parts).toHaveLength(1);
+    expect(fetchFileInfo).not.toHaveBeenCalled();
+  });
+
+  it("drops a stub whose lookup fails and keeps the other files", async () => {
+    const logs = captureLogRecords();
+    const fetchFileInfo = vi.fn(async (fileId: string) => {
+      if (fileId === "FBAD00000") throw new Error("missing_scope");
+      return slackFile(fileId, { mimetype: "image/png", name: "kept.png" });
+    });
+    const thread = makeSlackThread({ refresh: vi.fn() });
+
+    const parts = await collect({
+      fetchFileInfo,
+      mention: {
+        attachments: [stubAttachment("FBAD00000"), stubAttachment("FOK000000")],
+        threadTs: "1.0",
+        ts: "9.0",
+      },
+      thread,
+      policy: DEFAULT_UPLOAD_POLICY,
+    });
+
+    expect(parts.map((part) => part.filename)).toEqual(["kept.png"]);
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({
+        fields: expect.objectContaining({ fileId: "FBAD00000" }),
+        level: "warn",
+        message: "slack file lookup failed for attachment",
+      }),
+    );
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({ level: "warn", message: "dropped attachment — no url available" }),
+    );
+  });
+
+  it("skips a stub that files.info resolves to a remote file", async () => {
+    const logs = captureLogRecords();
+    const fetchFileInfo = vi.fn(async (fileId: string) =>
+      slackFile(fileId, { is_external: true, mode: "external", name: "doc.gdoc" }),
+    );
+    const thread = makeSlackThread({ refresh: vi.fn() });
+
+    const parts = await collect({
+      fetchFileInfo,
+      mention: { attachments: [stubAttachment("FREMOTE00")], threadTs: "1.0", ts: "9.0" },
+      thread,
+      policy: DEFAULT_UPLOAD_POLICY,
+    });
+
+    expect(fetchFileInfo).toHaveBeenCalledTimes(1);
+    expect(parts).toEqual([]);
+    expect(logs.records).not.toContainEqual(
+      expect.objectContaining({ message: "dropped attachment — no url available" }),
+    );
+  });
+
+  it("drops a stub whose lookup returns a file with no url", async () => {
+    const logs = captureLogRecords();
+    const fetchFileInfo = vi.fn(async (fileId: string) => ({ id: fileId, mimetype: "image/png" }));
+    const thread = makeSlackThread({ refresh: vi.fn() });
+
+    const parts = await collect({
+      fetchFileInfo,
+      mention: { attachments: [stubAttachment("F123ABC456")], threadTs: "1.0", ts: "9.0" },
+      thread,
+      policy: DEFAULT_UPLOAD_POLICY,
+    });
+
+    expect(parts).toEqual([]);
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({ level: "warn", message: "dropped attachment — no url available" }),
+    );
+  });
+
+  it("drops a stub whose lookup returns an unusable url and keeps the other files", async () => {
+    const logs = captureLogRecords();
+    const fetchFileInfo = vi.fn(async (fileId: string) =>
+      fileId === "FBAD00000"
+        ? slackFile(fileId, { mimetype: "image/png", name: "bad.png", url_private: "not a url" })
+        : slackFile(fileId, { mimetype: "image/png", name: "kept.png" }),
+    );
+    const thread = makeSlackThread({ refresh: vi.fn() });
+
+    const parts = await collect({
+      fetchFileInfo,
+      mention: {
+        attachments: [stubAttachment("FBAD00000"), stubAttachment("FOK000000")],
+        threadTs: "1.0",
+        ts: "9.0",
+      },
+      thread,
+      policy: DEFAULT_UPLOAD_POLICY,
+    });
+
+    expect(parts.map((part) => part.filename)).toEqual(["kept.png"]);
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({ level: "warn", message: "dropped attachment — url is not valid" }),
+    );
+  });
+
+  it("applies the upload policy to a file filled from a stub", async () => {
+    const logs = captureLogRecords();
+    const policy = mergeUploadPolicy({ allowedMediaTypes: ["image/*"] });
+    const fetchFileInfo = vi.fn(async (fileId: string) =>
+      slackFile(fileId, { mimetype: "application/pdf", name: "report.pdf" }),
+    );
+    const thread = makeSlackThread({ refresh: vi.fn() });
+
+    const parts = await collect({
+      fetchFileInfo,
+      mention: { attachments: [stubAttachment("FPDF00000")], threadTs: "1.0", ts: "9.0" },
+      thread,
+      policy,
+    });
+
+    expect(fetchFileInfo).toHaveBeenCalledTimes(1);
+    expect(parts).toEqual([]);
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        message:
+          'dropped attachment — report.pdf has media type "application/pdf" which is not allowed by this route. Allowed: image/*.',
+      }),
+    );
+  });
+
+  it("does not look up stubs when uploads are disabled", async () => {
+    const fetchFileInfo = vi.fn();
+    const thread = makeSlackThread({ refresh: vi.fn() });
+
+    const parts = await collect({
+      fetchFileInfo,
+      mention: { attachments: [stubAttachment("F123ABC456")], threadTs: "1.0", ts: "9.0" },
+      thread,
+      policy: DISABLED_POLICY,
+    });
+
+    expect(parts).toEqual([]);
+    expect(fetchFileInfo).not.toHaveBeenCalled();
   });
 
   it("reuses fetched thread messages when the mention has no attachments", async () => {

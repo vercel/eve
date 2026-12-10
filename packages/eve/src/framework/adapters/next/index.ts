@@ -5,10 +5,13 @@ import type { NextConfig } from "next";
 import { assertValidPublicAgentName } from "#internal/agent-name.js";
 import { type AgentWorkspace, findEveProjectContext } from "#internal/project-context.js";
 import { writeMultiAgentSummary } from "#internal/vercel-agent-summary.js";
-import { quoteVercelShellArgument, toVercelRelativePath } from "#internal/vercel/build-command.js";
+import {
+  quoteVercelShellArgument,
+  toVercelRelativePath,
+} from "#framework/adapters/vercel/build-command.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { joinEveRoutePath } from "#shared/eve-route-path.js";
-import { resolveDevServerTimeout } from "#framework/eve-server.js";
+import { resolveDevServerTimeout, resolveHostProductionOrigin } from "#framework/eve-server.js";
 import { resolveEveBinaryPath } from "#shared/resolve-eve-binary.js";
 import {
   EVE_NEXT_HOST,
@@ -23,7 +26,6 @@ const EVE_NEXT_SERVICE_PREFIX = "/_eve_internal/eve";
 
 const EVE_NEXT_PRODUCTION_ORIGIN_ENV = "EVE_NEXT_PRODUCTION_ORIGIN";
 const EVE_NEXT_PRODUCTION_PORT_ENV = "EVE_NEXT_PRODUCTION_PORT";
-const DEFAULT_EVE_NEXT_PRODUCTION_PORT = 4274;
 const EVE_NAMED_AGENT_ROUTE_PREFIX = "/eve";
 
 type ArrayElement<T> = T extends readonly (infer TElement)[] ? TElement : never;
@@ -179,34 +181,6 @@ function createAgentRewriteSource(publicRoutePrefix: string): string {
   return joinEveRoutePath(publicRoutePrefix, `${EVE_ROUTE_PREFIX}/:path+`);
 }
 
-function normalizeOrigin(origin: string): string {
-  return new URL(origin.trim()).origin;
-}
-
-function readLocalProductionPort(portOffset: number): number {
-  const configuredPort = process.env[EVE_NEXT_PRODUCTION_PORT_ENV];
-
-  const basePort =
-    configuredPort === undefined || configuredPort.trim().length === 0
-      ? DEFAULT_EVE_NEXT_PRODUCTION_PORT
-      : Number.parseInt(configuredPort, 10);
-
-  if (
-    configuredPort !== undefined &&
-    configuredPort.trim().length > 0 &&
-    String(basePort) !== configuredPort.trim()
-  ) {
-    throw new Error(`${EVE_NEXT_PRODUCTION_PORT_ENV} must be an integer between 1 and 65535.`);
-  }
-
-  const port = basePort + portOffset;
-  if (port < 1 || port > 65_535) {
-    throw new Error(`${EVE_NEXT_PRODUCTION_PORT_ENV} plus the eve agent count exceeds 65535.`);
-  }
-
-  return port;
-}
-
 function resolveProductionDestination(input: {
   readonly localProductionPortOffset: number;
   readonly servicePrefix: string;
@@ -220,20 +194,21 @@ function resolveProductionDestination(input: {
     };
   }
 
-  const configuredOrigin = process.env[EVE_NEXT_PRODUCTION_ORIGIN_ENV];
+  const resolved = resolveHostProductionOrigin({
+    originEnv: EVE_NEXT_PRODUCTION_ORIGIN_ENV,
+    portEnv: EVE_NEXT_PRODUCTION_PORT_ENV,
+    portOffset: input.localProductionPortOffset,
+  });
 
-  if (configuredOrigin !== undefined && configuredOrigin.trim().length > 0) {
+  if (resolved.kind === "configured") {
     return {
-      destinationPrefix: joinRoutePrefix(normalizeOrigin(configuredOrigin), input.servicePrefix),
+      destinationPrefix: joinRoutePrefix(resolved.origin, input.servicePrefix),
     };
   }
 
-  const localServerOrigin = `http://127.0.0.1:${String(
-    readLocalProductionPort(input.localProductionPortOffset),
-  )}`;
   return {
-    destinationPrefix: localServerOrigin,
-    localServerOrigin,
+    destinationPrefix: resolved.origin,
+    localServerOrigin: resolved.origin,
   };
 }
 

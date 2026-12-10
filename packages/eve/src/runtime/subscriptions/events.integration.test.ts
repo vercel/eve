@@ -11,11 +11,11 @@ import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
-import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#channel/principal-identity.js";
+import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#shared/principal-identity.js";
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { requireCompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import {
@@ -632,6 +632,27 @@ it.each(["user", "app"] as const)(
     setUser("alice");
     await watch();
     expect(subscriber).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([
+  { listingTimeoutMs: undefined, timeout: 15_000 },
+  { listingTimeoutMs: 60_000, timeout: 60_000 },
+])(
+  "requests each event catalog page with the connection's listingTimeoutMs: $listingTimeoutMs",
+  async ({ listingTimeoutMs, timeout }) => {
+    const list = vi.fn(async () => ({ events: [] }));
+    createClient.mockResolvedValue({ close: vi.fn(), experimental_events: { list } });
+    actions = new ConnectionEventActions(
+      { ...connection, listingTimeoutMs },
+      connection.experimental_events!,
+      async () => ({}),
+    );
+    await contextStorage.run(ctx, () => actions.getEvents());
+    expect(list).toHaveBeenCalledExactlyOnceWith({
+      params: { cursor: undefined },
+      options: { timeout },
+    });
   },
 );
 

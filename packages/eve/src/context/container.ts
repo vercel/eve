@@ -94,6 +94,7 @@ interface ContextScope {
 interface ScopeStorage<T> {
   getStore(): T | undefined;
   run<R>(store: T, fn: () => R): R;
+  suspend?<R>(fn: () => R): R;
 }
 
 interface AsyncContextGlobals {
@@ -124,7 +125,7 @@ function scopesConflict(incoming: unknown, active: unknown): boolean {
 }
 
 export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
-  const stack: { readonly id: number; readonly store: T; pending: boolean }[] = [];
+  const stack: { active: boolean; readonly id: number; readonly store: T; pending: boolean }[] = [];
   let nextId = 0;
   return {
     getStore: () => stack.at(-1)?.store,
@@ -134,9 +135,11 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
           "Concurrent async context scopes require native AsyncLocalStorage or TC39 AsyncContext.",
         );
       }
-      const frame = { id: (nextId += 1), pending: false, store };
+      const frame = { active: true, id: (nextId += 1), pending: false, store };
       stack.push(frame);
       const pop = () => {
+        frame.active = false;
+        frame.pending = false;
         const index = stack.lastIndexOf(frame);
         if (index !== -1) stack.splice(index, 1);
       };
@@ -148,6 +151,24 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
           : result;
       } finally {
         if (!frame.pending) pop();
+      }
+    },
+    suspend(fn) {
+      const saved = stack.splice(0, stack.length);
+      const restore = () => {
+        for (const frame of saved) {
+          if (frame.active) stack.push(frame);
+        }
+      };
+      let asyncResult = false;
+      try {
+        const result = fn();
+        asyncResult = result instanceof Promise;
+        return asyncResult
+          ? ((result as Promise<unknown>).finally(restore) as typeof result)
+          : result;
+      } finally {
+        if (!asyncResult) restore();
       }
     },
   };
@@ -176,7 +197,13 @@ function createScopeStorage<T>(): ScopeStorage<T> {
 const storage = eveGlobal("eve.context-storage", () => createScopeStorage<ContextScope>());
 export const contextStorage = {
   getStore: (): AlsContext | undefined => storage.getStore()?.context,
-  run: <T>(context: AlsContext, fn: () => T): T => storage.run({ context }, fn),
+  run: <T>(context: AlsContext, fn: () => T): T => {
+    const parent = storage.getStore();
+    return storage.run(
+      parent?.values === undefined ? { context } : { context, values: parent.values },
+      fn,
+    );
+  },
 };
 
 export function contextScopeValue<T>(key: symbol): T | undefined {
@@ -188,6 +215,10 @@ export function withContextScopeValue<T>(key: symbol, value: unknown, fn: () => 
   const values = new Map(parent?.values);
   values.set(key, value);
   return storage.run({ context: parent?.context, values }, fn);
+}
+
+export function withoutActiveContextScope<T>(fn: () => T): T {
+  return storage.suspend !== undefined ? storage.suspend(fn) : fn();
 }
 
 export function loadContext(): AlsContext {

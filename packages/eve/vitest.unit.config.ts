@@ -5,16 +5,18 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
 import { workspaceChannelPackages } from "./test/setup/workspace-channel-packages.js";
-import { SHARED_STATE_USE } from "./test/setup/shared-state-use.js";
+import { SHARED_STATE_USE_THREADS } from "./test/setup/shared-state-use.js";
 
 function isolatedFiles(): string[] {
   const files = unitTestFiles();
 
   const alwaysIsolated = new Set([
     "src/cli/commands/set.test.ts",
+    "src/compiler/model-catalog.test.ts",
     "src/execution/hosts.test.ts",
     "src/hosts/workflow/runtime/workflow-runtime-host.test.ts",
     "src/hosts/workflow/runtime/builtins-host.test.ts",
+    "src/internal/nitro/host/sandbox-shutdown-plugin.test.ts",
     "src/memory/index.test.ts",
     "src/hosts/workflow/runtime/emit-attributes.drift.test.ts",
     "src/setup/package-manager.test.ts",
@@ -30,7 +32,8 @@ function isolatedFiles(): string[] {
 
   return files.filter(
     (file) =>
-      alwaysIsolated.has(file) || SHARED_STATE_USE.test(readFileSync(join(ROOT, file), "utf8")),
+      alwaysIsolated.has(file) ||
+      SHARED_STATE_USE_THREADS.test(readFileSync(join(ROOT, file), "utf8")),
   );
 }
 
@@ -77,8 +80,8 @@ const shared = {
   pool: "threads" as const,
   setupFiles: [
     "./src/testing/reset-test-realm.ts",
-    "./src/testing/register-stream-checker.ts",
-    "./src/testing/unit-guard.ts",
+    "./src/testing/guard-plumbing/register-stream-checker.ts",
+    "./src/testing/guard-plumbing/unit-guard.ts",
     "./test/setup/mock-ai-gateway.ts",
   ],
   testTimeout: 5_000,

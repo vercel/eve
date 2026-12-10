@@ -14,7 +14,7 @@ import { isHookConflictError } from "#hosts/workflow/runtime/hook-ownership.js";
 import {
   SESSION_INBOX_CONTEXT_KEY,
   sessionCommandHookToken,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 import {
   createSessionInbox,
   type InboxHook,

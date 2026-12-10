@@ -67,7 +67,12 @@ export interface ToolCallFacts {
   outcome: string;
   input?: unknown;
   output?: unknown;
-  error?: { name?: string; code: string };
+  error?: {
+    name?: string;
+    code: string;
+    /** The error message, so a host can derive a content-free category. It is never stored. */
+    message?: string;
+  };
   delegated: boolean;
 }
 /** Content-free attributes for one call, and whether its returned result reports a failure. */

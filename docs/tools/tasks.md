@@ -234,6 +234,9 @@ message, or a message from another caller under `principal: "match"`, waits for 
   history.
 - **A failed turn** cancels every working task.
 - **The end of the session** ends every task.
+- **A cross-deployment handoff** ends every idle resumable task (`reason: "deployment-handoff"`) so
+  the moved session starts fresh tasks on the new deployment; unread results are still delivered,
+  and same-deployment compaction handoffs keep idle tasks alive.
 
 Cancelled agent and one-shot tasks end immediately. A `serve` task stays available if its body
 catches the abort and returns to `receive()` within 30 seconds; otherwise it ends. Usage from

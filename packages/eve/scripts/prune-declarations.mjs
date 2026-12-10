@@ -78,19 +78,30 @@ for (const file of await sourceFiles(templatesDirectory)) {
 
 const roots = [...new Set([...exported, ...templateImported])];
 
+const execFileAsync = promisify(execFile);
+const results = await Promise.allSettled(
+  RESOLUTIONS.map((resolution) =>
+    execFileAsync(process.execPath, [tsc, ...CHECK, ...resolution, ...roots], {
+      cwd: packageRoot,
+      maxBuffer: 64 * 1024 * 1024,
+    }).catch((error) => {
+      const errors = String(error.stdout)
+        .split(/\r?\n/u)
+        .filter((line) => line.includes(" TS"));
+      throw new Error(
+        `eve's declarations do not typecheck:\n${errors.join("\n") || error.message}`,
+      );
+    }),
+  ),
+);
+for (const result of results) {
+  if (result.status === "rejected") throw result.reason;
+}
 const reachable = new Set();
-for (const resolution of RESOLUTIONS) {
-  const { stdout } = await promisify(execFile)(
-    process.execPath,
-    [tsc, ...CHECK, ...resolution, ...roots],
-    { cwd: packageRoot, maxBuffer: 64 * 1024 * 1024 },
-  ).catch((error) => {
-    const errors = String(error.stdout)
-      .split(/\r?\n/u)
-      .filter((line) => line.includes(" TS"));
-    throw new Error(`eve's declarations do not typecheck:\n${errors.join("\n") || error.message}`);
-  });
-  for (const file of stdout.split(/\r?\n/u)) if (file !== "") reachable.add(resolve(file));
+for (const result of results) {
+  for (const file of result.value.stdout.split(/\r?\n/u)) {
+    if (file !== "") reachable.add(resolve(file));
+  }
 }
 const missing = roots.filter((root) => !reachable.has(root));
 if (missing.length > 0) throw new Error(`tsc did not list the root ${missing.join(", ")}.`);

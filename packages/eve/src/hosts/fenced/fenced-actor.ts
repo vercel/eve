@@ -1,14 +1,14 @@
 import type { ModelMessage } from "ai";
 
 import type { SessionCapabilities } from "#shared/session-types.js";
-import type { ContinuationDriver } from "#execution/continuation-driver.js";
+import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import type { HostPorts } from "#context/core-host.js";
 import {
   runCoreStep,
   type CoreControl,
   type CoreSnapshot,
   type CoreStop,
-} from "#execution/core-step.js";
+} from "#execution/core/core-step.js";
 import { eventsOf } from "#harness/publication.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import type {

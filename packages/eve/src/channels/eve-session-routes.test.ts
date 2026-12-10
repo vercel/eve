@@ -8,7 +8,7 @@ import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.j
 
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import type { InternalSession as Session } from "#channel/session.js";
-import { attachRouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
+import { attachRouteSessionCreator } from "#channel/route-context.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { writeForwardedParentSessionBaggage } from "#protocol/baggage.js";
 import { HttpError, none, TooManyRequestsError } from "#channels/auth.js";
@@ -76,6 +76,7 @@ function createFixedSession(overrides: Partial<Session> = {}): Session {
     compact: vi.fn().mockResolvedValue(receipt),
     clear: vi.fn().mockResolvedValue(receipt),
     end: vi.fn().mockResolvedValue(receipt),
+    emitData: vi.fn().mockResolvedValue(undefined),
     getLineStream: vi.fn().mockResolvedValue(new ReadableStream()),
     getStreamTailIndex: vi.fn().mockResolvedValue(-1),
     hasRunnableOwner: vi.fn().mockResolvedValue(true),

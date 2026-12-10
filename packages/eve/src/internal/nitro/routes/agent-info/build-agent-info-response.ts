@@ -1,5 +1,5 @@
 import type { AgentInfoResult, AgentInfoSource } from "#client/agent-info-schema.js";
-import type { HostBuildMetadata, HostNodeMetadata } from "#compiler/host-metadata.js";
+import type { HostBuildMetadata, HostNodeMetadata } from "#shared/host-metadata.js";
 import type { AgentSourceOwner, CompiledModuleBinding } from "#compiler/source-graph.js";
 import type { AgentInfoData } from "#internal/nitro/routes/agent-info/load-agent-info-data.js";
 import {

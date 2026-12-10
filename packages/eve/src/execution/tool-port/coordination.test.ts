@@ -12,7 +12,7 @@ import { createCoordinationRequestFromToolCall } from "#execution/tasks/dispatch
 import {
   getBlockingWorkflowToolRuns,
   registerWorkflowToolRun,
-} from "#execution/tools/workflow/runs.js";
+} from "#execution/core/workflow-tool-runs.js";
 
 import { readHitlState } from "#harness/hitl/requests.js";
 import { withRelays } from "#testing/session-machine.js";
@@ -103,7 +103,6 @@ describe("createRuntimeActionRequestFromToolCall", () => {
         input: { environment: "production", secret: "hidden" },
         toolCallId: "call-deploy",
         toolName: "deploy",
-        type: "tool-call",
       },
       tools: new Map([
         [
@@ -134,7 +133,7 @@ describe("createRuntimeActionRequestFromToolCall", () => {
 
   it("marks a call hidden when its tool sets label: false", () => {
     const action = createPresentedRuntimeActionRequestFromToolCall({
-      toolCall: { input: {}, toolCallId: "call-react", toolName: "react", type: "tool-call" },
+      toolCall: { input: {}, toolCallId: "call-react", toolName: "react" },
       tools: new Map([
         [
           "react",
@@ -160,7 +159,6 @@ describe("createRuntimeActionRequestFromToolCall", () => {
         input: { nested: { value: "original" } },
         toolCallId: "call-mutate",
         toolName: "mutate",
-        type: "tool-call",
       },
       tools: new Map([
         [
@@ -199,7 +197,6 @@ describe("createRuntimeActionRequestFromToolCall", () => {
           input: {},
           toolCallId: "call-deploy",
           toolName: "deploy",
-          type: "tool-call",
         },
         tools: new Map([
           [

@@ -9,10 +9,7 @@ import {
 } from "#connections/errors.js";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
 import { defineDynamic, type DynamicModelContext } from "#dynamic/definition.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult, usage } from "#testing/approval-resume.js";
@@ -20,7 +17,7 @@ import { mockTool } from "#testing/mocks/mock-tool.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";
 import { filterEventsByType } from "#testing/events.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { type DefinedModel, defineModel } from "#models/definition.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { interactions } from "#protocol/session-projection/public-view.js";
@@ -738,7 +735,7 @@ async function withAgent(
   const runtime = await createTestRuntime({ agent: { definition, name }, tools: options.tools });
   await runtime.run(async () => {
     const continuationToken = `http:${name}`;
-    const run = await startTestSession("in-process", {
+    const run = await startInProcessTestSession({
       kind: "initial",
       ownerDeploymentId: "dpl_inline",
       input: { message: FIRST },
@@ -763,7 +760,10 @@ async function withAgent(
   });
 }
 
-function openSession(run: Awaited<ReturnType<typeof startTestSession>>, continuationToken: string) {
+function openSession(
+  run: Awaited<ReturnType<typeof startInProcessTestSession>>,
+  continuationToken: string,
+) {
   const stream = captureEvents(run);
   let latest: SessionStreamEvent[] = [];
   return {

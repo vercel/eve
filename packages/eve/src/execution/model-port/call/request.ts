@@ -17,7 +17,6 @@ import {
   type HarnessModelMessage,
 } from "#harness/messages.js";
 import type { HarnessSession } from "#harness/types.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { JsonObject } from "#shared/json.js";
 
 export interface RequestMessages {
@@ -27,11 +26,11 @@ export interface RequestMessages {
 }
 
 export function prepareStepRequest(input: {
+  readonly agentTag?: string;
   readonly auth?: SessionAuthContext | null;
   readonly messages: readonly ModelMessage[];
-  readonly model: RuntimeModelReference;
   readonly profile: ModelProfile;
-  readonly requestProviderOptions?: Record<string, JsonObject>;
+  readonly providerOptions?: Record<string, JsonObject>;
   readonly session: HarnessSession;
 }): NonNullable<Awaited<ReturnType<PrepareStepFunction<ToolSet>>>> {
   const { profile } = input;
@@ -42,9 +41,10 @@ export function prepareStepRequest(input: {
   };
 
   const providerOptions = resolveCallProviderOptions({
+    agentTag: input.agentTag,
     auth: input.auth ?? contextStorage.getStore()?.get(AuthKey) ?? null,
     profile,
-    providerOptions: input.requestProviderOptions ?? input.model.providerOptions,
+    providerOptions: input.providerOptions,
     session: input.session,
   });
   if (profile.gateway && profile.anthropicCache === undefined) {

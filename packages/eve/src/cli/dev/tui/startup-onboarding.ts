@@ -1,9 +1,9 @@
 import type { EveCliSetupStepEvent } from "#cli/telemetry/index.js";
 
-import { isInterruptedError } from "./errors.js";
-import type { PromptCommandOutcome } from "./runner.js";
-import { runSetupFlowCommand } from "./run-setup-flow-command.js";
-import type { TuiSetupCommandInput } from "./setup-commands.js";
+import { isInterruptedError } from "./session/errors.js";
+import type { PromptCommandOutcome } from "./contracts.js";
+import { runSetupFlowCommand } from "./setup/run-setup-flow-command.js";
+import type { TuiSetupCommandInput } from "./setup/setup-commands.js";
 import type { DevelopmentTuiStartup } from "./startup.js";
 
 export interface StartupOnboardingResult {

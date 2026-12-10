@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { loadDevelopmentEnvironmentFiles } from "#internal/development-environment.js";
-import { timingSafeEqualStrings } from "#internal/nitro/dev-client-address.js";
+import { timingSafeEqualStrings } from "#internal/http/dev-client-address.js";
 import { DEVELOPMENT_WORKFLOW_TRANSPORT_HEADER } from "#internal/application/dev-transport.js";
 import { getDefaultCodexTokenBroker } from "#models/openai/chatgpt/token-broker.js";
 import { resolveModelApiKey } from "./api-key.js";

@@ -153,6 +153,14 @@ function parseBatch(text: string): Batch | null {
     return null;
   }
 }
+function isLegacySample(text: string): boolean {
+  try {
+    const parsed = JSON.parse(text) as { value?: unknown; values?: unknown } | null;
+    return !!parsed && typeof parsed === "object" && "value" in parsed && !("values" in parsed);
+  } catch {
+    return false;
+  }
+}
 const initial = (): Control => ({
   version: 1,
   revision: "",
@@ -423,6 +431,8 @@ export class BlobStore implements Storage {
           const object = await this.readWithRetry(`${this.prefix}observations/${marker.hash}`);
           if (!object) return fail("missing body");
           const sample = parseBatch(object.text);
+          if (!sample && isLegacySample(object.text))
+            return fail("single-observation object from before batching");
           if (!sample || sample.index !== marker.path) return fail("unmatched body");
           return sample;
         }),

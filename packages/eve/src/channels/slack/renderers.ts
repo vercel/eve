@@ -12,7 +12,7 @@ import type {
   SlackChannelInternalEvents,
   SlackContext,
   SlackEventContext,
-} from "#channels/slack/slackChannel.js";
+} from "#channels/slack/types.js";
 
 /** The session events a Slack renderer can handle, in no particular order. */
 const SLACK_RENDERED_EVENTS = [

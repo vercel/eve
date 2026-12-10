@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 
-import type { CompileMetadata } from "#compiler/artifact-contract.js";
-import type { BundledAgentEntry, HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { CompileMetadata } from "#shared/compile-artifact.js";
+import type { BundledAgentEntry, HostBuildMetadata } from "#shared/host-metadata.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";

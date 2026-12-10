@@ -242,6 +242,7 @@ async function startSuccessor(
       compactFirst: prepared.importedTurnCount !== undefined && checkpoint.history.length > 0,
       deploymentId: input.ownerDeploymentId,
       history: checkpoint.history,
+      retireIdleTasks: prepared.importedTurnCount === undefined && input.reason !== "compaction",
       start:
         input.delivery !== undefined
           ? { input: input.delivery, kind: "turn" }

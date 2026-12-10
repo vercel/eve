@@ -7,7 +7,7 @@ import type { Answer } from "#shared/input.js";
 import type { Session } from "#channel/session.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
-import type { ChannelMethod } from "#definitions/authoring/channel.js";
+import type { ChannelMethod } from "#shared/channel-route-method.js";
 import type { EmitChannelEventFn } from "#shared/channel-subscriptions.js";
 import type { AgentDescription, AgentSkillFileDescription } from "#channel/agent-description.js";
 

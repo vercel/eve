@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { forgetSessionLive, readDefinitionsState } from "#definitions/cached-slot.js";
 import { evaluateValues } from "#definitions/harness/stack.js";
 import type { DynamicContext } from "#dynamic/definition.js";
@@ -395,6 +395,54 @@ describe("compaction summary call", () => {
 
     expect(reasoning).toEqual(["none"]);
   });
+
+  it.each([{ tags: ["purpose:summary"] }, { tags: ["purpose:summary", "agent:support"] }])(
+    "preserves the agent tag alongside strategy Gateway tags $tags",
+    async ({ tags }) => {
+      const sentTags: unknown[] = [];
+      const summaryModel = new MockLanguageModelV3({
+        doStream: async ({ providerOptions }) => {
+          sentTags.push(providerOptions?.gateway?.tags);
+          return summaryStream();
+        },
+        modelId: "openai/gpt-5-mini",
+        provider: "gateway",
+      });
+      const strategy: CompactionStrategy = async (ctx) => {
+        if (!ctx.requested) return;
+        const { text } = await ctx.call({
+          messages: [
+            ...ctx.history.slice(0, -1),
+            { content: "Summarize.", kind: "context.compaction", role: "user" },
+          ],
+          model: summaryModel as never,
+          providerOptions: { gateway: { tags } },
+        });
+        return [...checkpointOf(text), ...ctx.history.slice(-1)];
+      };
+
+      await createTestKernel({
+        agent: {
+          compactionStrategy: strategy,
+          model: { gatewayAgentTag: true, id: "anthropic/claude-sonnet-5" },
+        },
+        compactOnly: true,
+        resolveModel: async () => summaryModel,
+        runtimeIdentity: { agentId: "support", agentName: "support", eveVersion: "0.0.0" },
+        tools: new Map(),
+      })(
+        {
+          compaction: {},
+          continuationToken: "http:compaction-agent-tag",
+          history: COMPACT_HISTORY,
+          sessionId: "compaction-agent-tag",
+        },
+        {},
+      );
+
+      expect(sentTags).toEqual([["purpose:summary", "agent:support"]]);
+    },
+  );
 
   it("compacts against the model's window when the agent alone is over the threshold", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});

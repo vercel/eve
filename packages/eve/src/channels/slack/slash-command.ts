@@ -6,7 +6,7 @@ import type {
   SlackChannelConfig,
   SlackSlashCommand,
   SlackSlashCommandContext,
-} from "#channels/slack/slackChannel.js";
+} from "#channels/slack/types.js";
 import type { SlackTransportOptions } from "#channels/slack/transport.js";
 
 const log = createLogger("slack.slash-command");

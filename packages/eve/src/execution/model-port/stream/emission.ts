@@ -9,6 +9,7 @@ import type {
 
 import {
   createInvalidToolCallInputError,
+  createRejectedToolCallError,
   isInvalidToolCall,
   resolveProviderToolCallRequest,
 } from "#execution/tool-port/tool-call-input-errors.js";
@@ -19,10 +20,12 @@ import {
   projectToolLabel,
   type RuntimeActionRequestProjection,
 } from "#execution/tool-port/action-presentation.js";
+import type { CoordinationToolCall } from "#execution/tool-port/coordination.js";
 import {
   createRuntimeToolResultFromStepResult,
   createRuntimeToolResultFromToolError,
   createToolResultMessagePartFromToolError,
+  type ToolCallError,
 } from "#harness/action-result-helpers.js";
 import { announcedKind } from "#harness/call-facts.js";
 import {
@@ -283,53 +286,41 @@ export async function emitStreamContent(
     await emitter.emit(settleCall(result, { label }));
   };
 
-  const emitInvalidCall = async (
-    toolCall: { readonly toolCallId: string; readonly toolName: string },
-    toolError: Parameters<typeof createRuntimeToolResultFromToolError>[0],
-  ) => {
-    invalidInputToolCallIds.add(toolCall.toolCallId);
-    emittedActionCallIds.add(toolCall.toolCallId);
+  const emitInvalidCall = async (toolError: ToolCallError, sdkRejected = false) => {
+    await flushPart("text");
+    const { toolCallId: callId, toolName } = toolError;
+    invalidInputToolCallIds.add(callId);
+    emittedActionCallIds.add(callId);
     const result = createRuntimeToolResultFromToolError(toolError);
     await emitter.emit(
       requestCall({
-        action: {
-          callId: toolCall.toolCallId,
-          input: {},
-          kind: "tool-call",
-          toolName: toolCall.toolName,
-        },
-        hidden: options?.tools.get(toolCall.toolName)?.label === false,
+        action: { callId, input: {}, kind: "tool-call", toolName },
+        hidden: options?.tools.get(toolName)?.label === false,
         inputError: {
           code: "INVALID_TOOL_INPUT",
-          message:
-            typeof result.output === "string"
-              ? result.output
-              : JSON.stringify(result.output ?? null),
+          message: String(result.output),
         },
         owner: { runId },
       }),
     );
     await emitActionResult(result);
-    trailingInlineToolResultParts.push(createToolResultMessagePartFromToolError(toolError));
+    if (!sdkRejected) {
+      trailingInlineToolResultParts.push(createToolResultMessagePartFromToolError(toolError));
+    }
   };
 
-  const collectProviderToolCall = async (toolCall: {
-    readonly input?: unknown;
-    readonly toolCallId: string;
-    readonly toolName: string;
-  }) => {
+  const collectProviderToolCall = async (toolCall: CoordinationToolCall) => {
     if (emittedActionCallIds.has(toolCall.toolCallId)) return;
     emittedActionCallIds.add(toolCall.toolCallId);
-    await flushPart("text");
     const resolved = resolveProviderToolCallRequest(toolCall, options?.tools ?? new Map());
-    if (resolved.toolError !== undefined)
-      return await emitInvalidCall(toolCall, resolved.toolError);
+    if (resolved.toolError !== undefined) return emitInvalidCall(resolved.toolError);
+    await flushPart("text");
     actionInputs.set(resolved.request.action.callId, resolved.request.action.input);
     observeProvider(resolved.request);
   };
 
   const settleProviderCall = async (
-    toolCall: Parameters<typeof collectProviderToolCall>[0],
+    toolCall: CoordinationToolCall,
     result: RuntimeToolResultActionResult,
   ) => {
     const held = options?.sessionCall(toolCall.toolCallId);
@@ -340,15 +331,21 @@ export async function emitStreamContent(
   };
 
   const emitToolCall = async (toolCall: TypedToolCall<ToolSet>) => {
-    if (isInvalidToolCall(toolCall)) return void invalidInputToolCallIds.add(toolCall.toolCallId);
-    if (options === undefined || options.excludedActionToolNames.has(toolCall.toolName)) return;
+    const invalid = isInvalidToolCall(toolCall);
+    if (invalid) invalidInputToolCallIds.add(toolCall.toolCallId);
+    if (
+      options === undefined ||
+      options.excludedActionToolNames.has(toolCall.toolName) ||
+      emittedActionCallIds.has(toolCall.toolCallId)
+    )
+      return;
+    if (invalid) return emitInvalidCall(createRejectedToolCallError(toolCall), true);
     try {
       const projection = createPresentedRuntimeActionRequestFromToolCall({
         toolCall,
         tools: options.tools,
       });
       const { action } = projection;
-      if (emittedActionCallIds.has(action.callId)) return;
       await flushPart(
         "text",
         action.kind === "tool-call" ? textPhaseBefore(action.toolName) : "narration",
@@ -365,8 +362,7 @@ export async function emitStreamContent(
       );
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
-      await flushPart("text");
-      await emitInvalidCall(toolCall, createInvalidToolCallInputError({ error, toolCall }));
+      await emitInvalidCall(createInvalidToolCallInputError(toolCall, error));
     }
   };
 
@@ -428,7 +424,8 @@ export async function emitStreamContent(
           case "tool-call": {
             const toolCall = part as TypedToolCall<ToolSet>;
             streamingActionInputs.delete(toolCall.toolCallId);
-            if (toolCall.providerExecuted === true) await collectProviderToolCall(toolCall);
+            if (toolCall.providerExecuted === true && !isInvalidToolCall(toolCall))
+              await collectProviderToolCall(toolCall);
             else {
               await flushProviders();
               await emitToolCall(toolCall);

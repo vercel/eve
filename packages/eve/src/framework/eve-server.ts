@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { constants, existsSync } from "node:fs";
+import { access, mkdir, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { delimiter, join } from "node:path";
 
 import { resolvePackageRoot } from "#internal/application/package.js";
 import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
@@ -10,6 +10,7 @@ import { readBuiltServerStartFailure } from "#shared/built-server-start-failure.
 import { isLoopbackHostname } from "#shared/network-address.js";
 
 export const DEFAULT_EVE_SERVER_TIMEOUT_MS = 180_000;
+export const DEFAULT_HOST_PRODUCTION_PORT = 4274;
 
 const DEV_SERVER_REGISTRY_POLL_MS = 100;
 const DEV_SERVER_READINESS_TIMEOUT_MS = 1_000;
@@ -62,6 +63,46 @@ function resolveEveDevServerRegistryPath(appRoot: string, host: EveFrameworkHost
 
 function resolveEveDevServerLockPath(appRoot: string, host: EveFrameworkHost): string {
   return join(resolveEveCacheDirectory(appRoot), `${host.slug}-dev-server.lock`);
+}
+
+export interface HostProductionOriginResult {
+  readonly kind: "configured" | "local";
+  readonly origin: string;
+}
+
+export function resolveHostProductionOrigin(input: {
+  readonly originEnv: string;
+  readonly portEnv: string;
+  readonly portOffset?: number;
+}): HostProductionOriginResult {
+  const configuredOrigin = process.env[input.originEnv];
+  if (configuredOrigin !== undefined && configuredOrigin.trim().length > 0) {
+    return {
+      kind: "configured",
+      origin: normalizeOrigin(configuredOrigin.trim()),
+    };
+  }
+
+  const configuredPort = process.env[input.portEnv];
+  let basePort = DEFAULT_HOST_PRODUCTION_PORT;
+  if (configuredPort !== undefined && configuredPort.trim().length > 0) {
+    const trimmedPort = configuredPort.trim();
+    const port = Number.parseInt(trimmedPort, 10);
+    if (String(port) !== trimmedPort || port < 1 || port > 65_535) {
+      throw new Error(`${input.portEnv} must be an integer between 1 and 65535.`);
+    }
+    basePort = port;
+  }
+
+  const port = basePort + (input.portOffset ?? 0);
+  if (port < 1 || port > 65_535) {
+    throw new Error(`${input.portEnv} plus the eve agent count exceeds 65535.`);
+  }
+
+  return {
+    kind: "local",
+    origin: `http://127.0.0.1:${String(port)}`,
+  };
 }
 
 export function resolveDevServerTimeout(
@@ -442,13 +483,50 @@ function installProcessShutdown(handle: EveProcessHandle): EveProcessHandle {
   return handle;
 }
 
-function startEveDevServer(input: {
+async function isExecutable(path: string): Promise<boolean> {
+  return await access(path, constants.X_OK).then(
+    () => true,
+    () => false,
+  );
+}
+
+export async function resolveEveChildCommand(
+  runtime: {
+    readonly bunVersion?: string;
+    readonly execPath: string;
+    readonly path?: string;
+    readonly platform: NodeJS.Platform;
+  } = {
+    bunVersion: process.versions.bun,
+    execPath: process.execPath,
+    path: process.env.PATH,
+    platform: process.platform,
+  },
+): Promise<string> {
+  if (runtime.bunVersion === undefined) return runtime.execPath;
+  const bun = await realpath(runtime.execPath);
+  const name = runtime.platform === "win32" ? "node.exe" : "node";
+  for (const directory of (runtime.path ?? "").split(delimiter)) {
+    if (directory === "") continue;
+    const candidate = join(directory, name);
+    const resolved = await realpath(candidate).catch(() => undefined);
+    if (resolved !== undefined && resolved !== bun && (await isExecutable(resolved))) {
+      return candidate;
+    }
+  }
+  throw new Error(
+    `eve needs Node.js to run its dev server, but this process runs on Bun ${runtime.bunVersion} and no Node.js \`${name}\` is on PATH. Install Node.js, or run the app without \`--bun\`.`,
+  );
+}
+
+async function startEveDevServer(input: {
   readonly appRoot: string;
   readonly logLabel?: string;
   readonly timeoutMs: number;
   readonly workspaceAgentName?: string;
 }): Promise<EveProcessHandle> {
-  return startServerProcess({
+  const command = await resolveEveChildCommand();
+  return await startServerProcess({
     args: [
       createEveBinaryPath(),
       "dev",
@@ -457,7 +535,7 @@ function startEveDevServer(input: {
       "0",
       ...(input.workspaceAgentName === undefined ? [] : ["--agent", input.workspaceAgentName]),
     ],
-    command: process.execPath,
+    command,
     cwd: input.appRoot,
     logLabel: input.logLabel,
     timeoutMs: input.timeoutMs,

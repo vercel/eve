@@ -1,8 +1,8 @@
 import { LOGIN_CONNECTION_COMMAND_OPTIONS } from "#setup/flows/model-login-options.js";
 import { createDevDiagnostics, type DevDiagnostics } from "../diagnostics.js";
 
-import type { PromptArgumentSuggestion } from "./argument-typeahead.js";
-import type { ArgumentTypeaheadCommand } from "./prompt-commands.js";
+import type { PromptArgumentSuggestion } from "./composer/argument-typeahead.js";
+import type { ArgumentTypeaheadCommand } from "./composer/prompt-commands.js";
 import { TerminalRenderer } from "./terminal-renderer.js";
 import type { TuiDisplayOptions } from "./types.js";
 

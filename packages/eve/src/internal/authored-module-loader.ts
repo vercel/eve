@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { Plugin } from "rolldown";
 
 import { createAgentEntrySource } from "#compiler/agent-entry.js";
-import { extensionOverridePaths, type HostBuildMetadata } from "#compiler/host-metadata.js";
+import { extensionOverridePaths, type HostBuildMetadata } from "#shared/host-metadata.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import {
   createAuthoredModuleBuildOptions,
@@ -48,13 +48,13 @@ import { normalizeEsmImportSpecifier } from "#internal/application/import-specif
 import { resolvePackageSourceFilePath } from "#internal/application/package.js";
 import { buildSingleRolldownChunk, buildWithRolldown } from "#internal/bundler/rolldown.js";
 import { createNodeEsmCompatBannerPlugin } from "#internal/node-esm-compat-banner.js";
-import type { AuthoredWorkflowModules } from "#hosts/workflow/build.js";
-import { prepareAuthoredWorkflowDirectives } from "#hosts/workflow/authored-directives.js";
+import type { AuthoredWorkflowModules } from "#internal/workflow-build/builder-support.js";
+import { prepareAuthoredWorkflowDirectives } from "#internal/workflow-build/authored-workflow-directives.js";
 import {
   applyWorkflowTransform,
   isAuthoredApplicationModule,
   type WorkflowManifest,
-} from "#hosts/workflow/transform.js";
+} from "#internal/workflow-build/workflow-builders.js";
 
 export const AUTHORED_BUNDLED_MODULE_EXTENSION = /\.[cm]?[jt]sx?$/;
 export const AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH = join(
@@ -320,7 +320,7 @@ export async function bundleAuthoredAgentEntryForGeneration(input: {
 }): Promise<AuthoredAgentEntryBundle> {
   const packageRoot = resolveAuthoredPackageRoot(input.hostMetadata.agentRoot);
   const programmaticLoaderImportSpecifier = resolvePackageSourceFilePath(
-    "src/internal/programmatic-source-loader.ts",
+    "src/public/internal/programmatic-source-loader.ts",
   );
   const externalDependencies = normalizeExternalDependencies(
     input.hostMetadata.externalDependencies,

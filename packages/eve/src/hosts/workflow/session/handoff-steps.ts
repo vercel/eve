@@ -1,11 +1,8 @@
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import type { SessionHandoverPayload } from "#execution/session-inbox/inbox.js";
 import { findSessionHookHolder } from "#hosts/workflow/session-inbox/owner.js";
-import { mapWithConcurrency } from "#shared/map-with-concurrency.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { mapConcurrent } from "#shared/map-concurrent.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { deserializeContext, IncompatibleStateLayoutError } from "#context/serialize.js";
 import type { SessionCheckpointMigration } from "#backcompat/checkpoints/checkpoint-migrations.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
@@ -47,6 +44,7 @@ import { traceSessionHandover } from "#hosts/workflow/session/handover-tracing.j
 import { readSessionStreamTailIndex } from "#execution/session-event-stream.js";
 import { stopRuns } from "#execution/stop-runs.js";
 import type { TaskRunAddress } from "#execution/tasks/table.js";
+import { DEPLOYMENT_HANDOFF_TASK_END_REASON } from "#hosts/workflow/tasks/steps.js";
 
 const log = createLogger("execution.handoff");
 
@@ -189,8 +187,10 @@ async function holdsEveryAddress(source: {
   readonly runId: string;
   readonly hookTokens: readonly string[];
 }): Promise<boolean> {
-  const holders = await mapWithConcurrency(source.hookTokens, 16, (token) =>
-    findSessionHookHolder(sessionInboxHookToken(token)),
+  const holders = await mapConcurrent(
+    source.hookTokens,
+    (token) => findSessionHookHolder(sessionInboxHookToken(token)),
+    16,
   );
   return holders.every((holder) => holder?.runId === source.runId);
 }
@@ -353,7 +353,7 @@ export async function endRetiredTaskRunsStep(input: {
   });
   await stopRuns(
     input.runs.map((run) => ({ ends: true, run })),
-    { kind: "end", reason: "The session moved to a new deployment." },
+    { kind: "end", reason: DEPLOYMENT_HANDOFF_TASK_END_REASON },
     { waitForEnd: false },
   );
 }

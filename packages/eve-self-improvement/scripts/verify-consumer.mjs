@@ -24,7 +24,8 @@ const run = (command, args, cwd) =>
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
-const npm = (args, cwd = directory) => run("npx", ["--yes", "npm@11.6.2", ...args], cwd);
+const npm = (args, cwd = directory) =>
+  run(process.platform === "win32" ? "npm.cmd" : "npm", args, cwd);
 let passed = false;
 try {
   const tarball = path.join(directory, "self-improvement.tgz");
@@ -118,15 +119,19 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
       include: ["agent/**/*.ts", "public-api.ts"],
     }),
   );
-  npm(["install", "--package-lock-only", "--ignore-scripts"]);
-  npm(["ci", "--ignore-scripts"]);
+  npm(["install", "--package-lock-only", "--ignore-scripts", "--prefer-offline", "--no-fund"]);
+  npm(["ci", "--ignore-scripts", "--prefer-offline", "--no-fund"]);
   const consumer = createRequire(path.join(directory, "package.json"));
   assert.throws(
     () => consumer.resolve("pg"),
     { code: "MODULE_NOT_FOUND" },
     "Blob installation pulled in the optional Postgres driver",
   );
-  npm(["exec", "--", "tsc", "--noEmit"]);
+  run(
+    path.join(directory, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc"),
+    ["--noEmit"],
+    directory,
+  );
   const audit = JSON.parse(npm(["audit", "--audit-level=high", "--omit=dev", "--json"]));
   assert.equal(
     audit.metadata.vulnerabilities.high + audit.metadata.vulnerabilities.critical,

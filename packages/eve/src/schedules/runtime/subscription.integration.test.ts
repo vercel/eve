@@ -7,11 +7,8 @@ import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { installWorkflowHost } from "#hosts/workflow/host/host.js";
-import {
-  scheduleCollectionTools,
-  scheduleScopesTools,
-} from "#context/schedule-collection-tools.js";
-import { agentContentsOf } from "#definitions/compiled-agent.js";
+import { scheduleCollectionTools, scheduleScopesTools } from "#schedules/tools/collection.js";
+import { agentContentsOf } from "#compiler/stack/compiled-agent.js";
 import { z } from "#compiled/zod/index.js";
 import {
   resolveApprovalPolicy,
@@ -25,7 +22,7 @@ import { textStreamResult } from "#testing/approval-resume.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import { callableJsonSchema } from "#testing/callable-schema.js";
-import { decodeSlackApiBody } from "#testing/slack-api-body.js";
+import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 import { slackChannel } from "#channels/slack/index.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { byPrincipal, defineDynamicSchedules, schedules } from "#public/schedules/index.js";

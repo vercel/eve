@@ -8,10 +8,10 @@ import { describe, expect, it } from "vitest";
 import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
-} from "#internal/application/build-workspace.js";
+} from "#internal/nitro/host/build-workspace.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
 import { useScenarioApp } from "#testing/scenario-app.js";
-import { WorkflowBundleBuilder } from "#hosts/workflow/bundle/builder.js";
+import { WorkflowBundleBuilder } from "#internal/workflow-build/builder.js";
 import { buildApplication } from "./build-application.js";
 import { buildExtensionPackage, tryReadExtensionBuildConfig } from "./build-extension.js";
 import { startProductionServer } from "./start-production-server.js";

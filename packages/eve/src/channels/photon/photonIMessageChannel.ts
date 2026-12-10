@@ -1,6 +1,6 @@
+import type { ChannelInboundResult } from "#channel/inbound-result.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
-import type { SessionHistoryMessage } from "#internal/session-history.js";
-import { sameEnvironmentVercelOidc } from "#channels/same-environment-oidc.js";
+import { sameEnvironmentVercelOidc } from "#channel/auth/same-environment-oidc.js";
 import {
   chatSdkChannel,
   type ChatSdkChannel,
@@ -14,7 +14,7 @@ import {
   type IMessageTapbackContext,
   type IMessageTapbackResult,
   type IMessageTapbackToolInput,
-} from "#channels/imessage-tapbacks.js";
+} from "#channels/imessage/tapbacks.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import type { Adapter, Message, StateAdapter, Thread } from "#compiled/chat/index.js";
 import { createMemoryState } from "#compiled/@chat-adapter/state-memory/index.js";
@@ -57,18 +57,7 @@ export interface PhotonInboundMessageContext {
 }
 
 /** Result of {@link PhotonIMessageChannelConfig.onMessage}. Return `null` to drop the message. */
-export type PhotonInboundResult = {
-  readonly auth: SessionAuthContext | null;
-  readonly context?: readonly string[];
-  /** Prior conversation added as user and assistant turns before this message. */
-  readonly history?: readonly SessionHistoryMessage[];
-  /** Overrides the workflow run title without changing the message sent to the model. */
-  readonly title?: string;
-  /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
-  readonly turnPolicy?: TurnPolicy;
-} | null;
-
-/** Sync or async {@link PhotonInboundResult}. */
+export type PhotonInboundResult = ChannelInboundResult;
 
 /** Configuration for {@link photonIMessageChannel}. */
 export interface PhotonIMessageChannelConfig {

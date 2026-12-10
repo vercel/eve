@@ -73,8 +73,8 @@ export {
   type ChannelEventContext,
   type CommittedLine,
 } from "#definitions/authoring/channel.js";
-export { attachmentError } from "#channels/attachment-error.js";
-export { publicRoutePath } from "#channels/public-route-path.js";
+export { attachmentError } from "#channel/attachment-error.js";
+export { publicRoutePath } from "#channel/public-route-path.js";
 export type {
   FetchFileContext,
   FetchFileFunction,
@@ -91,39 +91,12 @@ export {
   type WebSocketUpgradeServerBridge,
 } from "#channel/websocket-upgrade-server.js";
 
-import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
-import type { Channel, InferChannelMetadata } from "#definitions/authoring/channel.js";
-import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 export type {
   InstrumentationChannel,
   InstrumentationChannelKind,
   InstrumentationChannelMetadata,
   InstrumentationChannelForKind,
 } from "#shared/instrumentation-channel.js";
-
-/** Instrumentation channel narrowed to the metadata projected by `TChannel`. */
-export type InstrumentationChannelForChannel<TChannel extends Channel<any, any, any>> = Omit<
-  InstrumentationChannel,
-  "kind" | "metadata"
-> & {
-  readonly kind: `channel:${string}`;
-  readonly metadata: InferChannelMetadata<TChannel>;
-};
-
-/** Narrows authored metadata only when the input actually carries metadata. */
-export function isChannel<TChannel extends Channel<any, any, any>>(
-  channel: InstrumentationChannel,
-  target: TChannel,
-): channel is InstrumentationChannelForChannel<TChannel>;
-export function isChannel<TChannel extends Channel<any, any, any>>(
-  channel: { readonly kind?: string },
-  target: TChannel,
-): channel is { readonly kind: `channel:${string}` };
-export function isChannel(
-  channel: { readonly kind?: string },
-  target: Channel<any, any, any>,
-): boolean {
-  return channel.kind === getChannelInstrumentationKind(target);
-}
+export { isChannel, type InstrumentationChannelForChannel } from "#channel/instrumentation.js";
 
 export type { UploadPolicyInput } from "#channel/upload-policy.js";
