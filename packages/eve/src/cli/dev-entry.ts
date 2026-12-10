@@ -6,6 +6,7 @@ import { resolveCliApplicationProject } from "#cli/application-root.js";
 import { registerDevelopmentCommand } from "#cli/dev/command.js";
 import { createDeferredTelemetry } from "#cli/telemetry/deferred.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+import { resolveEveProjectContext } from "#internal/project-context.js";
 
 export async function runCli(argv: string[] = process.argv.slice(2)): Promise<void> {
   const version = resolveInstalledPackageInfo().version;
@@ -17,7 +18,6 @@ export async function runCli(argv: string[] = process.argv.slice(2)): Promise<vo
       applicationContext.root = project.appRoot;
     },
     async resolveAgent() {
-      const { resolveEveProjectContext } = await import("#internal/project-context.js");
       return resolveEveProjectContext(applicationContext.root);
     },
   };

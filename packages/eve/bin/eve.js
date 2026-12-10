@@ -82,8 +82,8 @@ function satisfiesSimpleMinNodeEngine(version, requiredRange) {
   return patch >= minPatch;
 }
 
-function getLatestDirectoryMtimeMsSync(path) {
-  const stats = statSync(path);
+function getLatestDirectoryMtimeMsSync(path, initialStats) {
+  const stats = initialStats ?? statSync(path);
   let latestMtimeMs = stats.mtimeMs;
 
   if (!stats.isDirectory()) {
@@ -114,12 +114,17 @@ async function getLatestBuildInputMtimeMs({ packageRoot }) {
 
   for (const relativePath of ["src", "bin", "scripts"]) {
     const path = resolve(packageRoot, relativePath);
-    let latestPathMtimeMs;
+    let topStats;
     try {
-      latestPathMtimeMs = getLatestDirectoryMtimeMsSync(path);
-    } catch {
-      continue;
+      topStats = statSync(path);
+    } catch (error) {
+      if (error && typeof error === "object" && error.code === "ENOENT") {
+        continue;
+      }
+      throw error;
     }
+
+    const latestPathMtimeMs = getLatestDirectoryMtimeMsSync(path, topStats);
 
     if (latestPathMtimeMs > latestMtimeMs) {
       latestMtimeMs = latestPathMtimeMs;
@@ -218,7 +223,6 @@ async function assertSupportedNodeVersion(
 ) {
   if (
     bunVersion === undefined &&
-    dependencies.importBootstrapModule === undefined &&
     typeof version === "string" &&
     typeof requiredRange === "string" &&
     satisfiesSimpleMinNodeEngine(version, requiredRange)

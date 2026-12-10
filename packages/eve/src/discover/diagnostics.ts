@@ -1,26 +1,16 @@
-import { z } from "#compiled/zod/index.js";
+export type DiscoverDiagnosticSeverity = "error" | "warning";
 
-const discoverDiagnosticSeveritySchema = z.union([z.literal("error"), z.literal("warning")]);
+export type DiscoverDiagnostic = {
+  code: string;
+  message: string;
+  severity: DiscoverDiagnosticSeverity;
+  sourcePath: string;
+};
 
-export type DiscoverDiagnostic = z.infer<typeof discoverDiagnosticSchema>;
-
-export const discoverDiagnosticSchema = z
-  .object({
-    code: z.string(),
-    message: z.string(),
-    severity: discoverDiagnosticSeveritySchema,
-    sourcePath: z.string(),
-  })
-  .strict();
-
-export type DiscoverDiagnosticsSummary = z.infer<typeof discoverDiagnosticsSummarySchema>;
-
-export const discoverDiagnosticsSummarySchema = z
-  .object({
-    errors: z.number().finite(),
-    warnings: z.number().finite(),
-  })
-  .strict();
+export type DiscoverDiagnosticsSummary = {
+  errors: number;
+  warnings: number;
+};
 
 export const DISCOVER_PROJECT_NOT_FOUND = "discover/project-not-found";
 
