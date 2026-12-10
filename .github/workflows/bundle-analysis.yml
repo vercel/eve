@@ -217,6 +217,7 @@ jobs:
         with:
           name: bundle-analysis-head-profile
           path: e2e/fixtures/agent-tools-sandbox/.eve/bundle-analysis-profile.json
+          include-hidden-files: true
           retention-days: 1
 
   base-bundle:
