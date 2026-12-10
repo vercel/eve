@@ -80,7 +80,7 @@ function createWorkflowMetadataTransformPlugin() {
     name: "eve:workflow-metadata-transform",
     async transform(code, id) {
       if (!code.includes("use workflow")) return null;
-      transformPromise ??= import("../src/hosts/workflow/bundle/workflow-builders.ts").then(
+      transformPromise ??= import("../src/internal/workflow-build/workflow-builders.ts").then(
         (mod) => mod.applyWorkflowTransform,
       );
       const transformFn = await transformPromise;

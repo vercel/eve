@@ -13,8 +13,8 @@ import {
   createPrewarmedAgentGraph,
 } from "#compiler/build-agent-graph.js";
 import { compileAgent } from "#compiler/compile-agent.js";
-import type { BundledAgentEntry } from "#compiler/host-metadata.js";
-import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import type { BundledAgentEntry } from "#shared/host-metadata.js";
+import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { createAgent, toAgentSpec } from "#embed/create-agent.js";

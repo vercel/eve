@@ -21,7 +21,7 @@ import { type ConnectionClient, defineInteractiveAuthorization } from "#shared/c
 import { catalogBundle, nativeCatalog } from "#testing/catalog-fixtures.js";
 import { EVENT_SUBSCRIBE_ACTION } from "#runtime/subscriptions/actions.js";
 import { runConnectionEventAction } from "./connection-entry.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 
 const URL = "https://kennel.example.com/mcp";

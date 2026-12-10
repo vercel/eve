@@ -1,6 +1,6 @@
 import type { MessageContent, MessageFilePart } from "#shared/message-content.js";
 
-import { getKnownByteLength } from "#internal/attachments/data.js";
+import { getKnownByteLength } from "#attachments/data.js";
 
 import type { UploadPolicy, UploadPolicyConfig, UploadPolicyInput } from "#shared/upload-policy.js";
 export type { UploadPolicy, UploadPolicyConfig, UploadPolicyInput } from "#shared/upload-policy.js";

@@ -8,7 +8,7 @@ import type { RouteHandlerArgs } from "#channel/routes.js";
 import { eveChannel } from "#eve-channel/index.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
-import { attachRemoteAgentStreamHeadersResolver } from "#internal/nitro/routes/channel-route-context.js";
+import { attachRemoteAgentStreamHeadersResolver } from "#channel/route-context.js";
 import {
   createEveSessionStreamRoutePath,
   createEveSubagentStreamRoutePath,

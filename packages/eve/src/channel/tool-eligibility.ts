@@ -1,4 +1,4 @@
-import type { AgentSourceOwner } from "#compiler/source-graph.js";
+import type { AgentSourceOwner } from "#shared/agent-source.js";
 import type { ResolvedToolDefinition } from "#runtime/types.js";
 
 export interface CompiledToolBindings {

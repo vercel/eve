@@ -7,7 +7,7 @@ import { compileAgent } from "../../src/compiler/compile-agent.js";
 import { BOOTSTRAP_RUNTIME_MODEL_ID } from "../../src/runtime/agent/bootstrap.js";
 import { TEST_DEFAULT_MODEL_ID } from "#testing/app-harness.js";
 import { resolveBootstrapRuntimeModel } from "../../src/runtime/agent/bootstrap-model.js";
-import { createMockAuthoredRuntimeModel } from "../../src/runtime/agent/mock-model-adapter.js";
+import { createMockAuthoredRuntimeModel } from "../../src/runtime/agent/mock-model/mock-model-adapter.js";
 import { resolveRuntimeModelReference } from "../../src/runtime/agent/resolve-model.js";
 import { MODEL_HELPERS } from "../../src/shared/model-helper.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "../../src/runtime/compiled-artifacts-source.js";

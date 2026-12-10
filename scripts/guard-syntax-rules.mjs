@@ -1462,20 +1462,19 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "hosts/local/workflow-shim.ts": ["tools/step-execution.js", "tools/step.js"],
     "channels/a2a/execution.ts": ["invocation/owned-run.js"],
     "channels/mcp/index.ts": ["invocation/workflow-execution.js"],
-    "internal/application/compiled-artifacts.ts": ["build.js", "world-target.js"],
     "internal/application/paths.ts": ["references.js"],
-    "internal/authored-module-loader.ts": ["authored-directives.js", "build.js", "transform.js"],
-    "internal/authored-runtime-modules.ts": ["build.js"],
     "internal/nitro/host/build-deployment-id.ts": ["deployment-id.js"],
-    "internal/nitro/host/create-host-nitro.ts": ["build.js"],
-    "internal/nitro/host/host-plugins.ts": ["build.js", "transform.js"],
-    "internal/nitro/host/host-routes.ts": ["build.js", "flow-route.js", "queue.js"],
+    "internal/nitro/host/compiled-artifacts.ts": ["world-target.js"],
+    "internal/nitro/host/host-routes.ts": ["flow-route.js", "queue.js"],
     "internal/nitro/host/vercel-build-output-config.ts": ["flow-route.js", "queue.js"],
     "internal/nitro/routes/channel-dispatch.ts": ["world.js"],
     "internal/nitro/routes/runtime-stack.ts": ["runtime.js"],
     "internal/nitro/routes/schedule-collection-consumer.ts": ["runtime.js"],
     "internal/nitro/routes/schedule-task.ts": ["runtime.js"],
-    "internal/node-esm-compat-banner.ts": ["source-ast.js"],
+    "internal/workflow-build/builder-support.ts": ["runtime/workflow-registry.js"],
+    "internal/workflow-build/builder.ts": ["runtime/queue-namespace.js"],
+    "internal/workflow-build/workflow-builders.ts": ["runtime/stable-workflow-names.js"],
+    "internal/workflow-build/workflow-transformer.ts": ["runtime/workflow-registry.js"],
     "public/experimental/workflow/index.ts": ["rate-limit.js"],
     "public/workflow/api.ts": ["public-api.js"],
     "public/workflow/index.ts": ["public-sdk.js"],
@@ -1500,9 +1499,10 @@ export function checkWorkflowBoundary(file, violations) {
   )
     return;
   const allowed = WORKFLOW_ENTRY_CALLERS.get(from) ?? [];
+  const allowBuildTimeRawImport = from.startsWith("internal/workflow-build/");
   checkImports(file, violations, 80, (_imp, resolved) => {
     if (
-      RAW_WORKFLOW_IMPORT.test(resolved) ||
+      (!allowBuildTimeRawImport && RAW_WORKFLOW_IMPORT.test(resolved)) ||
       (resolved.startsWith(`#${WORKFLOW_HOST}`) &&
         !allowed.includes(resolved.slice(WORKFLOW_HOST.length + 1)))
     ) {

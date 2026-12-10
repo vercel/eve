@@ -23,7 +23,7 @@ import { writeDefinitionsState } from "#definitions/cached-slot.js";
 import { evaluateStepValues } from "#definitions/harness/stack.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { defineJsonSchema, serializeInputSchema, type ToolSchemaSource } from "#tools/schema.js";
 import { always } from "#tools/approval/policies.js";

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { addImports, defineNuxtModule, extendRouteRules } from "@nuxt/kit";
 
-import { attachDevelopmentProxyPeerHeader } from "#internal/nitro/dev-client-address.js";
+import { attachDevelopmentProxyPeerHeader } from "#internal/http/dev-client-address.js";
 import type { VercelServicesConfig } from "#framework/adapters/vercel/vercel-services-config.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { joinEveRoutePath } from "#shared/eve-route-path.js";

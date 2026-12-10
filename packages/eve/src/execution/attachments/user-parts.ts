@@ -1,4 +1,4 @@
-import { describeFilePart } from "#internal/attachments/file-part.js";
+import { describeFilePart } from "#attachments/file-part.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import type { MessageContent } from "#shared/message-content.js";
 

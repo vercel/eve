@@ -1,5 +1,5 @@
 import { isConnectionAuthorizationRequiredError } from "#connections/errors.js";
-import { connectionToolName } from "#connections/ownership.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { SUBSCRIBE_TOOL } from "#runtime/subscriptions/tools.js";

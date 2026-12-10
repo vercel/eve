@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 
-import { createSandboxPrepareContext } from "#sandbox/runtime/prewarm.js";
+import { createSandboxPrepareContext } from "#runtime/sandbox/prewarm.js";
 import { createSandboxProviderFiles } from "#sandbox/runtime/provider-files.js";
 import { createConnectionSession } from "#sandbox/runtime/session.js";
 import { isToolSessionId } from "#execution/tool-session/id.js";
