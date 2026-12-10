@@ -208,6 +208,24 @@ const resolveChangedFilesFromMain = () => {
   }
 };
 
+const WEB_BUNDLE_SENSITIVE_PREFIXES = [
+  "packages/eve/src/client/",
+  "packages/eve/src/vue/",
+  "packages/eve/src/react/",
+  "packages/eve/src/svelte/",
+  "packages/eve/src/solid/",
+  "packages/eve/src/framework/",
+  "packages/eve/src/public/",
+  "packages/eve/src/protocol/",
+  "packages/eve/src/shared/",
+  "packages/eve/src/backcompat/",
+  "packages/eve/src/tool-stubs/",
+];
+
+const NON_BUNDLE_SMOKE_SCRIPTS_BY_TEMPLATE = {
+  "personal-agent-template": ["test:markdown", "test:regression"],
+};
+
 const shouldSkipUnchangedWebBuild = (template) => {
   const changed = resolveChangedFilesFromMain();
   if (changed === null) return false;
@@ -215,9 +233,7 @@ const shouldSkipUnchangedWebBuild = (template) => {
   return !changed.some(
     (file) =>
       file.startsWith(templatePrefix) ||
-      file.startsWith("packages/eve/src/frontend/") ||
-      file.startsWith("packages/eve/src/framework/") ||
-      file.startsWith("packages/eve/src/public/") ||
+      WEB_BUNDLE_SENSITIVE_PREFIXES.some((prefix) => file.startsWith(prefix)) ||
       file === "packages/eve/package.json" ||
       file === "scripts/check-template-compatibility.mjs",
   );
@@ -623,12 +639,21 @@ const checkTemplate = async (
     const skipWebBundle = skipUnchangedWebBuild && shouldSkipUnchangedWebBuild(template);
     if (skipWebBundle) {
       process.stdout.write(
-        `[${template}] Skipping web production bundle (template, frontend, framework, and public exports unchanged; agent build, typecheck, and non-bundle tests still run)\n`,
+        `[${template}] Skipping web production bundle (template, client/framework SDK, protocol/shared, and public exports unchanged; agent build, typecheck, and non-bundle tests still run)\n`,
       );
-      for (const scriptName of ["test:markdown", "test:regression"]) {
-        if (manifest.scripts?.[scriptName]) {
-          await run(template, "pnpm", ["run", scriptName], { cwd: destination });
+      if (hasVercelTs) {
+        const services = loadVercelServiceRunners(template, destination);
+        await Promise.all(services.python.map((fn) => fn()));
+      }
+      const nonBundleScripts = NON_BUNDLE_SMOKE_SCRIPTS_BY_TEMPLATE[template];
+      if (nonBundleScripts !== undefined) {
+        for (const scriptName of nonBundleScripts) {
+          if (manifest.scripts?.[scriptName]) {
+            await run(template, "pnpm", ["run", scriptName], { cwd: destination });
+          }
         }
+      } else if (manifest.scripts?.["test:smoke"]) {
+        await run(template, "pnpm", ["test:smoke"], { cwd: destination });
       }
       return;
     }

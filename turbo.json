@@ -158,7 +158,7 @@
         "!packages/**",
         "!research/**"
       ],
-      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG", "GITHUB_REF", "VERCEL_GIT_COMMIT_REF"],
       "tags": ["ci", "ci:cpus:16"]
     },
     "//#check:templates:5": {
