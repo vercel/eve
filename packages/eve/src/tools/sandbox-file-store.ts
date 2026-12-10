@@ -31,6 +31,7 @@ export function sandboxFileStore(options: {
     const quoted = shellQuote(directory);
     const files = `find ${quoted} -maxdepth 1 -type f`;
     const { exitCode, stdout } = await runInternalCommand(sandbox, {
+      readOnly: true,
       command: `[ -d ${quoted} ] || exit 0; (${files} -printf '%T@ %s %p\\n' 2>/dev/null || ${files} -exec sh -c 'stat -c "%Y %s %n" -- "$@" 2>/dev/null || stat -f "%m %z %N" -- "$@" 2>/dev/null' _ {} +) | head -c ${MAX_LISTING_BYTES}`,
     });
     if (exitCode !== 0) {
