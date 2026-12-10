@@ -1,9 +1,14 @@
 import { lookup } from "node:dns";
+import { request as httpRequest, type ClientRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
 import type { LookupFunction } from "node:net";
-
-import type { Dispatcher1Wrapper } from "undici";
+import type { Readable, Transform } from "node:stream";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
 import { isBlockedDestinationHost } from "#shared/network-address.js";
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 export class UnsafeDestinationError extends Error {
   constructor(
@@ -18,9 +23,41 @@ export interface PublicDestinationPolicy {
   readonly allowLoopback: boolean;
 }
 
+export interface PublicDestinationDispatcher {
+  close(): Promise<void>;
+  destroy(): Promise<void>;
+}
+
 type DispatcherRequestInit = Omit<RequestInit, "dispatcher"> & {
-  readonly dispatcher: Dispatcher1Wrapper;
+  readonly dispatcher: PublicDestinationDispatcher;
 };
+
+class NodeHttpPublicDispatcher implements PublicDestinationDispatcher {
+  readonly lookup: LookupFunction;
+  readonly activeRequests = new Set<ClientRequest>();
+
+  constructor(lookupFunction: LookupFunction) {
+    this.lookup = lookupFunction;
+  }
+
+  async close(): Promise<void> {
+    await this.destroy();
+  }
+
+  async destroy(): Promise<void> {
+    for (const request of this.activeRequests) {
+      request.destroy();
+    }
+    this.activeRequests.clear();
+  }
+}
+
+function isBunRuntime(): boolean {
+  return (
+    typeof (globalThis as { readonly Bun?: unknown }).Bun !== "undefined" ||
+    typeof process.versions?.bun === "string"
+  );
+}
 
 export function assertPublicHostname(hostname: string, policy: PublicDestinationPolicy): void {
   if (isBlockedDestinationHost(hostname, policy)) {
@@ -30,9 +67,13 @@ export function assertPublicHostname(hostname: string, policy: PublicDestination
 
 export async function createPublicDispatcher(
   policy: PublicDestinationPolicy,
-): Promise<Dispatcher1Wrapper> {
+): Promise<PublicDestinationDispatcher> {
+  const publicLookup = createPublicLookup(policy);
+  if (isBunRuntime()) {
+    return new NodeHttpPublicDispatcher(publicLookup);
+  }
   const { Agent, Dispatcher1Wrapper } = await import("undici");
-  return new Dispatcher1Wrapper(new Agent({ connect: { lookup: createPublicLookup(policy) } }));
+  return new Dispatcher1Wrapper(new Agent({ connect: { lookup: publicLookup } }));
 }
 
 export function findUnsafeDestinationError(error: unknown): UnsafeDestinationError | undefined {
@@ -42,10 +83,334 @@ export function findUnsafeDestinationError(error: unknown): UnsafeDestinationErr
     : undefined;
 }
 
-export function fetchWithDispatcher(url: string | URL, init: DispatcherRequestInit) {
+export function fetchWithDispatcher(
+  url: string | URL,
+  init: DispatcherRequestInit,
+): Promise<Response> {
+  if (init.dispatcher instanceof NodeHttpPublicDispatcher) {
+    return fetchWithNodeHttp(url, init, init.dispatcher);
+  }
   const fetchWithUndici = fetch as typeof fetch &
     ((input: string | URL, init: DispatcherRequestInit) => Promise<Response>);
   return fetchWithUndici(url, init);
+}
+
+async function fetchWithNodeHttp(
+  url: string | URL,
+  init: DispatcherRequestInit,
+  dispatcher: NodeHttpPublicDispatcher,
+): Promise<Response> {
+  const signal = init.signal ?? undefined;
+  if (signal?.aborted) {
+    throw abortReason(signal);
+  }
+
+  const parsedUrl = typeof url === "string" ? new URL(url) : url;
+  const transport = selectNodeHttpTransport(parsedUrl.protocol);
+  const method = (init.method ?? "GET").toUpperCase();
+  const body = await encodeRequestBody(init.body);
+
+  if (signal?.aborted) {
+    throw abortReason(signal);
+  }
+
+  const headers = buildNodeHttpHeaders(init.headers, body);
+
+  return await new Promise<Response>((resolve, reject) => {
+    let settled = false;
+    let onBodyAbort: ((reason: unknown) => void) | undefined;
+
+    const cleanupAbort = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+
+    const rejectOnce = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanupAbort();
+      reject(error);
+    };
+
+    const resolveOnce = (response: Response) => {
+      if (settled) return;
+      settled = true;
+      resolve(response);
+    };
+
+    const onAbort = () => {
+      const reason = abortReason(signal!);
+      if (onBodyAbort !== undefined) {
+        onBodyAbort(reason);
+        return;
+      }
+      rejectOnce(reason);
+      req.destroy(toError(reason));
+    };
+
+    const req = transport(
+      parsedUrl,
+      {
+        agent: false,
+        headers,
+        lookup: dispatcher.lookup,
+        method,
+      },
+      (res) => {
+        const status = res.statusCode ?? 200;
+        const statusText = res.statusMessage ?? "";
+
+        if (init.redirect === "error" && REDIRECT_STATUSES.has(status)) {
+          res.destroy();
+          req.destroy();
+          rejectOnce(new TypeError("Unexpected redirect."));
+          return;
+        }
+
+        const responseHeaders = buildResponseHeaders(res.rawHeaders);
+
+        if (method === "HEAD" || NULL_BODY_STATUSES.has(status)) {
+          res.resume();
+          cleanupAbort();
+          resolveOnce(new Response(null, { headers: responseHeaders, status, statusText }));
+          return;
+        }
+
+        const responseBody = createResponseBodyStream(res, req, cleanupAbort, (abortHandler) => {
+          onBodyAbort = abortHandler;
+        });
+
+        resolveOnce(new Response(responseBody, { headers: responseHeaders, status, statusText }));
+      },
+    );
+
+    dispatcher.activeRequests.add(req);
+    req.on("close", () => {
+      dispatcher.activeRequests.delete(req);
+    });
+    req.on("error", (error) => {
+      rejectOnce(error);
+    });
+
+    if (signal !== undefined) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    if (body !== undefined) {
+      req.end(body);
+    } else {
+      req.end();
+    }
+  });
+}
+
+function selectNodeHttpTransport(protocol: string): typeof httpRequest {
+  if (protocol === "https:") {
+    return httpsRequest;
+  }
+  if (protocol === "http:") {
+    return httpRequest;
+  }
+  throw new TypeError(`Unsupported protocol: ${protocol}`);
+}
+
+async function encodeRequestBody(body: RequestInit["body"]): Promise<Uint8Array | undefined> {
+  if (body === undefined || body === null) {
+    return undefined;
+  }
+  if (typeof body === "string") {
+    return new TextEncoder().encode(body);
+  }
+  if (body instanceof Uint8Array) {
+    return body;
+  }
+  if (body instanceof ArrayBuffer) {
+    return new Uint8Array(body);
+  }
+  if (ArrayBuffer.isView(body)) {
+    return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+  }
+  return new Uint8Array(await new Response(body).arrayBuffer());
+}
+
+function buildNodeHttpHeaders(
+  input: RequestInit["headers"],
+  body: Uint8Array | undefined,
+): Record<string, string> {
+  const headers = new Headers(input);
+  if (!headers.has("accept-encoding")) {
+    headers.set("accept-encoding", "gzip, deflate, br");
+  }
+  if (body !== undefined && !headers.has("content-length")) {
+    headers.set("content-length", String(body.byteLength));
+  }
+  const result: Record<string, string> = {};
+  for (const [key, value] of headers) {
+    result[key] = value;
+  }
+  return result;
+}
+
+function buildResponseHeaders(rawHeaders: readonly string[]): Headers {
+  const headers = new Headers();
+  for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
+    headers.append(rawHeaders[index]!, rawHeaders[index + 1]!);
+  }
+  return headers;
+}
+
+function createDecompressor(encoding: string): Transform | undefined {
+  if (encoding === "gzip" || encoding === "x-gzip") {
+    return createGunzip();
+  }
+  if (encoding === "deflate") {
+    return createInflate();
+  }
+  if (encoding === "br") {
+    return createBrotliDecompress();
+  }
+  return undefined;
+}
+
+function decodeResponseStream(res: IncomingMessage): {
+  readonly output: Readable;
+  readonly streams: readonly Transform[];
+} {
+  if (res.headers["content-length"] === "0") {
+    return { output: res, streams: [] };
+  }
+
+  const header = res.headers["content-encoding"];
+  const raw = Array.isArray(header) ? header.join(",") : header;
+  if (raw === undefined || raw.trim() === "") {
+    return { output: res, streams: [] };
+  }
+
+  const encodings = raw
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .filter((part) => part !== "" && part !== "identity");
+
+  if (encodings.length === 0) {
+    return { output: res, streams: [] };
+  }
+
+  const transforms: Transform[] = [];
+  for (let index = encodings.length - 1; index >= 0; index--) {
+    const transform = createDecompressor(encodings[index]!);
+    if (transform === undefined) {
+      for (const created of transforms) {
+        created.destroy();
+      }
+      return { output: res, streams: [] };
+    }
+    transforms.push(transform);
+  }
+
+  let current: Readable = res;
+  for (const transform of transforms) {
+    current.pipe(transform);
+    current = transform;
+  }
+
+  return { output: current, streams: transforms };
+}
+
+function createResponseBodyStream(
+  res: IncomingMessage,
+  req: ClientRequest,
+  cleanup: () => void,
+  registerAbort: (handler: (reason: unknown) => void) => void,
+): ReadableStream<Uint8Array> {
+  const { output, streams } = decodeResponseStream(res);
+  let closed = false;
+
+  const destroyAll = () => {
+    for (const stream of streams) {
+      stream.destroy();
+    }
+    res.destroy();
+    req.destroy();
+  };
+
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      const fail = (error: unknown) => {
+        if (closed) return;
+        closed = true;
+        cleanup();
+        controller.error(error);
+      };
+
+      registerAbort((reason) => {
+        fail(reason);
+        destroyAll();
+      });
+
+      output.on("data", (chunk: Buffer | Uint8Array | string) => {
+        if (closed) return;
+        const bytes =
+          typeof chunk === "string"
+            ? new TextEncoder().encode(chunk)
+            : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+        controller.enqueue(bytes);
+        if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+          output.pause();
+        }
+      });
+
+      output.on("end", () => {
+        if (closed) return;
+        closed = true;
+        cleanup();
+        controller.close();
+      });
+
+      output.on("error", (error) => {
+        fail(error);
+        destroyAll();
+      });
+
+      for (const intermediate of [res, ...streams]) {
+        if (intermediate !== output) {
+          intermediate.on("error", (error) => {
+            output.destroy(error);
+          });
+        }
+      }
+
+      res.on("aborted", () => {
+        fail(new Error("Response stream aborted."));
+        destroyAll();
+      });
+
+      res.on("close", () => {
+        if (!res.complete) {
+          fail(new Error("Response stream closed prematurely."));
+          destroyAll();
+        }
+      });
+    },
+    pull() {
+      output.resume();
+    },
+    cancel() {
+      closed = true;
+      cleanup();
+      destroyAll();
+    },
+  });
+}
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
+}
+
+function toError(reason: unknown): Error {
+  return reason instanceof Error ? reason : new Error(String(reason));
 }
 
 function createPublicLookup(policy: PublicDestinationPolicy): LookupFunction {
