@@ -86,7 +86,7 @@ void (async () => {
     const tuiRoot = join(consumerRoot, "node_modules/eve/dist/src/cli/dev/tui");
     const [{ EveTUIRunner }, { createPromptCommandHandler }] = (await Promise.all([
       import(pathToFileURL(join(tuiRoot, "runner.js")).href),
-      import(pathToFileURL(join(tuiRoot, "prompt-command-handler.js")).href),
+      import(pathToFileURL(join(tuiRoot, "composer/prompt-command-handler.js")).href),
     ])) as [PackedTuiRunnerModule, PackedPromptCommandHandlerModule];
     console.log(theme.muted("[tui-packed-install] installed TUI harness imported"));
 
