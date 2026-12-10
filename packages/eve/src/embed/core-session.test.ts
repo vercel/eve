@@ -1273,6 +1273,7 @@ describe("createCoreSession observers and durable steps", () => {
     const open = (durable: boolean) =>
       createCoreSession({
         agent: {
+          defaultTools: durable,
           model,
           modelContextWindowTokens: 128_000,
           tools: { sleep: durable ? sleep.tool : sleepWithoutBody },

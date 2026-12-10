@@ -165,6 +165,7 @@ export function sectionsOf(
 }
 
 const BUILTIN_DURABLE_BODY = Symbol.for("eve:builtin-durable-body");
+const BUILTIN_DURABLE_ON_STEER = Symbol.for("eve:builtin-durable-on-steer");
 const BUILTIN_DURABLE_TOOL = Symbol.for("eve:builtin-durable-tool");
 
 export function coreToolDefinition(
@@ -179,6 +180,7 @@ export function coreToolDefinition(
   const execute = def.execute;
   const durableTool = Reflect.get(def, BUILTIN_DURABLE_TOOL);
   const durableBody = Reflect.get(def, BUILTIN_DURABLE_BODY);
+  const durableOnSteer = Reflect.get(def, BUILTIN_DURABLE_ON_STEER);
   const deny = (what: string) => () => {
     throw new Error(`Tool "${name}" requested ${what} without a host.`);
   };
@@ -211,6 +213,7 @@ export function coreToolDefinition(
     }),
     ...(durableTool === true && { [BUILTIN_DURABLE_TOOL]: true }),
     ...(typeof durableBody === "function" && { [BUILTIN_DURABLE_BODY]: durableBody }),
+    ...(typeof durableOnSteer === "string" && { [BUILTIN_DURABLE_ON_STEER]: durableOnSteer }),
     version: declarationVersionFor({ description: def.description, inputSchema, name }),
   };
 }

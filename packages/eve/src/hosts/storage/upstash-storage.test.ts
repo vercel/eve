@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
+import { upstash } from "#hosts/runtime/node-strategies.js";
+import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import { createUpstashStorage, UPSTASH_CAS_LUA, type UpstashRedisLike } from "./upstash-storage.js";
 
 function globToRegex(pattern: string): RegExp {
@@ -223,5 +227,56 @@ describe("upstash() Redis storage driver and session strategy", () => {
 
     await storage.delete("line:s2:0001");
     expect(await storage.get("line:s2:0001")).toBeUndefined();
+  });
+
+  it("wakes cross-replica stream subscribers via Redis pub/sub and persists encrypted sessions", async () => {
+    const { redis, store } = createFakeUpstashRedis({ withPubSub: true });
+    const key = new Uint8Array(32).fill(7);
+
+    const makeAgent = (reply: string) =>
+      defineAgent({
+        instructions: "Reply via Upstash.",
+        model: createScriptedModel([reply]).model,
+        modelContextWindowTokens: 128_000,
+      });
+
+    const replicaA = createRuntime({
+      agent: makeAgent("unused"),
+      sessions: upstash(redis, { encryption: { key }, keyPrefix: "app:" }),
+    });
+    const replicaB = createRuntime({
+      agent: makeAgent("Live over Upstash!"),
+      sessions: upstash(redis, { encryption: { key }, keyPrefix: "app:" }),
+    });
+
+    const controller = new AbortController();
+    const seen: string[] = [];
+    const streaming = (async () => {
+      for await (const event of replicaA.session("up-live-1").stream({
+        follow: true,
+        signal: controller.signal,
+      })) {
+        seen.push(event.type);
+        if (event.type === "turn.settled") controller.abort();
+      }
+    })();
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const res = await replicaB.run("Secret Upstash Payload", { id: "up-live-1" });
+    expect(res.status).toBe("completed");
+    expect(res.text).toBe("Live over Upstash!");
+
+    await streaming;
+    expect(seen).toContain("delivery.admitted");
+    expect(seen).toContain("turn.settled");
+
+    for (const [k, entry] of store.entries()) {
+      expect(k.startsWith("app:")).toBe(true);
+      expect(entry.value).not.toContain("Secret Upstash Payload");
+      expect(entry.value.includes("enc1:")).toBe(true);
+    }
+
+    await replicaA.close();
+    await replicaB.close();
   });
 });

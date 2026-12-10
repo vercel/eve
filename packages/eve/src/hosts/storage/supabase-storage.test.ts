@@ -1,6 +1,11 @@
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 
+import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
+import { getRuntimeBackend } from "#hosts/runtime/internal.js";
+import { supabase } from "#hosts/runtime/node-strategies.js";
+import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import {
   createSupabaseStorage,
   SUPABASE_STORAGE_SQL,
@@ -411,5 +416,65 @@ describe("supabase() storage driver and session strategy", () => {
     await storage.deletePrefix?.("\u{10FFFF}");
     expect(await storage.get("\u{10FFFF}a")).toBeUndefined();
     expect(await storage.get("\u{1F600}emoji")).toEqual({ value: "v2", version: "1" });
+  });
+
+  it("runs createRuntime() end-to-end with encryption and wake webhook on supabase()", async () => {
+    const { client, tables } = createFakeSupabaseClient();
+    const key = new Uint8Array(32).fill(9);
+    const rt = createRuntime({
+      agent: defineAgent({
+        instructions: "Reply via Supabase.",
+        model: createScriptedModel(["Persisted in Supabase."]).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: supabase(client, {
+        encryption: { key },
+        table: "custom_eve_kv",
+        wakeSecret: "supa-secret",
+      }),
+    });
+
+    try {
+      const res = await rt.run("Secret prompt XYZ", { id: "supa-1" });
+      expect(res.status).toBe("completed");
+      expect(res.text).toBe("Persisted in Supabase.");
+
+      const rows = tables.get("custom_eve_kv");
+      expect(rows).toBeDefined();
+      expect(rows!.size).toBeGreaterThan(0);
+      for (const row of rows!.values()) {
+        expect(row.value).not.toContain("Secret prompt XYZ");
+        expect(row.value.startsWith("enc1:")).toBe(true);
+      }
+
+      const queue = (req: Request) => getRuntimeBackend(rt).handleQueueRequest!(req);
+      expect(
+        (
+          await queue(
+            new Request("https://eve.local/api/wake", {
+              body: JSON.stringify({}),
+              headers: { "content-type": "application/json" },
+              method: "POST",
+            }),
+          )
+        ).status,
+      ).toBe(401);
+      expect(
+        (
+          await queue(
+            new Request("https://eve.local/api/wake", {
+              body: JSON.stringify({}),
+              headers: {
+                authorization: "Bearer supa-secret",
+                "content-type": "application/json",
+              },
+              method: "POST",
+            }),
+          )
+        ).status,
+      ).toBe(200);
+    } finally {
+      await rt.close();
+    }
   });
 });

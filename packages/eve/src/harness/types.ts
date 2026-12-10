@@ -83,6 +83,8 @@ export interface SubmittedAnswer extends Answer {
 export interface HarnessStepInput extends Omit<StepInput, "answers"> {
   readonly answers?: readonly SubmittedAnswer[];
   readonly auth?: SessionAuthContext | null;
+  readonly initiator?: SessionAuthContext | null;
+  readonly steeredBy?: readonly SessionAuthContext[];
   readonly runtimeActionResults?: readonly RuntimeActionResult[];
   readonly delegatedUsage?: Readonly<Record<string, TokenUsage>>;
   readonly deliveries?: readonly ConsumedDelivery[];

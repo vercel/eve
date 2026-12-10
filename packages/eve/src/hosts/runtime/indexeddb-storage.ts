@@ -40,6 +40,8 @@ export interface IndexedDbDatabase {
   createObjectStore(name: string, options?: { readonly keyPath?: string }): unknown;
   transaction(name: string, mode: "readonly" | "readwrite"): IndexedDbTransaction;
   close(): void;
+  onclose?: ((event: unknown) => void) | null;
+  onversionchange?: ((event: unknown) => void) | null;
 }
 
 export interface IndexedDbFactory {
@@ -90,7 +92,17 @@ export function createIndexedDbStorage(
           db.createObjectStore(STORE_NAME, { keyPath: "key" });
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          dbPromise = undefined;
+        };
+        db.onversionchange = () => {
+          dbPromise = undefined;
+          db.close();
+        };
+        resolve(db);
+      };
       req.onerror = () => {
         dbPromise = undefined;
         reject(req.error ?? new Error(`Failed to open IndexedDB database "${databaseName}".`));

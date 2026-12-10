@@ -14,6 +14,9 @@ export function awaitedRequestIds(view: SessionView): ReadonlySet<string> {
   const tables = view.projection.view;
   return new Set([
     ...ownOpenRequestIds(view),
+    ...(view.turn.continuations ?? []).flatMap((entry) =>
+      (entry.waiting?.hookTokens ?? []).filter((id) => tables.interactions[id]?.status === "open"),
+    ),
     ...view.turn.batches.flatMap((batch) =>
       batchApprovalAsks(batch)
         .filter((ask) => tables.interactions[ask.interactionId] === undefined)

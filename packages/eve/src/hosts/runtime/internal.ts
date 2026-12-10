@@ -1,0 +1,148 @@
+import type { PrincipalPolicy, SessionAuthContext, TurnMode } from "#channel/types.js";
+import type { SessionHistoryMessage } from "#channel/send-input.js";
+import type { KernelConfig } from "#harness/types.js";
+import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { StoredLine } from "#protocol/session-events/envelope.js";
+import type { Delivery } from "#shared/delivery.js";
+import { eveGlobal } from "#shared/eve-global.js";
+import type { JsonObject } from "#shared/json.js";
+import type { MessageContent } from "#shared/message-content.js";
+import type { SessionCapabilities } from "#shared/session-types.js";
+import type { SessionStreamOptions } from "#shared/session.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
+import type {
+  EveRuntime,
+  LoadedAgent,
+  ResolveAgentContext,
+  RuntimeAgentInput,
+  RuntimeOptions,
+  RuntimeSessionHandle,
+  SessionStrategy,
+} from "./types.js";
+
+export interface RuntimeStepDeliveryInput {
+  readonly auth?: SessionAuthContext | null;
+  readonly context?: readonly string[];
+  readonly deliveryId?: string;
+  readonly history?: readonly SessionHistoryMessage[];
+  readonly inputText?: string;
+  readonly message?: MessageContent;
+  readonly outputSchema?: JsonObject;
+  readonly principalPolicy?: PrincipalPolicy;
+  readonly signal?: AbortSignal;
+  readonly turnPolicy?: TurnMode;
+  readonly uploadPolicy?: UploadPolicy;
+  readonly waitUntil?: (promise: Promise<unknown>) => void;
+}
+
+export const LOADED_AGENT: unique symbol = Symbol.for("eve.runtime.loaded-agent");
+export const SESSION_STRATEGY: unique symbol = Symbol.for("eve.runtime.session-strategy");
+
+export interface LoadedAgentInternals {
+  readonly id: string;
+  readonly name?: string;
+  readonly sessionAgent: SessionAgent;
+  readonly resolveModel: KernelConfig["resolveModel"];
+}
+
+export interface StrategyInit {
+  readonly agent?: RuntimeAgentInput;
+  readonly resolveAgent?: (
+    sessionId: string,
+    context: ResolveAgentContext,
+  ) => Promise<RuntimeAgentInput> | RuntimeAgentInput;
+  readonly capabilities: SessionCapabilities;
+  readonly now: () => number;
+  readonly resolveModel?: RuntimeOptions["resolveModel"];
+}
+
+export interface RuntimeLineStreamOptions {
+  readonly follow?: boolean;
+  readonly startIndex?: number;
+  readonly signal?: AbortSignal;
+}
+
+export interface RuntimeSessionOpenOptions {
+  readonly agentKey?: string;
+}
+
+export interface RuntimeBackend {
+  session(sessionId: string, options?: RuntimeSessionOpenOptions): RuntimeSessionHandle;
+  wakeDueSessions(): Promise<readonly string[]>;
+  close(): Promise<void>;
+  streamLines(
+    sessionId: string,
+    options?: RuntimeLineStreamOptions,
+  ): AsyncIterable<{ readonly line: StoredLine; readonly seq: number }>;
+  deliverStepInput?(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
+  handleQueueRequest?(request: Request): Promise<Response>;
+  info(): Promise<{ readonly agentId: string; readonly agentName?: string }>;
+  prewarm(sessionId: string): Promise<{ readonly sessionId: string }>;
+  readStream?(
+    sessionId: string,
+    options?: SessionStreamOptions,
+  ): AsyncIterable<import("#protocol/session-event.js").SessionStreamEvent>;
+}
+
+export interface InternalSessionStrategy {
+  readonly kind: string;
+  createBackend(init: StrategyInit): RuntimeBackend;
+}
+
+const loadedAgents = eveGlobal(
+  "eve.runtime.loaded-agents",
+  () => new WeakMap<LoadedAgent, LoadedAgentInternals>(),
+);
+const strategies = eveGlobal(
+  "eve.runtime.strategies",
+  () => new WeakMap<SessionStrategy, InternalSessionStrategy>(),
+);
+const runtimeBackends = eveGlobal(
+  "eve.runtime.backends",
+  () => new WeakMap<EveRuntime, RuntimeBackend>(),
+);
+
+export function registerLoadedAgent(internals: LoadedAgentInternals): LoadedAgent {
+  const handle: LoadedAgent = {
+    [LOADED_AGENT]: true,
+    id: internals.id,
+  };
+  loadedAgents.set(handle, internals);
+  return handle;
+}
+
+export function getLoadedAgentInternals(value: unknown): LoadedAgentInternals | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  return loadedAgents.get(value as LoadedAgent);
+}
+
+export function registerSessionStrategy(impl: InternalSessionStrategy): SessionStrategy {
+  const handle: SessionStrategy = {
+    [SESSION_STRATEGY]: true,
+    kind: impl.kind,
+  };
+  strategies.set(handle, impl);
+  return handle;
+}
+
+export function getSessionStrategyInternals(strategy: SessionStrategy): InternalSessionStrategy {
+  const impl = strategies.get(strategy);
+  if (impl === undefined) {
+    throw new Error(
+      "Invalid sessions strategy passed to createRuntime(). Pass memory(), indexedDb(), sqlite(), postgres(), supabase(), upstash(), or vercel().",
+    );
+  }
+  return impl;
+}
+
+export function registerRuntimeBackend(runtime: EveRuntime, backend: RuntimeBackend): void {
+  runtimeBackends.set(runtime, backend);
+}
+
+export function getRuntimeBackend(runtime: EveRuntime): RuntimeBackend {
+  const backend = runtimeBackends.get(runtime);
+  if (backend === undefined) {
+    throw new Error("Expected a runtime instance created by createRuntime().");
+  }
+  return backend;
+}

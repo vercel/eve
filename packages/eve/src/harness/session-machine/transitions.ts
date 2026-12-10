@@ -513,6 +513,16 @@ export function acceptAnswers(view: SessionView, answers: readonly ResponseRow[]
   );
 }
 
+export function refuseAnswers(view: SessionView, answers: readonly ResponseRow[], reason: string) {
+  const deliveryIds = new Set(answers.map((answer) => answer.deliveryId));
+  return unchanged(view, [
+    ...answers.map(({ responseId }) => responseSettled(responseId, "refused", reason)),
+    ...[...deliveryIds].map((deliveryId) =>
+      fact("delivery.settled", { deliveryId, outcome: "refused", reason }),
+    ),
+  ]);
+}
+
 export function withdrawInteractions(
   view: SessionView,
   interactionIds: readonly string[],

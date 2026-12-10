@@ -3,11 +3,13 @@ import type { ToolResultPart } from "ai";
 import { contextStorage, withoutActiveContextScope } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import {
+  composeModelResolver,
   CORE_SUBAGENT_TOOL_NAME,
   CORE_TASK_CANCEL_TOOL_NAME,
   CORE_TASK_WAIT_TOOL_NAME,
   createCoreAgent,
   type CoreAgentInput,
+  type CoreModelResolver,
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
 import {
@@ -22,6 +24,7 @@ import {
   asksAbout,
   inspectHooked,
   openAsks,
+  refuseAsks,
   settleAsks,
   standingAnswer,
   withdrawAsks,
@@ -44,11 +47,16 @@ import {
   type SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
+import { AuthKey, InitiatorAuthKey, SteeredByKey } from "#context/keys.js";
+import { AnswerRespondersKey } from "#execution/core/core-step.js";
 import { parkSession, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import { resolveAssistantStepText, type HarnessModelMessage } from "#harness/messages.js";
+import { openChild } from "#harness/session-machine/children.js";
+import { unchangedBy } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
-import type { StepResult } from "#harness/types.js";
+import type { HarnessStepInput, StepResult } from "#harness/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import { createLogger } from "#context/logging.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { askedCall, openRequests } from "#protocol/session-projection/reader.js";
@@ -74,48 +82,47 @@ export const positiveUsageOf = (record: SessionRecord | undefined): TokenUsage |
   const u = record?.state ? storedProjection(record.state).view.usage.total : undefined;
   return u && Object.values(u).some((n) => typeof n === "number" && n > 0) ? u : undefined;
 };
+const USAGE_KEYS = ["cacheReadTokens", "cacheWriteTokens", "inputTokens", "outputTokens"] as const;
+
 function subtractUsage(
   total: TokenUsage | undefined,
   charged: TokenUsage | undefined,
 ): TokenUsage | undefined {
   if (total === undefined) return undefined;
-  const cacheReadTokens = Math.max(0, total.cacheReadTokens - (charged?.cacheReadTokens ?? 0));
-  const cacheWriteTokens = Math.max(0, total.cacheWriteTokens - (charged?.cacheWriteTokens ?? 0));
-  const inputTokens = Math.max(0, total.inputTokens - (charged?.inputTokens ?? 0));
-  const outputTokens = Math.max(0, total.outputTokens - (charged?.outputTokens ?? 0));
+  const out: TokenUsage = {
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+  };
+  let any = false;
+  for (const key of USAGE_KEYS) {
+    const val = Math.max(0, total[key] - (charged?.[key] ?? 0));
+    out[key] = val;
+    if (val > 0) any = true;
+  }
   const costUsd =
     total.costUsd === undefined ? undefined : Math.max(0, total.costUsd - (charged?.costUsd ?? 0));
-  if (
-    cacheReadTokens === 0 &&
-    cacheWriteTokens === 0 &&
-    inputTokens === 0 &&
-    outputTokens === 0 &&
-    (costUsd === undefined || costUsd === 0)
-  ) {
-    return undefined;
+  if (costUsd !== undefined) {
+    out.costUsd = costUsd;
+    if (costUsd > 0) any = true;
   }
-  return {
-    cacheReadTokens,
-    cacheWriteTokens,
-    ...(costUsd !== undefined && { costUsd }),
-    inputTokens,
-    outputTokens,
-  };
+  return any ? out : undefined;
 }
 function addUsage(a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUsage | undefined {
   if (a === undefined) return b;
   if (b === undefined) return a;
-  const costUsd =
-    a.costUsd !== undefined || b.costUsd !== undefined
-      ? (a.costUsd ?? 0) + (b.costUsd ?? 0)
-      : undefined;
-  return {
-    cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
-    cacheWriteTokens: a.cacheWriteTokens + b.cacheWriteTokens,
-    ...(costUsd !== undefined && { costUsd }),
-    inputTokens: a.inputTokens + b.inputTokens,
-    outputTokens: a.outputTokens + b.outputTokens,
+  const out: TokenUsage = {
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    inputTokens: 0,
+    outputTokens: 0,
   };
+  for (const key of USAGE_KEYS) out[key] = a[key] + b[key];
+  if (a.costUsd !== undefined || b.costUsd !== undefined) {
+    out.costUsd = (a.costUsd ?? 0) + (b.costUsd ?? 0);
+  }
+  return out;
 }
 const err = (value: string): ToolResultPart["output"] => ({ type: "error-text", value });
 const text = (value: string): ToolResultPart["output"] => ({ type: "text", value });
@@ -124,11 +131,18 @@ const tasksKey = (sessionId: string) => `tasks:${sessionId}`;
 export interface CoreSubagentDriverOptions {
   readonly storage: SessionStorage;
   readonly capabilities?: FencedActorConfig["capabilities"];
+  readonly handoverReserveMs?: number;
   readonly hostPorts?: HostPorts;
+  readonly isOwnerAlive?: FencedActorConfig["isOwnerAlive"];
   readonly leaseMs?: number;
   readonly lines?: FencedActorConfig["lines"];
+  readonly maxDurationMs?: number;
   readonly now?: () => number;
   readonly onEvent?: FencedActorConfig["onEvent"];
+  readonly onHandover?: FencedActorConfig["onHandover"];
+  readonly ownerId?: string;
+  readonly resolveModel?: CoreModelResolver;
+  readonly shutdownSignal?: AbortSignal;
 }
 
 export interface CorePendingRequest {
@@ -153,12 +167,15 @@ export interface CoreSubagentDriver extends ContinuationDriver {
 }
 
 export interface CoreTask {
+  readonly auth?: SessionAuthContext | null;
   readonly chargedUsage?: TokenUsage;
   readonly childSessionId?: string;
   readonly deliveryId?: string;
   readonly error?: string;
+  readonly initiator?: SessionAuthContext | null;
   readonly prompt: string;
   readonly route?: readonly string[];
+  readonly steeredBy?: readonly SessionAuthContext[];
   readonly target: string;
   readonly collected?: true;
 }
@@ -212,10 +229,7 @@ const optionalTrue = (value: unknown) => value === undefined || value === true;
 
 const isTokenUsage = (value: unknown): value is TokenUsage =>
   isObject(value) &&
-  isNumber(value.cacheReadTokens) &&
-  isNumber(value.cacheWriteTokens) &&
-  isNumber(value.inputTokens) &&
-  isNumber(value.outputTokens) &&
+  USAGE_KEYS.every((key) => isNumber(value[key])) &&
   optional(value.costUsd, isNumber);
 
 const isCoreTask = (value: unknown): value is CoreTask =>
@@ -352,7 +366,9 @@ async function stopChild(
     }
     return nestedStopped;
   };
-  return ownerContext !== undefined ? await withoutActiveContextScope(stop, ownerContext) : await stop();
+  return ownerContext !== undefined
+    ? await withoutActiveContextScope(stop, ownerContext)
+    : await stop();
 }
 
 const untilSettledOrAborted = (work: Promise<unknown>, signal: AbortSignal | undefined) =>
@@ -385,11 +401,18 @@ async function childOutputOf(
 
 const driverOptionsOf = (options: CoreSubagentDriverOptions): CoreSubagentDriverOptions => ({
   capabilities: options.capabilities,
+  handoverReserveMs: options.handoverReserveMs,
   hostPorts: options.hostPorts,
+  isOwnerAlive: options.isOwnerAlive,
   leaseMs: options.leaseMs,
   lines: options.lines,
+  maxDurationMs: options.maxDurationMs,
   now: options.now,
   onEvent: options.onEvent,
+  onHandover: options.onHandover,
+  ownerId: options.ownerId,
+  resolveModel: options.resolveModel,
+  shutdownSignal: options.shutdownSignal,
   storage: options.storage,
 });
 
@@ -530,7 +553,7 @@ export function createCoreActorRuntime(
 ): CoreActorRuntime {
   const core = createCoreAgent(agent);
   const continuations = [...(options.continuations ?? [])];
-  const durable = extractBuiltinDurableBodies(agent.tools);
+  const durable = extractBuiltinDurableBodies(core.tools);
   if (Object.keys(durable).length > 0) {
     continuations.push(createBuiltinDurableDriver(durable, { now: options.now }));
   }
@@ -549,7 +572,7 @@ export function createCoreActorRuntime(
     ...(subagents !== undefined && {
       externalUsage: (sid) => unchargedTaskUsage(options.storage, sid),
     }),
-    resolveModel: core.resolveModel,
+    resolveModel: composeModelResolver(core.resolveModel, options.resolveModel),
     rootSessionIdOf,
     tools: core.tools,
   });
@@ -733,19 +756,73 @@ export function createSubagentDriver(
         }
       }
 
-      if (state.op === "cancel") {
-        await stopChild(child, childSessionId, runtime.ctx);
-        await withoutActiveContextScope(() => running.get(childSessionId), runtime.ctx);
-        const childTotal = positiveUsageOf(await child.getRecord(childSessionId));
-        const delta = subtractUsage(childTotal, task.chargedUsage);
-        if (childTotal !== undefined) {
+      const collectTaskUsage = async (
+        targetTask: CoreTask,
+        rec?: SessionRecord,
+        writeEmpty = true,
+      ) => {
+        const childTotal = positiveUsageOf(rec ?? (await child.getRecord(childSessionId)));
+        if (childTotal !== undefined || (writeEmpty && targetTask.collected !== true)) {
           await host.writeTask(parentId, taskId, {
-            ...task,
-            chargedUsage: childTotal,
+            ...targetTask,
+            ...(childTotal !== undefined && { chargedUsage: childTotal }),
             collected: true,
           });
         }
-        return await done(text(`Cancelled task ${taskId}.`), delta);
+        return subtractUsage(childTotal, targetTask.chargedUsage);
+      };
+      const parentAuth = runtime.ctx.get(AuthKey);
+      const parentInitiator = runtime.ctx.has(InitiatorAuthKey)
+        ? (runtime.ctx.get(InitiatorAuthKey) ?? null)
+        : parentAuth;
+      const parentSteeredBy = runtime.ctx.get(SteeredByKey);
+      const inheritedAuth = task.auth !== undefined ? task.auth : parentAuth;
+      const inheritedInitiator = task.initiator !== undefined ? task.initiator : parentInitiator;
+      const inheritedSteeredBy = task.steeredBy !== undefined ? task.steeredBy : parentSteeredBy;
+      const promptInput = (): HarnessStepInput => ({
+        ...(inheritedAuth !== undefined && { auth: inheritedAuth }),
+        ...(inheritedInitiator !== undefined && { initiator: inheritedInitiator }),
+        ...(inheritedSteeredBy !== undefined &&
+          inheritedSteeredBy.length > 0 && { steeredBy: inheritedSteeredBy }),
+        deliveries: [
+          { deliveryId: promptDeliveryId, parts: [{ kind: "text" as const, text: task.prompt }] },
+        ],
+        message: task.prompt,
+      });
+
+      const ensureChildOpened = async () => {
+        const currentTurnId =
+          (state.op === undefined ? state.turnId : undefined) ?? store.position().turnId;
+        if (
+          state.op !== undefined ||
+          currentTurnId === undefined ||
+          store.view().projection.view.children[childSessionId] !== undefined
+        ) {
+          return;
+        }
+        await store.apply(
+          unchangedBy(
+            openChild(
+              {
+                name: task.target,
+                owner: { callId },
+                sessionId: childSessionId,
+                stream: `/eve/v1/session/${encodeURIComponent(childSessionId)}/stream`,
+              },
+              { turnId: currentTurnId },
+            ),
+            store.view().turn,
+          ),
+        );
+      };
+
+      if (state.op === "cancel") {
+        await stopChild(child, childSessionId, runtime.ctx);
+        await withoutActiveContextScope(() => running.get(childSessionId), runtime.ctx);
+        return await done(
+          text(`Cancelled task ${taskId}.`),
+          await collectTaskUsage(task, undefined, false),
+        );
       }
       if (state.op === undefined && state.background === true) {
         const isParentStopped = async () => {
@@ -767,12 +844,17 @@ export function createSubagentDriver(
           childSessionId = childIdOf(parentId, taskId);
         }
         const storedTask: CoreTask = {
+          ...(inheritedAuth !== undefined && { auth: inheritedAuth }),
           childSessionId,
           deliveryId: promptDeliveryId,
+          ...(inheritedInitiator !== undefined && { initiator: inheritedInitiator }),
           prompt: task.prompt,
           route: [...baseRoute, task.target],
+          ...(inheritedSteeredBy !== undefined &&
+            inheritedSteeredBy.length > 0 && { steeredBy: inheritedSteeredBy }),
           target: task.target,
         };
+        await ensureChildOpened();
         await host.writeTask(parentId, taskId, storedTask);
         if (await isParentStopped()) {
           await stopChild(child, childSessionId);
@@ -795,13 +877,7 @@ export function createSubagentDriver(
               });
             }
           };
-          const work = child
-            .deliver(childSessionId, {
-              deliveries: [
-                { deliveryId: promptDeliveryId, parts: [{ kind: "text", text: task.prompt }] },
-              ],
-              message: task.prompt,
-            })
+          const work = withoutActiveContextScope(() => child.deliver(childSessionId, promptInput()))
             .catch(recordFailure)
             .finally(() => running.delete(childSessionId));
           running.set(childSessionId, work);
@@ -814,6 +890,7 @@ export function createSubagentDriver(
       }
 
       const abortSignal = runtime.config.abortSignal;
+      await ensureChildOpened();
       const opts = host.childDriveOptions?.(parentId, abortSignal) ?? { abortSignal };
       await withoutActiveContextScope(
         () => untilSettledOrAborted(running.get(childSessionId) ?? Promise.resolve(), abortSignal),
@@ -822,13 +899,7 @@ export function createSubagentDriver(
       throwIfTurnAborted(abortSignal);
       const failed = state.op === "wait" ? (await host.readTasks(parentId))[taskId] : undefined;
       if (failed?.error !== undefined) {
-        const childTotal = positiveUsageOf(await child.getRecord(childSessionId));
-        await host.writeTask(parentId, taskId, {
-          ...failed,
-          ...(childTotal !== undefined && { chargedUsage: childTotal }),
-          collected: true,
-        });
-        return await done(err(failed.error), subtractUsage(childTotal, failed.chargedUsage));
+        return await done(err(failed.error), await collectTaskUsage(failed));
       }
       const prefix = `${callId}~`;
       const relayed = () =>
@@ -841,21 +912,21 @@ export function createSubagentDriver(
         const answer = standingAnswer(store, row.interactionId);
         return answer ? [{ answer, interactionId: childId }] : [];
       });
+      const recordedResponders = runtime.ctx.get(AnswerRespondersKey) ?? {};
       const deliveryId = `relay:${answered[0]?.answer.responseId}`;
       let delivered = await withoutActiveContextScope(() =>
         child.deliver(
           childSessionId,
           answered.length === 0
-            ? {
-                deliveries: [
-                  { deliveryId: promptDeliveryId, parts: [{ kind: "text", text: task.prompt }] },
-                ],
-                message: task.prompt,
-              }
+            ? promptInput()
             : {
                 answers: answered.map(({ answer, interactionId }) => ({
                   deliveryId,
                   interactionId,
+                  responder:
+                    answer.responseId in recordedResponders
+                      ? (recordedResponders[answer.responseId] ?? null)
+                      : null,
                   responseId: answer.responseId,
                   ...answerOf(answer),
                 })),
@@ -880,6 +951,12 @@ export function createSubagentDriver(
           .filter(({ interactionId }) => !stillOpen.has(interactionId))
           .map(({ answer }) => answer),
       );
+      const refusedAnswers = answered
+        .filter(({ interactionId }) => stillOpen.has(interactionId))
+        .map(({ answer }) => answer);
+      if (refusedAnswers.length > 0) {
+        await refuseAsks(store, refusedAnswers, "The child session refused this response.");
+      }
       if (delivered.status !== "idle") {
         const open = delivered.status === "running" ? [] : openRequests(view);
         const live = relayed();
@@ -929,17 +1006,8 @@ export function createSubagentDriver(
         return parkSession(runtime, store, hook === undefined ? wakeAt : undefined);
       }
 
-      const childTotal = positiveUsageOf(record);
-      const usage = state.op === "wait" ? subtractUsage(childTotal, task.chargedUsage) : childTotal;
-      if (state.op === "wait" && childTotal !== undefined) {
-        await host.writeTask(parentId, taskId, {
-          ...task,
-          chargedUsage: childTotal,
-          collected: true,
-        });
-      } else if (state.op === "wait" && task.collected !== true) {
-        await host.writeTask(parentId, taskId, { ...task, collected: true });
-      }
+      const usage =
+        state.op === "wait" ? await collectTaskUsage(task, record) : positiveUsageOf(record);
       return await done(
         await childOutputOf(
           (settled) => host.history(child, childSessionId, settled),
