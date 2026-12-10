@@ -7,10 +7,6 @@ on:
   pull_request:
     branches: [main]
 
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions:
   contents: read
 
@@ -26,8 +22,47 @@ permissions:
 # repository's cache.
 
 jobs:
+  gate:
+    name: gate
+    runs-on: ubuntu-latest
+    concurrency:
+      group: gate-ci-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.event.pull_request.base.sha || '' }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      duplicate: ${{ steps.gate.outputs.duplicate }}
+    steps:
+      - name: Checkout gate script
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Check duplicate PR run and cancel superseded runs
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_FILE: ci.yml
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
+        run: |
+          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]; then
+            echo "duplicate=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node .github/scripts/pr-run-gate.mjs
+
   test-integration-shard:
     name: test-integration (windows-latest, ${{ matrix.shard }})
+    needs: [gate]
+    if: needs.gate.outputs.duplicate != 'true'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -171,27 +206,39 @@ jobs:
       # packages split across `packages-1` and `packages-2` and build only
       # `eve#build:js` (skipping docs/staging/pruning/pack).
       - name: Run integration tests
-        shell: bash
+        shell: pwsh
         env:
           SHARD: ${{ matrix.shard }}
+          TURBO_DAEMON: "false"
         run: |
-          if [ "$SHARD" = "packages-1" ]; then
-            pnpm exec turbo run build:js --filter=eve
-            pnpm exec turbo run test:integration --only \
-              --filter='!eve' --filter='!@eve/video' --filter='!@eve/agent-browser' \
-              --filter='!@eve/agent-desktop' --filter='!@eve/self-improvement' --concurrency=6
-          elif [ "$SHARD" = "packages-2" ]; then
-            pnpm exec turbo run build:js --filter=eve
-            pnpm exec turbo run build --only \
-              --filter=@eve/video --filter=@eve/agent-browser --filter=@eve/agent-desktop --concurrency=4
-            pnpm exec turbo run test:integration --only \
-              --filter=@eve/video --filter=@eve/agent-browser \
-              --filter=@eve/agent-desktop --filter=@eve/self-improvement --concurrency=4
-          elif [ "$SHARD" = "wf" ]; then
-            pnpm exec turbo run test:integration --filter=eve -- --project integration-workflow-shared --project integration-workflow-isolated
-          else
-            pnpm exec turbo run test:integration --filter=eve -- --project integration-fast-shared --project integration-fast-isolated --shard="$SHARD"
-          fi
+          $ErrorActionPreference = "Stop"
+          $pnpmCmd = Get-Command pnpm.exe, pnpm.cmd, pnpm -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $pnpmCmd) { throw "pnpm not found on PATH" }
+          $pnpm = $pnpmCmd.Source
+          if ($env:SHARD -eq "packages-1") {
+            & node .github/scripts/run-with-tree-cleanup.mjs $pnpm exec turbo run build:js --filter=eve
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & node .github/scripts/run-with-tree-cleanup.mjs $pnpm exec turbo run test:integration --only `
+              '--filter=!eve' '--filter=!@eve/video' '--filter=!@eve/agent-browser' `
+              '--filter=!@eve/agent-desktop' '--filter=!@eve/self-improvement' --concurrency=6
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } elseif ($env:SHARD -eq "packages-2") {
+            & node .github/scripts/run-with-tree-cleanup.mjs $pnpm exec turbo run build:js --filter=eve
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & node .github/scripts/run-with-tree-cleanup.mjs $pnpm exec turbo run build --only `
+              '--filter=@eve/video' '--filter=@eve/agent-browser' '--filter=@eve/agent-desktop' --concurrency=4
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & node .github/scripts/run-with-tree-cleanup.mjs $pnpm exec turbo run test:integration --only `
+              '--filter=@eve/video' '--filter=@eve/agent-browser' `
+              '--filter=@eve/agent-desktop' '--filter=@eve/self-improvement' --concurrency=4
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } elseif ($env:SHARD -eq "wf") {
+            & node .github/scripts/run-with-tree-cleanup.mjs $pnpm exec turbo run test:integration --filter=eve '--' --project integration-workflow-shared --project integration-workflow-isolated
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            & node .github/scripts/run-with-tree-cleanup.mjs $pnpm exec turbo run test:integration --filter=eve '--' --project integration-fast-shared --project integration-fast-isolated "--shard=$env:SHARD"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Save compiled eve assets
         if: github.ref == 'refs/heads/main' && matrix.shard == 'wf' && steps.compiled-cache.outputs.cache-hit != 'true'
@@ -216,8 +263,8 @@ jobs:
   test-integration:
     name: test-integration (windows-latest)
     runs-on: ubuntu-latest
-    needs: [test-integration-shard]
-    if: always()
+    needs: [gate, test-integration-shard]
+    if: ${{ !cancelled() && needs.gate.outputs.duplicate != 'true' }}
     steps:
       - name: Require all shards
         env:
@@ -290,6 +337,8 @@ jobs:
 
   test-scenario-shard:
     name: test-scenario (${{ matrix.shard }})
+    needs: [gate]
+    if: needs.gate.outputs.duplicate != 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -383,8 +432,8 @@ jobs:
 
   test-scenario:
     runs-on: ubuntu-latest
-    needs: [test-scenario-shard]
-    if: always()
+    needs: [gate, test-scenario-shard]
+    if: ${{ !cancelled() && needs.gate.outputs.duplicate != 'true' }}
     steps:
       - name: Require both halves
         env:
@@ -401,6 +450,8 @@ jobs:
   # required check counts as satisfied. eve changes that break the extension are
   # caught by the package's integration tests in test-integration.
   agent-desktop-changes:
+    needs: [gate]
+    if: needs.gate.outputs.duplicate != 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -475,6 +526,8 @@ jobs:
         run: pnpm --filter @eve/agent-desktop test:live
 
   test-webchat:
+    needs: [gate]
+    if: needs.gate.outputs.duplicate != 'true'
     runs-on: ubuntu-latest
 
     steps:
