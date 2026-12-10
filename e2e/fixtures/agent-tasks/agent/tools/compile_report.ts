@@ -7,14 +7,14 @@ import { z } from "zod";
 /** A task: compiling takes long enough that the conversation can move on meanwhile. */
 export default defineWorkflowTool({
   description:
-    "Compile one of the team's reports, such as the churn or latency report. Takes about ten seconds; returns the report id and its headline.",
+    "Compile one of the team's reports, such as the churn or latency report. Takes several seconds; returns the report id and its headline.",
   inputSchema: z.object({
     topic: z.string().describe("What the report covers, such as churn or latency."),
   }),
   async task({ topic }) {
     "use workflow";
 
-    await sleep("10s");
+    await sleep("4s");
     return await summarizeReport(topic);
   },
 });
