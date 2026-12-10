@@ -8,7 +8,7 @@ import {
   renderArgumentSuggestions,
   selectedArgumentSuggestion,
 } from "./argument-typeahead.js";
-import { stripAnsi } from "#cli/ui/terminal-text.js";
+import { stripAnsi } from "#setup/cli/terminal-text.js";
 import { createTheme } from "./theme.js";
 
 const models = [

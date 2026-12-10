@@ -209,11 +209,11 @@ test("parallel coordinator/writer delegations cannot share the same fenced stage
     /already owns/,
   );
 });
-test("coordinator and analyst require the actual scheduled root and immediate parent", async () => {
+test("coordinator and analyst require the actual root and immediate parent", async () => {
   const db = makeStore(),
-    active = (await db.acquire("scheduled-root"))!;
+    active = (await db.acquire("cycle-root"))!;
   await db.save(active.lease, { ...experiment(), status: "analyzing" });
-  const app = { authenticator: "app", principalType: "runtime", principalId: "eve:app" };
+  const app = { authenticator: "basic", principalType: "user", principalId: "owner" };
   const ctx: any = {
     session: {
       id: "coordinator",
@@ -397,4 +397,19 @@ test("a lost signed-commit response reconciles its branch/PR without a second co
     false,
   );
   assert.equal(git.prs, 1);
+});
+
+test("Postgres writes a batch of observations in one statement and ignores duplicates", async () => {
+  const db = makeStore();
+  const now = Date.now();
+  const values = [observation(1, { at: now - 2000 }), observation(2, { at: now - 1000 })];
+  await db.observeMany(values);
+  await db.observeMany([...values, observation(3, { at: now - 500 })]);
+  await db.observeMany([]);
+  const result = await db.observations(now - 10_000, now);
+  assert.equal(result.complete, true);
+  assert.deepEqual(
+    result.values.map((value) => value.id),
+    [observation(1).id, observation(2).id, observation(3).id],
+  );
 });

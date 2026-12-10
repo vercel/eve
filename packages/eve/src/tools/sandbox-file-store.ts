@@ -1,4 +1,4 @@
-import { runInternalCommand } from "#execution/sandbox/internal-shell.js";
+import { runInternalCommand } from "#sandbox/runtime/internal-shell.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 
 export const MAX_SAVED_BYTES = 10 * 1024 * 1024;

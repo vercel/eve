@@ -1,101 +1,104 @@
+import { randomUUID } from "node:crypto";
+
 import { assertNotConnectionOwned } from "#connections/ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
-import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#discover/grammar.js";
+import { registerCodeWorkflow } from "#hosts/local/code-workflows.js";
 import {
   createToolExecuteWithAuth,
   createToolPrewarmWithAuth,
   readToolPrewarm,
 } from "#execution/tool-auth.js";
+import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { randomUUID } from "node:crypto";
-
-import {
-  registerCodeWorkflow,
-  type CodeWorkflowFunction as WorkflowFunction,
-} from "#execution/in-process/code-workflows.js";
-import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
+import { registerDynamicDefinitionSource } from "#internal/authored-definition/source-identity.js";
+import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import { workflowIdForHandling } from "#runtime/subagents/workflow-reference.js";
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
+import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
+import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#shared/grammar.js";
 import type { JsonObject } from "#shared/json.js";
+import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import type { InternalToolDefinition, ToolDefinition } from "#tools/definition.js";
-import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
+import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
+import { isFrameworkTool, isPromotesToTask } from "#tools/provided/framework-tool.js";
 import {
   isWebSearchToolDefinition,
   resolveWebSearchActivityLabel,
 } from "#tools/provided/web-search.js";
-import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
-import { isFrameworkTool, isPromotesToTask } from "#tools/provided/framework-tool.js";
 import {
   serializeInputSchema,
   serializeOutputSchema,
   toInputSchema,
   toOutputSchema,
+  UNSPECIFIED_INPUT_SCHEMA,
   type ToolSchemaSource,
 } from "#tools/schema.js";
-import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import {
   isWorkflowToolDefinition,
   readWorkflowToolEntryPoints,
 } from "#tools/workflow-definition.js";
 import type { WorkflowToolEntryPoint } from "#tools/workflow-entry-point.js";
-import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
-import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
-import { assertNoOwnTaskIdInput } from "#internal/authored-definition/schema-backed.js";
-import { registerDynamicDefinitionSource } from "#internal/authored-definition/source-identity.js";
-import { namedEntries, type EntryKind } from "./named.js";
-import { entryVersions, slotsOf } from "#definitions/state.js";
-import { sessionConnectionNames } from "./connections.js";
+import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import {
   authoredEvaluate,
-  type Definition,
+  dynamicSlotLayer,
+  entryVersions,
+  mergeToolEntries,
+  sessionConnectionNames,
+  slotsOf,
   type InternalContext,
-  type Kept,
-  type ToolEntry,
-} from "./definition.js";
+} from "./cached-slot.js";
+import type { HarnessLayer, ToolEntry } from "./harness/stack.js";
+import { namedEntries, type EntryKind } from "./named.js";
 
-export const staticTools: Definition = {
-  contribute: ({ step }) => ({
-    tools: () => ({ entries: toolEntries([...(step?.agentTools.values() ?? [])], "eve.tools") }),
-  }),
+const makeStaticToolsLayer = (authoredOnly: boolean): HarnessLayer => ({
   id: "eve.tools",
   label: "the agent's tools",
-};
+  resolveTools: async (run, below) => {
+    const lower = await below();
+    const list = [...(run.where.step?.agentTools.values() ?? [])];
+    const added = toolEntries(
+      authoredOnly ? list.filter((tool) => tool.frameworkTool !== true) : list,
+      "eve.tools",
+    );
+    return { ...lower, entries: mergeToolEntries(lower.entries, added) };
+  },
+});
 
-export function toolDefinition(resolver: ResolvedDynamicDefinition<"tool">): Definition {
-  return toolsDefinition(resolver, authoredEvaluate(resolver.evaluate));
+export const staticToolsLayer = makeStaticToolsLayer(false);
+export const authoredStaticToolsLayer = makeStaticToolsLayer(true);
+
+export function toolLayer(resolver: ResolvedDynamicDefinition<"tool">): HarnessLayer {
+  return toolsLayer(resolver, authoredEvaluate(resolver.evaluate));
 }
 
-export function toolsDefinition(
+export function toolsLayer(
   source: ToolSource,
   evaluate: (ctx: InternalContext) => unknown,
-): Definition {
+): HarnessLayer {
   const id = `tool:${source.extensionNamespace ?? ""}:${source.slug}`;
-  return {
-    contribute: (ctx) => ({
-      tools: async () => {
-        const kept = await ctx.keep(async (evaluation) =>
-          contributeTools(source, await evaluate(evaluation), evaluation.ctx),
-        );
+  return dynamicSlotLayer(
+    { id, label: source.logicalPath },
+    async (evaluation) => contributeTools(source, await evaluate(evaluation), evaluation.ctx),
+    {
+      tools: (lower, kept, run) => {
         const declarations = Array.isArray(kept?.value) ? kept.value : [];
-        const versionOf = entryVersions(ctx.container, id);
+        const versionOf = entryVersions(run.container, id);
         const built = (kept?.live as readonly HarnessToolDefinition[] | undefined) ?? [];
-        return {
-          entries: new Map(
-            built.map((definition, index): [string, ToolEntry] => [
-              definition.name,
-              {
-                definition: { ...definition, version: versionOf(declarations[index] ?? null) },
-                source: id,
-              },
-            ]),
-          ),
-        };
+        const added = new Map(
+          built.map((definition, index): [string, ToolEntry] => [
+            definition.name,
+            {
+              definition: { ...definition, version: versionOf(declarations[index] ?? null) },
+              source: id,
+            },
+          ]),
+        );
+        return { ...lower, entries: mergeToolEntries(lower.entries, added) };
       },
-    }),
-    id,
-    label: source.logicalPath,
-  };
+    },
+  );
 }
 
 export function dynamicToolNames(ctx: Pick<ContextReader, "get">): readonly string[] {
@@ -122,7 +125,14 @@ export interface ToolSource {
   readonly slug: string;
 }
 
-export function contributeTools(source: ToolSource, result: unknown, ctx: ContextContainer): Kept {
+export function contributeTools(
+  source: ToolSource,
+  result: unknown,
+  ctx: ContextContainer,
+): {
+  readonly value: readonly JsonObject[] | null;
+  readonly live?: readonly HarnessToolDefinition[];
+} {
   const built = namedTools(source, result).map(({ entry, name }) => {
     assertToolNameAvailable(ctx, source, name);
     const tool = liveTool(source, name, entry);
@@ -173,7 +183,7 @@ function compiledWorkflow(source: ToolSource, name: string, entry: object): Comp
   if (workflowId === undefined && typeof fn === "function" && process.env.EVE_DEV === "1") {
     workflowId = `code-workflow:${source.logicalPath}:${name}:${entryPoint}:${randomUUID()}`;
     Object.defineProperty(fn, "workflowId", { configurable: true, value: workflowId });
-    registerCodeWorkflow(workflowId, fn as WorkflowFunction);
+    registerCodeWorkflow(workflowId, fn as (...args: readonly unknown[]) => Promise<unknown>);
   }
   if (entryPoint === undefined || workflowId === undefined) {
     throw new Error(

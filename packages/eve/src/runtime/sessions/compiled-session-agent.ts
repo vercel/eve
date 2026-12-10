@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { AgentNodeBundle } from "#runtime/graph.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";

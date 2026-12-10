@@ -6,7 +6,10 @@ import type {
   VercelDeploymentResolution,
 } from "#setup/vercel-deployment.js";
 
-import type { RemoteAuthCompletedMutation, RemoteAuthPreparation } from "./remote-auth-result.js";
+import type {
+  RemoteAuthCompletedMutation,
+  RemoteAuthPreparation,
+} from "#setup/remote-auth/remote-auth-result.js";
 import type { RemoteDevelopmentTarget } from "./target.js";
 
 export type RemoteAuthChallenge =

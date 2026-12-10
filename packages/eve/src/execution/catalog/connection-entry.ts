@@ -16,31 +16,29 @@ import {
   isConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
 import { connectionToolName } from "#connections/ownership.js";
-import { contextStorage, loadContext } from "#context/container.js";
+import { loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
-import { SteeredByKey } from "#context/keys.js";
+import { isTurnSteered } from "#context/turn-authority.js";
 import { isApprovalRecheck, inheritApprovalContext } from "#approval/evaluation.js";
 import { approvalDecision } from "#approval/status.js";
-import {
-  hasPendingAuthorizationResult,
-  isAuthorizationSignal,
-  type AuthorizationSignal,
-} from "#harness/authorization.js";
+import { isAuthorizationSignal, type AuthorizationSignal } from "#harness/authorization.js";
+import { hasPendingAuthorizationResult } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { withConnectionApproval } from "#runtime/connections/approval-scope.js";
-import { withModelCall } from "#runtime/connections/identity-hold.js";
-import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
+import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
+import { withModelCall } from "#connections/runtime/identity-hold.js";
+import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
 import {
   connectionToolModelOutput,
   toConnectionToolResult,
-} from "#runtime/connections/tool-result.js";
+} from "#connections/runtime/tool-result.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionClient, ConnectionToolMetadata } from "#shared/connection-types.js";
 import { displayProperName, displayTitle } from "#protocol/session-projection/display-name.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
-import { defineJsonSchema, refineJsonSchema } from "#tools/schema.js";
+import { refineJsonSchema } from "#tools/schema-combinators.js";
+import { defineJsonSchema } from "#tools/schema.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 
 import {
@@ -123,7 +121,7 @@ async function prewarmConnection(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
 ): Promise<void> {
-  if ((contextStorage.getStore()?.get(SteeredByKey) ?? []).length > 0) return;
+  if (isTurnSteered()) return;
   if (hasPendingAuthorizationResult(connection.connectionName, connection.instanceId)) return;
   await withModelCall(() =>
     listToolMetadata(connection, registry.getClient(connection.connectionName)),

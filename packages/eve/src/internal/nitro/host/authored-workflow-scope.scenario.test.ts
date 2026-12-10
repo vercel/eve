@@ -10,8 +10,8 @@ import {
   removeApplicationBuildWorkspace,
 } from "#internal/application/build-workspace.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
-import { useScenarioApp } from "#internal/testing/scenario-app.js";
-import { WorkflowBundleBuilder } from "#internal/workflow-bundle/builder.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { WorkflowBundleBuilder } from "#hosts/workflow/bundle/builder.js";
 import { buildApplication } from "./build-application.js";
 import { buildExtensionPackage, tryReadExtensionBuildConfig } from "./build-extension.js";
 import { startProductionServer } from "./start-production-server.js";
@@ -125,7 +125,7 @@ export async function deliver() {
     try {
       const host = await prepareProductionApplicationHost(workspace);
       const builder = new WorkflowBundleBuilder({
-        agentName: host.compileResult.manifest.config.name,
+        agentName: host.compileResult.hostMetadata.agentName,
         appRoot,
         compiledArtifactsBootstrapPath: host.compiledArtifacts.bootstrapPath,
         outDir: workspace.workflow.buildDir,

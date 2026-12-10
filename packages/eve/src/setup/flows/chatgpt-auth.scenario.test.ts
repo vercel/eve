@@ -2,17 +2,17 @@ import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createCodexTokenBroker } from "#public/models/openai/chatgpt/token-broker.js";
-import type { ChatGptCredentialStore } from "#public/models/openai/chatgpt/credential-store.js";
+import { createCodexTokenBroker } from "#models/openai/chatgpt/token-broker.js";
+import type { ChatGptCredentialStore } from "#models/openai/chatgpt/credential-store.js";
 import {
   CodexBinaryNotFoundError,
   type CodexAppServer,
-} from "#public/models/openai/chatgpt/codex-app-server.js";
+} from "#models/openai/chatgpt/codex-app-server.js";
 import {
   ChatGptSignInRequiredError,
   type ChatGptCredentials,
-} from "#public/models/openai/chatgpt/oauth.js";
-import { ChatGptSignedOutError } from "#public/models/openai/chatgpt/token.js";
+} from "#models/openai/chatgpt/oauth.js";
+import { ChatGptSignedOutError } from "#models/openai/chatgpt/token.js";
 import { ensureChatGptAuth } from "./chatgpt-auth.js";
 
 const controllers: AbortController[] = [];

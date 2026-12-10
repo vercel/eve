@@ -8,7 +8,7 @@ import {
 } from "#harness/messages.js";
 import { keptAnnouncements } from "#harness/announcements.js";
 import { announce, placeAnchored } from "./messages.js";
-import type { CallRecord } from "./definition.js";
+import type { CallRecord } from "./harness/stack.js";
 
 function input(content: string, turnId: string): UserModelMessage {
   return anchorToTurn({ content, kind: "user", role: "user" }, turnId);

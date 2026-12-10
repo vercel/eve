@@ -80,7 +80,7 @@ function createWorkflowMetadataTransformPlugin() {
     name: "eve:workflow-metadata-transform",
     async transform(code, id) {
       if (!code.includes("use workflow")) return null;
-      transformPromise ??= import("../src/internal/workflow-bundle/workflow-builders.ts").then(
+      transformPromise ??= import("../src/hosts/workflow/bundle/workflow-builders.ts").then(
         (mod) => mod.applyWorkflowTransform,
       );
       const transformFn = await transformPromise;
@@ -100,10 +100,10 @@ const EXCLUDED_FILE_PATTERNS = [
   /\.scenario\.test\.ts$/,
   /\.e2e\.test\.ts$/,
   /\/setup\/build\.ts$/,
-  /\/execution\/workflow-host\/step-boundary\.ts$/,
+  /\/hosts\/workflow\/host\/step-boundary\.ts$/,
 ];
 
-const EXCLUDED_DIRECTORIES = new Set([join("internal", "testing")]);
+const EXCLUDED_DIRECTORIES = new Set(["testing"]);
 
 const EXTERNAL_PACKAGES = new Set([
   "@nuxt/kit",

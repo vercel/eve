@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mock, test } from "node:test";
+import { test, type TestContext } from "node:test";
 
 import type { ChannelFrom } from "eve/channels";
 import { emptySessionView, foldEvents } from "eve/events";
@@ -341,12 +341,22 @@ test("a claim near the end of its lease is renewed", async () => {
   assert.ok(state.task !== null && Date.parse(state.task.until) > Date.parse(soon));
 });
 
-function fakeIntervals(t: { after(fn: () => void): void }) {
-  mock.timers.enable({ apis: ["setInterval"] });
-  t.after(() => mock.timers.reset());
+function fakeIntervals(t: TestContext) {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: Date.now() });
+  const schedule = globalThis.setInterval;
+  const callbacks: Promise<unknown>[] = [];
+  const interval = t.mock.method(
+    globalThis,
+    "setInterval",
+    (callback: (...args: unknown[]) => unknown, delay?: number, ...args: unknown[]) =>
+      schedule(() => {
+        callbacks.push(Promise.resolve(callback(...args)));
+      }, delay),
+  );
+  t.after(() => interval.mock.restore());
   return async () => {
-    mock.timers.tick(30_000);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    t.mock.timers.tick(30_000);
+    await Promise.all(callbacks.splice(0));
   };
 }
 

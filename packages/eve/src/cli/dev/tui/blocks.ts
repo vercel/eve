@@ -12,7 +12,7 @@ import {
   sliceVisible,
   visibleLength,
   wrapVisibleLine,
-} from "#cli/ui/terminal-text.js";
+} from "#setup/cli/terminal-text.js";
 
 export type ToolStatus = "running" | "done" | "error" | "denied" | "approval";
 

@@ -1,4 +1,4 @@
-import type { ClearedBy } from "#protocol/session-events/families/call.js";
+import type { ClearedBy } from "#protocol/session-events/families/call-types.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 
 declare const clearanceBrand: unique symbol;

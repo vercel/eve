@@ -38,7 +38,7 @@ A turn waiting for an approval, question, or sign-in pauses rather than ends. `t
 
 The same pause can be reported more than once, such as when a message arrives that doesn't resume the turn. To notify someone once per pause, compare `awaiting` with the last one you saw.
 
-Questions, approvals, and sign-ins raised by the turn or its calls all pause the turn. An answer arrives in a new delivery: `response.submitted` records it, and `interaction.settled` confirms the decision. Relayed requests carry `origin` coordinates for the asking call. Steering can withdraw a pending request, and cancellation interrupts it. A submitted answer isn't necessarily applied. Its `response.settled` reports the result:
+Approvals, questions, and sign-ins raised directly by the turn or its inline calls pause the turn. A request relayed from a task pauses that task, not the parent's task wait: the parent still reports it in `turn.paused` when no inline work is running, while its `eve__task_wait` timer keeps firing and answering the request doesn't resume the parent model. An answer arrives in a new delivery: `response.submitted` records it, and `interaction.settled` confirms the decision. Relayed requests carry `origin` coordinates for the asking call. Steering can withdraw a pending request, and cancellation interrupts it. A submitted answer isn't necessarily applied. Its `response.settled` reports the result:
 
 | Outcome                  | Meaning                                       |
 | ------------------------ | --------------------------------------------- |

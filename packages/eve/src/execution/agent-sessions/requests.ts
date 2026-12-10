@@ -1,6 +1,6 @@
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import type { WorkflowToolRunRef } from "#execution/tools/workflow/messages.js";
-import type { WorkflowToolRunInbox } from "#execution/tools/workflow/owner.js";
+import type { WorkflowToolRunInbox } from "#hosts/workflow/tools/owner.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
 
 export type AgentSessionRequest = SubagentInteractionHookPayload;

@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 
-import type { SandboxRef } from "#internal/attachments/sandbox-refs.js";
+import { onSandboxLifecycle } from "#sandbox/runtime/lifecycle.js";
+import type { SandboxRef } from "#shared/attachments/sandbox-refs.js";
 
 const CACHED_REF_BYTES_LIMIT = 64 * 1024 * 1024;
 
@@ -119,3 +120,11 @@ export function evictCachedRefs(scope: string, paths?: readonly string[]): void 
     }
   }
 }
+
+onSandboxLifecycle((event) => {
+  if (event.kind === "mutated") {
+    evictCachedRefs(event.sessionId, event.paths);
+  } else {
+    evictCachedRefs(event.sessionId);
+  }
+});

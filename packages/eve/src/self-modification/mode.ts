@@ -1,5 +1,5 @@
 import type { SessionAuthContext } from "#context/keys.js";
-import { isVercelDevelopmentUser } from "#runtime/connections/principal.js";
+import { isVercelDevelopmentUser } from "#connections/runtime/principal.js";
 
 import type { ResolvedSelfModificationConfig } from "./config.js";
 

@@ -5,8 +5,8 @@ on:
   pull_request:
 
 concurrency:
-  group: e2e-vercel-${{ github.ref }}
-  cancel-in-progress: true
+  group: e2e-vercel-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -23,6 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       relevant: ${{ steps.filter.outputs.relevant }}
+      world_shards: ${{ steps.discover.outputs.world_shards_vercel }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,45 +31,22 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
 
-      - name: Check changed paths
-        id: filter
-        run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "relevant=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # HEAD is the PR merge commit; HEAD^1 is the base branch tip, so
-          # this diff is exactly the PR's changed files.
-          if git diff --name-only HEAD^1 HEAD | grep -qE '^(\.nvmrc$|package\.json$|tsconfig\.json$|turbo\.json$|packages/eve/|packages/eve-catalog/|packages/tracing/|packages/eve-code/extension/|packages/eve-git/extension/|packages/eve-computer-use/extension/|packages/eve-custom-skills/extension/|apps/fixtures/|e2e/|pnpm-workspace\.yaml$|pnpm-lock\.yaml$|scripts/build-profile-report\.mjs$|scripts/sandbox-image-tag\.mjs$|scripts/workflow-stress-report\.(mjs|test\.mjs)$|\.github/actions/sandbox-image/|\.github/workflows/e2e-vercel\.yml$|\.github/scripts/discover-e2e-fixtures\.mjs$)'; then
-            echo "relevant=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "relevant=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  discover-fixtures:
-    name: discover-fixtures
-    runs-on: ubuntu-latest
-    outputs:
-      world_matrix: ${{ steps.discover.outputs.world_matrix_vercel }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - name: Discover eval fixtures
         id: discover
         run: node .github/scripts/discover-e2e-fixtures.mjs
 
+      - name: Check changed paths and settle duplicate PR triggers
+        id: filter
+        run: bash .github/scripts/e2e-changes.sh vercel
+
   # The Vercel world suite: every fixture deploys and runs once with
-  # deterministic mock models (EVE_E2E_MODEL=mock), so this matrix proves the
-  # deployed world's infrastructure — build, deploy, boot, streaming,
-  # durability — without live-model flake. Evals that need a real model carry
-  # the `real-model` tag and run only in the model suite (e2e-local).
+  # deterministic mock models (EVE_E2E_MODEL=mock), packed into balanced shards
+  # so runner setup, `eve` builds, and deploy bursts are amortized while keeping
+  # `agent-workflow-stress` standalone for perf reporting.
   e2e:
-    name: e2e-vercel (${{ matrix.name }})
+    name: e2e-vercel (${{ matrix.label }})
     runs-on: ubuntu-latest
-    needs: [changes, discover-fixtures]
+    needs: [changes]
     environment:
       name: eve-ci
       deployment: false
@@ -78,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.discover-fixtures.outputs.world_matrix) }}
+        include: ${{ fromJSON(needs.changes.outputs.world_shards) }}
 
     env:
       # Fixtures capped at four concurrent evals for a server on the runner
@@ -107,7 +85,7 @@ jobs:
 
       - name: Install Vercel CLI
         if: needs.changes.outputs.relevant == 'true'
-        run: pnpm add --global vercel@latest && vercel --version
+        uses: ./.github/actions/setup-vercel-cli
 
       - name: Resolve eve sandbox image
         if: needs.changes.outputs.relevant == 'true'
@@ -130,14 +108,17 @@ jobs:
 
       - name: Build fixture dependencies
         if: needs.changes.outputs.relevant == 'true'
-        # Turbo resolves the selected fixture's workspace build graph. The
-        # dist-extensions task also builds and re-packs its file dependencies.
+        # Turbo resolves all fixtures in this shard together so shared builds
+        # (`eve`, `@eve/catalog`, `@eve-e2e/config`) run once per shard.
         env:
-          FIXTURE_PACKAGE: ${{ matrix.package }}
-        run: pnpm prepare:e2e --filter="$FIXTURE_PACKAGE"
+          SHARD_PACKAGES_JSON: ${{ toJSON(matrix.packages) }}
+        run: |
+          set -euo pipefail
+          mapfile -t filter_args < <(node -e 'for (const pkg of JSON.parse(process.env.SHARD_PACKAGES_JSON)) console.log(`--filter=${pkg}`);')
+          pnpm prepare:e2e "${filter_args[@]}"
 
       - name: Test Workflow stress reporting
-        if: needs.changes.outputs.relevant == 'true' && matrix.name == 'agent-workflow-stress'
+        if: needs.changes.outputs.relevant == 'true' && matrix.is_stress
         run: node --test scripts/workflow-stress-report.test.mjs
 
       - name: Stage workspace extension fixtures as dist-only
@@ -149,17 +130,16 @@ jobs:
           mv e2e/fixtures/toolkit-extension/extension "$RUNNER_TEMP/toolkit-extension-source"
           mv e2e/fixtures/js-only-extension/extension "$RUNNER_TEMP/js-only-extension-source"
 
-      - name: Deploy fixture and run evals
+      - name: Deploy fixtures and run evals
         if: needs.changes.outputs.relevant == 'true'
         env:
-          EVE_BUILD_PROFILE: ${{ runner.temp }}/eve-build-profile-${{ matrix.name }}.json
+          SHARD_FIXTURES_JSON: ${{ toJSON(matrix.fixtures) }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p "$EVE_EVAL_JUNIT_DIR"
-          cd "${{ matrix.dir }}"
 
           token_args=()
           if [ -n "${VERCEL_TOKEN:-}" ]; then
@@ -177,29 +157,45 @@ jobs:
             image_env_args=(--env "EVE_SANDBOX_IMAGE_TAG=$EVE_SANDBOX_IMAGE_TAG")
           fi
 
-          vercel link --yes --project "$VERCEL_PROJECT_ID" "${team_args[@]}" "${token_args[@]}"
-          vercel env pull --yes --environment=preview "${token_args[@]}"
-          VERCEL_OIDC_TOKEN="$(node --env-file=.env.local -p 'process.env.VERCEL_OIDC_TOKEN ?? ""')"
-          # Sandbox templates key on VERCEL_PROJECT_ID (present at build and
-          # runtime). Do not add VERCEL_TEAM_ID: it does not exist at runtime,
-          # so the deployed function could not resolve a team-scoped template.
-          VERCEL=1 \
-            VERCEL_ENV=preview \
-            VERCEL_TARGET_ENV=preview \
-            VERCEL_PROJECT_ID="$VERCEL_PROJECT_ID" \
-            pnpm exec eve build --profile "$EVE_BUILD_PROFILE"
-          DEPLOYMENT_URL="$(vercel deploy --prebuilt --yes --target=preview \
-            --env "EVE_E2E_MODEL=$EVE_E2E_MODEL" \
-            "${image_env_args[@]}" \
-            "${token_args[@]}" | tail -n 1)"
+          run_vercel_with_retry() {
+            local label="$1"
+            shift
+            local attempt stdout_file stderr_file status delay jitter
+            stdout_file="$(mktemp)"
+            stderr_file="$(mktemp)"
+            for attempt in 1 2 3 4; do
+              status=0
+              "$@" >"$stdout_file" 2>"$stderr_file" || status=$?
+              cat "$stderr_file" >&2
+              if [ "$status" -eq 0 ]; then
+                cat "$stdout_file"
+                break
+              fi
+              cat "$stdout_file" >&2
+              if [ "$attempt" -eq 4 ]; then break; fi
+              if grep -qiE 'very fast pace|rate.?limit|too many requests|\b429\b' "$stdout_file" "$stderr_file"; then
+                delay=$((attempt * 45))
+              elif grep -qiE 'missing files|\b50[234]\b|ECONNRESET|ETIMEDOUT' "$stdout_file" "$stderr_file"; then
+                delay=$((attempt * 10))
+              else
+                break
+              fi
+              jitter=$((RANDOM % 20 + 5))
+              echo "Retrying $label in $((delay + jitter))s (attempt $((attempt + 1))/4)..." >&2
+              sleep $((delay + jitter))
+            done
+            rm -f "$stdout_file" "$stderr_file"
+            return "$status"
+          }
 
           wait_for_target() {
             local target="$1"
+            local oidc_token="$2"
             local attempt status
             for attempt in $(seq 1 15); do
               status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
-                --header "Authorization: Bearer $VERCEL_OIDC_TOKEN" \
-                --header "x-vercel-trusted-oidc-idp-token: $VERCEL_OIDC_TOKEN" \
+                --header "Authorization: Bearer $oidc_token" \
+                --header "x-vercel-trusted-oidc-idp-token: $oidc_token" \
                 --max-time 3 "$target/eve/v1/health" || true)"
               if [ "$status" = "200" ]; then
                 echo "Eval target ready: $target (attempt $attempt)"
@@ -212,43 +208,164 @@ jobs:
             return 1
           }
 
-          wait_for_target "$DEPLOYMENT_URL"
-          npx eve eval --strict --verbose --exclude-tag real-model \
-            --url "$DEPLOYMENT_URL" \
-            --junit "$EVE_EVAL_JUNIT_DIR/${{ matrix.name }}.xml"
+          run_fixture() (
+            set -euo pipefail
+            local fixture_name="$1"
+            local fixture_dir="$2"
+            local build_profile="${{ runner.temp }}/eve-build-profile-${fixture_name}.json"
+            cd "$fixture_dir"
 
-          # Redeploy-tagged evals rebuild and redeploy the fixture from inside
-          # the eval body, repointing a run-scoped alias at each new
-          # deployment. They run against the alias (immutable deployment URLs
-          # never change what they serve) and are skipped in the main suite
-          # above because EVE_E2E_REDEPLOY_ALIAS is unset there.
-          if npx eve eval --tag redeploy --list >/dev/null 2>&1; then
-            ALIAS="eve-e2e-${{ matrix.name }}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ strategy.job-index }}.vercel.app"
-            # vercel alias does not infer the team from the project link the way
-            # link/deploy do, so pass the scope explicitly.
-            vercel alias set "$DEPLOYMENT_URL" "$ALIAS" "${token_args[@]}" "${scope_args[@]}"
-            wait_for_target "https://$ALIAS"
-            EVE_E2E_REDEPLOY_ALIAS="$ALIAS" \
-              npx eve eval --tag redeploy --strict --verbose --exclude-tag real-model \
-              --url "https://$ALIAS" \
-              --junit "$EVE_EVAL_JUNIT_DIR/${{ matrix.name }}-redeploy.xml"
+            run_vercel_with_retry "vercel link" \
+              vercel link --yes --project "$VERCEL_PROJECT_ID" "${team_args[@]}" "${token_args[@]}"
+            run_vercel_with_retry "vercel env pull" \
+              vercel env pull --yes --environment=preview "${token_args[@]}"
+            local oidc_token
+            oidc_token="$(node --env-file=.env.local -p 'process.env.VERCEL_OIDC_TOKEN ?? ""')"
+            # Sandbox templates key on VERCEL_PROJECT_ID (present at build and
+            # runtime). Do not add VERCEL_TEAM_ID: it does not exist at runtime,
+            # so the deployed function could not resolve a team-scoped template.
+            VERCEL=1 \
+              VERCEL_ENV=preview \
+              VERCEL_TARGET_ENV=preview \
+              VERCEL_PROJECT_ID="$VERCEL_PROJECT_ID" \
+              pnpm exec eve build --profile "$build_profile"
+            local deployment_url
+            deployment_url="$(run_vercel_with_retry "vercel deploy" \
+              vercel deploy --prebuilt --yes --target=preview \
+                --env "EVE_E2E_MODEL=$EVE_E2E_MODEL" \
+                "${image_env_args[@]}" \
+                "${token_args[@]}" | tail -n 1)"
+
+            wait_for_target "$deployment_url" "$oidc_token"
+            if [ -n "$oidc_token" ]; then
+              export EVE_EVAL_OIDC_TOKEN="$oidc_token"
+            fi
+
+            # Redeploy-tagged evals rebuild and redeploy the fixture from inside
+            # the eval body, repointing a run-scoped alias at each new
+            # deployment. Because `$deployment_url` is immutable, the main suite
+            # and the redeploy suite are independent and can run concurrently.
+            if npx eve eval --tag redeploy --list >/dev/null 2>&1; then
+              local alias_host="eve-e2e-${fixture_name}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ strategy.job-index }}.vercel.app"
+              local main_log redeploy_log main_pid redeploy_pid main_rc=0 redeploy_rc=0
+              main_log="$(mktemp)"
+              redeploy_log="$(mktemp)"
+              (
+                npx eve eval --strict --verbose --exclude-tag real-model \
+                  --url "$deployment_url" \
+                  --junit "$EVE_EVAL_JUNIT_DIR/${fixture_name}.xml"
+              ) </dev/null >"$main_log" 2>&1 &
+              main_pid=$!
+              (
+                run_vercel_with_retry "vercel alias set" \
+                  vercel alias set "$deployment_url" "$alias_host" "${token_args[@]}" "${scope_args[@]}"
+                wait_for_target "https://$alias_host" "$oidc_token"
+                EVE_E2E_REDEPLOY_ALIAS="$alias_host" \
+                  npx eve eval --tag redeploy --strict --verbose --exclude-tag real-model \
+                  --url "https://$alias_host" \
+                  --junit "$EVE_EVAL_JUNIT_DIR/${fixture_name}-redeploy.xml"
+              ) </dev/null >"$redeploy_log" 2>&1 &
+              redeploy_pid=$!
+              set +e
+              wait "$main_pid"
+              main_rc=$?
+              wait "$redeploy_pid"
+              redeploy_rc=$?
+              set -e
+              cat "$main_log"
+              echo "--- redeploy evals ($fixture_name) ---"
+              cat "$redeploy_log"
+              rm -f "$main_log" "$redeploy_log"
+              if [ "$main_rc" -ne 0 ] || [ "$redeploy_rc" -ne 0 ]; then
+                exit 1
+              fi
+            else
+              npx eve eval --strict --verbose --exclude-tag real-model \
+                --url "$deployment_url" \
+                --junit "$EVE_EVAL_JUNIT_DIR/${fixture_name}.xml"
+            fi
+
+            node "$GITHUB_WORKSPACE/scripts/build-profile-report.mjs" \
+              --profile "$build_profile" \
+              --app-label "$fixture_dir" \
+              --sandbox-prewarm included \
+              --require-phase sandbox.prewarm \
+              --output-format build-time
+          )
+
+          fixture_entries="$(node -e '
+            const fixtures = JSON.parse(process.env.SHARD_FIXTURES_JSON ?? "null");
+            if (!Array.isArray(fixtures) || fixtures.length === 0) {
+              throw new Error("SHARD_FIXTURES_JSON must be a non-empty fixture array.");
+            }
+            for (const { name, dir } of fixtures) console.log(`${name}\t${dir}`);
+          ')"
+          fixture_count="$(printf '%s\n' "$fixture_entries" | wc -l | tr -d ' ')"
+          if [ "$fixture_count" -eq 1 ]; then
+            IFS=$'\t' read -r fixture_name fixture_dir <<< "$fixture_entries"
+            echo "::group::e2e-vercel ($fixture_name)"
+            run_fixture "$fixture_name" "$fixture_dir"
+            echo "::endgroup::"
+            exit 0
           fi
 
-      - name: Log deployable build timing
-        if: needs.changes.outputs.relevant == 'true'
-        env:
-          BUILD_PROFILE: ${{ runner.temp }}/eve-build-profile-${{ matrix.name }}.json
-          FIXTURE_PATH: ${{ matrix.dir }}
-        run: |
-          node ./scripts/build-profile-report.mjs \
-            --profile "$BUILD_PROFILE" \
-            --app-label "$FIXTURE_PATH" \
-            --sandbox-prewarm included \
-            --require-phase sandbox.prewarm \
-            --output-format build-time
+          names=()
+          pids=()
+          logs=()
+          flush_remaining_logs() {
+            for idx_flush in "${!logs[@]}"; do
+              local lf="${logs[$idx_flush]}"
+              if [ -n "$lf" ] && [ -f "$lf" ]; then
+                echo "::group::e2e-vercel (${names[$idx_flush]} — partial)"
+                cat "$lf" || true
+                rm -f "$lf"
+                echo "::endgroup::"
+              fi
+            done
+          }
+          trap flush_remaining_logs EXIT INT TERM
+
+          idx=0
+          while IFS=$'\t' read -r fixture_name fixture_dir; do
+            log_file="$(mktemp)"
+            names+=("$fixture_name")
+            logs+=("$log_file")
+            (
+              if [ "$idx" -gt 0 ]; then
+                sleep "$((idx * 2))"
+              fi
+              run_fixture "$fixture_name" "$fixture_dir"
+            ) </dev/null >"$log_file" 2>&1 &
+            pids+=($!)
+            idx=$((idx + 1))
+          done <<< "$fixture_entries"
+
+          failed=()
+          for i in "${!pids[@]}"; do
+            fixture_name="${names[$i]}"
+            log_file="${logs[$i]}"
+            set +e
+            wait "${pids[$i]}"
+            rc=$?
+            set -e
+            echo "::group::e2e-vercel ($fixture_name)"
+            cat "$log_file"
+            rm -f "$log_file"
+            logs[$i]=""
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::e2e-vercel ($fixture_name) failed with exit code $rc"
+              failed+=("$fixture_name")
+            fi
+          done
+          trap - EXIT INT TERM
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "Failed e2e-vercel fixtures: ${failed[*]}" >&2
+            exit 1
+          fi
 
       - name: Report Workflow stress performance
-        if: success() && needs.changes.outputs.relevant == 'true' && matrix.name == 'agent-workflow-stress'
+        if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress
         run: |
           node ./scripts/workflow-stress-report.mjs \
             --artifacts e2e/fixtures/agent-workflow-stress/.eve/evals \
@@ -257,7 +374,7 @@ jobs:
           cat .artifacts/workflow-stress-report.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Workflow stress performance
-        if: success() && needs.changes.outputs.relevant == 'true' && matrix.name == 'agent-workflow-stress'
+        if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: workflow-stress-performance
@@ -273,7 +390,7 @@ jobs:
         if: (failure()) && needs.changes.outputs.relevant == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: eval-artifacts-vercel-${{ matrix.name }}
+          name: eval-artifacts-vercel-${{ matrix.shard_id }}
           path: |
             .junit
             e2e/fixtures/*/.eve/evals

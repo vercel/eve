@@ -6,17 +6,14 @@ import {
   isTerminalType,
   type Family,
 } from "./catalog.js";
+import { registerStreamLineChecker } from "./checker-hook.js";
 import type { StoredLine } from "./envelope.js";
 import type { Fact, Progress } from "./facts.js";
 import type { CallStartedData } from "./families/call.js";
 import { copyView, emptySessionView, foldReceivedEvent } from "../session-projection/fold.js";
 import type { InteractionRow, SessionView } from "../session-projection/tables.js";
-import {
-  activeTurn,
-  interactionOwner,
-  subjectTurn,
-  waiting,
-} from "../session-projection/selectors.js";
+import { activeTurn, interactionOwner, subjectTurn } from "../session-projection/selectors.js";
+import { waiting } from "../session-projection/ui-selectors.js";
 import {
   type Family as TreeFamily,
   isOpen,
@@ -428,4 +425,25 @@ export function createStreamChecker(
       }
     }
   }
+}
+
+export function registerStreamContractChecker(): void {
+  registerStreamLineChecker((view, line, position) => {
+    if (!("facts" in line)) return;
+    const seed =
+      view.session.status === "new" &&
+      (line.facts[0] as Fact | undefined)?.type !== "session.started"
+        ? { ...view, session: { ...view.session, status: "open" as const } }
+        : view;
+    const violations = createStreamChecker({ seed }).check(line, position);
+    if (violations.length === 0) return;
+    throw new Error(
+      `Session event contract: ${violations
+        .map(
+          (violation) =>
+            `${violation.rule} at ${violation.position}:${violation.index ?? "progress"}: ${violation.message}`,
+        )
+        .join("; ")}`,
+    );
+  });
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildMemoryAgentProject } from "#internal/testing/memory-agent-source.js";
+import { buildMemoryAgentProject } from "#testing/memory-agent-source.js";
 import { DISCOVER_MODULE_SLOT_COLLISION } from "#discover/grammar.js";
 import {
   DISCOVER_SANDBOX_DIRECTORY_INVALID,

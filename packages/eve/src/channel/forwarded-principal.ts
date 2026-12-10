@@ -1,7 +1,7 @@
 import { z } from "#compiled/zod/index.js";
 
 import type { SessionAuthContext } from "#channel/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 
 const log = createLogger("channel.forwarded-principal");
 

@@ -1,12 +1,12 @@
-import { forwardSessionFastPaths } from "#execution/sandbox/internal-shell.js";
+import { resolvedCoreHost } from "#context/core-host.js";
 import type { SessionContext } from "#context/session-context.js";
-import type { SandboxEnvironmentIdentity } from "#shared/sandbox-environment.js";
+import type { SandboxEnvironmentIdentity } from "#context/sandbox-environment.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
 import { loadContext } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import { SandboxKey, SessionKey } from "#context/keys.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 
 export function buildCallbackContext(): SessionContext {
   const ctx = loadContext();
@@ -84,5 +84,6 @@ export function withRuntimeSandboxLifecycle<Session extends SandboxSession>(
       return [...new Set([...Reflect.ownKeys(sandbox), "delete", "stop"])];
     },
   }) as Session & Pick<RuntimeSandboxSession, "delete" | "stop">;
-  return forwardSessionFastPaths(sandbox, wrapped);
+  const forward = resolvedCoreHost().attachments.forwardSessionFastPaths;
+  return forward === undefined ? wrapped : forward(sandbox, wrapped);
 }

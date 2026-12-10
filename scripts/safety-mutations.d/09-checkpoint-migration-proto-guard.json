@@ -1,0 +1,9 @@
+{
+  "id": "09-checkpoint-migration-proto-guard",
+  "invariant": "Migrating a stored checkpoint keeps call ids named after Object.prototype members as plain entries and never rewrites a prototype.",
+  "file": "packages/eve/src/backcompat/checkpoints/checkpoint-migrations.ts",
+  "find": "work: Object.fromEntries(work),",
+  "replace": "work: [...work].reduce((out, [callId, entry]) => {\n      out[callId] = entry;\n      return out;\n    }, {}),",
+  "test": "src/backcompat/checkpoints/checkpoint-migrations.test.ts",
+  "filter": "keeps persisted call ids named after Object.prototype members as plain work entries"
+}

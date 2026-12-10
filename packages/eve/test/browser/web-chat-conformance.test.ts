@@ -1,12 +1,12 @@
 import { chromium, type Browser } from "playwright-core";
 import { expect, it } from "vitest";
 
-import { describeChannelConformance } from "#internal/testing/channel-conformance/conformance.js";
 import {
-  bundleTemplate,
-  servePage,
-} from "#internal/testing/channel-conformance/web-chat-driver.js";
-import { testTurnFacts } from "#internal/testing/events.js";
+  describeChannelConformance,
+  describeWorkflowChannelConformance,
+} from "#testing/channel-conformance/conformance.js";
+import { bundleTemplate, servePage } from "#testing/channel-conformance/web-chat-driver.js";
+import { testTurnFacts } from "#testing/events.js";
 import { linesOf } from "#protocol/session-lines.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import {
@@ -16,6 +16,7 @@ import {
 } from "#protocol/session-http.js";
 
 describeChannelConformance("web-chat");
+describeWorkflowChannelConformance("web-chat");
 
 type BrowserHistory = {
   readonly state: unknown;

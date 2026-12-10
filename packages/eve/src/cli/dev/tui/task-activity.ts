@@ -4,7 +4,7 @@ import type { Theme } from "./theme.js";
 import { formatTurnDuration } from "./stream-format.js";
 import { renderTransientDrawer } from "./flow-drawer.js";
 import { truncate } from "./tool-format.js";
-import { clipVisible, visibleLength } from "#cli/ui/terminal-text.js";
+import { clipVisible, visibleLength } from "#setup/cli/terminal-text.js";
 
 export type TaskKind = "agent" | "tool";
 

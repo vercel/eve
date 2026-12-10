@@ -2,7 +2,7 @@ import type { AuthorizationSignal } from "#harness/authorization.js";
 import type { ToolSignIn } from "#execution/tool-port/call-executor.js";
 import { resolveActiveAuthorizationChallenges } from "#harness/hitl/sign-ins.js";
 import type { ApprovedCall } from "#harness/session-machine/view.js";
-import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
+import { resolveToolCallInputObject } from "#shared/tool-call-input.js";
 
 export interface StoppedCall {
   readonly call: ApprovedCall["call"];

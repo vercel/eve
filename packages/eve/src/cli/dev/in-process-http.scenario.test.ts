@@ -22,13 +22,13 @@ import {
   markEveDevHttpServer,
   resolveDevelopmentClientAddress,
 } from "#internal/nitro/dev-client-address.js";
-import { textStreamResult } from "#internal/testing/approval-resume.js";
+import { textStreamResult } from "#testing/approval-resume.js";
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
-import { localDev, placeholderAuth, vercelOidc } from "#public/channels/auth.js";
-import { eveChannel } from "#public/channels/eve.js";
-import { resolveEveDestinationPrefix } from "#public/next/server.js";
+import { localDev, placeholderAuth, vercelOidc } from "#channels/auth.js";
+import { eveChannel } from "#channels/eve.js";
+import { resolveEveDestinationPrefix } from "#framework/adapters/next/server.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { createEveVitePlugin } from "#shared/vite-eve-plugin.js";
+import { createEveVitePlugin } from "#framework/vite-eve-plugin.js";
 
 const LAN_CLIENT = "192.0.2.10";
 

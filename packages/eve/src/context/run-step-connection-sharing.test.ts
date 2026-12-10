@@ -6,17 +6,14 @@ import { SessionKey, type Session } from "#context/keys.js";
 import { withContextScope } from "#context/run-step.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
 import type { HarnessSessionBase } from "#harness/types.js";
-import {
-  createStatefulMcpServer,
-  type StatefulMcpServer,
-} from "#internal/testing/stateful-mcp-server.js";
+import { createStatefulMcpServer, type StatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
-import { mcpClientPool } from "#runtime/connections/mcp-client-pool.js";
+import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import {
   McpToolCatalogKey,
   mcpToolCatalogCache,
-} from "#runtime/connections/mcp-tool-catalog-cache.js";
-import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
+} from "#connections/runtime/mcp-tool-catalog-cache.js";
+import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 
@@ -35,8 +32,8 @@ vi.mock("#context/providers/session.js", async () => {
 vi.mock("#context/providers/sandbox.js", () => ({
   sandboxProvider: { create: () => undefined, key: { name: "test.sandbox" } },
 }));
-vi.mock("#runtime/connections/mcp-client-pool.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("#runtime/connections/mcp-client-pool.js")>();
+vi.mock("#connections/runtime/mcp-client-pool.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("#connections/runtime/mcp-client-pool.js")>();
   return { ...actual, mcpClientPool: new actual.McpClientPool({ idleMs: 20 }) };
 });
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { stripAnsi } from "#cli/ui/terminal-text.js";
+import { stripAnsi } from "#setup/cli/terminal-text.js";
 
 import { runSetCommand, type SetCommandDependencies } from "./set.js";
 

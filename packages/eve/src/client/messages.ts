@@ -1,10 +1,11 @@
-import { callRun, callState } from "#protocol/session-projection/selectors.js";
-import type { Interaction } from "#protocol/session-projection/reader.js";
-import { callLabel } from "#protocol/session-projection/selectors.js";
+import { callRun } from "#protocol/session-projection/selectors.js";
+import { callState } from "#protocol/session-projection/ui-selectors.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
+import { callLabel } from "#protocol/session-projection/ui-selectors.js";
 import type { EveMessage, EveMessagePart, EveToolPart } from "#client/message-types.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import type { ImportedMessage } from "#protocol/session-events/families/delivery.js";
-import { callOutputSource } from "#protocol/session-projection/selectors.js";
+import { callOutputSource } from "#protocol/session-projection/ui-selectors.js";
 import type {
   CallPreview,
   CallRow,
@@ -12,7 +13,7 @@ import type {
   SessionPreviews,
   SessionView,
 } from "#protocol/session-projection/tables.js";
-import { callPlace, partPlace, runPlace } from "#protocol/session-projection/reader.js";
+import { callPlace, partPlace, runPlace } from "#protocol/session-projection/ui-selectors.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };

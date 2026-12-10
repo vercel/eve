@@ -12,13 +12,13 @@ import {
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, captureEvents } from "#internal/testing/entry-test-helpers.js";
-import { filterEventsByType } from "#internal/testing/events.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";
+import { filterEventsByType } from "#testing/events.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { AuthorizationDefinition } from "#shared/connection-types.js";
 import { defineTool } from "#tools/definition.js";
@@ -104,7 +104,7 @@ describe("workflowEntry sign-in failure", () => {
     });
 
     await runtime.run(async () => {
-      const run = await startTestSession("in-process", {
+      const run = await startInProcessTestSession({
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
         input: { message: "List my issues, then create one." },

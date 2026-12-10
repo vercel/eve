@@ -31,7 +31,7 @@ import type { TraceContext } from "#protocol/session-events/families/session.js"
 import { failureOf, ResponseSegment, summarizeTurnEvents } from "#client/session-utils.js";
 import { deliveryEvents } from "#client/delivery-events.js";
 import type { Answer } from "#shared/input.js";
-import type { Interaction } from "#protocol/session-projection/reader.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 import { deriveRunFacts } from "#evals/runner/derive-run-facts.js";
 import { formatEvalTranscript, inferMediaType } from "#evals/session-content.js";
 import { AssertionCollector } from "#evals/assertions/collector.js";

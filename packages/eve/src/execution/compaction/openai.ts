@@ -1,7 +1,7 @@
 import type { ModelMessage } from "ai";
 
 import type { NativeCompactionProfile } from "#execution/model-port/model-profile.js";
-import { belowThreshold, thresholdTokens } from "#public/experimental/compaction/budget.js";
+import { belowThreshold, thresholdTokens } from "#execution/compaction/strategies/budget.js";
 import {
   type CompactionContext,
   estimateRatioOf,

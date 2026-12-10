@@ -1,58 +1,43 @@
 import { describe, expect, it } from "vitest";
 import {
   advanceProjection,
-  foldEvents,
   saveProjection,
   SESSION_PROJECTION_STATE_KEY,
 } from "#kernel/projection.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 
-describe("kernel/projection", () => {
-  it("folds session events synchronously and advances line position", () => {
-    const initial = initialSessionProjection();
-    const folded = foldEvents(
-      initial,
-      [
-        {
-          data: { runtime: { agentId: "agent", eveVersion: "1.0.0" } },
-          scope: {},
-          type: "session.started",
-        },
-        {
-          data: { cause: { deliveryId: "del_1" }, follows: null, turnId: "turn_1" },
-          scope: { turnId: "turn_1" },
-          type: "turn.started",
-        },
-      ],
-      "2026-01-01T00:00:00.000Z",
-    );
+const at = "2026-01-01T00:00:00.000Z";
+const sessionStarted = {
+  data: { runtime: { agentId: "agent", eveVersion: "1.0.0" } },
+  scope: {},
+  type: "session.started",
+} satisfies SessionEvent;
 
-    expect(folded.view.session.status).toBe("open");
+describe("kernel/projection", () => {
+  it("uses the line timestamp and advances the projection position", () => {
+    const initial = initialSessionProjection();
+    const facts: readonly SessionEvent[] = [
+      sessionStarted,
+      {
+        data: { cause: { deliveryId: "del_1" }, follows: null, turnId: "turn_1" },
+        scope: { turnId: "turn_1" },
+        type: "turn.started",
+      },
+    ];
+    const folded = advanceProjection(initial, { at, facts }, 0, facts);
+
+    expect(folded.view.session).toMatchObject({ startedAt: at, status: "open" });
     expect(folded.view.position).toBe(1);
-    expect(folded.view.turns["turn_1"]?.status).toBe("running");
+    expect(folded.view.turns["turn_1"]).toMatchObject({ startedAt: at, status: "running" });
   });
 
   it("ignores stale line positions idempotently in advanceProjection", () => {
-    const initial = initialSessionProjection();
-    const folded = foldEvents(
-      initial,
-      [
-        {
-          data: { runtime: { agentId: "agent", eveVersion: "1.0.0" } },
-          scope: {},
-          type: "session.started",
-        },
-      ],
-      "2026-01-01T00:00:00.000Z",
-    );
+    const facts = [sessionStarted];
+    const line = { at, facts };
+    const folded = advanceProjection(initialSessionProjection(), line, 0, facts);
 
-    const replayed = advanceProjection(
-      folded,
-      { at: "2026-01-01T00:00:00.000Z", facts: [] },
-      0,
-      [],
-    );
-    expect(replayed).toBe(folded);
+    expect(advanceProjection(folded, line, 0, facts)).toBe(folded);
   });
 
   it("writes the projection under SESSION_PROJECTION_STATE_KEY", () => {

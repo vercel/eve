@@ -1,6 +1,6 @@
 import { lexer, type TableCell, type Token } from "#compiled/marked/index.js";
 
-import { sliceVisible, stripAnsi, visibleLength } from "#cli/ui/terminal-text.js";
+import { sliceVisible, stripAnsi, visibleLength } from "#setup/cli/terminal-text.js";
 import { graphemes } from "#shared/text-boundaries.js";
 
 type TableAlignment = "left" | "center" | "right";

@@ -2,22 +2,26 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import {
+  announcedNext,
   beforeModelCall,
   dynamicTools,
   evaluationError,
   definitionSession,
-} from "#internal/testing/definition-session.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+} from "#testing/definition-session.js";
+import { HistoryStateKey } from "#context/keys.js";
+import { keptAnnouncements } from "#harness/announcements.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { captureLogRecords } from "#testing/log-records.js";
 import { registerDefinitionSource } from "#internal/authored-definition/source-identity.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
-import { toolResultFrom, type ToolResultSource } from "#public/tools/result.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+import { toolResultFrom, type ToolResultSource } from "#tools/result.js";
 import type { JsonValue } from "#shared/json.js";
 import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { agent } from "#public/tools/agent.js";
 import { bash } from "#tools/provided/bash.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
-import { nativeCatalog } from "#internal/testing/catalog-fixtures.js";
+import { nativeCatalog } from "#testing/catalog-fixtures.js";
 
 const tool = (description = "Search issues.") =>
   defineTool({ description, execute: async () => null, inputSchema: {} });
@@ -387,6 +391,84 @@ describe("dynamic tools", () => {
     await beforeModelCall(ctx);
 
     expect(toolResultFrom(completedCall("static_owned", null), shadowed)).toBeUndefined();
+  });
+
+  it("names dynamic deferred tools and subagents added mid-session after the catalog listing, and resets baseline after compaction", async () => {
+    const deferred = (description: string) =>
+      defineTool({ deferred: true, description, execute: async () => null, inputSchema: {} });
+    let phase: "start" | "added" | "removed" | "returned" | "post-compaction" = "start";
+    const { ctx } = definitionSession({
+      subagents: [
+        {
+          evaluate: () =>
+            phase === "added" || phase === "returned" || phase === "post-compaction"
+              ? defineAgent({
+                  description: "Advise on billing plans.",
+                  model: "openai/gpt-5.4",
+                  tool: "deferred",
+                })
+              : null,
+          name: "plan_advisor",
+        },
+      ],
+      tools: [
+        {
+          evaluate: () => {
+            if (phase === "start") return { direct_now: tool("Always listed.") };
+            if (phase === "added") {
+              return {
+                direct_now: tool("Always listed."),
+                direct_later: tool("Listed mid-session."),
+                tenant__sync: deferred("Sync tenant state."),
+              };
+            }
+            if (phase === "removed") return { direct_now: tool("Always listed.") };
+            if (phase === "returned") {
+              return {
+                direct_now: tool("Always listed."),
+                tenant__sync: deferred("Sync tenant state."),
+              };
+            }
+            return {
+              direct_now: tool("Always listed."),
+              tenant__sync: deferred("Sync tenant state."),
+              late_report: deferred("Generate late report."),
+            };
+          },
+          slug: "dynamic_catalog",
+        },
+      ],
+    });
+
+    expect(await announcedNext(ctx)).toEqual([]);
+
+    phase = "added";
+    const onAdd = await announcedNext(ctx);
+    expect(onAdd).toHaveLength(2);
+    expect(onAdd[0]).toMatch(/^You have more tools and agents than are loaded here\./u);
+    expect(onAdd[1]).toBe(
+      "New in your catalog: plan_advisor, tenant__sync. Search an exact name with eve__search for its description and signature.",
+    );
+
+    phase = "removed";
+    expect(await announcedNext(ctx)).toEqual([
+      "The catalog changed. It is empty now: eve__search finds nothing.",
+    ]);
+
+    phase = "returned";
+    const onReturn = await announcedNext(ctx);
+    expect(onReturn).toHaveLength(1);
+    expect(onReturn[0]).toMatch(/^You have more tools and agents than are loaded here\./u);
+
+    ctx.set(HistoryStateKey, keptAnnouncements(ctx.get(HistoryStateKey) ?? {}, []));
+    const afterCompaction = await announcedNext(ctx);
+    expect(afterCompaction).toHaveLength(1);
+    expect(afterCompaction[0]).toMatch(/^You have more tools and agents than are loaded here\./u);
+
+    phase = "post-compaction";
+    expect(await announcedNext(ctx)).toEqual([
+      "New in your catalog: late_report. Search an exact name with eve__search for its description and signature.",
+    ]);
   });
 });
 

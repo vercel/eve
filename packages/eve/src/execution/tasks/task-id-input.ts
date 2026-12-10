@@ -9,9 +9,11 @@ import { displayTitle } from "#protocol/session-projection/display-name.js";
 import type { JsonObject } from "#shared/json.js";
 import { firstSentence } from "#shared/presentation-text.js";
 import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
-import { isToolSchema, type ToolSchema, withOptionalStringProperty } from "#tools/schema.js";
+import { TASK_ID_INPUT } from "#protocol/task-tools.js";
+import { withOptionalStringProperty } from "#tools/schema-combinators.js";
+import { isToolSchema, type ToolSchema } from "#tools/schema.js";
 
-export const TASK_ID_INPUT = "taskId";
+export { TASK_ID_INPUT };
 
 export function withTaskIdSchema(schema: ToolSchema): ToolSchema {
   return withOptionalStringProperty(schema, {

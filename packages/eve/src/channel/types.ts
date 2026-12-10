@@ -4,8 +4,8 @@ import type { ChannelDelivery } from "#shared/channel-delivery.js";
 
 import type { RemoteChildBinding } from "#execution/child-binding.js";
 import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
-import type { SessionInboxAddress } from "#execution/session-inbox/address.js";
 import type { CancelTurnResult as ProtocolCancelTurnResult } from "#protocol/cancel-turn.js";
+import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type {
   RuntimeSubagentChildResult,
   RuntimeSubagentDispatchFailure,
@@ -18,12 +18,34 @@ import type {
 import type { ResponseOutcome } from "#protocol/session-events/families/response.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import type { JsonObject } from "#shared/json.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
-import type { InstrumentationDecision } from "#shared/instrumentation-decision.js";
-import type { ForwardedTraceAssertion } from "#shared/forwarded-trace-policy.js";
-import type { ConversationContext } from "#shared/conversation-context.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { ConversationContext } from "#context/conversation-context.js";
 import type { StubScope } from "#tool-stubs/types.js";
 
+import type {
+  ChannelDeliveryMetadata,
+  ExternalInvocation,
+  RelayRoute,
+  SessionAuthContext,
+  SessionCallback,
+  SessionCapabilities,
+  SessionParent,
+  SessionTraceRoot,
+  SessionTraceSeed,
+} from "#shared/session-types.js";
+
+export type {
+  ChannelDeliveryMetadata,
+  ExternalInvocation,
+  RelayRoute,
+  SessionAuthContext,
+  SessionCallback,
+  SessionCapabilities,
+  SessionParent,
+  SessionTraceRoot,
+  SessionTraceSeed,
+  SessionTurn,
+} from "#shared/session-types.js";
 export type { ContextAccessor } from "#context/key.js";
 export type { ChannelInstrumentationProjection } from "#channel/instrumentation.js";
 
@@ -44,77 +66,8 @@ export type ClearSessionResult =
   | { readonly status: "accepted"; readonly sessionId: string }
   | { readonly status: "no_active_session" };
 
-/**
- * Identifies one turn within a session.
- *
- * `id` is the stable, unique turn identifier. `sequence` is the turn's
- * zero-based position in the session's turn order (the first turn is `0`).
- */
-export interface SessionTurn {
-  readonly id: string;
-  readonly sequence: number;
-}
-
-/**
- * Lineage metadata for the eve parent execution that delegated this session.
- *
- * `sessionId` and `turn` describe the **immediate** parent that dispatched
- * this child. `rootSessionId` denormalizes the top of the dispatch chain so
- * descendants identify the user-facing session without walking up
- * parent-by-parent. Always populated at dispatch: a first-level child sets it
- * to the top session's id (its immediate parent), and deeper descendants
- * inherit the same root.
- */
-export interface SessionParent {
-  /**
-   * Parent runtime-action tool call id that created this child session.
-   */
-  readonly callId: string;
-  readonly rootSessionId: string;
-  readonly sessionId: string;
-  readonly turn: SessionTurn;
-}
-
-export type SessionTraceRoot =
-  | { readonly kind: "own" }
-  | { readonly kind: "inherited"; readonly sessionId: string };
-
-export interface SessionTraceSeed {
-  readonly decision?: InstrumentationDecision;
-  readonly forwardedTracePolicy?: ForwardedTraceAssertion;
-  readonly spanId: string;
-  readonly traceFlags: number;
-  readonly traceId: string;
-}
-
-export interface ChannelDeliveryMetadata {
-  readonly acceptedDeploymentId?: string;
-  readonly channelKind: string;
-  readonly channelName: string;
-  readonly deliveryId: string;
-  readonly hook?: string;
-  readonly requestId?: string;
-  readonly requestTraceContext?: SessionTraceSeed;
-}
-
 export interface ChannelDeliveryMetadataEntry extends ChannelDeliveryMetadata {
   readonly payloadIndex: number;
-}
-
-/**
- * Authenticated caller principal attached to a request.
- *
- * Route-level auth strategies (JWT, OIDC, HTTP Basic, etc.) produce this
- * and pass it to the runtime on {@link RunInput.auth} and
- * {@link DeliverInput.auth}.
- */
-export interface SessionAuthContext {
-  readonly attributes: Readonly<Record<string, string | readonly string[]>>;
-  readonly authenticator: string;
-  readonly issuer?: string;
-  readonly principalId: string;
-  readonly principalType: string;
-  readonly subject?: string;
 }
 
 export interface TurnCaller {
@@ -132,8 +85,8 @@ export interface DeliverPayload extends Omit<ChannelDelivery, "state"> {
   readonly [key: string]: unknown;
 }
 
-/** Whether a message joins a running turn (`"steer"`) or waits for it to end (`"queue"`). */
-export type TurnMode = "steer" | "queue";
+import type { TurnMode } from "#protocol/turn-mode.js";
+export type { TurnMode };
 
 /**
  * What a steering message does when the running turn runs as another principal.
@@ -325,15 +278,6 @@ export interface RelayedResponseSettlement {
   readonly reason?: string;
 }
 
-export interface RelayRoute {
-  readonly childContinuationToken: string;
-  readonly childSessionInbox?: SessionInboxAddress;
-  readonly inputSource?: string;
-  readonly remote?: import("#eve-channel/support.js").RemoteAgentBinding & {
-    readonly sessionId: string;
-  };
-}
-
 export interface SubagentInteractionHookPayload {
   readonly kind: "subagent-interaction";
   readonly callId: string;
@@ -350,17 +294,6 @@ export type HookPayload =
   | RuntimeActionResultHookPayload
   | SessionTimeoutHookPayload
   | SubagentInteractionHookPayload;
-
-export interface SessionCallback {
-  readonly callId: string;
-  readonly subagentName: string;
-  readonly token: string;
-  readonly url: string;
-}
-
-export interface SessionCapabilities {
-  readonly requestInput?: boolean;
-}
 
 export interface RunInput {
   readonly idempotencyKey?: string;
@@ -395,10 +328,7 @@ export interface RunInput {
   readonly parent?: SessionParent;
   readonly traceRoot?: SessionTraceRoot;
   readonly parentTraceContext?: SessionTraceSeed;
-  readonly externalInvocation?: {
-    readonly continuationToken: string;
-    readonly ownerKey: string;
-  };
+  readonly externalInvocation?: ExternalInvocation;
 }
 
 export interface DeliverInput {
@@ -455,6 +385,8 @@ export interface Runtime {
   ): Promise<RemoteChildBinding | undefined>;
 
   hasRunnableOwner?(sessionId: string): Promise<boolean>;
+
+  prewarmSession?(sessionId: string): Promise<PrewarmSessionResult>;
 }
 
 export type { SessionStreamOptions } from "#shared/session.js";

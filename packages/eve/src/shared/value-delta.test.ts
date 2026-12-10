@@ -5,10 +5,9 @@ import type { CallRow, SessionView } from "#protocol/session-projection/tables.j
 import {
   applyValueDelta,
   diffValue,
-  isDeeplyFrozen,
   snapshotMutableParts,
-  snapshotValue,
-} from "#shared/value-delta.js";
+} from "#execution/session/value-delta.js";
+import { isDeeplyFrozen, snapshotValue } from "#shared/value-delta.js";
 
 describe("value deltas", () => {
   it("share deeply frozen parts of a snapshot and copy the parts that can change", () => {

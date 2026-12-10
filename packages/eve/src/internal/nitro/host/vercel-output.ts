@@ -12,7 +12,7 @@ import {
 import type { Dirent } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
-import { resolveLocalProviderTemplateRootPath } from "#execution/sandbox/bindings/local-provider-utils.js";
+import { resolveLocalProviderTemplateRootPath } from "#sandbox/runtime/bindings/local-provider-utils.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { HostRouteTable } from "#internal/nitro/host/host-routes.js";

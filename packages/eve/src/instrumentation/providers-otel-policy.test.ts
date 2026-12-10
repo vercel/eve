@@ -10,7 +10,7 @@ import { defineInstrumentation } from "#public/instrumentation/index.js";
 import { otel, type TracePolicyDecision } from "#public/instrumentation/otel.js";
 
 const REGISTRY_GLOBAL_KEY = Symbol.for("eve.harness-instrumentation-providers");
-vi.mock("#tracing/eve/otel-registration.js", () => ({
+vi.mock("#instrumentation/tracing/eve/otel-registration.js", () => ({
   registerOtel: () => ({
     provider: { getTracer: () => ({}) },
     idGenerator: { deriveSpanId: () => "2".repeat(16), generateTraceId: () => "1".repeat(32) },

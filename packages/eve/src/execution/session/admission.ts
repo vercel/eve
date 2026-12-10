@@ -1,5 +1,5 @@
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
-import { settleDuplicateDeliveryStep } from "#execution/session/settle-duplicate-delivery-step.js";
+import { settleDuplicateDeliveryStep } from "#hosts/workflow/session/settle-duplicate-delivery-step.js";
 
 import type {
   RuntimeActionResultHookPayload,
@@ -22,7 +22,7 @@ import {
   decodeSessionInboxPayload,
   SessionInboxPayloadError,
 } from "#execution/session-inbox/protocol.js";
-import { reportDroppedWirePayloadStep } from "#execution/report-dropped-wire-payload-step.js";
+import { reportDroppedWirePayloadStep } from "#hosts/workflow/runtime/report-dropped-wire-payload-step.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
 
 type SessionAdmission =

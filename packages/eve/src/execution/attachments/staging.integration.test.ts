@@ -4,11 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { ChannelAdapter, FetchFileResult } from "#channel/adapter.js";
 import { EveAttachmentError } from "#internal/attachments/errors.js";
-import { attachmentError } from "#public/channels/attachment-error.js";
-import { decodeSandboxRef, isSandboxRefUrl } from "#internal/attachments/sandbox-refs.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import { mockTool } from "#internal/testing/mocks/mock-tool.js";
+import { attachmentError } from "#channels/attachment-error.js";
+import { decodeSandboxRef, isSandboxRefUrl } from "#shared/attachments/sandbox-refs.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { mockTool } from "#testing/mocks/mock-tool.js";
 import {
   hydrateSandboxAttachments,
   stageAttachmentsToSandbox,
@@ -16,8 +16,8 @@ import {
   stageToolResultMedia,
 } from "#execution/attachments/staging.js";
 import { createImportedHistoryMessages } from "#harness/messages.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
-import { pngBytes } from "#internal/testing/media-fixtures.js";
+import { captureLogRecords } from "#testing/log-records.js";
+import { pngBytes } from "#testing/media-fixtures.js";
 import { requestPublicUrl } from "#execution/web-fetch/request.js";
 
 vi.mock("#execution/web-fetch/request.js", () => ({ requestPublicUrl: vi.fn() }));

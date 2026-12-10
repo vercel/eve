@@ -5,14 +5,14 @@ import { pathToFileURL } from "node:url";
 import { getRouterParams, H3, type H3Event } from "nitro/h3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CompiledAgentManifest, CompiledChannelDefinition } from "#compiler/manifest.js";
-import type { ChannelRouteMethod } from "#public/definitions/channel.js";
+import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#compiler/host-metadata.js";
+import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import { EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
-import type { ScheduleRegistration } from "#runtime/schedules/register.js";
+import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
 import { createHostRouteTable, renderHostRoutes } from "#internal/nitro/host/host-routes.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
-import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-bundle/flow-route.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
+import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/bundle/flow-route.js";
 
 const routeModules = vi.hoisted(() => ({
   dispatchChannelRequest: vi.fn(
@@ -40,8 +40,8 @@ const artifactsConfig = { kind: "production" as const, sandboxScope: "test-scope
 function channel(
   method: ChannelRouteMethod,
   urlPath: string,
-  cors?: CompiledChannelDefinition["cors"],
-): CompiledChannelDefinition {
+  cors?: ChannelRouteDescriptor["cors"],
+): ChannelRouteDescriptor {
   return {
     ...(cors && { cors }),
     kind: "channel",
@@ -65,28 +65,36 @@ function schedule(taskName: string, cron: string): ScheduleRegistration {
   };
 }
 
-function manifest(world?: string): Parameters<typeof createHostRouteTable>[0]["manifest"] {
+function makeTarget(
+  world?: string,
+): Pick<Parameters<typeof createHostRouteTable>[0], "channelRoutes" | "graph"> {
+  const channelRoutes: ChannelRoutePlan = {
+    effective: [
+      channel("GET", "/stream", {}),
+      channel("POST", "/stream", {}),
+      channel("GET", "/rooms/:id"),
+      channel("WEBSOCKET", "/rooms/:id"),
+      channel("GET", "/health"),
+      channel("HEAD", "/health"),
+      channel("WEBSOCKET", "/voice"),
+    ],
+    preflight: [{ cors: {}, method: "OPTIONS", sourceIds: ["app:probe"], urlPath: "/stream" }],
+    shadowed: [],
+  };
   return {
-    channelRoutes: {
-      effective: [
-        channel("GET", "/stream", {}),
-        channel("POST", "/stream", {}),
-        channel("GET", "/rooms/:id"),
-        channel("WEBSOCKET", "/rooms/:id"),
-        channel("GET", "/health"),
-        channel("HEAD", "/health"),
-        channel("WEBSOCKET", "/voice"),
-      ],
-      preflight: [{ cors: {}, method: "OPTIONS", sourceIds: ["app:probe"], urlPath: "/stream" }],
-      shadowed: [],
-    },
-    config: {
-      name: "probe-agent",
-      ...(world !== undefined && { experimental: { workflow: { world } } }),
-    } as CompiledAgentManifest["config"],
-    connections: [
-      { connectionName: "issues", experimental_events: true },
-    ] as CompiledAgentManifest["connections"],
+    channelRoutes,
+    graph: {
+      root: {
+        agent: {
+          config: {
+            name: "probe-agent",
+            ...(world !== undefined && { experimental: { workflow: { world } } }),
+          },
+          connections: [{ connectionName: "issues", experimental_events: {} }],
+          definitions: [],
+        },
+      },
+    } as never,
   };
 }
 
@@ -106,7 +114,7 @@ async function serve(input: {
 
   const routes = await renderHostRoutes(
     createHostRouteTable({
-      manifest: manifest(input.world),
+      ...makeTarget(input.world),
       mode: input.mode,
       scheduleRegistrations: input.scheduleRegistrations ?? [],
       vercel: false,

@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MockLanguageModelV3 } from "ai/test";
