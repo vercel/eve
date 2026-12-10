@@ -6,12 +6,16 @@ import {
   type MediaMetadata,
 } from "#shared/attachments/media-metadata.js";
 import { readMediaMetadata } from "#attachments/read-media-metadata.js";
-import { inlinesSandboxRefAsBytes } from "#shared/attachments/sandbox-refs.js";
+import {
+  INLINE_PDF_MAX_BYTES,
+  inlinesSandboxRefAsBytes,
+} from "#shared/attachments/sandbox-refs.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
-import { streamToBuffer } from "#sandbox/runtime/stream-utils.js";
+import { readSandboxFileBounded } from "#sandbox/runtime/bounded-read.js";
 import { capLineLength, MAX_OUTPUT_BYTES } from "#sandbox/runtime/truncate-output.js";
 
-export const READ_FILE_MAX_BYTES = 20 * 1024 * 1024;
+export const READ_FILE_MAX_BYTES = INLINE_PDF_MAX_BYTES;
+const READ_FILE_MAX_MIB = READ_FILE_MAX_BYTES / (1024 * 1024);
 
 const DEFAULT_OFFSET = 1;
 const DEFAULT_LIMIT = 2000;
@@ -141,33 +145,26 @@ async function readBoundedFile(
   resolvedPath: string,
   normalizedPath: string,
 ): Promise<Uint8Array> {
-  const stream = await sandbox.readFile({ path: resolvedPath });
-  if (stream === null) {
+  const read = await readSandboxFileBounded(sandbox, resolvedPath, READ_FILE_MAX_BYTES);
+  if (read === null) {
     throw new Error(
       `File not found: ${normalizedPath}. Verify the path exists and is accessible in the sandbox.`,
     );
   }
-  let overflowed = false;
-  const bytes = await streamToBuffer(stream, {
-    maxBytes: READ_FILE_MAX_BYTES,
-    onOverflow: () => {
-      overflowed = true;
-    },
-  });
-  if (overflowed) {
-    if (hasPdfHeader(bytes)) {
+  if (read.overflowed) {
+    if (hasPdfHeader(read.bytes)) {
       throw new Error(
-        `PDF "${normalizedPath}" is larger than ${READ_FILE_MAX_BYTES / (1024 * 1024)} MiB; ` +
-          "read_file shows PDFs up to 20 MiB. Split it or extract its text in the sandbox first.",
+        `PDF "${normalizedPath}" is larger than ${READ_FILE_MAX_MIB} MiB; ` +
+          `read_file shows PDFs up to ${READ_FILE_MAX_MIB} MiB. Split it or extract its text in the sandbox first.`,
       );
     }
     throw new Error(
-      `File "${normalizedPath}" is larger than ${READ_FILE_MAX_BYTES / (1024 * 1024)} MiB; ` +
-        `read_file reads files up to ${READ_FILE_MAX_BYTES / (1024 * 1024)} MiB. ` +
+      `File "${normalizedPath}" is larger than ${READ_FILE_MAX_MIB} MiB; ` +
+        `read_file reads files up to ${READ_FILE_MAX_MIB} MiB. ` +
         "Read part of it in the sandbox instead, for example with `head`, `tail`, or `sed -n`.",
     );
   }
-  return bytes;
+  return read.bytes;
 }
 
 function decodeUtf8(bytes: Uint8Array): string | undefined {
@@ -184,7 +181,7 @@ function buildFileReadResult(bytes: Uint8Array, path: string, mediaType: string)
   if (!inlinesSandboxRefAsBytes({ ...file, path })) {
     throw new Error(
       pdf
-        ? `PDF "${path}" is ${bytes.byteLength} bytes; read_file shows PDFs up to 20 MiB. ` +
+        ? `PDF "${path}" is ${bytes.byteLength} bytes; read_file shows PDFs up to ${READ_FILE_MAX_MIB} MiB. ` +
             "Split it or extract its text in the sandbox first."
         : `Image "${path}" is ${describeImage(file)}; read_file shows images up to 3 MiB and ` +
             "8000 pixels per side. Resize or crop it in the sandbox first.",

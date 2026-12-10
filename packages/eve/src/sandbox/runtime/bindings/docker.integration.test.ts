@@ -574,7 +574,7 @@ describe("Docker provider create", () => {
     let written: Buffer | undefined;
     const { calls, handle } = await createRunningSessionHandle({
       respond: (args) => {
-        if (args[0] === "exec" && String(args.at(-1)).includes("exec cat")) {
+        if (args[0] === "exec" && String(args.at(-1)).includes("; cat '")) {
           return { exitCode: 0, streamStdout: written ?? Buffer.alloc(0) };
         }
         return undefined;
@@ -594,9 +594,9 @@ describe("Docker provider create", () => {
   it("streams readFile and stops the container read when the reader cancels", async () => {
     const chunk = new Uint8Array(64 * 1024);
     let delivered = 0;
-    const { handle, killedStreams } = await createRunningSessionHandle({
+    const { calls, handle, killedStreams } = await createRunningSessionHandle({
       respond: (args) => {
-        if (args[0] === "exec" && String(args.at(-1)).includes("exec cat")) {
+        if (args[0] === "exec" && String(args.at(-1)).includes("; cat '")) {
           return {
             exitCode: 0,
             streamStdout: new ReadableStream<Uint8Array>({
@@ -617,13 +617,21 @@ describe("Docker provider create", () => {
     await reader.cancel();
 
     expect(delivered).toBeLessThan(1024 * 1024);
-    expect(killedStreams.some((args) => String(args.at(-1)).includes("exec cat"))).toBe(true);
+    const read = findCall(calls, (args) => String(args.at(-1)).includes("; cat '"));
+    const pidFilePath = /'(\/tmp\/\.eve-sbx-spawn-[0-9a-f-]+\.pid)'/.exec(
+      String(read?.args.at(-1)),
+    )?.[1];
+    expect(pidFilePath).toBeDefined();
+    expect(findCall(calls, (args) => args.includes("eve-kill-tree"))?.args.at(-1)).toBe(
+      pidFilePath,
+    );
+    expect(killedStreams.some((args) => String(args.at(-1)).includes("; cat '"))).toBe(true);
   });
 
   it("reports a failed container read with its stderr", async () => {
     const { handle } = await createRunningSessionHandle({
       respond: (args) => {
-        if (args[0] === "exec" && String(args.at(-1)).includes("exec cat")) {
+        if (args[0] === "exec" && String(args.at(-1)).includes("; cat '")) {
           return { exitCode: 1 };
         }
         return undefined;

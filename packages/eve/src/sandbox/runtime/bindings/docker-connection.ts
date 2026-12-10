@@ -146,17 +146,29 @@ export function createDockerConnection(input: {
     },
     async readFile(options) {
       const quoted = shellQuote(options.path);
+      const pidFilePath = `${DOCKER_SPAWN_PID_FILE_PREFIX}${randomUUID()}.pid`;
+      const quotedPidFile = shellQuote(pidFilePath);
       const child = cli.stream(
         [
           "exec",
           containerIdentity,
           "sh",
           "-c",
-          `if [ -e ${quoted} ]; then exec cat ${quoted}; else exit 43; fi`,
+          `[ -e ${quoted} ] || exit 43; echo "$$" > ${quotedPidFile}; ` +
+            `cat ${quoted}; status=$?; rm -f ${quotedPidFile}; exit $status`,
         ],
         { signal: options.signal },
       );
-      return await openDockerReadStream(child, `read "${options.path}" from sandbox container`);
+      return await openDockerReadStream(
+        {
+          ...child,
+          async kill() {
+            await killSpawnTree(pidFilePath);
+            await child.kill();
+          },
+        },
+        `read "${options.path}" from sandbox container`,
+      );
     },
     async removePath(options) {
       const flags = `${options.recursive === true ? "r" : ""}${options.force === true ? "f" : ""}`;
