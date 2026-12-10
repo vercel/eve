@@ -213,6 +213,12 @@ const SRC_PREFIX = `${SRC}${path.sep}`;
 
 const EXCLUDED_CORE_FILES = new Set([
   "approval/agent.ts",
+  "execution/model-port/builtin-provider-tools.ts",
+  "execution/model-port/provider-tool-schemas.ts",
+  "execution/model-port/provider-tools.ts",
+  "execution/model-port/semantic-errors/rules/gateway.ts",
+  "execution/model-port/semantic-errors/rules/sandbox.ts",
+  "execution/model-port/semantic-errors/rules/workflow.ts",
   "harness/session-machine/host-transitions.ts",
   "kernel/interrupted-batch.ts",
   "kernel/relay.ts",
@@ -282,26 +288,63 @@ function isNodeGlobalReference(node) {
   );
 }
 
+function isValueImportDeclaration(node) {
+  return !node.importClause?.isTypeOnly;
+}
+
+function isValueExportDeclaration(node) {
+  return !node.isTypeOnly;
+}
+
 function collectBannedTypeEdges(fromRel, text) {
   const sourceFile = ts.createSourceFile(fromRel, text, ts.ScriptTarget.Latest, true);
   const targets = new Set();
-  const recordSpecifier = (spec) => {
+  const recordSpecifier = (spec, isValue) => {
     const resolved = resolveInternalSpecifier(fromRel, spec);
-    if (resolved !== null && !isAllowedCoreTypePath(resolved)) targets.add(resolved);
+    if (
+      spec === "eve/internal/legacy-events" ||
+      spec.startsWith("#backcompat/") ||
+      resolved?.startsWith("backcompat/")
+    ) {
+      violations.push(
+        `Core module "${fromRel}" imports quarantined backcompat module "${spec}"; @eve/core must stay free of legacy/backcompat code`,
+      );
+    }
+    if (resolved !== null) {
+      if (isValue && ALLOWED_CORE_TYPE_FILES.has(resolved)) {
+        violations.push(
+          `Core module "${fromRel}" has a value import from type-only allowlist file "${resolved}"; use \`import type\` or move shared runtime code into core`,
+        );
+      }
+      if (!isAllowedCoreTypePath(resolved)) targets.add(resolved);
+    }
   };
   const visit = (node) => {
     if (
-      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      ts.isImportDeclaration(node) &&
       node.moduleSpecifier !== undefined &&
       ts.isStringLiteral(node.moduleSpecifier)
     ) {
-      recordSpecifier(node.moduleSpecifier.text);
+      recordSpecifier(node.moduleSpecifier.text, isValueImportDeclaration(node));
+    } else if (
+      ts.isExportDeclaration(node) &&
+      node.moduleSpecifier !== undefined &&
+      ts.isStringLiteral(node.moduleSpecifier)
+    ) {
+      recordSpecifier(node.moduleSpecifier.text, isValueExportDeclaration(node));
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+      node.arguments.length > 0 &&
+      ts.isStringLiteral(node.arguments[0])
+    ) {
+      recordSpecifier(node.arguments[0].text, true);
     } else if (
       ts.isImportTypeNode(node) &&
       ts.isLiteralTypeNode(node.argument) &&
       ts.isStringLiteral(node.argument.literal)
     ) {
-      recordSpecifier(node.argument.literal.text);
+      recordSpecifier(node.argument.literal.text, false);
     } else if (ts.isIdentifier(node) && fromRel !== NODE_RUNTIME && isNodeGlobalReference(node)) {
       violations.push(
         `Core module "${fromRel}" references the Node global "${node.text}"; use Web APIs or ${NODE_RUNTIME}`,
@@ -366,6 +409,41 @@ if (bannedTypeEdges.length > MAX_BANNED_TYPE_EDGES) {
   );
 }
 
+function walkProductionTs(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkProductionTs(full, out);
+    else if (
+      entry.isFile() &&
+      entry.name.endsWith(".ts") &&
+      !entry.name.endsWith(".d.ts") &&
+      !entry.name.endsWith(".test.ts")
+    ) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+const unbundledPrefixFiles = [];
+for (const prefix of ALLOWED_CORE_PREFIXES) {
+  if (!prefix.endsWith("/")) continue;
+  for (const full of walkProductionTs(path.join(SRC, prefix))) {
+    const rel = path.relative(SRC, full).replaceAll("\\", "/");
+    if (!EXCLUDED_CORE_FILES.has(rel) && !bundledFiles.has(rel)) {
+      unbundledPrefixFiles.push(rel);
+    }
+  }
+}
+unbundledPrefixFiles.sort();
+
+const MAX_UNBUNDLED_PREFIX_FILES = 165;
+if (unbundledPrefixFiles.length > MAX_UNBUNDLED_PREFIX_FILES) {
+  violations.push(
+    `Unbundled production files inside ALLOWED_CORE_PREFIXES directories (${unbundledPrefixFiles.length}) exceed ratcheted ceiling (${MAX_UNBUNDLED_PREFIX_FILES}). Move host-only files out of core prefixes or add them to EXCLUDED_CORE_FILES instead of raising the ceiling`,
+  );
+}
+
 const MAX_MIN_BYTES = 385 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(
@@ -374,7 +452,7 @@ if (min.bytes > MAX_MIN_BYTES) {
 }
 
 console.log(
-  `[eve:guard:eve-core] files=${bundledFiles.size} loc=${totalLoc} bundleLines=${unmin.lines} chunks=${min.chunks.length} unmin=${(unmin.bytes / 1024).toFixed(1)}KB min=${(min.bytes / 1024).toFixed(1)}KB gzip=${(min.gzipBytes / 1024).toFixed(1)}KB bannedTypeEdges=${bannedTypeEdges.length}/${MAX_BANNED_TYPE_EDGES}`,
+  `[eve:guard:eve-core] files=${bundledFiles.size} loc=${totalLoc} bundleLines=${unmin.lines} chunks=${min.chunks.length} unmin=${(unmin.bytes / 1024).toFixed(1)}KB min=${(min.bytes / 1024).toFixed(1)}KB gzip=${(min.gzipBytes / 1024).toFixed(1)}KB bannedTypeEdges=${bannedTypeEdges.length}/${MAX_BANNED_TYPE_EDGES} unbundledPrefixFiles=${unbundledPrefixFiles.length}/${MAX_UNBUNDLED_PREFIX_FILES}`,
 );
 console.log(
   `[eve:guard:eve-core] compiled=[${[...compiledFound].sort().join(", ")}] node=[${[...builtinsFound].sort().join(", ")}] optionalNode=[${[...optionalBuiltinsFound].sort().join(", ")}] pkgs=[${[...pkgsFound].sort().join(", ")}]`,
