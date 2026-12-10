@@ -1,11 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { EveAttachmentError } from "#internal/attachments/errors.js";
-import {
-  assertWithinLimit,
-  limitedFetch,
-  readLimitedBytes,
-} from "#internal/attachments/limited-read.js";
+import { EveAttachmentError } from "#attachments/errors.js";
+import { assertWithinLimit, limitedFetch, readLimitedBytes } from "#attachments/limited-read.js";
 
 const MB = 1024 * 1024;
 

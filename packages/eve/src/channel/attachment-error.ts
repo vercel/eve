@@ -1,4 +1,4 @@
-import { EveAttachmentError } from "#internal/attachments/errors.js";
+import { EveAttachmentError } from "#attachments/errors.js";
 
 /**
  * Builds the error a channel's `fetchFile` throws to tell the model why one

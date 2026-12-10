@@ -6,7 +6,7 @@ import type { ChannelResolveSession } from "#channel/channel-operations.js";
 import type { AttachSessionFn } from "#channel/routes.js";
 import type { Session } from "#channel/session.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import { hasInternalRefScheme } from "#internal/attachments/url-refs.js";
+import { hasInternalRefScheme } from "#attachments/url-refs.js";
 import { invocationOwnerKey } from "#execution/invocation/metadata.js";
 import {
   invocationContinuationToken,

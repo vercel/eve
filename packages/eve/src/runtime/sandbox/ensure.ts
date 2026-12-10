@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
-import { ensureDevelopmentSandboxesPrepared } from "#sandbox/runtime/development-lazy-prewarm.js";
+import { ensureDevelopmentSandboxesPrepared } from "#runtime/sandbox/development-lazy-prewarm.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { createLogger } from "#context/logging.js";
 import { contextStorage } from "#context/container.js";

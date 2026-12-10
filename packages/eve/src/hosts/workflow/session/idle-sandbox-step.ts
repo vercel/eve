@@ -6,7 +6,7 @@ import {
   replaceDurableSessionSnapshot,
   type DurableSessionState,
 } from "#execution/durable-session-store.js";
-import type { EnsuredSandboxAccess } from "#sandbox/runtime/ensure.js";
+import type { EnsuredSandboxAccess } from "#runtime/sandbox/ensure.js";
 import { hydrateDurableSession } from "#execution/session.js";
 import type { SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";

@@ -7,7 +7,7 @@ import { compileAgentInWorkspace } from "#compiler/compile-agent.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { populatedPaths } from "#testing/sandbox/sandbox-provider-harness.js";
 import type { SandboxPrepareContext } from "#sandbox/provider.js";
-import { prewarmAppSandboxes } from "#sandbox/runtime/prewarm.js";
+import { prewarmAppSandboxes } from "#runtime/sandbox/prewarm.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 const createScratchDirectory = useTemporaryDirectories();

@@ -1,4 +1,4 @@
-import { EveAttachmentError } from "#internal/attachments/errors.js";
+import { EveAttachmentError } from "#attachments/errors.js";
 import type { UploadPolicy } from "#channel/upload-policy.js";
 
 export function maxBytesOf(policy: UploadPolicy): number {

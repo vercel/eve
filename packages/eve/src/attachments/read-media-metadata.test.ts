@@ -2,7 +2,7 @@ import { deflateSync } from "node:zlib";
 
 import { describe, expect, it } from "vitest";
 
-import { readMediaMetadata } from "#internal/attachments/read-media-metadata.js";
+import { readMediaMetadata } from "#attachments/read-media-metadata.js";
 import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 
 function gifBytes(width: number, height: number): Buffer {

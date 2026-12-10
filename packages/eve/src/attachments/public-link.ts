@@ -1,6 +1,6 @@
 import type { FetchFileResult } from "#channel/adapter.js";
 import { requestPublicUrl } from "#execution/web-fetch/request.js";
-import { EveAttachmentError } from "#internal/attachments/errors.js";
+import { EveAttachmentError } from "#attachments/errors.js";
 
 const DOWNLOAD_TIMEOUT_MS = 30_000;
 const MAX_DOWNLOADS_PER_MESSAGE = 10;

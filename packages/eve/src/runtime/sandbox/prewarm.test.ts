@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   prewarmAppSandboxes,
   type SandboxPreparedArtifactStore,
-} from "#sandbox/runtime/prewarm.js";
+} from "#runtime/sandbox/prewarm.js";
 import { defineSandboxProvider, type SandboxPrepareContext } from "#sandbox/provider.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID, type ResolvedAgentGraphBundle } from "#runtime/graph.js";

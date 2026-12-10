@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { getKnownByteLength, readFileData } from "#internal/attachments/data.js";
+import { getKnownByteLength, readFileData } from "#attachments/data.js";
 
 function bytesOf(data: unknown): string | undefined {
   const read = readFileData(data);

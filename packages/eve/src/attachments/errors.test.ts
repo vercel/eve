@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { EveAttachmentError } from "#internal/attachments/errors.js";
+import { EveAttachmentError } from "#attachments/errors.js";
 
 describe("EveAttachmentError", () => {
   it("carries the kind discriminator and message through the Error base", () => {

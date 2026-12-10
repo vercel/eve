@@ -4,7 +4,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
 import { readDurableSession } from "#execution/durable-session-store.js";
 import { importConversation, readLegacySnapshot } from "#backcompat/v26/legacy-session/snapshot.js";
-import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
+import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { defineParentSandbox, defineSandbox } from "#definitions/authoring/sandbox.js";
 import { defineSandboxProvider, type SandboxSessionContext } from "#sandbox/provider.js";

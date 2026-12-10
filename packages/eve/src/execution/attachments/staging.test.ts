@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { cancelBashJobOnSandbox, pollBashJobOnSandbox } from "#sandbox/runtime/bash.js";
-import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
+import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
 import {
   spawnBoundedCommand,
   withConnectionFastPaths,

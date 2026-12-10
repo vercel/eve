@@ -1,4 +1,4 @@
-import { hasInternalRefScheme } from "#internal/attachments/url-refs.js";
+import { hasInternalRefScheme } from "#attachments/url-refs.js";
 
 export type FileData =
   | { readonly kind: "bytes"; readonly bytes: Buffer }

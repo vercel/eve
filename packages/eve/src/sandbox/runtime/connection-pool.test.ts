@@ -11,7 +11,7 @@ import {
   sandboxConnectionPool,
   type SandboxConnectionPoolScope,
 } from "#sandbox/runtime/connection-pool.js";
-import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
+import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";

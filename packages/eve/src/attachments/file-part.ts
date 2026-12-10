@@ -1,10 +1,10 @@
-import { getKnownByteLength } from "#internal/attachments/data.js";
+import { getKnownByteLength } from "#attachments/data.js";
 import { decodeSandboxRef, isSandboxRefUrl } from "#shared/attachments/sandbox-refs.js";
 import {
   deserializeUrlFilePart,
   hasInternalRefScheme,
   isSerializedUrlFilePart,
-} from "#internal/attachments/url-refs.js";
+} from "#attachments/url-refs.js";
 
 export interface DescribedFilePart {
   readonly filename?: string;

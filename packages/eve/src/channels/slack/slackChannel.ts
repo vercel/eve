@@ -29,7 +29,7 @@ import {
 } from "#channels/slack/webhook.js";
 import { withUndeliveredReplyNote } from "#channel/undelivered-reply.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
-import { maxBytesOf } from "#internal/attachments/limited-read.js";
+import { maxBytesOf } from "#attachments/limited-read.js";
 import { slackConversationSpace } from "#channels/slack/space.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { setChannelBuildMetadata } from "#channel/compiled-channel.js";

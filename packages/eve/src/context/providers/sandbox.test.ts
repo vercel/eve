@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
+import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
 import type { HarnessSession } from "#harness/types.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
@@ -15,7 +15,7 @@ import { ContextContainer } from "#context/container.js";
 import { sandboxProvider } from "#context/providers/sandbox.js";
 import { createStubSandboxRegistry } from "#testing/sandbox/stub-sandbox-registry.js";
 
-vi.mock("../../sandbox/runtime/ensure.js", () => ({
+vi.mock("../../runtime/sandbox/ensure.js", () => ({
   ensureSandboxAccess: vi.fn(),
 }));
 

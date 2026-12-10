@@ -39,7 +39,7 @@ import {
 } from "#internal/nitro/host/prepare-application-host.js";
 import { createProductionNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { runVercelBuildPrewarm } from "#internal/nitro/host/vercel-build-prewarm.js";
-import { prewarmAppSandboxes } from "#sandbox/runtime/prewarm.js";
+import { prewarmAppSandboxes } from "#runtime/sandbox/prewarm.js";
 import type {
   ApplicationBuildOptions,
   PreparedApplicationHost,
