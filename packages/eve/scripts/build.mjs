@@ -105,7 +105,11 @@ await runNode(["./scripts/stamp-version-tokens.mjs"]);
 await runNode(["../../scripts/stage-package.mjs", "."]);
 await runNode(["./scripts/prune-declarations.mjs", ".package"]);
 
-if (process.env.npm_lifecycle_event !== "prepack" && process.env.EVE_SKIP_PACK !== "1") {
+if (
+  process.platform !== "win32" &&
+  process.env.npm_lifecycle_event !== "prepack" &&
+  process.env.EVE_SKIP_PACK !== "1"
+) {
   await runPnpm(["pack", "--config.ignore-scripts=true", "--out", "eve.tgz"], {
     stdio: ["ignore", "ignore", "inherit"],
   });
