@@ -1,6 +1,7 @@
 import type { AgentModuleBinding, AgentSourceComposition } from "#compiler/source-graph.js";
 import { stripLogicalPathExtension } from "#discover/filesystem.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { ResolvedScheduleCollection } from "#runtime/types.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import type {
   ExtensionMountMetadata,
@@ -21,9 +22,13 @@ export type {
   ShadowedChannelRoute,
 } from "#shared/host-metadata.js";
 
+export interface BuildGraphInput {
+  readonly hostScheduleCollections?: ReadonlyMap<string, ResolvedScheduleCollection>;
+}
+
 export interface BundledAgentEntry {
   readonly agentName: string;
-  readonly buildGraph: () => Promise<ResolvedAgentGraphBundle>;
+  readonly buildGraph: (input?: BuildGraphInput) => Promise<ResolvedAgentGraphBundle>;
   readonly extensionMounts: readonly ExtensionMountMetadata[];
   readonly hostMetadata: HostBuildMetadata;
 }

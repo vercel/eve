@@ -39,6 +39,32 @@ describe("resolveRuntimeCompiledArtifactsVersionedCacheKey", () => {
     expect(keyAfter).not.toEqual(keyBefore);
   });
 
+  it("changes a served bundle's key when the host's compile metadata changes", async () => {
+    const appRoot = await createScratchDirectory("eve-cache-key-");
+    const hostRoot = await createScratchDirectory("eve-cache-key-host-");
+    await utimes(
+      await writeCompileMetadata({ appRoot, sourceGraphHash: "bundle-graph" }),
+      new Date(1_000),
+      new Date(1_000),
+    );
+    const hostMetadata = await writeCompileMetadata({
+      appRoot: hostRoot,
+      sourceGraphHash: "host-graph",
+    });
+    const served = () => ({
+      ...createDiskRuntimeCompiledArtifactsSource(appRoot),
+      scheduleCollectionsSource: createDiskRuntimeCompiledArtifactsSource(hostRoot),
+    });
+
+    await utimes(hostMetadata, new Date(1_000), new Date(1_000));
+    const before = await resolveRuntimeCompiledArtifactsVersionedCacheKey(served());
+    await utimes(hostMetadata, new Date(2_000), new Date(2_000));
+    const after = await resolveRuntimeCompiledArtifactsVersionedCacheKey(served());
+
+    expect(before).toContain("host-graph");
+    expect(after).not.toEqual(before);
+  });
+
   it("reads metadata again after a partial write at the same mtime", async () => {
     const appRoot = await createScratchDirectory("eve-cache-key-");
     const source = createDiskRuntimeCompiledArtifactsSource(appRoot);

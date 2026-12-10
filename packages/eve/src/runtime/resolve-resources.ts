@@ -15,6 +15,7 @@ import {
 } from "#compiler/connection-ownership.js";
 import {
   disabledToolNames,
+  type BuildGraphInput,
   type BundledAgentEntry,
   type ChannelRouteDescriptor,
   type ChannelRoutePlan,
@@ -926,6 +927,29 @@ export function resolveScheduleValue(
   };
 }
 
+function hostScheduleCollection(
+  host: ResolvedScheduleCollection,
+  collection: ResolvedScheduleCollection & { readonly kind: "schedules" },
+  toolFiles: ReadonlySet<string>,
+): ResolvedScheduleCollection & { readonly kind: "schedules" } {
+  const offersTools =
+    host.definition.tool !== false &&
+    !toolFiles.has(
+      scheduleCollectionToolSlot({ name: collection.name, namedScope: host.namedScope }),
+    );
+  return {
+    definition: host.definition,
+    kind: "schedules",
+    logicalPath: collection.logicalPath,
+    name: collection.name,
+    ...(host.namedScope !== undefined && { namedScope: host.namedScope }),
+    ...(offersTools && { offersTools: true as const }),
+    sourceId: collection.sourceId,
+    sourceKind: collection.sourceKind,
+    ...(collection.exportName !== undefined && { exportName: collection.exportName }),
+  };
+}
+
 export function resolveScheduleCollectionValues(
   source: ModuleSourceRef,
   value: unknown,
@@ -1174,6 +1198,7 @@ function assertScheduleCollectionNameAvailable(
 
 export interface ResolveNodeFromModulesOptions {
   readonly getDisabledTools?: () => readonly string[];
+  readonly hostScheduleCollections?: ReadonlyMap<string, ResolvedScheduleCollection>;
   readonly hasConfigModule?: boolean;
   readonly loadExport: (source: ModuleSourceRef, kind: string) => Promise<unknown>;
   readonly loadNamespace: (
@@ -1474,7 +1499,16 @@ export async function resolveNodeFromModules(
   for (const mem of pendingMemories)
     definitions.push(resolveMemoryValue(mem.source, mem.value, toolFiles));
   for (const raw of pendingCollectionRaw) {
-    definitions.push(...resolveScheduleCollectionValues(raw.source, raw.value, appName, toolFiles));
+    const collections = resolveScheduleCollectionValues(raw.source, raw.value, appName, toolFiles);
+    const hostCollections = options.hostScheduleCollections;
+    definitions.push(
+      ...(hostCollections === undefined
+        ? collections
+        : collections.flatMap((collection) => {
+            const host = hostCollections.get(collection.name);
+            return host === undefined ? [] : [hostScheduleCollection(host, collection, toolFiles)];
+          })),
+    );
   }
   assertUniqueResourceNames(
     skills.map((skill) => skill.name),
@@ -1589,7 +1623,7 @@ export function createBundledAgentEntry(input: {
   readonly hostMetadata: HostBuildMetadata;
   readonly nodes: Readonly<Record<string, BundledNodeDescriptor>>;
 }): BundledAgentEntry {
-  const buildGraph = async (): Promise<ResolvedAgentGraphBundle> => {
+  const buildGraph = async (graphInput?: BuildGraphInput): Promise<ResolvedAgentGraphBundle> => {
     const nodesByNodeId = new Map<string, ResolvedAgentGraphBundle["root"]>();
     const subagentByNodeId = new Map(input.hostMetadata.subagents.map((s) => [s.nodeId, s]));
     const childrenByParent = new Map<string, HostBuildMetadata["subagents"][number][]>();
@@ -1633,6 +1667,7 @@ export function createBundledAgentEntry(input: {
           loadExport: (source, kind) => loadFromModules(desc.modules, nodeId, source, kind),
           loadNamespace: async (source, kind) =>
             getModuleNamespace(desc.modules, nodeId, source, kind),
+          hostScheduleCollections: graphInput?.hostScheduleCollections,
           wrapErrors: true,
         },
       );
