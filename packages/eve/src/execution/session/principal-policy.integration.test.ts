@@ -1091,4 +1091,65 @@ describe("principal policy", () => {
       expect(filterEventsByType([...paused, ...read, ...ended], "turn.started")).toHaveLength(1);
     });
   }, 60_000);
+
+  it("invalidates live dynamic definition cache entries on the Workflow host when the principal changes", async () => {
+    const evaluatedPrincipals: (string | null)[] = [];
+    let modelCalls = 0;
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async () => {
+          modelCalls += 1;
+          return textStreamResult(`reply-${modelCalls}`);
+        },
+      }),
+    );
+
+    const runtime = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          model: defineDynamic((ctx) => {
+            evaluatedPrincipals.push(ctx.session.auth.current?.principalId ?? null);
+            return {
+              model,
+              modelContextWindowTokens: 200_000,
+            };
+          }),
+        }),
+        name: "principal-live-cache",
+      },
+    });
+    const continuationToken = "http:principal-live-cache";
+
+    await runtime.run(async () => {
+      const run = await startInProcessTestSession({
+        input: { message: "Alice turn 1" },
+        kind: "initial",
+        ownerDeploymentId: "dpl_inline",
+        serializedContext: {
+          ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),
+          "eve.capabilities": { requestInput: true },
+        },
+      });
+      const stream = captureTurnEvents(run);
+      try {
+        await withTimeout(stream.nextTurn(), "turn 1 settled");
+        await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
+          auth: BOB,
+          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+          kind: "send",
+          payload: { message: "Bob turn 2" },
+        });
+        await withTimeout(stream.nextTurn(), "turn 2 settled");
+      } finally {
+        stream.dispose();
+        await run.cancel().catch(() => {});
+      }
+    });
+
+    expect(evaluatedPrincipals).toContain(ALICE.principalId);
+    expect(evaluatedPrincipals).toContain(BOB.principalId);
+    expect(evaluatedPrincipals.indexOf(BOB.principalId)).toBeGreaterThan(
+      evaluatedPrincipals.indexOf(ALICE.principalId),
+    );
+  }, 60_000);
 });

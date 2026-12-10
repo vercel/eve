@@ -2,11 +2,24 @@ import type { LanguageModel } from "ai";
 
 import { strictestApproval, withAgentApprovalOnEntries } from "#approval/agent.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
+import type { SandboxEnvironment, SandboxSelector } from "#context/sandbox-environment.js";
+import type { DynamicConnectionResult } from "#definitions/authoring/connections/dynamic.js";
+import type { McpClientConnectionDefinition } from "#definitions/authoring/connections/mcp.js";
+import type { OpenAPIConnectionDefinition } from "#definitions/authoring/connections/openapi.js";
+import type { HookDefinition } from "#definitions/authoring/hook.js";
+import type {
+  DynamicInstructionsResult,
+  InstructionsDefinition,
+} from "#definitions/authoring/instructions.js";
+import type { DynamicSkillResult, SkillDefinition } from "#definitions/authoring/skill.js";
 import type { HarnessLayer } from "#definitions/harness/stack.js";
+import type { DynamicSentinel } from "#dynamic/definition.js";
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
+import type { MemoryDefinition } from "#runtime/types.js";
 import { isDefinedModel } from "#models/definition.js";
 import { isDefinedAgent, type DefinedAgent } from "#definitions/authoring/agent.js";
 import { isDynamicModelDefinition, type PublicAgentDefinition } from "#shared/agent-definition.js";
+import type { NamedSkillDefinition } from "#shared/skill-definition.js";
 import type { ToolDefinition } from "#tools/definition.js";
 
 const DEFINED_AGENT = Symbol.for("eve.defined-agent");
@@ -41,20 +54,69 @@ function agentApprovalLayer(approval: ApprovalPolicy): HarnessLayer {
   };
 }
 
-export type InternalInlineSubagentDefinition = InternalInlineAgentDefinition & {
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+export type InlineSandboxDefinition =
+  | SandboxEnvironment<any, any>
+  | {
+      readonly environment: SandboxEnvironment<any, any>;
+      readonly select?: SandboxSelector;
+    }
+  | SandboxSelector;
+
+export type InlineMemoryDefinition =
+  | MemoryDefinition
+  | readonly MemoryDefinition[]
+  | Readonly<Record<string, MemoryDefinition>>;
+
+export type InlineSkillEntry =
+  | NamedSkillDefinition
+  | SkillDefinition
+  | DynamicSentinel<DynamicSkillResult>;
+
+export type InlineSkillsDefinition =
+  | readonly InlineSkillEntry[]
+  | Readonly<Record<string, SkillDefinition | DynamicSentinel<DynamicSkillResult>>>;
+
+export type InlineInstructionsEntry =
+  | string
+  | InstructionsDefinition
+  | DynamicSentinel<DynamicInstructionsResult | string | null>;
+
+export type InlineInstructionsDefinition =
+  | InlineInstructionsEntry
+  | readonly InlineInstructionsEntry[];
+
+export type InlineConnectionEntry =
+  | McpClientConnectionDefinition
+  | OpenAPIConnectionDefinition
+  | DynamicSentinel<DynamicConnectionResult>;
+
+export type InlineConnectionsDefinition = Readonly<Record<string, InlineConnectionEntry>>;
+
+export type InlineSubagentDefinition = InternalAgentDefinition & {
   readonly description?: string;
 };
 
-export type InternalInlineAgentFields = {
+export type InlineAgentFields = {
   readonly description?: string;
-  readonly instructions?: string | readonly string[];
+  readonly instructions?: InlineInstructionsDefinition;
   readonly tools?: Readonly<Record<string, ToolDefinition<any, any>>>;
-  readonly subagents?: Readonly<Record<string, InternalInlineSubagentDefinition>>;
+  readonly sandbox?: InlineSandboxDefinition;
+  readonly memory?: InlineMemoryDefinition;
+  readonly skills?: InlineSkillsDefinition;
+  readonly hooks?: readonly HookDefinition<any>[];
+  readonly connections?: InlineConnectionsDefinition;
+  readonly subagents?: Readonly<Record<string, InlineSubagentDefinition>>;
 };
 
-export type InternalInlineAgentDefinition = PublicAgentDefinition & InternalInlineAgentFields;
+export type InternalAgentDefinition = DistributiveOmit<
+  PublicAgentDefinition,
+  "instructions" | "subagents"
+> &
+  InlineAgentFields;
 
-export function defineInlineAgent<TAgent extends InternalInlineAgentDefinition>(
+export function defineInlineAgent<TAgent extends InternalAgentDefinition>(
   definition: TAgent,
 ): DefinedAgent<TAgent> {
   Object.defineProperty(definition, DEFINED_AGENT, { configurable: true, value: true });
@@ -82,7 +144,7 @@ type InheritedSessionUsage = NonNullable<CoreAgentInput["limits"]>["sessionUsage
 
 function toSubagentInput(
   name: string,
-  def: InternalInlineSubagentDefinition,
+  def: InlineSubagentDefinition,
   inheritedApproval?: ApprovalPolicy,
   inheritedSessionUsage?: InheritedSessionUsage,
 ): CoreSubagentDefinition {
@@ -93,7 +155,10 @@ function toSubagentInput(
   };
 }
 
-function toStaticInstructions(instructions: unknown, label: string): readonly string[] | undefined {
+function toStaticInstructions(
+  instructions: InternalAgentDefinition["instructions"],
+  label: string,
+): readonly string[] | undefined {
   if (instructions === undefined) return undefined;
   const entries = Array.isArray(instructions) ? instructions : [instructions];
   const strings: string[] = [];
@@ -118,7 +183,7 @@ function toStaticInstructions(instructions: unknown, label: string): readonly st
 }
 
 export function toCoreAgentInput(
-  agent: DefinedAgent<any> | PublicAgentDefinition | InternalInlineAgentDefinition,
+  agent: DefinedAgent<any> | PublicAgentDefinition | InternalAgentDefinition,
   name = "agent",
   inheritedApproval?: ApprovalPolicy,
   inheritedSessionUsage?: InheritedSessionUsage,
@@ -128,7 +193,7 @@ export function toCoreAgentInput(
       `Expected an agent created with defineAgent({...}) or loadAgent(dir) for "${name}".`,
     );
   }
-  const def = agent as InternalInlineAgentDefinition & Record<string, unknown>;
+  const def = agent as InternalAgentDefinition;
   const serverOnly = (["sandbox", "memory", "skills", "hooks", "connections"] as const).filter(
     (field) => def[field] !== undefined,
   );

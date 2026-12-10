@@ -20,10 +20,12 @@ import { sessionFrameOf } from "./frame.js";
 import {
   chooseModel,
   DefinitionFailedError,
+  deleteLiveSessionKeys,
   effectiveModelId,
   forgetHarnessLive,
   harnessStepDraft,
   invalidateHarnessCaches,
+  liveSessionKeyOf,
   recordBlockingFailure,
   sessionHarness,
   touchLiveSession,
@@ -165,32 +167,32 @@ export function sessionIdOf(ctx: Reader): string {
 }
 
 export function readLive(ctx: Reader, id: string, slot: Slot) {
-  const sessionId = sessionIdOf(ctx);
-  const entries = liveSessions.get(sessionId);
+  const key = liveSessionKeyOf(ctx, sessionIdOf(ctx));
+  const entries = liveSessions.get(key);
   const entry = entries?.get(id);
   if (entries === undefined || entry === undefined || entry.digest !== slot.digest)
     return undefined;
-  touchLiveSession(liveSessions, sessionId, entries);
+  touchLiveSession(liveSessions, key, entries);
   return { live: entry.live };
 }
 
 export function writeLive(ctx: Reader, id: string, slot: Slot, live: unknown): void {
-  const sessionId = sessionIdOf(ctx);
-  const entries = liveSessions.get(sessionId) ?? new Map();
-  touchLiveSession(liveSessions, sessionId, entries);
+  const key = liveSessionKeyOf(ctx, sessionIdOf(ctx));
+  const entries = liveSessions.get(key) ?? new Map();
+  touchLiveSession(liveSessions, key, entries);
   entries.set(id, { digest: slot.digest, live });
 }
 
 export function clearLive(ctx: Reader, id: string): void {
-  const sessionId = sessionIdOf(ctx);
-  const entries = liveSessions.get(sessionId);
+  const key = liveSessionKeyOf(ctx, sessionIdOf(ctx));
+  const entries = liveSessions.get(key);
   if (entries === undefined) return;
   entries.delete(id);
-  if (entries.size === 0) liveSessions.delete(sessionId);
+  if (entries.size === 0) liveSessions.delete(key);
 }
 
 export function forgetSessionLive(sessionId: string): void {
-  liveSessions.delete(sessionId);
+  deleteLiveSessionKeys(liveSessions, sessionId);
   forgetHarnessLive(sessionId);
 }
 

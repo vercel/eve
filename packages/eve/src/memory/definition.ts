@@ -456,8 +456,10 @@ async function resolveTrackedMemoryScope(
         )
       : { used: false, value: memory.scope };
   if (scope === null) return disabled(memory.slot, "scope");
+  const fallbackAppRoot =
+    typeof process !== "undefined" && typeof process.cwd === "function" ? process.cwd() : "";
   const namespaceContext = {
-    appRoot: compiledBundleOf(ctx.ctx)?.resolvedAgent.metadata.appRoot ?? "",
+    appRoot: compiledBundleOf(ctx.ctx)?.resolvedAgent.metadata.appRoot ?? fallbackAppRoot,
     node: runtimeNodeId(ctx.ctx.get(SessionAgentKey) ?? {}),
     slot: memory.slot,
   };

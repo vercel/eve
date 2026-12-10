@@ -13,6 +13,10 @@ describe("resolveEveDistImport", () => {
         "eve-source": "./src/hosts/runtime/load-agent-modules.ts",
         default: "./dist/src/hosts/runtime/load-agent-modules.dist.js",
       },
+      "#hosts/runtime/inline-agent-layers-loader.js": {
+        "eve-source": "./src/hosts/runtime/inline-agent-layers-loader.ts",
+        default: "./dist/src/hosts/runtime/inline-agent-layers-loader.js",
+      },
       "#hosts/workflow/default-world-modules.js": {
         "eve-source": "./src/hosts/workflow/default-world-modules.ts",
         default: "./dist/src/hosts/workflow/default-world-modules.dist.js",
@@ -24,6 +28,10 @@ describe("resolveEveDistImport", () => {
 
   it.each([
     ["#hosts/runtime/load-agent-modules.js", `${root}hosts/runtime/load-agent-modules.dist.js`],
+    [
+      "#hosts/runtime/inline-agent-layers-loader.js",
+      `${root}hosts/runtime/inline-agent-layers-loader.js`,
+    ],
     [
       "#hosts/workflow/default-world-modules.js",
       `${root}hosts/workflow/default-world-modules.dist.js`,

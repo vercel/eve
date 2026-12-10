@@ -51,6 +51,10 @@
       "eve-source": "./src/hosts/runtime/load-agent-modules.ts",
       "default": "./dist/src/hosts/runtime/load-agent-modules.dist.js"
     },
+    "#hosts/runtime/inline-agent-layers-loader.js": {
+      "eve-source": "./src/hosts/runtime/inline-agent-layers-loader.ts",
+      "default": "./dist/src/hosts/runtime/inline-agent-layers-loader.js"
+    },
     "#hosts/workflow/default-world-modules.js": {
       "eve-source": "./src/hosts/workflow/default-world-modules.ts",
       "default": "./dist/src/hosts/workflow/default-world-modules.dist.js"

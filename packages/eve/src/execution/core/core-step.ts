@@ -9,6 +9,8 @@ import {
   AuthKey,
   CapabilitiesKey,
   InitiatorAuthKey,
+  LiveCacheScopeKey,
+  PendingDataPublicationsKey,
   SessionIdKey,
   SessionKey,
   SteeredByKey,
@@ -24,7 +26,7 @@ import { harnessContext } from "#definitions/harness/context.js";
 import { EMPTY_TOOLS } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
-import { withCoreHost, type HostPorts } from "#context/core-host.js";
+import { withCoreHost, type HostPorts, type StepLifecycleScope } from "#context/core-host.js";
 import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { runSlice } from "#execution/core/model-call-batching.js";
 import { waitOf } from "#execution/core/step-session.js";
@@ -44,6 +46,7 @@ import {
   recordAppliedSession,
   saveSessionProjection,
 } from "#harness/session-machine/current.js";
+import { commitDataFact } from "#harness/session-machine/data.js";
 import { admitDeliveries, endSession } from "#harness/session-machine/deliveries.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
@@ -54,7 +57,11 @@ import {
 } from "#harness/session-machine/transitions.js";
 import { isBetweenTurns, turnPosition } from "#harness/session-machine/view.js";
 import { announceWaiting } from "#harness/session-machine/waiting.js";
-import { isTurnCancellation } from "#harness/turn-cancellation.js";
+import {
+  isTurnCancellation,
+  throwIfTurnAborted,
+  TurnCancelledError,
+} from "#harness/turn-cancellation.js";
 import {
   principalOf,
   resolvePostDeliverPrincipal,
@@ -125,6 +132,7 @@ export interface CoreStepResult extends CoreSnapshot {
   readonly outcome: StepOutcome;
   readonly stepsRun: number;
   readonly cancelled?: true;
+  readonly idleWakeAt?: number;
 }
 
 const DEFAULT_MAX_CORE_STEPS = 50;
@@ -156,21 +164,63 @@ async function settleInterruptedCalls(
 
 export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult> {
   const hostPorts = input.hostPorts ?? EMPTY_HOST_PORTS;
+  const stepLifecycle = hostPorts.stepLifecycle;
   let inExecute = false;
   const execute = async (): Promise<CoreStepResult> => {
     const ctx = await hydrateCoreContext(input.serializedContext);
     ctx.set(SessionIdKey, input.session.sessionId);
     ctx.set(SessionAgentKey, input.agent);
+    if (input.agent.id !== undefined) {
+      ctx.setVirtualContext(LiveCacheScopeKey, input.agent.id);
+    }
     if (input.capabilities !== undefined) {
       ctx.set(CapabilitiesKey, input.capabilities);
     }
+
+    const hookCancellation = new AbortController();
+    const effectiveAbortSignal =
+      input.abortSignal === undefined
+        ? hookCancellation.signal
+        : AbortSignal.any([input.abortSignal, hookCancellation.signal]);
+
+    let currentHistory: readonly import("ai").ModelMessage[] = input.session.history;
+    let lifecycleScope: StepLifecycleScope | undefined;
 
     const publish = async (
       publication: SessionPublication,
       messages?: readonly import("ai").ModelMessage[],
     ) => {
+      if (messages !== undefined) currentHistory = messages;
       const materialized = foldPublication(ctx, publication);
       await input.onEvent?.(materialized, messages);
+      if (stepLifecycle?.onPublish !== undefined) {
+        const events = Array.isArray(materialized) ? materialized : [materialized];
+        const ends = events.some(
+          (event) => event.type === "turn.settled" || event.type === "session.ended",
+        );
+        const canCancel = !ends && input.control === undefined;
+        await stepLifecycle.onPublish({
+          abortSignal: effectiveAbortSignal,
+          cancelTurn: canCancel
+            ? ({ reason }) => hookCancellation.abort(new TurnCancelledError(reason))
+            : undefined,
+          ctx,
+          history: currentHistory,
+          publication: materialized,
+          view: currentProjection(ctx).view,
+        });
+        const pendingData = ctx.get(PendingDataPublicationsKey);
+        if (pendingData !== undefined && pendingData.length > 0) {
+          const queued = pendingData.splice(0);
+          if (currentProjection(ctx).view.session.status !== "ended") {
+            for (const { data, scope } of queued) {
+              const dataEvent = foldPublication(ctx, commitDataFact(data, scope));
+              await input.onEvent?.(dataEvent, messages);
+            }
+          }
+        }
+        if (canCancel) throwIfTurnAborted(hookCancellation.signal);
+      }
     };
     const snapshot = (session: HarnessSession): CoreSnapshot => ({
       react: (facts) =>
@@ -178,14 +228,18 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       serializedContext: serializeCoreContext(ctx),
       session: dropClosedRecords(saveSessionProjection(session, ctx), currentProjection(ctx)),
     });
+    const runCheckpoint =
+      input.checkpoint === undefined
+        ? undefined
+        : async (session: HarnessSession) => {
+            await lifecycleScope?.checkpoint?.(session);
+            await input.checkpoint!(snapshot(session));
+          };
 
     const kernelConfig: KernelConfig = {
-      abortSignal: input.abortSignal,
+      abortSignal: effectiveAbortSignal,
       capabilities: input.capabilities,
-      checkpoint:
-        input.checkpoint === undefined
-          ? undefined
-          : (session) => input.checkpoint!(snapshot(session)),
+      checkpoint: runCheckpoint,
       continuations: input.continuations,
       externalUsage: input.externalUsage,
       handleEvent: publish,
@@ -196,12 +250,12 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       steeringSignal: input.steeringSignal,
       tools: input.tools,
     };
-    const step = createKernel(kernelConfig);
 
     let session = input.session;
     let effectiveInput = input.input;
     let slice!: Awaited<ReturnType<typeof runSlice>>;
     let cancelled = false as boolean;
+    let computedIdleWakeAt: number | undefined;
 
     await contextStorage.run(ctx, async () => {
       enterSessionProjection(ctx, session.state);
@@ -325,43 +379,62 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         }
         ctx.set(AnswerRespondersKey, Object.fromEntries(entries.slice(-32)));
       }
-      const cancelContinuations = async (from: HarnessSession): Promise<HarnessSession> => {
-        if (!input.continuations?.length) return from;
-        const pending = sessionView(currentProjection(ctx), from.state).turn.continuations ?? [];
-        if (pending.length === 0) return from;
-        return (
-          await createKernel({
-            ...kernelConfig,
-            control: async (runtime, store) => {
-              for (const { callId, kind } of pending) {
-                await input
-                  .continuations!.find((d) => d.kind === kind)
-                  ?.cancel(runtime, store, callId);
-              }
-              return { outcome: { kind: "idle" }, session: store.session() };
-            },
-          })(from)
-        ).session;
-      };
-      const recovery =
-        input.stop === undefined && (input.control === undefined || input.control === "compact")
-          ? await settleInterruptedCalls(ctx, session, publish, input.continuations)
-          : { exhausted: false, session };
-      session = recovery.session;
-      if (input.control !== undefined) {
-        if (currentProjection(ctx).view.session.status === "ended") {
-          slice = {
-            outcome: { kind: "ended", output: undefined },
-            session: saveSessionProjection(session, ctx),
-            stepsRun: 0,
-          };
-          return;
+
+      const wasEnded = beforeView.session.status === "ended";
+      if (stepLifecycle?.openStep !== undefined) {
+        lifecycleScope = await stepLifecycle.openStep({
+          abortSignal: effectiveAbortSignal,
+          agent: input.agent,
+          ctx,
+          input: effectiveInput,
+          now: input.now,
+          session,
+        });
+        session = lifecycleScope.session;
+        if ("stepInput" in lifecycleScope) {
+          effectiveInput = lifecycleScope.stepInput;
         }
-        if (typeof input.control === "object") {
-          const current = await cancelContinuations(session);
+        currentHistory = session.history;
+      }
+
+      const activeKernelConfig: KernelConfig =
+        lifecycleScope?.signInCompletions === undefined
+          ? kernelConfig
+          : { ...kernelConfig, signInCompletions: lifecycleScope.signInCompletions };
+      const activeStep = createKernel(activeKernelConfig);
+
+      const runBody = async (): Promise<void> => {
+        const cancelContinuations = async (from: HarnessSession): Promise<HarnessSession> => {
+          if (!input.continuations?.length) return from;
+          const pending = sessionView(currentProjection(ctx), from.state).turn.continuations ?? [];
+          if (pending.length === 0) return from;
+          return (
+            await createKernel({
+              ...activeKernelConfig,
+              control: async (runtime, store) => {
+                for (const { callId, kind } of pending) {
+                  await input
+                    .continuations!.find((d) => d.kind === kind)
+                    ?.cancel(runtime, store, callId);
+                }
+                return { outcome: { kind: "idle" }, session: store.session() };
+              },
+            })(from)
+          ).session;
+        };
+        const recovery =
+          input.stop === undefined && (input.control === undefined || input.control === "compact")
+            ? await settleInterruptedCalls(ctx, session, publish, input.continuations)
+            : { exhausted: false, session };
+        session = recovery.session;
+        const endNow = async (
+          from: HarnessSession,
+          cause: { readonly hook: string } | { readonly policy: string } | undefined,
+          stepsRun: number,
+        ) => {
+          const current = await cancelContinuations(from);
           const projection = currentProjection(ctx);
           const view = sessionView(projection, current.state);
-          const { reason } = input.control;
           const ended =
             projection.view.session.status === "ended"
               ? current
@@ -370,8 +443,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                   unchangedBy(
                     endSession(
                       projection,
-                      reason !== undefined && reason.length > 0
-                        ? { cause: { policy: reason }, outcome: "completed" }
+                      cause !== undefined
+                        ? { cause, outcome: "completed" }
                         : { control: controlDeliveryFor(view), outcome: "completed" },
                     ),
                     { batches: [], remembered: view.turn.remembered },
@@ -381,139 +454,195 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           slice = {
             outcome: { kind: "ended", output: undefined },
             session: saveSessionProjection(ended, ctx),
+            stepsRun,
+          };
+        };
+        if (input.control !== undefined) {
+          if (currentProjection(ctx).view.session.status === "ended") {
+            slice = {
+              outcome: { kind: "ended", output: undefined },
+              session: saveSessionProjection(session, ctx),
+              stepsRun: 0,
+            };
+            return;
+          }
+          if (typeof input.control === "object") {
+            const { reason } = input.control;
+            await endNow(
+              session,
+              reason !== undefined && reason.length > 0 ? { policy: reason } : undefined,
+              0,
+            );
+            return;
+          }
+          let current = input.control === "clear" ? await cancelContinuations(session) : session;
+          if (!turnPosition(currentProjection(ctx)).sessionStarted) {
+            current = await applyTransition(
+              current,
+              unchangedBy(
+                admitDeliveries([], { start: {} }),
+                sessionView(currentProjection(ctx), current.state).turn,
+              ),
+              publish,
+            );
+          }
+          const controlled = await createKernel({
+            ...activeKernelConfig,
+            control:
+              input.control === "clear"
+                ? clearSession
+                : async (runtime, store) => {
+                    const compacted = await compactHistory(runtime, store);
+                    if (compacted.outcome.kind !== "idle") return compacted;
+                    const wait = waitOf(runtime, store);
+                    return wait.kind === "runnable"
+                      ? { outcome: { kind: "continue" }, session: compacted.session }
+                      : wait.kind === "waiting"
+                        ? {
+                            outcome: { kind: "waiting", wakeAt: wait.wakeAt },
+                            session: compacted.session,
+                          }
+                        : compacted;
+                  },
+          })(current);
+          slice = {
+            outcome: controlled.outcome,
+            session: saveSessionProjection(controlled.session, ctx),
             stepsRun: 0,
           };
           return;
         }
-        let current = input.control === "clear" ? await cancelContinuations(session) : session;
-        if (!turnPosition(currentProjection(ctx)).sessionStarted) {
-          current = await applyTransition(
+        const stopWith = async (stop: CoreStop, from: HarnessSession) => {
+          const current = stop === "cancel" ? await cancelContinuations(from) : from;
+          const view = sessionView(currentProjection(ctx), current.state);
+          const stopped = await applyTransition(
             current,
-            unchangedBy(
-              admitDeliveries([], { start: {} }),
-              sessionView(currentProjection(ctx), current.state).turn,
-            ),
+            stop === "cancel" ? cancel(view) : fail(view, stop),
             publish,
           );
-        }
-        const controlled = await createKernel({
-          ...kernelConfig,
-          control:
-            input.control === "clear"
-              ? clearSession
-              : async (runtime, store) => {
-                  const compacted = await compactHistory(runtime, store);
-                  if (compacted.outcome.kind !== "idle") return compacted;
-                  const wait = waitOf(runtime, store);
-                  return wait.kind === "runnable"
-                    ? { outcome: { kind: "continue" }, session: compacted.session }
-                    : wait.kind === "waiting"
-                      ? {
-                          outcome: { kind: "waiting", wakeAt: wait.wakeAt },
-                          session: compacted.session,
-                        }
-                      : compacted;
-                },
-        })(current);
-        slice = {
-          outcome: controlled.outcome,
-          session: saveSessionProjection(controlled.session, ctx),
-          stepsRun: 0,
+          const { outputSchema: _clearedSchema, ...settled } = saveSessionProjection(stopped, ctx);
+          slice = {
+            outcome: {
+              kind: "settled",
+              ...(stop !== "cancel" && { turn: { isError: true, output: stop.message } }),
+            },
+            session: settled,
+            stepsRun: 0,
+          };
         };
-        return;
-      }
-      if (effectiveInput?.deliveries !== undefined && effectiveInput.deliveries.length > 0) {
-        const projection = currentProjection(ctx);
-        const fresh = effectiveInput.deliveries.filter(
-          (d) => projection.view.deliveries[d.deliveryId] === undefined,
-        );
-        if (fresh.length > 0) {
-          session = await applyTransition(
-            session,
-            unchangedBy(
-              admitDeliveries(
-                fresh.map((d) => ({
-                  deliveryId: d.deliveryId,
-                  ...(ignoredDroppedAnswerDelivery && {
-                    ignored: { reason: "unknown-or-unauthorized-response" },
-                  }),
-                })),
-                turnPosition(projection).sessionStarted ? {} : { start: {} },
-              ),
-              sessionView(projection, session.state).turn,
-            ),
-            publish,
+        if (effectiveInput?.deliveries !== undefined && effectiveInput.deliveries.length > 0) {
+          const projection = currentProjection(ctx);
+          const fresh = effectiveInput.deliveries.filter(
+            (d) => projection.view.deliveries[d.deliveryId] === undefined,
+          );
+          if (fresh.length > 0) {
+            try {
+              session = await applyTransition(
+                session,
+                unchangedBy(
+                  admitDeliveries(
+                    fresh.map((d) => ({
+                      deliveryId: d.deliveryId,
+                      ...(ignoredDroppedAnswerDelivery && {
+                        ignored: { reason: "unknown-or-unauthorized-response" },
+                      }),
+                    })),
+                    turnPosition(projection).sessionStarted ? {} : { start: {} },
+                  ),
+                  sessionView(projection, session.state).turn,
+                ),
+                publish,
+              );
+            } catch (error) {
+              if (!isTurnCancellation(error)) throw error;
+              cancelled = true;
+              await stopWith("cancel", session);
+              return;
+            }
+          }
+          if (ignoredDroppedAnswerDelivery) {
+            effectiveInput = undefined;
+          }
+        }
+        if (input.stop === "cancel") cancelled = true;
+        if (input.stop !== undefined) return await stopWith(input.stop, session);
+        if (recovery.exhausted) return await stopWith(TURN_INTERRUPTED, session);
+        recordAppliedSession(ctx, session);
+        const sliceOf = () =>
+          runSlice({
+            initialInput: effectiveInput,
+            initialSession:
+              effectiveInput?.outputSchema !== undefined
+                ? { ...session, outputSchema: effectiveInput.outputSchema }
+                : session,
+            maxSteps: input.maxSteps ?? DEFAULT_MAX_CORE_STEPS,
+            runStep: ({ session: current, stepInput }) => activeStep(current, stepInput),
+            steeringSignal: input.steeringSignal,
+          });
+        try {
+          slice = await (runCheckpoint === undefined
+            ? sliceOf()
+            : withToolStartCheckpoint(
+                () => runCheckpoint(appliedSession<HarnessSession>(ctx) ?? session),
+                sliceOf,
+              ));
+        } catch (error) {
+          if (!isTurnCancellation(error) && effectiveAbortSignal.aborted !== true) throw error;
+          cancelled = true;
+          const applied = appliedSession<HarnessSession>(ctx) ?? session;
+          const message = normalizeMessage(effectiveInput?.message);
+          await stopWith(
+            "cancel",
+            message === undefined || applied.history.length > session.history.length
+              ? applied
+              : changeHistory(applied, {
+                  append: [createUserMessage("user", userContentOf(message))],
+                }),
           );
         }
-        if (ignoredDroppedAnswerDelivery) {
-          effectiveInput = undefined;
+        const announced = announceWaiting(beforeView, currentProjection(ctx).view);
+        if (announced.length > 0) {
+          await publish(announced);
+          slice = { ...slice, session: saveSessionProjection(slice.session, ctx) };
         }
-      }
-      const stopWith = async (stop: CoreStop, from: HarnessSession) => {
-        const current = stop === "cancel" ? await cancelContinuations(from) : from;
-        const view = sessionView(currentProjection(ctx), current.state);
-        const stopped = await applyTransition(
-          current,
-          stop === "cancel" ? cancel(view) : fail(view, stop),
-          publish,
-        );
-        const { outputSchema: _clearedSchema, ...settled } = saveSessionProjection(stopped, ctx);
-        slice = {
-          outcome: {
-            kind: "settled",
-            ...(stop !== "cancel" && { turn: { isError: true, output: stop.message } }),
-          },
-          session: settled,
-          stepsRun: 0,
-        };
+        const endRequest =
+          currentProjection(ctx).view.session.status === "ended"
+            ? undefined
+            : lifecycleScope?.requestedEnd?.();
+        if (endRequest !== undefined) {
+          await endNow(slice.session, { hook: endRequest.hook }, slice.stepsRun);
+        }
       };
-      if (input.stop === "cancel") cancelled = true;
-      if (input.stop !== undefined) return await stopWith(input.stop, session);
-      if (recovery.exhausted) return await stopWith(TURN_INTERRUPTED, session);
-      recordAppliedSession(ctx, session);
-      const sliceOf = () =>
-        runSlice({
-          initialInput: effectiveInput,
-          initialSession:
-            effectiveInput?.outputSchema !== undefined
-              ? { ...session, outputSchema: effectiveInput.outputSchema }
-              : session,
-          maxSteps: input.maxSteps ?? DEFAULT_MAX_CORE_STEPS,
-          runStep: ({ session: current, stepInput }) => step(current, stepInput),
-          steeringSignal: input.steeringSignal,
-        });
-      const { checkpoint } = input;
+
+      let idleWakeAt: number | undefined;
       try {
-        slice = await (checkpoint === undefined
-          ? sliceOf()
-          : withToolStartCheckpoint(
-              () => checkpoint(snapshot(appliedSession<HarnessSession>(ctx) ?? session)),
-              sliceOf,
-            ));
+        await runBody();
+        if (
+          lifecycleScope !== undefined &&
+          !wasEnded &&
+          currentProjection(ctx).view.session.status === "ended"
+        ) {
+          await lifecycleScope.onEnd?.("completed");
+        }
+        if (lifecycleScope !== undefined) {
+          slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
+          idleWakeAt = lifecycleScope.idleWakeAt?.();
+        }
       } catch (error) {
-        if (!isTurnCancellation(error) && input.abortSignal?.aborted !== true) throw error;
-        cancelled = true;
-        const applied = appliedSession<HarnessSession>(ctx) ?? session;
-        const message = normalizeMessage(effectiveInput?.message);
-        await stopWith(
-          "cancel",
-          message === undefined || applied.history.length > session.history.length
-            ? applied
-            : changeHistory(applied, {
-                append: [createUserMessage("user", userContentOf(message))],
-              }),
-        );
+        await lifecycleScope?.rollback(error);
+        throw error;
+      } finally {
+        await lifecycleScope?.dispose();
       }
-      const announced = announceWaiting(beforeView, currentProjection(ctx).view);
-      if (announced.length > 0) {
-        await publish(announced);
-        slice = { ...slice, session: saveSessionProjection(slice.session, ctx) };
+      if (idleWakeAt !== undefined) {
+        computedIdleWakeAt = idleWakeAt;
       }
     });
 
     return {
       ...snapshot(slice.session),
       ...(cancelled && { cancelled: true }),
+      ...(computedIdleWakeAt !== undefined && { idleWakeAt: computedIdleWakeAt }),
       outcome: slice.outcome,
       stepsRun: slice.stepsRun,
     };
