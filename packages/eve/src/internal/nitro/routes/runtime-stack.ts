@@ -1,5 +1,5 @@
 import type { Runtime } from "#channel/types.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
+import { createWorkflowRuntime, ensureWorkflowWorldInstalled } from "#hosts/workflow/runtime.js";
 import { resolveRemoteAgentStreamHeaders } from "#execution/agent-sessions/remote.js";
 import type { RemoteAgentStreamHeadersResolver } from "#channel/route-context.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
@@ -34,9 +34,12 @@ export async function resolveNitroChannelRuntimeBundle(
     };
   }
   const compiledArtifactsSource = resolveNitroCompiledArtifactsSource(config);
-  const bundle = await getCompiledRuntimeAgentBundle({
-    compiledArtifactsSource,
-  });
+  const [bundle] = await Promise.all([
+    getCompiledRuntimeAgentBundle({
+      compiledArtifactsSource,
+    }),
+    ensureWorkflowWorldInstalled(),
+  ]);
   const runtime = createWorkflowRuntime({ compiledArtifactsSource });
   return {
     agentName: bundle.resolvedAgent.config?.name ?? "eve",

@@ -114,6 +114,8 @@ export function createHostSpec(
     preset,
     routes,
     runtime: {
+      lazyWorkflowWorld:
+        preset === "vercel" && graph.root.agent.config?.experimental?.workflow?.world === undefined,
       workflowSandbox: hasWorkflowProgram(graph),
     },
     runtimePlugins,

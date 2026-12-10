@@ -1,5 +1,9 @@
 import * as workflowRuntime from "#compiled/@workflow/core/runtime.js";
 import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
+import {
+  ensureLazyWorkflowWorldInstalled,
+  isLazyWorkflowWorldInstalled,
+} from "#hosts/workflow/runtime/lazy-world.js";
 
 export * from "#compiled/@workflow/core/runtime.js";
 export type {
@@ -16,6 +20,9 @@ export const start: typeof workflowRuntime.start = (async (
   const shim = activeInProcessWorkflowShim();
   if (shim !== undefined) {
     return await shim.start(workflow, args);
+  }
+  if (!isLazyWorkflowWorldInstalled()) {
+    await ensureLazyWorkflowWorldInstalled();
   }
   return await (
     workflowRuntime.start as (

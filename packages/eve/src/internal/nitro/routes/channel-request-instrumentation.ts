@@ -9,7 +9,7 @@ import {
   type Span,
   type SpanContext,
 } from "#compiled/@opentelemetry/api/index.js";
-import { getInstrumentationRuntime } from "#instrumentation/runtime.js";
+import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { withErrorContent } from "#compiled/@vercel/agent-runs/otel.js";
 import { markAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 

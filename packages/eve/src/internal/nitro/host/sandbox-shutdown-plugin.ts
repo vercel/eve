@@ -1,4 +1,3 @@
-import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 
 const SANDBOX_SHUTDOWN_TIMEOUT_MS = 15_000;
@@ -33,6 +32,8 @@ export async function runSandboxShutdown(log: (message: string) => void): Promis
   });
 
   try {
+    const { shutdownActiveSandboxConnections } =
+      await import("#sandbox/runtime/active-connections.js");
     await Promise.race([shutdownActiveSandboxConnections({ log }), deadline]);
   } finally {
     clearTimeout(timer);

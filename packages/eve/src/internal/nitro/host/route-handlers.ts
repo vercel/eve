@@ -47,7 +47,7 @@ export function renderChannelHandler(input: {
   readonly websocketRouteKey?: string;
 }): string {
   const guard = headGuard(input.allow);
-  const dispatch = `dispatchChannelRequest(event, ${JSON.stringify(input.routeKey)}, config)`;
+  const dispatch = `(await loadChannelDispatch()).dispatchChannelRequest(event, ${JSON.stringify(input.routeKey)}, config)`;
   const body = [
     ...(input.cors === undefined
       ? []
@@ -59,8 +59,12 @@ export function renderChannelHandler(input: {
   ];
   const handler =
     body.length === 0
-      ? `(event) => ${dispatch}`
-      : [`(event) => {`, ...body, `  return ${dispatch};`, `}`].join("\n");
+      ? `async (event) => ${dispatch}`
+      : [`async (event) => {`, ...body, `  return ${dispatch};`, `}`].join("\n");
+  const dispatchLoader = [
+    `let channelDispatchModule;`,
+    `const loadChannelDispatch = () => (channelDispatchModule ??= import(${importSourceModule("src/internal/nitro/routes/channel-dispatch.ts")}));`,
+  ];
   return [
     ...guard.imports,
     ...(input.cors === undefined
@@ -70,17 +74,13 @@ export function renderChannelHandler(input: {
           `const cors = ${JSON.stringify(input.cors)};`,
         ]),
     ...(input.websocketRouteKey === undefined
-      ? [
-          `import { dispatchChannelRequest } from ${importSourceModule("src/internal/nitro/routes/channel-dispatch.ts")};`,
-        ]
-      : [
-          `import { defineWebSocketHandler } from ${importNitroModule("nitro")};`,
-          `import { dispatchChannelRequest, dispatchChannelWebSocketRequest } from ${importSourceModule("src/internal/nitro/routes/channel-dispatch.ts")};`,
-        ]),
+      ? []
+      : [`import { defineWebSocketHandler } from ${importNitroModule("nitro")};`]),
     importRouteConfig,
+    ...dispatchLoader,
     input.websocketRouteKey === undefined
       ? `export default ${handler};`
-      : `export default defineWebSocketHandler((event) => dispatchChannelWebSocketRequest(event, ${JSON.stringify(input.websocketRouteKey)}, config), ${handler});`,
+      : `export default defineWebSocketHandler(async (event) => (await loadChannelDispatch()).dispatchChannelWebSocketRequest(event, ${JSON.stringify(input.websocketRouteKey)}, config), ${handler});`,
   ].join("\n");
 }
 
@@ -103,22 +103,24 @@ export function renderChannelWebSocketHandler(input: {
   readonly routeKey: string;
 }): string {
   const guard = headGuard(input.allow);
-  const dispatch = `dispatchChannelWebSocketRequest(event, ${JSON.stringify(input.routeKey)}, config)`;
+  const dispatch = `(await loadChannelDispatch()).dispatchChannelWebSocketRequest(event, ${JSON.stringify(input.routeKey)}, config)`;
   const hooks =
     guard.statements.length === 0
-      ? `(event) => ${dispatch}`
-      : [`(event) => {`, ...guard.statements, `  return ${dispatch};`, `}`].join("\n");
+      ? `async (event) => ${dispatch}`
+      : [`async (event) => {`, ...guard.statements, `  return ${dispatch};`, `}`].join("\n");
   return [
     ...guard.imports,
     `import { defineWebSocketHandler } from ${importNitroModule("nitro")};`,
-    `import { dispatchChannelWebSocketRequest } from ${importSourceModule("src/internal/nitro/routes/channel-dispatch.ts")};`,
     importRouteConfig,
+    `let channelDispatchModule;`,
+    `const loadChannelDispatch = () => (channelDispatchModule ??= import(${importSourceModule("src/internal/nitro/routes/channel-dispatch.ts")}));`,
     `export default defineWebSocketHandler(${hooks});`,
   ].join("\n");
 }
 
 export function renderHostHandler(input: {
   readonly context?: Readonly<Record<string, string>>;
+  readonly ensureWorkflowHost?: boolean;
   readonly handlerExport: string;
   readonly modulePath: string;
 }): string {
@@ -126,10 +128,23 @@ export function renderHostHandler(input: {
     input.context === undefined
       ? "config"
       : `{ artifactsConfig: config, ...${JSON.stringify(input.context)} }`;
+  if (input.ensureWorkflowHost === true) {
+    return [
+      importRouteConfig,
+      `let handlerModule;`,
+      `const loadHandler = () => (handlerModule ??= Promise.all([import(${importSourceModule(input.modulePath)}), import(${importSourceModule("src/hosts/workflow/runtime.ts")})]).then(async ([mod, runtime]) => {`,
+      `  runtime.installWorkflowHost();`,
+      `  await runtime.ensureWorkflowWorldInstalled();`,
+      `  return mod;`,
+      `}));`,
+      `export default async (event) => (await loadHandler()).${input.handlerExport}(${args}, event.req);`,
+    ].join("\n");
+  }
   return [
-    `import { ${input.handlerExport} } from ${importSourceModule(input.modulePath)};`,
     importRouteConfig,
-    `export default async (event) => ${input.handlerExport}(${args}, event.req);`,
+    `let handlerModule;`,
+    `const loadHandler = () => (handlerModule ??= import(${importSourceModule(input.modulePath)}));`,
+    `export default async (event) => (await loadHandler()).${input.handlerExport}(${args}, event.req);`,
   ].join("\n");
 }
 
@@ -138,11 +153,13 @@ export function renderScheduleTaskModule(input: {
   readonly taskName: string;
 }): string {
   return [
-    `import { dispatchScheduleTask } from ${importSourceModule("src/internal/nitro/routes/schedule-task.ts")};`,
     importRouteConfig,
+    `let scheduleTaskModule;`,
+    `const loadScheduleTask = () => (scheduleTaskModule ??= import(${importSourceModule("src/internal/nitro/routes/schedule-task.ts")}));`,
     `export default {`,
     `  meta: { description: ${JSON.stringify(input.description)} },`,
     `  async run(event) {`,
+    `    const { dispatchScheduleTask } = await loadScheduleTask();`,
     `    return { result: await dispatchScheduleTask(${JSON.stringify(input.taskName)}, config) };`,
     `  },`,
     `};`,
@@ -157,29 +174,45 @@ export function renderWorkflowFileHandler(input: {
   };
   readonly workflowsImportSpecifier: string;
 }): string {
+  if (input.direct === undefined) {
+    return [
+      "// Generated by eve. Do not edit by hand.",
+      `import { ensureLazyWorkflowWorldInstalled } from ${importSourceModule("src/hosts/workflow/runtime/lazy-world.ts")};`,
+      "let workflowModule;",
+      `const loadWorkflow = () => (workflowModule ??= Promise.all([ensureLazyWorkflowWorldInstalled(), import(${JSON.stringify(input.workflowsImportSpecifier)})]).then(([, mod]) => mod));`,
+      "",
+      "export default async ({ req }) => {",
+      "  const { POST } = await loadWorkflow();",
+      "  return await POST(req);",
+      "};",
+      "",
+    ].join("\n");
+  }
+
   const lines: string[] = [
     "// Generated by eve. Do not edit by hand.",
     `import { POST } from ${JSON.stringify(input.workflowsImportSpecifier)};`,
   ];
 
-  if (input.direct !== undefined) {
-    if (input.direct.workflowWorldPluginImportSpecifier !== undefined) {
-      lines.push(`import ${JSON.stringify(input.direct.workflowWorldPluginImportSpecifier)};`);
-    }
-    lines.push(
-      `import { getWorld as __eveGetWorkflowWorld } from ${JSON.stringify(input.direct.runtimeImportSpecifier)};`,
-      "",
-      "try {",
-      "  const __eveWorkflowWorld = await __eveGetWorkflowWorld();",
-      '  if (typeof __eveWorkflowWorld?.registerHandler === "function") {',
-      `    __eveWorkflowWorld.registerHandler(${JSON.stringify(input.direct.queuePrefix)}, POST);`,
-      "  }",
-      "} catch (err) {",
-      '  console.warn("[eve] Failed to register direct workflow queue handlers:", err);',
-      "}",
-    );
+  if (input.direct.workflowWorldPluginImportSpecifier !== undefined) {
+    lines.push(`import ${JSON.stringify(input.direct.workflowWorldPluginImportSpecifier)};`);
   }
-
-  lines.push("", "export default async ({ req }) => {", "  return await POST(req);", "};", "");
+  lines.push(
+    `import { getWorld as __eveGetWorkflowWorld } from ${JSON.stringify(input.direct.runtimeImportSpecifier)};`,
+    "",
+    "try {",
+    "  const __eveWorkflowWorld = await __eveGetWorkflowWorld();",
+    '  if (typeof __eveWorkflowWorld?.registerHandler === "function") {',
+    `    __eveWorkflowWorld.registerHandler(${JSON.stringify(input.direct.queuePrefix)}, POST);`,
+    "  }",
+    "} catch (err) {",
+    '  console.warn("[eve] Failed to register direct workflow queue handlers:", err);',
+    "}",
+    "",
+    "export default async ({ req }) => {",
+    "  return await POST(req);",
+    "};",
+    "",
+  );
   return lines.join("\n");
 }

@@ -309,6 +309,7 @@ export async function renderHostRoutes(
           `route${route.path}`,
           renderHostHandler({
             context: { connectionName: route.connectionName },
+            ensureWorkflowHost: true,
             handlerExport: "handleConnectionEventRequest",
             modulePath: "src/internal/nitro/routes/connection-events.ts",
           }),

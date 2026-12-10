@@ -4,10 +4,8 @@ import {
   createInstrumentationHooks,
   type InstrumentationProviderDefinition,
 } from "#instrumentation/lifecycle.js";
-import {
-  registerInstrumentationRuntime,
-  type InstrumentationRuntime,
-} from "#instrumentation/runtime.js";
+import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
+import { registerInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { createLogger, formatError } from "#context/logging.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
