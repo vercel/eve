@@ -47,9 +47,9 @@ jobs:
           $basic = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:GH_TOKEN"))
           $hdr = "http.$env:GITHUB_SERVER_URL/.extraheader=AUTHORIZATION: basic $basic"
           try {
-            git -c $hdr -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 origin "+$env:GITHUB_SHA:refs/remotes/origin/target"
+            git -c $hdr -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 origin "+${env:GITHUB_SHA}:refs/remotes/origin/target"
             if ($LASTEXITCODE -ne 0) {
-              git -c $hdr -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 origin "+$env:GITHUB_REF:refs/remotes/origin/target"
+              git -c $hdr -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 origin "+${env:GITHUB_REF}:refs/remotes/origin/target"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           } finally {
@@ -316,7 +316,13 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           if [ "$SHARD" = "packages" ]; then
-            pnpm exec turbo run test:scenario --filter='!eve'
+            pnpm exec turbo run test:scenario \
+              --filter=@eve/code \
+              --filter=@eve/git \
+              --filter=@eve/computer-use \
+              --filter=@eve/agent-desktop \
+              --filter=@eve/self-improvement \
+              --filter=agent-self-modification
           else
             pnpm exec turbo run test:scenario --filter=eve -- --shard="$SHARD"
           fi

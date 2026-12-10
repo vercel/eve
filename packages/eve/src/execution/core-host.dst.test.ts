@@ -26,11 +26,13 @@ function mulberry32(seed: number) {
   };
 }
 
+const CORE_HOST_DST_RUNS = Number(process.env.DST_SEEDS ?? 20);
+
 describe("HostPorts concurrent isolation and fault-injection DST", () => {
   it("isolates HostPorts across concurrent sessions under injected attachment and telemetry faults", async () => {
     const outerBefore = coreHost();
 
-    for (let run = 0; run < 20; run += 1) {
+    for (let run = 0; run < CORE_HOST_DST_RUNS; run += 1) {
       const rng = mulberry32(20_261_300 + run * 97);
       const sessionCount = 4;
       const recordedErrors = new Map<string, string[]>();

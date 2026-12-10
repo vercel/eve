@@ -22,15 +22,17 @@ function mulberry32(seed: number) {
   };
 }
 
+const ADVERSARIAL_SEEDS = Number(process.env.DST_SEEDS ?? 40);
+
 describe("adversarial defineHarness DST", () => {
-  it("preserves spend caps, harness loop limits, and observer isolation across 40 adversarial harnesses", async () => {
+  it("preserves spend caps, harness loop limits, and observer isolation across adversarial harnesses", async () => {
     captureConsoleOutput();
     let budgetStops = 0;
     let loopLimitStops = 0;
     let observerErrors = 0;
     let cleanCompletions = 0;
 
-    for (let seedIndex = 0; seedIndex < 40; seedIndex += 1) {
+    for (let seedIndex = 0; seedIndex < ADVERSARIAL_SEEDS; seedIndex += 1) {
       const rng = mulberry32(20_261_500 + seedIndex * 313);
       const scenario = rng.pick([
         "loop-cap",

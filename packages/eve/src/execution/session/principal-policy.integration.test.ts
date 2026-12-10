@@ -99,6 +99,7 @@ type Stage = Awaited<ReturnType<ReturnType<typeof captureTurnEvents>["nextTurn"]
 
 interface SessionRun {
   readonly commandInbox: string;
+  readonly flushDeliveries: () => Promise<void>;
   readonly next: (label: string) => Promise<Stage>;
   readonly nextUntil: (
     label: string,
@@ -106,6 +107,7 @@ interface SessionRun {
   ) => Promise<Stage>;
   readonly release: () => void;
   readonly send: (auth: User, message: string, principalPolicy?: PrincipalPolicy) => Promise<void>;
+  readonly waitForTurnStepIdle: () => Promise<void>;
 }
 
 interface SteeringRun extends SessionRun {
@@ -185,6 +187,7 @@ async function withSession(
     try {
       await body({
         commandInbox: sessionInboxHookToken(sessionCommandHookToken(run.runId)),
+        flushDeliveries: () => run.flushDeliveries(),
         next,
         nextUntil,
         release: input.release ?? (() => {}),
@@ -197,6 +200,7 @@ async function withSession(
             ...(principalPolicy !== undefined && { principalPolicy }),
           });
         },
+        waitForTurnStepIdle: () => withTimeout(run.waitForTurnStepIdle(), "turnStep idle"),
       });
     } finally {
       stream.dispose();
@@ -927,11 +931,12 @@ describe("principal policy", () => {
   it("another person's message waits while the caller's sign-in is open", async () => {
     await withSignInRun(async (run) => {
       const paused = await run.nextUntil("sign-in hold", (event) => event.type === "turn.paused");
+      await run.waitForTurnStepIdle();
       const signIn = filterEventsByType(paused, "interaction.opened").find(
         (event) => event.data.request.kind === "sign-in",
       )!;
       await run.send(BOB, "Actually include everyone.", "retain");
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await run.flushDeliveries();
       await resumeRoutedHook(run.commandInbox, {
         kind: "authorization-callback",
         payloads: [
@@ -1056,13 +1061,14 @@ describe("principal policy", () => {
   it("a message sent while an approval is open ends a later wait", async () => {
     await withApprovalTaskRun(async (run) => {
       const paused = await run.next("publish_notes approval");
+      await run.waitForTurnStepIdle();
       const approval = filterEventsByType(paused, "interaction.opened").find(
         (event) => event.data.request.kind === "approval",
       )!;
       const turnId = filterEventsByType(paused, "turn.started")[0]!.data.turnId;
 
       await run.send(BOB, "Bob joins.", "retain");
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await run.flushDeliveries();
       await run.answer(ALICE, approval.data.interactionId);
       const read = await run.nextUntil(
         "bob's message read in the wait",
