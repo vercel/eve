@@ -6,6 +6,7 @@ import type { CompileAgentResult } from "#compiler/compile-agent.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineSchedule } from "#definitions/authoring/schedule.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { getApplicationInfo } from "#internal/application/paths.js";
 import type { ResolvedToolDefinition } from "#runtime/types.js";
 import { inspectApplication } from "#services/inspect-application.js";
@@ -152,6 +153,17 @@ describe("buildApplicationInfoJson", () => {
     );
     expect(json.messaging.create).toBe("/eve/v1/session");
     expect(json.artifacts?.agentEntry).toContain("agent-entry.mjs");
+  });
+
+  // Regression for #7549: expected failure until `eveVersion` is part of the JSON contract.
+  test.fails("includes the installed eve version", () => {
+    const json = buildApplicationInfoJson({
+      application: getApplicationInfo(APP_ROOT),
+      compiledState: null,
+      messaging: MESSAGING,
+    });
+
+    expect(json).toMatchObject({ eveVersion: resolveInstalledPackageInfo().version });
   });
 
   test("reports an unavailable contract when the project is not compiled", () => {
