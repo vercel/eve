@@ -118,7 +118,7 @@ The deadline counts from the request's `interaction.opened` event. When it passe
 
 - An answer eve accepts before it expires the request still decides it.
 - Each call gets its own deadline, so a turn with several approvals can expire some and wait on others.
-- Connection approvals accept the same field.
+- Connection tools accept the same field on their `approval` object.
 
 ### Write your own policy
 
