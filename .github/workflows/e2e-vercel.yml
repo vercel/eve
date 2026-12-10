@@ -51,7 +51,7 @@ jobs:
             echo "run_stress=true" >> "$GITHUB_OUTPUT"
           else
             changed="$(git diff --name-only HEAD^1 HEAD)"
-            if grep -qE '^(e2e/fixtures/agent-workflow-stress/|\.github/scripts/workflow-stress-report)' <<< "$changed"; then
+            if grep -qE '^(e2e/fixtures/agent-workflow-stress/|scripts/workflow-stress-report)' <<< "$changed"; then
               echo "run_stress=true" >> "$GITHUB_OUTPUT"
             else
               echo "run_stress=false" >> "$GITHUB_OUTPUT"
