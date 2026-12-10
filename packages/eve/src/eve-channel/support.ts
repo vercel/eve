@@ -2,14 +2,14 @@ import type { JsonValue } from "#shared/json.js";
 import type { MessageContent } from "#shared/message-content.js";
 
 import { HttpError } from "#channel/http-error.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { DeliveryReceipt } from "#protocol/delivery.js";
 import { EVE_SESSION_ID_HEADER } from "#protocol/session-http.js";
 import type { SessionAuthContext, TurnMode, TurnPolicy } from "#channel/types.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 import { workflowEntryReference } from "#hosts/workflow/references.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import {
   type ClientContextValue,
   defaultEveAuth,

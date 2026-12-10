@@ -2,12 +2,12 @@ import {
   estimateMediaTokens,
   readImageDimensions,
   type MediaMetadata,
-} from "#internal/attachments/media-metadata.js";
+} from "#shared/attachments/media-metadata.js";
 import {
   decodeSandboxRef,
   inlinesSandboxRefAsBytes,
   isSandboxRefUrl,
-} from "#internal/attachments/sandbox-refs.js";
+} from "#shared/attachments/sandbox-refs.js";
 import { isDeeplyFrozenData } from "#shared/value-delta.js";
 import { base64ToBytes, utf8ByteLength } from "#shared/bytes.js";
 

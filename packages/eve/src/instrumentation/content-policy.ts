@@ -1,7 +1,7 @@
 import type { SessionTraceSeed } from "#context/keys.js";
 import type { InstrumentationEvent } from "#instrumentation/lifecycle.js";
 import { applyPrincipalTraceDecision } from "#instrumentation/principal-summary.js";
-import type { ConversationContext } from "#shared/conversation-context.js";
+import type { ConversationContext } from "#context/conversation-context.js";
 import { readGatewayRouting } from "#shared/gateway-routing.js";
 import {
   applyAudienceCeiling,
@@ -12,7 +12,7 @@ import {
   type InstrumentationContentContext,
   type InstrumentationDecision,
 } from "#shared/trace-policy.js";
-import type { OtelHarnessSettings } from "#tracing/eve/otel-declaration.js";
+import type { OtelHarnessSettings } from "#instrumentation/tracing/eve/otel-declaration.js";
 
 export function resolveInstrumentationTraceDecision(
   settings: OtelHarnessSettings | undefined,

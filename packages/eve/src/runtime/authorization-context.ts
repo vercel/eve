@@ -11,9 +11,9 @@ import {
   createAuthorizationExecution,
   resolveScopedToken,
   type ScopedAuthorization,
-} from "#runtime/connections/scoped-authorization.js";
-import { hasPendingAuthorizationResult } from "#harness/authorization-attempts.js";
-import { holdCallerIdentity, withModelCall } from "#runtime/connections/identity-hold.js";
+} from "#connections/runtime/scoped-authorization.js";
+import { hasPendingAuthorizationResult } from "#execution/hitl/authorization-attempts.js";
+import { holdCallerIdentity, withModelCall } from "#connections/runtime/identity-hold.js";
 
 export function createAuthorizationContext(input: {
   readonly scope: string;

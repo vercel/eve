@@ -11,11 +11,11 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineTool } from "#tools/definition.js";
 
-import { defineDynamic } from "#public/definitions/model.js";
+import { defineDynamic } from "#definitions/authoring/model.js";
 
 import { auto } from "./auto.js";
 
@@ -115,7 +115,7 @@ async function runTwoTurns(): Promise<{ readonly log: string[]; readonly decisio
   });
   const continuationToken = "http:auto-routing";
   await runtime.run(async () => {
-    const run = await startTestSession("in-process", {
+    const run = await startInProcessTestSession({
       input: { message: "Alice needs a routine summary." },
       kind: "initial",
       ownerDeploymentId: "dpl_inline",
@@ -208,7 +208,7 @@ describe("auto() as the agent's model", () => {
       },
     });
     await runtime.run(async () => {
-      const run = await startTestSession("in-process", {
+      const run = await startInProcessTestSession({
         input: { message: "Alice needs a routine summary." },
         kind: "initial",
         ownerDeploymentId: "dpl_inline",

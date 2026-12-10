@@ -5,6 +5,7 @@ import {
   PACKAGING_SCENARIO_FILES,
   PRODUCTION_BUILD_SCENARIO_FILES,
   SCENARIO_ALIASES,
+  SCENARIO_TARBALL_GLOBAL_SETUP,
   SCENARIO_TEST_OPTIONS,
 } from "./vitest.scenario-shared.ts";
 
@@ -29,6 +30,7 @@ export default defineConfig({
         extends: true,
         test: {
           ...SCENARIO_TEST_OPTIONS,
+          globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
           include: FRAMEWORK_SCENARIO_FILES,
           name: "framework-builds",
         },
@@ -37,6 +39,7 @@ export default defineConfig({
         extends: true,
         test: {
           ...SCENARIO_TEST_OPTIONS,
+          globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
           include: PRODUCTION_BUILD_SCENARIO_FILES,
           name: "production-build",
         },
@@ -45,6 +48,7 @@ export default defineConfig({
         extends: true,
         test: {
           ...SCENARIO_TEST_OPTIONS,
+          globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
           include: PACKAGING_SCENARIO_FILES,
           name: "packaging",
         },

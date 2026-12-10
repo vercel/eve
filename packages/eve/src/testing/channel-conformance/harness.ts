@@ -16,7 +16,7 @@ import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-
 import { createAttachSessionFn, type Session } from "#channel/session.js";
 import { attachRouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import type { ConversationSpace } from "#shared/conversation-context.js";
+import type { ConversationSpace } from "#context/conversation-context.js";
 import { eveChannel } from "#channels/eve.js";
 import { z } from "#compiled/zod/index.js";
 import type { ApprovalPrompt, ApprovalResponsePolicy } from "#approval/definition.js";
@@ -34,7 +34,7 @@ import {
   ConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
 import { handleConnectionCallbackRequest } from "#execution/connections/callback-route.js";
-import type { RouteContext } from "#public/definitions/channel.js";
+import type { RouteContext } from "#definitions/authoring/channel.js";
 import type { AgentLimitsDefinition } from "#shared/agent-definition.js";
 import { defineInteractiveAuthorization } from "#shared/connection-types.js";
 
@@ -585,7 +585,7 @@ async function converse(
     const entry = bundle.graph.root.channels.find((candidate) => candidate.name === channelName);
     if (entry?.adapter === undefined) throw new Error(`Expected the ${channelName} adapter.`);
     const { adapter, turnPolicy } = entry;
-    const host = conformanceHost(options.host ?? "workflow", compiledArtifactsSource);
+    const host = await conformanceHost(options.host ?? "in-process", compiledArtifactsSource);
     const sessionRuntime = host.runtime;
     const operations = createChannelOperations({
       adapter,
@@ -789,6 +789,7 @@ async function converse(
       async cancelRunsInWorld() {
         await waitForStepsToFinish(host, [...sessions.values()], wait);
         await Promise.all([...sessions.keys()].map((runId) => host.cancelRunOutsideEve(runId)));
+        await host.settled();
         runsCancelledInWorld = true;
         sessions.clear();
       },

@@ -16,7 +16,7 @@ import {
   type StableWorkflowName,
 } from "#hosts/workflow/runtime/stable-workflow-names.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { isRunInactive, isRunMissing } from "#shared/run-errors.js";
 import { cancelRun } from "#hosts/workflow/runtime/runtime.js";
 

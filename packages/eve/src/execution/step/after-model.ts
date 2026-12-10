@@ -1,7 +1,7 @@
 import { decideAfterModel } from "#kernel/after-model.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import { coreAttachments } from "#execution/core-host.js";
-import type { ModelMessage, ToolSet, TypedToolCall, TypedToolError } from "ai";
+import { coreAttachments } from "#context/core-host.js";
+import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 
 import type { StepResult } from "#harness/types.js";
 import { FINAL_OUTPUT_BESIDE_PENDING_CALLS } from "#harness/final-output.js";
@@ -27,6 +27,7 @@ import { clearTurnClientContextState } from "#harness/turn-client-context.js";
 import {
   createToolResultMessagePartFromToolError,
   isToolResultError,
+  type ToolCallError,
 } from "#harness/action-result-helpers.js";
 import { parkBatch } from "#execution/hitl/intake.js";
 import {
@@ -36,14 +37,14 @@ import {
 import { runNextStage } from "#execution/harness-next.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 
 const log = createLogger("harness.tool-loop");
 
 function getInvalidToolCallInputErrors(input: {
   readonly toolCalls: readonly TypedToolCall<ToolSet>[];
-}): readonly TypedToolError<ToolSet>[] {
-  const errors: TypedToolError<ToolSet>[] = [];
+}): readonly ToolCallError[] {
+  const errors: ToolCallError[] = [];
 
   for (const toolCall of input.toolCalls) {
     if (toolCall.toolName === REPLY_TOOL_NAME) {

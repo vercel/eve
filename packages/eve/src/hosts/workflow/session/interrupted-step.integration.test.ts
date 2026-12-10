@@ -16,7 +16,7 @@ import { saveTransition, sessionView } from "#harness/session-machine/commit.js"
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
-import { isSandboxRefUrl } from "#internal/attachments/sandbox-refs.js";
+import { isSandboxRefUrl } from "#shared/attachments/sandbox-refs.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { withOpenTurn, withPublished } from "#testing/session-machine.js";

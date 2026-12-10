@@ -6,8 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { estimateRequestEnvelope } from "#execution/model-port/request-envelope.js";
 import type { HarnessSession } from "#harness/types.js";
-import { defaultCompaction } from "#public/experimental/compaction/default.js";
-import { textCompaction } from "#public/experimental/compaction/text.js";
+import { defaultCompaction } from "#execution/compaction/strategies/default.js";
+import { textCompaction } from "#execution/compaction/strategies/text.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import {
   INJECTED,

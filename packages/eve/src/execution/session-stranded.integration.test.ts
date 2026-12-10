@@ -5,7 +5,7 @@ import { createChannelAddress } from "#channel/channel-address.js";
 import { ScheduleDispatcher } from "#channel/schedule.js";
 import { createSession } from "#channel/session.js";
 import { handleConnectionCallbackRequest } from "#execution/connections/callback-route.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import { createSessionStreamResponse } from "#eve-channel/request.js";
 import type { Runtime } from "#channel/types.js";
 import {
@@ -44,9 +44,9 @@ import { getRun, getWorld, start } from "#hosts/workflow/runtime/runtime.js";
 import { type SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { transcriptOf, type TranscriptData } from "#client/transcript.js";
 import { defaultEvents as defaultSlackEvents } from "#channels/slack/defaults.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { sessions } from "#public/server/index.js";
-import { defineDynamic, defineInstructions } from "#public/definitions/instructions.js";
+import { defineDynamic, defineInstructions } from "#definitions/authoring/instructions.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 const PREVIOUS_EVE_VERSION = "0.0.1";

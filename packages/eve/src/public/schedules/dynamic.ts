@@ -1,4 +1,4 @@
-export { schedules } from "#public/schedules/client.js";
+export { schedules } from "#schedules/client.js";
 export {
   defineDynamicSchedules,
   type DefinedDynamicSchedules,
@@ -32,10 +32,10 @@ export {
   type ScheduleScopeResolverResult,
   type ScheduleOperation,
   type ScheduleState,
-} from "#public/schedules/subscription.js";
+} from "#schedules/subscription.js";
 export type {
   ScheduleDelivery,
   ScheduleDeliveryTarget,
   ScheduleProviderContext,
-} from "#runtime/schedules/provider-types.js";
-export { byPrincipal } from "#public/schedules/scope.js";
+} from "#schedules/runtime/provider-types.js";
+export { byPrincipal } from "#schedules/scope.js";

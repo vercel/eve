@@ -17,7 +17,7 @@ import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import type {
   DockerSandboxEnvironmentOptions,
   DockerSandboxRuntimeOptions,
-} from "#public/sandbox/docker-sandbox.js";
+} from "#sandbox/contracts/docker-sandbox.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 

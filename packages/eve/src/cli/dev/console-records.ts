@@ -1,5 +1,5 @@
 import { format } from "node:util";
-import { setLogRecordSubscriber, type LogLevel } from "#internal/logging.js";
+import { setLogRecordSubscriber, type LogLevel } from "#context/logging.js";
 
 export const CONSOLE_RECORD_PREFIX = "\u001eeve-console:";
 

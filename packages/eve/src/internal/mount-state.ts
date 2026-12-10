@@ -1,1 +1,1 @@
-export { defineMountedState } from "#public/definitions/state.js";
+export { defineMountedState } from "#definitions/authoring/state.js";

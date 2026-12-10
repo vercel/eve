@@ -8,7 +8,7 @@ import type {
   AgentNodeSpec,
   AgentSandboxSpec,
   AgentSpec,
-} from "#agent-graph/spec.js";
+} from "#compiler/agent-graph/spec.js";
 import { projectDiscoverDiagnostic, type CompilerDiagnostic } from "#compiler/diagnostics.js";
 import { EXTENSION_COMPATIBILITY_MANIFEST_FILENAME } from "#compiler/extension-compatibility.js";
 import { createCompiledSubagentNodeId } from "#compiler/host-metadata.js";
@@ -38,15 +38,15 @@ import {
 } from "#discover/manifest.js";
 import { createDiskProjectSource } from "#discover/project-source.js";
 import { isDynamicSentinel } from "#dynamic/definition.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineInstructions } from "#public/definitions/instructions.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
-import { defineSkill } from "#public/definitions/skill.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
+import { defineSkill } from "#definitions/authoring/skill.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { readExtensionSourceRoot, readMountedExtensionConfig } from "#shared/extension-source.js";
 import { INSTRUCTIONS_BRAND } from "#shared/instructions-definition.js";
 import type { JsonObject } from "#shared/json.js";
-import { isSandboxEnvironment } from "#shared/sandbox-environment.js";
+import { isSandboxEnvironment } from "#context/sandbox-environment.js";
 import { SKILL_BRAND } from "#shared/skill-definition.js";
 
 export interface SpecExtraModule {

@@ -1,4 +1,4 @@
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { DefaultSandbox } from "#sandbox/providers.js";
 

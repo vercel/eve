@@ -1,6 +1,6 @@
 import type { AgentInfoResult } from "#client/index.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { clipVisible } from "#cli/ui/terminal-text.js";
+import { clipVisible } from "#setup/cli/terminal-text.js";
 import type { Theme } from "./theme.js";
 
 interface AgentHeaderInput {

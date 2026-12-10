@@ -235,7 +235,7 @@ test("Blob purge skips unknown index files and removes orphan markers while pres
   const { db, objects } = fixture();
   await db.observe(observation(1, { at: epoch }));
   await db.observe(observation(2, { at: epoch }));
-  const body = `${db.prefix}observations/${digest(observation(2).id)}.json`;
+  const body = `${db.prefix}observations/${digest(["batch", observation(2).id])}.json`;
   objects.values.delete(body);
   assert.equal((await db.observations(0, epoch + 1)).complete, false);
   const unknown = `${db.prefix}index/unknown.json`;
@@ -288,10 +288,10 @@ test("Blob paginated windows cap real samples and report truncation honestly", a
   for (let i = 0; i < 10001; i++) {
     const value = observation(i, { at: epoch - i }),
       expiresAt = epoch + DAY;
-    const index = `${db.prefix}index/2026-11-15/${epoch - i}_${expiresAt}_${digest(value.id)}.json`;
+    const index = `${db.prefix}index/2026-11-15/${epoch - i}_${expiresAt}_${digest(["batch", value.id])}.json`;
     objects.values.set(index, { text: "{}", etag: String(++objects.version) });
-    objects.values.set(`${db.prefix}observations/${digest(value.id)}.json`, {
-      text: JSON.stringify({ value, expiresAt, index }),
+    objects.values.set(`${db.prefix}observations/${digest(["batch", value.id])}.json`, {
+      text: JSON.stringify({ values: [value], expiresAt, index }),
       etag: String(++objects.version),
     });
   }
@@ -301,7 +301,7 @@ test("Blob paginated windows cap real samples and report truncation honestly", a
   assert.equal(result.values[0]!.at, epoch - 9999);
   assert.equal(result.values.at(-1)!.at, epoch);
   assert.deepEqual(result.reasons, [
-    `Turn telemetry read the newest 10000 of 10001 observations; those before ${new Date(epoch - 9999).toISOString()} were not read`,
+    `Turn telemetry read 10000 observations from the newest 10000 of 10001 stored objects; objects before ${new Date(epoch - 9999).toISOString()} were not read`,
   ]);
 });
 test("Blob adapter uses private origin reads and guarded writes/deletes, without hiding auth failures", async () => {
@@ -390,10 +390,11 @@ test("Blob purge tolerates individual read and delete failures without aborting 
   await db.observe(observation(1, { at: epoch }));
   await db.observe(observation(2, { at: epoch }));
   await db.observe(observation(3, { at: epoch }));
-  const obs1Path = `${db.prefix}observations/${digest(observation(1).id)}.json`;
-  const obs3Path = `${db.prefix}observations/${digest(observation(3).id)}.json`;
+  const obs1Path = `${db.prefix}observations/${digest(["batch", observation(1).id])}.json`;
+  const obs3Path = `${db.prefix}observations/${digest(["batch", observation(3).id])}.json`;
   const obs3Marker = [...objects.values.keys()].find(
-    (path) => path.includes("/index/") && path.endsWith(`_${digest(observation(3).id)}.json`),
+    (path) =>
+      path.includes("/index/") && path.endsWith(`_${digest(["batch", observation(3).id])}.json`),
   )!;
   objects.values.delete(obs3Marker);
   time(epoch + 8 * DAY);
@@ -448,8 +449,8 @@ test("Blob observations retries transient GET failures and degrades cleanly on p
   await db.observe(observation(1, { at: epoch }));
   await db.observe(observation(2, { at: epoch }));
   await db.observe(observation(3, { at: epoch }));
-  const obs2Path = `${db.prefix}observations/${digest(observation(2).id)}.json`;
-  const obs3Path = `${db.prefix}observations/${digest(observation(3).id)}.json`;
+  const obs2Path = `${db.prefix}observations/${digest(["batch", observation(2).id])}.json`;
+  const obs3Path = `${db.prefix}observations/${digest(["batch", observation(3).id])}.json`;
 
   const originalRead = objects.read.bind(objects);
   let transientFailures = 1;
@@ -478,7 +479,7 @@ test("Blob observations retries transient GET failures and degrades cleanly on p
   assert.equal(degraded.complete, false);
   assert.deepEqual(degraded.values, [observation(1, { at: epoch })]);
   assert.deepEqual(degraded.reasons, [
-    "Turn telemetry could not read 2 of 3 observations: 1× BlobServiceRateLimited, 1× unmatched body",
+    "Turn telemetry could not read 2 of 3 stored objects: 1× BlobServiceRateLimited, 1× unmatched body",
   ]);
   assert.equal(warn.mock.callCount(), 1);
   assert.ok(!JSON.stringify(warn.mock.calls[0]!.arguments).includes("Persistent GET failure"));
@@ -494,4 +495,55 @@ test("the Blob ledger creates one pseudonymization key on first use and keeps it
   assert.equal(await db.secret(), first);
   objects.values.set(`${db.prefix}secret.json`, { text: '{"version":2}', etag: "corrupt" });
   await assert.rejects(db.secret(), /corrupt self-improvement pseudonymization key/);
+});
+
+test("Blob batches a flush into one object and one marker per hour", async () => {
+  const { db, objects } = fixture();
+  const hour = 3600000;
+  const values = [
+    observation(1, { at: epoch }),
+    observation(2, { at: epoch + 1000 }),
+    observation(3, { at: epoch + hour }),
+  ];
+  await db.observeMany(values);
+  const bodies = [...objects.values.keys()].filter((path) => path.includes("/observations/"));
+  const markers = [...objects.values.keys()].filter((path) => path.includes("/index/"));
+  assert.equal(bodies.length, 2);
+  assert.equal(markers.length, 2);
+  await db.observeMany(values);
+  assert.equal(objects.values.size, 4, "a retried flush rewrites nothing");
+  await db.observe(observation(4, { at: epoch + 2000 }));
+  const result = await db.observations(epoch, epoch + 2 * hour);
+  assert.equal(result.complete, true);
+  assert.deepEqual(
+    result.values.map((value) => value.id),
+    [values[0]!.id, values[1]!.id, observation(4).id, values[2]!.id],
+  );
+  assert.deepEqual(
+    (await db.observations(epoch + 500, epoch + hour)).values.map((value) => value.id),
+    [values[1]!.id, observation(4).id],
+    "a batch that starts before the window still contributes its in-window values",
+  );
+  assert.equal(await db.purge(), 0);
+  assert.equal(objects.values.size, 6, "purge keeps live batches and their markers");
+});
+
+test("Blob observations name single-observation objects from before batching", async () => {
+  const { db, objects } = fixture();
+  await db.observe(observation(1, { at: epoch }));
+  const value = observation(2, { at: epoch + 1 }),
+    expiresAt = epoch + DAY;
+  const index = `${db.prefix}index/${new Date(epoch).toISOString().slice(0, 10)}/${epoch + 1}_${expiresAt}_${digest(value.id)}.json`;
+  objects.values.set(index, { text: "{}", etag: String(++objects.version) });
+  objects.values.set(`${db.prefix}observations/${digest(value.id)}.json`, {
+    text: JSON.stringify({ value, expiresAt, index }),
+    etag: String(++objects.version),
+  });
+  const warn = mock.method(console, "warn", () => {});
+  const result = await db.observations(epoch, epoch + 2);
+  warn.mock.restore();
+  assert.deepEqual(result.values, [observation(1, { at: epoch })]);
+  assert.deepEqual(result.reasons, [
+    "Turn telemetry could not read 1 of 2 stored objects: 1× single-observation object from before batching",
+  ]);
 });

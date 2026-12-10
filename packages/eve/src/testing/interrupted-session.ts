@@ -16,11 +16,11 @@ import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
 import type { StepAttempt } from "#testing/workflow-emulator/step-attempts.js";
 import type { StepFaults } from "#testing/workflow-emulator/step-faults.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { deployServiceBody, deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineHook } from "#public/definitions/hook.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook } from "#definitions/authoring/hook.js";
 import { workflow } from "#public/tools/workflow.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool, type ToolContext } from "#tools/definition.js";
@@ -150,8 +150,7 @@ export async function withInterruptedSession(
   const continuationToken = `http:${name}`;
   const events: SessionStreamEvent[] = [];
   await runtime.run(async () => {
-    const run = await startTestSession(
-      "in-process",
+    const run = await startInProcessTestSession(
       {
         input: { message: "Help Alice with her account." },
         kind: "initial",

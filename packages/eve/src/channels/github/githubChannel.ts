@@ -1,12 +1,12 @@
-import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";
+import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
 import type { ChannelOnEvent, ChannelOnSubscribe } from "#shared/channel-subscriptions.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
-import type { ChannelContinuationOps } from "#public/definitions/channel.js";
+import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
 
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import {
   emitGitHubWebhook,
   githubEventDefinitions,
@@ -60,7 +60,7 @@ import {
 } from "#channels/github/state.js";
 import type { GitHubPullRequestContextConfig } from "#channels/github/pr-context.js";
 import { verifyGitHubRequest } from "#channels/github/verify.js";
-import { defineChannel, POST, type Channel } from "#public/definitions/channel.js";
+import { defineChannel, POST, type Channel } from "#definitions/authoring/channel.js";
 import { readNonEmptyString } from "#shared/guards.js";
 
 const log = createLogger("github.channel");

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { normalizeSubagentConfig } from "#compiler/normalize-subagent.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineRemoteAgent } from "#public/definitions/remote-agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
 
 describe("normalizeSubagentConfig", () => {
   it("normalizes a local agent definition as a subagent", () => {

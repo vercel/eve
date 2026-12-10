@@ -5,7 +5,7 @@ import {
 } from "#sandbox/runtime/connection-disposal.js";
 import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { Readable } from "node:stream";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,9 +25,9 @@ import { createSandboxEnvironmentHarness } from "#testing/sandbox-provider-harne
 import { RetryableError } from "#public/workflow/index.js";
 import { defineSandboxProvider } from "#public/sandbox/provider.js";
 import type { VercelSandboxSession } from "#public/sandbox/vercel.js";
-import type { VercelSandboxRuntimeOptions } from "#public/sandbox/vercel-sandbox.js";
+import type { VercelSandboxRuntimeOptions } from "#sandbox/contracts/vercel-sandbox.js";
 import { VercelSandbox } from "#sandbox/providers/vercel.js";
-import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
+import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 
 vi.mock("#runtime/sandbox/prepared-artifacts.js", () => ({
@@ -2808,6 +2808,88 @@ describe("createVercelSandbox", () => {
         expect(error).not.toBeInstanceOf(RetryableError);
         expect((error as Error).cause).toBe(failure);
       }
+    });
+
+    it("retries short Vercel vCPU ramp 429 hints inline and succeeds when capacity frees up", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-04-20T12:00:00.000Z"));
+      const sandbox = createMockSandbox({ name: "session-key" });
+      const vcpuRampError = Object.assign(
+        new Error(
+          "Status code 429 is not ok: Sandbox vCPU allocation limit exceeded; Requested: 2 vCPUs; Available now: 1 vCPU; Retry: wait about 1 second before retrying this same request",
+        ),
+        { response: new Response(null, { status: 429 }) },
+      );
+      const create = vi.fn().mockRejectedValueOnce(vcpuRampError).mockResolvedValueOnce(sandbox);
+      const get = vi.fn().mockResolvedValue(null);
+      const provider = providerWith({ create, get });
+
+      const pending = provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        prepared: { snapshotId: "prepared-snapshot" },
+        sandboxName: "session-key",
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(pending).resolves.toBeDefined();
+      expect(create).toHaveBeenCalledTimes(2);
+    });
+
+    it("escalates short 429 hints to RetryableError once inline retries are exhausted", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-04-20T12:00:00.000Z"));
+      const vcpuRampError = Object.assign(
+        new Error(
+          "Status code 429 is not ok: Sandbox vCPU allocation limit exceeded; Retry: wait about 1 second before retrying this same request",
+        ),
+        { response: new Response(null, { status: 429 }) },
+      );
+      const create = vi.fn().mockRejectedValue(vcpuRampError);
+      const get = vi.fn().mockResolvedValue(null);
+      const provider = providerWith({ create, get });
+
+      const caughtPromise = provider
+        .openSession({
+          appRoot: "/tmp/test-app-root",
+          prepared: { snapshotId: "prepared-snapshot" },
+          sandboxName: "session-key",
+        })
+        .catch((caught: unknown) => caught);
+      await vi.advanceTimersByTimeAsync(20_000);
+      const error = await caughtPromise;
+
+      expect(create).toHaveBeenCalledTimes(4);
+      expect(error).toBeInstanceOf(RetryableError);
+      expect((error as RetryableError).retryAfter).toBeInstanceOf(Date);
+    });
+
+    it("aborts inline 429 retry immediately when the caller signal aborts", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-04-20T12:00:00.000Z"));
+      const vcpuRampError = Object.assign(
+        new Error(
+          "Status code 429 is not ok: Sandbox vCPU allocation limit exceeded; Retry: wait about 2 seconds before retrying this same request",
+        ),
+        { response: new Response(null, { status: 429 }) },
+      );
+      const get = vi.fn().mockRejectedValue(vcpuRampError);
+      const provider = providerWith({ get });
+      const controller = new AbortController();
+
+      const caughtPromise = provider
+        .idleSession({
+          appRoot: "/tmp/test-app-root",
+          sandboxName: "session-key",
+          signal: controller.signal,
+          state: { sandboxName: "session-key", version: 3 },
+        })
+        .catch((caught: unknown) => caught);
+      await vi.advanceTimersByTimeAsync(100);
+      controller.abort(new Error("caller cancelled"));
+      const error = await caughtPromise;
+
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe("caller cancelled");
     });
   });
 });

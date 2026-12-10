@@ -7,7 +7,6 @@ import type {
 } from "#shared/runtime-action-types.js";
 import { SKILL_ENTRY_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { skillTarget } from "#shared/action-request-name.js";
-import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import {
   findBlockingWorkflowToolRun,
@@ -162,28 +161,8 @@ export function createRuntimeActionRequestFromToolCall(input: {
   return definition?.workflowId === undefined ? action : markRuntimeWorkflowToolAction(action);
 }
 
-export function resolveToolCallInputObject(
-  value: unknown,
-  context: { readonly callId: string; readonly toolName: string },
-): JsonObject {
-  if (value === undefined || value === null) {
-    return {};
-  }
-
-  if (typeof value === "string" && value.trim() === "") {
-    return {};
-  }
-
-  try {
-    return parseJsonObject(typeof value === "string" ? JSON.parse(value) : value);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new TypeError(
-      `Failed to parse tool-call arguments for "${context.toolName}" (${context.callId}): ${detail}`,
-      { cause: error },
-    );
-  }
-}
+import { resolveToolCallInputObject } from "#shared/tool-call-input.js";
+export { resolveToolCallInputObject };
 
 async function projectToolResultOutput(
   result: Extract<RuntimeActionResult, { kind: "tool-result" }>,

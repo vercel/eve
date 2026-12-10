@@ -1,5 +1,6 @@
 import { pendingSessionEnd } from "#definitions/continuation.js";
 import { EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { readSerializedSessionSchedule, turnCapabilities } from "#context/session-schedule.js";
 import { formatEarlierRemoteCallerInputError } from "#protocol/remote-agent-protocol.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 
@@ -12,7 +13,7 @@ import type {
 } from "#execution/coordination-dispatch-shared.js";
 import type { WithSessionStateDelta } from "#execution/session/state-delta.js";
 import type { SessionInputQueue } from "#execution/session/input-queue.js";
-import { taskToolResult, type TaskToolCall } from "#execution/tasks/calls.js";
+import { taskToolResult, type TaskToolCall } from "#protocol/task-calls.js";
 import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { resolveTurnPrincipal } from "#execution/session/principal.js";
 import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
@@ -302,7 +303,10 @@ export class SessionExecution {
     if (
       paused.on === "interaction" &&
       paused.requestIds.length > 0 &&
-      this.input.capabilities?.requestInput !== true &&
+      turnCapabilities(
+        this.input.capabilities,
+        readSerializedSessionSchedule(this.input.cursor.serializedContext),
+      )?.requestInput !== true &&
       !hasDelegatedCallerContext(this.input.cursor.serializedContext)
     ) {
       throw new Error(NO_INPUT_CAPABILITY_ERROR_MESSAGE);

@@ -7,9 +7,9 @@ import { createAgent } from "#embed/create-agent.js";
 import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
-import { defineRemoteAgent } from "#public/definitions/remote-agent.js";
-import { defineParentSandbox } from "#public/definitions/sandbox.js";
-import { defineSkill } from "#public/definitions/skill.js";
+import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
+import { defineParentSandbox } from "#definitions/authoring/sandbox.js";
+import { defineSkill } from "#definitions/authoring/skill.js";
 import { defineTool, defineWorkflowTool } from "#public/tools/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 

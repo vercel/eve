@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { collectComments } from "./comment-policy.mjs";
 import { createSourceFileCache, createTsProgram, ts } from "./guard-ast.mjs";
@@ -26,6 +27,7 @@ import {
   checkRule71,
   checkRule73,
   checkWorkflowBoundary,
+  WORKFLOW_ENTRY_CALLERS,
 } from "./guard-syntax-rules.mjs";
 
 const makeFile = (posix, content) =>
@@ -418,11 +420,18 @@ test("rules 74–79 reject upward and cross-domain imports without changing test
     ["protocol/example.ts", 'import type { T } from "#channel/types.js";', 74],
     ["protocol/example.ts", 'export * from "../internal/feature.js";', 74],
     ["protocol/example.ts", 'import("#execution/host.js");', 74],
+    ["client/example.ts", 'import("#channel/session.js");', 75],
     ["client/example.ts", 'export * from "../internal/feature.js";', 75],
     ["client/example.ts", 'import("#execution/host.js");', 75],
     ["client/example.ts", 'type T = import("#cli/types.js").T;', 75],
     ["shared/example.ts", 'export * from "#public/index.js";', 76],
+    ["shared/example.ts", 'import { x } from "#internal/feature.js";', 76],
+    ["shared/example.ts", 'import { x } from "#context/container.js";', 76],
+    ["shared/example.ts", 'import { x } from "#protocol/routes.js";', undefined],
+    ["shared/example.ts", 'import type { T } from "#context/session-context.js";', undefined],
     ["internal/example.ts", 'import("../cli/dev/env.js");', 77],
+    ["setup/example.ts", 'import("#cli/dev/env.js");', 77],
+    ["evals/example.ts", 'import("#cli/dev/env.js");', 77],
     ["testing/example.ts", 'import("#cli/dev/env.js");', undefined],
     ["execution/example.ts", 'import("../testing/fixture.js");', 79],
     ["testing/example.ts", 'import("#testing/fixture.js");', undefined],
@@ -430,13 +439,23 @@ test("rules 74–79 reject upward and cross-domain imports without changing test
     ["execution/example.ts", 'import("#computer-use/commands.js");', 78],
     ["internal/git.ts", 'export * from "#extensions/git/extension/lib/tooling.js";', undefined],
     ["internal/git.ts", 'export * from "#extensions/new-extension/index.js";', 78],
-    ["client/example.ts", 'import("#evals/cli/eval.js");', 78],
-    ["cli/run.ts", 'import("#evals/cli/eval.js");', undefined],
-    ["evals/cli/eval.ts", 'import("#evals/mock.js");', undefined],
+    ["client/example.ts", 'import("#evals/runner/run-evals.js");', 78],
+    ["cli/run.ts", 'import("#evals/runner/run-evals.js");', undefined],
+    ["evals/cli/eval-client.ts", 'import("#evals/mock.js");', undefined],
     ["execution/example.ts", 'import("#self-modification/setup.js");', 78],
     ["setup/example.ts", 'import("#self-modification/setup.js");', undefined],
     ["client/example.test.ts", 'import("#internal/example.js");', undefined],
     ["client/example.ts", 'const template = `import("#internal/example.js");`;', undefined],
+    ["harness/example.ts", 'import { x } from "#execution/host.js";', 83],
+    ["harness/example.ts", 'import { x } from "#internal/helper.js";', 83],
+    ["harness/example.ts", 'import { x } from "#runtime/registry.js";', 83],
+    ["harness/example.ts", 'import { x } from "#hosts/local/runtime.js";', 83],
+    ["harness/example.ts", 'import type { T } from "#execution/core-host.js";', undefined],
+    ["hosts/workflow/example.ts", 'import("#hosts/local/workflow-shim.js");', 84],
+    ["hosts/workflow/example.ts", 'import("#hosts/fenced/storage.js");', 84],
+    ["hosts/fenced/example.ts", 'import("#hosts/workflow/runtime.js");', 84],
+    ["hosts/fenced/example.ts", 'import("#hosts/local/runtime.js");', 84],
+    ["hosts/fenced/example.ts", 'import("#embed/core-agent.js");', 84],
   ];
   for (const [file, code, expected] of cases) {
     const violations = [];
@@ -485,11 +504,23 @@ test("rules 81–82 keep built-in adapters out of runtime and public entries thi
   const cases = [
     ["hosts/workflow/test-runtime.ts", 'import("../../channels/slack/index.js");', 81],
     ["embed/client.ts", 'export * from "eve/channels/slack";', 81],
+    ["channel/surface.ts", 'import("#channels/reply.js");', 81],
+    ["internal/example.ts", 'import("#channels/auth.js");', 81],
+    [
+      "public/experimental/channels/github.ts",
+      'export * from "#channels/github/subscriptions.js";',
+      undefined,
+    ],
     ["execution/runtime.ts", 'import("#channel/adapter.js");', undefined],
     ["public/channels/slack/index.ts", 'export * from "#channels/slack/index.js";', undefined],
     ["public/channels/index.ts", 'export type { Adapter } from "#channel/adapter.js";', undefined],
     ["public/channels/index.ts", "export const implementedHere = () => true;", 82],
     ["public/channels/index.ts", 'export * from "#internal/channel.js";', 82],
+    ["public/memory/index.ts", "export const implementedHere = () => true;", 82],
+    ["public/memory/index.ts", 'export * from "#memory/index.js";', undefined],
+    ["runtime/example.ts", 'import("#public/memory/index.js");', 82],
+    ["sandbox/providers/docker.ts", 'import("#public/sandbox/provider.js");', undefined],
+    ["tools/provided/sleep.ts", 'import("#public/tools/index.js");', undefined],
     ["react/index.ts", 'export * from "#client/frameworks/react/index.js";', undefined],
     ["react/index.ts", 'export * from "#client/frameworks/vue/index.js";', 82],
   ];
@@ -502,4 +533,33 @@ test("rules 81–82 keep built-in adapters out of runtime and public entries thi
       `${file}: ${code}`,
     );
   }
+});
+
+test("guard allowlists and baselines reference only existing source files", () => {
+  const repoRoot = resolve(fileURLToPath(import.meta.url), "../..");
+  const eveSrc = join(repoRoot, "packages/eve/src");
+  const missing = [];
+
+  for (const [caller, targets] of WORKFLOW_ENTRY_CALLERS.entries()) {
+    if (!existsSync(join(eveSrc, caller))) missing.push(`WORKFLOW_ENTRY_CALLERS caller: ${caller}`);
+    for (const target of targets) {
+      const targetPath = join(eveSrc, "hosts/workflow", target.replace(/\.js$/, ".ts"));
+      if (!existsSync(targetPath)) {
+        missing.push(`WORKFLOW_ENTRY_CALLERS target: hosts/workflow/${target}`);
+      }
+    }
+  }
+
+  const baseline = JSON.parse(
+    readFileSync(join(repoRoot, "scripts/guard-invariants-baseline.json"), "utf8"),
+  );
+  for (const [key, value] of Object.entries(baseline)) {
+    if (key.startsWith("_")) continue;
+    const paths = Array.isArray(value) ? value : Object.keys(value);
+    for (const rel of paths) {
+      if (!existsSync(join(repoRoot, rel))) missing.push(`${key}: ${rel}`);
+    }
+  }
+
+  assert.deepEqual(missing, []);
 });

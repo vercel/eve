@@ -15,7 +15,7 @@ import { registerDynamicDefinitionSource } from "#internal/authored-definition/s
 import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import { workflowIdForHandling } from "#runtime/subagents/workflow-reference.js";
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
-import { assertNoOwnTaskIdInput } from "#shared/authored-guards.js";
+import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#shared/grammar.js";
 import type { JsonObject } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";

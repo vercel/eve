@@ -8,7 +8,7 @@ import { surfaceEvents } from "#channel/surface.js";
 import { renderTextInteraction } from "#channel/resolve-text.js";
 import type { SessionAuthContext } from "#channel/types.js";
 
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { GitHubApiOptions } from "#channels/github/api.js";
 import type { GitHubBotNameResolver, GitHubChannelCredentials } from "#channels/github/auth.js";
 import { checkoutGitHubRepository } from "#channels/github/checkout.js";
@@ -21,7 +21,7 @@ import type {
   GitHubProgressConfig,
 } from "#channels/github/githubChannel.js";
 import { splitGitHubCommentBody } from "#channels/github/limits.js";
-import type { SessionContext } from "#public/definitions/callback-context.js";
+import type { SessionContext } from "#definitions/authoring/callback-context.js";
 import type { RuntimeSandboxSession } from "#shared/sandbox-session.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import { startsReplyTurn } from "#channel/reply-turn.js";

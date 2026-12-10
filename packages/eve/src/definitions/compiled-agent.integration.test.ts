@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 
 import { defineDynamic } from "#dynamic/definition.js";
 import { createAgent } from "#embed/create-agent.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { defineInstructions } from "#public/definitions/instructions.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineMemory } from "#public/memory/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { defineTool } from "#tools/definition.js";

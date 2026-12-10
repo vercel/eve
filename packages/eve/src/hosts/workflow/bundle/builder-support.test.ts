@@ -20,7 +20,7 @@ describe("createWorkflowNodeBuiltinGuardPlugin", () => {
   });
 
   it("passes through non-builtin specifiers", () => {
-    expect(resolve("#internal/logging.js")).toBeUndefined();
+    expect(resolve("#context/logging.js")).toBeUndefined();
     expect(resolve("./sibling.js")).toBeUndefined();
     expect(resolve("eve")).toBeUndefined();
   });

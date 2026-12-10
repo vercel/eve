@@ -27,7 +27,7 @@ vi.mock("#compiled/@vercel/oidc/index.js", () => ({
   getVercelOidcToken: mocks.getVercelOidcToken,
 }));
 
-vi.mock("#public/models/openai/chatgpt/token-broker.js", () => ({
+vi.mock("#models/openai/chatgpt/token-broker.js", () => ({
   getDefaultCodexTokenBroker: () => ({ refreshState: mocks.refreshChatGptState }),
 }));
 

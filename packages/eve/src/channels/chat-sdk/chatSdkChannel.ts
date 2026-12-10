@@ -1,6 +1,6 @@
 import { startsReplyTurn } from "#channel/reply-turn.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
-import { failureNotice } from "#channels/reply.js";
+import { failureNotice } from "#channel/reply.js";
 import { callLabel, showsActivity } from "#protocol/session-projection/ui-selectors.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import { type PromptQueueState, promptQueue } from "#channel/prompt-queue.js";
@@ -22,7 +22,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { EveAttachmentError } from "#internal/attachments/errors.js";
 import { assertWithinLimit } from "#internal/attachments/limited-read.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { RequestSettlement } from "#channel/interaction-prompts.js";
 import type { FetchFileResult } from "#shared/channel-definition.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
@@ -39,7 +39,7 @@ import { Chat, Message, ThreadImpl } from "#compiled/chat/index.js";
 import { chatSdkSignIns } from "#channels/chat-sdk/authorization.js";
 import { requestSettlementOf } from "#channel/interaction-prompts.js";
 import { settleSignIn, showSignIn } from "#channel/sign-in.js";
-import { parseChatSdkFileRef } from "#channels/chat-sdk/attachment-refs.js";
+import { parseChatSdkFileRef } from "#internal/attachments/chat-sdk-file-ref.js";
 import {
   decodeInputAction,
   renderInteractions,
@@ -61,7 +61,7 @@ import {
   type ChannelContinuationOps,
   type RouteHandlerArgs,
   type Delivery,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import { chatSdkInstrumentation } from "#channels/chat-sdk/audience.js";
 
 const log = createLogger("chat-sdk.channel");

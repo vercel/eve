@@ -8,8 +8,7 @@ import { callSettledFrom, callStarted } from "#harness/call-facts.js";
 import { approvedClearance } from "#harness/clearance.js";
 import { deliveryApplied, defined, fact } from "#harness/facts.js";
 import type { Relay, WorkflowAskRoute } from "#harness/hitl/relays.js";
-import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
-import { waitingSignIn, type CallsBack } from "#execution/hitl/sign-in-callbacks.js";
+import { signInAttemptKey, waitingSignIn, type CallsBack } from "#harness/hitl/sign-ins.js";
 import {
   interactionSettled,
   responseAdmitted,
@@ -33,9 +32,13 @@ import type {
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { Answer } from "#shared/input.js";
 import type { JsonValue } from "#shared/json.js";
-import { transition, type Transition } from "./commit.js";
-import type { ApprovalAsk, Batch, TurnState } from "./state.js";
-import { batchApprovalAsks, setWorkPhase, type ToolResultPart } from "./suspended-steps.js";
+import { transition, type Transition } from "#harness/session-machine/commit.js";
+import type { ApprovalAsk, Batch, TurnState } from "#harness/session-machine/state.js";
+import {
+  batchApprovalAsks,
+  setWorkPhase,
+  type ToolResultPart,
+} from "#harness/session-machine/suspended-steps.js";
 import {
   commitBatches,
   orphanedChildBatches,
@@ -43,8 +46,8 @@ import {
   unchanged,
   withdrawInteraction,
   type ContinuationTransitionHooks,
-} from "./transitions.js";
-import type { SessionView } from "./view.js";
+} from "#harness/session-machine/transitions.js";
+import type { SessionView } from "#harness/session-machine/view.js";
 
 const FORWARDED_SHARE = /^(.+)_forwarded_\d+$/;
 
@@ -57,6 +60,7 @@ export function forwardedFrom(deliveryId: string): string {
 }
 
 export type TaskCancelReason =
+  | "deployment-handoff"
   | "superseded-by-message"
   | "task-cancel"
   | "turn-cancelled"

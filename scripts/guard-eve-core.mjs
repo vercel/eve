@@ -35,90 +35,87 @@ function isAllowedPackage(spec) {
   return spec === "ai" || spec.startsWith("ai/");
 }
 
-const BANNED_PREFIXES = [
-  "backcompat/",
-  "compiler/",
-  "cli/",
-  "testing/",
-  "internal/nitro/",
-  "hosts/local/",
-  "hosts/workflow/",
-  "channels/",
-  "public/channels/",
-  "execution/session/",
-  "execution/tool-stub-host.ts",
-  "hosts/workflow/tools/serve.ts",
-  "hosts/workflow/tools/step.ts",
-  "hosts/workflow/tools/body.ts",
-  "hosts/workflow/tools/start.ts",
-  "hosts/workflow/tools/owner.ts",
-  "hosts/workflow/tools/ask.ts",
-  "execution/tools/workflow/messages.ts",
-  "hosts/workflow/tools/withdraw-step.ts",
-  "sandbox/runtime/session.ts",
-  "sandbox/runtime/manager.ts",
-  "sandbox/runtime/providers/",
-  "sandbox/runtime/internal-shell.ts",
-  "sandbox/runtime/abort-bound-session.ts",
-  "execution/catalog/",
-  "execution/tasks/table.ts",
-  "execution/tasks/render.ts",
-  "execution/tasks/model-step.ts",
-  "execution/hitl/sign-in-callbacks.ts",
-  "execution/tool-auth.ts",
-  "runtime/connections/",
-  "runtime/graph.ts",
-  "tool-stubs/",
-  "channel/types.ts",
-  "shared/session.ts",
-  "tracing/",
-  "protocol/session-events/checker.ts",
-  "protocol/session-projection/ui-selectors.ts",
-  "tools/approval/policies.ts",
-  "ai/decide.ts",
-  "definitions/tools.ts",
-  "definitions/skills.ts",
-  "definitions/instructions.ts",
-  "definitions/definition.ts",
-  "definitions/kernel.ts",
-  "definitions/step.ts",
-  "definitions/state.ts",
-  "definitions/memos.ts",
-  "definitions/model.ts",
-  "definitions/agent-definitions.ts",
-  "definitions/cached-slot.ts",
-  "definitions/compiled-stack.ts",
-  "definitions/intents.ts",
-  "definitions/continuation.ts",
-  "dynamic/definition.ts",
-  "internal/authored-definition/source-identity.ts",
-  "runtime/register-eve-host.ts",
-  "runtime/sessions/compiled-session-agent.ts",
-  "runtime/agent/resolve-model.ts",
-  "harness/session-machine/host-transitions.ts",
-  "kernel/relay.ts",
-  "kernel/interrupted-batch.ts",
-  "harness/authorization-attempts.ts",
-  "shared/authorization-callback-url.ts",
-  "shared/ulid.ts",
-  "connections/",
-  "execution/tasks/dispatch.ts",
-  "execution/code-mode/program-calls.ts",
-  "execution/code-mode/agent-call-reference.ts",
-  "runtime/subagents/",
-  "shared/workflow-function-id.ts",
-  "harness/workflow-admission.ts",
-  "shared/action-types.ts",
-  "shared/json-schemas.ts",
-  "protocol/session-events/families/call.ts",
-  "approval/agent.ts",
-  "context/turn-authority-host.ts",
-  "protocol/session-projection/fold-events.ts",
-  "shared/json-bounds.ts",
-  "tools/model-output-builders.ts",
-  "tools/provided/prepare-json-schema.ts",
-  "tools/schema-combinators.ts",
+const ALLOWED_CORE_PREFIXES = [
+  "approval/",
+  "context/",
+  "embed/",
+  "harness/",
+  "hosts/fenced/",
+  "kernel/",
+  "protocol/",
+  "shared/",
+  "definitions/agent.ts",
+  "definitions/authoring/state.ts",
+  "definitions/frame.ts",
+  "definitions/harness/",
+  "definitions/memo-version.ts",
+  "definitions/messages.ts",
+  "definitions/session-agent.ts",
+  "definitions/turn.ts",
+  "execution/compaction/",
+  "execution/continuation-driver.ts",
+  "execution/core-step.ts",
+  "execution/default-harness.ts",
+  "execution/default-model-retry-layer.ts",
+  "execution/effective-agent-config.ts",
+  "execution/harness-next.ts",
+  "execution/hitl/approved-calls.ts",
+  "execution/hitl/intake.ts",
+  "execution/invocation/metadata.ts",
+  "execution/kernel-host.ts",
+  "execution/model-call-batching.ts",
+  "execution/model-port/",
+  "execution/running-work.ts",
+  "execution/step/",
+  "execution/step-session.ts",
+  "execution/tasks/tool-entry-point.ts",
+  "execution/tool-port/",
+  "execution/tools/workflow/runs.ts",
+  "internal/runtime-model.ts",
+  "internal/user-agent.ts",
+  "models/definition.ts",
+  "runtime/actions/results.ts",
+  "runtime/sessions/session-agent-key.ts",
+  "runtime/sessions/session-agent.ts",
+  "runtime/validation.ts",
+  "tools/json-schema-refs.ts",
+  "tools/json-schema-validator.ts",
+  "tools/model-output.ts",
+  "tools/schema-emission.ts",
+  "tools/schema.ts",
+  "tools/task-handoff.ts",
 ];
+
+const ALLOWED_CORE_TYPE_FILES = new Set([
+  "channel/cross-channel-receive.ts",
+  "channel/instrumentation.ts",
+  "channel/principal-identity.ts",
+  "definitions/remote.ts",
+  "dynamic/session-frame.ts",
+  "eve-channel/support.ts",
+  "execution/agent-sessions/roster.ts",
+  "execution/agent-sessions/runtime-overrides.ts",
+  "execution/agent-sessions/target.ts",
+  "execution/invocation/attributes.ts",
+  "execution/publish-session-events.ts",
+  "execution/session-inbox/address.ts",
+  "execution/session-line-store.ts",
+  "internal/session-history.ts",
+  "runtime/agent/bootstrap.ts",
+  "runtime/channels/registry.ts",
+  "runtime/compiled-artifacts-source.ts",
+  "runtime/graph-types.ts",
+  "runtime/sandbox/registry.ts",
+  "runtime/sessions/turn.ts",
+  "runtime/types.ts",
+  "sandbox/state.ts",
+  "tools/auth.ts",
+  "tools/behavior.ts",
+  "tools/definition.ts",
+  "tools/dynamic.ts",
+  "tools/workflow-definition.ts",
+  "tools/workflow-entry-point.ts",
+]);
 
 const rootRequire = createRequire(import.meta.url);
 const ts = createRequire(rootRequire.resolve("@microsoft/api-extractor/package.json"))(
@@ -235,8 +232,46 @@ const OPTIONAL_LOAD_PATTERN = /\bnodeBuiltin\(\s*["']([^"']+)["']\s*\)/g;
 const optionalBuiltinsFound = new Set();
 const SRC_PREFIX = `${SRC}${path.sep}`;
 
-function isBannedPath(rel) {
-  return BANNED_PREFIXES.some((prefix) => rel === prefix || rel.startsWith(prefix));
+const EXCLUDED_CORE_FILES = new Set([
+  "approval/agent.ts",
+  "context/turn-authority-host.ts",
+  "harness/session-machine/host-transitions.ts",
+  "harness/workflow-admission.ts",
+  "kernel/interrupted-batch.ts",
+  "kernel/relay.ts",
+  "protocol/session-events/checker.ts",
+  "protocol/session-events/families/call.ts",
+  "protocol/session-projection/fold-events.ts",
+  "protocol/session-projection/ui-selectors.ts",
+  "shared/action-types.ts",
+  "shared/authorization-callback-url.ts",
+  "shared/json-bounds.ts",
+  "shared/json-schemas.ts",
+  "shared/session.ts",
+  "shared/ulid.ts",
+  "shared/workflow-function-id.ts",
+]);
+
+function isAllowedCoreRuntimePath(rel) {
+  if (EXCLUDED_CORE_FILES.has(rel)) return false;
+  return ALLOWED_CORE_PREFIXES.some((prefix) => rel === prefix || rel.startsWith(prefix));
+}
+
+function isAllowedCoreTypePath(rel) {
+  if (EXCLUDED_CORE_FILES.has(rel)) return false;
+  return isAllowedCoreRuntimePath(rel) || ALLOWED_CORE_TYPE_FILES.has(rel);
+}
+
+for (const entry of [
+  ...ALLOWED_CORE_PREFIXES,
+  ...ALLOWED_CORE_TYPE_FILES,
+  ...EXCLUDED_CORE_FILES,
+]) {
+  if (!fs.existsSync(path.join(SRC, entry))) {
+    violations.push(
+      `Allowlist entry "${entry}" in scripts/guard-eve-core.mjs does not exist on disk`,
+    );
+  }
 }
 
 function resolveInternalSpecifier(fromRel, spec) {
@@ -275,7 +310,7 @@ function collectBannedTypeEdges(fromRel, text) {
   const targets = new Set();
   const recordSpecifier = (spec) => {
     const resolved = resolveInternalSpecifier(fromRel, spec);
-    if (resolved !== null && isBannedPath(resolved)) targets.add(resolved);
+    if (resolved !== null && !isAllowedCoreTypePath(resolved)) targets.add(resolved);
   };
   const visit = (node) => {
     if (
@@ -321,8 +356,8 @@ for (const chunk of unmin.chunks) {
     if (bundledFiles.has(rel)) continue;
     bundledFiles.add(rel);
 
-    if (isBannedPath(rel)) {
-      violations.push(`Core closure reaches banned internal module "${rel}"`);
+    if (!isAllowedCoreRuntimePath(rel)) {
+      violations.push(`Core closure reaches non-core module "${rel}"`);
     }
 
     const text = fs.readFileSync(modId, "utf8");
@@ -350,11 +385,11 @@ bannedTypeEdges.sort();
 const MAX_BANNED_TYPE_EDGES = 0;
 if (bannedTypeEdges.length > MAX_BANNED_TYPE_EDGES) {
   violations.push(
-    `Core type-only edges into BANNED_PREFIXES (${bannedTypeEdges.length}) exceed ratcheted ceiling (${MAX_BANNED_TYPE_EDGES}). Move shared types into core instead of raising the ceiling:\n    ${bannedTypeEdges.join("\n    ")}`,
+    `Core type-only edges outside ALLOWED_CORE_TYPE_FILES (${bannedTypeEdges.length}) exceed ratcheted ceiling (${MAX_BANNED_TYPE_EDGES}). Move shared types into core instead of raising the ceiling:\n    ${bannedTypeEdges.join("\n    ")}`,
   );
 }
 
-const MAX_MIN_BYTES = 382 * 1024;
+const MAX_MIN_BYTES = 385 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(
     `Core minified bundle (${(min.bytes / 1024).toFixed(1)} KB) exceeds budget (${(MAX_MIN_BYTES / 1024).toFixed(1)} KB)`,

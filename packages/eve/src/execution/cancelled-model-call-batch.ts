@@ -1,5 +1,5 @@
 import { contextStorage, type ContextContainer } from "#context/container.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { ChannelInstrumentationKey, SandboxKey } from "#context/keys.js";
 import { copySerializedTurnAuthority } from "#context/turn-authority-host.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
@@ -13,7 +13,7 @@ import type { HarnessSession, HarnessStepInput, StepResult } from "#harness/type
 import { appliedSession, saveSessionProjection } from "#harness/session-machine/current.js";
 import { takeDeferredMessage } from "#harness/hitl/index.js";
 import { preserveSerializedInstrumentationState } from "#instrumentation/state.js";
-import { preserveSerializedAgentTraceState } from "#tracing/eve/agent-trace-context-store.js";
+import { preserveSerializedAgentTraceState } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { markSandboxRunning } from "#sandbox/state.js";
 
 const log = createLogger("execution.cancelled-turn");

@@ -15,7 +15,7 @@ import { anchorToTurn, createUserMessage } from "#harness/messages.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
-import { defineState } from "#public/definitions/state.js";
+import { defineState } from "#definitions/authoring/state.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 

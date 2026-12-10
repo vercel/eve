@@ -1,4 +1,4 @@
-import type { TaskCancelResult, TaskWaitResult } from "#execution/tasks/calls.js";
+import type { TaskCancelResult, TaskWaitResult } from "#protocol/task-calls.js";
 import type { WorkflowToolRunCall } from "#execution/tools/workflow/messages.js";
 import type { TaskCancelReason } from "#harness/session-machine/host-transitions.js";
 import type { SessionStateMap } from "#harness/types.js";
@@ -156,6 +156,21 @@ export function tasksAwaitingPerson(
         (row) => !waitsOnParentInteraction(view, row) && !responded.has(row.interactionId),
       ),
   );
+}
+
+export function retireIdleResumableTasks(table: TaskTable): {
+  readonly retired: readonly { readonly run: TaskRunAddress; readonly taskId: string }[];
+  readonly table: TaskTable;
+} {
+  const retired: { readonly run: TaskRunAddress; readonly taskId: string }[] = [];
+  const tasks = table.tasks.map((record) => {
+    if (!isResumableTaskIdle(record)) return record;
+    retired.push({ run: toRunAddress(record.run), taskId: record.id });
+    const { held: _held, ...rest } = record;
+    return { ...rest, cancelled: true, resumable: false };
+  });
+  if (retired.length === 0) return { retired, table };
+  return { retired, table: { ...table, tasks } };
 }
 
 export function idleTasks(table: TaskTable): readonly TaskRecord[] {
@@ -421,7 +436,7 @@ function createTaskId(table: TaskTable, name: string): string {
   }
 }
 
-function isResumableTaskIdle(record: TaskRecord): boolean {
+function isResumableTaskIdle(record: TaskRecord): record is TaskRecord & { readonly run: TaskRun } {
   return (
     record.resumable && !record.cancelled && record.run !== undefined && !isTaskWorking(record)
   );

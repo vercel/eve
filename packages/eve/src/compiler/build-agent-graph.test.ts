@@ -10,18 +10,18 @@ import {
 } from "#compiler/build-agent-graph.js";
 import type { CompilerDiagnostic } from "#compiler/diagnostics.js";
 import { loadFrameworkProgrammaticModule } from "#framework/sources/registry.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineChannel, GET, POST, WS } from "#public/definitions/channel.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { defineInstructions } from "#public/definitions/instructions.js";
-import { defineSchedule } from "#public/definitions/schedule.js";
-import { defineDynamicSchedules, type ScheduleProvider } from "#public/schedules/subscription.js";
-import { createScheduleCollectionClient } from "#runtime/schedules/collection-client.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineChannel, GET, POST, WS } from "#definitions/authoring/channel.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { defineSchedule } from "#definitions/authoring/schedule.js";
+import { defineDynamicSchedules, type ScheduleProvider } from "#schedules/subscription.js";
+import { createScheduleCollectionClient } from "#schedules/runtime/collection-client.js";
 import { readScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
-import { inMemoryScheduleProvider } from "#public/schedules/providers/in-memory.js";
+import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
 import { z } from "#compiled/zod/index.js";
-import { defineSkill } from "#public/definitions/skill.js";
+import { defineSkill } from "#definitions/authoring/skill.js";
 import {
   EVE_NAMESPACE_NAMES,
   EVE_NAMESPACE_RESERVATION,
@@ -33,7 +33,7 @@ import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { defineTool, disableTool } from "#tools/definition.js";
 import { defineMemory } from "#public/memory/index.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { webSearch, type WebSearchToolInput } from "#tools/provided/web-search.js";
 import { agent as agentTool } from "#tools/framework/agent.js";
 
@@ -957,6 +957,25 @@ describe("buildAgentGraph source graph", () => {
       compile: true,
       runtimeEntry: true,
     });
+  });
+
+  it("carries the Gateway agent tag opt-in to the model and compaction model", async () => {
+    const sourceRegistry = registry([
+      {
+        logicalPath: "agent.ts",
+        loadNamespace: async () => ({
+          default: defineAgent({
+            model: "openai/gpt-5.4",
+            modelOptions: { gatewayAgentTag: true },
+            compaction: { model: "openai/gpt-5.4" },
+          }),
+        }),
+      },
+    ]);
+    const { config } = await compileWithModules(sourceRegistry);
+
+    expect(config.model?.gatewayAgentTag).toBe(true);
+    expect(config.compaction?.model?.gatewayAgentTag).toBe(true);
   });
 
   it("carries a direct model's prompt cache options to the resolved agent", async () => {

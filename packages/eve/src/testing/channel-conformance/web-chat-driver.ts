@@ -93,7 +93,7 @@ export function webChatDriver(): ClientDriver {
     capabilities: ["attachments", "buttons", "text-replies"],
     surface: "private",
     async open(host, wait) {
-      const assets = await (bundled ??= bundleTemplate());
+      const assets = await bundleTemplate();
       const tab = await (shared ??= openTab(host, assets).catch((error: unknown) => {
         shared = undefined;
         throw error;
@@ -299,7 +299,14 @@ async function installTemplate(): Promise<string> {
   return appRoot;
 }
 
-export async function bundleTemplate(): Promise<string> {
+export function bundleTemplate(): Promise<string> {
+  return (bundled ??= buildTemplate().catch((error: unknown) => {
+    bundled = undefined;
+    throw error;
+  }));
+}
+
+async function buildTemplate(): Promise<string> {
   const { build, defaultClientConditions } = await import("vite");
   const appRoot = await installTemplate();
   const outDir = await mkdtemp(join(tmpdir(), "eve-web-chat-"));

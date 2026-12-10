@@ -1,3 +1,4 @@
+import { DYNAMIC_SENTINEL, hasDynamicSentinel } from "#shared/dynamic-sentinel.js";
 import type { HistoryMessage as ModelMessage } from "#shared/history-message.js";
 
 import type { SessionFrame } from "#dynamic/session-frame.js";
@@ -74,13 +75,6 @@ export interface DynamicContext extends DynamicModelContext {
   readonly getSandbox: SessionContext["getSandbox"];
 }
 
-/**
- * Cross-instance brand on a `defineDynamic()` value, holding its function. `Symbol.for` lets the
- * compiler's module copy and the author's import share the key, and keeping it unexported makes
- * the sentinel opaque: only `defineDynamic()` (and eve's own resolvers built on it) produce one.
- */
-const DYNAMIC_SENTINEL: unique symbol = Symbol.for("eve.dynamic");
-
 /** An opaque `defineDynamic()` value. Only `defineDynamic()` produces one. */
 export interface DynamicSentinel<TResult = unknown, TContext = DynamicContext> {
   readonly [DYNAMIC_SENTINEL]: (ctx: TContext) => TResult | Promise<TResult>;
@@ -134,7 +128,7 @@ function assertDynamicFunction(value: unknown, subject: string): void {
 }
 
 export function isDynamicSentinel(value: unknown): value is DynamicSentinel {
-  return typeof value === "object" && value !== null && DYNAMIC_SENTINEL in value;
+  return hasDynamicSentinel(value);
 }
 
 export function dynamicEvaluate<TResult, TContext>(

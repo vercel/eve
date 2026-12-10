@@ -63,13 +63,16 @@ import {
 import { isRuntimeLanguageModel } from "#internal/runtime-model.js";
 import { isDefinedModel } from "#models/definition.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
-import { type ChannelRouteMethod, isDisabledRouteSentinel } from "#public/definitions/channel.js";
-import { readStampedConnectionProtocol } from "#public/definitions/connections/protocol.js";
-import type { ConnectionToolCallDefinition } from "#public/definitions/connections/tool-call.js";
-import { defineParentSandbox } from "#public/definitions/sandbox.js";
-import type { DynamicSchedulesDefinition } from "#public/schedules/subscription.js";
+import {
+  type ChannelRouteMethod,
+  isDisabledRouteSentinel,
+} from "#definitions/authoring/channel.js";
+import { readStampedConnectionProtocol } from "#definitions/authoring/connections/protocol.js";
+import type { ConnectionToolCallDefinition } from "#definitions/authoring/connections/tool-call.js";
+import { defineParentSandbox } from "#definitions/authoring/sandbox.js";
+import type { DynamicSchedulesDefinition } from "#schedules/subscription.js";
 import { registerLiveRuntimeModel } from "#runtime/agent/resolve-model.js";
-import { createConnectionInstanceId } from "#runtime/connections/instance-identity.js";
+import { createConnectionInstanceId } from "#connections/runtime/instance-identity.js";
 import {
   assembleRuntimeAgentNode,
   attachInheritedSandboxWorkspaceResources,
@@ -77,7 +80,7 @@ import {
   type ResolvedRuntimeAgentNode,
   ROOT_RUNTIME_AGENT_NODE_ID,
 } from "#runtime/graph.js";
-import { namedScopeCollectionName, namedScopeDefinition } from "#runtime/schedules/named-scope.js";
+import { namedScopeCollectionName, namedScopeDefinition } from "#schedules/runtime/named-scope.js";
 import type {
   DynamicDefinitionKind,
   ResolvedAgent,
@@ -115,7 +118,7 @@ import type {
   ToolFilterDefinition,
 } from "#shared/connection-types.js";
 import { toErrorMessage } from "#shared/errors.js";
-import { getBoundSandboxEnvironment, isSandboxEnvironment } from "#shared/sandbox-environment.js";
+import { getBoundSandboxEnvironment, isSandboxEnvironment } from "#context/sandbox-environment.js";
 import {
   isScheduleCollectionDefinition,
   stampScheduleCollectionSource,
@@ -600,6 +603,7 @@ function buildConnectionFromProtocol(
       sourceId: source.sourceId,
       url,
     }),
+    listingTimeoutMs: mcp?.listingTimeoutMs,
     logicalPath: source.logicalPath,
     protocol,
     protocolVersionDiscovery: mcp?.protocolVersionDiscovery,

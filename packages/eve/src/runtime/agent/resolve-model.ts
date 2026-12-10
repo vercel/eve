@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { localGatewayModel } from "#internal/model-auth/transport.js";
+import { localGatewayModel } from "#models/auth/transport.js";
 import type { LanguageModel } from "ai";
 import { normalizeAgentPromptCache } from "#internal/authored-definition/core.js";
 import {
@@ -263,7 +263,12 @@ export async function resolveRuntimeModelSelection(input: {
     throw invalidSelectionError(error);
   }
 
-  const reasoning = selection.reasoning ?? input.defaults?.reasoning;
+  const options = {
+    promptCache,
+    providerOptions,
+    gatewayAgentTag: selection.modelOptions?.gatewayAgentTag,
+    reasoning: selection.reasoning ?? input.defaults?.reasoning,
+  };
   const defaultContextWindow = (id: string): number | undefined =>
     input.defaults?.id === id ? input.defaults.contextWindowTokens : undefined;
 
@@ -283,9 +288,7 @@ export async function resolveRuntimeModelSelection(input: {
         id,
         contextWindowTokens: knownContextWindow ?? entry!.contextWindowTokens,
         maxOutputTokens: entry?.maxOutputTokens,
-        promptCache,
-        providerOptions,
-        reasoning,
+        ...options,
       },
     };
   }
@@ -312,9 +315,7 @@ export async function resolveRuntimeModelSelection(input: {
         id: selectedModel.id,
         contextWindowTokens,
         credentialed: true,
-        promptCache,
-        providerOptions,
-        reasoning,
+        ...options,
       },
     };
   }
@@ -352,9 +353,7 @@ export async function resolveRuntimeModelSelection(input: {
       id,
       contextWindowTokens,
       maxOutputTokens,
-      promptCache,
-      providerOptions,
-      reasoning,
+      ...options,
     },
   };
 }

@@ -3,7 +3,7 @@ import { describe, expect, it, type Mock, vi } from "vitest";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { INACTIVE_REQUEST_NOTICE } from "#channel/inactive-prompt.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { telegramChannel } from "#channels/telegram/index.js";

@@ -4,7 +4,7 @@ import type { CommandLifecycle } from "#cli/shutdown.js";
 
 import { EveTUIRunner, type EveTUIRunnerOptions } from "#cli/dev/tui/runner.js";
 import { TerminalRenderer } from "#cli/dev/tui/terminal-renderer.js";
-import { MockScreen, MockUserInput } from "#cli/dev/tui/test/mock-terminal.js";
+import { MockScreen, MockUserInput } from "#testing/tui/mock-terminal.js";
 
 type TerminalRendererConfig = Omit<
   NonNullable<ConstructorParameters<typeof TerminalRenderer>[0]>,

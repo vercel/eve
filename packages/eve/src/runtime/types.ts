@@ -1,4 +1,4 @@
-import type { ConnectionEvents } from "#public/definitions/connections/events.js";
+import type { ConnectionEvents } from "#definitions/authoring/connections/events.js";
 import type { ConnectionEventsBackend } from "#shared/connection-events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
@@ -6,15 +6,15 @@ import type { CompiledChannel } from "#channel/compiled-channel.js";
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import type { HeadersValue } from "#client/types.js";
 import type { DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
-import type { ChannelRouteMethod, RouteContext } from "#public/definitions/channel.js";
+import type { ChannelRouteMethod, RouteContext } from "#definitions/authoring/channel.js";
 import type { RouteHandler, WebSocketRouteHandler } from "#channel/routes.js";
-import type { OutboundAuthFn } from "#public/agents/auth.js";
-import type { StreamEventHook } from "#public/definitions/hook.js";
-import type { ScheduleRunHandler } from "#public/definitions/schedule.js";
+import type { OutboundAuthFn } from "#shared/outbound-auth.js";
+import type { StreamEventHook } from "#definitions/authoring/hook.js";
+import type { ScheduleRunHandler } from "#definitions/authoring/schedule.js";
 import type { ApprovalPolicy, Approval } from "#approval/definition.js";
 import type { ToolModelOutput, ToolModelOutputContext } from "#tools/definition.js";
 import type { WorkflowProgramOptions } from "#tools/workflow-program-input.js";
-import type { ConnectionToolCallDefinition } from "#public/definitions/connections/tool-call.js";
+import type { ConnectionToolCallDefinition } from "#definitions/authoring/connections/tool-call.js";
 import type {
   AuthorizationDefinition,
   ConnectionAuthResolver,
@@ -22,7 +22,7 @@ import type {
   HeadersDefinition,
   ToolFilterDefinition,
 } from "#shared/connection-types.js";
-import type { OpenAPISpecSource } from "#public/definitions/connections/openapi.js";
+import type { OpenAPISpecSource } from "#definitions/authoring/connections/openapi.js";
 import type { WorkspaceRuntimeSpec } from "#runtime/workspace/types.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { Optional } from "#shared/optional.js";
@@ -48,11 +48,11 @@ import type {
 } from "#runtime/agent/bootstrap.js";
 import type { InternalToolDefinitionWithExecuteFn } from "#tools/definition.js";
 import type { CompiledToolBehavior } from "#tools/behavior.js";
-import type { SandboxEnvironmentIdentity, SandboxSelector } from "#shared/sandbox-environment.js";
+import type { SandboxEnvironmentIdentity, SandboxSelector } from "#context/sandbox-environment.js";
 import type { ToolSchema } from "#tools/schema.js";
 import type { AgentSourceOwner } from "#compiler/source-graph.js";
-import type { DynamicSchedulesDefinition } from "#public/schedules/subscription.js";
-import type { MemoryDefinition } from "#public/memory/index.js";
+import type { DynamicSchedulesDefinition } from "#schedules/subscription.js";
+import type { MemoryDefinition } from "#memory/index.js";
 import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 
 export interface WorkspaceResourceRoot {
@@ -104,6 +104,7 @@ export interface ResolvedConnectionDefinition extends ResolvedModuleSourceRef {
   readonly experimental_events?: ResolvedConnectionEvents;
   readonly protocolVersionDiscovery?: boolean;
   readonly forwardPrincipal?: boolean;
+  readonly listingTimeoutMs?: number;
   readonly approval?: Approval;
   readonly authorization?: Readonly<AuthorizationDefinition> | ConnectionAuthResolver;
   readonly connectionName: string;

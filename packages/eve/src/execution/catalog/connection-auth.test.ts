@@ -1,7 +1,7 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
-import { listToolMetadata } from "#execution/catalog/connection-auth.js";
-import { OpenApiConnectionClient } from "#runtime/connections/openapi-client.js";
+import { OpenApiConnectionClient } from "#connections/runtime/openapi-client.js";
+import { ListingTimeoutError, listToolMetadata } from "#execution/catalog/connection-auth.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionClient, ConnectionToolMetadata } from "#shared/connection-types.js";
 
@@ -17,6 +17,31 @@ function client(): ConnectionClient {
     eventActions: { getEvents: vi.fn(async () => []), execute: vi.fn(async () => {}) },
   };
 }
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it.each([
+  { listingTimeoutMs: undefined, waitedMs: 10_000, message: "within 10s" },
+  { listingTimeoutMs: 30_000, waitedMs: 30_000, message: "within 30s" },
+])(
+  "times out a tool listing after the connection's listingTimeoutMs: $listingTimeoutMs",
+  async ({ listingTimeoutMs, waitedMs, message }) => {
+    vi.useFakeTimers();
+    const connection = client();
+    vi.mocked(connection.getToolMetadata).mockReturnValue(new Promise(() => {}));
+    const listing = listToolMetadata({ ...issues, listingTimeoutMs }, connection);
+    const settled = vi.fn();
+    listing.catch(settled);
+
+    await vi.advanceTimersByTimeAsync(waitedMs - 1);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(listing).rejects.toThrow(ListingTimeoutError);
+    await expect(listing).rejects.toThrow(`"issues" did not list its tools ${message}.`);
+  },
+);
 
 it("lists ordinary MCP tools without fetching the connection's events", async () => {
   const connection = client();

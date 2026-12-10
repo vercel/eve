@@ -1,5 +1,5 @@
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 import { sameEnvironmentVercelOidc } from "#channels/same-environment-oidc.js";
 import {
   chatSdkChannel,
@@ -10,7 +10,7 @@ import {
   type ChatSdkReceiveTarget,
 } from "#channels/chat-sdk/index.js";
 import { createMemoryState } from "#compiled/@chat-adapter/state-memory/index.js";
-import type { Channel } from "#public/definitions/channel.js";
+import type { Channel } from "#definitions/authoring/channel.js";
 import {
   dispatchIMessageTapbacks,
   iMessageTapbackTool,
@@ -19,7 +19,7 @@ import {
   type IMessageTapbackResult,
   type IMessageTapbackToolInput,
 } from "#channels/imessage-tapbacks.js";
-import type { ToolDefinition } from "#public/tools/index.js";
+import type { ToolDefinition } from "#tools/definition.js";
 import {
   createLinqAdapter,
   type LinqAdapterConfig,

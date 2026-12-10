@@ -12,7 +12,7 @@ import {
 import {
   ConversationContextKey,
   resolveConversationContext,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 import { resolveParentLineage } from "#instrumentation/parent-lineage.js";
 import { readInstrumentationPrincipals } from "#instrumentation/principal-summary.js";

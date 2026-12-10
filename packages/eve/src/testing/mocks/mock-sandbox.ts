@@ -12,7 +12,7 @@ import type {
   SandboxWriteFileOptions,
   SandboxWriteFilesOptions,
   SandboxWriteTextFileOptions,
-} from "#public/definitions/sandbox.js";
+} from "#definitions/authoring/sandbox.js";
 import { posix } from "node:path";
 
 import type { SandboxConnection } from "#sandbox/provider.js";

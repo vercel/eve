@@ -6,7 +6,7 @@ import {
   stageHistoryAttachments,
   stageToolResultMedia,
 } from "#execution/attachments/staging.js";
-import { registerCoreHost } from "#execution/core-host.js";
+import { registerCoreHost } from "#context/core-host.js";
 import { settleEndingSignIns, stepSignInWaiter } from "#execution/hitl/sign-in-callbacks.js";
 import { credentialedModel } from "#execution/model-port/call/credential.js";
 import {
@@ -28,11 +28,11 @@ import { appendTaskContext, workingTaskIds } from "#execution/tasks/model-step.j
 import { renderFinalOutputWhileWorkingError } from "#execution/tasks/render.js";
 import { readTaskTable, takeTaskResults, writeTaskTable } from "#execution/tasks/table.js";
 import { buildApprovalResponseAuth } from "#execution/tool-auth.js";
-import { handleAuthorizationError } from "#runtime/connections/scoped-authorization.js";
+import { handleAuthorizationError } from "#connections/runtime/scoped-authorization.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { registerStreamContractChecker } from "#protocol/session-events/checker.js";
 import * as runtimeContextKeys from "#runtime/sessions/runtime-context-keys.js";
-import { eveLoggingTelemetrySink } from "#tracing/eve/logging-telemetry-sink.js";
+import { eveLoggingTelemetrySink } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
 
 let registered = false;
 

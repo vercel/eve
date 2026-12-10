@@ -1,15 +1,15 @@
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 import type {
   ChannelEventContext,
   ChannelEventOf,
   CommittedLine,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { PromptQueueState } from "#channel/prompt-queue.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { ChannelFrom } from "#channel/channel-operations.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import {
   createLinearAgentActivity,
   createLinearAgentSessionOnComment,
@@ -39,7 +39,7 @@ import {
   POST,
   type Channel,
   type ChannelContinuationOps,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import { isObject, readNonEmptyString } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 

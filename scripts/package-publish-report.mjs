@@ -1,16 +1,6 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-  copyFile,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -346,57 +336,120 @@ async function rewriteCatalogReferencesInTarball(tarballPath, packageRoot) {
   }
 }
 
-export async function runPack(packageRoot, packDirectory) {
+function parsePnpmPackOutput(stdout, stderr, packageRoot) {
+  const trimmedStdout = stdout.trim();
+
+  try {
+    const parsed = JSON.parse(trimmedStdout);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed;
+    }
+  } catch {}
+
+  for (
+    let index = trimmedStdout.lastIndexOf("{");
+    index >= 0;
+    index = trimmedStdout.lastIndexOf("{", index - 1)
+  ) {
+    if (index > 0 && trimmedStdout[index - 1] !== "\n" && trimmedStdout[index - 1] !== "\r") {
+      continue;
+    }
+
+    try {
+      const parsed = JSON.parse(trimmedStdout.slice(index));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed;
+      }
+    } catch {}
+  }
+
+  const stderrText = stderr.trim();
+  throw new Error(
+    [
+      `Failed to parse pnpm pack output for "${packageRoot}".`,
+      stderrText === "" ? null : stderrText,
+    ]
+      .filter((value) => value !== null)
+      .join("\n"),
+  );
+}
+
+export async function runPack(packageRoot, packDirectory, { skipPrepack = false } = {}) {
   const packagePath = resolve(packageRoot);
   const manifest = await readJson(join(packagePath, "package.json"));
   const stagingDirectory = manifest.publishConfig?.directory;
-  const temporary = stagingDirectory
-    ? await mkdtemp(join(tmpdir(), "eve-report-pack-"))
-    : undefined;
-  let output;
-  let pnpmTarball;
-  try {
-    let packRoot = packagePath;
-    if (temporary) {
-      pnpmTarball = join(temporary, "pnpm.tgz");
-      await execFile("pnpm", ["pack", "--out", pnpmTarball, "--silent"], {
-        cwd: packagePath,
-        maxBuffer: 16 * 1024 * 1024,
-      });
-      const extracted = join(temporary, "extracted");
-      await mkdir(extracted);
-      await execFile("tar", ["-xzf", pnpmTarball, "-C", extracted], {
-        maxBuffer: 16 * 1024 * 1024,
-      });
-      packRoot = join(extracted, "package");
-    }
-    output = await execFile(
-      "npm",
-      [
-        "pack",
-        ...(temporary ? ["--ignore-scripts"] : []),
-        "--json",
-        "--pack-destination",
-        packDirectory,
-      ],
-      { cwd: packRoot, maxBuffer: 16 * 1024 * 1024 },
-    );
-    if (pnpmTarball) {
-      const results = parsePackOutput(output.stdout, output.stderr, packagePath);
-      const packed = Array.isArray(results) ? results[0] : null;
-      if (!packed || typeof packed.filename !== "string") {
-        throw new Error(`Expected one pack result for "${packagePath}".`);
+
+  if (stagingDirectory) {
+    const stagingRoot = resolve(packagePath, stagingDirectory);
+    if (skipPrepack) {
+      const stageMarkerPath = join(stagingRoot, ".eve-package-stage");
+      if (!(await pathExists(stageMarkerPath))) {
+        throw new Error(
+          `Cannot skip prepack for "${packagePath}": missing staging marker "${stageMarkerPath}".`,
+        );
       }
-      const bytes = await readFile(pnpmTarball);
-      await copyFile(pnpmTarball, resolve(packDirectory, packed.filename));
-      packed.size = bytes.length;
-      packed.shasum = createHash("sha1").update(bytes).digest("hex");
-      packed.integrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
-      return packed;
     }
-  } finally {
-    if (temporary) await rm(temporary, { recursive: true, force: true });
+
+    const packageName =
+      typeof manifest.name === "string" && manifest.name.length > 0
+        ? manifest.name
+        : basename(packagePath);
+    const packageVersion =
+      typeof manifest.version === "string" && manifest.version.length > 0
+        ? manifest.version
+        : "0.0.0";
+    const normalizedName = packageName.replace(/^@/, "").replaceAll("/", "-");
+    const tarballFilename = `${normalizedName}-${packageVersion}.tgz`;
+    const tarballPath = resolve(packDirectory, tarballFilename);
+    await mkdir(resolve(packDirectory), { recursive: true });
+
+    const pnpmArgs = [
+      "pack",
+      ...(skipPrepack ? ["--config.ignore-scripts=true"] : []),
+      "--out",
+      tarballPath,
+      "--json",
+    ];
+    const output = await execFile("pnpm", pnpmArgs, {
+      cwd: packagePath,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const pnpmResult = parsePnpmPackOutput(output.stdout, output.stderr, packagePath);
+    const rawFiles = Array.isArray(pnpmResult.files) ? pnpmResult.files : [];
+    const files = await Promise.all(
+      rawFiles
+        .filter((file) => file && typeof file === "object" && typeof file.path === "string")
+        .map(async (file) => {
+          const fileStats = await stat(join(stagingRoot, file.path));
+          return {
+            path: file.path,
+            size: fileStats.size,
+          };
+        }),
+    );
+    const unpackedSize = files.reduce((total, file) => total + file.size, 0);
+    const bytes = await readFile(tarballPath);
+    const name = typeof pnpmResult.name === "string" ? pnpmResult.name : packageName;
+    const version = typeof pnpmResult.version === "string" ? pnpmResult.version : packageVersion;
+
+    return {
+      entryCount: files.length,
+      filename: tarballFilename,
+      files,
+      id: `${name}@${version}`,
+      integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
+      name,
+      shasum: createHash("sha1").update(bytes).digest("hex"),
+      size: bytes.length,
+      unpackedSize,
+      version,
+    };
   }
+
+  const output = await execFile("npm", ["pack", "--json", "--pack-destination", packDirectory], {
+    cwd: packagePath,
+    maxBuffer: 16 * 1024 * 1024,
+  });
   const { stderr, stdout } = output;
   const results = parsePackOutput(stdout, stderr, packagePath);
   const packResult = Array.isArray(results) ? results[0] : null;
@@ -452,8 +505,10 @@ async function collectInstalledPackageSnapshot(input) {
       "install",
       "--ignore-scripts",
       "--no-audit",
+      "--no-fund",
       "--no-package-lock",
       "--no-save",
+      "--prefer-offline",
       resolve(input.tarballPath),
     ],
     {
@@ -558,7 +613,9 @@ export async function collectPublishedPackageReport(options) {
   const installDirectory = await mkdtemp(join(tmpdir(), "eve-package-install-"));
 
   try {
-    const packResult = await runPack(packageRoot, packDirectory);
+    const packResult = await runPack(packageRoot, packDirectory, {
+      skipPrepack: options.skipPrepack === true,
+    });
     const tarballFilename = typeof packResult.filename === "string" ? packResult.filename : null;
 
     if (!tarballFilename) {

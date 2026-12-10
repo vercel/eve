@@ -10,7 +10,7 @@ import {
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { AgentNodeBundle } from "#runtime/graph.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
-import type { InvokeToolTraceOrigin } from "#tracing/eve/invoke-tool-span.js";
+import type { InvokeToolTraceOrigin } from "#instrumentation/tracing/eve/invoke-tool-span.js";
 
 function invokeToolRuntimeFromBundle(input: {
   readonly bundle: AgentNodeBundle;

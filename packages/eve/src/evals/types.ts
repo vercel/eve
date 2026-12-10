@@ -21,7 +21,7 @@ import type {
 import type { Answer } from "#shared/input.js";
 import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 import type { AgentModelOptionsDefinition } from "#shared/agent-definition.js";
 import type { EvalReporter } from "#evals/runner/reporters/types.js";
 import type {

@@ -5,11 +5,11 @@ import {
   type RequestBatch,
 } from "#channel/interaction-prompts.js";
 import { responderOf } from "#protocol/session-projection/ui-selectors.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { slackSessionTargetOf } from "#channels/slack/api.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import type { ChannelEventContext } from "#public/definitions/channel.js";
+import type { ChannelEventContext } from "#definitions/authoring/channel.js";
 import { slackUserIdForPrincipal, slackUserIdFromAuthContext } from "#channels/slack/auth.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import { SLACK_MAX_BLOCKS_PER_MESSAGE, truncateMessageText } from "#channels/slack/limits.js";

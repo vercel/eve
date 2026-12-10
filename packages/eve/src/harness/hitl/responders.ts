@@ -9,7 +9,7 @@ import type { SessionAuthContext } from "#shared/session-types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { contextStorage } from "#context/container.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
-import { coreHost } from "#execution/core-host.js";
+import { coreHost } from "#context/core-host.js";
 import type { ApprovalResponseAuth } from "#approval/definition.js";
 import {
   getAuthorizationResult,
@@ -26,7 +26,7 @@ import {
 } from "#harness/session-machine/view.js";
 import { workApprovalAsk } from "#harness/session-machine/suspended-steps.js";
 import type { HarnessStepInput, HarnessToolLookup } from "#harness/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { Answer } from "#shared/input.js";
 import { snapshotValue } from "#shared/value-delta.js";

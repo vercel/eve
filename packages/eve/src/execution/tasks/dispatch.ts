@@ -1,4 +1,4 @@
-import type { BackgroundDispatch, BackgroundDispatchResult } from "#execution/core-host.js";
+import type { BackgroundDispatch, BackgroundDispatchResult } from "#context/core-host.js";
 import { collectProgramWorkflowCalls } from "#execution/code-mode/program-calls.js";
 import { commitCallEntry, commitTask } from "#execution/tasks/model-step.js";
 import { isTaskTool } from "#execution/tasks/tool-entry-point.js";

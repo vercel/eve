@@ -69,8 +69,8 @@ import {
   type RemoteConnectionControllerOptions,
   type RemoteConnectionSnapshot,
 } from "./remote-connection.js";
-import type { RemoteAuthFlow } from "./remote-auth.js";
-import { describeRemoteAuthCompletedMutations } from "./remote-auth-result.js";
+import type { RemoteAuthFlow } from "#setup/remote-auth/remote-auth.js";
+import { describeRemoteAuthCompletedMutations } from "#setup/remote-auth/remote-auth-result.js";
 import { prepareRemoteTuiAccess } from "./remote-startup.js";
 import type { StartupOnboardingResult } from "./startup-onboarding.js";
 import type { DevelopmentCredentialGate } from "#services/dev-client/credential-gate.js";

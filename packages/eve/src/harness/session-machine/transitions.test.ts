@@ -35,7 +35,7 @@ import {
   stopInterruptedSteps,
 } from "#harness/session-machine/host-transitions.js";
 import { sessionEndedFacts } from "#harness/facts.js";
-import { authHookToken } from "#harness/authorization-attempts.js";
+import { authHookToken } from "#execution/hitl/authorization-attempts.js";
 import { callsBackFor, signInsEnded } from "#execution/hitl/sign-in-callbacks.js";
 import {
   forwardAgentSessionRequest,
@@ -57,7 +57,7 @@ import { createStreamChecker } from "#protocol/session-events/checker.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import type { HarnessSession } from "#harness/types.js";
 import { withOpenTurn, withPublished, withQueuedInput } from "#testing/session-machine.js";
 

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { posix, relative, resolve } from "node:path";
 
-import type { AgentSpec } from "#agent-graph/spec.js";
+import type { AgentSpec } from "#compiler/agent-graph/spec.js";
 import { createCompiledChannelRoutePlan } from "#compiler/channel-route-plan.js";
 import {
   noDevelopmentExtensions,
@@ -87,8 +87,8 @@ import { isMockModel } from "#internal/mock-model-identity.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import { formatLanguageModelGatewayId, isRuntimeLanguageModel } from "#internal/runtime-model.js";
 import { isDefinedModel } from "#models/definition.js";
-import { isDefinedAgent } from "#public/definitions/agent.js";
-import { workspaceSubagentName } from "#public/definitions/workspace-agent.js";
+import { isDefinedAgent } from "#definitions/authoring/agent.js";
+import { workspaceSubagentName } from "#definitions/authoring/workspace-agent.js";
 import { bindLiveRuntimeModelsToOwner } from "#runtime/agent/resolve-model.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import {
@@ -961,6 +961,7 @@ async function compileAgentConfig(
   ) =>
     normalizeModelRef({
       ...extra,
+      gatewayAgentTag: def.modelOptions?.gatewayAgentTag,
       modelCatalog,
       providerOptions: def.modelOptions?.providerOptions,
       purpose,
@@ -1033,6 +1034,7 @@ async function compileAgentConfig(
 
 async function normalizeModelRef(input: {
   readonly contextWindowTokens?: number;
+  readonly gatewayAgentTag?: boolean;
   readonly modelCatalog: CompiledRuntimeModelCatalogLoader;
   readonly promptCache?: AgentPromptCacheDefinition;
   readonly providerOptions?: Record<string, JsonObject>;
@@ -1081,19 +1083,18 @@ async function normalizeModelRef(input: {
       maxOutputTokens: limits.maxOutputTokens,
     };
   };
+  const options = {
+    ...(input.gatewayAgentTag !== undefined && { gatewayAgentTag: input.gatewayAgentTag }),
+    ...(input.promptCache !== undefined && { promptCache: input.promptCache }),
+    providerOptions,
+  };
   if (typeof input.value === "string") {
     const routing = classifyModelRouting(input.value, input.providerOptions);
     checkCache(routing);
-    return await withLimits({
-      id: formatLanguageModelGatewayId(input.value),
-      ...(input.promptCache !== undefined && { promptCache: input.promptCache }),
-      providerOptions,
-      routing,
-    });
+    return await withLimits({ ...options, id: formatLanguageModelGatewayId(input.value), routing });
   }
   const shared = {
-    ...(input.promptCache !== undefined && { promptCache: input.promptCache }),
-    providerOptions,
+    ...options,
     source: { ...input.source, sourceKind: "module" as const },
     ...(input.sourceField !== undefined && { sourceField: input.sourceField }),
   };

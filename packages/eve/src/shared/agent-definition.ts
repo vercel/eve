@@ -4,11 +4,8 @@ import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { DefinedModel } from "#models/definition.js";
-import {
-  isDynamicSentinel,
-  type DynamicModelContext,
-  type DynamicSentinel,
-} from "#dynamic/definition.js";
+import type { DynamicModelContext, DynamicSentinel } from "#dynamic/definition.js";
+import { hasDynamicSentinel } from "#shared/dynamic-sentinel.js";
 
 /**
  * Optional overrides that eve forwards to the AI SDK model runtime call for
@@ -18,6 +15,14 @@ export interface AgentModelOptionsDefinition {
   readonly providerOptions?: Record<string, JsonObject>;
   /** Prompt-cache breakpoints eve places for this model. */
   readonly promptCache?: AgentPromptCacheDefinition;
+  /**
+   * Adds an `agent:<name>` tag to `providerOptions.gateway.tags` on this model's AI Gateway
+   * calls, so AI Gateway can report spend per agent when several agents share a project. The
+   * name is the agent name eve sends as the `x-title` header. Your own tags come first; eve
+   * skips the tag when they already hold it or fill AI Gateway's limit of 10, or when it would
+   * exceed AI Gateway's 64-character tag limit.
+   */
+  readonly gatewayAgentTag?: boolean;
 }
 
 /**
@@ -68,6 +73,7 @@ export type InternalAgentModelDefinition = {
   providerOptions?: Record<string, JsonObject>;
   promptCache?: AgentPromptCacheDefinition;
   credentialed?: true;
+  gatewayAgentTag?: boolean;
 };
 
 /**
@@ -128,7 +134,7 @@ export type PublicAgentDynamicModelDefinition = DynamicSentinel<
 export function isDynamicModelDefinition(
   value: unknown,
 ): value is PublicAgentDynamicModelDefinition {
-  return isDynamicSentinel(value);
+  return hasDynamicSentinel(value);
 }
 
 /**

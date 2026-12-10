@@ -8,22 +8,23 @@
     {
       "name": "vercel",
       "fixtures": [
-        "agent-authored-bundling",
-        "agent-basic-runtime",
-        "agent-cancellation",
-        "agent-channels",
-        "agent-memory",
-        "agent-schedules",
-        "agent-session-timeout",
-        "agent-subagents",
-        "agent-tools-hitl",
+        "world-canary-core",
         "agent-tools-sandbox",
-        "agent-workflow-stress",
-        "agent-workflow-tools",
-        "dist-extensions",
-        "extensions"
+        "world-canary-extensions-bundling",
+        "agent-session-timeout",
+        "agent-workflow-stress"
       ]
     },
-    { "name": "postgres", "package": "@workflow/world-postgres", "task": "e2e:postgres" }
+    {
+      "name": "postgres",
+      "package": "@workflow/world-postgres",
+      "task": "e2e:postgres",
+      "fixtures": [
+        "world-canary-core",
+        "agent-tools-sandbox",
+        "world-canary-extensions-bundling",
+        "agent-session-timeout"
+      ]
+    }
   ]
 }

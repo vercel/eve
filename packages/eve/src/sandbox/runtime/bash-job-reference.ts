@@ -1,4 +1,4 @@
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 
 export const BASH_JOB_TASK_WORKFLOW_NAME = "bashJobTaskWorkflow";
 

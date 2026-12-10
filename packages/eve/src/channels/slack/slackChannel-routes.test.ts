@@ -11,7 +11,7 @@ import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { Card, CardText } from "#channels/slack/cards.js";
 import type { SlackPostInput } from "#channels/slack/api.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import type { Runtime } from "#channel/types.js";
 import {
   mockChannelContext,

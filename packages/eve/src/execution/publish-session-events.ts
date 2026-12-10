@@ -63,7 +63,7 @@ import type {
 } from "#harness/types.js";
 import { withUsageInEffect } from "#harness/usage-sink.js";
 import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { isOwnerDeploymentDeletedError } from "#hosts/workflow/runtime/owner-deployment-deleted.js";
 import { getWorld } from "#hosts/workflow/world.js";
 import { eventsOfLine } from "#protocol/session-lines.js";

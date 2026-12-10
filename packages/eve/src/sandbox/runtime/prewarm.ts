@@ -40,10 +40,10 @@ import type { SandboxPreparedArtifactEntry } from "#shared/sandbox-prepared-arti
 import { writeSandboxPreparedArtifactsManifest } from "#runtime/sandbox/prepared-artifacts.js";
 import { materializeWorkspaceDirectory } from "#runtime/workspace/seed-files.js";
 import { toErrorMessage } from "#shared/errors.js";
-import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
+import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
-import { resolveSandboxSkillRoot } from "#shared/skill-paths.js";
-import { normalizeSkillPackage, skillPackageRevision } from "#shared/skill-package.js";
+import { resolveSandboxSkillRoot } from "#sandbox/skill-paths.js";
+import { normalizeSkillPackage, skillPackageRevision } from "#sandbox/skill-package.js";
 import type { ResolvedSkillDefinition, WorkspaceResourceRoot } from "#runtime/types.js";
 
 export interface SandboxPreparedArtifactStore {

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 import { ensureDevelopmentSandboxesPrepared } from "#sandbox/runtime/development-lazy-prewarm.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { contextStorage } from "#context/container.js";
 import {
   buildCallbackContext,
@@ -47,7 +47,7 @@ import {
 import {
   getSandboxEnvironmentRuntime,
   runWithSandboxConstructorRuntime,
-} from "#shared/sandbox-environment.js";
+} from "#context/sandbox-environment.js";
 import { isSandboxPreparedArtifact, type SandboxDeleteOptions } from "#shared/sandbox-provider.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";

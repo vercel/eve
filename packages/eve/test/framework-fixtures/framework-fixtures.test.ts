@@ -7,7 +7,7 @@ import { runPnpmCommand } from "../../src/testing/run-pnpm-command.js";
 const REPO_ROOT = fileURLToPath(new URL("../../../..", import.meta.url));
 
 describe("framework fixtures", () => {
-  it.each([
+  it.concurrent.each([
     "framework-next",
     "framework-nuxt",
     "framework-solid",

@@ -7,13 +7,13 @@ import type {
   AgentSkillSpec,
   AgentSubagentSpec,
   AgentToolSpec,
-} from "#agent-graph/spec.js";
+} from "#compiler/agent-graph/spec.js";
 import { buildAgentGraph } from "#compiler/build-agent-graph.js";
 import type { HostBuildMetadata } from "#compiler/host-metadata.js";
 import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
-import type { AgentDefinition } from "#public/definitions/agent.js";
-import { defineSkill } from "#public/definitions/skill.js";
+import type { AgentDefinition } from "#definitions/authoring/agent.js";
+import { defineSkill } from "#definitions/authoring/skill.js";
 import type { AgentGraph } from "#runtime/graph.js";
 import type { ResolvedToolDefinition } from "#runtime/types.js";
 import type { JsonObject } from "#shared/json.js";

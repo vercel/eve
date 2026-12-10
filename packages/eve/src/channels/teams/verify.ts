@@ -1,7 +1,7 @@
 import type { JWTPayload } from "#compiled/jose/index.js";
 import { importJWK, jwtVerify } from "#compiled/jose/index.js";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { resolveTeamsAppId, type TeamsAppId, type TeamsFetch } from "#channels/teams/api.js";
 import { isObject } from "#shared/guards.js";
 

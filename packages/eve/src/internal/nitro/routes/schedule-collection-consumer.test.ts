@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { ScheduleOccurrenceEvent } from "#public/schedules/subscription.js";
-import { createScheduleCollectionPayload } from "#runtime/schedules/payload.js";
-import { deriveEveScheduleQueueTopic } from "#runtime/schedules/queue-namespace.js";
+import type { ScheduleOccurrenceEvent } from "#schedules/subscription.js";
+import { createScheduleCollectionPayload } from "#schedules/runtime/payload.js";
+import { deriveEveScheduleQueueTopic } from "#schedules/runtime/queue-namespace.js";
 
 const mocks = vi.hoisted(() => ({
   admit: vi.fn(),
@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("#internal/nitro/routes/runtime-artifacts.js", () => ({
   resolveNitroCompiledArtifactsSource: () => ({}),
 }));
-vi.mock("#runtime/schedules/dispatch-occurrence.js", () => ({
+vi.mock("#schedules/runtime/dispatch-occurrence.js", () => ({
   dispatchScheduledOccurrence: mocks.admit,
 }));
 vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
@@ -23,7 +23,7 @@ vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
     resolvedAgent: { config: { name: "fixture" } },
   }),
 }));
-vi.mock("#runtime/schedules/load-collection.js", () => ({
+vi.mock("#schedules/runtime/load-collection.js", () => ({
   ScheduleCollectionNotDeployedError: class extends Error {},
   loadScheduleCollectionDefinition: async () => ({
     provider: { disable: mocks.disable },
@@ -51,11 +51,11 @@ vi.mock("#compiled/@vercel/schedules/index.js", () => ({
 const { createScheduleCollectionConsumer } =
   await import("#internal/nitro/routes/schedule-collection-consumer.js");
 const { EVE_SCHEDULE_CONSUMER_MAX_DELIVERIES } =
-  await import("#internal/schedules/consumer-route.js");
-const { PermanentScheduleMessageError } = await import("#internal/schedules/verify-delivery.js");
+  await import("#schedules/internal/consumer-route.js");
+const { PermanentScheduleMessageError } = await import("#schedules/internal/verify-delivery.js");
 const { dispatchScheduledOccurrence } = await vi.importActual<
-  typeof import("#runtime/schedules/dispatch-occurrence.js")
->("#runtime/schedules/dispatch-occurrence.js");
+  typeof import("#schedules/runtime/dispatch-occurrence.js")
+>("#schedules/runtime/dispatch-occurrence.js");
 
 const payload = createScheduleCollectionPayload({
   application: "fixture",

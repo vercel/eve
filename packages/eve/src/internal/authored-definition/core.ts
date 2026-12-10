@@ -6,9 +6,9 @@ import type {
   AgentDefinition,
   AgentBuildDefinition,
   AgentWorkflowDefinition,
-} from "#public/definitions/agent.js";
-import type { ScheduleDefinition, ScheduleRunHandler } from "#public/definitions/schedule.js";
-import type { SkillDefinition, SkillFileContent } from "#public/definitions/skill.js";
+} from "#definitions/authoring/agent.js";
+import type { ScheduleDefinition, ScheduleRunHandler } from "#definitions/authoring/schedule.js";
+import type { SkillDefinition, SkillFileContent } from "#definitions/authoring/skill.js";
 import {
   expectAgentToolExposure,
   expectBoolean,
@@ -283,7 +283,7 @@ function normalizeAgentModelOptions(
   message: string,
 ): NonNullable<NormalizedAgentDefinition["modelOptions"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["promptCache", "providerOptions"], message);
+  expectOnlyKnownKeys(record, ["gatewayAgentTag", "promptCache", "providerOptions"], message);
   const options: Mutable<NonNullable<NormalizedAgentDefinition["modelOptions"]>> = {};
 
   if (record.providerOptions !== undefined) {
@@ -294,13 +294,17 @@ function normalizeAgentModelOptions(
     options.promptCache = normalizeAgentPromptCache(record.promptCache, message);
   }
 
+  if (record.gatewayAgentTag !== undefined) {
+    options.gatewayAgentTag = expectBoolean(record.gatewayAgentTag, message);
+  }
+
   return options;
 }
 
 import {
   normalizeAgentPromptCache,
   normalizeInstructionsDefinition,
-} from "#shared/authored-guards.js";
+} from "#internal/authored-guards.js";
 
 export { normalizeAgentPromptCache, normalizeInstructionsDefinition };
 

@@ -10,7 +10,7 @@ import { forgetSessionLive, readDefinitionsState } from "#definitions/cached-slo
 import { evaluateValues } from "#definitions/harness/stack.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
-import * as compaction from "#public/experimental/compaction/default-engine.js";
+import * as compaction from "#execution/compaction/strategies/default-engine.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -34,8 +34,8 @@ import {
   type CompactionContext,
   type CompactionStrategy,
 } from "#shared/compaction-strategy.js";
-import { defineInstructions } from "#public/definitions/instructions.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
@@ -395,6 +395,54 @@ describe("compaction summary call", () => {
 
     expect(reasoning).toEqual(["none"]);
   });
+
+  it.each([{ tags: ["purpose:summary"] }, { tags: ["purpose:summary", "agent:support"] }])(
+    "preserves the agent tag alongside strategy Gateway tags $tags",
+    async ({ tags }) => {
+      const sentTags: unknown[] = [];
+      const summaryModel = new MockLanguageModelV3({
+        doStream: async ({ providerOptions }) => {
+          sentTags.push(providerOptions?.gateway?.tags);
+          return summaryStream();
+        },
+        modelId: "openai/gpt-5-mini",
+        provider: "gateway",
+      });
+      const strategy: CompactionStrategy = async (ctx) => {
+        if (!ctx.requested) return;
+        const { text } = await ctx.call({
+          messages: [
+            ...ctx.history.slice(0, -1),
+            { content: "Summarize.", kind: "context.compaction", role: "user" },
+          ],
+          model: summaryModel as never,
+          providerOptions: { gateway: { tags } },
+        });
+        return [...checkpointOf(text), ...ctx.history.slice(-1)];
+      };
+
+      await createTestKernel({
+        agent: {
+          compactionStrategy: strategy,
+          model: { gatewayAgentTag: true, id: "anthropic/claude-sonnet-5" },
+        },
+        compactOnly: true,
+        resolveModel: async () => summaryModel,
+        runtimeIdentity: { agentId: "support", agentName: "support", eveVersion: "0.0.0" },
+        tools: new Map(),
+      })(
+        {
+          compaction: {},
+          continuationToken: "http:compaction-agent-tag",
+          history: COMPACT_HISTORY,
+          sessionId: "compaction-agent-tag",
+        },
+        {},
+      );
+
+      expect(sentTags).toEqual([["purpose:summary", "agent:support"]]);
+    },
+  );
 
   it("compacts against the model's window when the agent alone is over the threshold", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});

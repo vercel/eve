@@ -36,7 +36,7 @@ import {
 } from "#execution/eve-workflow-attributes.js";
 import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { formatCapabilityError } from "#internal/capability-error.js";
 import {
   getWorld,
@@ -70,14 +70,14 @@ import {
 import { walkCauseChain } from "#shared/errors.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
 import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
-import { isAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
+import { isAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
   sessionCommandHookToken,
   sessionInboxHookToken,
   type SessionInboxAddress,
 } from "#execution/session-inbox/address.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import {
   endStrandedSession,
   resolveStrandedSessionId,
@@ -99,7 +99,7 @@ import {
   findSessionHookHolder,
   StrandedSessionOwnerError,
 } from "#hosts/workflow/session-inbox/owner.js";
-import { describeStrandedSession, SessionStrandedError } from "#channel/session-stranded-error.js";
+import { describeStrandedSession, SessionStrandedError } from "#shared/session-stranded-error.js";
 const EVE_PACKAGE_INFO = resolveInstalledPackageInfo();
 
 const log = createLogger("execution.workflow-runtime");

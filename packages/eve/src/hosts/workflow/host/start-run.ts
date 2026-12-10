@@ -1,7 +1,7 @@
 import {
   workflowToolRunHookToken,
   type StartWorkflowToolRun,
-} from "#hosts/workflow/tools/start.js";
+} from "#execution/tools/workflow/start.js";
 import { startWorkflowOnCurrentDeployment } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
 

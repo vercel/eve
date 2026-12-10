@@ -1,6 +1,6 @@
-import type { SandboxSession } from "#public/definitions/sandbox.js";
+import type { SandboxSession } from "#definitions/authoring/sandbox.js";
 import type { SandboxProviderRuntime } from "#sandbox/provider.js";
-import type { SandboxEnvironmentIdentity } from "#shared/sandbox-environment.js";
+import type { SandboxEnvironmentIdentity } from "#context/sandbox-environment.js";
 import type { SandboxDeleteOptions, SandboxPreparedArtifact } from "#shared/sandbox-provider.js";
 
 export type SandboxSessionEndReason = "completed" | "expired" | "failed";

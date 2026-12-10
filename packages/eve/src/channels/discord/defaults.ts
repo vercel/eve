@@ -4,7 +4,7 @@ import { resolvedPromptLabel, responderName } from "#channel/resolved-prompt.js"
 import type { Interaction, RequestSettlement } from "#channel/interaction-prompts.js";
 import { postedIn, type SignInSurface } from "#channel/sign-in.js";
 import { surfaceEvents } from "#channel/surface.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import {
   DISCORD_MESSAGE_CONTENT_MAX_LENGTH,
   DISCORD_NO_MENTIONS,

@@ -1,7 +1,7 @@
 import { setSlackCodeChannelStatus } from "#channels/slack/code-channel.js";
 import { truncateTypingStatus } from "#channels/slack/limits.js";
 import type { SlackChannelState, SlackEventContext } from "#channels/slack/slackChannel.js";
-import type { ChannelEventContext } from "#public/definitions/channel.js";
+import type { ChannelEventContext } from "#definitions/authoring/channel.js";
 
 const STATUS_REFRESH_MS = 30_000;
 

@@ -86,7 +86,7 @@ import type {
 } from "./types.js";
 import type { AgentInfoResult } from "#client/index.js";
 import { initialPromptPlaceholder } from "./prompt-placeholder.js";
-import type { LogRecord } from "#internal/logging.js";
+import type { LogRecord } from "#context/logging.js";
 import {
   parseDevRebuildLogLine,
   type DevRebuildLogUpdate,
@@ -119,7 +119,7 @@ import {
   visibleLine,
   type LineState,
 } from "./line-editor.js";
-import { LiveRegion } from "#cli/ui/live-region.js";
+import { LiveRegion } from "#setup/cli/live-region.js";
 import { AltScreen } from "#cli/ui/alt-screen.js";
 import { copyTextToClipboard } from "./clipboard.js";
 import type { TraceViewerOpenOptions, TraceViewerRenderer } from "./traces/trace-viewer-session.js";
@@ -127,7 +127,7 @@ import { TraceViewerSession } from "./traces/trace-viewer-session.js";
 import { buildStatusLine, type DevBuildStatus } from "./status-line.js";
 import { isLogVisible, nextLogDisplayMode } from "./log-display-mode.js";
 import { setConsoleRecordSubscriber, type ConsoleRecord } from "../console-records.js";
-import type { LogLevel } from "#internal/logging.js";
+import type { LogLevel } from "#context/logging.js";
 import { format } from "node:util";
 import { createTheme, detectUnicode, type Theme } from "./theme.js";
 import {
@@ -137,7 +137,7 @@ import {
   stripAnsi,
   wrapVisibleLine,
   stripTerminalControls,
-} from "#cli/ui/terminal-text.js";
+} from "#setup/cli/terminal-text.js";
 import type { VercelStatusSnapshot } from "./vercel-status.js";
 import type { RemoteConnectionSnapshot } from "./remote-connection.js";
 import { groupToolBlocksForDisplay } from "./tool-block-groups.js";

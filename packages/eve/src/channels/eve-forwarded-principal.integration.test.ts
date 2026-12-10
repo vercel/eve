@@ -12,13 +12,13 @@ import {
   ParentTraceContextKey,
   SessionTraceSeedKey,
 } from "#context/keys.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 import { buildRunContext } from "#execution/runtime-context.js";
 import { setChannelContext } from "#execution/channel-context.js";
 import { buildSessionAttributes } from "#execution/eve-workflow-attributes.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { isConnectionAuthorizationFailedError } from "#public/connections/errors.js";
-import { principalKey, resolveConnectionPrincipal } from "#runtime/connections/principal.js";
+import { principalKey, resolveConnectionPrincipal } from "#connections/runtime/principal.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { eveChannel, type EveChannelConfig } from "#channels/eve.js";

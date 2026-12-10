@@ -20,7 +20,7 @@ import {
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { captureConsoleOutput, workflowSdkNotice } from "#testing/log-records.js";
-import { defineHook } from "#public/definitions/hook.js";
+import { defineHook } from "#definitions/authoring/hook.js";
 
 async function deadline(runId: string): Promise<Date> {
   const world = await getWorld();

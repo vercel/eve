@@ -15,7 +15,7 @@ import {
   textReply,
   turn,
 } from "#testing/openai-responses.js";
-import { withoutInjected } from "#public/experimental/compaction/injected.js";
+import { withoutInjected } from "#execution/compaction/strategies/injected.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 

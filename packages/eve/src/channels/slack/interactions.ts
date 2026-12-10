@@ -4,7 +4,7 @@ import {
   type SlackViewSubmissionPayload,
 } from "#compiled/@chat-adapter/slack/webhook.js";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { isSlackResponseError, type SlackTransportOptions } from "#channels/slack/transport.js";
 import {
   buildSlackBinding,

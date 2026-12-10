@@ -52,8 +52,8 @@ import {
   writeForwardedParentSessionBaggage,
 } from "#protocol/baggage.js";
 import { decisionToTraceContentCeiling } from "#shared/trace-policy.js";
-import { writeConversationBaggage } from "#tracing/eve/conversation-context.js";
-import { agentDelegation } from "#tracing/eve/delegation.js";
+import { writeConversationBaggage } from "#instrumentation/tracing/eve/conversation-context.js";
+import { agentDelegation } from "#instrumentation/tracing/eve/delegation.js";
 
 const DeliveryReceiptResponseSchema = z.object({
   ok: z.literal(true),

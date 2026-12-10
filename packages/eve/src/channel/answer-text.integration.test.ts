@@ -1,16 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { createChannelOperations } from "#channel/channel-operations.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { captureTurnEvents } from "#testing/events.js";
-import { getRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
+import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 describe("answerText", () => {
   it("reaches the deliver hook on the message that starts a session and on later ones", async () => {
-    vi.stubEnv("VERCEL_DEPLOYMENT_ID", await (await getWorld()).getDeploymentId());
     const seen: (string | undefined)[] = [];
     const channel = defineChannel({
       routes: [POST("/messages", async () => new Response(null, { status: 204 }))],
@@ -26,27 +23,21 @@ describe("answerText", () => {
       },
     });
     await app.run(async () => {
-      const runtime = createWorkflowRuntime({
+      const runtime = createTestInProcessRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
-      const { from } = createChannelOperations({
-        adapter: { kind: "channel:chat" },
-        channelName: "chat",
-        runtime,
-      });
-      const address = from(crypto.randomUUID());
-      const first = await address.send("Alice: hello", { answerText: "hello", auth: null });
-      const stream = captureTurnEvents(getRun(first.sessionId));
       try {
-        await stream.nextTurn();
-        await address.send("Alice: thanks", { answerText: "thanks", auth: null });
-        await stream.nextTurn();
+        const { from } = createChannelOperations({
+          adapter: { kind: "channel:chat" },
+          channelName: "chat",
+          runtime,
+        });
+        const address = from(crypto.randomUUID());
+        await (await address.send("Alice: hello", { answerText: "hello", auth: null })).result();
+        await (await address.send("Alice: thanks", { answerText: "thanks", auth: null })).result();
         expect(seen).toEqual(["hello", "thanks"]);
       } finally {
-        stream.dispose();
-        await getRun(first.sessionId)
-          .cancel()
-          .catch(() => {});
+        await runtime.dispose();
       }
     });
   }, 60_000);

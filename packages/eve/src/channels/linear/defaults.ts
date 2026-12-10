@@ -1,7 +1,7 @@
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { signInEndedText, signInOf } from "#channel/sign-in.js";
 import { callLabel, showsActivity } from "#protocol/session-projection/ui-selectors.js";
-import { failureNotice } from "#channels/reply.js";
+import { failureNotice } from "#channel/reply.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import { promptQueue } from "#channel/prompt-queue.js";
 import type { SessionAuthContext } from "#channel/types.js";
@@ -10,7 +10,7 @@ import { createLinearAgentActivity, type LinearApiOptions } from "#channels/line
 import type { LinearChannelCredentials } from "#channels/linear/auth.js";
 import { linearInteractionSignal, renderLinearInteractions } from "#channels/linear/hitl.js";
 import type { LinearAgentSessionEvent, LinearUser } from "#channels/linear/inbound.js";
-import type { SessionContext } from "#public/definitions/callback-context.js";
+import type { SessionContext } from "#definitions/authoring/callback-context.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import type {
   LinearChannelEvents,

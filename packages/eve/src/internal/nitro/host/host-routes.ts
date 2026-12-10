@@ -9,14 +9,14 @@ import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
 import type { ChannelRoutePlan } from "#compiler/host-metadata.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import { declared } from "#runtime/types.js";
-import type { ChannelRouteMethod } from "#public/definitions/channel.js";
+import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import {
   EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
   EVE_DEV_SESSION_ROUTE_PATH,
 } from "#protocol/routes.js";
 import { connectionEventRoute } from "#runtime/subscriptions/path.js";
 import { createVercelScheduleName } from "#internal/nitro/host/vercel-schedule-name.js";
-import type { ScheduleRegistration } from "#runtime/schedules/register.js";
+import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
 import {
@@ -33,7 +33,7 @@ import type { ProductionNitroArtifactsConfig } from "#internal/nitro/routes/runt
 import {
   EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH,
   hasVercelScheduleCollections,
-} from "#internal/schedules/consumer-route.js";
+} from "#schedules/internal/consumer-route.js";
 import type { WorkflowArtifacts } from "#hosts/workflow/build.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
 import { deriveEveWorkflowQueuePrefix } from "#hosts/workflow/queue.js";

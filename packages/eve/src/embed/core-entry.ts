@@ -12,10 +12,7 @@ export {
   type CoreSessionReader,
   type CoreSessionStreamOptions,
 } from "#embed/core-session.js";
-export {
-  createCoreSubagentDriver,
-  type CoreSubagentDriverOptions,
-} from "#hosts/fenced/core-subagents.js";
+export { createCoreSubagentDriver, type CoreSubagentDriverOptions } from "#embed/core-subagents.js";
 export {
   defineBuiltinDurableTool,
   type BuiltinDurableBody,
@@ -40,7 +37,7 @@ export {
   type HostPorts,
   type ResolvedCoreHost,
   type ResolvedHostPorts,
-} from "#execution/core-host.js";
+} from "#context/core-host.js";
 export {
   runCoreStep,
   type CoreControl,
@@ -52,7 +49,7 @@ export {
   type ContinuationStartInput,
 } from "#execution/continuation-driver.js";
 export { defaultEveHarness } from "#execution/default-harness.js";
-export { defineState, type StateHandle } from "#public/definitions/state.js";
+export { defineState, type StateHandle } from "#definitions/authoring/state.js";
 export {
   defineHarness,
   type Harness,

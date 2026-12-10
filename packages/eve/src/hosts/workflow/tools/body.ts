@@ -3,7 +3,6 @@ import { findStubTarget, stubCallId } from "#tool-stubs/target.js";
 import { toolStubOutput } from "#tool-stubs/output.js";
 import { callToolStub } from "#execution/tool-stub-host.js";
 
-import type { SessionContext } from "#context/session-context.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import { createAgentSessions } from "#execution/agent-sessions/session.js";
 import { createRunUsageTally, type RunUsageTally } from "#execution/agent-sessions/usage.js";
@@ -26,22 +25,11 @@ import type { RunHost } from "#execution/run-host.js";
 import { normalizeSerializableError } from "#execution/workflow-errors.js";
 import { readRegisteredWorkflow } from "#hosts/workflow/runtime/workflow-registry.js";
 import { withToolOutputSerializationError } from "#shared/tool-output-serialization.js";
-import type { WorkflowToolRunEntry } from "#shared/action-types.js";
-import { parseJsonValue, type JsonObject, type JsonValue } from "#shared/json.js";
+import { parseJsonValue, type JsonValue } from "#shared/json.js";
 import type { ToolContext } from "#tools/definition.js";
 
-export interface WorkflowBodyDefinition {
-  readonly agentContext: AgentSessionContext;
-  readonly callId: string;
-  readonly entry: WorkflowToolRunEntry;
-  readonly executeInput?: JsonValue;
-  readonly input: JsonObject;
-
-  readonly session: SessionContext["session"];
-  readonly stepIndex: number;
-  readonly toolName: string;
-  readonly workflowId: string;
-}
+import type { WorkflowBodyDefinition } from "#execution/tools/workflow/types.js";
+export type { WorkflowBodyDefinition };
 
 export interface WorkflowBodyInput extends WorkflowBodyDefinition {
   readonly hookToken: string;

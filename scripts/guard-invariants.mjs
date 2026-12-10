@@ -16,7 +16,7 @@
  *   rule 13 — No spread-ternary object composition
  *             (`...(c ? {} : { k: v })`). (Rationale: hard to read, easy
  *             to mistype; declare the object then assign optional keys.)
- *   rule 19 — No `new AsyncLocalStorage()` outside the two allowlisted
+ *   rule 19 — No `new AsyncLocalStorage()` outside the allowlisted
  *             files. All ambient runtime state flows through a single
  *             `EveContext`.
  *   rule 21 — No authored `name:` (or `id:`) field on
@@ -42,7 +42,7 @@
  *   rule 26 — No `loadContext() as ContextContainer` casts. Thread a
  *             `ContextContainer` parameter through instead.
  *   rule 27 — No `state:` field on hook lifecycle result types in
- *             `packages/eve/src/public/definitions/hook.ts`. Hook
+ *             `packages/eve/src/definitions/authoring/hook.ts`. Hook
  *             return shapes must carry only what the harness consumes;
  *             durable state belongs on `ctx.eve`.
  *   rule 28 — Imports under `packages/eve/src/setup/scaffold/**` stay within
@@ -219,8 +219,7 @@
  *             stub port (`execution/{hosts,tool-stub-host}.ts`), and the in-process
  *             test host (`hosts/local/`) import none of
  *             rule 61's specifiers, nor `#hosts/workflow/runtime/workflow-runtime.js`, nor
- *             Workflow's side of a port (`#execution/workflow-host/*`,
- *             `#hosts/workflow/session/workflow-host.js`,
+ *             Workflow's side of a port (`#hosts/workflow/session/workflow-host.js`,
  *             `#hosts/workflow/session-inbox/workflow-transport.js`). Relative
  *             specifiers are resolved to their `#` alias first, and lazy
  *             `import()`s count, including ones split across lines. Workflow
@@ -251,14 +250,15 @@
  *   rule 71 — `packages/eve/src/kernel/` stays synchronous: AST check bans
  *             `async` modifiers, `await` expressions, `Promise`, and
  *             `PromiseLike` references in all kernel production files.
- *   rule 72 — `public/server/` routes session operations through the active
+ *   rule 72 — `server/` routes session operations through the active
  *             host runtime, not direct imports of Workflow session modules.
  *   rule 73 — `kernel/`, `harness/`, `definitions/`, and `embed/` cannot
  *             import quarantined `backcompat/` code or `eve/internal/legacy-events`.
  *   rule 74 — `protocol/` cannot import `channel/`, `internal/`, or `execution/`.
- *   rule 75 — `client/` cannot import `internal/`, `execution/`, or `cli/`.
- *   rule 76 — `shared/` cannot import `public/`.
- *   rule 77 — Only `cli/`, `setup/`, `evals/`, and test support may import `cli/`.
+ *   rule 75 — `client/` cannot import `channel/`, `internal/`, `execution/`, or `cli/`.
+ *   rule 76 — `shared/` cannot import `public/`, and its value imports stay
+ *             within `shared/`, `protocol/`, `#compiled/`, and external packages.
+ *   rule 77 — Only `cli/` and test support may import `cli/`.
  *   rule 78 — Keep `computer-use/`, `extensions/`, `evals/`, and `self-modification/`
  *             as leaves. Only their own domains, the exact internal git mount,
  *             `cli/` (evals), and `setup/` (self-modification) may import them.
@@ -266,8 +266,17 @@
  *   rule 80 — Workflow directives and SDK imports stay in the Workflow host
  *             (or test support and v26 migrations). Other callers may use only
  *             exact, named Workflow entry points.
- *   rule 81 — Core/runtime and host modules cannot import built-in adapters from `channels/`.
- *   rule 82 — Channel and UI framework public entries only re-export their owning domain.
+ *   rule 81 — Keep `channels/` as a leaf: only `channels/`, `public/channels/`,
+ *             `public/experimental/channels/`, and test support may import built-in
+ *             channel adapters.
+ *   rule 82 — All `public/**` and UI framework entries only re-export from their
+ *             owning domain, and internal production code outside the Rule 44/45
+ *             public-contract domains does not import `#public/*`.
+ *   rule 83 — `harness/` stays below the runtime/host layers: its value imports
+ *             cannot reach `execution/`, `internal/`, `runtime/`, or `hosts/`.
+ *   rule 84 — Peer host isolation: `hosts/workflow/` cannot import `hosts/local/`
+ *             or `hosts/fenced/`, and `hosts/fenced/` cannot import
+ *             `hosts/workflow/`, `hosts/local/`, or `embed/`.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file

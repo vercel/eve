@@ -1,6 +1,6 @@
 import { WizardCancelledError } from "#setup/step.js";
 
-import type { RemoteAuthFlow } from "./remote-auth.js";
+import type { RemoteAuthFlow } from "#setup/remote-auth/remote-auth.js";
 import type { RemoteAuthCompletion, RemoteConnectionController } from "./remote-connection.js";
 import type { SetupFlowRenderer } from "./setup-flow.js";
 import { createTuiPrompter } from "./tui-prompter.js";
@@ -29,7 +29,8 @@ export async function prepareRemoteTuiAccess(input: {
   const interrupt = renderer.waitForInterrupt();
   try {
     const execution = connection.authenticate(async (signal) => {
-      const runAuthFlow = input.runAuthFlow ?? (await import("./remote-auth.js")).runRemoteAuthFlow;
+      const runAuthFlow =
+        input.runAuthFlow ?? (await import("#setup/remote-auth/remote-auth.js")).runRemoteAuthFlow;
       if (signal.aborted) return { kind: "cancelled", completedMutations: [] };
       return runAuthFlow({
         workspaceRoot: target.workspaceRoot,

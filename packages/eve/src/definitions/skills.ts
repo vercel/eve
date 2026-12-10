@@ -22,8 +22,8 @@ import {
   skillPackageRevision,
   stripSkillFrontmatter,
   writeSkillPackagesToSandbox,
-} from "#shared/skill-package.js";
-import { MODEL_HOST_SKILL_ROOT, MODEL_SKILL_ROOT } from "#shared/skill-paths.js";
+} from "#sandbox/skill-package.js";
+import { MODEL_HOST_SKILL_ROOT, MODEL_SKILL_ROOT } from "#sandbox/skill-paths.js";
 import {
   authoredEvaluate,
   dynamicSlotLayer,

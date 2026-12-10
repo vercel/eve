@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createPresentedRuntimeActionRequestFromToolCall } from "#harness/action-presentation.js";
+import { createPresentedRuntimeActionRequestFromToolCall } from "#execution/tool-port/action-presentation.js";
 import {
   assertUniqueCoordinationCallIds,
   createRuntimeActionRequestFromToolCall,
@@ -103,7 +103,6 @@ describe("createRuntimeActionRequestFromToolCall", () => {
         input: { environment: "production", secret: "hidden" },
         toolCallId: "call-deploy",
         toolName: "deploy",
-        type: "tool-call",
       },
       tools: new Map([
         [
@@ -134,7 +133,7 @@ describe("createRuntimeActionRequestFromToolCall", () => {
 
   it("marks a call hidden when its tool sets label: false", () => {
     const action = createPresentedRuntimeActionRequestFromToolCall({
-      toolCall: { input: {}, toolCallId: "call-react", toolName: "react", type: "tool-call" },
+      toolCall: { input: {}, toolCallId: "call-react", toolName: "react" },
       tools: new Map([
         [
           "react",
@@ -160,7 +159,6 @@ describe("createRuntimeActionRequestFromToolCall", () => {
         input: { nested: { value: "original" } },
         toolCallId: "call-mutate",
         toolName: "mutate",
-        type: "tool-call",
       },
       tools: new Map([
         [
@@ -199,7 +197,6 @@ describe("createRuntimeActionRequestFromToolCall", () => {
           input: {},
           toolCallId: "call-deploy",
           toolName: "deploy",
-          type: "tool-call",
         },
         tools: new Map([
           [

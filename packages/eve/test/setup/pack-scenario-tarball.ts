@@ -4,11 +4,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { runPnpmCommand } from "../../src/testing/run-pnpm-command.js";
+import { isPrepackedTarballFresh } from "./prepacked-tarball.js";
 
 const EVE_PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const EVE_PACKAGE_NAME_TARBALL_PREFIX = "eve";
 const SCENARIO_CACHE_ROOT = join(tmpdir(), "eve-scenario-cache");
 const PREBUILT_EVE_ENTRY = join(EVE_PACKAGE_ROOT, "dist", "src", "index.js");
+const PREPACKED_EVE_TARBALL = join(EVE_PACKAGE_ROOT, ".package", "eve.tgz");
 
 export default async function packScenarioTarball(): Promise<() => Promise<void>> {
   const packed = process.env.EVE_SCENARIO_EVE_TARBALL_PATH;
@@ -28,6 +30,11 @@ export default async function packScenarioTarball(): Promise<() => Promise<void>
     throw new Error(
       `Scenario tests require a prebuilt eve package. Run "pnpm build" before "pnpm test:scenario". Missing: ${PREBUILT_EVE_ENTRY}`,
     );
+  }
+
+  if (await isPrepackedTarballFresh(EVE_PACKAGE_ROOT, PREPACKED_EVE_TARBALL)) {
+    process.env.EVE_SCENARIO_EVE_TARBALL_PATH = PREPACKED_EVE_TARBALL;
+    return async () => {};
   }
 
   await mkdir(SCENARIO_CACHE_ROOT, {

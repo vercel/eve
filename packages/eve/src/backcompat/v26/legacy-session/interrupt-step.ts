@@ -7,7 +7,7 @@ import {
   WorkflowRunNotFoundError,
 } from "#compiled/@workflow/errors/index.js";
 import { isObject } from "#shared/guards.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { cancelRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { terminateChildSessionsStep } from "#hosts/workflow/runtime/terminate-child-sessions-step.js";

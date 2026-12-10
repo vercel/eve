@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dynamicEvaluate, type DynamicSentinel } from "#dynamic/definition.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { installLocalDevCapabilityEnvironment } from "#runtime/local-dev-capability.js";
-import { indexLocalTraceConversation } from "#tracing/local/trace-discovery-index.js";
+import { indexLocalTraceConversation } from "#instrumentation/tracing/local/trace-discovery-index.js";
 
 import traceAnalysisSkill from "./extension/subagents/modify/skills/trace_analysis.js";
 import inspectTraceTool from "./extension/subagents/modify/tools/inspect_trace.js";

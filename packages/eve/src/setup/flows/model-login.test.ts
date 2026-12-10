@@ -32,8 +32,8 @@ vi.mock("#setup/provider-settings.js", () => ({
   writeProviderSelection: mocks.writeSelection,
   resolveAvailableProviders: vi.fn(async () => []),
 }));
-vi.mock("#internal/model-auth/store.js", async (original) => ({
-  ...(await original<typeof import("#internal/model-auth/store.js")>()),
+vi.mock("#models/auth/store.js", async (original) => ({
+  ...(await original<typeof import("#models/auth/store.js")>()),
   readDefaultConnection: mocks.readDefault,
   readModelSecret: mocks.readSecret,
   readVercelSession: mocks.readSession,
@@ -45,8 +45,8 @@ vi.mock("./model-source-change.js", () => ({
   changeValidatedAgentModel: mocks.change,
   readAuthoredModelSelection: mocks.authored,
 }));
-vi.mock("#internal/model-auth/vercel-cli.js", () => ({ readVercelCliConnection: mocks.cli }));
-vi.mock("#internal/model-auth/vercel.js", () => ({
+vi.mock("#models/auth/vercel-cli.js", () => ({ readVercelCliConnection: mocks.cli }));
+vi.mock("#models/auth/vercel.js", () => ({
   authJson: mocks.models,
   resolveVercelSession: mocks.session,
   validateVercelAccess: mocks.validate,
@@ -54,7 +54,7 @@ vi.mock("#internal/model-auth/vercel.js", () => ({
 }));
 vi.mock("./chatgpt-auth.js", () => ({ ensureChatGptAuth: mocks.chatgpt }));
 vi.mock("./vercel-model-login.js", () => ({ loginVercelModel: mocks.oauth }));
-vi.mock("#public/models/openai/chatgpt/token-broker.js", () => ({
+vi.mock("#models/openai/chatgpt/token-broker.js", () => ({
   getDefaultCodexTokenBroker: () => ({
     refreshState: mocks.chatgptState,
     getToken: async () => ({ token: "chat-token" }),

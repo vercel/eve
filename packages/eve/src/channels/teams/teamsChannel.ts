@@ -1,7 +1,7 @@
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 import type { TeamsChannelCredentials } from "#channels/teams/credentials.js";
 export type { TeamsChannelCredentials } from "#channels/teams/credentials.js";
-import type { ChannelEventContext, ChannelEventOf } from "#public/definitions/channel.js";
+import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { TeamsInstrumentationMetadata } from "#channels/teams/index.js";
 import {
@@ -19,9 +19,9 @@ import {
   type PromptResponse,
 } from "#channel/inactive-prompt.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
-import type { ChannelContinuationOps } from "#public/definitions/channel.js";
+import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
 
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import {
   buildTeamsTurnMessage,
   collectTeamsFileParts,
@@ -80,7 +80,7 @@ import {
 import { verifyTeamsRequest, type VerifiedTeamsRequest } from "#channels/teams/verify.js";
 import { readNonEmptyString } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
-import { defineChannel, POST, type Channel } from "#public/definitions/channel.js";
+import { defineChannel, POST, type Channel } from "#definitions/authoring/channel.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import { teamsConversationSpace } from "#channels/teams/space.js";
 import type { InteractionOption } from "#protocol/session-events/families/interaction.js";

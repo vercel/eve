@@ -1,5 +1,5 @@
-import { SANDBOX_URL_SCHEME } from "#internal/attachments/sandbox-refs.js";
-import { CHAT_SDK_FILE_PROTOCOL } from "#channels/chat-sdk/attachment-refs.js";
+import { SANDBOX_URL_SCHEME } from "#shared/attachments/sandbox-refs.js";
+import { CHAT_SDK_FILE_PROTOCOL } from "#internal/attachments/chat-sdk-file-ref.js";
 
 const EVE_URL_SCHEME = "eve-url:";
 

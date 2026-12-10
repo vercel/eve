@@ -1,4 +1,4 @@
-import { defineChannel, GET, HEAD } from "#public/definitions/channel.js";
+import { defineChannel, GET, HEAD } from "#definitions/authoring/channel.js";
 import { buildHomePageResponse } from "#internal/nitro/routes/index.js";
 import { readHomeRouteMetadata } from "#internal/nitro/routes/channel-route-context.js";
 

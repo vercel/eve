@@ -16,12 +16,16 @@ import {
 import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.js";
 import { startRemoteAgentSession } from "#execution/agent-sessions/remote.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
-import { authHookToken, CallbackBaseUrlKey, getHookUrl } from "#harness/authorization-attempts.js";
+import {
+  authHookToken,
+  CallbackBaseUrlKey,
+  getHookUrl,
+} from "#execution/hitl/authorization-attempts.js";
 import {
   createEveCallbackRoutePath,
   createEveConnectionCallbackRoutePath,
 } from "#protocol/routes.js";
-import { ensureEveVercelOutputConfig } from "#public/next/vercel-output-config.js";
+import { ensureEveVercelOutputConfig } from "#framework/adapters/next/vercel-output-config.js";
 import { joinEveRoutePath } from "#shared/eve-route-path.js";
 import type { HarnessSession } from "#harness/types.js";
 

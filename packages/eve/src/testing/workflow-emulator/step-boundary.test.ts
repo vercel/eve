@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { type StepBoundary, workflowStepBoundary } from "#hosts/workflow/host/step-boundary.js";
+import { type StepBoundary, workflowStepBoundary } from "./step-boundary-codec.js";
 import { acrossStepBoundary, received, structuredCloneBoundary } from "./step-boundary.js";
 
 const boundaries: readonly (readonly [string, StepBoundary])[] = [

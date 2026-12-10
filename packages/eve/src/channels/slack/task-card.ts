@@ -18,7 +18,7 @@ import type { JsonObject, JsonValue } from "#shared/json.js";
 import { firstSentence, normalizePresentationText } from "#shared/presentation-text.js";
 import { contextStorage } from "#context/container.js";
 import { ScheduleIdKey } from "#context/keys.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { SlackHandle } from "#channels/slack/api.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import { slackThreadTsParam } from "#channels/slack/code-channel.js";

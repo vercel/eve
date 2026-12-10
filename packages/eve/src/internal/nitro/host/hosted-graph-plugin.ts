@@ -10,7 +10,7 @@ import {
   checkExternalDependencyOutput,
 } from "#internal/nitro/host/external-dependency-output-check.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
 const QUERY_SUFFIX = String.raw`(?:[?#].*)?$`;

@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 
 const log = createLogger("telegram.verify");
 

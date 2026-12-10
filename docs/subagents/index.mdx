@@ -158,7 +158,7 @@ After it answers, a child waits with its conversation intact. To continue it in 
 - **Cancel:** call `eve__task_cancel` with the `taskId`, or cancel the turn that called the child. Start a new task to delegate again.
 - **Find a child:** a `[Tasks]` note in the conversation lists working and idle tasks by `taskId` and tool.
 
-Each message runs with the sender's auth. eve shuts down each child when the parent session ends or the task is cancelled. Shutdown is best effort: an unreachable child can keep running. For [remote agents](/docs/guides/remote-agents), continuing and shutting down a child need both deployments to run an eve version that supports them.
+Each message runs with the sender's auth. eve shuts down each child when the parent session ends, the task is cancelled, or an idle parent session moves to a new deployment (a same-deployment compaction handoff keeps idle children alive). Shutdown is best effort: an unreachable child can keep running. For [remote agents](/docs/guides/remote-agents), continuing and shutting down a child need both deployments to run an eve version that supports them.
 
 See [Tasks](/docs/tools/tasks) for how the model waits for, corrects, and cancels tasks.
 

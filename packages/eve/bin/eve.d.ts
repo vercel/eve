@@ -41,6 +41,8 @@ export interface BootstrapDependencies extends BootstrapBuildDependencies {
 
   nodeVersion?: string;
 
+  bunVersion?: string;
+
   nodeEngineRequirement?: string;
 }
 

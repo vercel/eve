@@ -1,6 +1,6 @@
 import { contextScopeValue, withContextScopeValue } from "#context/container.js";
 import type { DynamicKey, Memo, Occurrence } from "#dynamic/definition.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { JsonValue } from "#shared/json.js";
 import { MEMOS_CAP, canonicalJson, digestOf, memoBytes } from "./memo-version.js";
 

@@ -4,7 +4,7 @@ import type { DockerSandboxSession } from "#public/sandbox/docker.js";
 import type {
   DockerSandboxEnvironmentOptions,
   DockerSandboxRuntimeOptions,
-} from "#public/sandbox/docker-sandbox.js";
+} from "#sandbox/contracts/docker-sandbox.js";
 import { defineDockerSandboxProvider } from "#sandbox/providers/docker.js";
 
 export function createDockerSandboxHarness(

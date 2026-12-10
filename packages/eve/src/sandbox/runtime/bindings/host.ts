@@ -13,7 +13,7 @@ import { streamToBuffer } from "#sandbox/runtime/stream-utils.js";
 import type {
   HostSandboxEnvironmentOptions,
   HostSandboxRuntimeOptions,
-} from "#public/sandbox/host-sandbox.js";
+} from "#sandbox/contracts/host-sandbox.js";
 import type {
   SandboxCommandResult,
   SandboxProcess,
@@ -34,7 +34,7 @@ import {
   invalidPreparedSandboxArtifactError,
   invalidSandboxSessionStateError,
 } from "#shared/sandbox-recorded-data-error.js";
-import { HOST_SKILL_ROOT_ENV } from "#shared/skill-paths.js";
+import { HOST_SKILL_ROOT_ENV } from "#sandbox/skill-paths.js";
 
 export const HOST_PROVIDER_NAME = "host";
 

@@ -1,0 +1,9 @@
+{
+  "id": "36-chatgpt-auth-device-pkce-verifier",
+  "invariant": "ChatGPT device sign-in forwards the PKCE code_verifier when exchanging the authorization code for tokens.",
+  "file": "packages/eve/src/setup/flows/chatgpt-auth.ts",
+  "find": "        code_verifier: result.code_verifier,",
+  "replace": "        code_verifier: \"\",",
+  "test": "src/setup/flows/chatgpt-auth.test.ts",
+  "filter": "completes a first sign-in after pending polls without any Codex credentials"
+}

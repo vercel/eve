@@ -18,7 +18,7 @@ import { dockerTemplateImageReference } from "#sandbox/runtime/bindings/docker-t
 import type {
   DockerSandboxEnvironmentOptions,
   DockerSandboxRuntimeOptions,
-} from "#public/sandbox/docker-sandbox.js";
+} from "#sandbox/contracts/docker-sandbox.js";
 import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
 import { SandboxTemplateNotProvisionedError } from "#shared/sandbox-template-error.js";
 import { createDockerSandboxHarness } from "#testing/docker-sandbox-runtime.js";

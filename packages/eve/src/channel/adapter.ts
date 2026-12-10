@@ -2,9 +2,9 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import type { ContextAccessor } from "#context/key.js";
 import type { StepInput } from "#harness/types.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
-import { attachInputText, readInputText } from "#internal/input-text.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
+import { attachInputText, readInputText } from "#shared/input-text.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { FactPosition, Scope } from "#protocol/session-events/envelope.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
@@ -21,7 +21,7 @@ import type { ChannelSpaceProjector } from "#channel/space.js";
 import {
   recordChannelDeliveryFailure,
   withChannelDeliverySpan,
-} from "#tracing/eve/channel-delivery-span.js";
+} from "#instrumentation/tracing/eve/channel-delivery-span.js";
 import { snapshotValue } from "#shared/value-delta.js";
 
 const log = createLogger("channel.adapter");

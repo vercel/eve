@@ -12,16 +12,19 @@ import {
 import { runInWorkflowStep } from "#context/workflow-step.js";
 import type { SessionContext } from "#context/session-context.js";
 import { ensureSandboxAccess, type EnsuredSandboxAccess } from "#sandbox/runtime/ensure.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { ownerReference } from "#execution/agent-sessions/owner.js";
 import { resolveSessionAgent } from "#runtime/sessions/runtime-context-keys.js";
 import { runtimeNodeId, type SessionAgent } from "#runtime/sessions/session-agent.js";
-import { withModelCall } from "#runtime/connections/identity-hold.js";
-import type { SandboxEnvironmentIdentity } from "#shared/sandbox-environment.js";
+import { withModelCall } from "#connections/runtime/identity-hold.js";
+import type { SandboxEnvironmentIdentity } from "#context/sandbox-environment.js";
 import type { SandboxAccess } from "#sandbox/state.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { isAuthorizationSignal, PendingAuthorizationResultKey } from "#harness/authorization.js";
-import { AuthorizationHookKey, CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
+import {
+  AuthorizationHookKey,
+  CallbackBaseUrlKey,
+} from "#execution/hitl/authorization-attempts.js";
 import { createAuthorizationContext } from "#runtime/authorization-context.js";
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";

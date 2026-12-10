@@ -18,7 +18,7 @@ import type { WebSocketRouteHooks } from "#channel/routes.js";
 import type { Runtime } from "#channel/types.js";
 import type { LocalRuntime } from "#hosts/local/runtime.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
-import { DEVELOPMENT_MODEL_CREDENTIAL_ROUTE } from "#internal/model-auth/development-broker-protocol.js";
+import { DEVELOPMENT_MODEL_CREDENTIAL_ROUTE } from "#models/auth/development-broker-protocol.js";
 import {
   markEveDevHttpServer,
   resolveDevelopmentClientAddress,
@@ -30,7 +30,7 @@ import {
   EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH,
   WORKFLOW_WEBHOOK_ROUTE_PATTERN,
 } from "#protocol/routes.js";
-import { localDev, routeAuth } from "#channels/auth.js";
+import { localDev, routeAuth } from "#channel/auth/definitions.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 
@@ -289,7 +289,7 @@ export async function startInProcessHttpServer(
           new URL(event.req.url).pathname === DEVELOPMENT_MODEL_CREDENTIAL_ROUTE
         ) {
           const { handleDevelopmentModelCredentialRequest } =
-            await import("#internal/model-auth/development-broker-server.js");
+            await import("#models/auth/development-broker-server.js");
           const credentialResponse = await handleDevelopmentModelCredentialRequest(event.req, {
             appRoot: options.appRoot,
             secret: devSecret,

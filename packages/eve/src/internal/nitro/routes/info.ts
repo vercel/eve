@@ -1,10 +1,10 @@
 import {
   developmentModelBrokerAvailable,
   readDevelopmentModelCredential,
-} from "#internal/model-auth/development-broker-client.js";
-import type { ChatGptAuthState } from "#public/models/openai/chatgpt/token-broker.js";
+} from "#models/auth/development-broker-client.js";
+import type { ChatGptAuthState } from "#models/openai/chatgpt/token-broker.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
-import { resolveGatewayModelCredential } from "#internal/model-auth/gateway-credential.js";
+import { resolveGatewayModelCredential } from "#models/auth/gateway-credential.js";
 import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
 import { hasEnvValue } from "#internal/resolve-model-endpoint-status.js";
 import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
@@ -14,7 +14,7 @@ import {
   resolveNitroCompiledArtifactsSource,
   type NitroArtifactsConfig,
 } from "#internal/nitro/routes/runtime-artifacts.js";
-import { getDefaultCodexTokenBroker } from "#public/models/openai/chatgpt/token-broker.js";
+import { getDefaultCodexTokenBroker } from "#models/openai/chatgpt/token-broker.js";
 import type { ModelRouting } from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { isChatGptModelRouting } from "#shared/chatgpt-model.js";

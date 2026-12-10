@@ -10,9 +10,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 
 import { defineDynamic } from "#dynamic/definition.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
-import { attachClientContext } from "#internal/client-context.js";
+import { attachClientContext } from "#shared/client-context.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
@@ -20,9 +20,9 @@ import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers
 import { captureTurnEvents } from "#testing/events.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { startTestSession, type TestSessionHostKind } from "#testing/test-session-hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { defineInstructions } from "#public/definitions/instructions.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineMemory } from "#public/memory/index.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
@@ -254,12 +254,12 @@ describe("reactions", () => {
           : [],
       );
     expect(texts(prompts[0]!).slice(-2)).toEqual([
-      `${RECALLED} (turn 1)`,
+      `<recalled_memory slot="notes">\n${RECALLED} (turn 1)\n</recalled_memory>`,
       "Look up the first thing.",
     ]);
     expect(prompts[1]!.slice(0, prompts[0]!.length)).toEqual(prompts[0]);
     expect(texts(prompts[2]!).slice(-2)).toEqual([
-      `${RECALLED} (turn 2)`,
+      `<recalled_memory slot="notes">\n${RECALLED} (turn 2)\n</recalled_memory>`,
       "Look up the second thing.",
     ]);
     expect(JSON.stringify(prompts[2])).not.toContain("(turn 1)");

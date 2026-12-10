@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   resolveNitroCompiledArtifactsSource: vi.fn(),
 }));
 
-vi.mock("#runtime/schedules/resolve-schedule.js", () => ({
+vi.mock("#schedules/runtime/resolve-schedule.js", () => ({
   loadResolvedCompiledScheduleByTaskName: mocks.loadResolvedCompiledScheduleByTaskName,
 }));
 vi.mock("#internal/nitro/routes/runtime-artifacts.js", () => ({

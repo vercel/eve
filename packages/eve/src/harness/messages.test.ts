@@ -20,7 +20,7 @@ import {
 } from "#harness/messages.js";
 import { coalesceDeliveries, selectDeliveryPayloads } from "#execution/session/delivery-batches.js";
 import type { StepInput } from "#harness/types.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
 
 function textFilePart(overrides: {
   readonly filename: string;

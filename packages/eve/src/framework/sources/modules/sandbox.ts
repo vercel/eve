@@ -1,4 +1,4 @@
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 
 export const environment = DefaultSandbox.environment();

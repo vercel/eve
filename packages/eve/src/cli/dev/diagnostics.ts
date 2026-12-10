@@ -1,4 +1,4 @@
-import { setLogRecordSubscriber, type LogRecord } from "#internal/logging.js";
+import { setLogRecordSubscriber, type LogRecord } from "#context/logging.js";
 
 import {
   createDevDiagnosticDump,

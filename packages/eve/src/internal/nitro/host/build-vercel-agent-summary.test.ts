@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import { compileFromMemory } from "#testing/compile-from-memory.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
-import { defineInstructions } from "#public/definitions/instructions.js";
-import { defineSchedule } from "#public/definitions/schedule.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { defineSchedule } from "#definitions/authoring/schedule.js";
 import { buildVercelAgentSummary } from "#internal/nitro/host/build-vercel-agent-summary.js";
 import {
   normalizeChannelKindForDisplay,

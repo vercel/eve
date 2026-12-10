@@ -8,7 +8,7 @@ import {
   EXTENSION_CHUNK_DIRECTORY,
   type WorkflowExtensionMount,
 } from "#internal/bundler/extension-mount-plugin.js";
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import { preserveFrameworkWorkflowFilename } from "#hosts/workflow/bundle/workflow-file-identity.js";
 import { AGENT_TOOL_SERVE_WORKFLOW_NAME } from "#runtime/subagents/workflow-reference.js";
 import { prepareAuthoredWorkflowDirectives } from "#hosts/workflow/bundle/authored-workflow-directives.js";

@@ -19,17 +19,14 @@ function createSession(): HarnessSession {
 describe("prepareStepRequest", () => {
   it("sends the trace conversation ID to Gateway without changing direct-provider options", async () => {
     const session: HarnessSession = { ...createSession(), rootSessionId: "root-session" };
-    const reference = {
-      id: "anthropic/claude-sonnet-4-5",
-      providerOptions: { gateway: { order: ["bedrock"] }, openai: { store: false } },
-    };
+    const providerOptions = { gateway: { order: ["bedrock"] }, openai: { store: false } };
     const context = new ContextContainer();
     context.set(ConversationIdKey, "forwarded-conversation");
     const prepare = (model: LanguageModel) =>
       prepareStepRequest({
         messages: [],
-        model: reference,
         profile: resolveModelProfile(model),
+        providerOptions,
         session,
       });
 
@@ -76,11 +73,8 @@ describe("prepareStepRequest", () => {
   it("preserves an authored Gateway session ID", () => {
     const prepared = prepareStepRequest({
       messages: [],
-      model: {
-        id: "anthropic/claude-sonnet-4-5",
-        providerOptions: { gateway: { sessionId: "authored-session" } },
-      },
       profile: resolveModelProfile("anthropic/claude-sonnet-4-5"),
+      providerOptions: { gateway: { sessionId: "authored-session" } },
       session: createSession(),
     });
     expect(prepared.providerOptions).toEqual({
@@ -95,11 +89,8 @@ describe("prepareStepRequest", () => {
         { content: "b", role: "assistant" },
         { content: "c", role: "user" },
       ],
-      model: {
-        id: "anthropic/claude-sonnet-4-5",
-        providerOptions: { gateway: { order: ["anthropic"] } },
-      },
       profile: resolveModelProfile("anthropic/claude-sonnet-4-5", { anthropic: { ttl: "1h" } }),
+      providerOptions: { gateway: { order: ["anthropic"] } },
       session: createSession(),
     });
     expect(prepared.providerOptions).toEqual({
@@ -119,11 +110,8 @@ describe("prepareStepRequest", () => {
   it("removes an authored automatic caching option from a Gateway model with a 1-hour cache", () => {
     const prepared = prepareStepRequest({
       messages: [{ content: "a", role: "user" }],
-      model: {
-        id: "anthropic/claude-sonnet-4-5",
-        providerOptions: { gateway: { caching: "auto", order: ["anthropic"] } },
-      },
       profile: resolveModelProfile("anthropic/claude-sonnet-4-5", { anthropic: { ttl: "1h" } }),
+      providerOptions: { gateway: { caching: "auto", order: ["anthropic"] } },
       session: createSession(),
     });
     expect(prepared.providerOptions).toEqual({
@@ -138,7 +126,6 @@ describe("prepareStepRequest", () => {
     });
     const prepared = prepareStepRequest({
       messages: [{ content: "c", role: "user" }],
-      model: { id: "test-model" },
       profile: resolveModelProfile(model, { anthropic: { ttl: "1h" } }),
       session: createSession(),
     });
@@ -152,7 +139,6 @@ describe("prepareStepRequest", () => {
     const model = new MockLanguageModelV3({ modelId: "gpt-5", provider: "openai.chat" });
     const prepared = prepareStepRequest({
       messages: [{ content: "hi", role: "user" }],
-      model: { id: "test-model" },
       profile: resolveModelProfile(model),
       session: createSession(),
     });

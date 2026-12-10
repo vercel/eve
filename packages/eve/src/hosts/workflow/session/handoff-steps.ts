@@ -15,7 +15,7 @@ import {
   SESSION_CHECKPOINT_VERSION,
   type SessionCheckpoint,
 } from "#execution/session/checkpoint.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { isOwnerDeploymentDeletedError } from "#hosts/workflow/runtime/owner-deployment-deleted.js";
 import { cancelRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { isRunInactive } from "#shared/run-errors.js";
@@ -42,11 +42,12 @@ import {
   resolvePersistedSandboxSessionState,
 } from "#sandbox/state.js";
 import { sessionAgent } from "#definitions/agent.js";
-import { getSandboxEnvironmentRuntime } from "#shared/sandbox-environment.js";
+import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
 import { traceSessionHandover } from "#hosts/workflow/session/handover-tracing.js";
 import { readSessionStreamTailIndex } from "#execution/session-event-stream.js";
 import { stopRuns } from "#execution/stop-runs.js";
 import type { TaskRunAddress } from "#execution/tasks/table.js";
+import { DEPLOYMENT_HANDOFF_TASK_END_REASON } from "#hosts/workflow/tasks/steps.js";
 
 const log = createLogger("execution.handoff");
 
@@ -353,7 +354,7 @@ export async function endRetiredTaskRunsStep(input: {
   });
   await stopRuns(
     input.runs.map((run) => ({ ends: true, run })),
-    { kind: "end", reason: "The session moved to a new deployment." },
+    { kind: "end", reason: DEPLOYMENT_HANDOFF_TASK_END_REASON },
     { waitForEnd: false },
   );
 }

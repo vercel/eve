@@ -17,6 +17,7 @@ import type { EveAttributeValue } from "#runtime/attributes/normalize.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
 import { startSessionPrewarmers } from "#context/prewarm.js";
+import { readSessionSchedule, turnCapabilities } from "#context/session-schedule.js";
 import { runStep, withContextScope } from "#context/run-step.js";
 import { sessionProvider } from "#context/providers/session.js";
 import { ConnectionRegistryKey, connectionProvider } from "#context/providers/connection.js";
@@ -47,7 +48,7 @@ import { deserializeContext, serializeContext } from "#context/serialize.js";
 import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
 import { RuntimeActionSettlementTimesKey } from "#execution/runtime-action-settlement-state.js";
 import { readPendingHistory, withoutPendingHistory } from "#execution/session/pending-history.js";
-import * as agentTraceState from "#tracing/eve/agent-trace-context-store.js";
+import * as agentTraceState from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import {
   matchAuthorizationCallbacks,
   type MatchedAuthorizationCallback,
@@ -120,7 +121,7 @@ import {
 } from "#definitions/cached-slot.js";
 import { bindMemoryInstrumentation } from "#memory/definition.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
-import { CallbackBaseUrlKey } from "#harness/authorization-attempts.js";
+import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import {
   createDurableSessionValues,
@@ -693,7 +694,7 @@ async function runSessionStepBody(
     }
 
     const modelCallsPerStep = agent.settings.modelCallsPerStep ?? 1;
-    const capabilities = ctx.get(CapabilitiesKey);
+    const capabilities = turnCapabilities(ctx.get(CapabilitiesKey), readSessionSchedule(ctx));
     const nodeTools = createNodeHarnessTools({ node: effectiveNode });
     const resolveModel = createRuntimeModelResolver({
       graph: bundle.graph,

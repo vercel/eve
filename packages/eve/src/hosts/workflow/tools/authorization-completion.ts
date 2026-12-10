@@ -5,12 +5,12 @@ import {
   getWritable,
 } from "#compiled/@workflow/core/index.js";
 import { getAuthorizationResults } from "#harness/authorization.js";
-import { consumeAuthorizationResult } from "#harness/authorization-attempts.js";
+import { consumeAuthorizationResult } from "#execution/hitl/authorization-attempts.js";
 import { getRun } from "#hosts/workflow/runtime/runtime.js";
 import {
   completeScopedAuthorization,
   type ScopedAuthorization,
-} from "#runtime/connections/scoped-authorization.js";
+} from "#connections/runtime/scoped-authorization.js";
 
 export async function completeWorkflowStepAuthorization(
   scoped: ScopedAuthorization,

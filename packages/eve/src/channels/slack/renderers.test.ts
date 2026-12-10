@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { ChannelEventOf } from "#public/definitions/channel.js";
+import type { ChannelEventOf } from "#definitions/authoring/channel.js";
 import {
   composeInteractionCards,
   composeSlackRenderers,

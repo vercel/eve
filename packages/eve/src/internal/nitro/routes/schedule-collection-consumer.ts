@@ -7,29 +7,29 @@ import { SchedulesApiError, SchedulesClient } from "#compiled/@vercel/schedules/
 
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
-import { EVE_SCHEDULE_CONSUMER_MAX_DELIVERIES } from "#internal/schedules/consumer-route.js";
+import { EVE_SCHEDULE_CONSUMER_MAX_DELIVERIES } from "#schedules/internal/consumer-route.js";
 import {
   expectScheduleQueueMessage,
   PermanentScheduleMessageError,
   verifyScheduleDelivery,
   type VerifiedScheduleMessage,
-} from "#internal/schedules/verify-delivery.js";
+} from "#schedules/internal/verify-delivery.js";
 import type {
   DynamicSchedulesDefinition,
   ScheduleOccurrenceIdentity,
-} from "#public/schedules/subscription.js";
+} from "#schedules/subscription.js";
 import {
   readVercelScheduleClientOptions,
   VERCEL_SCHEDULES_CLIENT_HEADERS,
-} from "#public/schedules/providers/vercel.js";
+} from "#schedules/providers/vercel.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
-import { dispatchScheduledOccurrence } from "#runtime/schedules/dispatch-occurrence.js";
+import { dispatchScheduledOccurrence } from "#schedules/runtime/dispatch-occurrence.js";
 import {
   loadScheduleCollectionDefinition,
   ScheduleCollectionNotDeployedError,
-} from "#runtime/schedules/load-collection.js";
-import { parseSchedulePayload } from "#runtime/schedules/payload.js";
-import { deriveEveScheduleQueueTopic } from "#runtime/schedules/queue-namespace.js";
+} from "#schedules/runtime/load-collection.js";
+import { parseSchedulePayload } from "#schedules/runtime/payload.js";
+import { deriveEveScheduleQueueTopic } from "#schedules/runtime/queue-namespace.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 
 export async function handleScheduleCollectionConsumer(

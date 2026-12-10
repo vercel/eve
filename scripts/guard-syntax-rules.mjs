@@ -250,7 +250,7 @@ export function checkRule26(file, violations) {
 
 // ---------- Rule 27: hook return shapes have no `state` field ----------
 
-const HOOK_DEFINITIONS_PATH = "packages/eve/src/public/definitions/hook.ts";
+const HOOK_DEFINITIONS_PATH = "packages/eve/src/definitions/authoring/hook.ts";
 
 function checkRule27(file, violations) {
   if (file.posix !== HOOK_DEFINITIONS_PATH) return;
@@ -412,10 +412,10 @@ function checkRule37(file, violations) {
       return `imports from "ai". Lifecycle event payloads are eve's own shape, so an AI SDK type reaching them makes an SDK upgrade a breaking change for every provider. Add an eve type here and map to it in ai-sdk-hook-bridge.ts.`;
     }
     if (productionHarness) {
+      if (spec.startsWith("#instrumentation/tracing/"))
+        return `imports "${spec}" directly. Tracing implementation belongs behind the bound instrumentation facade.`;
       if (spec.startsWith("#instrumentation/") && spec !== "#instrumentation/runtime.js")
         return `imports "${spec}" directly. Harness code may consume instrumentation only through the bound SessionInstrumentation facade from "#instrumentation/runtime.js".`;
-      if (spec.startsWith("#tracing/"))
-        return `imports "${spec}" directly. Tracing implementation belongs behind the bound instrumentation facade.`;
       if (
         spec === "#instrumentation/runtime.js" &&
         !hasOnlyAllowedNamedImports(imp.statement, HARNESS_RUNTIME_IMPORTS)
@@ -427,6 +427,7 @@ function checkRule37(file, violations) {
     if (
       productionExecution &&
       spec.startsWith("#instrumentation/") &&
+      !spec.startsWith("#instrumentation/tracing/") &&
       !hasOnlyAllowedNamedImports(
         imp.statement,
         EXECUTION_INSTRUMENTATION_IMPORTS.get(spec) ?? new Map(),
@@ -448,7 +449,7 @@ const RULE43_GENERIC_SESSION_FILES = new Set([
 export function checkRule43(file, violations) {
   if (!RULE43_GENERIC_SESSION_FILES.has(file.posix)) return;
   checkImports(file, violations, 43, (_imp, resolved) =>
-    resolved === "#subagents" || resolved === "#subagents.js" || resolved.startsWith("#subagents/")
+    resolved.startsWith("#subagents/")
       ? "generic session plumbing imports the subagent executor. Move executor-specific behavior to composition roots or subagent-owned modules."
       : undefined,
   );
@@ -757,10 +758,7 @@ const FACT_BUILDER_MODULES = new Set([
   "#harness/interaction-facts.js",
 ]);
 const KERNEL_COMMIT_MODULE = "#harness/session-machine/commit.js";
-const MACHINE_PRIVATE_MODULES = new Set([
-  "#harness/session-machine/state.js",
-  "#harness/session-machine/events.js",
-]);
+const MACHINE_PRIVATE_MODULES = new Set(["#harness/session-machine/state.js"]);
 const FACT_BUILDER_FILES = new Set([
   "packages/eve/src/harness/facts.ts",
   "packages/eve/src/harness/call-facts.ts",
@@ -782,7 +780,6 @@ const FACT_READER_PREFIXES = [
   "packages/eve/src/backcompat/v26/history.fixtures.ts",
   "packages/eve/src/backcompat/v26/legacy-session/snapshot.ts",
   "packages/eve/src/instrumentation/",
-  "packages/eve/src/tracing/",
   "packages/eve/src/client/",
   "packages/eve/src/evals/",
   "packages/eve/src/cli/",
@@ -968,7 +965,7 @@ export function checkRule53(file, violations) {
 
 const RULE58_NITRO_OPTIONS_WRITERS = new Set([
   "packages/eve/src/internal/nitro/host/instrumentation-entry.ts",
-  "packages/eve/src/shared/vite-eve-plugin.ts",
+  "packages/eve/src/framework/vite-eve-plugin.ts",
 ]);
 
 function isNitroOptionsMember(expr) {
@@ -1153,7 +1150,6 @@ const DEFINITION_KERNEL_MODULES = new Set([
   "#harness/execute-tool.js",
   "#harness/hitl/approval-prompt.js",
   "#harness/messages.js",
-  "#harness/provider-tool-history.js",
   "#harness/session-machine/current.js",
   "#harness/session-machine/view.js",
   "#harness/types.js",
@@ -1201,7 +1197,6 @@ function checkRule66(file, violations) {
   checkImports(file, violations, 66, (_imp, resolved) =>
     WORKFLOW_RUNTIME_SPECIFIER_RE.test(resolved) ||
     resolved === "#hosts/workflow/runtime/workflow-runtime.js" ||
-    resolved.startsWith("#execution/workflow-host/") ||
     WORKFLOW_PORT_MODULES.has(resolved)
       ? "imports Workflow into the host-neutral core. Reach Workflow through a host port or the host registry (`execution/hosts.ts`), and implement Workflow's side under `hosts/workflow/host/`."
       : undefined,
@@ -1269,11 +1264,10 @@ const PUBLIC_SERVER_FORBIDDEN_IMPORTS = new Set([
 ]);
 
 export function checkRule72(file, violations) {
-  if (!file.posix.startsWith("packages/eve/src/public/server/") || file.posix.endsWith(".test.ts"))
-    return;
+  if (!file.posix.startsWith("packages/eve/src/server/") || file.posix.endsWith(".test.ts")) return;
   checkImports(file, violations, 72, (imp, resolved) =>
     PUBLIC_SERVER_FORBIDDEN_IMPORTS.has(resolved) || WORKFLOW_RUNTIME_SPECIFIER_RE.test(resolved)
-      ? `imports ${imp.specifier} (resolved: ${resolved}) inside \`packages/eve/src/public/server/\`. Route session operations through \`activeSessionRuntime()\` from \`#execution/hosts.js\` so \`eve/server\` works uniformly across local and Workflow hosts.`
+      ? `imports ${imp.specifier} (resolved: ${resolved}) inside \`packages/eve/src/server/\`. Route session operations through \`activeSessionRuntime()\` from \`#execution/hosts.js\` so \`eve/server\` works uniformly across local and Workflow hosts.`
       : undefined,
   );
 }
@@ -1321,13 +1315,22 @@ export function checkDomainImports(file, violations) {
     let rule;
     if (from.startsWith("protocol/") && /^#(?:channel|internal|execution)\//.test(target)) {
       rule = 74;
-    } else if (from.startsWith("client/") && /^#(?:internal|execution|cli)\//.test(target)) {
+    } else if (
+      from.startsWith("client/") &&
+      /^#(?:channel|internal|execution|cli)\//.test(target)
+    ) {
       rule = 75;
-    } else if (from.startsWith("shared/") && target.startsWith("#public/")) {
+    } else if (
+      from.startsWith("shared/") &&
+      (target.startsWith("#public/") ||
+        (!imp.isTypeOnly &&
+          target.startsWith("#") &&
+          !/^#(?:shared|protocol|compiled)\//.test(target)))
+    ) {
       rule = 76;
     } else if (
       target.startsWith("#cli/") &&
-      !["cli/", "setup/", "evals/", testSupport].some((prefix) => from.startsWith(prefix))
+      !["cli/", testSupport].some((prefix) => from.startsWith(prefix))
     ) {
       rule = 77;
     } else if (
@@ -1342,6 +1345,19 @@ export function checkDomainImports(file, violations) {
     }
     if (target.startsWith("#testing/") && !from.startsWith(testSupport)) {
       rule = 79;
+    }
+    if (
+      from.startsWith("harness/") &&
+      !imp.isTypeOnly &&
+      /^#(?:execution|internal|runtime|hosts)\//.test(target)
+    ) {
+      rule = 83;
+    }
+    if (
+      (from.startsWith("hosts/workflow/") && /^#hosts\/(?:local|fenced)\//.test(target)) ||
+      (from.startsWith("hosts/fenced/") && /^#(?:hosts\/(?:workflow|local)|embed)\//.test(target))
+    ) {
+      rule = 84;
     }
     if (rule !== undefined) {
       push(
@@ -1362,7 +1378,7 @@ const WORKFLOW_HOST = "hosts/workflow/";
 const RAW_WORKFLOW_IMPORT = /^(?:#compiled\/(?:@workflow\/|workflow)|@workflow\/|workflow(?:\/|$))/;
 // The current in-process adapter and session program share select step bodies. List their exact
 // callers rather than opening Workflow internals to the surrounding runtime directories.
-const WORKFLOW_ENTRY_CALLERS = new Map(
+export const WORKFLOW_ENTRY_CALLERS = new Map(
   Object.entries({
     "backcompat/superseded-tasks/reconcile-interrupted-tasks.ts": ["tasks/steps.js"],
     "cli/commands/logs-events.ts": ["sdk-runtime.js", "world-dir.js", "world-local.js"],
@@ -1433,24 +1449,18 @@ const WORKFLOW_ENTRY_CALLERS = new Map(
       "tools/apply-run-messages.js",
       "tools/interrupt.js",
     ],
-    "execution/stop-runs.ts": ["tools/types.js"],
     "execution/tasks/session.ts": ["tasks/steps.js"],
     "execution/tools/agent-router.ts": ["tools/agent-router-workflow.js"],
     "execution/tools/workflow/step-execution.ts": ["tools/step-execution.js"],
     "framework/host-inventory.ts": ["flow-route.js"],
-    "hosts/local/runs.ts": [
-      "runtime/framework-workflow-bodies.js",
-      "tools/resume-hook.js",
-      "tools/run.js",
-      "tools/start.js",
-      "tools/types.js",
-    ],
+    "hosts/local/runs.ts": ["runtime/framework-workflow-bodies.js", "tools/run.js"],
     "hosts/local/runtime.ts": [
       "runtime/coordination-dispatch-step.js",
       "tools/apply-run-messages.js",
     ],
     "hosts/local/workflow-shim.ts": ["tools/step-execution.js", "tools/step.js"],
-    "internal/a2a/execution.ts": ["invocation/owned-run.js"],
+    "channels/a2a/execution.ts": ["invocation/owned-run.js"],
+    "channels/mcp/index.ts": ["invocation/workflow-execution.js"],
     "internal/application/compiled-artifacts.ts": ["build.js", "world-target.js"],
     "internal/application/paths.ts": ["references.js"],
     "internal/authored-module-loader.ts": ["authored-directives.js", "build.js", "transform.js"],
@@ -1465,15 +1475,14 @@ const WORKFLOW_ENTRY_CALLERS = new Map(
     "internal/nitro/routes/schedule-collection-consumer.ts": ["runtime.js"],
     "internal/nitro/routes/schedule-task.ts": ["runtime.js"],
     "internal/node-esm-compat-banner.ts": ["source-ast.js"],
-    "channels/mcp.ts": ["invocation/workflow-execution.js"],
     "public/experimental/workflow/index.ts": ["rate-limit.js"],
-    "public/tools/agent.ts": ["subagents/workflow.js"],
-    "public/workflow/api.ts": ["sdk-runtime.js"],
-    "public/workflow/index.ts": ["sdk.js"],
+    "public/workflow/api.ts": ["public-api.js"],
+    "public/workflow/index.ts": ["public-sdk.js"],
     "runtime/channels/registry.ts": ["subagents/adapter.js"],
     "runtime/subscriptions/sources/channel.ts": ["runtime.js", "subscriptions/owner.js"],
     "runtime/subscriptions/sources/connection.ts": ["runtime.js", "subscriptions/owner.js"],
     "tools/framework/agent-contract.ts": ["subagents/workflow.js"],
+    "tools/framework/agent-entry.ts": ["subagents/workflow.js"],
     "tools/provided/ask-question.ts": ["tools/provided/ask-question-workflow.js"],
     "tools/provided/sleep.ts": ["tools/provided/sleep-workflow.js"],
     "tools/provided/workflow.ts": ["dynamic-workflow/tool.js"],
@@ -1522,23 +1531,34 @@ export function checkWorkflowBoundary(file, violations) {
 
 // ---------- Rules 81–82: channel implementations and package entry barrels ----------
 
-const CORE_RUNTIME_IMPORTERS = /^(?:core|embed|execution|harness|hosts|kernel)\//;
+const CHANNEL_ADAPTER_IMPORTERS =
+  /^(?:channels|public\/channels|public\/experimental\/channels|testing)\//;
 const BUILTIN_CHANNEL_IMPORT = /^(?:#(?:public\/)?channels\/|eve\/channels(?:\/|$))/;
 const CLIENT_FRAMEWORK_ENTRY = /^(react|vue|solid|svelte)\/index\.ts$/;
+const PUBLIC_CONTRACT_IMPORTERS =
+  /^(?:public\/|testing\/|index\.ts$|tools\/provided\/|hosts\/workflow\/tools\/provided\/|hosts\/workflow\/subagents\/workflow\.ts$|sandbox\/providers\/|sandbox\/runtime\/bindings\/)/;
 
 export function checkAdapterBoundary(file, violations) {
   if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
   const from = file.posix.slice(EVE_SRC.length);
-  if (CORE_RUNTIME_IMPORTERS.test(from)) {
+  if (!CHANNEL_ADAPTER_IMPORTERS.test(from)) {
     checkImports(file, violations, 81, (_imp, resolved) =>
       BUILTIN_CHANNEL_IMPORT.test(resolved)
         ? `imports built-in channel adapter ${resolved}. Use a host port or the shared channel contract.`
         : undefined,
     );
   }
+  if (!PUBLIC_CONTRACT_IMPORTERS.test(from)) {
+    checkImports(file, violations, 82, (_imp, resolved) =>
+      resolved.startsWith("#public/")
+        ? `imports public entry barrel ${resolved} from internal code. Import from the owning domain instead.`
+        : undefined,
+    );
+  }
   const framework = CLIENT_FRAMEWORK_ENTRY.exec(from)?.[1];
   const channelEntry = from.startsWith("public/channels/");
-  if (!channelEntry && framework === undefined) return;
+  const publicEntry = from.startsWith("public/");
+  if (!publicEntry && framework === undefined) return;
   const ast = file.getAst();
   for (const statement of ast.statements) {
     if (
@@ -1550,7 +1570,9 @@ export function checkAdapterBoundary(file, violations) {
       if (
         channelEntry
           ? /^#channels?\//.test(resolved)
-          : resolved === `#client/frameworks/${framework}/index.js`
+          : framework !== undefined
+            ? resolved === `#client/frameworks/${framework}/index.js`
+            : true
       )
         continue;
     }

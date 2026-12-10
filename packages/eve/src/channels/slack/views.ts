@@ -3,7 +3,7 @@ import type {
   SlackViewSubmissionPayload,
 } from "#compiled/@chat-adapter/slack/webhook.js";
 
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { buildSlackWorkspaceHandle } from "#channels/slack/api.js";
 import type { InteractionHandlerDeps } from "#channels/slack/interactions.js";
 import type {

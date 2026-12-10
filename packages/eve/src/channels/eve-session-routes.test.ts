@@ -1,7 +1,7 @@
 import { deliveryIdForIdempotencyKey } from "#channel/delivery-idempotency.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StreamDelivery } from "#client/delivery.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { registerInProcessRun } from "#execution/hosts.js";
 import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.js";
@@ -18,10 +18,10 @@ import {
   type EveMessageContext,
   type TrustedForwarders,
 } from "#channels/eve.js";
-import { readClientContext } from "#internal/client-context.js";
+import { readClientContext } from "#shared/client-context.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 
 const ANONYMOUS_MEMBERS = sessionMembersAttribute({
   auth: {

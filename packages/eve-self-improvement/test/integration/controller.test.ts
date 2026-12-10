@@ -1199,6 +1199,31 @@ test("the analyst can close a finding without inventing a change", async () => {
   );
 });
 
+test("a long no-action reason is accepted and stored truncated", async () => {
+  reset({ ...experiment(), status: "analyzing", attempts: 0 });
+  const result = await acceptAnalysis(
+    active.lease,
+    JSON.stringify({
+      findingId: "failure-fixture",
+      decision: "no-action",
+      reason: "evidence ".repeat(1000),
+    }),
+  );
+  assert.equal(result.action, "done");
+  assert.equal(active.experiment!.status, "rejected");
+  assert.ok(
+    active.experiment!.reason!.length <= 4000 + "No change justified by the evidence: ".length,
+  );
+  reset({ ...experiment(), status: "analyzing", attempts: 0 });
+  await assert.rejects(
+    acceptAnalysis(
+      active.lease,
+      JSON.stringify({ findingId: "failure-fixture", decision: "no-action", reason: "" }),
+    ),
+    /no-action decision needs findingId and a non-empty reason/,
+  );
+});
+
 test("trace insights add findings and travel with the experiment when trace reading is on", async (t) => {
   reset(experiment());
   active.experiment = null;

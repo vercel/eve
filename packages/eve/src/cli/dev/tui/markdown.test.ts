@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { detectMarkdownRendering, renderMarkdown } from "./markdown.js";
-import { stripAnsi, visibleLength } from "#cli/ui/terminal-text.js";
+import { stripAnsi, visibleLength } from "#setup/cli/terminal-text.js";
 
 describe("detectMarkdownRendering", () => {
   it("disables Markdown rendering only for an explicit false override", () => {

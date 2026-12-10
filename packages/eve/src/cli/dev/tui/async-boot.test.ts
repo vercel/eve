@@ -10,7 +10,7 @@ import type { AgentTUIConversationView } from "./conversation-view.js";
 import { interruptedError } from "./errors.js";
 import { EveTUIRunner, type AgentTUIAgentHeader, type AgentTUIRenderer } from "./runner.js";
 import { TerminalRenderer } from "./terminal-renderer.js";
-import { createStubSessionHandle, replyEvents } from "./test/stub-session.js";
+import { createStubSessionHandle, replyEvents } from "#testing/tui/stub-session.js";
 
 function sampleAgentInfo(name = "weather-agent") {
   return createTestAgentInfoResult({

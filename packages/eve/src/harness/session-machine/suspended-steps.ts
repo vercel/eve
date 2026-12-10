@@ -1,7 +1,7 @@
 import type { ModelMessage, ToolCallPart } from "ai";
 
 import type { SkillLoadProvenance } from "#shared/step-catalog.js";
-import { TASK_WAIT_DEFAULT_TIMEOUT_MS, type TaskToolCall } from "#execution/tasks/calls.js";
+import { TASK_WAIT_DEFAULT_TIMEOUT_MS, type TaskToolCall } from "#protocol/task-calls.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import {
   inWorkPhase,

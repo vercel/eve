@@ -1,4 +1,4 @@
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { TwilioChannelConfig } from "#channels/twilio/twilioChannel.js";
 import { verifyTwilioRequest } from "#channels/twilio/verify.js";
 

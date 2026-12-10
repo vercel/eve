@@ -11,11 +11,11 @@ import { SandboxKey, SessionKey, type SessionAuthContext } from "#context/keys.j
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { offloadContent } from "#tools/offload-content.js";
-import { resolveHeaders } from "#runtime/connections/mcp-client.js";
-import { resolveProvidedArguments } from "#runtime/connections/provided-arguments.js";
+import { resolveHeaders } from "#connections/runtime/mcp-client.js";
+import { resolveProvidedArguments } from "#connections/runtime/provided-arguments.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";
 import { once } from "#tools/approval/policies.js";
-import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
+import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type {
   ConnectionCallbackContext,

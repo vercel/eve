@@ -1,5 +1,5 @@
 import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
-import { isDefinedAgent } from "#public/definitions/agent.js";
+import { isDefinedAgent } from "#definitions/authoring/agent.js";
 import type { ContextAccessor } from "#context/key.js";
 import type {
   DynamicSubagentAgentConfig,

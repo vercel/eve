@@ -8,7 +8,7 @@ import {
   getOptionalStringRecordProperty,
 } from "#internal/authored-module.js";
 import type { HeadersValue } from "#client/types.js";
-import type { OutboundAuthFn } from "#public/agents/auth.js";
+import type { OutboundAuthFn } from "#shared/outbound-auth.js";
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import type { AgentToolExposure } from "#shared/agent-definition.js";
 import type { DynamicRemoteAgentConfig } from "#shared/dynamic-agent-config.js";

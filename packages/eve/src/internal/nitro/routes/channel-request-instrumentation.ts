@@ -11,7 +11,7 @@ import {
 } from "#compiled/@opentelemetry/api/index.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime.js";
 import { withErrorContent } from "#compiled/@vercel/agent-runs/otel.js";
-import { markAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
+import { markAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 
 export interface ChannelRequestTrace {
   readonly reference: SpanContext;

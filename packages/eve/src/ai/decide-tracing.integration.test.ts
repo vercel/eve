@@ -29,15 +29,15 @@ import {
 } from "#instrumentation/runtime.js";
 import { decide } from "#public/ai/index.js";
 import { decideFor } from "#ai/decide.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 import type { TraceCapturePolicy } from "#shared/trace-policy.js";
-import { createAgentOtelInstrumentation } from "#tracing/eve/agent-otel-provider.js";
-import { ContextAgentTraceStateStore } from "#tracing/eve/agent-trace-context-store.js";
+import { createAgentOtelInstrumentation } from "#instrumentation/tracing/eve/agent-otel-provider.js";
+import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { AgentSpanIdGenerator, otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
 import { withCapture } from "#compiled/@vercel/agent-runs/otel.js";
-import { traceSessionIdFromContext } from "#tracing/eve/conversation-context.js";
+import { traceSessionIdFromContext } from "#instrumentation/tracing/eve/conversation-context.js";
 import { InMemoryAgentTraceStateStore } from "#testing/in-memory-agent-trace-state-store.js";
-import type { AgentTraceStateStore } from "#tracing/eve/agent-trace-state.js";
+import type { AgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-state.js";
 
 const questions = {
   team: {

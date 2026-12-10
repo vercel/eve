@@ -10,7 +10,7 @@ import {
 import { normalizeLogicalPath } from "#discover/filesystem.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import type { ResolvedSkillDefinition, WorkspaceResourceRoot } from "#runtime/types.js";
-import { normalizeSkillPackage, writeSkillPackageDirectory } from "#shared/skill-package.js";
+import { normalizeSkillPackage, writeSkillPackageDirectory } from "#sandbox/skill-package.js";
 
 const RESOURCES_DIR = "workspace-resources";
 const isOutside = (root: string, target: string) => {

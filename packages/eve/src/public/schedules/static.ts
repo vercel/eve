@@ -5,5 +5,5 @@ export {
   type ScheduleRunHandler,
   type ScheduleToFn,
   type TypedReceiveTarget,
-} from "#public/definitions/schedule.js";
+} from "#definitions/authoring/schedule.js";
 export { isScheduleAuth } from "#channel/schedule-auth.js";

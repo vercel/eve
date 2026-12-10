@@ -10,7 +10,7 @@ import {
 } from "#subagents/adapter-state.js";
 import { resolveLocalInitialTurnCaller } from "#subagents/initial-caller.js";
 import { isHookNotFound } from "#shared/run-errors.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import type { AgentTurnOutcome } from "#shared/agent-turn-outcome.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";

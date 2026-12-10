@@ -1,4 +1,4 @@
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { SlackHandle, SlackThread } from "#channels/slack/api.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import type { SlackCardMessage, SlackInteractionCardParts } from "#channels/slack/renderers.js";

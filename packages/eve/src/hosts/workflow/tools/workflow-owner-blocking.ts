@@ -5,7 +5,7 @@ import type {
   WorkflowToolRunMessageBatch,
   WorkflowToolRunControlMessage,
 } from "#execution/tools/workflow/messages.js";
-import type { WorkflowToolRunInput } from "#hosts/workflow/tools/types.js";
+import type { WorkflowToolRunInput } from "#execution/tools/workflow/types.js";
 
 export interface BlockingWorkflowOwner {
   readonly commands: ChannelReader<"control", WorkflowToolRunControlMessage>;

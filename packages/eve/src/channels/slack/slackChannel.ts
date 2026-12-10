@@ -4,7 +4,7 @@ import type {
   ChannelEventContext,
   ChannelEventOf,
   CommittedLine,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { parseSlackWebhookBody } from "#compiled/@chat-adapter/slack/webhook.js";
 
@@ -18,7 +18,7 @@ import type {
   ChannelSource,
 } from "#channel/channel-operations.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
 import { setChannelBuildMetadata } from "#channel/compiled-channel.js";
@@ -26,12 +26,12 @@ import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import type { SlackHitlRoute } from "#channels/slack/hitl.js";
-import type { SessionContext } from "#public/definitions/callback-context.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
-import type { ChannelContinuationOps } from "#public/definitions/channel.js";
+import type { SessionContext } from "#definitions/authoring/callback-context.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
 
 import { maxBytesOf } from "#internal/attachments/limited-read.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { Answer, StrictAnswers, ValidatedAnswer } from "#shared/input.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import {
@@ -140,12 +140,12 @@ import {
   type UndeliveredReplyState,
   withUndeliveredReplyNote,
 } from "#channels/undelivered-reply.js";
-import { defineChannel, POST, type Channel } from "#public/definitions/channel.js";
+import { defineChannel, POST, type Channel } from "#definitions/authoring/channel.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
 import type {
   ConversationSpaceType,
   ConversationSpaceVisibility,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 import { slackConversationSpace } from "#channels/slack/space.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { markEventHandled } from "./utils.js";

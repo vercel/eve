@@ -18,8 +18,8 @@ import type {
 import type { ResponseOutcome } from "#protocol/session-events/families/response.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import type { JsonObject } from "#shared/json.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
-import type { ConversationContext } from "#shared/conversation-context.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { ConversationContext } from "#context/conversation-context.js";
 import type { StubScope } from "#tool-stubs/types.js";
 
 import type {
@@ -85,8 +85,8 @@ export interface DeliverPayload extends Omit<ChannelDelivery, "state"> {
   readonly [key: string]: unknown;
 }
 
-/** Whether a message joins a running turn (`"steer"`) or waits for it to end (`"queue"`). */
-export type TurnMode = "steer" | "queue";
+import type { TurnMode } from "#protocol/turn-mode.js";
+export type { TurnMode };
 
 /**
  * What a steering message does when the running turn runs as another principal.
