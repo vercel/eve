@@ -124,25 +124,25 @@ describe("convertHtmlToMarkdown", () => {
 
   it("stays fast on hostile input", () => {
     const inputs = [
-      "<div>".repeat(50_000) + "deep",
-      "<b>".repeat(50_000),
-      "<br>".repeat(50_000) + "x",
-      "<pre>" + " ".repeat(100_000) + "x</pre>",
-      "<p>" + "<".repeat(100_000),
-      '<a href="'.repeat(50_000),
-      "<script>".repeat(50_000),
-      "<!--".repeat(50_000),
-      "&#".repeat(50_000),
-      "<table>" + "<tr><td>x".repeat(50_000) + "</table>",
-      "<pre>" + "`".repeat(50_000) + "</pre>",
-      "<blockquote>".repeat(127) + "x<br>".repeat(100_000),
-      '<ol start="999999999"><li>'.repeat(63) + "x<br>".repeat(100_000),
-      "<div>" + "<p>x</p>".repeat(50_000),
+      "<div>".repeat(200_000) + "deep",
+      "<b>".repeat(200_000),
+      "<br>".repeat(200_000) + "x",
+      "<pre>" + " ".repeat(500_000) + "x</pre>",
+      "<p>" + "<".repeat(500_000),
+      '<a href="'.repeat(100_000),
+      "<script>".repeat(100_000),
+      "<!--".repeat(100_000),
+      "&#".repeat(200_000),
+      "<table>" + "<tr><td>x".repeat(100_000) + "</table>",
+      "<pre>" + "`".repeat(200_000) + "</pre>",
+      "<blockquote>".repeat(127) + "x<br>".repeat(400_000),
+      '<ol start="999999999"><li>'.repeat(63) + "x<br>".repeat(400_000),
+      "<div>" + "<p>x</p>".repeat(200_000),
     ];
     for (const html of inputs) {
       const started = performance.now();
       convertHtmlToMarkdown(html);
-      expect(performance.now() - started).toBeLessThan(5_000);
+      expect(performance.now() - started).toBeLessThan(15_000);
     }
     expect(convertHtmlToMarkdown("<div>".repeat(1_000) + "deep")).toBe("deep");
   }, 60_000);
