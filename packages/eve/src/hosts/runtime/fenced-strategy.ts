@@ -26,6 +26,7 @@ import type { PlatformPubSub } from "#hosts/storage/postgres-pubsub.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { isStoredLine, type StoredLine } from "#protocol/session-events/envelope.js";
 import type { SessionStreamOptions } from "#shared/session.js";
+import { createKvRuntimeBlobBackend } from "./attachments.js";
 import { toCoreAgentInput } from "./blueprint.js";
 import { createIndexedDbStorage } from "./indexeddb-storage.js";
 import {
@@ -259,6 +260,7 @@ export function createStorageStrategy(
         wrapEncryptedBlobs(options.blobs, options.encryption) ??
         createChunkedKvBlobStore(encrypted);
       const storage = options.wrapStorage ? options.wrapStorage(encrypted, blobStore) : encrypted;
+      const blobBackend = createKvRuntimeBlobBackend(encrypted, blobStore);
       const lines = createStoredLineStore(storage);
       const inflight = createInflightTracker();
       const liveness = options.createOwnerLiveness?.();
@@ -343,6 +345,7 @@ export function createStorageStrategy(
       };
 
       return {
+        blobs: blobBackend,
         async close() {
           await inflight.allSettled();
           cache.clear();

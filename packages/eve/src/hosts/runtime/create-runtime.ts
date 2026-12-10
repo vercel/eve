@@ -1,7 +1,10 @@
+import { NOOP_ATTACHMENTS } from "#context/core-host.js";
+import { createRuntimeAttachmentStager } from "./attachments.js";
 import { memory } from "./fenced-strategy.js";
 import {
   getSessionStrategyInternals,
   registerRuntimeBackend,
+  type RuntimeBackend,
   type StrategyInit,
 } from "./internal.js";
 import { runRuntime } from "./run.js";
@@ -19,10 +22,16 @@ export function createRuntimeWithInit(
     );
   }
   const strategy = getSessionStrategyInternals(options.sessions ?? memory());
-  const backend = strategy.createBackend({
+  let backend!: RuntimeBackend;
+  const baseAttachments = extras.hostPorts?.attachments ?? NOOP_ATTACHMENTS;
+  const hostPorts = {
+    ...extras.hostPorts,
+    attachments: createRuntimeAttachmentStager(baseAttachments, () => backend?.blobs),
+  };
+  backend = strategy.createBackend({
     agent: options.agent,
     capabilities: options.capabilities ?? { requestInput: true },
-    ...(extras.hostPorts !== undefined && { hostPorts: extras.hostPorts }),
+    hostPorts,
     now: () => Date.now(),
     resolveAgent: options.resolveAgent,
     ...(options.resolveModel !== undefined && { resolveModel: options.resolveModel }),

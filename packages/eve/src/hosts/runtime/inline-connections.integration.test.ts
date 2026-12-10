@@ -14,7 +14,7 @@ import {
 } from "#public/connections/index.js";
 import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
-import { getRuntimeBackend } from "#hosts/runtime/internal.js";
+import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";
 import { createRuntime } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
@@ -210,32 +210,29 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
         model: scripted.model,
         modelContextWindowTokens: 128_000,
       }),
-      callbackBaseUrl: "https://app.example.test/api/agent",
       sessions: memory(),
     });
 
-    const invokeCallback = async (rawUrl: string) => {
-      const url = new URL(rawUrl);
-      const match = /\/eve\/v1\/connections\/([^/]+)\/callback\/([^/]+)\/([^/]+)$/.exec(
-        url.pathname,
-      );
-      if (match === null) throw new Error(`Unexpected callback URL: ${rawUrl}`);
-      return await getRuntimeBackend(rt).handleAuthorizationCallback!(new Request(rawUrl), {
-        attemptId: decodeURIComponent(match[2]!),
-        name: decodeURIComponent(match[1]!),
-        token: decodeURIComponent(match[3]!),
-      });
-    };
-
-    await rt.session("s-oauth-mem").send("Fetch acme account", {
-      auth: {
-        attributes: { name: "Alice" },
-        authenticator: "runtime",
-        principalId: "user_alice",
-        principalType: "user",
-        subject: "user_alice",
-      },
+    const handler = createFetchHandler(rt, {
+      authorize: (req) =>
+        req.headers.get("authorization") === "Bearer alice-jwt"
+          ? { id: "user_alice", name: "Alice" }
+          : null,
+      basePath: "/api/agent",
+      canAccessSession: "any",
     });
+
+    const startRes = await handler(
+      new Request("https://app.example.test/api/agent/eve/v1/session", {
+        body: JSON.stringify({ message: "Fetch acme account", sessionId: "s-oauth-mem" }),
+        headers: {
+          authorization: "Bearer alice-jwt",
+          "content-type": "application/json",
+        },
+        method: "POST",
+      }),
+    );
+    expect(startRes.status).toBe(202);
 
     const pendingSignIn = await waitFor(async () => {
       const snap = await rt.session("s-oauth-mem").snapshot();
@@ -251,10 +248,12 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
     );
 
     const forgedUrl = callbackUrl!.replace(/\/callback\/[^/]+\//, "/callback/forged-attempt/");
-    const forgedRes = await invokeCallback(`${forgedUrl}?code=bad`);
+    const forgedRes = await handler(new Request(`${forgedUrl}?code=bad`, { method: "GET" }));
     expect(forgedRes.status).toBe(404);
 
-    const callbackRes = await invokeCallback(`${callbackUrl!}?code=code-77`);
+    const callbackRes = await handler(
+      new Request(`${callbackUrl!}?code=code-77`, { method: "GET" }),
+    );
     expect(callbackRes.status).toBe(200);
     expect(callbackRes.headers.get("content-type")).toContain("text/html");
 
@@ -337,6 +336,8 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       sessions: vercel({ dataDir }),
     });
 
+    const handler = createFetchHandler(rt, { public: true });
+
     const delivery = await rt.session("s-oauth-world").send("Fetch acme", {
       auth: {
         attributes: {},
@@ -353,17 +354,8 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
     const callbackUrl = new URL(authorizeUrl!).searchParams.get("redirect_uri");
     expect(callbackUrl).toContain("https://world-app.test/eve/v1/connections/crm/callback/");
 
-    const cbUrl = new URL(`${callbackUrl!}?code=world-99`);
-    const cbMatch = /\/eve\/v1\/connections\/([^/]+)\/callback\/([^/]+)\/([^/]+)$/.exec(
-      cbUrl.pathname,
-    )!;
-    const callbackRes = await getRuntimeBackend(rt).handleAuthorizationCallback!(
-      new Request(cbUrl.toString(), { method: "GET" }),
-      {
-        attemptId: decodeURIComponent(cbMatch[2]!),
-        name: decodeURIComponent(cbMatch[1]!),
-        token: decodeURIComponent(cbMatch[3]!),
-      },
+    const callbackRes = await handler(
+      new Request(`${callbackUrl!}?code=world-99`, { method: "GET" }),
     );
     expect(callbackRes.status).toBe(200);
 

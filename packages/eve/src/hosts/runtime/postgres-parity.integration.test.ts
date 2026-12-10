@@ -3,8 +3,8 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
-import { getRuntimeBackend } from "#hosts/runtime/internal.js";
 import { postgres } from "#hosts/runtime/node-strategies.js";
+import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
 import { createRuntime } from "#hosts/runtime/server-runtime.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
@@ -83,7 +83,7 @@ describe("postgres() parity with world(): LISTEN/NOTIFY, wake webhooks, and >64K
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
 
-      const queue = (req: Request) => getRuntimeBackend(runtime).handleQueueRequest!(req);
+      const queue = createQueueHandler(runtime);
       const unauth = await queue(
         new Request("https://eve.local/api/wake", {
           body: JSON.stringify({ sweep: true }),
