@@ -1,4 +1,6 @@
+import { runInternalCommand } from "#execution/sandbox/internal-shell.js";
 import { isObject } from "#shared/guards.js";
+import type { SandboxSession } from "#shared/sandbox-session.js";
 import {
   defaultToolModelOutput,
   WARN_ONCE,
@@ -6,7 +8,6 @@ import {
   type ToolModelOutputContext,
   type WarnOnceContext,
 } from "#tools/model-output.js";
-import { MAX_SAVED_BYTES, sandboxFileStore } from "#tools/sandbox-file-store.js";
 
 const RESULTS_DIRECTORY = "/tmp/.eve/tool-results";
 const SHAPE_LIMIT = 400;
@@ -16,7 +17,10 @@ const NESTED_KEYS_LIMIT = 120;
 const FILE_STEM_PART_LIMIT = 64;
 
 const DEFAULT_MAX_BYTES = 20_000;
-const store = sandboxFileStore({ directory: RESULTS_DIRECTORY, label: "tool results" });
+const MAX_SAVED_BYTES = 10 * 1024 * 1024;
+const MAX_DIRECTORY_BYTES = 100 * 1024 * 1024;
+const MAX_DIRECTORY_FILES = 100;
+const MAX_LISTING_BYTES = 64 * 1024;
 
 /** Options for {@link offloadContent}. */
 export interface OffloadContentOptions<TOutput> {
@@ -118,7 +122,11 @@ export function offloadContent<TOutput = unknown>(
         );
         return notSaved();
       }
-      await store.save(sandbox, { path, text: file.text });
+      await sandbox.writeTextFile({ content: file.text, path });
+      await evictOldest(sandbox, path).catch(async (error: unknown) => {
+        await sandbox.removePath({ force: true, path });
+        throw error;
+      });
     } catch (error) {
       warn?.(
         "offloadContent.save-failed",
@@ -129,6 +137,35 @@ export function offloadContent<TOutput = unknown>(
     }
     return { type: "text", value: note(true) };
   };
+}
+
+async function evictOldest(sandbox: SandboxSession, keep: string): Promise<void> {
+  const { stdout } = await runInternalCommand(sandbox, {
+    command: `find ${RESULTS_DIRECTORY} -maxdepth 1 -type f -exec sh -c 'stat -c "%Y %s %n" -- "$@" 2>/dev/null || stat -f "%m %z %N" -- "$@" 2>/dev/null' _ {} + | head -c ${MAX_LISTING_BYTES}`,
+  });
+  if (Buffer.byteLength(stdout) >= MAX_LISTING_BYTES) {
+    throw new Error("too many saved tool results to measure");
+  }
+  const saved: { readonly bytes: number; readonly modified: number; readonly path: string }[] = [];
+  for (const line of stdout.split("\n")) {
+    const match = /^(\d+) (\d+) (.+)$/.exec(line);
+    if (match === null || !match[3]!.startsWith(`${RESULTS_DIRECTORY}/`)) continue;
+    saved.push({ bytes: Number(match[2]), modified: Number(match[1]), path: match[3]! });
+  }
+  if (!saved.some((entry) => entry.path === keep)) {
+    throw new Error("could not measure the saved tool results");
+  }
+  let bytes = saved.reduce((total, entry) => total + entry.bytes, 0);
+  let files = saved.length;
+  const oldestFirst = saved
+    .filter((entry) => entry.path !== keep)
+    .sort((a, b) => a.modified - b.modified || (a.path < b.path ? -1 : 1));
+  for (const entry of oldestFirst) {
+    if (bytes <= MAX_DIRECTORY_BYTES && files <= MAX_DIRECTORY_FILES) return;
+    await sandbox.removePath({ force: true, path: entry.path });
+    bytes -= entry.bytes;
+    files -= 1;
+  }
 }
 
 const DIRECT_CALL_CONTEXT: ToolModelOutputContext = {

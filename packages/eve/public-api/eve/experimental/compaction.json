@@ -1,17 +1,12 @@
 [
   "Below",
-  "CheckpointPlacement",
   "CompactionContext",
   "CompactionOverflowError",
   "CompactionStrategy",
   "DefaultCompactionOptions",
-  "NativeCompactionOptions",
-  "ReferenceCompactionOptions",
   "StoredHistoryMessage",
   "TextCompactionOptions",
   "defaultCompaction",
-  "nativeCompaction",
-  "referenceCompaction",
   "textCompaction",
   "withoutInjected"
 ]
