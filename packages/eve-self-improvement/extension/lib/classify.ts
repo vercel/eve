@@ -149,10 +149,10 @@ export function failureAttributes(
     typeof attributes.errorCategory === "string" && attributes.errorCategory !== "other"
       ? attributes.errorCategory
       : undefined;
-  if (category === undefined && text !== undefined)
-    category = errorCategories.find(([, pattern]) => pattern.test(text))?.[0];
   if (category === undefined && typeof attributes.exitCode === "number")
     category = exitCategories.get(attributes.exitCode);
+  if (category === undefined && text !== undefined)
+    category = errorCategories.find(([, pattern]) => pattern.test(text))?.[0];
   if (category !== undefined && attributes.errorCategory !== category)
     added.errorCategory = category;
   if (attributes.httpStatus === undefined && text !== undefined) {

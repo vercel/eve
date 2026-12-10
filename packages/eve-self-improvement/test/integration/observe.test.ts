@@ -863,10 +863,16 @@ test("default failure attributes categorize errors, record HTTP status and group
   );
   assert.deepEqual(
     failureAttributes(
-      { name: "bash", outcome: "completed", delegated: false, output: { exitCode: 127 } },
-      { exitCode: 127, program: "pnpm" },
+      {
+        name: "bash",
+        outcome: "completed",
+        delegated: false,
+        output: { exitCode: 127, stderr: "bash: pnpmx: command not found" },
+      },
+      { exitCode: 127, program: "pnpmx" },
     ),
-    { errorCategory: "command_not_found", failure: "pnpm:command_not_found" },
+    { errorCategory: "command_not_found", failure: "pnpmx:command_not_found" },
+    "a fixed shell exit code wins over error text",
   );
   const first = failureAttributes(facts("frobnicate: gizmo 42 at /PRIVATE/a.ts wobbled"), {});
   const second = failureAttributes(facts("frobnicate: gizmo 7 at /other/b.ts wobbled"), {});
