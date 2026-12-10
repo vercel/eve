@@ -1,0 +1,9 @@
+{
+  "id": "35-chatgpt-oauth-redirect-error",
+  "invariant": "ChatGPT OAuth token requests set redirect: \"error\" so credentials and authorization codes are never forwarded across HTTP redirects.",
+  "file": "packages/eve/src/models/openai/chatgpt/oauth.ts",
+  "find": "      redirect: \"error\",",
+  "replace": "      redirect: \"follow\",",
+  "test": "src/models/openai/chatgpt/oauth.test.ts",
+  "filter": "exchanges a PKCE code and retains account identity from the ID token"
+}

@@ -20,13 +20,10 @@ import {
   readSessionRecordHistory,
   readSessionStreamTailIndex,
 } from "#execution/session-event-stream.js";
-import { resetTestRealm } from "#internal/testing/reset-test-realm.js";
+import { resetTestRealm } from "#testing/reset-test-realm.js";
 import type { DeliverHookPayload } from "#channel/types.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
-import type { SessionLineStore } from "#execution/session-line-store.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import type { SessionLineStore } from "#shared/session-line-store.js";
 import { HookNotFoundError } from "#shared/run-errors.js";
 
 function fixedStore(records: readonly unknown[]): SessionLineStore {

@@ -1,12 +1,12 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { describe, expect, it } from "vitest";
 
-import { buildAgentGraph } from "#agent-graph/build.js";
+import { buildAgentGraph } from "#compiler/build-agent-graph.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { Runtime, SessionCommand, SessionCommandResult } from "#channel/types.js";
-import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 
 interface CapturedRun {
   readonly adapter: ChannelAdapter;

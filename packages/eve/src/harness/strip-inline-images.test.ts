@@ -1,7 +1,7 @@
 import type { ModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
 
-import { encodeSandboxRef } from "#internal/attachments/sandbox-refs.js";
+import { encodeSandboxRef } from "#shared/attachments/sandbox-refs.js";
 import { stripInlineImages } from "./strip-inline-images.js";
 
 describe("stripInlineImages", () => {

@@ -1,6 +1,6 @@
 import type { DeliverHookPayload, DeliverPayload, SessionAuthContext } from "#channel/types.js";
 import { DELIVERY_IDEMPOTENCY_WINDOW } from "#channel/delivery-idempotency.js";
-import { coalesceDeliveries } from "#harness/messages.js";
+import { coalesceDeliveries } from "#execution/session/delivery-batches.js";
 import {
   canCoalesceFollowup,
   isSteeringDelivery,
@@ -25,6 +25,7 @@ export interface DeliveryAdmission {
 }
 
 interface QueuedDelivery extends DeliveryAdmission {
+  readonly context?: string;
   readonly kind: "delivery";
 }
 
@@ -45,6 +46,7 @@ interface QueuedAuthorization {
 type QueuedSessionInput = QueuedDelivery | QueuedControl | QueuedAuthorization;
 
 export interface TurnSelection {
+  readonly context?: readonly string[];
   readonly delivery: DeliverHookPayload;
   readonly handoffEligible: boolean;
   readonly kind: "turn";
@@ -149,14 +151,18 @@ export class SessionInputQueue {
   }
 
   delivery(sequence: number): DeliverHookPayload | undefined {
-    const entry = this.entries.find(
-      (candidate): candidate is QueuedDelivery =>
-        candidate.kind === "delivery" && candidate.sequence === sequence,
-    );
-    return entry?.delivery;
+    return this.queued(sequence)?.delivery;
   }
 
-  replaceDelivery(sequence: number, delivery: DeliverHookPayload | undefined): void {
+  context(sequence: number): string | undefined {
+    return this.queued(sequence)?.context;
+  }
+
+  replaceDelivery(
+    sequence: number,
+    delivery: DeliverHookPayload | undefined,
+    context = this.context(sequence),
+  ): void {
     const index = this.entries.findIndex(
       (entry) => entry.kind === "delivery" && entry.sequence === sequence,
     );
@@ -165,7 +171,19 @@ export class SessionInputQueue {
       this.entries.splice(index, 1);
       return;
     }
-    this.entries[index] = { delivery, kind: "delivery", sequence };
+    this.entries[index] = {
+      ...(context !== undefined && { context }),
+      delivery,
+      kind: "delivery",
+      sequence,
+    };
+  }
+
+  private queued(sequence: number): QueuedDelivery | undefined {
+    return this.entries.find(
+      (candidate): candidate is QueuedDelivery =>
+        candidate.kind === "delivery" && candidate.sequence === sequence,
+    );
   }
 
   takeSteering(
@@ -178,7 +196,9 @@ export class SessionInputQueue {
         entry.kind === "delivery" &&
         admitted.has(entry.sequence) &&
         isSteeringDelivery(entry.delivery, turn, {
-          heldOnPerson: options?.heldSince !== undefined && entry.sequence >= options.heldSince,
+          heldOnPerson:
+            (options?.heldSince !== undefined && entry.sequence >= options.heldSince) ||
+            options?.heldOnPersonSequences?.has(entry.sequence) === true,
           paused: options?.paused,
         }),
     );
@@ -190,6 +210,7 @@ export class SessionInputQueue {
     const steering = end === -1 ? eligible : eligible.slice(0, end);
     this.retain((entry) => entry.kind !== "delivery" || !steering.includes(entry));
     return {
+      ...contextOf(steering),
       delivery: combine(steering),
       handoffEligible: false,
       kind: "turn",
@@ -210,6 +231,7 @@ export class SessionInputQueue {
     const sequences = turnEntries.map(({ sequence }) => sequence);
     const combined = combine(turnEntries);
     return {
+      ...contextOf(turnEntries),
       delivery: combined,
       handoffEligible:
         sequences.length === 1 &&
@@ -224,6 +246,7 @@ export class SessionInputQueue {
   private takeFollowingDeliveriesFrom(first: QueuedDelivery): QueuedDelivery[] {
     const principal = principalOf(first.delivery.auth);
     const following: QueuedDelivery[] = [];
+    if (first.delivery.reply === true) return following;
     let callId = first.delivery.caller?.callId;
     while (true) {
       const next = this.entries[0];
@@ -241,6 +264,11 @@ export class SessionInputQueue {
     const kept = this.entries.filter(predicate);
     this.entries.splice(0, this.entries.length, ...kept);
   }
+}
+
+function contextOf(entries: readonly QueuedDelivery[]): Pick<TurnSelection, "context"> {
+  const context = entries.flatMap((entry) => (entry.context === undefined ? [] : [entry.context]));
+  return context.length === 0 ? {} : { context };
 }
 
 function combine(entries: readonly DeliveryAdmission[]): DeliverHookPayload {

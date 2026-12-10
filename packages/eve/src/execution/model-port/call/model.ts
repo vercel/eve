@@ -1,10 +1,16 @@
 import { gateway, type LanguageModel, type LanguageModelMiddleware, wrapLanguageModel } from "ai";
 
 import type { KernelConfig } from "#harness/types.js";
-import type { ModelChoice } from "#definitions/model.js";
-import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
-import { evaluateStepModel, stepModel, type StepSource, type ValueRun } from "#definitions/step.js";
+import {
+  evaluateStepModel,
+  stepModel,
+  type ModelChoice,
+  type StepSource,
+  type ValueRun,
+} from "#definitions/harness/stack.js";
+import type { RuntimeModel } from "#internal/runtime-model.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
+import { readEnv } from "#shared/node-runtime.js";
 import { appendPackageUserAgent } from "#internal/user-agent.js";
 
 export function buildGatewayAttributionHeaders(
@@ -14,13 +20,25 @@ export function buildGatewayAttributionHeaders(
   if (!profile.gateway) return undefined;
 
   const title = runtimeIdentity?.agentName ?? runtimeIdentity?.agentId;
-  const deploymentHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
+  const deploymentHost = readEnv("VERCEL_PROJECT_PRODUCTION_URL") || readEnv("VERCEL_URL");
   const referer = deploymentHost ? `https://${deploymentHost}` : undefined;
 
   const headers: Record<string, string> = Object.fromEntries(appendPackageUserAgent(new Headers()));
   if (title) headers["x-title"] = title;
   if (referer) headers["http-referer"] = referer;
   return headers;
+}
+
+const MAX_GATEWAY_TAG_LENGTH = 64;
+
+export function gatewayAgentTag(
+  enabled: boolean | undefined,
+  headers: Record<string, string> | undefined,
+): string | undefined {
+  const title = headers?.["x-title"];
+  if (enabled !== true || !title) return undefined;
+  const tag = `agent:${title}`;
+  if (tag.length <= MAX_GATEWAY_TAG_LENGTH) return tag;
 }
 
 export function withGatewayTraceContext(

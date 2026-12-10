@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { buildMemoryAgentProject } from "#internal/testing/memory-agent-source.js";
+import { buildMemoryAgentProject } from "#testing/memory-agent-source.js";
 import { DISCOVER_SANDBOX_DIRECTORY_INVALID } from "#discover/grammar.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import {

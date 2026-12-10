@@ -1,0 +1,9 @@
+{
+  "id": "15-web-fetch-ssrf-public-host",
+  "invariant": "web_fetch blocks localhost, loopback, and private network hostnames before issuing an outbound request.",
+  "file": "packages/eve/src/execution/web-fetch/request.ts",
+  "find": "assertPublicHostname(url.hostname, WEB_FETCH_DESTINATION_POLICY);",
+  "replace": "void url.hostname;",
+  "test": "src/execution/web-fetch/request.test.ts",
+  "filter": "rejects localhost names before DNS resolution"
+}

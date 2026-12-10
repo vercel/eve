@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { z } from "zod";
 import * as tools from "#public/tools/index.js";
-import type { SlackChannel } from "#public/channels/slack/slackChannel.js";
+import type { SlackChannel } from "#channels/slack/slackChannel.js";
 import { defineTool } from "#tools/definition.js";
 import {
   defineWorkflowTool,

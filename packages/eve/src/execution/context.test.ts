@@ -13,12 +13,12 @@ import {
   SessionKey,
 } from "#context/keys.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
-import { runStep } from "#context/run-step.js";
+import { runStep } from "#execution/session/step-scope/run-step.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
-import { positionState } from "#internal/testing/session-machine.js";
+import { positionState } from "#testing/session-machine.js";
 import type { HarnessSession } from "#harness/types.js";
 
-vi.mock("./sandbox/ensure.js", () => ({
+vi.mock("../runtime/sandbox/ensure.js", () => ({
   ensureSandboxAccess: vi.fn().mockResolvedValue({
     captureState: vi.fn().mockResolvedValue({ initialized: false, session: null }),
     get: vi.fn().mockResolvedValue(null),
@@ -94,7 +94,7 @@ describe("runStep with sessionProvider", () => {
       expect(session.turn.id).toBe("turn_0");
       expect(session.turn.sequence).toBe(0);
 
-      return { next: null, session: createStubSession() };
+      return { outcome: { kind: "idle" }, session: createStubSession() };
     });
   });
 
@@ -143,7 +143,7 @@ describe("runStep with sessionProvider", () => {
         },
       });
 
-      return { next: null, session: createStubSession() };
+      return { outcome: { kind: "idle" }, session: createStubSession() };
     });
   });
 
@@ -154,7 +154,7 @@ describe("runStep with sessionProvider", () => {
     const stepInTurn = async (session: HarnessSession) => {
       await runStep(ctx, session, async () => {
         turns.push(loadContext().require(SessionKey).turn);
-        return { next: null, session };
+        return { outcome: { kind: "idle" }, session };
       });
     };
 
@@ -215,7 +215,7 @@ describe("durable authored context", () => {
       const existing = ensureContext(TestCounterKey, () => ({ count: 0 }));
       expect(existing).toEqual({ count: 4 });
       expect(getContext(TestCounterKey)).toEqual({ count: 4 });
-      return { next: null, session };
+      return { outcome: { kind: "idle" }, session };
     });
   });
 
@@ -227,7 +227,7 @@ describe("durable authored context", () => {
     await runStep(ctx, session, async () => {
       setContext(TestCounterKey, (current) => ({ count: (current?.count ?? 0) + 1 }));
       expect(getContext(TestCounterKey)).toEqual({ count: 8 });
-      return { next: null, session };
+      return { outcome: { kind: "idle" }, session };
     });
 
     expect(ctx.require(TestCounterKey)).toEqual({ count: 8 });
@@ -239,7 +239,7 @@ describe("durable authored context", () => {
 
     await runStep(ctx, session, async () => {
       setContext(TestCodecKey, { value: "world" });
-      return { next: null, session };
+      return { outcome: { kind: "idle" }, session };
     });
 
     const serialized = serializeContext(ctx);

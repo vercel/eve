@@ -5,7 +5,7 @@ import type * as Vercel from "#compiled/@vercel/sandbox/index.js";
 import {
   createSandboxPrepareContext,
   type SandboxTemplateResources,
-} from "#execution/sandbox/prewarm.js";
+} from "#runtime/sandbox/prewarm.js";
 import { defineSandboxProvider, type SandboxConnection } from "#sandbox/provider.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 import { DockerSandbox } from "#sandbox/providers/docker.js";
@@ -14,7 +14,7 @@ import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import {
   getSandboxEnvironmentRuntime,
   type SandboxEnvironmentIdentity,
-} from "#shared/sandbox-environment.js";
+} from "#context/sandbox-environment.js";
 import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 

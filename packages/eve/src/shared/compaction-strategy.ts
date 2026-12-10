@@ -113,7 +113,13 @@ export interface NativeCompaction {
   ): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined>;
 }
 
+interface CompactionDefaultOptions {
+  readonly model?: PublicAgentStaticModelDefinition;
+  readonly threshold?: number;
+}
+
 interface CompactionInternals {
+  readonly defaultOptions?: CompactionDefaultOptions;
   readonly estimateRatio: number;
   readonly nativeCompaction: NativeCompaction | undefined;
   readonly recompacting: boolean;
@@ -125,6 +131,7 @@ const INTERNALS = new WeakMap<CompactionContext, CompactionInternals>();
 export function withCompactionInternals(
   ctx: CompactionContext,
   internals: {
+    readonly defaultOptions?: CompactionDefaultOptions;
     readonly estimateRatio?: number;
     readonly nativeCompaction?: NativeCompaction;
     readonly recompacting: boolean;
@@ -133,12 +140,19 @@ export function withCompactionInternals(
 ): CompactionContext {
   const estimateRatio = internals.estimateRatio ?? 1;
   INTERNALS.set(ctx, {
+    ...(internals.defaultOptions !== undefined && { defaultOptions: internals.defaultOptions }),
     estimateRatio,
     nativeCompaction: internals.nativeCompaction,
     recompacting: internals.recompacting,
     summaryRatio: internals.summaryRatio ?? estimateRatio,
   });
   return ctx;
+}
+
+export function defaultCompactionOptionsOf(
+  ctx: CompactionContext,
+): CompactionDefaultOptions | undefined {
+  return INTERNALS.get(ctx)?.defaultOptions;
 }
 
 export function nativeCompactionOf(ctx: CompactionContext): NativeCompaction | undefined {

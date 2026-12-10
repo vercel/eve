@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { toolOutput, toolOutputPart } from "#tools/model-output.js";
+import { toolOutput, toolOutputPart } from "#tools/model-output-builders.js";
 import {
   normalizeToolJsonOutput,
   normalizeToolModelOutput,

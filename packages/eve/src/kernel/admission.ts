@@ -13,6 +13,7 @@ export interface SteeringTurn {
 }
 
 export interface SteeringOptions {
+  readonly heldOnPersonSequences?: ReadonlySet<number>;
   readonly heldSince?: number;
   readonly paused?: boolean;
 }
@@ -23,6 +24,7 @@ export interface AdmissionDelivery {
   readonly deliveryMetadata?: readonly { readonly channelKind: string }[];
   readonly payloads: readonly { readonly answers?: unknown; readonly message?: unknown }[];
   readonly principalPolicy?: TurnPrincipalPolicy;
+  readonly reply?: true;
   readonly turnPolicy?: "steer" | "queue";
 }
 
@@ -38,6 +40,7 @@ export function isSteeringDelivery(
   if (delivery.deliveryMetadata?.some(({ channelKind }) => isEventChannelKind(channelKind))) {
     return false;
   }
+  if (delivery.reply === true) return false;
   const paused = options?.paused === true || options?.heldOnPerson === true;
   const joinsAnotherTurn =
     delivery.principalPolicy === "retain" &&
@@ -68,9 +71,10 @@ export function isSteeringMessage(
 export function canCoalesceFollowup(
   firstPrincipal: string,
   activeCallId: string | undefined,
-  next: Pick<AdmissionDelivery, "auth" | "caller">,
+  next: Pick<AdmissionDelivery, "auth" | "caller" | "reply">,
 ): boolean {
   if (firstPrincipal === ANONYMOUS_PRINCIPAL) return false;
+  if (next.reply === true) return false;
   if (principalOf(next.auth) !== firstPrincipal) return false;
   return (
     activeCallId === undefined || next.caller === undefined || next.caller.callId === activeCallId
@@ -121,4 +125,11 @@ export function classifyRepeatedStaleAnswers(input: {
     )
     .map(({ deliveryId }) => deliveryId);
   return { action: "ignore", ignoredDeliveryIds };
+}
+
+export function isSessionLimitContinuationRequestId(requestId: string): boolean {
+  return (
+    /:limit:(?:usage|input|output):\d+$/u.test(requestId) ||
+    /:limit:token-cost:\d+(?:\.\d+)?(?:e[+-]?\d+)?$/iu.test(requestId)
+  );
 }

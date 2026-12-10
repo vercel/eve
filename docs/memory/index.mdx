@@ -2,6 +2,11 @@
 title: "Memory"
 description: "Give an agent context that outlives a session: eve owns the memory slots, scope, and lifecycle; a provider owns the storage and retrieval."
 url: /memory
+related:
+  - /docs/memory/file
+  - /docs/memory/custom-provider
+  - /docs/patterns/multi-tenant-memory
+  - /docs/concepts/default-harness
 ---
 
 Memory gives an agent context that carries over from one session to the next.
@@ -216,10 +221,3 @@ session, such as a plan or a counter, and ends with the session. Use memory for 
 Calling `clear()` on a session removes its recalled messages and resets its
 scopes. The provider's store stays as it is, and a later turn recalls from it
 again.
-
-## What to read next
-
-- [File memory](/docs/memory/file): options, limits, and storage backends for the built-in provider.
-- [Build a memory provider](/docs/memory/custom-provider): the provider contract and failure behavior.
-- [Multi-tenant memory](/docs/patterns/multi-tenant-memory): scope any provider by authenticated tenant and caller.
-- [Default harness](/docs/concepts/default-harness): how compaction treats recalled memory.

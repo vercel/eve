@@ -14,10 +14,10 @@ const db = {
   },
   async purge(options?: { recordsOnly?: boolean }) {
     lastPurgeOptions = options;
-    records.clear();
+    for (const key of records.keys()) if (key.startsWith("doctor:")) records.delete(key);
   },
-  async get() {
-    return null;
+  async get(key: string) {
+    return records.get(key) ?? null;
   },
   async list() {
     return [];
@@ -102,33 +102,42 @@ test("durable storage readiness probe purges control records without scanning ob
   assert.deepEqual(lastPurgeOptions, { recordsOnly: true });
 });
 
-test("schedule configuration validates and reports optional IANA timezone", async () => {
-  const { configSchema } = await import("../../extension/lib/config.js");
-  const valid = configSchema.parse({
-    instance: "fixture",
-    project: c.project,
-    repository: c.repository,
-    owner: c.owner,
-    models: c.models,
-    cron: "0 * * * *",
-    timezone: "America/Los_Angeles",
-  });
-  const check = (await checkReadiness(valid)).find(
-    (entry) => entry.name === "schedule configuration",
-  )!;
-  assert.equal(check.status, "passed");
-  assert.match(check.reason, /0 \* \* \* \* America\/Los_Angeles/);
-
-  assert.throws(
-    () =>
-      configSchema.parse({
-        instance: "fixture",
-        project: c.project,
-        repository: c.repository,
-        owner: c.owner,
-        models: c.models,
-        timezone: "Mars/Olympus_Mons",
-      }),
-    /valid IANA timezone/,
+test("last completed cycle reports its age and fails in ship mode when stale", async () => {
+  const checks = await checkReadiness(c);
+  const last = () =>
+    checkReadiness(c).then((result) =>
+      result.find((entry) => entry.name === "last completed cycle")!,
+    );
+  const missing = checks.find((entry) => entry.name === "last completed cycle")!;
+  assert.equal(missing.status, "pending");
+  assert.match(missing.reason, /no built-in schedule/);
+  assert.equal(
+    checks.some((entry) => entry.name === "schedule configuration"),
+    false,
   );
+  const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+  try {
+    records.set("cycle:last", { status: "no-findings", at: hoursAgo(3) });
+    let check = await last();
+    assert.equal(check.status, "passed");
+    assert.match(check.reason, /completed 3 hour\(s\) ago/);
+
+    records.set("cycle:last", { status: "no-findings", at: hoursAgo(72) });
+    check = await last();
+    assert.equal(check.status, "passed");
+    assert.match(check.reason, /completed 72 hour\(s\) ago/);
+
+    c.policy.mode = "ship";
+    check = await last();
+    assert.equal(check.status, "failed");
+    assert.match(check.reason, /keep a recurring schedule/);
+
+    records.delete("cycle:last");
+    check = await last();
+    assert.equal(check.status, "pending");
+    assert.match(check.reason, /keep a recurring schedule/);
+  } finally {
+    c.policy.mode = "propose";
+    records.delete("cycle:last");
+  }
 });

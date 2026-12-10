@@ -3,16 +3,19 @@ import type {
   SessionCommand,
   SessionTimeoutHookPayload,
 } from "#channel/types.js";
-import { withoutPreV27Answers } from "#execution/session-inbox/pre-v27.js";
+import { withoutPreV27Answers } from "#backcompat/v26/pre-v27-inbox.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
 
-import type { SessionPrewarmPayload } from "#execution/session-prewarm.js";
+import type { SessionPrewarmPayload } from "#execution/session-inbox/prewarm-payload.js";
 
 type DecodedSessionInbox =
   | SessionPrewarmPayload
   | DeliverHookPayload
   | SessionTimeoutHookPayload
-  | Extract<SessionCommand, { readonly kind: "cancel" | "clear" | "compact" | "reset" }>;
+  | Extract<
+      SessionCommand,
+      { readonly kind: "cancel" | "clear" | "compact" | "reset" | "emit-data" }
+    >;
 
 export class SessionInboxPayloadError extends Error {
   constructor(message: string) {
@@ -55,6 +58,7 @@ export function decodeSessionInboxPayload(value: unknown): DecodedSessionInbox {
           principalPolicy: command.principalPolicy,
         }),
         ...(command.steeredBy !== undefined && { steeredBy: command.steeredBy }),
+        ...(command.reply === true && { reply: true }),
       };
     }
     case "deliver": {
@@ -81,6 +85,25 @@ export function decodeSessionInboxPayload(value: unknown): DecodedSessionInbox {
         throw new SessionInboxPayloadError("Session controls require a nonempty deliveryId.");
       }
       return value as DecodedSessionInbox;
+    case "emit-data": {
+      const data =
+        payload.data !== null && typeof payload.data === "object"
+          ? (payload.data as Record<string, unknown>)
+          : undefined;
+      if (
+        data === undefined ||
+        typeof data.kind !== "string" ||
+        data.kind.trim().length === 0 ||
+        (data.id !== undefined && (typeof data.id !== "string" || data.id.length === 0)) ||
+        !("value" in data) ||
+        data.value === undefined
+      ) {
+        throw new SessionInboxPayloadError(
+          "Session emit-data command needs a valid custom data payload.",
+        );
+      }
+      return value as DecodedSessionInbox;
+    }
     case "session-timeout":
       return value as DecodedSessionInbox;
     default:

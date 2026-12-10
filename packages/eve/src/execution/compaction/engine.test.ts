@@ -9,9 +9,9 @@ import {
 } from "#execution/compaction/engine.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { CompactionConfig } from "#harness/types.js";
-import { encodeSandboxRef } from "#internal/attachments/sandbox-refs.js";
-import { pngBytes } from "#internal/testing/media-fixtures.js";
-import { shouldCompact } from "#internal/testing/compaction-trigger.js";
+import { encodeSandboxRef } from "#shared/attachments/sandbox-refs.js";
+import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
+import { shouldCompact } from "#testing/compaction-trigger.js";
 
 const config: CompactionConfig & { readonly threshold: number } = {
   threshold: 100,

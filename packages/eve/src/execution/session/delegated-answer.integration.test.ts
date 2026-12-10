@@ -1,12 +1,12 @@
 // @linux-only: delegated approval guard
 import { describe, expect, it } from "vitest";
-import { captureTurnEvents, filterEventsByType } from "#internal/testing/events.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { defineTool } from "#tools/definition.js";
 import { always } from "#tools/approval/policies.js";
-import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
 
 const ALICE = {
   attributes: {},
@@ -36,7 +36,7 @@ describe("delegated agent approval answers", () => {
     const childContinuationToken = "subagent:parent-session:call-1";
 
     await runtime.run(async () => {
-      const child = await startTestSession("in-process", {
+      const child = await startInProcessTestSession({
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
         input: { message: "Use the approve_change tool exactly once." },

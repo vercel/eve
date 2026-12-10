@@ -15,43 +15,36 @@ import {
   type MemoryInstrumentation,
 } from "#instrumentation/memory.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
-import { createLogger } from "#internal/logging.js";
-import {
-  defaultNamespace,
-  type MemoryScope,
-  type MemoryTurnContext,
-} from "#public/memory/index.js";
-import { steeredModelCall, turnSteeredMessage } from "#runtime/connections/identity-hold.js";
+import { createLogger } from "#context/logging.js";
+import { defaultNamespace, type MemoryScope, type MemoryTurnContext } from "#memory/index.js";
+import { steeredModelCall, turnSteeredMessage } from "#connections/runtime/identity-hold.js";
 import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
 import type { ResolvedMemoryDefinition } from "#runtime/types.js";
-import { trackPrincipalScope } from "#shared/principal-scope.js";
+import { trackPrincipalScope } from "#context/principal-scope.js";
 import {
   createMemoryScope,
   type NormalizedMemoryRecallMessage,
   validateMemoryRecallResult,
-} from "#shared/memory-state.js";
+} from "#memory/state.js";
 import {
+  cachedSlot,
   committed,
-  type Definition,
-  type DefinitionContext,
-  type InternalContext,
-  requireHistory,
-} from "#definitions/definition.js";
-import {
   digestOf,
   readDefinitionsState,
   readSlot,
+  requireHistory,
   sessionIdOf,
   slotValueOf,
   writeSlot,
-} from "#definitions/state.js";
-import { effectiveModelId } from "#definitions/model.js";
+  type InternalContext,
+} from "#definitions/cached-slot.js";
+import { effectiveModelId, type HarnessLayer } from "#definitions/harness/stack.js";
 import { createFrameworkUserMessage } from "#harness/messages.js";
-import { toolsDefinition } from "#definitions/tools.js";
-import type { MemoryToolsContext } from "#public/memory/index.js";
+import { toolsLayer } from "#compiler/stack/tools.js";
+import type { MemoryToolsContext } from "#memory/index.js";
 import { isBrandedToolEntry } from "#tools/dynamic.js";
-import { recordMemoryToolStore } from "#tracing/eve/agent-memory-instrumentation.js";
+import { recordMemoryToolStore } from "#instrumentation/tracing/eve/agent-memory-instrumentation.js";
 
 const log = createLogger("memory");
 
@@ -65,86 +58,113 @@ export function bindMemoryInstrumentation(
   else instrumentations.set(ctx, instrumentation);
 }
 
-export function memoryDefinition(memory: ResolvedMemoryDefinition): Definition {
+const neverAborted = new AbortController().signal;
+
+interface MemoryCommitContext {
+  readonly container: ContextContainer;
+  readonly history: readonly ModelMessage[] | undefined;
+  readonly signal: AbortSignal;
+}
+
+export function memoryLayer(memory: ResolvedMemoryDefinition): HarnessLayer {
   const id = `memory:${memory.slot}:recall`;
+  const spec = { id, label: memory.logicalPath };
   const append = memory.supersede === "append";
   return {
-    contribute: (ctx) => ({
-      context: async () => {
-        const kept = await ctx.keep(async (evaluation, previous) => {
-          const latest = readDefinitionsState(evaluation.ctx).latest;
-          const turn = latest["turn.started"] ?? null;
-          if (turn === null) return null;
-          const cleared = latest["context.settled:clear"] ?? null;
-          const steeredBy = evaluation.session.auth.steeredBy;
-          const recalled = await evaluation.memo(
-            {
-              cleared,
-              principal: principalOf(evaluation),
-              turn,
-              ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
-            },
-            () => recallOnce(memory, evaluation, cleared),
-          );
-          if (recalled === null) return null;
-          const messages = validateMemoryRecallResult(recalled.result as never, memory.slot);
-          const recalls = accumulate(previous ?? null, recalled, messages, append);
-          return { value: recalls.batches.length === 0 ? null : parseJsonValue(recalls) };
-        });
-        return (slotValueOf<Recalls | null | undefined>(kept?.value)?.batches ?? []).flatMap(
-          ({ messages, turnId }) =>
-            messages.map(({ content, id }) => ({
-              message: createFrameworkUserMessage(
-                "memory.load",
-                append && id !== undefined
-                  ? `Memory record ${memory.slot}/${id}. Use only the latest version of this record.\n\n${content}`
-                  : content,
-              ),
-              turnId,
-            })),
+    ...spec,
+    resolveContext: async (run, below) => {
+      const lower = await below();
+      const kept = await cachedSlot(run, spec, async (evaluation, previous) => {
+        const latest = readDefinitionsState(evaluation.ctx).latest;
+        const turn = latest["turn.started"] ?? null;
+        if (turn === null) return null;
+        const cleared = latest["context.settled:clear"] ?? null;
+        const steeredBy = evaluation.session.auth.steeredBy;
+        const recalled = await evaluation.memo(
+          {
+            cleared,
+            principal: principalOf(evaluation),
+            turn,
+            ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
+          },
+          () => recallOnce(memory, evaluation, cleared),
         );
-      },
-      effects: () => [
-        ...committed(ctx, "context.started").flatMap((started) =>
+        if (recalled === null) return null;
+        const messages = validateMemoryRecallResult(recalled.result as never, memory.slot);
+        const recalls = accumulate(previous ?? null, recalled, messages, append);
+        return { value: recalls.batches.length === 0 ? null : parseJsonValue(recalls) };
+      });
+      const added = (slotValueOf<Recalls | null | undefined>(kept?.value)?.batches ?? []).flatMap(
+        ({ delimited, messages, turnId }) =>
+          messages.map(({ content, id: itemId }) => ({
+            message: createFrameworkUserMessage(
+              "memory.load",
+              formatRecalledMemoryMessage({
+                append,
+                content,
+                delimited,
+                itemId,
+                slot: memory.slot,
+              }),
+            ),
+            turnId,
+          })),
+      );
+      return [...lower, ...added];
+    },
+    resolveEffects: (container, commit, where) => {
+      const commitCtx: MemoryCommitContext = {
+        container,
+        history: where.history,
+        signal: where.signal ?? neverAborted,
+      };
+      return [
+        ...committed(commit, "context.started").flatMap((started) =>
           started.data.kind === "compaction" && memory.provider.capture?.["compaction.requested"]
             ? [
                 {
                   blocking: true as const,
                   id: `memory:${memory.slot}:compaction`,
-                  run: () => captureBeforeCompaction(memory, ctx, started),
+                  label: memory.logicalPath,
+                  run: () => captureBeforeCompaction(memory, commitCtx, started),
                 },
               ]
             : [],
         ),
         ...(append &&
-        committed(ctx, "context.settled").some(
+        committed(commit, "context.settled").some(
           ({ data }) => data.kind === "compaction" && data.outcome === "completed",
         )
           ? [
               {
                 id: `memory:${memory.slot}:prune`,
-                run: async () => pruneRecalls(ctx.container as ContextContainer, id),
+                label: memory.logicalPath,
+                run: async () => pruneRecalls(container, id),
               },
             ]
           : []),
-        ...committed(ctx, "turn.settled").flatMap((settled) =>
+        ...committed(commit, "turn.settled").flatMap((settled) =>
           settled.data.outcome === "completed" && memory.provider.capture?.["turn.completed"]
-            ? [{ id: `memory:${memory.slot}:capture`, run: () => captureTurn(memory, ctx) }]
+            ? [
+                {
+                  id: `memory:${memory.slot}:capture`,
+                  label: memory.logicalPath,
+                  run: () => captureTurn(memory, commitCtx),
+                },
+              ]
             : [],
         ),
-      ],
-    }),
-    id,
-    label: memory.logicalPath,
+      ];
+    },
   };
 }
 
 async function captureTurn(
   memory: ResolvedMemoryDefinition,
-  ctx: DefinitionContext,
+  ctx: MemoryCommitContext,
 ): Promise<void> {
   const capture = memory.provider.capture!["turn.completed"]!;
-  const container = ctx.container as ContextContainer;
+  const container = ctx.container;
   const messages = requireHistory(ctx.history, memory.logicalPath);
   const turnContext = activeTurn(messages);
   const scopeCtx = commitScopeContext(ctx);
@@ -228,24 +248,24 @@ async function recallOnce(
   };
 }
 
-function commitScopeContext(ctx: DefinitionContext): ScopeContext {
+function commitScopeContext(ctx: MemoryCommitContext): ScopeContext {
   const frame = buildCallbackContext();
   return {
     abortSignal: ctx.signal,
     channel: channelOf(ctx.container),
     ...(frame.conversation !== undefined && { conversation: frame.conversation }),
-    ctx: ctx.container as ContextContainer,
+    ctx: ctx.container,
     session: { auth: frame.session.auth, id: frame.session.id },
   };
 }
 
 async function captureBeforeCompaction(
   memory: ResolvedMemoryDefinition,
-  ctx: DefinitionContext,
+  ctx: MemoryCommitContext,
   started: FactOf<"context.started">,
 ): Promise<void> {
   const capture = memory.provider.capture!["compaction.requested"]!;
-  const container = ctx.container as ContextContainer;
+  const container = ctx.container;
   try {
     const messages = requireHistory(ctx.history, memory.logicalPath);
     const scopeCtx = commitScopeContext(ctx);
@@ -312,6 +332,7 @@ interface RecalledMessage {
 }
 
 interface RecallBatch {
+  readonly delimited?: true;
   readonly turnId: string;
   readonly messages: readonly RecalledMessage[];
 }
@@ -329,12 +350,16 @@ export function accumulate(
   append = false,
 ): Recalls {
   const earlier = previous as Recalls | null;
-  const kept =
+  const matching =
     earlier?.batches !== undefined &&
     earlier.cleared === recalled.cleared &&
     earlier.scope === recalled.scope
-      ? earlier.batches.filter(({ turnId }) => turnId !== recalled.turnId)
+      ? earlier.batches
       : [];
+  const legacyTurn = matching.some(
+    ({ delimited, turnId }) => turnId === recalled.turnId && delimited !== true,
+  );
+  const kept = matching.filter(({ turnId }) => turnId !== recalled.turnId);
   const live = new Map<string, string>();
   for (const batch of kept) {
     for (const message of batch.messages) {
@@ -346,7 +371,13 @@ export function accumulate(
     .map(({ content, itemKey }) =>
       itemKey === undefined ? { content } : { content, id: itemKey },
     );
-  if (added.length > 0) kept.push({ messages: added, turnId: recalled.turnId });
+  if (added.length > 0) {
+    kept.push(
+      legacyTurn
+        ? { messages: added, turnId: recalled.turnId }
+        : { delimited: true, messages: added, turnId: recalled.turnId },
+    );
+  }
   return {
     batches: append ? kept : latestBatches(kept),
     cleared: recalled.cleared,
@@ -368,6 +399,22 @@ function latestBatches(batches: readonly RecallBatch[]): RecallBatch[] {
     if (messages.length > 0) latest.push({ ...batch, messages });
   }
   return latest.reverse();
+}
+
+export function formatRecalledMemoryMessage(input: {
+  readonly append: boolean;
+  readonly content: string;
+  readonly delimited?: boolean | undefined;
+  readonly itemId?: string | undefined;
+  readonly slot: string;
+}): string {
+  const raw =
+    input.append && input.itemId !== undefined
+      ? `Memory record ${input.slot}/${input.itemId}. Use only the latest version of this record.\n\n${input.content}`
+      : input.content;
+  if (!input.delimited) return raw;
+  const body = raw.replaceAll(/<\/recalled_memory/gi, (match) => `<\\/${match.slice(2)}`);
+  return `<recalled_memory slot="${input.slot}">\n${body}\n</recalled_memory>`;
 }
 
 function pruneRecalls(ctx: ContextContainer, id: string): void {
@@ -472,8 +519,8 @@ function operationId(
   ].join(":");
 }
 
-export function memoryToolsDefinition(memory: ResolvedMemoryDefinition): Definition {
-  return toolsDefinition({ logicalPath: `tools/${memory.slot}.ts`, slug: memory.slot }, (ctx) =>
+export function memoryToolsLayer(memory: ResolvedMemoryDefinition): HarnessLayer {
+  return toolsLayer({ logicalPath: `tools/${memory.slot}.ts`, slug: memory.slot }, (ctx) =>
     memoryTools(memory, ctx),
   );
 }

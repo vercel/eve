@@ -1,14 +1,7 @@
 import type { ModelMessage } from "ai";
 
-import { type ApprovalDecisionRecord, rememberDecisions } from "#approval/evaluation.js";
-import type { SubagentInteractionHookPayload } from "#channel/types.js";
-import {
-  resolveApprovalOutcome,
-  TOOL_EXECUTION_DENIED_MESSAGE,
-} from "#harness/approval-outcome.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
-import { callSettledFrom, callStarted } from "#harness/call-facts.js";
-import { approvedClearance } from "#harness/clearance.js";
+import { callSettledFrom } from "#harness/call-facts.js";
 import {
   contextStarted,
   controlAdmitted,
@@ -16,13 +9,16 @@ import {
   delegatedUsageFact,
   errorInfoOf,
   fact,
-  defined,
   runSettledFacts,
   sessionEndedFacts,
   turnSettled,
 } from "#harness/facts.js";
 import { closeUnder } from "#harness/session-machine/cascade.js";
-import { interruptedCallResult, type InterruptedCall } from "#harness/interrupted-attempt.js";
+import {
+  interruptedAttemptNote,
+  interruptedCallResult,
+  type InterruptedCall,
+} from "#harness/interrupted-attempt.js";
 import { isOpen } from "#protocol/session-projection/tree.js";
 import { activeTurn, interactionOwner } from "#protocol/session-projection/selectors.js";
 import type {
@@ -30,71 +26,81 @@ import type {
   TraceContext,
   SessionPredecessor,
 } from "#protocol/session-events/families/session.js";
-import type { TaskCancelReason } from "#execution/tasks/table.js";
 import {
+  interactionOpened,
   interactionSettled,
   responseSettled,
-  responseAdmitted,
   responseSubmitted,
   signInInteractionId,
 } from "#harness/interaction-facts.js";
-import type {
-  DeliverySource,
-  ImportedMessage,
-} from "#protocol/session-events/families/delivery.js";
+import type { ImportedMessage } from "#protocol/session-events/families/delivery.js";
 import type { ControlDelivery } from "#harness/types.js";
-import type { ResponseSubmittedData } from "#protocol/session-events/families/response.js";
-import { matchesRelayedMirror, resolveRelaySubjectCallId } from "#kernel/relay.js";
+import {
+  inWorkPhase,
+  isWorkApproved,
+  reduceWorkPhase,
+  shouldStopBatchOnCancel,
+  shouldStopBatchOnFailure,
+} from "#kernel/work-phase.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { Cause, Principal, Usage, UserPart } from "#protocol/session-events/envelope.js";
+import type { Cause, Usage, UserPart } from "#protocol/session-events/envelope.js";
 import type { TokenUsage } from "#shared/token-usage.js";
-import type { FactOf } from "#protocol/session-events/facts.js";
 import {
   activeTurnIdOf,
   nextChangeId,
   openRunOf,
   type SessionProjection,
 } from "#protocol/session-projection.js";
+import type { InteractionOpenedData } from "#protocol/session-events/families/interaction.js";
 import type {
-  InteractionRow,
   SessionView as PublicView,
+  ResponseRow,
 } from "#protocol/session-projection/tables.js";
-import type { RuntimeActionResult } from "#shared/action-types.js";
-import type { Answer } from "#shared/input.js";
+import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { Commit } from "#harness/types.js";
 import { commitOf, transition, type Transition } from "./commit.js";
 import type { HistoryChange } from "./history.js";
-import {
-  SIGN_IN_DECLINED,
-  signInAttemptKey,
-  waitingSignIn,
-  type CallsBack,
-} from "#harness/hitl/sign-ins.js";
-import { forwardedFrom, type Relay, type WorkflowAskRoute } from "#harness/hitl/relays.js";
-import { omitClientContext } from "#internal/client-context.js";
+import { SIGN_IN_DECLINED, signInAttemptKey } from "#harness/hitl/sign-ins.js";
+import { omitClientContext } from "#shared/client-context.js";
 import type { StoppedCall } from "#harness/inline-tool-authorization.js";
+import type { SkillLoadProvenance } from "#shared/step-catalog.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
-import type { ApprovalAsk, ApprovedCall, SuspendedStep, TurnState } from "./state.js";
+import type { ApprovedCall, Batch, StepCoordinates, TurnState, Work } from "./state.js";
+import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
+
+export interface StoppedBatchCall {
+  readonly approved?: boolean;
+  readonly call?: InterruptedCall;
+  readonly message?: string;
+}
+
+export interface ContinuationTransitionHooks {
+  readonly kind: string;
+  resumeBatch?(
+    continuation: ToolContinuation,
+    batch: Batch,
+    stoppedCallOf?: (callId: string) => StoppedBatchCall,
+  ): ToolContinuation;
+  recoverInterrupted?(
+    continuation: ToolContinuation,
+    calls: ReadonlyMap<string, InterruptedCall>,
+  ): ToolContinuation;
+}
+import { activeTurnId, turnPosition, type SessionView } from "./view.js";
 import {
-  isProgramCall,
-  programsOf,
-  resumePrograms,
-  withProgram,
-  withoutPrograms,
-  type ProgramCallResult,
-} from "#execution/code-mode/programs.js";
-import { activeTurnId, answeredCallIds, turnPosition, type SessionView } from "./view.js";
-import {
-  isComplete,
-  stepCallIds,
-  suspend,
-  withResult,
-  withoutResults,
+  addBatch,
+  batchApprovalAsks,
+  createBatch,
+  isBatchComplete,
+  renderBatchTranscript,
+  setWorkPhase,
+  updateBatchWork,
+  workSignIns,
   type ToolResultPart,
 } from "./suspended-steps.js";
 
-const unchanged = (view: SessionView, events: readonly SessionEvent[]) =>
+export const unchanged = (view: SessionView, events: readonly SessionEvent[]) =>
   transition({ events, turn: view.turn });
 
 export interface ConsumedDelivery {
@@ -118,7 +124,7 @@ function waitingDeliveries(
   );
 }
 
-function consumed(delivery: ConsumedDelivery, turnId: string): SessionEvent {
+export function consumed(delivery: ConsumedDelivery, turnId: string): SessionEvent {
   return fact("delivery.consumed", {
     deliveryId: delivery.deliveryId,
     history: (delivery.history?.length ?? 0) > 0 ? delivery.history : undefined,
@@ -193,29 +199,18 @@ function withoutQueuedClientContext(turn: TurnState): TurnState {
 }
 
 export function complete(view: SessionView): Transition {
-  const { missingFinalOutputRetries: _retries, ...turn } = withoutQueuedClientContext(view.turn);
+  const { next: _next, ...turn } = withoutQueuedClientContext(view.turn);
   return transition({
     events: turnSettled(view.projection, { outcome: "completed" }),
     turn,
   });
 }
 
-export function recordMissingFinalOutputRetry(view: SessionView, turnId: string): Transition {
-  const prev = view.turn.missingFinalOutputRetries;
-  const count = prev?.turnId === turnId ? prev.count + 1 : 1;
-  return transition({
-    events: [],
-    turn: { ...view.turn, missingFinalOutputRetries: { count, turnId } },
-  });
-}
-
-export function clearedByAttempt(view: SessionView): Transition {
-  return transition({
-    events: [],
-    history: { rewrite: [] },
-    signIns: [],
-    turn: { remembered: view.turn.remembered, suspended: [] },
-  });
+export function setNextState(
+  view: SessionView,
+  next: NonNullable<SessionView["turn"]["next"]>,
+): Transition {
+  return transition({ events: [], turn: { ...view.turn, next } });
 }
 
 export function fail(
@@ -228,13 +223,7 @@ export function fail(
     readonly usage?: Usage;
   },
 ): Transition {
-  const programs = new Set(programsOf(view.turn).map(({ callId }) => callId));
-  const stopped = view.turn.suspended.filter(
-    (step) =>
-      (step.approved?.length ?? 0) > 0 ||
-      step.program !== undefined ||
-      [...stepCallIds(step)].some((callId) => programs.has(callId)),
-  );
+  const stopped = view.turn.batches.filter(shouldStopBatchOnFailure);
   const error = errorInfoOf(failure);
   const turnId = activeTurnIdOf(view.projection);
   const runId = turnId === undefined ? undefined : openRunOf(view.projection, turnId);
@@ -250,42 +239,125 @@ export function fail(
           outcome: "failed",
         })),
   ];
+  const { next: _next, ...turn } = withoutQueuedClientContext(view.turn);
   return transition({
-    ...commitSteps(withoutQueuedClientContext(view.turn), stopped, () => CANCELLED_CALL_RESULT),
+    ...commitBatches(turn, stopped, () => CANCELLED_CALL_RESULT),
     events,
   });
 }
 
-export interface SettledCall {
+export interface CallReceipt {
   readonly part: ToolResultPart;
   readonly result?: RuntimeActionResult;
   readonly usage?: TokenUsage;
 }
 
-export function settle(view: SessionView, input: { readonly results: readonly SettledCall[] }) {
+function receiptOf(part: ToolResultPart): RuntimeActionResult {
+  const { output } = part;
+  return {
+    callId: part.toolCallId,
+    ...((output.type.startsWith("error") || output.type === "execution-denied") && {
+      isError: true,
+    }),
+    kind: "tool-result",
+    output: "value" in output ? (output.value as JsonValue) : (output.reason ?? null),
+    toolName: part.toolName,
+  };
+}
+
+export function settle(
+  view: SessionView,
+  input: { readonly results: readonly CallReceipt[] },
+  continuations?: readonly ContinuationTransitionHooks[],
+) {
   const events: SessionEvent[] = [];
-  const steps = [...view.turn.suspended];
-  for (const { part, result, usage } of input.results) {
-    const index = steps.findIndex((step) => stepCallIds(step).has(part.toolCallId));
-    const step = steps[index];
-    if (step === undefined) continue;
-    steps[index] = withoutApproved(
-      { ...step, messages: withResult(step.messages, part) },
-      new Set([part.toolCallId]),
+  const batches = [...view.turn.batches];
+  for (const { part, result = receiptOf(part), usage } of input.results) {
+    const index = batches.findIndex((batch) => Object.hasOwn(batch.work, part.toolCallId));
+    const batch = batches[index];
+    if (batch === undefined) continue;
+    const skillLoad =
+      "skillLoad" in part
+        ? (part as { readonly skillLoad?: SkillLoadProvenance }).skillLoad
+        : undefined;
+    batches[index] = setWorkPhase(batch, part.toolCallId, (work) =>
+      reduceWorkPhase(work.phase, { result: part.output, skillLoad, type: "settle" }),
     );
-    const recorded = result === undefined ? undefined : view.projection.view.calls[result.callId];
-    if (
-      result !== undefined &&
-      recorded !== undefined &&
-      recorded.taskId === undefined &&
-      recorded.status !== "settled"
-    ) {
+    const recorded = view.projection.view.calls[result.callId];
+    if (recorded !== undefined && recorded.taskId === undefined && recorded.status !== "settled") {
       events.push(callSettledFrom(result));
       if (usage !== undefined) events.push(delegatedUsageFact(result.callId, usage));
     }
   }
-  const complete = steps.filter(isComplete);
-  return transition({ ...commitSteps({ ...view.turn, suspended: steps }, complete), events });
+  const complete = batches.filter(isBatchComplete);
+  return transition({
+    ...commitBatches({ ...view.turn, batches }, complete, undefined, undefined, continuations),
+    events,
+  });
+}
+
+export function interruptStartedCalls(
+  view: SessionView,
+  continuations?: readonly ContinuationTransitionHooks[],
+): Transition | undefined {
+  const tables = view.projection.view;
+  const work = new Map(view.turn.batches.flatMap((batch) => Object.entries(batch.work)));
+  const calls = Object.values(tables.calls).filter(
+    (row) =>
+      row.status === "running" &&
+      row.taskId === undefined &&
+      !("callId" in row.owner) &&
+      !(
+        row.clearedBy !== undefined &&
+        "policy" in row.clearedBy &&
+        row.clearedBy.policy === "provider"
+      ) &&
+      !inWorkPhase(work.get(row.callId), "running_driver", "running_task"),
+  );
+  if (calls.length === 0) return undefined;
+  const attemptOf = (row: (typeof calls)[number]): InterruptedCall => ({
+    input: row.input,
+    name: row.capability.name,
+    started: true,
+  });
+  const results = calls.flatMap((row) =>
+    work.has(row.callId)
+      ? [
+          {
+            part: {
+              output: { type: "error-text" as const, value: interruptedCallResult(attemptOf(row)) },
+              toolCallId: row.callId,
+              toolName: row.capability.name,
+              type: "tool-result" as const,
+            },
+          },
+        ]
+      : [],
+  );
+  const settled =
+    results.length === 0 ? unchanged(view, []) : settle(view, { results }, continuations);
+  const note = interruptedAttemptNote(
+    new Map(calls.flatMap((row) => (work.has(row.callId) ? [] : [[row.callId, attemptOf(row)]]))),
+  );
+  const appended = [
+    ...(settled.history !== undefined && "append" in settled.history ? settled.history.append : []),
+    ...(note === undefined ? [] : [note]),
+  ];
+  const runs = new Set(
+    calls.flatMap(({ owner }) =>
+      "runId" in owner && tables.runs[owner.runId]?.status !== "settled" ? [owner.runId] : [],
+    ),
+  );
+  return transition({
+    ...settled,
+    events: [
+      ...calls.map(({ callId }) =>
+        fact("call.settled", { callId, outcome: "interrupted", reason: "step-interrupted" }),
+      ),
+      ...[...runs].flatMap((runId) => runSettledFacts({ outcome: "interrupted", runId })),
+    ],
+    ...(appended.length > 0 && { history: { append: appended } }),
+  });
 }
 
 export function discardAttempt(
@@ -316,177 +388,94 @@ export function saveContinuations(
   view: SessionView,
   continuations: readonly ToolContinuation[],
 ): Transition {
-  const ids = new Set(continuations.map((continuation) => continuation.callId));
-  const others = (view.turn.continuations ?? []).filter(({ callId }) => !ids.has(callId));
+  const byCallId = new Map(continuations.map(({ callId, ...driver }) => [callId, driver]));
+  const batches = view.turn.batches.map((batch) => {
+    let next = batch;
+    for (const [callId, driver] of byCallId) {
+      if (!Object.hasOwn(next.work, callId)) continue;
+      next = setWorkPhase(next, callId, (work) =>
+        reduceWorkPhase(work.phase, { driver, type: "start_driver" }),
+      );
+    }
+    return next;
+  });
   return transition({
     events: [],
-    turn: {
-      ...view.turn,
-      continuations: [...others, ...continuations],
-      suspended: view.turn.suspended.map((step) => stripApprovedCalls(step, ids)),
-    },
+    turn: { ...view.turn, batches },
   });
 }
 
 export function endContinuation(view: SessionView, callId: string): Transition {
-  const continuations = (view.turn.continuations ?? []).filter((c) => c.callId !== callId);
-  const { continuations: _continuations, ...rest } = view.turn;
+  const batches = view.turn.batches
+    .filter((batch) => batch.owner !== callId)
+    .map((batch) =>
+      Object.hasOwn(batch.work, callId)
+        ? setWorkPhase(batch, callId, (work) => reduceWorkPhase(work.phase, { type: "end_driver" }))
+        : batch,
+    );
   return transition({
     events: [],
-    turn: {
-      ...rest,
-      ...(continuations.length > 0 && { continuations }),
-      suspended: view.turn.suspended.filter((step) => step.program?.callId !== callId),
-    },
+    turn: { ...view.turn, batches },
   });
-}
-
-function stripApprovedCalls(step: SuspendedStep, ids: ReadonlySet<string>): SuspendedStep {
-  if (step.approved === undefined || step.approved.length === 0) return step;
-  const approved = step.approved.filter((entry) => !ids.has(entry.call.callId));
-  if (approved.length === step.approved.length) return step;
-  const { approved: _approved, ...rest } = step;
-  return approved.length === 0 ? rest : { ...rest, approved };
 }
 
 export function suspendStep(
   view: SessionView,
-  step: Pick<SuspendedStep, "endsTurn" | "event" | "messages" | "program" | "tasks">,
+  step: {
+    readonly endsTurn?: true;
+    readonly event: StepCoordinates;
+    readonly excludedTools?: readonly string[];
+    readonly messages: readonly ModelMessage[];
+    readonly program?: { readonly callId: string };
+    readonly tasks: readonly RuntimeWorkflowTaskRequest[];
+  },
 ): Transition {
-  return transition({ events: [], turn: suspend(view.turn, { ...step, requests: [] }) });
-}
-
-export function withoutApproved(step: SuspendedStep, callIds: ReadonlySet<string>): SuspendedStep {
-  if (step.approved === undefined) return step;
-  const approved = step.approved.filter((request) => !callIds.has(request.call.callId));
-  if (approved.length === step.approved.length) return step;
-  const { approved: _approved, ...rest } = step;
-  return approved.length === 0 ? rest : { ...rest, approved };
-}
-
-export function runnableCalls(view: SessionView, step: SuspendedStep): readonly ApprovedCall[] {
-  const waiting = new Set(view.signIns.map(signInAttemptKey));
-  return (step.approved ?? []).filter((call) =>
-    (call.signIns ?? []).every((challenge) => !waiting.has(signInAttemptKey(challenge))),
-  );
-}
-
-export interface TaskCallStart {
-  readonly clearedBy?: import("#protocol/session-events/families/call.js").ClearedBy;
-  readonly callId: string;
-  readonly taskId: string;
-  readonly turnId: string;
-  readonly kind: "agent" | "tool";
-  readonly name: string;
-}
-
-export interface PendingDispatch {
-  readonly executing: readonly {
-    readonly callId: string;
-    readonly clearedBy?: import("#protocol/session-events/families/call.js").ClearedBy;
-  }[];
-  readonly started: readonly TaskCallStart[];
-  readonly refused: readonly { readonly result: RuntimeActionResult; readonly policy: string }[];
-}
-
-export function startDispatchedCalls(view: SessionView, pending: PendingDispatch): Transition {
-  const introducedTasks = new Set(Object.keys(view.projection.view.tasks));
-  return unchanged(view, [
-    ...pending.executing.map(({ callId, clearedBy }) => callStarted(callId, { clearedBy })),
-    ...pending.started.flatMap((task) => startTask(view, task, introducedTasks).events),
-    ...pending.refused.map(({ policy, result }) =>
-      callSettledFrom(result, {
-        cause: { policy },
-        rejected: view.projection.view.calls[result.callId]?.status !== "running",
+  return transition({
+    events: [],
+    turn: addBatch(
+      view.turn,
+      createBatch({
+        endsTurn: step.endsTurn,
+        event: step.event,
+        excludedTools: step.excludedTools,
+        messages: step.messages,
+        owner: step.program?.callId,
+        tasks: step.tasks,
       }),
     ),
-  ]);
+  });
 }
 
-export function startTask(
-  view: SessionView,
-  task: TaskCallStart,
-  introducedTasks?: Set<string>,
-): Transition {
-  const events: SessionEvent[] = [];
-  const introduced =
-    introducedTasks?.has(task.taskId) ?? view.projection.view.tasks[task.taskId] !== undefined;
-  if (!introduced) {
-    introducedTasks?.add(task.taskId);
-    events.push({
-      type: "task.started",
-      data: {
-        taskId: task.taskId,
-        kind: task.kind,
-        name: task.name,
-        startedBy: { callId: task.callId },
+export function runnableCalls(view: SessionView, batch: Batch): readonly ApprovedCall[] {
+  const waiting = new Set(view.signIns.map(signInAttemptKey));
+  const calls: ApprovedCall[] = [];
+  for (const [callId, work] of Object.entries(batch.work)) {
+    if (!isWorkApproved(work)) continue;
+    const signIns = workSignIns(work);
+    if (signIns.some((challenge) => waiting.has(signInAttemptKey(challenge)))) continue;
+    const { interactionId, responder } = work.phase;
+    calls.push({
+      call: {
+        callId,
+        input: work.call.input,
+        toolName: work.call.toolName,
+        ...(work.call.version !== undefined && { version: work.call.version }),
       },
+      ...(interactionId !== undefined && { interactionId }),
+      ...(responder !== undefined && { responder }),
+      ...(signIns.length > 0 && { signIns }),
     });
   }
-  if (view.projection.view.calls[task.callId]?.status !== "running") {
-    events.push({
-      type: "call.started",
-      data: defined({ callId: task.callId, taskId: task.taskId, clearedBy: task.clearedBy }),
-    });
-  }
-  return unchanged(view, events);
-}
-
-export type TaskCallOutcome =
-  | { readonly status: "completed"; readonly output?: JsonValue }
-  | { readonly status: "failed"; readonly error: string }
-  | { readonly status: "cancelled"; readonly reason?: TaskCancelReason };
-
-export function settleTask(
-  view: SessionView,
-  input: {
-    readonly calls: readonly { readonly callId: string }[];
-    readonly outcome: TaskCallOutcome;
-  },
-): Transition {
-  const { outcome } = input;
-  const output = outcome.status === "completed" ? outcome.output : undefined;
-  const first = input.calls[0]?.callId;
-  const settled = input.calls.map(({ callId }, index) =>
-    fact("call.settled", {
-      callId,
-      error:
-        outcome.status === "failed" ? { code: "TASK_FAILED", message: outcome.error } : undefined,
-      outcome: outcome.status === "cancelled" ? "interrupted" : outcome.status,
-      output: index === 0 ? output : undefined,
-      outputOf:
-        index > 0 && output !== undefined && first !== undefined ? { callId: first } : undefined,
-      reason: outcome.status === "cancelled" ? (outcome.reason ?? "task-cancelled") : undefined,
-    }),
-  );
-  return unchanged(view, settled);
-}
-
-export function endTask(
-  view: SessionView,
-  input: {
-    readonly taskId: string;
-    readonly outcome: TaskCallOutcome;
-  },
-): Transition {
-  const tables = view.projection.view;
-  const row = tables.tasks[input.taskId];
-  if (row === undefined || row.status === "ended") return unchanged(view, []);
-  const { outcome } = input;
-  return unchanged(view, [
-    fact("task.ended", {
-      error:
-        outcome.status === "failed" ? { code: "TASK_FAILED", message: outcome.error } : undefined,
-      outcome: outcome.status,
-      reason: outcome.status === "cancelled" ? (outcome.reason ?? "task-ended") : undefined,
-      taskId: input.taskId,
-    }),
-  ]);
+  return calls;
 }
 
 export function finishRun(
   view: SessionView,
-  run: { readonly taskId?: string; readonly requestIds?: Iterable<string> },
+  run: {
+    readonly reason?: string;
+    readonly taskId?: string;
+    readonly requestIds?: Iterable<string>;
+  },
 ): Transition {
   const ids = new Set(run.requestIds);
   const tables = view.projection.view;
@@ -498,11 +487,11 @@ export function finishRun(
   );
   return unchanged(
     view,
-    withdrawn.map((row) => withdrawInteraction(row.interactionId, "asker-ended")),
+    withdrawn.map((row) => withdrawInteraction(row.interactionId, run.reason ?? "asker-ended")),
   );
 }
 
-function withdrawInteraction(
+export function withdrawInteraction(
   interactionId: string,
   reason: string,
   outcome: "withdrawn" | "interrupted" = "withdrawn",
@@ -510,300 +499,64 @@ function withdrawInteraction(
   return interactionSettled(interactionId, outcome, { reason });
 }
 
-export function relay(
-  view: SessionView,
-  input: {
-    readonly callsBack?: CallsBack;
-    readonly payload: SubagentInteractionHookPayload;
-    readonly relays?: ReadonlyMap<string, Relay>;
-    readonly runId?: string;
-    readonly workflowAsk?: WorkflowAskRoute;
-  },
-): Transition {
-  const { payload } = input;
-  const tables = view.projection.view;
-  const route: Relay | undefined =
-    payload.route === undefined
-      ? undefined
-      : {
-          ...payload.route,
-          ...(input.workflowAsk !== undefined && { workflowAsk: input.workflowAsk }),
-          ...(input.runId !== undefined && { runId: input.runId }),
-        };
-  const events: SessionEvent[] = [];
-  const upsert: Record<string, Relay> = {};
-  const subjectCallId = resolveRelaySubjectCallId(tables, {
-    callId: payload.callId,
-    childSessionId: payload.childSessionId,
-  });
-  for (const event of payload.events) {
-    const interactionId = event.data.interactionId;
-    const mirror = tables.interactions[interactionId];
-    const answersRoute = input.relays?.get(interactionId) ?? route;
-    if (event.type === "interaction.opened" && subjectCallId === undefined) continue;
-    if (
-      event.type !== "interaction.opened" &&
-      relayedMirror(tables, payload, interactionId) === undefined
-    )
-      continue;
-    switch (event.type) {
-      case "interaction.opened": {
-        if (mirror !== undefined || subjectCallId === undefined) break;
-        events.push({
-          data: waitingSignIn(
-            tables,
-            {
-              ...event.data,
-              origin: event.data.origin ?? { interactionId, sessionId: payload.childSessionId },
-              subject: { callId: subjectCallId },
-            },
-            input.callsBack,
-          ),
-          type: "interaction.opened",
-        });
-        if (route !== undefined && event.data.request.kind !== "sign-in")
-          upsert[interactionId] = route;
-        break;
-      }
-      case "interaction.settled":
-        if (mirror?.status !== "open") break;
-        events.push(...mirrorSettled(tables, event.data, answersRoute));
-        break;
-      case "response.admitted": {
-        const answer =
-          mirror === undefined
-            ? undefined
-            : forwardedAnswer(tables, interactionId, event.data.deliveryId, answersRoute);
-        if (answer !== undefined && tables.responses[answer]?.status === "submitted")
-          events.push(responseAdmitted(answer));
-        break;
-      }
-      case "response.settled": {
-        const answer =
-          mirror === undefined
-            ? undefined
-            : forwardedAnswer(tables, interactionId, event.data.deliveryId, answersRoute);
-        if (answer !== undefined && event.data.outcome !== "applied")
-          events.push(responseSettled(answer, event.data.outcome, event.data.reason));
-        break;
-      }
-    }
-  }
-  return Object.keys(upsert).length > 0
-    ? { ...unchanged(view, events), relays: upsert }
-    : unchanged(view, events);
+export function askInteractions(view: SessionView, asks: readonly InteractionOpenedData[]) {
+  return unchanged(view, asks.map(interactionOpened));
 }
 
-export function relayedMirror(
-  tables: PublicView,
-  payload: SubagentInteractionHookPayload,
-  interactionId: string,
-): InteractionRow | undefined {
-  const mirror = tables.interactions[interactionId];
-  if (mirror === undefined) return undefined;
-  return matchesRelayedMirror(tables, mirror, {
-    callId: payload.callId,
-    childSessionId: payload.childSessionId,
-  })
-    ? mirror
-    : undefined;
-}
-
-function mirrorSettled(
-  tables: PublicView,
-  settled: FactOf<"interaction.settled">["data"],
-  route: Relay | undefined,
-): SessionEvent[] {
-  const decided =
-    settled.outcome === "accepted" ||
-    settled.outcome === "declined" ||
-    settled.outcome === "invalid";
-  const named =
-    settled.cause !== undefined && "deliveryId" in settled.cause
-      ? settled.cause.deliveryId
-      : undefined;
-  const decider = decided
-    ? forwardedAnswer(tables, settled.interactionId, named, route)
-    : undefined;
-  const events: SessionEvent[] =
-    decider === undefined ? [] : [responseSettled(decider, "applied", settled.reason)];
-  const cause =
-    decider !== undefined
-      ? { responseId: decider }
-      : settled.cause !== undefined && ("policy" in settled.cause || "hook" in settled.cause)
-        ? settled.cause
-        : undefined;
-  events.push(fact("interaction.settled", { ...settled, cause }));
-  return events;
-}
-
-function forwardedAnswer(
-  tables: PublicView,
-  interactionId: string,
-  deliveryId: string | undefined,
-  route: Relay | undefined,
-): string | undefined {
-  const open = Object.values(tables.responses).filter(
-    (row) => row.interactionId === interactionId && row.status !== "settled",
+export function acceptAnswers(view: SessionView, answers: readonly ResponseRow[]) {
+  return unchanged(
+    view,
+    answers.flatMap(({ interactionId, responseId, value }) => [
+      responseSettled(responseId, "applied"),
+      interactionSettled(interactionId, "accepted", { cause: { responseId }, response: value }),
+    ]),
   );
-  if (deliveryId === undefined) return open.length === 1 ? open[0]!.responseId : undefined;
-  if (route?.remote !== undefined) {
-    const receipts = route.receipts ?? {};
-    const ours = Object.hasOwn(receipts, deliveryId) ? receipts[deliveryId] : undefined;
-    return open.find((row) => row.deliveryId === ours)?.responseId;
-  }
-  const source = forwardedFrom(deliveryId);
-  return (
-    open.find((row) => row.deliveryId === deliveryId) ??
-    open.find((row) => row.deliveryId === source)
-  )?.responseId;
 }
 
-export function routeAnswer(
+export function withdrawInteractions(
   view: SessionView,
-  input: {
-    readonly deliveries: readonly {
-      readonly deliveryId: string;
-      readonly principal?: Principal;
-      readonly source?: DeliverySource;
-      readonly consumed?: { readonly turnId: string; readonly parts: readonly UserPart[] };
-      readonly continues?: true;
-      readonly refused?: { readonly reason: string };
-    }[];
-    readonly forwarded: readonly ResponseSubmittedData[];
-    readonly decided: readonly {
-      readonly answer: Answer;
-      readonly outcome: "accepted" | "declined";
-    }[];
-    readonly relays?: Readonly<Record<string, Relay>>;
-    readonly withdrawn?: readonly string[];
-  },
-): Transition {
-  const tables = view.projection.view;
-  const events: SessionEvent[] = [];
-  const admitted = new Set<string>();
-  for (const delivery of input.deliveries) {
-    if (tables.deliveries[delivery.deliveryId] !== undefined || admitted.has(delivery.deliveryId))
-      continue;
-    admitted.add(delivery.deliveryId);
-    const { deliveryId, principal, source } = delivery;
-    events.push(fact("delivery.admitted", { deliveryId, principal, source }));
-    if (delivery.consumed !== undefined) {
-      events.push(
-        consumed({ deliveryId, parts: delivery.consumed.parts }, delivery.consumed.turnId),
-      );
-    }
-  }
-  const known = (deliveryId: string) =>
-    admitted.has(deliveryId) || tables.deliveries[deliveryId] !== undefined;
-  const submitted = new Map<string, ResponseSubmittedData>();
-  for (const binding of input.forwarded) {
-    if (tables.responses[binding.responseId] !== undefined) continue;
-    if (tables.interactions[binding.interactionId]?.status !== "open") continue;
-    if (!known(binding.deliveryId)) continue;
-    submitted.set(binding.responseId, binding);
-    events.push(responseSubmitted(binding));
-  }
-  const settled = new Set<string>();
-  for (const { answer, outcome } of input.decided) {
-    const row = tables.interactions[answer.interactionId];
-    if (row?.status !== "open" || settled.has(row.interactionId)) continue;
-    settled.add(row.interactionId);
-    const answers = [
-      ...Object.values(tables.responses)
-        .filter((entry) => entry.interactionId === row.interactionId && entry.status !== "settled")
-        .map((entry) => entry.responseId),
-      ...[...submitted.values()]
-        .filter((binding) => binding.interactionId === row.interactionId)
-        .map((binding) => binding.responseId),
-    ];
-    const decider = answers.at(-1);
-    if (decider !== undefined) events.push(responseSettled(decider, "applied"));
-    events.push(
-      interactionSettled(row.interactionId, outcome, {
-        cause: decider === undefined ? undefined : { responseId: decider },
-        response: answer,
-      }),
-    );
-  }
-  for (const interactionId of input.withdrawn ?? []) {
-    if (tables.interactions[interactionId]?.status !== "open" || settled.has(interactionId))
-      continue;
-    settled.add(interactionId);
-    events.push(withdrawInteraction(interactionId, "asker-ended"));
-  }
-  for (const delivery of input.deliveries) {
-    if (
-      delivery.consumed !== undefined ||
-      delivery.continues === true ||
-      !admitted.has(delivery.deliveryId)
-    )
-      continue;
-    events.push(
-      delivery.refused === undefined
-        ? deliveryApplied(delivery.deliveryId)
-        : fact("delivery.settled", {
-            deliveryId: delivery.deliveryId,
-            outcome: "refused",
-            reason: delivery.refused.reason,
-          }),
-    );
-  }
-  return input.relays === undefined
-    ? unchanged(view, events)
-    : { ...unchanged(view, events), relays: input.relays };
-}
-
-export function matchSignIns(
-  view: SessionView,
-  input: { readonly attemptIds: readonly string[] },
-): Transition {
-  const matched = new Set(input.attemptIds);
-  return {
-    ...unchanged(view, []),
-    signIns: view.signIns.filter((challenge) => !matched.has(signInAttemptKey(challenge))),
-  };
+  interactionIds: readonly string[],
+  reason: string,
+) {
+  return unchanged(
+    view,
+    interactionIds.map((id) => withdrawInteraction(id, reason)),
+  );
 }
 
 export function callSignIns(turn: TurnState): readonly AuthorizationChallenge[] {
-  return turn.suspended.flatMap((step) =>
-    (step.approved ?? []).flatMap((call) => call.signIns ?? []),
-  );
+  return turn.batches.flatMap((batch) => Object.values(batch.work).flatMap(workSignIns));
 }
 
 export function awaitSignIns(
-  step: SuspendedStep,
+  batch: Batch,
   input: {
     readonly stopped: readonly StoppedCall[];
     readonly challenges: readonly AuthorizationChallenge[];
-    readonly requester?: SuspendedStep["requester"];
+    readonly requester?: Batch["requester"];
   },
-): SuspendedStep {
-  const ids = stepCallIds(step);
-  const stopped = input.stopped.filter(({ call }) => ids.has(call.callId));
-  if (stopped.length === 0) return step;
-  const calls = stopped.map(({ approval, call, connections }): ApprovedCall => {
-    const earlier = step.approved?.find((approved) => approved.call.callId === call.callId);
-    const interactionId = approval?.interactionId ?? earlier?.interactionId;
-    const responder = approval?.responder ?? earlier?.responder;
-    return {
-      call,
-      ...(interactionId !== undefined && { interactionId }),
-      ...(responder !== undefined && { responder }),
-      signIns: [
-        ...(earlier?.signIns ?? []),
-        ...input.challenges.filter((challenge) => connections.includes(challenge.name)),
-      ],
-    };
-  });
-  const callIds = new Set(calls.map((call) => call.call.callId));
-  return {
-    ...step,
-    messages: withoutResults(step.messages, callIds),
-    ...(step.requester === undefined &&
-      input.requester !== undefined && { requester: input.requester }),
-    approved: [...(step.approved ?? []).filter((call) => !callIds.has(call.call.callId)), ...calls],
-  };
+): Batch {
+  const stopped = input.stopped.filter(({ call }) => Object.hasOwn(batch.work, call.callId));
+  if (stopped.length === 0) return batch;
+  let next =
+    batch.requester === undefined && input.requester !== undefined
+      ? { ...batch, requester: input.requester }
+      : batch;
+  for (const { approval, call, connections } of stopped) {
+    next = updateBatchWork(next, call.callId, (earlier): Work => ({
+      call: {
+        input: call.input,
+        toolName: call.toolName,
+        ...(call.version !== undefined && { version: call.version }),
+      },
+      phase: reduceWorkPhase(earlier.phase, {
+        clearing: approval,
+        signIns: input.challenges.filter((challenge) => connections.includes(challenge.name)),
+        type: "require_sign_in",
+      }),
+    }));
+  }
+  return next;
 }
 
 function signInCallbackFacts(
@@ -835,11 +588,11 @@ function signInCallbackFacts(
   ];
 }
 
-export function callSignInsSettled(
+export function callSignInsSettledCommit(
   view: Pick<SessionView, "projection">,
   call: ApprovedCall,
   failure?: { readonly reason?: string; readonly retryable?: boolean },
-): SessionEvent[] {
+): Commit | undefined {
   const tables = view.projection.view;
   const settled =
     failure === undefined
@@ -849,17 +602,9 @@ export function callSignInsSettled(
           outcome:
             failure.reason === SIGN_IN_DECLINED ? ("declined" as const) : ("failed" as const),
         };
-  return (call.signIns ?? []).flatMap((challenge) =>
+  const events = (call.signIns ?? []).flatMap((challenge) =>
     signInCallbackFacts(tables, challenge, settled),
   );
-}
-
-export function callSignInsSettledCommit(
-  view: Pick<SessionView, "projection">,
-  call: ApprovedCall,
-  failure?: { readonly reason?: string; readonly retryable?: boolean },
-): Commit | undefined {
-  const events = callSignInsSettled(view, call, failure);
   return events.length === 0 ? undefined : commitOf(events);
 }
 
@@ -914,14 +659,11 @@ export const CANCELLED_CALL_RESULT = "The turn was cancelled before this call fi
 export function cancel(view: SessionView, input: { readonly cause?: Cause } = {}): Transition {
   const { projection } = view;
   const turnId = activeTurnIdOf(projection);
-  const stopped = view.turn.suspended.filter(
-    (step) =>
-      (turnId !== undefined && step.event.turnId === turnId) ||
-      step.tasks.some((task) => !answeredCallIds(step.messages).has(task.callId)) ||
-      (step.approved?.length ?? 0) > 0,
+  const stopped = view.turn.batches.filter((batch) =>
+    shouldStopBatchOnCancel({ turnId: batch.key.turnId, work: batch.work }, turnId),
   );
   const stoppedRequestIds = new Set(
-    stopped.flatMap((step) => step.requests.map((request) => request.interactionId)),
+    stopped.flatMap((batch) => batchApprovalAsks(batch).map((ask) => ask.interactionId)),
   );
   const tables = projection.view;
   const events: SessionEvent[] = Object.values(tables.interactions)
@@ -941,9 +683,9 @@ export function cancel(view: SessionView, input: { readonly cause?: Cause } = {}
     ),
     ...unreadSettled(view),
   );
-  const { queued: _queued, ...turn } = view.turn;
+  const { next: _next, queued: _queued, ...turn } = view.turn;
   return transition({
-    ...commitSteps(turn, stopped, () => CANCELLED_CALL_RESULT),
+    ...commitBatches(turn, stopped, () => CANCELLED_CALL_RESULT),
     events,
     signIns: [],
   });
@@ -956,246 +698,96 @@ function unreadSettled(view: SessionView): SessionEvent[] {
     .map(({ deliveryId }) => fact("delivery.settled", { deliveryId, outcome: "ignored" }));
 }
 
-export function stopInterruptedSteps(
-  view: SessionView,
-  input: {
-    readonly calls: ReadonlyMap<string, InterruptedCall>;
-    readonly settledInteractions: ReadonlySet<string>;
-  },
-): Transition & {
-  readonly stopped: readonly SuspendedStep[];
-} {
-  const tables = view.projection.view;
-  const programs = programsOf(view.turn);
-  const runs = (callId: string) => programs.some((program) => program.callId === callId);
-  const stopped: SuspendedStep[] = [];
-  const kept: SuspendedStep[] = [];
-  const decisions: ApprovalDecisionRecord[] = [];
-
-  for (const step of view.turn.suspended) {
-    const settled = step.requests.filter((request) =>
-      input.settledInteractions.has(request.interactionId),
-    );
-    for (const request of settled) {
-      const interaction = tables.interactions[request.interactionId];
-      if (interaction?.outcome !== "accepted" && interaction?.outcome !== "declined") continue;
-      const cause = interaction.cause;
-      const responseId =
-        cause !== undefined && "responseId" in cause ? cause.responseId : undefined;
-      const at = responseId === undefined ? 0 : (tables.responses[responseId]?.introducedAt ?? 0);
-      decisions.push({ at, outcome: interaction.outcome, request });
-    }
-    const startedCall = [...stepCallIds(step)].some(
-      (callId) => !runs(callId) && input.calls.get(callId)?.started === true,
-    );
-    if (startedCall) {
-      stopped.push(step);
-      continue;
-    }
-    const answered = answeredCallIds(step.messages);
-    const settledApproved = (step.approved ?? []).filter(({ call: { callId } }) => {
-      const attempt = input.calls.get(callId);
-      return attempt?.outcome !== undefined || tables.calls[callId]?.status === "settled";
-    });
-    if (settled.length === 0 && settledApproved.length === 0) {
-      kept.push(step);
-      continue;
-    }
-    const approved: ApprovedCall[] = [];
-    const resolved: { readonly call: ApprovalAsk["call"]; readonly interactionId?: string }[] = [
-      ...settledApproved,
-    ];
-    for (const request of settled) {
-      const interaction = tables.interactions[request.interactionId];
-      const { callId } = request.call;
-      const attempt = input.calls.get(callId);
-      if (
-        !answered.has(callId) &&
-        interaction?.status === "settled" &&
-        interaction.outcome === "accepted" &&
-        tables.calls[callId]?.status === "requested" &&
-        attempt?.started !== true &&
-        attempt?.outcome === undefined
-      ) {
-        const cause = interaction.cause;
-        const responder =
-          cause !== undefined && "responseId" in cause
-            ? view.responders[cause.responseId]?.responder
-            : undefined;
-        approved.push({
-          call: request.call,
-          interactionId: request.interactionId,
-          ...(responder !== undefined && { responder }),
-        });
-      } else {
-        resolved.push(request);
+export function orphanedChildBatches(
+  batches: readonly Batch[],
+  removedParents: readonly Batch[],
+): readonly Batch[] {
+  const removed = new Set(removedParents);
+  const droppedOwners = new Set(removedParents.flatMap((batch) => Object.keys(batch.work)));
+  const orphaned: Batch[] = [];
+  let grew = droppedOwners.size > 0;
+  while (grew) {
+    grew = false;
+    for (const batch of batches) {
+      if (removed.has(batch)) continue;
+      if (batch.owner !== undefined && droppedOwners.has(batch.owner)) {
+        removed.add(batch);
+        orphaned.push(batch);
+        for (const key of Object.keys(batch.work)) {
+          if (!droppedOwners.has(key)) {
+            droppedOwners.add(key);
+            grew = true;
+          }
+        }
       }
     }
-    const replaced = new Set([
-      ...settledApproved.map(({ call }) => call.callId),
-      ...approved.map(({ call }) => call.callId),
-    ]);
-    const base = withoutApproved(step, replaced);
-    const nextApproved = [...(base.approved ?? []), ...approved];
-    if (nextApproved.length === 0) {
-      stopped.push(step);
-      continue;
-    }
-    let messages = [...step.messages];
-    for (const entry of resolved) {
-      if (!answered.has(entry.call.callId)) {
-        messages = withResult(
-          messages,
-          settledRequestResult(tables, input.calls.get(entry.call.callId), entry),
-        );
-      }
-    }
-    kept.push({
-      ...base,
-      approved: nextApproved,
-      messages,
-      requests: step.requests.filter(
-        (request) => !input.settledInteractions.has(request.interactionId),
-      ),
-    });
   }
-
-  const remembered = rememberDecisions(view.turn.remembered, decisions);
-  const approvalOptions = (callId: string) => ({
-    approved: approvedClearance(tables, callId) !== undefined,
-  });
-  const { history, turn } = commitSteps(
-    { ...view.turn, remembered, suspended: kept },
-    stopped,
-    (callId) => interruptedCallResult(input.calls.get(callId), approvalOptions(callId)),
-    (callId) => interruptedProgramCall(input.calls.get(callId), approvalOptions(callId)),
-  );
-  const recovered = programsOf(turn).map((program) => {
-    const calls = [...input.calls].filter(([callId]) => isProgramCall(program.callId, callId));
-    if (calls.length === 0) return program;
-    return {
-      ...program,
-      recovered: {
-        ...program.recovered,
-        ...Object.fromEntries(
-          calls.map(([callId, { error, name, outcome, output, started }]) => [
-            callId,
-            defined({ error, name, outcome, output, started }),
-          ]),
-        ),
-      },
-    };
-  });
-  return transition({
-    events: [],
-    history,
-    stopped,
-    turn: recovered.reduce(withProgram, turn),
-  });
+  return orphaned;
 }
 
-function settledRequestResult(
-  tables: PublicView,
-  attempt: InterruptedCall | undefined,
-  request: { readonly call: ApprovalAsk["call"]; readonly interactionId?: string },
-): ToolResultPart {
-  const { callId, toolName } = request.call;
-  const interaction =
-    request.interactionId === undefined ? undefined : tables.interactions[request.interactionId];
-  const output: ToolResultPart["output"] =
-    interaction?.outcome === "declined" ||
-    interaction?.outcome === "invalid" ||
-    (interaction?.outcome === "withdrawn" && attempt?.outcome !== "failed")
-      ? { reason: resolveApprovalOutcome(interaction.response).reason, type: "execution-denied" }
-      : attempt?.outcome === "rejected"
-        ? {
-            reason: attempt.error ?? TOOL_EXECUTION_DENIED_MESSAGE,
-            type: "execution-denied",
-          }
-        : {
-            type: "error-text",
-            value: attempt?.error ?? interruptedCallResult(attempt),
-          };
-  return { output, toolCallId: callId, toolName, type: "tool-result" };
-}
-
-export function interruptedProgramCall(
-  call: InterruptedCall | undefined,
-  options?: { readonly approved?: boolean },
-): ProgramCallResult {
-  switch (call?.outcome) {
-    case "completed":
-      return call.output === undefined
-        ? {
-            error: interruptedCallResult(call),
-            outcome: "abandoned",
-            status: "failed",
-          }
-        : { output: call.output, status: "completed" };
-    case "failed":
-      return { error: call.error ?? interruptedCallResult(call), status: "failed" };
-    case "rejected":
-      return {
-        error: call.error ?? interruptedCallResult(call),
-        outcome: "rejected",
-        status: "failed",
-      };
-    default:
-      return {
-        error: interruptedCallResult(call, options),
-        outcome: "abandoned",
-        status: "failed",
-      };
-  }
-}
-
-function commitSteps(
+export function commitBatches(
   turn: TurnState,
-  completed: readonly SuspendedStep[],
+  completed: readonly Batch[],
   stoppedResultOf?: (callId: string) => string,
-  stoppedProgramCall: (callId: string) => ProgramCallResult = (callId) => ({
-    error: stoppedResultOf?.(callId) ?? "This call did not run.",
-    outcome: "interrupted",
-    status: "failed",
-  }),
+  stoppedBatchCallOf?: (callId: string) => StoppedBatchCall,
+  continuations?: readonly ContinuationTransitionHooks[],
 ): { readonly history: HistoryChange; readonly turn: TurnState } {
-  const removed = new Set(completed);
-  const responses = completed.filter((step) => step.program === undefined);
-  const batches = completed.filter((step) => step.program !== undefined);
-  const remaining = { ...turn, suspended: turn.suspended.filter((step) => !removed.has(step)) };
+  const responses = completed.filter((batch) => batch.owner === undefined);
+  const owned = completed.filter((batch) => batch.owner !== undefined);
+  const removed = new Set([...completed, ...orphanedChildBatches(turn.batches, responses)]);
+  const remaining: TurnState = {
+    ...turn,
+    batches: turn.batches.filter((batch) => !removed.has(batch)),
+  };
+  const resumed = resumeContinuationBatches(
+    remaining,
+    owned,
+    stoppedBatchCallOf ??
+      (stoppedResultOf === undefined
+        ? undefined
+        : (callId) => ({ message: stoppedResultOf(callId) })),
+    continuations,
+  );
   return {
     history: {
-      append: responses.flatMap((step) =>
-        stoppedResultOf === undefined ? step.messages : stoppedTranscript(step, stoppedResultOf),
-      ),
+      append: responses.flatMap((batch) => renderBatchTranscript(batch, stoppedResultOf)),
     },
-    turn: withoutPrograms(
-      resumePrograms(remaining, batches, stoppedProgramCall),
-      new Set(responses.flatMap((step) => [...stepCallIds(step)])),
-    ),
+    turn: resumed,
   };
 }
 
-function stoppedTranscript(
-  step: SuspendedStep,
-  resultOf: (callId: string) => string,
-): ModelMessage[] {
-  const answered = answeredCallIds(step.messages);
-  let messages = [...step.messages];
-  for (const message of step.messages) {
-    if (message.role !== "assistant" || typeof message.content === "string") continue;
-    for (const part of message.content) {
-      if (part.type !== "tool-call" || part.providerExecuted === true) continue;
-      if (answered.has(part.toolCallId)) continue;
-      messages = withResult(messages, {
-        output: { type: "text", value: resultOf(part.toolCallId) },
-        toolCallId: part.toolCallId,
-        toolName: part.toolName,
-        type: "tool-result",
-      });
+function resumeContinuationBatches(
+  turn: TurnState,
+  batches: readonly Batch[],
+  stoppedCallOf: ((callId: string) => StoppedBatchCall) | undefined,
+  hooks: readonly ContinuationTransitionHooks[] | undefined,
+): TurnState {
+  if (batches.length === 0 || hooks === undefined) return turn;
+  const byKind = new Map(hooks.map((hook) => [hook.kind, hook]));
+  let nextBatches: Batch[] | undefined;
+  for (const child of batches) {
+    const ownerId = child.owner;
+    if (ownerId === undefined) continue;
+    const current = nextBatches ?? turn.batches;
+    const index = current.findIndex((batch) => inWorkPhase(batch.work[ownerId], "running_driver"));
+    if (index < 0) continue;
+    const parent = current[index]!;
+    const owner = parent.work[ownerId];
+    if (!inWorkPhase(owner, "running_driver")) continue;
+    const { driver } = owner.phase;
+    const resumeBatch = byKind.get(driver.kind)?.resumeBatch;
+    if (resumeBatch === undefined) continue;
+    const entry: ToolContinuation = { callId: ownerId, ...driver };
+    const updated = resumeBatch(entry, child, stoppedCallOf);
+    if (updated !== entry) {
+      const { callId: _callId, ...nextDriver } = updated;
+      nextBatches ??= [...turn.batches];
+      nextBatches[index] = setWorkPhase(parent, ownerId, (work) =>
+        reduceWorkPhase(work.phase, { driver: nextDriver, type: "start_driver" }),
+      );
     }
   }
-  return messages;
+  return nextBatches !== undefined ? { ...turn, batches: nextBatches } : turn;
 }
 
 export function clear(view: SessionView, input: { readonly cause?: Cause } = {}): Transition {
@@ -1211,7 +803,7 @@ export function clear(view: SessionView, input: { readonly cause?: Cause } = {})
       contextStarted({ cause: input.cause, changeId, kind: "clear" }),
       fact("context.settled", { changeId, kind: "clear", outcome: "completed", selects: null }),
     ],
-    turn: { remembered: view.turn.remembered, suspended: [] } satisfies TurnState,
+    turn: { batches: [], remembered: view.turn.remembered } satisfies TurnState,
   });
 }
 

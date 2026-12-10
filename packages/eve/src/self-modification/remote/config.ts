@@ -1,6 +1,9 @@
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import type { AgentReasoningDefinition, AgentStaticModelDefinition } from "#public/index.js";
+import type {
+  AgentReasoningDefinition,
+  AgentStaticModelDefinition,
+} from "#definitions/authoring/agent.js";
 
 import { assertGitRef, assertRepositoryPart } from "../identifiers.js";
 

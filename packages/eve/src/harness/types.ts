@@ -1,4 +1,4 @@
-import type { EveAttributeValue } from "#runtime/attributes/normalize.js";
+import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import type { Fact, Progress } from "#protocol/session-events/facts.js";
 import type { ConsumedDelivery } from "#harness/session-machine/transitions.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
@@ -18,9 +18,14 @@ import type { SessionUsageLimit } from "#shared/agent-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { InstrumentationStepScope, SessionInstrumentation } from "#instrumentation/runtime.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 
 export type SessionStateMap = Readonly<Record<string, unknown>>;
+
+export interface SignInCompletions {
+  readonly challenges: readonly AuthorizationChallenge[];
+  readonly declined: ReadonlySet<string>;
+}
 
 export interface PromptMeasurement {
   readonly inputTokens: number;
@@ -81,33 +86,27 @@ export interface HarnessStepInput extends Omit<StepInput, "answers"> {
   readonly deliveries?: readonly ConsumedDelivery[];
 }
 
-export interface StepDone {
-  readonly done: true;
-  readonly output: unknown;
-  readonly isError?: boolean;
-}
-
-export type StepNext = StepDone | StepFn | null;
-
 export interface SettledTurn {
   readonly output: unknown;
   readonly isError?: boolean;
   readonly usage?: TokenUsage;
 }
 
-export interface StepResult {
-  readonly steered?: true;
-  readonly next: StepNext;
-  readonly session: HarnessSession;
-  readonly settledTurn?: SettledTurn;
-  readonly held?: TurnHold;
-  readonly checkpoint?: true;
-  readonly wakeAt?: number;
-}
-
-export type TurnHold =
+type TurnHold =
   | { readonly kind: "tasks"; readonly taskIds: readonly string[] }
   | { readonly kind: "request" };
+
+export type StepOutcome =
+  | { readonly kind: "continue"; readonly checkpoint?: true }
+  | { readonly kind: "waiting"; readonly hold?: TurnHold; readonly wakeAt?: number }
+  | { readonly kind: "settled"; readonly turn?: SettledTurn }
+  | { readonly kind: "idle" }
+  | { readonly kind: "ended"; readonly output: unknown; readonly isError?: boolean };
+
+export interface StepResult {
+  readonly session: HarnessSession;
+  readonly outcome: StepOutcome;
+}
 
 export type StepFn = (session: HarnessSession, input?: HarnessStepInput) => Promise<StepResult>;
 
@@ -152,15 +151,26 @@ export interface KernelConfig {
   readonly steeringSignal?: AbortSignal;
   readonly abortSignal?: AbortSignal;
   readonly capabilities?: SessionCapabilities;
+  readonly checkpoint?: (session: HarnessSession) => Promise<void>;
+  readonly continuations?: readonly import("#execution/core/continuation-driver.js").ContinuationDriver[];
+  readonly now?: () => number;
+  readonly environment?: string;
+  readonly eveVersion?: string;
   readonly sessionUsageLimit?: SessionUsageLimit;
-  readonly clearOnly?: boolean;
-  readonly compactOnly?: boolean;
+  readonly externalUsage?: (
+    sessionId: string,
+  ) => Promise<import("#shared/token-usage.js").TokenUsage | undefined>;
+  readonly control?: (
+    runtime: import("#execution/core/step-session.js").StepRuntime,
+    store: import("#execution/core/step-session.js").SessionStore,
+  ) => Promise<StepResult>;
   readonly controlDelivery?: ControlDelivery;
   readonly deferCallerSteeredClear?: boolean;
   readonly handleEvent?: HandleEventFn;
+  readonly hostPorts?: import("#context/core-host.js").HostPorts;
   readonly instrumentation?: SessionInstrumentation;
   readonly setAttributes?: (attributes: Record<string, EveAttributeValue>) => Promise<void>;
-  readonly signInCompletions?: readonly AuthorizationChallenge[];
+  readonly signInCompletions?: SignInCompletions;
   readonly typedAnswers?: boolean;
   readonly resolveModel: (reference: RuntimeModelReference) => Promise<RuntimeModel>;
   readonly runtimeIdentity?: RuntimeIdentity;

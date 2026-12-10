@@ -1,6 +1,6 @@
 import type { LogWarningsFunction } from "ai";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 
 const log = createLogger("harness.ai-sdk-warnings");
 

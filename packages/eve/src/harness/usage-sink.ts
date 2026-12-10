@@ -1,4 +1,4 @@
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { contextScopeValue, withContextScopeValue } from "#context/container.js";
 import { usageOf } from "#harness/facts.js";
 import { recordUsage as recordUsageFact } from "#harness/session-machine/runs.js";
@@ -8,11 +8,11 @@ import type { Publish } from "#harness/session-machine/commit.js";
 interface UsageSink {
   readonly publish: Publish;
   readonly pending: Promise<unknown>[];
-  readonly callId?: string;
-  readonly inEffect?: true;
 }
 
 const SINK = Symbol.for("eve.usageSink");
+const USAGE_CALL_ID = Symbol.for("eve.usageCallId");
+const USAGE_IN_EFFECT = Symbol.for("eve.usageInEffect");
 
 const log = createLogger("harness.usage-sink");
 
@@ -24,15 +24,15 @@ export async function withUsageSink<T>(publish: Publish, fn: () => Promise<T>): 
 }
 
 export function withUsageCall<T>(callId: string, fn: () => T): T {
-  const sink = contextScopeValue<UsageSink>(SINK);
-  return sink === undefined ? fn() : withContextScopeValue(SINK, { ...sink, callId }, fn);
+  return contextScopeValue<UsageSink>(SINK) === undefined
+    ? fn()
+    : withContextScopeValue(USAGE_CALL_ID, callId, fn);
 }
 
 export function withUsageInEffect<T>(fn: () => T): T {
-  const sink = contextScopeValue<UsageSink>(SINK);
-  if (sink === undefined) return fn();
-  const { callId: _callId, ...rest } = sink;
-  return withContextScopeValue(SINK, { ...rest, inEffect: true }, fn);
+  return contextScopeValue<UsageSink>(SINK) === undefined
+    ? fn()
+    : withContextScopeValue(USAGE_IN_EFFECT, true, fn);
 }
 
 export async function recordUsage(
@@ -41,11 +41,13 @@ export async function recordUsage(
 ): Promise<void> {
   const sink = contextScopeValue<UsageSink>(SINK);
   if (sink === undefined) return;
+  const inEffect = contextScopeValue<true>(USAGE_IN_EFFECT) === true;
+  const callId = inEffect ? undefined : contextScopeValue<string>(USAGE_CALL_ID);
   const counted = usageOf(usage);
   const published = sink.publish(
-    recordUsageFact({ callId: sink.callId, kind: options.kind ?? "auxiliary", usage: counted }),
+    recordUsageFact({ callId, kind: options.kind ?? "auxiliary", usage: counted }),
   );
-  if (sink.inEffect !== true) return await published;
+  if (!inEffect) return await published;
   sink.pending.push(
     published.catch((error: unknown) => log.error("recording usage failed", { error })),
   );

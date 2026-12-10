@@ -15,10 +15,10 @@ import {
 } from "#execution/agent-sessions/remote.js";
 import type { RuntimeRemoteAgentDispatchRequest } from "#shared/action-types.js";
 import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
-import { defineRemoteAgent } from "#public/definitions/remote-agent.js";
+import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
 import { remoteAgentCredentials } from "#execution/agent-sessions/remote-credentials.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
-import { digestOf } from "#definitions/state.js";
+import { digestOf } from "#definitions/memo-version.js";
 
 vi.mock("#execution/session-event-stream.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#execution/session-event-stream.js")>()),
@@ -192,7 +192,7 @@ describe("startRemoteAgentSession", () => {
   it("uses the library transport handoff for a worker dispatch", async () => {
     const { AsyncLocalStorageContextManager } = await import("@opentelemetry/context-async-hooks");
     const { context } = await import("@opentelemetry/api");
-    const { agentDelegation } = await import("#tracing/eve/delegation.js");
+    const { agentDelegation } = await import("#instrumentation/tracing/eve/delegation.js");
     const manager = new AsyncLocalStorageContextManager().enable();
     context.setGlobalContextManager(manager);
     const fetchMock = vi.fn().mockResolvedValue(

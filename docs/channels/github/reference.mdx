@@ -2,6 +2,9 @@
 title: "GitHub Reference"
 description: "GitHub channel options, credentials, inbound hooks, CI events, delivery, PR context, sandbox checkout, and proactive sessions."
 type: reference
+related:
+  - /docs/channels
+  - /docs/guides/auth-and-route-protection
 ---
 
 This page documents every part of `githubChannel` from `eve/channels/github`. For setup and common tasks, start with [GitHub](/docs/channels/github).
@@ -144,7 +147,7 @@ GitHub comments have no buttons or cards, so an approval or question posts as a 
 
 To start a session without a comment, call `to(github, target).send(message, { auth })` from a schedule's `run` handler. From another channel, call `ctx.to(github, target).send(message, { auth })`. The target needs `owner`, `repo`, and exactly one of `issueNumber` or `pullRequestNumber`. This sends a message to the agent, not a comment to GitHub.
 
-To post without invoking the model, use `ctx.channel.thread.post(...)` inside a GitHub event handler. To retry and deduplicate notifications across providers yourself, see [Durable cross-channel notifications](/docs/patterns/durable-cross-channel-notifications).
+To post without invoking the model, use `ctx.channel.thread.post(...)` inside a GitHub event handler, or [`callGitHubApi(...)`](#arbitrary-api-calls) elsewhere. To retry and deduplicate notifications across providers yourself, see [Durable cross-channel notifications](/docs/patterns/durable-cross-channel-notifications).
 
 ## Attachments
 
@@ -164,7 +167,21 @@ The installation token never enters the sandbox, because the sandbox firewall ad
 
 For any other GitHub API call, use `ctx.github.request({ method, path, body })`. It sends the installation token.
 
-## What to read next
+Outside a GitHub handler, such as in a tool or schedule, call `callGitHubApi` with the channel's credentials:
 
-- [Channels overview](/docs/channels): the channel contract and every built-in channel
-- [Auth & route protection](/docs/guides/auth-and-route-protection): authenticating inbound traffic
+```ts
+import { connectGitHubCredentials } from "@vercel/connect/eve";
+import { callGitHubApi } from "eve/channels/github";
+
+const { body } = await callGitHubApi<{ readonly number: number }>({
+  credentials: connectGitHubCredentials("github/my-agent"),
+  method: "POST",
+  path: "/repos/acme/web/issues",
+  body: { title: "Nightly build failed" },
+});
+```
+
+- With `credentials.installationToken`, as Connect sets, it sends that token. With your own App, pass `installationId`, and it creates and caches an installation token from `appId` and `privateKey`, which default to `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`.
+- Pass a `path` that starts with `/`, not a full URL. To configure the API server, use the same `api` option as the channel, `{ apiBaseUrl, fetch }`.
+- It sends `body` as JSON and returns `{ body, ok, status }`. The response body is parsed JSON, `null` when empty, or raw text otherwise. It is not validated against the type you pass.
+- A non-2xx response throws `GitHubApiError` with `status`, `method`, `path`, and the response `body`.

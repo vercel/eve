@@ -2,6 +2,9 @@
 title: "Telegram Reference"
 description: "Telegram channel options, credentials, dispatch rules, delivery, human-in-the-loop, proactive sessions, and attachments."
 type: reference
+related:
+  - /docs/channels
+  - /docs/guides/auth-and-route-protection
 ---
 
 This page documents every part of `telegramChannel` from `eve/channels/telegram`. For setup and common tasks, start with [Telegram](/docs/channels/telegram).
@@ -115,8 +118,3 @@ export default telegramChannel({
   uploadPolicy: { allowedMediaTypes: ["image/*", "application/pdf"], maxBytes: 10 * 1024 * 1024 },
 });
 ```
-
-## What to read next
-
-- [Channels overview](/docs/channels): what every channel shares, and every built-in channel
-- [Auth & route protection](/docs/guides/auth-and-route-protection): authenticating inbound traffic

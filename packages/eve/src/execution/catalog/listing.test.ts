@@ -8,7 +8,7 @@ import {
   subagentTool,
   workflowTool,
   type CatalogSkillSource,
-} from "#internal/testing/catalog-fixtures.js";
+} from "#testing/catalog-fixtures.js";
 
 import { catalogAnnouncements } from "./listing.js";
 

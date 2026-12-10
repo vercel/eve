@@ -1,6 +1,8 @@
 import { pendingSessionEnd } from "#definitions/continuation.js";
-import { settleControlDeliveryStep } from "#execution/session/settle-control-delivery-step.js";
+import { settleControlDeliveryStep } from "#hosts/workflow/session/settle-control-delivery-step.js";
 import type { ControlSettlement } from "#harness/facts.js";
+import { emitDataStep } from "#hosts/workflow/session/emit-data-step.js";
+import type { DataEmittedData } from "#protocol/session-events/families/data.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 import type { ControlDelivery } from "#harness/types.js";
 import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
@@ -13,7 +15,7 @@ import {
   notifyCancelledTaskCallerStep,
   notifyTurnCallerStep,
   resolveInitialTurnCallerStep,
-} from "#subagents/parent-notification.js";
+} from "#hosts/workflow/subagents/parent-notification.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
@@ -28,16 +30,16 @@ import {
   type TurnControl,
 } from "#execution/session/turn-control.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
-import { cancelWorkingTasks, sessionTaskTable } from "#execution/tasks/session.js";
+import { cancelWorkingTasks, retireIdleTasks, sessionTaskTable } from "#execution/tasks/session.js";
 import { workingTasks } from "#execution/tasks/table.js";
 import type { TurnOutcome, TurnStepPayload } from "#execution/session/turn-step-types.js";
-import { settleCancelledTurnStep } from "#execution/settle-cancelled-turn-step.js";
+import { settleCancelledTurnStep } from "#hosts/workflow/runtime/settle-cancelled-turn-step.js";
 import { finalizeSession, type SessionTerminalOutcome } from "#execution/session/finalization.js";
 import { type SessionInboxHandle } from "#execution/session-inbox/inbox.js";
-import type { SessionTimeoutControl } from "#execution/session/timeout-control.js";
-import type { SessionHandoff } from "#execution/session/handoff.js";
-import { prewarmSessionStep } from "#execution/session/prewarm-step.js";
-import { stopIdleSessionSandboxStep } from "#execution/session/idle-sandbox-step.js";
+import type { SessionTimeoutControl } from "#execution/session/timeout.js";
+import type { SessionHandoff } from "#hosts/workflow/session/handoff.js";
+import { prewarmSessionStep } from "#hosts/workflow/session/prewarm-step.js";
+import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
 import type { SandboxRunning } from "#sandbox/state.js";
 import type { WorkflowEntryResult } from "#execution/session/entry-input.js";
 
@@ -71,6 +73,7 @@ export interface SessionBoot {
   readonly deploymentId: string;
   readonly history: HarnessModelMessage[];
   readonly initialTurnControl?: TurnControl;
+  readonly retireIdleTasks?: boolean;
   readonly start: SessionStart;
   readonly retention?: AgentWorkflowRetentionDefinition;
   readonly serializedContext: Record<string, unknown>;
@@ -236,21 +239,32 @@ async function runSessionLoop(
   const { cursor, host, inbox, progress } = deps;
   const handoff = host.moves ?? RETAINED;
   const queue = new SessionInputQueue(boot.admittedDeliveryKeys);
+  const unstarted: ControlSettlement[] = [];
+  const unstartedData: DataEmittedData[] = [];
+  const started = () =>
+    storedProjection(cursor.sessionState.snapshot.session.state).view.session.status !== "new";
+  const emitData = async (data: DataEmittedData): Promise<void> => {
+    if (!started()) {
+      unstartedData.push(data);
+      return;
+    }
+    await cursor.advance((state) => emitDataStep({ ...state, data }));
+  };
   const execution = new SessionExecution({
     capabilities: boot.capabilities,
     cursor,
+    emitData,
     host,
     inbox,
     queue,
     sessionId: boot.sessionId,
   });
   const sessionTimeout = boot.sessionTimeoutControl;
+  let timerFailure: Promise<never> | undefined;
+  let timerError: { readonly error: unknown } | undefined;
   let prewarming: Promise<void> = Promise.resolve();
   let prewarmSettled = true;
   let awaitingFirstInput = false;
-  const unstarted: ControlSettlement[] = [];
-  const started = () =>
-    storedProjection(cursor.sessionState.snapshot.session.state).view.session.status !== "new";
   const ignore = async (settlement: ControlSettlement): Promise<void> => {
     if (!started()) {
       unstarted.push(settlement);
@@ -262,6 +276,8 @@ async function runSessionLoop(
     if (!started()) return;
     for (const settlement of unstarted.splice(0))
       await cursor.advance((state) => settleControlDeliveryStep({ ...state, settlement }));
+    for (const data of unstartedData.splice(0))
+      await cursor.advance((state) => emitDataStep({ ...state, data }));
   };
   const expired = (control?: ControlDelivery): SessionTerminalOutcome => ({
     kind: "expired",
@@ -325,17 +341,22 @@ async function runSessionLoop(
     | { readonly kind: "transferred" }
   > => {
     while (true) {
-      const next = await nextTurnDelivery({
+      if (timerError !== undefined) throw timerError.error;
+      const delivery = nextTurnDelivery({
         cursor,
+        emitData,
         hasWorkingTasks: () => workingTasks(sessionTaskTable(cursor)).length > 0,
         ignore,
         inbox,
         queue,
         whileWaiting: stopSandboxOnceIdle,
       });
+      const next =
+        timerFailure === undefined ? await delivery : await Promise.race([timerFailure, delivery]);
       if (next.kind === "prewarm") {
         if (
           prewarmSettled &&
+          unstartedData.length === 0 &&
           progress.caller === undefined &&
           workingTasks(sessionTaskTable(cursor)).length === 0 &&
           queue.pendingCount === 0 &&
@@ -414,10 +435,14 @@ async function runSessionLoop(
   const runDeliveredTurn = async (
     next: Extract<NextTurnInstruction, { kind: "turn" }>,
   ): Promise<SessionActionResult> => {
-    const transfer = await handoff.tryTransfer(next, transferState());
+    const transfer =
+      unstartedData.length > 0
+        ? { kind: "continue" as const }
+        : await handoff.tryTransfer(next, transferState());
     if (transfer.kind === "transferred") return transfer;
     if (next.delivery.caller !== undefined) progress.caller = next.delivery.caller;
-    return { action: await runTurn({ delivery: next.delivery }), kind: "action" };
+    const payload = next.context === undefined ? {} : { context: next.context };
+    return { action: await runTurn({ ...payload, delivery: next.delivery }), kind: "action" };
   };
   const settleCancelledTurn = async (reportUsage: boolean, control?: ControlDelivery) => {
     const settled = await cursor.advanceWithHistory((state) =>
@@ -462,6 +487,11 @@ async function runSessionLoop(
     }
   };
   const runInitialAction = async (): Promise<SessionActionResult> => {
+    if (boot.retireIdleTasks === true) {
+      await retireIdleTasks(cursor);
+      const end = pendingSessionEnd(cursor.serializedContext);
+      if (end !== undefined) return { kind: "terminal", outcome: hookEnded(end.hook) };
+    }
     if (boot.compactFirst === true) {
       await runTurn({ control: "compact" });
       compactionHandoffDue = false;
@@ -499,30 +529,29 @@ async function runSessionLoop(
     }
   };
 
-  try {
-    const defersTimer = boot.start.kind === "turn";
-    const [actionResult, timerResult] = await Promise.allSettled([
-      runInitialAction(),
-      defersTimer ? Promise.resolve() : sessionTimeout?.start(),
-    ]);
-    if (timerResult.status === "rejected") throw timerResult.reason;
-    if (actionResult.status === "rejected") throw actionResult.reason;
-    const initial = actionResult.value;
-    if (initial.kind !== "action") return initial;
-    let action = initial.action;
-    let timerStarted = !defersTimer;
-    let timerFailure: Promise<never> | undefined;
-
-    const armTimer = (): void => {
-      if (timerStarted || sessionTimeout === undefined) return;
-      timerStarted = true;
-      const failure = sessionTimeout.start().then(() => {
+  let timerStarted = false;
+  const armTimer = (): void => {
+    if (timerStarted || sessionTimeout === undefined) return;
+    timerStarted = true;
+    const failure = sessionTimeout.start().then(
+      () => {
         if (timerFailure === failure) timerFailure = undefined;
         return new Promise<never>(() => {});
-      });
-      failure.catch(() => undefined);
-      timerFailure = failure;
-    };
+      },
+      (error: unknown) => {
+        if (timerFailure === failure) timerError = { error };
+        throw error;
+      },
+    );
+    failure.catch(() => undefined);
+    timerFailure = failure;
+  };
+
+  try {
+    if (boot.start.kind !== "turn") armTimer();
+    const initial = await runInitialAction();
+    if (initial.kind !== "action") return initial;
+    let action = initial.action;
 
     while (true) {
       if (action.kind === "done") {
@@ -574,10 +603,7 @@ async function runSessionLoop(
       armTimer();
 
       turnControl ??= createTurnControl();
-      const next =
-        timerFailure === undefined
-          ? await nextParkedActivity()
-          : await Promise.race([nextParkedActivity(), timerFailure]);
+      const next = await nextParkedActivity();
 
       switch (next.kind) {
         case "reset":

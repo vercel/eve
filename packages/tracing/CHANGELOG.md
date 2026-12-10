@@ -1,5 +1,13 @@
 # @vercel/agent-runs
 
+## 1.1.2
+
+Released 2026-12-07 · [Compare with 1.1.1](https://github.com/vercel/eve/compare/%40vercel%2Fagent-runs%401.1.1...%40vercel%2Fagent-runs%401.1.2)
+
+### Bug Fixes
+
+- Redact the AI SDK's `ai.prompt.messages`, `ai.request.text`, and `ai.decision.*` span attributes from destinations that declined inputs or outputs, instead of exporting them. ([#7210](https://github.com/vercel/eve/pull/7210))
+
 ## 1.1.1
 
 Released 2026-12-03 · [Compare with 1.1.0](https://github.com/vercel/eve/compare/%40vercel%2Fagent-runs%401.1.0...%40vercel%2Fagent-runs%401.1.1)

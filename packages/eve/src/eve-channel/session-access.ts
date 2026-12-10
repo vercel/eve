@@ -1,7 +1,7 @@
 import type { SessionAuthContext } from "#channel/types.js";
 import { isSessionOperator, readSessionMembers } from "#execution/session-members.js";
 import type { EveChannelConfig } from "#eve-channel/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 
 const log = createLogger("eve.channel.session-access");
 

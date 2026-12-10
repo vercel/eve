@@ -1,5 +1,9 @@
 import type { TokenUsage } from "#shared/token-usage.js";
 
+export function isUsageReading(count: number | undefined): count is number {
+  return count !== undefined && count >= 0 && count < Infinity;
+}
+
 export function addTokenUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   return {
     cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,

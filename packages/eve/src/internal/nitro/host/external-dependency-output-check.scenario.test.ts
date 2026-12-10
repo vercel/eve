@@ -7,7 +7,7 @@ import {
   type CheckedBundle,
   checkExternalDependencyOutput,
 } from "#internal/nitro/host/external-dependency-output-check.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 const APP_ROOT = "/workspace/apps/agent";

@@ -3,8 +3,8 @@ import type { MessageContent } from "#shared/message-content.js";
 
 import type { SessionAuthContext, TurnMode, TurnPolicy } from "#channel/types.js";
 import type { TrustedForwarders } from "#channel/forwarded-principal.js";
-import type { AuthFn, AuthResult } from "#public/channels/auth.js";
-import type { UploadPolicyInput } from "#public/channels/upload-policy.js";
+import type { AuthFn, AuthResult } from "#channel/auth/definitions.js";
+import type { UploadPolicyInput } from "#channel/upload-policy.js";
 import type { FetchFileFunction } from "#shared/channel-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type {
@@ -12,9 +12,9 @@ import type {
   Channel,
   ChannelContinuationOps,
   ChannelEvents,
-} from "#public/definitions/channel.js";
+} from "#definitions/authoring/channel.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 
 export type { ForwardedAssertion, TrustedForwarders } from "#channel/forwarded-principal.js";
 

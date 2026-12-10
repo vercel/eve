@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { AgentSessionAddress } from "#execution/agent-sessions/start.js";
-import { defineRemoteAgent } from "#public/definitions/remote-agent.js";
+import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
-import { digestOf } from "#definitions/state.js";
+import { digestOf } from "#definitions/memo-version.js";
 
 const continueRemoteAgentSession = vi.fn();
 
@@ -54,7 +54,7 @@ vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
   }),
 }));
 
-const { sendAgentSessionMessageStep } = await import("#execution/agent-sessions/steps.js");
+const { sendAgentSessionMessageStep } = await import("#hosts/workflow/agent-sessions/steps.js");
 const { remoteAgentCredentials } = await import("#execution/agent-sessions/remote-credentials.js");
 
 const bindingFor = (tenant: string): DynamicRemoteBinding => ({

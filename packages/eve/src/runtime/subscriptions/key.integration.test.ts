@@ -1,11 +1,11 @@
 import { expect, it } from "vitest";
 
-import { subscriptionKeyWorkflowReference } from "#execution/workflow-references.js";
-import { startWorkflowOnCurrentDeployment } from "#execution/workflow-runtime.js";
-import { waitForHook } from "#internal/testing/workflow-test-helpers.js";
-import { getRun, resumeHook } from "#internal/workflow/runtime.js";
-import { emitSubscriptionEvent } from "./owner.js";
-import { retireSessionSubscriptionsStep } from "./steps.js";
+import { subscriptionKeyWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
+import { startWorkflowOnCurrentDeployment } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { waitForHook } from "#testing/workflow-test-helpers.js";
+import { getRun, resumeHook } from "#hosts/workflow/runtime/runtime.js";
+import { emitSubscriptionEvent } from "../../hosts/workflow/subscriptions/owner.js";
+import { retireSessionSubscriptionsStep } from "../../hosts/workflow/subscriptions/steps.js";
 import {
   joinAckNamespace,
   SESSION_KEY_SOURCE,

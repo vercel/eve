@@ -5,11 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createCliProgram, resolveDevUiMode, resolveTuiDisplayOptions, runCli } from "#cli/run.js";
 import { cliTelemetryCommandPaths, internalCliCommandPaths } from "#cli/telemetry/index.js";
-import { MockScreen } from "#cli/dev/tui/test/mock-terminal.js";
+import { MockScreen } from "#testing/tui/mock-terminal.js";
 import type { RunDevelopmentTuiInput } from "#cli/dev/tui/tui.js";
 import type { DevelopmentServerOptions } from "#internal/nitro/host/types.js";
 import { EVE_MESSAGE_STREAM_VERSION, EVE_STREAM_VERSION_HEADER } from "#protocol/session-http.js";
-import { encodeTestLine, testTurnFacts } from "#internal/testing/events.js";
+import { encodeTestLine, testTurnFacts } from "#testing/events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 function resolvedProject(appRoot: string) {
@@ -813,12 +813,18 @@ describe("eve dev --input", () => {
         telemetry,
       );
 
-      await withInteractiveTerminal(async () => {
-        const run = program.parseAsync(["dev", "--onboard"], { from: "user" });
-        await screen.opened();
-        screen.requestExit();
-        await run;
-      });
+      const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+      try {
+        await withInteractiveTerminal(async () => {
+          const run = program.parseAsync(["dev", "--onboard"], { from: "user" });
+          await screen.opened();
+          screen.requestExit();
+          await run;
+        });
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0), { timeout: 5_000 });
+      } finally {
+        exit.mockRestore();
+      }
 
       expect(screen.onboardingSignal()?.aborted).toBe(true);
       expect(telemetry.trackSetupTerminal).toHaveBeenCalledExactlyOnceWith({

@@ -19,7 +19,9 @@ export function withoutRoots(
   observations: readonly Observation[],
   excludedRoots: ReadonlySet<string>,
 ): Observation[] {
-  return observations.filter((o) => !(o.delegated && excludedRoots.has(o.delegated.root)));
+  return observations.filter(
+    (o) => !excludedRoots.has(o.session) && !(o.delegated && excludedRoots.has(o.delegated.root)),
+  );
 }
 export function rankFindings(
   evidence: Evidence,

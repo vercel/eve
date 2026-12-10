@@ -4,15 +4,15 @@ import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { startTuiRunner, waitForScreenCondition } from "#internal/testing/tui-runner-harness.js";
+import { startTuiRunner, waitForScreenCondition } from "#testing/process-cli/tui-runner-harness.js";
 
-import { createPromptCommandHandler } from "./prompt-command-handler.js";
-import { promptCommandsFor } from "./prompt-commands.js";
-import { createStubSessionHandle } from "./test/stub-session.js";
+import { createPromptCommandHandler } from "./composer/prompt-command-handler.js";
+import { promptCommandsFor } from "./composer/prompt-commands.js";
+import { createStubSessionHandle } from "#testing/tui/stub-session.js";
 
 const copiedTexts = vi.hoisted(() => [] as string[]);
 
-vi.mock("./clipboard.js", () => ({
+vi.mock("./terminal/clipboard.js", () => ({
   copyTextToClipboard: (text: string) => {
     copiedTexts.push(text);
   },

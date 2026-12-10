@@ -30,11 +30,11 @@ import {
   type InstrumentationStepScope,
 } from "#instrumentation/runtime.js";
 import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
-import { ContextAgentTraceStateStore } from "#tracing/eve/agent-trace-context-store.js";
-import type { TraceCapturePolicy } from "#tracing/eve/otel-declaration.js";
+import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
+import type { TraceCapturePolicy } from "#instrumentation/tracing/eve/otel-declaration.js";
 import { readForwardedAudienceBaggage, writeForwardedAudienceBaggage } from "#protocol/baggage.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 const boundSession = {
   agentName: "test-agent",

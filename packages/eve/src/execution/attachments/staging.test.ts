@@ -4,17 +4,17 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { cancelBashJobOnSandbox, pollBashJobOnSandbox } from "#execution/sandbox/bash.js";
-import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
+import { cancelBashJobOnSandbox, pollBashJobOnSandbox } from "#sandbox/runtime/bash.js";
+import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
 import {
   spawnBoundedCommand,
   withConnectionFastPaths,
   type ConnectionFastPaths,
-} from "#execution/sandbox/internal-shell.js";
-import { decodeSandboxRef, isSandboxRefUrl } from "#internal/attachments/sandbox-refs.js";
-import { pngBytes } from "#internal/testing/media-fixtures.js";
-import { type MockSandbox, mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
+} from "#sandbox/runtime/internal-shell.js";
+import { decodeSandboxRef, isSandboxRefUrl } from "#shared/attachments/sandbox-refs.js";
+import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
+import { type MockSandbox, mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { withBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";

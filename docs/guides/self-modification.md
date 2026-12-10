@@ -1,6 +1,11 @@
 ---
 title: "Self-Modification"
 description: "Ask your agent to update its own authored files during local development, or let a deployed agent propose changes as draft pull requests."
+related:
+  - /docs/guides/dev-tui
+  - /docs/instructions
+  - /docs/tools
+  - /docs/skills
 ---
 
 Self-modification lets you ask your agent to change its own instructions, tools, skills, or other files under `agent/`. When `eve dev` starts a local server, it mounts the bundled `eve/extensions/self-modification/local` extension under `self`, which delegates the source work to the `self__modify` subagent. `eve remote connect --url <url>` doesn't add it to the server it connects to.
@@ -95,10 +100,3 @@ This disables every bundled default extension for that server, including self-mo
 | What you see                                                                             | What to do                                                                                                                                                                       |
 | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `The legacy agent/subagents/self-modification layout is no longer supported.` from setup | Keep any authored changes, remove `agent/subagents/self-modification/`, then run `eve add eve/self-modification` to mount the extension at `agent/extensions/self/extension.ts`. |
-
-## What to read next
-
-- [Terminal UI](./dev-tui): work with your agent locally.
-- [Instructions](../instructions): define the agent's behavior.
-- [Tools](../tools): add model-callable actions.
-- [Skills](../skills): give the agent reusable procedures.
