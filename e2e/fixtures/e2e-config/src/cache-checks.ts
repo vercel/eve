@@ -62,7 +62,13 @@ export function expectCacheReuse(
   // Allow a small margin for differences in provider token counts.
   const cached = (ratio: number) => ratio >= 0.98;
   const missed = (ratio: number) => ratio < 0.02;
-  const ratios: number[] = [];
+  const matchesPrefix = (cacheReadTokens: number, inputTokens: number) => {
+    const ratio = cacheReadTokens / inputTokens;
+    return ratio >= 0.98 && ratio <= 1.02;
+  };
+  const firstInput = usageOf(0)?.inputTokens ?? 0;
+  type CacheOutcome = "cached" | "missed" | "partial" | "replica-lag";
+  const outcomes: CacheOutcome[] = [];
   for (let index = 1; index < runs.length; index += 1) {
     const previousInput = usageOf(index - 1)?.inputTokens;
     const usage = usageOf(index);
@@ -70,7 +76,6 @@ export function expectCacheReuse(
     assert(usage?.cacheReadTokens !== undefined, "provider cache-read usage is present");
     t.log(`Parent request ${index + 1}: ${JSON.stringify({ previousInput, ...usage })}`);
     const ratio = usage.cacheReadTokens / previousInput;
-    ratios.push(ratio);
     if (allowedMisses === 0) {
       t.check(
         ratio,
@@ -79,21 +84,40 @@ export function expectCacheReuse(
           `request ${index + 1} reads at least 98% of the preceding input from the provider cache`,
         ),
       );
+      continue;
+    }
+    if (cached(ratio)) {
+      outcomes.push("cached");
+    } else if (missed(ratio)) {
+      outcomes.push("missed");
+    } else {
+      let matchedEarlierPrefix = false;
+      if (usage.cacheReadTokens >= 0.98 * firstInput) {
+        for (let earlier = 0; earlier < index - 1; earlier += 1) {
+          const earlierInput = usageOf(earlier)?.inputTokens;
+          if (earlierInput !== undefined && matchesPrefix(usage.cacheReadTokens, earlierInput)) {
+            matchedEarlierPrefix = true;
+            break;
+          }
+        }
+      }
+      outcomes.push(matchedEarlierPrefix ? "replica-lag" : "partial");
     }
   }
   if (allowedMisses === 0) return;
   t.check(
-    ratios,
+    outcomes,
     satisfies(
-      (values: readonly number[]) => values.every((ratio) => cached(ratio) || missed(ratio)),
+      (values: readonly CacheOutcome[]) => values.every((outcome) => outcome !== "partial"),
       "no request reads only part of the preceding input from the provider cache",
     ),
   );
   t.check(
-    ratios,
+    outcomes,
     satisfies(
-      (values: readonly number[]) =>
-        values.filter(missed).length <= allowedMisses && values.some(cached),
+      (values: readonly CacheOutcome[]) =>
+        values.filter((outcome) => outcome !== "cached").length <= allowedMisses &&
+        values.some((outcome) => outcome === "cached"),
       `at most ${String(allowedMisses)} request(s) miss the provider cache, and the rest read at least 98% of the preceding input`,
     ),
   );

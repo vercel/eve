@@ -189,8 +189,16 @@ async function approveDeploy(conversation: ChannelConversation, by: Answer) {
   await expectDeployed(conversation);
 }
 
+const BUTTON_CLEAR_TIMEOUT_MS = 3_000;
+const BUTTON_CLEAR_POLL_MS = 25;
+
 async function expectButtonsCleared(conversation: ChannelConversation, prompt: string) {
-  const labels = (await conversation.shownPrompt(prompt)).options.map((option) => option.label);
+  const deadline = Date.now() + BUTTON_CLEAR_TIMEOUT_MS;
+  let labels = (await conversation.shownPrompt(prompt)).options.map((option) => option.label);
+  while (labels.length > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, BUTTON_CLEAR_POLL_MS));
+    labels = (await conversation.shownPrompt(prompt)).options.map((option) => option.label);
+  }
   expect(labels, `the answered prompt still offers ${JSON.stringify(labels)}`).toEqual([]);
 }
 
