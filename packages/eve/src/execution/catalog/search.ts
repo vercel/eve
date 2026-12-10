@@ -363,7 +363,12 @@ async function searchConnectionEvents(
     const events =
       eventActions === undefined
         ? []
-        : await withListingDeadline(name, "events", () => eventActions.getEvents());
+        : await withListingDeadline(
+            name,
+            "events",
+            () => eventActions.getEvents(),
+            connection.listingTimeoutMs,
+          );
     return {
       candidates: events.map((event) => subscriptionCandidate(name, "connection", event)),
     };

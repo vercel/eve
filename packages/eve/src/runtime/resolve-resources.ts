@@ -603,6 +603,7 @@ function buildConnectionFromProtocol(
       sourceId: source.sourceId,
       url,
     }),
+    listingTimeoutMs: mcp?.listingTimeoutMs,
     logicalPath: source.logicalPath,
     protocol,
     protocolVersionDiscovery: mcp?.protocolVersionDiscovery,
