@@ -522,7 +522,7 @@ test("packModelSuiteShards enforces leg.dir anti-affinity across required shards
   );
 
   const requiredShards = JSON.parse(result.lines.match(/^model_shards_required=(.*)$/m)[1]);
-  assert.equal(requiredShards.length, 10);
+  assert.equal(requiredShards.length, 12);
   for (const shard of requiredShards) {
     const dirs = shard.legs.map((leg) => leg.dir);
     assert.equal(

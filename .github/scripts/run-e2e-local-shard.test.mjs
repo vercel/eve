@@ -239,9 +239,9 @@ test("runShardLegs runs distinct fixture dirs concurrently while serializing leg
   assert.equal(maxInFlight, 2);
 });
 
-test("parseShardConcurrency defaults to 4 and rejects invalid values", () => {
-  assert.equal(parseShardConcurrency(undefined), 4);
-  assert.equal(parseShardConcurrency(""), 4);
+test("parseShardConcurrency defaults to 5 and rejects invalid values", () => {
+  assert.equal(parseShardConcurrency(undefined), 5);
+  assert.equal(parseShardConcurrency(""), 5);
   assert.equal(parseShardConcurrency("2"), 2);
   for (const invalid of ["0", "-1", "1.5", "abc"]) {
     assert.throws(
@@ -251,10 +251,10 @@ test("parseShardConcurrency defaults to 4 and rejects invalid values", () => {
   }
 });
 
-test("runShardLegs runs up to 4 distinct fixture dirs concurrently by default", async () => {
+test("runShardLegs runs up to 5 distinct fixture dirs concurrently by default", async () => {
   let inFlight = 0;
   let maxInFlight = 0;
-  const legs = ["a", "b", "c", "d", "e"].map((name) => ({
+  const legs = ["a", "b", "c", "d", "e", "f"].map((name) => ({
     name,
     dir: `e2e/fixtures/${name}`,
     model_name: "mock",
@@ -276,5 +276,5 @@ test("runShardLegs runs up to 4 distinct fixture dirs concurrently by default", 
   });
 
   assert.deepEqual(result.failedLegs, []);
-  assert.equal(maxInFlight, 4);
+  assert.equal(maxInFlight, 5);
 });

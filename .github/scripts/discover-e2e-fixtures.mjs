@@ -20,7 +20,7 @@ import { join } from "node:path";
 const REAL_MODEL_TAG = "real-model";
 /** The tag that marks evals rebuilding and redeploying a fixture via alias. */
 const REDEPLOY_TAG = "redeploy";
-const LOCAL_REQUIRED_SHARDS = 10;
+const LOCAL_REQUIRED_SHARDS = 12;
 const LOCAL_OPTIONAL_SHARDS = 1;
 const VERCEL_PACKED_SHARDS = 6;
 const VERCEL_STRESS_FIXTURE = "agent-workflow-stress";
@@ -30,6 +30,7 @@ const LOCAL_FIXTURE_MIN_WEIGHT = {
   "agent-subagents": 105,
   "agent-compaction-regressions": 95,
   "agent-prompt-cache": 95,
+  "agent-workflow-stress": 85,
 };
 
 export function discoverE2eFixtures({ registry, fixtures, eventName, changedFiles }) {

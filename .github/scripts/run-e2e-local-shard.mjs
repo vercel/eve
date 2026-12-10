@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const DEFAULT_SHARD_CONCURRENCY = 4;
+const DEFAULT_SHARD_CONCURRENCY = 5;
 
 function legLabel(leg) {
   const shardSuffix = leg.shard === undefined ? "" : ` [${leg.shard}]`;
