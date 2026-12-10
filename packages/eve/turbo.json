@@ -23,7 +23,10 @@
         "!src/extensions/code/extension/**",
         "!src/extensions/git/extension/**",
         "!src/extensions/custom-skills/extension/**",
-        "!src/computer-use/extension/**"
+        "!src/computer-use/extension/**",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!test/**"
       ],
       "outputs": ["$TURBO_EXTENDS$", "docs/**"],
       "tags": ["ci", "ci:cpus:8"]
@@ -31,16 +34,16 @@
     "build:compiled": {
       "dependsOn": ["^build"],
       "inputs": [
-        "$TURBO_DEFAULT$",
+        "package.json",
+        "scripts/vendor-compiled.mjs",
+        "scripts/vendor-compiled/**",
+        "scripts/rolldown.mjs",
+        "scripts/sync-extensions.mjs",
+        "src/internal/bundler/vendored-dependency-log.ts",
         "$TURBO_ROOT$/packages/eve-code/extension/**",
         "$TURBO_ROOT$/packages/eve-git/extension/**",
         "$TURBO_ROOT$/packages/eve-custom-skills/extension/**",
-        "$TURBO_ROOT$/packages/eve-computer-use/extension/**",
-        "!.generated/**",
-        "!src/extensions/code/extension/**",
-        "!src/extensions/git/extension/**",
-        "!src/extensions/custom-skills/extension/**",
-        "!src/computer-use/extension/**"
+        "$TURBO_ROOT$/packages/eve-computer-use/extension/**"
       ],
       "outputs": [
         ".generated/compiled/**",
@@ -63,7 +66,10 @@
         "!src/extensions/code/extension/**",
         "!src/extensions/git/extension/**",
         "!src/extensions/custom-skills/extension/**",
-        "!src/computer-use/extension/**"
+        "!src/computer-use/extension/**",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!test/**"
       ],
       "outputs": ["dist/**"]
     },
@@ -85,7 +91,10 @@
         "!src/extensions/code/extension/**",
         "!src/extensions/git/extension/**",
         "!src/extensions/custom-skills/extension/**",
-        "!src/computer-use/extension/**"
+        "!src/computer-use/extension/**",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!test/**"
       ],
       "outputs": ["dist/**", "docs/**"]
     },
@@ -106,7 +115,10 @@
         "!src/extensions/code/extension/**",
         "!src/extensions/git/extension/**",
         "!src/extensions/custom-skills/extension/**",
-        "!src/computer-use/extension/**"
+        "!src/computer-use/extension/**",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!test/**"
       ]
     },
     "test:unit": {
@@ -238,6 +250,18 @@
       "tags": ["ci", "ci:cpus:8"]
     },
     "test:integration:3": {
+      "cache": false,
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/**",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/.turbo/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "test:integration:4": {
       "cache": false,
       "dependsOn": ["build"],
       "inputs": [

@@ -226,6 +226,8 @@ const NON_BUNDLE_SMOKE_SCRIPTS_BY_TEMPLATE = {
   "personal-agent-template": ["test:markdown", "test:regression"],
 };
 
+const isTestFile = (file) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
+
 const shouldSkipUnchangedWebBuild = (template) => {
   const changed = resolveChangedFilesFromMain();
   if (changed === null) return false;
@@ -233,7 +235,8 @@ const shouldSkipUnchangedWebBuild = (template) => {
   return !changed.some(
     (file) =>
       file.startsWith(templatePrefix) ||
-      WEB_BUNDLE_SENSITIVE_PREFIXES.some((prefix) => file.startsWith(prefix)) ||
+      (!isTestFile(file) &&
+        WEB_BUNDLE_SENSITIVE_PREFIXES.some((prefix) => file.startsWith(prefix))) ||
       file === "packages/eve/package.json" ||
       file === "scripts/check-template-compatibility.mjs",
   );
@@ -350,10 +353,13 @@ const run = (template, command, args, options = {}) =>
   });
 
 const runPnpmInstall = async (template, args, options) => {
+  const effectiveArgs = args.includes("--prefer-offline") ? args : [...args, "--prefer-offline"];
   try {
-    await run(template, "pnpm", args, options);
+    await run(template, "pnpm", effectiveArgs, options);
   } catch (error) {
-    process.stdout.write(`[${template}] pnpm ${args.join(" ")} failed; retrying once in 2s...\n`);
+    process.stdout.write(
+      `[${template}] pnpm ${effectiveArgs.join(" ")} failed; retrying once in 2s...\n`,
+    );
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 2_000));
     try {
       await run(template, "pnpm", args, options);

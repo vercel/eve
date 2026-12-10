@@ -24,7 +24,7 @@ function dependencyEntry(specifier: string): [string, string] {
 }
 
 describe("registry memory providers", () => {
-  it.concurrent.each(ITEMS)(
+  it.each(ITEMS)(
     "builds the agent installed by %s",
     async (itemName) => {
       const registry = JSON.parse(await readFile(join(REGISTRY_ROOT, "registry.json"), "utf8")) as {

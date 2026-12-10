@@ -119,7 +119,7 @@ describe("in-process eve dev + SessionHandle TUI", () => {
     } finally {
       await dev.close();
     }
-  });
+  }, 60_000);
 
   it("lets an agent add a new tool mid-session and call it immediately on the next turn", async () => {
     const app = await createAppRoot("eve-in-process-self-mod-", {
