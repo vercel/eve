@@ -20,7 +20,7 @@ import { defineTool } from "#tools/definition.js";
 const TOKEN = {
   audience: "agent-eval-target-auth",
   issuer: "https://auth.fixture.invalid",
-  lifetimeSeconds: 1,
+  lifetimeSeconds: 2,
   secret: "agent-eval-target-auth-fixture-secret",
   subject: "alice",
 } as const;
@@ -41,7 +41,7 @@ function mintToken(issuedAt = Math.floor(Date.now() / 1000)): string {
 const outlive = () => sleep((TOKEN.lifetimeSeconds + 1) * 1_000);
 
 describe("eval targetAuth short-lived token refresh", () => {
-  it("mints a fresh bearer token for every request across an eval that outlives a 1s JWT", async () => {
+  it("mints a fresh bearer token for every request across an eval that outlives a 2s JWT", async () => {
     const previousEveDev = process.env.EVE_DEV;
     process.env.EVE_DEV = "1";
 

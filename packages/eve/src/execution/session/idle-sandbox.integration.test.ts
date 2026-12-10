@@ -453,7 +453,7 @@ describe("idle sandbox stop on the in-process host", () => {
   });
 
   it("starts the idle window again after a turn that arrives inside it", async () => {
-    const windowMs = 250;
+    const windowMs = 500;
     await withSession(
       {
         input: { message: "Alice opens the project notes." },

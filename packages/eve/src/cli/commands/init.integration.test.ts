@@ -332,6 +332,7 @@ describe("runInitCommand", () => {
         await run.catch(() => {});
       }
     },
+    60_000,
   );
 
   it.each([

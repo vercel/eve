@@ -389,12 +389,13 @@ jobs:
             local variant_dir
             variant_dir="$(dirname "$source_dir")/.redeploy-${phase}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${BASHPID}"
             trap 'rm -rf "$variant_dir"' EXIT INT TERM
-            mkdir -p "$variant_dir"
-            for entry in agent package.json tsconfig.json .vercel .vercelignore .env.local; do
+            mkdir -p "$variant_dir/.vercel"
+            for entry in agent package.json tsconfig.json .vercelignore .env.local; do
               if [ -e "$source_dir/$entry" ]; then
                 cp -R "$source_dir/$entry" "$variant_dir/$entry"
               fi
             done
+            cp "$shared_project_json" "$variant_dir/.vercel/project.json"
             ln -s "$source_dir/node_modules" "$variant_dir/node_modules"
 
             # Apply the exact mutations expected by agent-tools-sandbox/evals/sandbox/redeploy.eval.ts.

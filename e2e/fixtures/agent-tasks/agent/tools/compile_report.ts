@@ -14,7 +14,7 @@ export default defineWorkflowTool({
   async task({ topic }) {
     "use workflow";
 
-    await sleep("4s");
+    await sleep("5s");
     return await summarizeReport(topic);
   },
 });
