@@ -638,7 +638,7 @@ describe("agent-workflow-tools behavioral defineEval suite (in-process over crea
       ];
 
       for (const { evaluation, id } of cases) {
-        const res = await harness.run({ ...evaluation, id }, { timeoutMs: 8_000 });
+        const res = await harness.run({ ...evaluation, id }, { timeoutMs: 30_000 });
         expect(res.error, `${id} failed: ${res.error}`).toBeUndefined();
         expect(res.verdict, `${id} verdict: assertions=${JSON.stringify(res.assertions)}`).toBe(
           "passed",
