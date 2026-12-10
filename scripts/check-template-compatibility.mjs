@@ -353,10 +353,13 @@ const run = (template, command, args, options = {}) =>
   });
 
 const runPnpmInstall = async (template, args, options) => {
+  const effectiveArgs = args.includes("--prefer-offline") ? args : [...args, "--prefer-offline"];
   try {
-    await run(template, "pnpm", args, options);
+    await run(template, "pnpm", effectiveArgs, options);
   } catch (error) {
-    process.stdout.write(`[${template}] pnpm ${args.join(" ")} failed; retrying once in 2s...\n`);
+    process.stdout.write(
+      `[${template}] pnpm ${effectiveArgs.join(" ")} failed; retrying once in 2s...\n`,
+    );
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 2_000));
     try {
       await run(template, "pnpm", args, options);
