@@ -1,5 +1,5 @@
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
-import type { RuntimeActionResult } from "#shared/action-types.js";
+import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
 
 export function callOutcomeOf(result: RuntimeActionResult): {
   readonly outcome: "completed" | "failed";

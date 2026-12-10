@@ -60,8 +60,9 @@ function isSameCompiledArtifactSnapshot(
   }
 
   return (
-    installed.manifest === input.manifest &&
-    installed.moduleMap === input.moduleMap &&
+    installed.agentEntry === input.agentEntry &&
+    installed.graph === input.graph &&
+    installed.hostMetadata === input.hostMetadata &&
     installed.metadata === input.metadata
   );
 }

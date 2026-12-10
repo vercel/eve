@@ -2,7 +2,7 @@ import {
   createSandboxEnvironment,
   type SandboxEnvironment,
   type SandboxSelectorContext,
-} from "#shared/sandbox-environment.js";
+} from "#context/sandbox-environment.js";
 import type { SandboxPreparedArtifact, SandboxProviderFiles } from "#shared/sandbox-provider.js";
 import type {
   SandboxProcess,

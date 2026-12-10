@@ -3,11 +3,11 @@ import { fileURLToPath } from "node:url";
 
 import { defineConfig } from "vitest/config";
 
-import { SHARED_STATE_USE } from "./test/setup/shared-state-use.js";
+import { SHARED_STATE_USE_FORKS } from "./test/setup/shared-state-use.js";
 import { isWorkflowIntegrationTest } from "./test/setup/workflow-use.js";
 import { workspaceChannelPackages } from "./test/setup/workspace-channel-packages.js";
 
-import { workflow } from "./src/internal/testing/workflow-vitest-plugin.js";
+import { workflow } from "./src/testing/workflow-vitest-plugin.js";
 
 const INTEGRATION_TESTS = ["src/**/*.integration.test.ts", "test/**/*.integration.test.ts"];
 const LINUX_ONLY_MARKER = "// @linux-only:";
@@ -19,6 +19,8 @@ const fastSharedTests: string[] = [];
 const workflowIsolatedTests: string[] = [];
 const workflowSharedTests: string[] = [];
 
+const ALWAYS_ISOLATED_INTEGRATION = new Set(["src/cli/dev/tui/setup-issues.integration.test.ts"]);
+
 for (const file of globSync(INTEGRATION_TESTS, { cwd: ROOT })
   .map((entry) => entry.replaceAll("\\", "/"))
   .sort()) {
@@ -28,7 +30,7 @@ for (const file of globSync(INTEGRATION_TESTS, { cwd: ROOT })
     if (reason === "") throw new Error(`${file} is marked Linux-only without a reason.`);
     linuxOnlyTests.push(file);
   }
-  const isolated = SHARED_STATE_USE.test(source);
+  const isolated = ALWAYS_ISOLATED_INTEGRATION.has(file) || SHARED_STATE_USE_FORKS.test(source);
   const usesWorkflow = isWorkflowIntegrationTest(file, source);
   if (usesWorkflow) {
     (isolated ? workflowIsolatedTests : workflowSharedTests).push(file);
@@ -52,11 +54,11 @@ const EXCLUDE = [
 ];
 
 const ISOLATED_SETUP_FILES = [
-  "./src/internal/testing/reset-test-realm.ts",
+  "./src/testing/reset-test-realm.ts",
   "./test/setup/mock-ai-gateway.ts",
 ];
 const SHARED_SETUP_FILES = [
-  "./src/internal/testing/reset-test-realm.ts",
+  "./src/testing/reset-test-realm.ts",
   "./test/setup/shared-state-guard.ts",
   "./test/setup/mock-ai-gateway.ts",
 ];

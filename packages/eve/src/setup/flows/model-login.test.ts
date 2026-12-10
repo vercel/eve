@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { WizardCancelledError } from "#setup/step.js";
 const mocks = vi.hoisted(() => ({
   readSelection: vi.fn(),
@@ -32,8 +32,8 @@ vi.mock("#setup/provider-settings.js", () => ({
   writeProviderSelection: mocks.writeSelection,
   resolveAvailableProviders: vi.fn(async () => []),
 }));
-vi.mock("#internal/model-auth/store.js", async (original) => ({
-  ...(await original<typeof import("#internal/model-auth/store.js")>()),
+vi.mock("#models/auth/store.js", async (original) => ({
+  ...(await original<typeof import("#models/auth/store.js")>()),
   readDefaultConnection: mocks.readDefault,
   readModelSecret: mocks.readSecret,
   readVercelSession: mocks.readSession,
@@ -45,8 +45,8 @@ vi.mock("./model-source-change.js", () => ({
   changeValidatedAgentModel: mocks.change,
   readAuthoredModelSelection: mocks.authored,
 }));
-vi.mock("#internal/model-auth/vercel-cli.js", () => ({ readVercelCliConnection: mocks.cli }));
-vi.mock("#internal/model-auth/vercel.js", () => ({
+vi.mock("#models/auth/vercel-cli.js", () => ({ readVercelCliConnection: mocks.cli }));
+vi.mock("#models/auth/vercel.js", () => ({
   authJson: mocks.models,
   resolveVercelSession: mocks.session,
   validateVercelAccess: mocks.validate,
@@ -54,7 +54,7 @@ vi.mock("#internal/model-auth/vercel.js", () => ({
 }));
 vi.mock("./chatgpt-auth.js", () => ({ ensureChatGptAuth: mocks.chatgpt }));
 vi.mock("./vercel-model-login.js", () => ({ loginVercelModel: mocks.oauth }));
-vi.mock("#public/models/openai/chatgpt/token-broker.js", () => ({
+vi.mock("#models/openai/chatgpt/token-broker.js", () => ({
   getDefaultCodexTokenBroker: () => ({
     refreshState: mocks.chatgptState,
     getToken: async () => ({ token: "chat-token" }),
@@ -78,9 +78,14 @@ beforeEach(() => {
     vi.stubEnv(key, "");
   mocks.inspect.mockResolvedValue({
     compiledState: {
-      manifest: {
-        config: {
-          model: { id: "openai/gpt-6-luna-fast", routing: { kind: "gateway", target: "openai" } },
+      graph: {
+        root: {
+          agent: {
+            config: {
+              model: { id: "openai/gpt-6-luna-fast" },
+              modelRouting: { kind: "gateway", target: "openai" },
+            },
+          },
         },
       },
     },
@@ -300,9 +305,14 @@ it.each(["openai", "anthropic"] as const)(
     mocks.authored.mockResolvedValue(undefined);
     mocks.inspect.mockResolvedValue({
       compiledState: {
-        manifest: {
-          config: {
-            model: { id: "custom-model", source: {}, routing: { kind: "external", provider } },
+        graph: {
+          root: {
+            agent: {
+              config: {
+                model: { id: "custom-model", source: {} },
+                modelRouting: { kind: "external", provider },
+              },
+            },
           },
         },
       },

@@ -1,15 +1,15 @@
 // @linux-only: tool loop cancellation
 import type { SessionEvent } from "#protocol/session-event.js";
-import { eachEvent } from "#internal/testing/session-machine.js";
+import { eachEvent } from "#testing/session-machine.js";
 import { jsonSchema, type LanguageModel } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
-import { createTestKernel, type TestKernelConfig } from "#internal/testing/kernel.js";
+import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import type { HarnessEmitFn, HarnessSession } from "#harness/types.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 type StreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;
 type StreamPart = StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
@@ -284,7 +284,7 @@ describe("tool loop cancellation (real AI SDK)", () => {
       },
     );
 
-    expect(inertResult.next).toBe(bareResult.next);
+    expect(inertResult.outcome).toEqual(bareResult.outcome);
     expect(inert.events.map((event) => event.type)).toEqual(bare.events.map((event) => event.type));
   });
 });

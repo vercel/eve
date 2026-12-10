@@ -1,4 +1,4 @@
-import type { InstrumentationChannel } from "#public/channels/index.js";
+import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 import type { ModelMessage, SystemModelMessage } from "ai";
 
 import type {
@@ -16,16 +16,16 @@ import {
 } from "#context/keys.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
-import type { RuntimeContextResolver } from "#tracing/eve/otel-declaration.js";
+import type { RuntimeContextResolver } from "#instrumentation/tracing/eve/otel-declaration.js";
 import {
   normalizeInstrumentationChannelKind,
   resolveInstrumentationProjection,
 } from "#internal/instrumentation.js";
-import { createLogger, formatError } from "#internal/logging.js";
+import { createLogger, formatError } from "#context/logging.js";
 import type {
   InstrumentationRuntimeContext,
   InstrumentationModelStartedInput,
-} from "#public/instrumentation/index.js";
+} from "#instrumentation/public-types.js";
 import { parseJsonValue, type JsonObject, type JsonValue } from "#shared/json.js";
 
 const log = createLogger("harness.instrumentation-runtime-context");

@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "v
 import { decide } from "#public/ai/index.js";
 
 const localDecisionModel = vi.hoisted(() => vi.fn());
-vi.mock("#internal/model-auth/transport.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#internal/model-auth/transport.js")>()),
+vi.mock("#models/auth/transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#models/auth/transport.js")>()),
   localGatewayDecisionModel: localDecisionModel,
 }));
 

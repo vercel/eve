@@ -1,4 +1,4 @@
-import type { MemoryDefinition } from "#public/memory/index.js";
+import type { MemoryDefinition } from "#memory/index.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import { expectObjectRecord, expectOnlyKnownKeys } from "#internal/authored-module.js";
 import { isMemoryDefinition } from "#shared/memory-definition.js";

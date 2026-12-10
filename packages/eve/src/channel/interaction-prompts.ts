@@ -13,9 +13,9 @@ import {
   decidingAnswer,
   responderOf,
   type Interaction,
-} from "#protocol/session-projection/reader.js";
+} from "#protocol/session-projection/ui-selectors.js";
 import type { Answer } from "#shared/input.js";
-import { interactionBatches } from "#protocol/session-projection/selectors.js";
+import { interactionBatches } from "#protocol/session-projection/ui-selectors.js";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
@@ -23,7 +23,7 @@ export {
   interaction,
   signInEnding,
   type Interaction,
-} from "#protocol/session-projection/reader.js";
+} from "#protocol/session-projection/ui-selectors.js";
 
 export interface RequestBatch {
   readonly requests: readonly Interaction[];

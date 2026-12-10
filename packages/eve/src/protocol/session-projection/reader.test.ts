@@ -2,15 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { emptySessionView, foldLines } from "#protocol/session-projection/fold.js";
-import { activeTurn, activity } from "#protocol/session-projection/selectors.js";
+import { activeTurn } from "#protocol/session-projection/selectors.js";
+import { activity } from "#protocol/session-projection/ui-selectors.js";
+import { openInteractions } from "#protocol/session-projection/selectors.js";
 import {
   callLabel,
   callState,
   callOutputSource,
-  openInteractions,
   waiting,
-} from "#protocol/session-projection/selectors.js";
-import { callPlace, interaction, runPlace } from "#protocol/session-projection/reader.js";
+} from "#protocol/session-projection/ui-selectors.js";
+import { callPlace, interaction, runPlace } from "#protocol/session-projection/ui-selectors.js";
 
 const at = "2026-10-10T00:00:00.000Z";
 

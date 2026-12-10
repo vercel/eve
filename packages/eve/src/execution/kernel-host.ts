@@ -1,26 +1,23 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { type AlsContext, contextStorage } from "#context/container.js";
-import { runProgramStep, stopProgram } from "#execution/code-mode/program-step.js";
-import { programOf, runnableProgram } from "#execution/code-mode/programs.js";
-import { compactHistory } from "#execution/compaction/step.js";
+import { inspectContinuations } from "#execution/continuation-driver.js";
+import { runNextStage } from "#execution/harness-next.js";
+import { withCoreHost } from "#context/core-host.js";
 import { admitHumanInput, applyHumanDecisions, settleHumanInput } from "#execution/hitl/intake.js";
 import { runModelStep } from "#execution/model-port/call/run.js";
 import { handleStepResult, settleTurn } from "#execution/step/after-model.js";
 import { isReplyInput, replyDirectly } from "#execution/step/direct-reply.js";
-import { prepareTurnInput, settleRuntimeWork, type TurnInput } from "#execution/step/intake.js";
+import { consumeTaskWake, prepareTurnInput, settleRuntimeWork } from "#execution/step/intake.js";
 import {
   createStepRuntimeAndStore,
   failTurnForEffect,
   hasQueuedTurnInput,
-  isSessionBlocked,
   openTurn,
   parkSession,
   type SessionStore,
   type StepRuntime,
+  waitOf,
 } from "#execution/step-session.js";
-import { workingTaskIds } from "#execution/tasks/model-step.js";
-import { readTaskTable, takeTaskResults, writeTaskTable } from "#execution/tasks/table.js";
-import { workflowToolContinuations } from "#execution/tools/workflow/runs.js";
 import { GenerationSteering } from "#harness/generation-steering.js";
 import {
   compactInput,
@@ -52,68 +49,40 @@ import type {
   StepResult,
 } from "#harness/types.js";
 import { withUsageSink } from "#harness/usage-sink.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { readClientContext } from "#internal/client-context.js";
 import {
-  advance,
-  initialKernelState,
-  isTerminalEffect,
-  type KernelEffect,
-  type KernelEvent,
+  hasEphemeralClientContext,
+  hasWakingTurnInput,
+  readClientContext,
+} from "#shared/client-context.js";
+import {
+  decideNext,
+  parksBeforeTurn,
+  queueTurnInputFirst,
   type KernelSnapshot,
-  type KernelState,
-  type TerminalEffect,
-  type WorkEffect,
-} from "#kernel/index.js";
+} from "#kernel/decide.js";
+import { earliestWakeAt } from "#kernel/continuation.js";
+import { dueContinuations } from "#kernel/wait.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 
-export type WorkEffectHandlers = {
-  readonly [K in WorkEffect["kind"]]: (
-    effect: Extract<WorkEffect, { readonly kind: K }>,
-  ) => Promise<KernelEvent>;
-};
-
-export interface KernelRunObserver {
-  onTransition?(
-    previous: KernelState,
-    event: KernelEvent,
-    next: KernelState,
-    effect: KernelEffect,
-  ): void;
-}
-
-export interface RunKernelResult {
-  readonly state: KernelState;
-  readonly terminal: TerminalEffect;
-}
-
-export async function runKernel(
-  initialState: KernelState,
-  handlers: WorkEffectHandlers,
-  readSnapshot: () => KernelSnapshot = () => initialState.snapshot,
-  observer?: KernelRunObserver,
-): Promise<RunKernelResult> {
-  let current = initialState;
-  let event: KernelEvent = { type: "step_entered" };
-  let snapshot = current.snapshot;
-
-  for (;;) {
-    const step = advance(current, event, snapshot);
-    observer?.onTransition?.(current, event, step.state, step.effect);
-    current = step.state;
-    if (isTerminalEffect(step.effect)) {
-      return { state: current, terminal: step.effect };
-    }
-    const handler = handlers[step.effect.kind] as (effect: WorkEffect) => Promise<KernelEvent>;
-    event = await handler(step.effect);
-    snapshot = readSnapshot();
+class MissingContinuationDriverError extends Error {
+  constructor(kind: string, callId: string) {
+    super(`No continuation driver is registered for kind "${kind}" (tool call "${callId}").`);
+    this.name = "MissingContinuationDriverError";
   }
 }
 
-const environment = process.env.NODE_ENV ?? "unknown";
-const eveVersion = resolveInstalledPackageInfo().version;
+export async function clearSession(runtime: StepRuntime, store: SessionStore): Promise<StepResult> {
+  const delivery = controlDeliveryFor(store.view(), runtime.config.controlDelivery);
+  await store.apply(controlled(delivery, "clear", (cause) => clear(store.view(), { cause })));
+  return {
+    outcome: { kind: "idle" },
+    session: runtime.hostPorts.backgroundTasks.clearTaskResults(store.session()),
+  };
+}
 
-export function createKernel(config: KernelConfig, observer?: KernelRunObserver): StepFn {
+export function createKernel(config: KernelConfig): StepFn {
+  const environment = config.environment ?? "unknown";
+  const eveVersion = config.eveVersion ?? "0.0.0";
   config.instrumentation?.installAiSdkWarningLogger();
   let deferCallerSteeredClear = config.deferCallerSteeredClear === true;
   const consumeDeferCallerSteeredClear = (): boolean => {
@@ -126,60 +95,62 @@ export function createKernel(config: KernelConfig, observer?: KernelRunObserver)
     initialSession: Readonly<Parameters<StepFn>[0]>,
     input?: HarnessStepInput,
   ): Promise<StepResult> {
-    const executeStep = async (instrumentation?: StepInstrumentation) => {
-      const current = instrumentation?.session ?? initialSession;
-      const ctx: AlsContext | undefined = contextStorage.getStore();
-      if (ctx === undefined) throw new Error("A session step runs inside its session's context.");
-      const live = stepProjection(ctx, current.state);
-      const generation = new GenerationSteering({
-        abortSignal: config.abortSignal,
-        outputStarted: turnPosition(live.read()).assistantOutputStarted,
-        steeringSignal: config.steeringSignal,
-      });
-      let frameworkTools: ReadonlySet<string> = new Set();
-      const isFrameworkTool = (name: string) => frameworkTools.has(name);
-      const emit =
-        instrumentation?.createHandleEvent({
-          handleEvent: config.handleEvent,
+    const run = async (): Promise<StepResult> => {
+      const executeStep = async (instrumentation?: StepInstrumentation) => {
+        const current = instrumentation?.session ?? initialSession;
+        const ctx: AlsContext | undefined = contextStorage.getStore();
+        if (ctx === undefined) throw new Error("A session step runs inside its session's context.");
+        const live = stepProjection(ctx, current.state);
+        const generation = new GenerationSteering({
+          abortSignal: config.abortSignal,
+          outputStarted: turnPosition(live.read()).assistantOutputStarted,
+          steeringSignal: config.steeringSignal,
+        });
+        let frameworkTools: ReadonlySet<string> = new Set();
+        const isFrameworkTool = (name: string) => frameworkTools.has(name);
+        const emit =
+          instrumentation?.createHandleEvent({
+            handleEvent: config.handleEvent,
+            isFrameworkTool,
+          }) ?? config.handleEvent;
+        const publish: Publish = async (publication, messages) => {
+          for (const event of eventsOf(publication)) generation.beforeEvent(event);
+          if (emit !== undefined) await emit(publication, messages);
+          else live.record(publication);
+        };
+        const { runtime, store } = createStepRuntimeAndStore({
+          config,
+          consumeDeferCallerSteeredClear,
+          ctx,
+          emit,
+          instrumentation,
           isFrameworkTool,
-        }) ?? config.handleEvent;
-      const publish: Publish = async (publication, messages) => {
-        for (const event of eventsOf(publication)) generation.beforeEvent(event);
-        if (emit !== undefined) await emit(publication, messages);
-        else live.record(publication);
+          live,
+          publish,
+          session: current,
+          setFrameworkTools: (names) => {
+            frameworkTools = names;
+          },
+        });
+        try {
+          const result = await withUsageSink(publish, () =>
+            driveKernel(runtime, store, input, generation),
+          );
+          return { ...result, session: saveProjection(result.session, live.read()) };
+        } finally {
+          generation.dispose();
+        }
       };
-      const { runtime, store } = createStepRuntimeAndStore({
-        config,
-        consumeDeferCallerSteeredClear,
-        ctx,
-        emit,
-        instrumentation,
-        isFrameworkTool,
-        live,
-        publish,
-        runStep,
-        session: current,
-        setFrameworkTools: (names) => {
-          frameworkTools = names;
-        },
-      });
-      try {
-        const result = await withUsageSink(publish, () =>
-          driveKernel(runtime, store, input, generation, observer),
-        );
-        return { ...result, session: saveProjection(result.session, live.read()) };
-      } finally {
-        generation.dispose();
-      }
+      const hasInput =
+        input !== undefined && (input.message !== undefined || (input.answers?.length ?? 0) > 0);
+      return (
+        config.instrumentation?.runStep(
+          { environment, eveVersion, hasInput, session: initialSession },
+          executeStep,
+        ) ?? executeStep()
+      );
     };
-    const hasInput =
-      input !== undefined && (input.message !== undefined || (input.answers?.length ?? 0) > 0);
-    return (
-      config.instrumentation?.runStep(
-        { environment, eveVersion, hasInput, session: initialSession },
-        executeStep,
-      ) ?? executeStep()
-    );
+    return config.hostPorts === undefined ? run() : withCoreHost(config.hostPorts, run);
   }
 
   return runStep;
@@ -190,245 +161,155 @@ async function driveKernel(
   store: SessionStore,
   input: HarnessStepInput | undefined,
   generation: GenerationSteering,
-  observer?: KernelRunObserver,
 ): Promise<StepResult> {
-  const mode =
-    runtime.config.clearOnly === true
-      ? "clear_only"
-      : runtime.config.compactOnly === true
-        ? "compact_only"
-        : isReplyInput(store, input)
-          ? "direct_reply"
-          : "normal";
-  const ending = mode === "normal" ? endingStepKeys(store.view()) : undefined;
+  if (runtime.config.control !== undefined) return await runtime.config.control(runtime, store);
+  if (isReplyInput(store, input)) return await replyDirectly(runtime, store, input!);
 
-  let stoppedResult: StepResult | undefined;
-  let settledRuntime: Awaited<ReturnType<typeof settleRuntimeWork>>;
-  let intake:
-    | Extract<Awaited<ReturnType<typeof admitHumanInput>>, { readonly kind: "run" }>
-    | undefined;
-  let received: HarnessStepInput | undefined;
-  let message: NonNullable<typeof intake>["message"];
-  let decided: Awaited<ReturnType<typeof settleHumanInput>> | undefined;
-  let turn: TurnInput | undefined;
-  let deliveries: HarnessStepInput["deliveries"];
-
-  const requireCodeModeProgram = (callId: string, continuationKind: string) => {
-    if (continuationKind !== "code-mode") {
-      throw new Error(`Unsupported kernel continuation kind "${continuationKind}" for ${callId}.`);
-    }
-    const program = programOf(store.view().turn, callId);
-    if (program === undefined) {
-      throw new Error(`Missing code-mode continuation for ${callId}.`);
-    }
-    return program;
-  };
-
-  const snapshot = (): KernelSnapshot => {
+  const ending = endingStepKeys(store.view());
+  const snapshot = (hasQueued = false): KernelSnapshot => {
     const view = store.view();
     const session = store.session();
     const activeTurnId = activeTurnIdOf(view.projection);
-    const program = runnableProgram(view.turn, activeTurnId);
-    const seenCallIds = new Set<string>();
-    const continuations = [
-      ...(program === undefined
-        ? []
-        : [{ callId: program.callId, kind: "code-mode", onSteer: "cancel" as const, version: 1 }]),
-      ...(view.turn.continuations ?? [])
-        .filter((entry) => entry.kind !== "code-mode")
-        .map(({ callId, kind, onSteer, version, waiting }) => ({
-          callId,
-          kind,
-          onSteer,
-          version,
-          ...(waiting !== undefined && { waiting }),
-        })),
-      ...(activeTurnId === undefined ? [] : workflowToolContinuations(session.state, activeTurnId)),
-    ].filter((entry) => {
-      if (seenCallIds.has(entry.callId)) return false;
-      seenCallIds.add(entry.callId);
-      return true;
-    });
     return {
       activeTurnId,
       awaitsProviderToolResult: awaitsProviderToolResult(session.history),
-      blocked: isSessionBlocked(view, session.state),
-      continuations,
-      endingStepCommitted: ending !== undefined && committedEndingStep(view, ending),
-      hasQueuedClientContext: readClientContext(view.turn.queued) !== undefined,
+      blocked: waitOf(runtime, store, { hasQueuedTurnInput: hasQueued }).kind === "waiting",
+      continuations: dueContinuations(
+        inspectContinuations(runtime, store, activeTurnId),
+        runtime.config.now?.() ?? Date.now(),
+      ),
+      endingStepCommitted: committedEndingStep(view, ending),
+      hasQueuedClientContext: hasEphemeralClientContext(view.turn.queued),
       hasQueuedTurnInput: hasQueuedTurnInput(view),
       queuedMessagePresent: view.turn.queued?.message !== undefined,
-      workingTaskIds: workingTaskIds(session),
+      workingTaskIds: runtime.hostPorts.backgroundTasks.workingTaskIds(session),
     };
   };
+  const idle = (): StepResult => ({ outcome: { kind: "idle" }, session: store.session() });
 
-  const handlers: WorkEffectHandlers = {
-    async settle_runtime_work() {
-      settledRuntime = await settleRuntimeWork(runtime, store, input);
-      if (settledRuntime !== undefined) await store.apply(openDeferredApprovals(store.view()));
-      return {
-        ended: settledRuntime === undefined,
-        endsTurn: settledRuntime?.endsTurn ?? false,
-        type: "runtime_settled",
-        waited: settledRuntime?.waited ?? false,
-      };
-    },
-    async admit_human_input(effect) {
-      const admitted = await admitHumanInput(runtime, store, settledRuntime?.input, {
-        takeQueued: effect.takeQueued,
-      });
-      if (admitted.kind === "stop") {
-        stoppedResult = admitted.result;
-        return {
-          consumedMessage: false,
-          opensTurn: false,
-          stopped: true,
-          type: "human_input_admitted",
-        };
-      }
-      intake = admitted;
-      received = admitted.input;
-      message = admitted.message;
-      return {
-        consumedMessage: admitted.consumedMessage,
-        opensTurn: admitted.opensTurn,
-        stopped: false,
-        type: "human_input_admitted",
-      };
-    },
-    async settle_human_input() {
-      decided = await settleHumanInput(runtime, store, intake!);
-      return {
-        approvedCount: decided.approved.length,
-        settledApprovals: decided.settledApprovals,
-        type: "human_input_settled",
-      };
-    },
-    async prepare_turn_input(effect) {
-      if (effect.queueTurnInputFirst) {
-        await store.apply(queueInput(store.view(), turnInputOnly(received)));
-        received = withoutTurnInput(received);
-        message = undefined;
-      }
-      turn = await prepareTurnInput(store, received, { consumedMessage: intake!.consumedMessage });
-      deliveries = deliveriesOf(input, received);
-      return {
-        hasDeliveries: deliveries !== undefined,
-        hasTurnMessages: turn.messages.length > 0,
-        type: "turn_input_prepared",
-      };
-    },
-    async open_turn() {
-      const failed = await openTurn(runtime, store, {
-        deliveries,
-        input: [...turn!.ephemeral, ...turn!.messages],
-        message,
-      });
-      if (failed !== undefined) stoppedResult = failed;
-      return { failed: failed !== undefined, type: "turn_opened" };
-    },
-    async join_deliveries() {
-      if (deliveries !== undefined) await store.apply(join(store.view(), { deliveries }));
-      return { failed: false, type: "turn_opened" };
-    },
-    async check_hook_failure() {
-      const failed = await failTurnForEffect(runtime, store);
-      if (failed !== undefined) stoppedResult = failed;
-      return { failed: failed !== undefined, type: "hook_checked" };
-    },
-    async apply_human_decisions() {
-      const stopped = await applyHumanDecisions(runtime, store, decided!);
-      if (stopped !== undefined) stoppedResult = stopped;
-      return { stopped: stopped !== undefined, type: "human_decisions_applied" };
-    },
-    async cancel_continuation(effect) {
-      await stopProgram(
-        runtime,
-        store,
-        requireCodeModeProgram(effect.callId, effect.continuationKind),
-      );
-      return { type: "continuation_cancelled" };
-    },
+  const runtimeWork = await settleRuntimeWork(runtime, store, input);
+  if (runtimeWork === undefined) return idle();
+  await store.apply(openDeferredApprovals(store.view()));
+  const intake = await admitHumanInput(runtime, store, runtimeWork.input, {
+    takeQueued: !runtimeWork.waited,
+  });
+  if (intake.kind === "stop") return intake.result;
+  let received = intake.input;
+  let message = intake.message;
+  const decided = await settleHumanInput(runtime, store, intake);
+  const settled = snapshot();
+  if (
+    queueTurnInputFirst(settled, {
+      approvedCount: decided.approved.length,
+      settledApprovals: decided.settledApprovals,
+    })
+  ) {
+    await store.apply(queueInput(store.view(), turnInputOnly(received)));
+    received = withoutTurnInput(received);
+    message = undefined;
+  }
+  const beforeTurn = snapshot(hasWakingTurnInput(received) || hasQueuedTurnInput(store.view()));
+  if (parksBeforeTurn(beforeTurn, decided.approved.length)) {
+    await store.apply(queueInput(store.view(), compactInput(received)));
+    return parkSession(runtime, store, earliestWakeAt(beforeTurn.continuations));
+  }
+  const turn = await prepareTurnInput(store, received, { consumedMessage: intake.consumedMessage });
+  const deliveries = deliveriesOf(input, received);
+  if (intake.opensTurn) {
+    const failed = await openTurn(runtime, store, {
+      deliveries,
+      input: [...turn.ephemeral, ...turn.messages],
+      message,
+    });
+    if (failed !== undefined) return failed;
+  } else {
+    if (deliveries !== undefined) await store.apply(join(store.view(), { deliveries }));
+    if (activeTurnIdOf(store.view().projection) === undefined) return idle();
+  }
+  const stopped =
+    (await failTurnForEffect(runtime, store)) ??
+    (await applyHumanDecisions(runtime, store, decided));
+  if (stopped !== undefined) return stopped;
+
+  const driverFor = (kind: string, callId: string) => {
+    const driver = runtime.config.continuations?.find((entry) => entry.kind === kind);
+    if (driver === undefined) throw new MissingContinuationDriverError(kind, callId);
+    return driver;
   };
-
-  const { terminal } = await runKernel(
-    initialKernelState(mode, snapshot()),
-    handlers,
-    snapshot,
-    observer,
-  );
-
-  switch (terminal.kind) {
-    case "clear_context": {
-      const delivery = controlDeliveryFor(store.view(), runtime.config.controlDelivery);
-      await store.apply(controlled(delivery, "clear", (cause) => clear(store.view(), { cause })));
-      return {
-        next: null,
-        session: writeTaskTable(
-          store.session(),
-          takeTaskResults(readTaskTable(store.session().state)).table,
-        ),
-      };
+  const step = { hasTurnMessages: turn.messages.length > 0, runtimeEndsTurn: runtimeWork.endsTurn };
+  let next = decideNext(snapshot(), step);
+  while (next.kind === "cancel_continuation") {
+    await driverFor(next.continuationKind, next.callId).cancel(runtime, store, next.callId);
+    next = decideNext(snapshot(), step);
+  }
+  const explicitTaskWake = consumeTaskWake(runtime, store);
+  const callWake = store.view().turn.next?.lastReason === "call";
+  const freshInput = turn.messages.length > 0 || intake.opensTurn;
+  const nextReason: "tasks" | "call" | "input" | undefined = explicitTaskWake
+    ? "tasks"
+    : callWake
+      ? "call"
+      : runtimeWork.waited
+        ? "tasks"
+        : freshInput
+          ? "input"
+          : undefined;
+  const invokeModel = (
+    appended?: Parameters<NonNullable<Parameters<typeof runNextStage>[2]["runModel"]>>[0],
+  ) =>
+    runModelStep(runtime, store, {
+      generation,
+      onResponse: (response) => handleStepResult(runtime, store, response),
+      turn:
+        appended === undefined
+          ? modelTurn
+          : { ...modelTurn, messages: [...modelTurn.messages, appended] },
+    });
+  const runNext = (
+    defaultAction: Parameters<typeof runNextStage>[2]["defaultAction"],
+    reason: "tasks" | "call" | "input" | "model",
+  ) =>
+    runNextStage(runtime, store, {
+      abortSignal: generation.signal,
+      defaultAction,
+      reason,
+      runModel: invokeModel,
+      settle: (settledTurn) => settleTurn(runtime, store, settledTurn),
+      clientContext: modelTurn.clientContext,
+      turnInput: modelTurn.messages,
+    });
+  let modelTurn = turn;
+  const requeue = () =>
+    store.apply(
+      queueInput(store.view(), turnInputOnly(received && { ...received, message: turn.message })),
+    );
+  switch (next.kind) {
+    case "resume_continuation": {
+      const driver = driverFor(next.continuationKind, next.callId);
+      if (next.requeueTurnInput) await requeue();
+      return await driver.resume(runtime, store, next.callId);
     }
-    case "compact_history":
-      return await compactHistory(runtime, store);
-    case "direct_reply":
-      return await replyDirectly(runtime, store, input!);
-    case "resume_continuation":
-      return await runProgramStep(
-        runtime,
-        store,
-        requireCodeModeProgram(terminal.callId, terminal.continuationKind),
-      );
     case "call_model": {
-      let modelTurn = turn!;
-      if (terminal.takeQueuedClientContext) {
-        const view = store.view();
-        const queued = readClientContext(view.turn.queued);
-        if (queued !== undefined) {
-          await store.apply(clearQueuedClientContext(view));
-          modelTurn = {
-            ...modelTurn,
-            clientContext:
-              modelTurn.clientContext === undefined
-                ? queued
-                : [...queued, ...modelTurn.clientContext],
-          };
-        }
+      const queued = next.takeQueuedClientContext
+        ? readClientContext(store.view().turn.queued)
+        : undefined;
+      if (queued !== undefined) {
+        await store.apply(clearQueuedClientContext(store.view()));
+        modelTurn = { ...turn, clientContext: [...queued, ...(turn.clientContext ?? [])] };
       }
-      return await runModelStep(runtime, store, {
-        generation,
-        onResponse: (response) => handleStepResult(runtime, store, response),
-        turn: modelTurn,
-      });
+      return nextReason === undefined
+        ? await invokeModel()
+        : await runNext(() => ({ model: true }), nextReason);
     }
     case "park":
-      if (terminal.queueTurnInputFirst) {
-        await store.apply(queueInput(store.view(), turnInputOnly(received)));
-        received = withoutTurnInput(received);
-      }
-      if (terminal.queueCompactInput) {
-        await store.apply(queueInput(store.view(), compactInput(received)));
-      }
-      return parkSession(runtime, store, terminal.wakeAt);
+      return parkSession(runtime, store, next.wakeAt);
     case "yield_queued":
-      await store.apply(
-        queueInput(
-          store.view(),
-          turnInputOnly(received && { ...received, message: turn?.message }),
-        ),
-      );
-      return { next: runtime.runStep, session: store.session() };
+      await requeue();
+      return { outcome: { kind: "continue" }, session: store.session() };
     case "hold":
-      return {
-        held: { kind: "tasks", taskIds: [...terminal.taskIds] },
-        next: null,
-        session: store.session(),
-      };
+      return await runNext(() => ({ wait: "tasks" }), nextReason ?? "model");
     case "settle_turn":
-      return await settleTurn(runtime, store, { stepOutput: null });
-    case "done":
-      return stoppedResult ?? { next: null, session: store.session() };
+      return await runNext(() => ({ settle: {} }), nextReason ?? "model");
   }
 }
 

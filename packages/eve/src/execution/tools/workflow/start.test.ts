@@ -1,16 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { startWorkflowToolRun } from "#execution/workflow-host/start-run.js";
+import { startWorkflowToolRun } from "#hosts/workflow/host/start-run.js";
 import { startFailureResult } from "./start.js";
 import type { WorkflowToolRunInput } from "./types.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
-import { startWorkflowOnCurrentDeployment } from "#execution/workflow-runtime.js";
-import { workflowToolRunWorkflowReference } from "#execution/workflow-references.js";
+import { startWorkflowOnCurrentDeployment } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
 
-vi.mock("#execution/workflow-runtime.js", () => ({
+vi.mock("#hosts/workflow/runtime/workflow-runtime.js", () => ({
   startWorkflowOnCurrentDeployment: vi.fn(),
 }));
-vi.mock("#execution/workflow-references.js", () => ({
+vi.mock("#hosts/workflow/runtime/workflow-references.js", () => ({
   workflowToolRunWorkflowReference: { workflowId: "workflow//eve//workflowToolRunWorkflow" },
 }));
 

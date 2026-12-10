@@ -1,4 +1,4 @@
-import type { LocalTrace, LocalTraceSpan } from "#tracing/local/trace-reader.js";
+import type { LocalTrace, LocalTraceSpan } from "#instrumentation/tracing/local/trace-reader.js";
 
 import type { ConversationItem } from "#cli/dev/tui/traces/trace-conversation.js";
 import {

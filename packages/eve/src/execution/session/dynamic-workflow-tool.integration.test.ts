@@ -8,20 +8,20 @@ import {
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents, filterEventsByType } from "#internal/testing/events.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
 import {
   returnAskAnswerBody,
   waitingForCleanupBody,
   returnAskAnswerWorkflow,
   waitingForCleanupWorkflow,
-} from "#internal/testing/workflow-tool-fixtures.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+} from "#testing/workflow-tool-fixtures.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineTool } from "#tools/definition.js";
 import { type DynamicToolEntry, defineDynamic } from "#tools/dynamic.js";
 import {
@@ -112,8 +112,7 @@ async function withDynamicRun(
   const continuationToken = `http:${name}`;
 
   await runtime.run(async () => {
-    const run = await startTestSession(
-      "in-process",
+    const run = await startInProcessTestSession(
       {
         kind: "initial",
         ownerDeploymentId: "dpl_inline",

@@ -88,7 +88,7 @@ deployment URL. All fixture deployments link to the same Vercel project id; the
 shared project's Preview env must provide those same model-provider
 credentials.
 
-Do not commit fixture trees under `packages/eve/test/fixtures/` — scenario app content is defined inline as `ScenarioAppDescriptor` objects under `packages/eve/src/internal/testing/scenario-apps/` (CI enforces this).
+Do not commit fixture trees under `packages/eve/test/fixtures/` — scenario app content is defined inline as `ScenarioAppDescriptor` objects under `packages/eve/src/testing/scenario-apps/` (CI enforces this).
 
 ### Testing packaged builds
 

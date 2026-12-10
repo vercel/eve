@@ -1,4 +1,4 @@
-import type { RuntimeActionRequest } from "#shared/action-types.js";
+import type { RuntimeActionRequest } from "#shared/runtime-action-types.js";
 import { isObject } from "#shared/guards.js";
 
 export function actionRequestName(action: RuntimeActionRequest): string {

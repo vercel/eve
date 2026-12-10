@@ -8,8 +8,8 @@ import {
 import {
   shouldCaptureInstrumentationContent,
   type InstrumentationContentContext,
-} from "#shared/instrumentation-content.js";
-import type { InstrumentationDecision } from "#shared/instrumentation-decision.js";
+} from "#shared/trace-policy.js";
+import type { InstrumentationDecision } from "#shared/trace-policy.js";
 import { resolveTracePolicyDecision } from "#shared/trace-policy.js";
 import { boundedPrincipalId } from "#compiled/@vercel/agent-runs/otel.js";
 

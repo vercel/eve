@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import { beforeAll, describe, it } from "vitest";
 
-import type { ScenarioAppDescriptor } from "../../src/internal/testing/scenario-app.js";
+import type { ScenarioAppDescriptor } from "../../src/testing/scenario-app.js";
 import {
   EVE_ROUTE_PORTABILITY_DESCRIPTOR,
   DISCORD_ROUTE_PORTABILITY_DESCRIPTOR,
@@ -15,8 +15,8 @@ import {
   TEAMS_ROUTE_PORTABILITY_DESCRIPTOR,
   TELEGRAM_ROUTE_PORTABILITY_DESCRIPTOR,
   TWILIO_ROUTE_PORTABILITY_DESCRIPTOR,
-} from "../../src/internal/testing/scenario-apps/index.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+} from "../../src/testing/scenario-apps/index.js";
+import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
 
 const runFile = promisify(execFile);
 const createScratchDirectory = useTemporaryDirectories();
@@ -178,7 +178,7 @@ export default defineMemory({
   },
   {
     descriptor: SLACK_ROUTE_PORTABILITY_DESCRIPTOR,
-    include: ["src/public/channels/slack/index.ts", "src/public/definitions/channel.ts"],
+    include: ["src/public/channels/slack/index.ts", "src/definitions/authoring/channel.ts"],
     name: "lets tsc typecheck a default-exported slackChannel without extra annotations",
     packageExports: {
       "./channels/slack": {
@@ -188,7 +188,7 @@ export default defineMemory({
   },
   {
     descriptor: DISCORD_ROUTE_PORTABILITY_DESCRIPTOR,
-    include: ["src/public/channels/discord/index.ts", "src/public/definitions/channel.ts"],
+    include: ["src/public/channels/discord/index.ts", "src/definitions/authoring/channel.ts"],
     name: "lets tsc typecheck a default-exported discordChannel without extra annotations",
     packageExports: {
       "./channels/discord": {
@@ -198,8 +198,8 @@ export default defineMemory({
   },
   {
     descriptor: GITHUB_ROUTE_PORTABILITY_DESCRIPTOR,
-    include: ["src/public/channels/github/index.ts", "src/public/definitions/channel.ts"],
-    name: "lets tsc typecheck a default-exported githubChannel without extra annotations",
+    include: ["src/public/channels/github/index.ts", "src/definitions/authoring/channel.ts"],
+    name: "lets tsc typecheck a default-exported githubChannel and callGitHubApi without extra annotations",
     packageExports: {
       "./channels/github": {
         types: "./dist/src/public/channels/github/index.d.ts",
@@ -208,7 +208,7 @@ export default defineMemory({
   },
   {
     descriptor: TWILIO_ROUTE_PORTABILITY_DESCRIPTOR,
-    include: ["src/public/channels/twilio/index.ts", "src/public/definitions/channel.ts"],
+    include: ["src/public/channels/twilio/index.ts", "src/definitions/authoring/channel.ts"],
     name: "lets tsc typecheck a default-exported twilioChannel without extra annotations",
     packageExports: {
       "./channels/twilio": {
@@ -218,7 +218,7 @@ export default defineMemory({
   },
   {
     descriptor: TEAMS_ROUTE_PORTABILITY_DESCRIPTOR,
-    include: ["src/public/channels/teams/index.ts", "src/public/definitions/channel.ts"],
+    include: ["src/public/channels/teams/index.ts", "src/definitions/authoring/channel.ts"],
     name: "lets tsc typecheck a default-exported teamsChannel without extra annotations",
     packageExports: {
       "./channels/teams": {
@@ -228,7 +228,7 @@ export default defineMemory({
   },
   {
     descriptor: TELEGRAM_ROUTE_PORTABILITY_DESCRIPTOR,
-    include: ["src/public/channels/telegram/index.ts", "src/public/definitions/channel.ts"],
+    include: ["src/public/channels/telegram/index.ts", "src/definitions/authoring/channel.ts"],
     name: "lets tsc typecheck a default-exported telegramChannel without extra annotations",
     packageExports: {
       "./channels/telegram": {

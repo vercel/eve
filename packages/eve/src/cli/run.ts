@@ -1,7 +1,7 @@
 import { Command, CommanderError, Option } from "#compiled/commander/index.js";
 import { registerBuildCommand, type BuildHost } from "#cli/commands/build.js";
 import { resolveApplicationRoot } from "#internal/application/paths.js";
-import { areSchedulesDisabled } from "#internal/schedules/disabled.js";
+import { areSchedulesDisabled } from "#schedules/internal/disabled.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { isCodingAgentLaunch } from "#cli/agent-detection.js";
 import type { CliApplicationContext } from "#cli/application-command.js";
@@ -21,7 +21,7 @@ import {
 import { waitForShutdownSignal } from "#cli/shutdown.js";
 import type { ProductionCliOptions } from "#cli/dev/command-options.js";
 import type { RunDevelopmentTuiInput } from "#cli/dev/tui/tui.js";
-import type { EvalCliOptions } from "#evals/cli/eval.js";
+import type { EvalCliOptions } from "#cli/commands/eval.js";
 import {
   parseAgentNamesOption,
   parsePortOption,
@@ -87,7 +87,7 @@ async function loadPrintApplicationInfo(): Promise<CliRuntimeDependencies["print
 }
 
 async function loadRunEvalCommand(): Promise<CliRuntimeDependencies["runEvalCommand"]> {
-  return (await import("#evals/cli/eval.js")).runEvalCommand;
+  return (await import("#cli/commands/eval.js")).runEvalCommand;
 }
 
 async function loadStartProductionHost(): Promise<CliRuntimeDependencies["startProductionHost"]> {

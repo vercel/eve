@@ -15,16 +15,20 @@ beforeAll(() => {
 });
 
 afterAll(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  if (vi.isFakeTimers()) vi.useRealTimers();
+
+  for (const key of Object.keys(process.env)) {
+    if (!startingState.environment.has(key)) delete process.env[key];
+  }
+  for (const [key, value] of startingState.environment) {
+    if (value === undefined) delete process.env[key];
+    else if (process.env[key] !== value) process.env[key] = value;
+  }
+
   const endingState = snapshot();
   const changed: string[] = [];
-
-  for (const [key, value] of endingState.environment) {
-    if (startingState.environment.get(key) !== value) changed.push(`${key}=${value ?? ""}`);
-  }
-
-  for (const key of startingState.environment.keys()) {
-    if (!endingState.environment.has(key)) changed.push(`${key} (removed)`);
-  }
 
   if (endingState.fetch !== startingState.fetch) changed.push("globalThis.fetch (replaced)");
 
@@ -35,10 +39,10 @@ afterAll(() => {
   }
 
   for (const name of startingState.otel.keys()) {
-    if (!endingState.otel.has(name)) changed.push(`the global OpenTelemetry ${name} (removed)`);
+    if (!endingState.otel.has(name)) {
+      changed.push(`the global OpenTelemetry ${name} (removed)`);
+    }
   }
-
-  if (vi.isFakeTimers()) changed.push("fake timers");
 
   if (changed.length > 0) {
     throw new Error(

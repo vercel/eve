@@ -2,7 +2,7 @@ import type { DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
 
 export const COMPILE_METADATA_KIND = "eve-compile-metadata";
 
-export const COMPILE_METADATA_VERSION = 6;
+export const COMPILE_METADATA_VERSION = 7;
 
 interface CompileArtifactDigest {
   path: string;
@@ -11,8 +11,7 @@ interface CompileArtifactDigest {
 
 export interface CompileMetadata {
   compile: {
-    manifest: CompileArtifactDigest;
-    moduleMap: CompileArtifactDigest;
+    agentEntry: CompileArtifactDigest;
   };
   discovery: {
     diagnostics: CompileArtifactDigest;

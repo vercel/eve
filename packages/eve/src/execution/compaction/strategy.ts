@@ -22,6 +22,10 @@ export interface StrategyRun extends Pick<
   CompactionContext,
   "abortSignal" | "fixedTokens" | "getSandbox" | "overflow" | "requested"
 > {
+  readonly defaultOptions?: {
+    readonly model?: import("#shared/agent-definition.js").PublicAgentStaticModelDefinition;
+    readonly threshold?: number;
+  };
   readonly estimateRatio: number;
   readonly summaryRatio: number;
   readonly model: Pick<CompactionContext["model"], "contextWindowTokens" | "maxOutputTokens">;
@@ -59,6 +63,7 @@ export async function compactionContext(
       tokens: input.tokens,
     },
     {
+      ...(run.defaultOptions !== undefined && { defaultOptions: run.defaultOptions }),
       estimateRatio: run.estimateRatio,
       ...(nativeCompaction !== undefined && { nativeCompaction }),
       recompacting: run.recompacting,
@@ -71,7 +76,7 @@ function cloneValue<T>(value: T): T {
   if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map(cloneValue) as T;
   if (value instanceof URL) return new URL(value.href) as T;
-  if (Buffer.isBuffer(value)) return Buffer.from(value) as T;
+  if (value instanceof Uint8Array) return Uint8Array.prototype.slice.call(value) as T;
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== Object.prototype && prototype !== null) return structuredClone(value);
   return Object.fromEntries(

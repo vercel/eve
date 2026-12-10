@@ -2,7 +2,7 @@ import { readdirSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { stripAnsi } from "#cli/ui/terminal-text.js";
+import { stripAnsi } from "#setup/cli/terminal-text.js";
 
 import {
   HANDOFF_SECTIONS,

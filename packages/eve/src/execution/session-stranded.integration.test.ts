@@ -5,7 +5,7 @@ import { createChannelAddress } from "#channel/channel-address.js";
 import { ScheduleDispatcher } from "#channel/schedule.js";
 import { createSession } from "#channel/session.js";
 import { handleConnectionCallbackRequest } from "#execution/connections/callback-route.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import { createSessionStreamResponse } from "#eve-channel/request.js";
 import type { Runtime } from "#channel/types.js";
 import {
@@ -13,8 +13,8 @@ import {
   EVE_TYPE_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
 } from "#execution/eve-workflow-attributes.js";
-import { workflowEntry } from "#execution/session/entry.js";
-import { signalSessionTimeoutStep } from "#execution/session/timeout-steps.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { signalSessionTimeoutStep } from "#hosts/workflow/session/timeout-steps.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,
@@ -23,30 +23,30 @@ import { readSessionEventStream, streamSessionEvents } from "#execution/session-
 import type { SessionEvent } from "#protocol/session-event.js";
 import { encodeLine } from "#protocol/session-events/envelope.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, handoffFollowUp } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { captureLogRecords } from "#testing/log-records.js";
 import {
   parkedAnchorWorkflow,
   sessionCommandInboxWorkflow,
-} from "#internal/testing/session-inbox-workflow.js";
-import { waitForParkedTurnStep } from "#internal/testing/session-test-helpers.js";
+} from "#testing/session-inbox-workflow.js";
+import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
 import {
   startSessionOwner,
   waitForHook,
   waitForHookOwner,
-} from "#internal/testing/workflow-test-helpers.js";
-import { currentTestWorld } from "#internal/testing/workflow-test-world.js";
-import { getRun, getWorld, start } from "#internal/workflow/runtime.js";
+} from "#testing/workflow-test-helpers.js";
+import { currentTestWorld } from "#testing/workflow-test-world.js";
+import { getRun, getWorld, start } from "#hosts/workflow/runtime/runtime.js";
 import { type SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { transcriptOf, type TranscriptData } from "#client/transcript.js";
-import { defaultEvents as defaultSlackEvents } from "#public/channels/slack/defaults.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
+import { defaultEvents as defaultSlackEvents } from "#channels/slack/defaults.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { sessions } from "#public/server/index.js";
-import { defineDynamic, defineInstructions } from "#public/definitions/instructions.js";
+import { defineDynamic, defineInstructions } from "#definitions/authoring/instructions.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 const PREVIOUS_EVE_VERSION = "0.0.1";

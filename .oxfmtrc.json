@@ -8,7 +8,7 @@
   ],
   "ignorePatterns": [
     "packages/eve/CHANGELOG.md",
-    "packages/eve/src/internal/testing/channel-conformance/MATRIX.md",
+    "packages/eve/src/testing/channel-conformance/MATRIX.md",
     "apps/docs/registry.json",
     "apps/frameworks/tanstack/src/routeTree.gen.ts",
     "packages/eve/src/setup/scaffold/create/web-template.ts",

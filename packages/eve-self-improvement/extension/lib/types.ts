@@ -407,18 +407,13 @@ export interface SelfImprovementOptions {
   /**
    * Host policy for who may start a cycle (`self-improvement__cycle`), read the ledger
    * (`status`), or inspect setup (`doctor`), in any conversation the host allows. Replaces the
-   * `owner` check. Decide from the verified `auth`, never from message text. The built-in app
-   * schedule is always allowed, and the work itself always runs with the configured service
-   * credentials, never the caller's. While other people's messages steer the caller's turn, these
+   * `owner` check. Decide from the verified `auth`, never from message text. The work itself
+   * always runs with the configured service credentials, never the caller's. While other people's messages steer the caller's turn, these
    * operations refuse without asking.
    */
   authorize?: (request: AccessRequest) => boolean | Promise<boolean>;
   models: { analyst: RoleModel; maintainer: RoleModel };
 
-  /** Standard five-field cron expression for the built-in schedule; defaults to "0 10 * * *". */
-  cron?: string;
-  /** Optional IANA timezone for the built-in schedule; defaults to UTC. */
-  timezone?: string;
   credentials?: { github?: () => Promise<string>; vercel?: () => Promise<string> };
 
   /** Private Blob by default; select Postgres explicitly with database or databaseUrl. */

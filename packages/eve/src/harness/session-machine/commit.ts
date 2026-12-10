@@ -13,6 +13,7 @@ import type {
 import type { SessionProjection } from "#protocol/session-projection.js";
 import { readHitlState, writeHitlState, type HitlStateChange } from "#harness/hitl/requests.js";
 import { readTurnState, writeTurnState, type TurnState } from "./state.js";
+import { batchContinuations } from "./suspended-steps.js";
 import type { SessionView } from "./view.js";
 
 declare const transitionBrand: unique symbol;
@@ -65,6 +66,8 @@ export function sessionView(
   state: SessionStateMap | undefined,
 ): SessionView {
   const hitl = readHitlState(state);
+  const turn = readTurnState(state);
+  const continuations = batchContinuations(turn.batches);
   return {
     projection,
     relayedRequestIds: new Set(hitl.relays.keys()),
@@ -74,7 +77,7 @@ export function sessionView(
       (challenge) =>
         projection.view.interactions[signInInteractionId(challenge)]?.status !== "settled",
     ),
-    turn: readTurnState(state),
+    turn: continuations.length > 0 ? { ...turn, continuations } : turn,
   };
 }
 

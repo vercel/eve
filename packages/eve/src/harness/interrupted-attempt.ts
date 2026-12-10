@@ -1,5 +1,5 @@
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
-import type { CallOutcome } from "#protocol/session-events/families/call.js";
+import type { CallOutcome } from "#protocol/session-events/families/call-types.js";
 import type { JsonValue } from "#shared/json.js";
 
 export interface InterruptedCall {

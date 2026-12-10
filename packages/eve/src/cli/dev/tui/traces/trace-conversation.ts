@@ -1,11 +1,14 @@
 import { formatCostUsd } from "#cli/commands/trace-detail.js";
 import { formatElapsed } from "#cli/format-elapsed.js";
-import { clipVisible, stripTerminalControls, visibleLength } from "#cli/ui/terminal-text.js";
-import type { LocalTrace, LocalTraceSpan } from "#tracing/local/trace-reader.js";
-import { compareLocalTraceSpans, isAgentTurnSpan } from "#tracing/local/trace-reader.js";
-import { agentTurnIdentity } from "#tracing/local/inspection.js";
-import { localTraceSpanCostUsd } from "#tracing/local/trace-summary.js";
-import { traceStringAttribute } from "#tracing/local/trace-operations.js";
+import { clipVisible, stripTerminalControls, visibleLength } from "#setup/cli/terminal-text.js";
+import type { LocalTrace, LocalTraceSpan } from "#instrumentation/tracing/local/trace-reader.js";
+import {
+  compareLocalTraceSpans,
+  isAgentTurnSpan,
+} from "#instrumentation/tracing/local/trace-reader.js";
+import { agentTurnIdentity } from "#instrumentation/tracing/local/inspection.js";
+import { localTraceSpanCostUsd } from "#instrumentation/tracing/local/trace-summary.js";
+import { traceStringAttribute } from "#instrumentation/tracing/local/trace-operations.js";
 
 import { formatCompactTokenCount } from "../stream-format.js";
 import type { Theme } from "../theme.js";

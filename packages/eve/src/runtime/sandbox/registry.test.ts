@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defineParentSandbox } from "#public/definitions/sandbox.js";
+import { defineParentSandbox } from "#definitions/authoring/sandbox.js";
 import { createRuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import type { ResolvedSandboxDefinition } from "#runtime/types.js";
 const parent: ResolvedSandboxDefinition = {

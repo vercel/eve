@@ -1,14 +1,14 @@
 import type { H3Event } from "nitro";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buildAgentGraph } from "#agent-graph/build.js";
-import type { AgentNodeSpec } from "#agent-graph/spec.js";
+import { buildAgentGraph } from "#compiler/build-agent-graph.js";
+import type { AgentNodeSpec } from "#compiler/agent-graph/spec.js";
 import { fromAgentGraph } from "#definitions/compiled-agent.js";
 import type { AgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
 import { dispatchChannelRequest } from "#internal/nitro/routes/channel-dispatch.js";
 import { EVE_INFO_ROUTE_PATH, EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
-import { localDev } from "#public/channels/auth.js";
-import { eveChannel } from "#public/channels/eve.js";
+import { localDev } from "#channels/auth.js";
+import { eveChannel } from "#channels/eve.js";
 import { disableTool } from "#tools/definition.js";
 
 const INFO_ROUTE_KEY = `GET ${EVE_INFO_ROUTE_PATH}`;

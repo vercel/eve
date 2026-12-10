@@ -19,7 +19,7 @@ export {
   type SandboxWriteFileOptions,
   type SandboxWriteFilesOptions,
   type SandboxWriteTextFileOptions,
-} from "#public/definitions/sandbox.js";
+} from "#definitions/authoring/sandbox.js";
 export { DefaultSandbox } from "#sandbox/providers/default.js";
 export type {
   DefaultSandboxEnvironmentOptions,

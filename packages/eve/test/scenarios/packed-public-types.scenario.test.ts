@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describe, it } from "vitest";
-import { runPnpmCommand } from "#internal/testing/run-pnpm-command.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { runPnpmCommand } from "#testing/run-pnpm-command.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const root = fileURLToPath(new URL("../../../..", import.meta.url));
 const temporary = useTemporaryDirectories();
@@ -273,7 +273,7 @@ describe("packed public declarations", () => {
           import { getRun } from "eve/workflow/api";
           const require = createRequire(import.meta.url);
           const eve = dirname(require.resolve("eve/package.json"));
-          const internal = (file) => import(pathToFileURL(join(eve, "dist/src/internal/workflow", file)));
+          const internal = (file) => import(pathToFileURL(join(eve, "dist/src/hosts/workflow/runtime", file)));
           assert.equal(createHook, (await internal("index.js")).createHook);
           assert.equal(getRun, (await internal("runtime.js")).getRun);
           for (const [subpath, name] of [

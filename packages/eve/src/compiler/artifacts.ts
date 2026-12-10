@@ -1,22 +1,22 @@
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join, relative, resolve } from "node:path";
+import { relative, resolve } from "node:path";
 
+import { createAgentEntrySource } from "#compiler/agent-entry.js";
 import {
   COMPILE_METADATA_KIND,
   COMPILE_METADATA_VERSION,
   type CompileMetadata,
 } from "#compiler/artifact-contract.js";
+import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
 import {
   projectDiscoverDiagnostic,
   summarizeCompilerDiagnostics,
   type CompilerDiagnostic,
 } from "#compiler/diagnostics.js";
-import { ROOT_COMPILED_AGENT_NODE_ID, type CompiledAgentManifest } from "#compiler/manifest.js";
+import type { HostBuildMetadata } from "#compiler/host-metadata.js";
 import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
-import { createCompiledModuleMapSource } from "#compiler/module-map.js";
-import { compileAgentManifestWithModuleGraph } from "#compiler/normalize-manifest.js";
 import { materializeWorkspaceResources } from "#compiler/workspace-resources.js";
 import type { DiscoverDiagnostic, DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
 import { normalizeLogicalPath } from "#discover/filesystem.js";
@@ -24,52 +24,22 @@ import type { AgentSourceManifest } from "#discover/manifest.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import {
+  resolveRuntimeCompilerArtifactPaths as resolveCompilerArtifactPaths,
+  type RuntimeCompilerArtifactPaths as CompilerArtifactPaths,
+} from "#runtime/loaders/bundled-artifacts.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 
 const COMPILER_DIAGNOSTICS_ARTIFACT_KIND = "eve-compiler-diagnostics";
 const COMPILER_DIAGNOSTICS_ARTIFACT_VERSION = 2;
 
-export interface CompilerArtifactPaths {
-  appRoot: string;
-  compiledManifestPath: string;
-  compileDirectoryPath: string;
-  compileMetadataPath: string;
-  diagnosticsPath: string;
-  discoveryManifestPath: string;
-  discoveryDirectoryPath: string;
-  modelMetadataPath: string;
-  moduleMapPath: string;
-  sandboxPreparedArtifactsPath: string;
-}
+export { resolveCompilerArtifactPaths, type CompilerArtifactPaths };
 
 export interface CompilerArtifactLocations {
   readonly publishedRoot: string;
   readonly writeRoot: string;
-}
-
-export const resolveCompilerArtifactPaths = (appRoot: string): CompilerArtifactPaths =>
-  resolveCompilerArtifactPathsAt(appRoot, join(resolve(appRoot), ".eve"));
-
-function resolveCompilerArtifactPathsAt(
-  appRoot: string,
-  artifactsRoot: string,
-): CompilerArtifactPaths {
-  const resolvedAppRoot = resolve(appRoot);
-  const resolvedRoot = resolve(artifactsRoot);
-  const discoveryDirectoryPath = join(resolvedRoot, "discovery");
-  const compileDirectoryPath = join(resolvedRoot, "compile");
-  return {
-    appRoot: resolvedAppRoot,
-    compileDirectoryPath,
-    compileMetadataPath: join(compileDirectoryPath, "compile-metadata.json"),
-    compiledManifestPath: join(compileDirectoryPath, "compiled-agent-manifest.json"),
-    diagnosticsPath: join(discoveryDirectoryPath, "diagnostics.json"),
-    discoveryDirectoryPath,
-    discoveryManifestPath: join(discoveryDirectoryPath, "agent-discovery-manifest.json"),
-    modelMetadataPath: join(compileDirectoryPath, "model-metadata.json"),
-    moduleMapPath: join(compileDirectoryPath, "module-map.mjs"),
-    sandboxPreparedArtifactsPath: join(compileDirectoryPath, "sandbox-prepared-artifacts.json"),
-  };
 }
 
 const sha256 = (content: string): string => createHash("sha256").update(content).digest("hex");
@@ -78,28 +48,22 @@ const relPath = (appRoot: string, target: string): string =>
   normalizeLogicalPath(relative(resolve(appRoot), target));
 
 export function createCompileMetadata(input: {
+  agentEntrySource: string;
   appRoot: string;
-  compiledManifestJson: string;
   diagnosticsArtifactJson: string;
   diagnosticsSummary: DiscoverDiagnosticsSummary;
   discoveryManifestJson: string;
-  moduleMapSource: string;
   paths: CompilerArtifactPaths;
 }): CompileMetadata {
   const generator = resolveInstalledPackageInfo();
-  const compiledManifestHash = sha256(input.compiledManifestJson);
+  const agentEntryHash = sha256(input.agentEntrySource);
   const discoveryManifestHash = sha256(input.discoveryManifestJson);
   const diagnosticsHash = sha256(input.diagnosticsArtifactJson);
-  const moduleMapHash = sha256(input.moduleMapSource);
   return {
     compile: {
-      manifest: {
-        path: relPath(input.appRoot, input.paths.compiledManifestPath),
-        sha256: compiledManifestHash,
-      },
-      moduleMap: {
-        path: relPath(input.appRoot, input.paths.moduleMapPath),
-        sha256: moduleMapHash,
+      agentEntry: {
+        path: relPath(input.appRoot, input.paths.agentEntryPath),
+        sha256: agentEntryHash,
       },
     },
     discovery: {
@@ -111,9 +75,7 @@ export function createCompileMetadata(input: {
         path: relPath(input.appRoot, input.paths.discoveryManifestPath),
         sha256: discoveryManifestHash,
       },
-      sourceGraphHash: sha256(
-        `${compiledManifestHash}:${discoveryManifestHash}:${diagnosticsHash}:${moduleMapHash}`,
-      ),
+      sourceGraphHash: sha256(`${agentEntryHash}:${discoveryManifestHash}:${diagnosticsHash}`),
       summary: input.diagnosticsSummary,
     },
     generator: { name: generator.name, version: generator.version },
@@ -131,21 +93,22 @@ export async function writeCompilerArtifacts(input: {
   manifest: AgentSourceManifest;
   writeToDisk?: boolean;
 }): Promise<{
-  compiledManifest: CompiledAgentManifest;
+  agentEntrySource: string;
   diagnosticsArtifact: {
     diagnostics: CompilerDiagnostic[];
     kind: typeof COMPILER_DIAGNOSTICS_ARTIFACT_KIND;
     summary: DiscoverDiagnosticsSummary;
     version: typeof COMPILER_DIAGNOSTICS_ARTIFACT_VERSION;
   };
+  graph: ResolvedAgentGraphBundle;
+  hostMetadata: HostBuildMetadata;
   metadata: CompileMetadata;
   modelMetadata: ModelMetadata;
   moduleGraph: AuthoredModuleGraph;
-  moduleMapSource: string;
   paths: CompilerArtifactPaths;
 }> {
-  const paths = resolveCompilerArtifactPathsAt(input.appRoot, input.artifactLocations.writeRoot);
-  const publishedPaths = resolveCompilerArtifactPathsAt(
+  const paths = resolveCompilerArtifactPaths(input.appRoot, input.artifactLocations.writeRoot);
+  const publishedPaths = resolveCompilerArtifactPaths(
     input.appRoot,
     input.artifactLocations.publishedRoot,
   );
@@ -165,25 +128,26 @@ export async function writeCompilerArtifacts(input: {
       sources: [{ nodeId: ROOT_COMPILED_AGENT_NODE_ID, sourcePath: paths.modelMetadataPath }],
     });
   }
-  const compiled = await compileAgentManifestWithModuleGraph(input.manifest, {
+  const built = await buildAgentGraphFromSource(input.manifest, {
     developmentExtensions: input.developmentExtensions,
     diagnostics,
     modelCatalog,
   });
-  const nodes = [compiled.manifest, ...compiled.manifest.subagents.map((s) => s.agent)];
+  const nodes = [...built.graph.nodesByNodeId.values()];
   const shouldMaterialize =
     input.writeToDisk !== false ||
     nodes.some(
       (n) =>
-        n.workspaceResourceRoot !== undefined ||
-        n.skills.some((s) => s.sourceKind === "skill-package"),
+        n.agent.workspaceResourceRoot.rootEntries.length > 0 ||
+        n.agent.skills.some((s) => s.sourceKind === "skill-package"),
     );
-  const compiledManifest = shouldMaterialize
+  const hostMetadata = shouldMaterialize
     ? await materializeWorkspaceResources({
         compileDirectoryPath: paths.compileDirectoryPath,
-        manifest: compiled.manifest,
+        graph: built.graph,
+        hostMetadata: built.hostMetadata,
       })
-    : compiled.manifest;
+    : built.hostMetadata;
   const modelMetadata = await modelCatalog.loadModelMetadata();
   const diagnosticsArtifact = {
     diagnostics: [...diagnostics],
@@ -191,20 +155,20 @@ export async function writeCompilerArtifacts(input: {
     summary: summarizeCompilerDiagnostics(diagnostics),
     version: COMPILER_DIAGNOSTICS_ARTIFACT_VERSION as typeof COMPILER_DIAGNOSTICS_ARTIFACT_VERSION,
   };
-  const compiledManifestJson = toJson(compiledManifest);
   const discoveryManifestJson = toJson(input.manifest);
   const diagnosticsArtifactJson = toJson(diagnosticsArtifact);
-  const moduleMapSource = createCompiledModuleMapSource({
-    manifest: compiledManifest,
-    moduleMapPath: publishedPaths.moduleMapPath,
+  const agentEntrySource = createAgentEntrySource({
+    agentEntryPath: publishedPaths.agentEntryPath,
+    data: "inline",
+    graph: built.graph,
+    hostMetadata,
   });
   const metadata = createCompileMetadata({
+    agentEntrySource,
     appRoot: input.appRoot,
-    compiledManifestJson,
     diagnosticsArtifactJson,
     diagnosticsSummary: diagnosticsArtifact.summary,
     discoveryManifestJson,
-    moduleMapSource,
     paths: publishedPaths,
   });
 
@@ -214,10 +178,9 @@ export async function writeCompilerArtifacts(input: {
       mkdir(paths.compileDirectoryPath, { recursive: true }),
     ]);
     await Promise.all([
-      writeFile(paths.compiledManifestPath, compiledManifestJson),
+      writeFile(paths.agentEntryPath, agentEntrySource),
       writeFile(paths.diagnosticsPath, diagnosticsArtifactJson),
       writeFile(paths.discoveryManifestPath, discoveryManifestJson),
-      writeFile(paths.moduleMapPath, moduleMapSource),
       writeFile(paths.compileMetadataPath, toJson(metadata)),
       writeFile(paths.modelMetadataPath, toJson(modelMetadata)),
       writeFile(
@@ -227,12 +190,13 @@ export async function writeCompilerArtifacts(input: {
     ]);
   }
   return {
-    compiledManifest,
+    agentEntrySource,
     diagnosticsArtifact,
+    graph: built.graph,
+    hostMetadata,
     metadata,
     modelMetadata,
-    moduleGraph: compiled.moduleGraph,
-    moduleMapSource,
+    moduleGraph: built.moduleGraph,
     paths,
   };
 }

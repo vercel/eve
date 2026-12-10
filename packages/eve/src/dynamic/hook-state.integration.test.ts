@@ -12,17 +12,17 @@ import {
   shutdownInstrumentationProviders,
 } from "#instrumentation/providers.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
-import { defineState } from "#public/definitions/state.js";
-import { otelIntegration } from "#tracing/eve/otel-declaration.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
+import { defineState } from "#definitions/authoring/state.js";
+import { otelIntegration } from "#instrumentation/tracing/eve/otel-declaration.js";
 import { defineTool } from "#tools/definition.js";
 
 type Choice = "first" | "second";
@@ -96,7 +96,7 @@ async function runTwoTurns(): Promise<readonly Choice[]> {
   const continuationToken = "http:hook-state";
 
   await runtime.run(async () => {
-    const run = await startTestSession("in-process", {
+    const run = await startInProcessTestSession({
       kind: "initial",
       ownerDeploymentId: "dpl_inline",
       input: { message: "Use the first model." },

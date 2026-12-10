@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
-import { packageProcessResult } from "#internal/testing/package-process.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
+import { packageProcessResult } from "#testing/package-process.js";
 import type { DetectedPackageManager } from "#setup/package-manager.js";
 
 import { runInstallVercelCliFlow, type InstallVercelCliDeps } from "./install-vercel-cli.js";
