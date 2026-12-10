@@ -93,7 +93,18 @@ export const freehandCompaction: CompactionStrategy = async (ctx, below) => {
   if (state.pendingTranscript !== null) {
     const edited = state.pendingTranscript;
     const tail = ctx.history.slice(Math.min(state.writtenHistoryLength, ctx.history.length));
-    const merged = [...edited, ...tail];
+    const merged = sanitizeHistoryMessages([...edited, ...tail]);
+    const pairingError = validateToolPairing(merged);
+    if (pairingError !== null || merged.length === 0) {
+      freehandState.update((current) => ({
+        ...current,
+        latestHistory: ctx.history,
+        pendingTranscript: null,
+        lastContextTokens: Math.round(ctx.tokens),
+        transcriptNotice: `[harness] transcript.json edit could not be merged (${pairingError ?? "empty history"}); kept previous context.`,
+      }));
+      return undefined;
+    }
     const estimatedTotal = ctx.estimate(merged) + ctx.fixedTokens;
     const windowLimit = ctx.model.contextWindowTokens;
     if (windowLimit !== undefined && estimatedTotal > windowLimit) {
@@ -141,6 +152,31 @@ export type TranscriptParseResult =
   | { readonly ok: true; readonly messages: readonly StoredHistoryMessage[] }
   | { readonly ok: false; readonly error: string };
 
+const VALID_USER_KINDS = new Set<string>([
+  "user",
+  "task.result",
+  "context.instruction",
+  "context.state",
+  "context.compaction",
+  "memory.load",
+  "execution.continuation",
+  "execution.retry",
+]);
+
+function normalizeUserKind(value: unknown): string {
+  return typeof value === "string" && VALID_USER_KINDS.has(value) ? value : "user";
+}
+
+function sanitizeHistoryMessages(
+  messages: readonly StoredHistoryMessage[],
+): readonly StoredHistoryMessage[] {
+  return messages.map((message) =>
+    message.role === "user"
+      ? ({ ...message, kind: normalizeUserKind(message.kind) } as StoredHistoryMessage)
+      : message,
+  );
+}
+
 export function parseAndValidateTranscript(raw: string): TranscriptParseResult {
   let parsed: unknown;
   try {
@@ -164,7 +200,7 @@ export function parseAndValidateTranscript(raw: string): TranscriptParseResult {
     const record = entry as Record<string, unknown>;
     const role = record.role;
     if (role === "user") {
-      const kind = typeof record.kind === "string" && record.kind.length > 0 ? record.kind : "user";
+      const kind = normalizeUserKind(record.kind);
       const content = normalizeUserContent(record.content, index);
       if (!content.ok) return content;
       normalized.push({

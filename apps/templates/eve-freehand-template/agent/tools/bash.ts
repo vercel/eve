@@ -131,6 +131,7 @@ export default defineTool({
       }
     } finally {
       clearTimeout(timer);
+      await Promise.resolve(proc.kill()).catch(() => undefined);
     }
 
     const [stdout, stderr] = await Promise.all([
