@@ -218,13 +218,17 @@ export async function bundleAuthoredModuleCode(
 
 export async function bundleAuthoredModuleForGeneration(
   modulePath: string,
-  options: AuthoredModuleLoadOptions & { readonly hostBundle?: GenerationHostBundle } = {},
+  options: AuthoredModuleLoadOptions & {
+    readonly hostBundle?: GenerationHostBundle;
+    readonly portable?: boolean;
+  } = {},
 ): Promise<string> {
   return await buildAuthoredModuleBundle(modulePath, options, {
     packageBoundaryPlugin: createGenerationPackageBoundaryPlugin({
       externalDependencies: normalizeExternalDependencies(options.externalDependencies),
       packageRoot: resolveAuthoredPackageRoot(modulePath),
       hostBundle: options.hostBundle,
+      portable: options.portable,
     }),
     plugins: [createAuthoredDirectiveGuardPlugin()],
     sourcemap: false,
@@ -316,18 +320,19 @@ export async function bundleAuthoredAgentEntryForGeneration(input: {
   readonly graph: ResolvedAgentGraphBundle;
   readonly hostBundle?: GenerationHostBundle;
   readonly hostMetadata: HostBuildMetadata;
+  readonly portable?: boolean;
   readonly resolveExternalPaths?: boolean;
 }): Promise<AuthoredAgentEntryBundle> {
   const packageRoot = resolveAuthoredPackageRoot(input.hostMetadata.agentRoot);
-  const programmaticLoaderImportSpecifier = resolvePackageSourceFilePath(
-    "src/internal/programmatic-source-loader.ts",
-  );
+  const programmaticLoaderImportSpecifier = input.portable
+    ? "eve/internal/programmatic-source-loader"
+    : resolvePackageSourceFilePath("src/internal/programmatic-source-loader.ts");
   const externalDependencies = normalizeExternalDependencies(
     input.hostMetadata.externalDependencies,
   );
   const agentEntrySource = createAgentEntrySource({
     agentEntryPath: input.agentEntryPath,
-    data: input.data ?? "inline",
+    data: input.portable ? "portable" : (input.data ?? "inline"),
     graph: input.graph,
     hostMetadata: input.hostMetadata,
     programmaticLoaderImportSpecifier,
@@ -348,6 +353,7 @@ export async function bundleAuthoredAgentEntryForGeneration(input: {
           externalDependencies,
           packageRoot,
           extensionSpecifiers: new Set(extensionMounts.map((mount) => mount.specifier)),
+          portable: input.portable,
           resolveExternalPaths: input.resolveExternalPaths,
           hostBundle: input.hostBundle,
         }),

@@ -26,6 +26,7 @@ export async function prepareAuthoredRuntimeModules(input: {
   readonly appRoot: string;
   readonly graph: ResolvedAgentGraphBundle;
   readonly hostMetadata: HostBuildMetadata;
+  readonly portable?: boolean;
 }): Promise<PreparedAuthoredRuntimeModules> {
   const hostBundle = {
     tracedDependencies: collectHostTracedDependencies(input.hostMetadata),
@@ -39,11 +40,16 @@ export async function prepareAuthoredRuntimeModules(input: {
       graph: input.graph,
       hostBundle,
       hostMetadata: input.hostMetadata,
+      portable: input.portable,
     });
   const layout = resolveInstrumentationLayout({ agentRoot: input.hostMetadata.agentRoot });
   const externalDependencies = input.hostMetadata.externalDependencies;
   const bundleInstrumentationModule = async (sourcePath: string): Promise<string> =>
-    await bundleAuthoredModuleForGeneration(sourcePath, { externalDependencies, hostBundle });
+    await bundleAuthoredModuleForGeneration(sourcePath, {
+      externalDependencies,
+      hostBundle,
+      portable: input.portable,
+    });
   const moduleCodeBySlot = Object.fromEntries(
     await mapConcurrent(Object.entries(layout.modulePathsBySlot), async ([slot, sourcePath]) => [
       slot,

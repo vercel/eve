@@ -1,6 +1,10 @@
 import { join, resolve } from "node:path";
 
 import type { CompileMetadata } from "#compiler/artifact-contract.js";
+import {
+  assertBundleFormatVersion,
+  IncompatibleBundleFormatError,
+} from "#compiler/bundle-format.js";
 import type { BundledAgentEntry, HostBuildMetadata } from "#compiler/host-metadata.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
@@ -11,6 +15,7 @@ import {
   setRuntimeSessionCompiledArtifacts,
   withRuntimeSession,
 } from "#runtime/sessions/runtime-session.js";
+import { resolveAppRootPaths } from "#shared/portable-app-root.js";
 import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 
 export interface RuntimeCompilerArtifactPaths {
@@ -108,11 +113,24 @@ export async function loadBundledAgentEntry(input: {
       const mod = (await (input.importAgentEntry?.(agentEntryPath) ??
         import(createFileImportSpecifier(agentEntryPath)))) as {
         agentEntry?: unknown;
+        agentEntryData?: unknown;
+        bundleFormatVersion?: number;
+        createAgentEntry?: (data: unknown) => unknown;
         default?: unknown;
       };
+      assertBundleFormatVersion(mod.bundleFormatVersion, agentEntryPath);
+      if (mod.bundleFormatVersion !== undefined && typeof mod.createAgentEntry === "function") {
+        return assertBundledAgentEntry(
+          mod.createAgentEntry(
+            resolveAppRootPaths(mod.agentEntryData, input.compiledArtifactsSource.appRoot),
+          ),
+          agentEntryPath,
+        );
+      }
       return assertBundledAgentEntry(mod.agentEntry ?? mod.default, agentEntryPath);
     } catch (error) {
-      if (error instanceof LoadAgentEntryError) throw error;
+      if (error instanceof LoadAgentEntryError || error instanceof IncompatibleBundleFormatError)
+        throw error;
       throw new LoadAgentEntryError(errorText(error), agentEntryPath);
     }
   }
