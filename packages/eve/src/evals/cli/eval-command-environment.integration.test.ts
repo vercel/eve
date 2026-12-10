@@ -323,7 +323,7 @@ describe("eve eval environment loading", () => {
     };
 
     process.env.EVE_DEV_SHELL_ONLY = "from-shell";
-    process.chdir(fixtureRoot);
+    process.chdir(resolvedFixtureRoot);
     mockedEvalDependencies.discoverAndImportEvals.mockResolvedValue([evaluation]);
     mockedEvalDependencies.discoverEvalConfig.mockResolvedValue(TEST_CONFIG);
     mockedEvalDependencies.resolveEvalTargetHandle.mockImplementation(async () => {
