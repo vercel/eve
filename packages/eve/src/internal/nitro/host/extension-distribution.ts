@@ -1,7 +1,7 @@
 import { cp, mkdir, readdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
-import { EXTENSION_COMPATIBILITY_MANIFEST_FILENAME } from "#compiler/extension-compatibility.js";
+import { EXTENSION_COMPATIBILITY_MANIFEST_FILENAME } from "#shared/extension-compatibility.js";
 import {
   isAuthoredTestPath,
   SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS,
@@ -215,16 +215,12 @@ async function createDistributionEntries(input: {
 
   const barrelRoot = join(input.transactionRoot, "barrels");
   entries.push(
-    await stageRuntimeBarrel({
+    await stageExtensionEntryBarrel({
       barrelPath: join(barrelRoot, "index.mjs"),
+      declarationPath: join(input.sourceRoot, input.declarationModule.logicalPath),
       name: "index",
-      reexports: [
-        { name: "default", path: join(input.sourceRoot, input.declarationModule.logicalPath) },
-        {
-          name: input.shortName,
-          path: join(input.sourceRoot, input.declarationModule.logicalPath),
-        },
-      ],
+      outputPrefix,
+      shortName: input.shortName,
     }),
     await stageRuntimeBarrel({
       barrelPath: join(barrelRoot, "tools.mjs"),
@@ -236,6 +232,33 @@ async function createDistributionEntries(input: {
     }),
   );
   return entries;
+}
+
+async function stageExtensionEntryBarrel(input: {
+  readonly barrelPath: string;
+  readonly declarationPath: string;
+  readonly name: string;
+  readonly outputPrefix: string;
+  readonly shortName: string;
+}): Promise<ExtensionDistributionGraphEntry> {
+  await mkdir(dirname(input.barrelPath), { recursive: true });
+  const specifier = relativeImport(dirname(input.barrelPath), input.declarationPath);
+  const lines = [
+    `import _ext from ${JSON.stringify(specifier)};`,
+    `const _extUrl = typeof import.meta.url === "string" ? new URL(${JSON.stringify(`./${input.outputPrefix}`)}, import.meta.url) : undefined;`,
+    `const _extRoot = _extUrl?.protocol === "file:" ? decodeURIComponent(_extUrl.pathname).replace(/^\\/([A-Za-z]:\\/)/, "$1") : undefined;`,
+    `if (_extRoot !== undefined && (typeof _ext === "function" || (typeof _ext === "object" && _ext !== null))) {`,
+    `  Object.defineProperty(_ext, Symbol.for("eve.extension-source-root"), {`,
+    `    configurable: true,`,
+    `    enumerable: false,`,
+    `    value: _extRoot,`,
+    `  });`,
+    `}`,
+    `export default _ext;`,
+    `export { _ext as ${input.shortName} };`,
+  ];
+  await writeFile(input.barrelPath, `${lines.join("\n")}\n`, "utf8");
+  return { name: input.name, path: input.barrelPath };
 }
 
 async function stageRuntimeBarrel(input: {

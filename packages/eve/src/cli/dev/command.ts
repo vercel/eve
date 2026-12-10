@@ -6,7 +6,6 @@ import { FORCED_EXIT_BACKSTOP_MS, installShutdownSignal } from "#cli/shutdown.js
 import { startCliLiveRow } from "#cli/ui/live-row.js";
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
 import type { EveCliSetupStepEvent, EveCliTelemetry } from "#cli/telemetry/index.js";
-import { noDevelopmentExtensions } from "#compiler/development-extensions.js";
 import type { DevelopmentServer, DevelopmentServerOptions } from "#internal/nitro/host/types.js";
 
 import { createDevBootProgressReporter } from "./boot-progress.js";
@@ -15,7 +14,6 @@ import {
   EVE_INIT_QUEUED_INPUT_ENV,
   type DevelopmentCliOptions,
 } from "./command-options.js";
-import { runInteractiveDevelopmentUi } from "./run-interactive-ui.js";
 import type { DevelopmentTuiStartup } from "./tui/startup.js";
 import type { StartupOnboardingResult } from "./tui/startup-onboarding.js";
 import type { RunDevelopmentTuiInput } from "./tui/tui.js";
@@ -92,6 +90,14 @@ async function runOnboardingWhileServerStarts(input: {
 
 function hasInteractiveTerminal(): boolean {
   return Boolean(process.stdin.isTTY && process.stdout.isTTY);
+}
+
+function parseSessionIdOption(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    throw new InvalidArgumentError("Expected a non-empty session ID.");
+  }
+  return trimmed;
 }
 
 function addTerminalDisplayOptions(command: Command): Command {
@@ -181,6 +187,7 @@ export function registerRemoteCommands(input: {
       )
       .option("--name <name>", "Title shown in the terminal UI")
       .option("--input <text>", "Pre-fill the prompt input")
+      .option("--session <id>", "Attach to an existing session ID", parseSessionIdOption)
       .option("--print", "Send a prompt, print the final assistant text, and exit"),
   ).action(
     async (
@@ -192,6 +199,11 @@ export function registerRemoteCommands(input: {
         if (options.input !== undefined) {
           throw new InvalidArgumentError(
             "--input pre-fills the terminal UI and cannot be used with --print.",
+          );
+        }
+        if (options.session !== undefined) {
+          throw new InvalidArgumentError(
+            "--session attaches the terminal UI and cannot be used with --print.",
           );
         }
         if (prompt === undefined || prompt.trim().length === 0) {
@@ -233,6 +245,7 @@ export function registerRemoteCommands(input: {
       logger.log("");
       const lifecycle = installShutdownSignal({ exitAfterMs: FORCED_EXIT_BACKSTOP_MS });
       try {
+        const { runInteractiveDevelopmentUi } = await import("./run-interactive-ui.js");
         await runInteractiveDevelopmentUi({
           applicationRoot: applicationContext.root,
           lifecycle,
@@ -266,7 +279,6 @@ export function registerDevelopmentCommand(input: {
       .option("--host <host>", "Host interface to bind")
       .option("--port <port>", "Port to listen on (defaults to $PORT, then 2000)", parsePortOption)
       .option("--no-ui", "Start the server without an interactive UI")
-      .option("--resume", "Attempt recovery of retained runs from previous local dev invocations")
       .option("--no-default-extensions", "Do not mount default development extensions")
       .option("--name <name>", "Title shown in the terminal UI (defaults to the app folder name)")
       .option("--input <text>", "Pre-fill the prompt input")
@@ -287,7 +299,7 @@ export function registerDevelopmentCommand(input: {
       throw new InvalidArgumentError("--input requires the interactive UI.");
     }
     const buildProgress =
-      mode === "tui" && options.onboarded !== true
+      mode === "tui" && options.onboarded !== true && runtime.runDevelopmentTui !== undefined
         ? startCliLiveRow(logger, { elapsed: true })
         : undefined;
     const onBootProgress = createDevBootProgressReporter(buildProgress);
@@ -337,12 +349,13 @@ export function registerDevelopmentCommand(input: {
         options.port === undefined &&
         options.host === undefined &&
         options.url === undefined;
+      const developmentExtensions =
+        options.defaultExtensions === false
+          ? (await import("#compiler/development-extensions.js")).noDevelopmentExtensions()
+          : undefined;
       server = startHost(applicationContext.root, {
-        ...(options.defaultExtensions === false
-          ? { developmentExtensions: noDevelopmentExtensions() }
-          : {}),
+        ...(developmentExtensions !== undefined && { developmentExtensions }),
         ...(useInProcessSession && { interactiveClient: true }),
-        resume: options.resume,
         existing: mode === "tui" ? "attach-if-unconfigured" : "reject",
         host: options.host,
         onBootProgress,
@@ -456,11 +469,20 @@ export function registerDevelopmentCommand(input: {
         useInProcessSession && handle.kind === "started" && "createSession" in server
           ? (server as import("./in-process-dev.js").InProcessDevelopmentServer)
           : undefined;
+      if (inProcessServer?.ready !== undefined) {
+        startSettled = false;
+        void inProcessServer.ready
+          .finally(() => {
+            startSettled = true;
+          })
+          .catch(() => undefined);
+      }
       await waitForUiOrServer({
         handle,
         lifecycle,
         server,
-        runUi: async () =>
+        runUi: async () => {
+          const { runInteractiveDevelopmentUi } = await import("./run-interactive-ui.js");
           await runInteractiveDevelopmentUi({
             applicationRoot: applicationContext.root,
             lifecycle,
@@ -473,14 +495,17 @@ export function registerDevelopmentCommand(input: {
               appRoot: handle.appRoot,
               ...(inProcessServer !== undefined && {
                 createSession: () => inProcessServer.createSession(),
-                initialAgentInfo: inProcessServer.initialAgentInfo,
                 readAgentInfo: () => inProcessServer.readAgentInfo(),
+                ...(inProcessServer.ready !== undefined && {
+                  ready: inProcessServer.ready,
+                }),
               }),
               serverUrl: handle.url,
             },
             startup: tuiStartup,
             startupOnboarding,
-          }),
+          });
+        },
       });
     } finally {
       buildProgress?.stop();
@@ -488,8 +513,8 @@ export function registerDevelopmentCommand(input: {
         tuiStartup = await tuiStartupPromise?.catch(() => undefined);
         await tuiStartup?.shutdown();
       }
-      await closeServer();
       const interruptedStartup = lifecycle.signal.aborted && !startSettled;
+      await closeServer();
       const stopSignal = interruptedStartup
         ? await Promise.race([lifecycle.stopped, Promise.resolve(undefined)])
         : undefined;

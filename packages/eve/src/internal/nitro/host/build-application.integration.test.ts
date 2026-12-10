@@ -4,14 +4,14 @@ import { join } from "node:path";
 import type { Nitro } from "nitro/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { BUILD_DEPLOYMENT_ID_PLACEHOLDER } from "./build-deployment-id.js";
 import {
   APPLICATION_BUILD_PROFILE_SCHEMA_VERSION,
   type ApplicationBuildProfile,
-} from "#internal/application/build-profile.js";
-import type { ApplicationBuildWorkspace } from "#internal/application/build-workspace.js";
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+} from "#internal/nitro/host/build-profile.js";
+import type { ApplicationBuildWorkspace } from "#internal/nitro/host/build-workspace.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import type { HostSpec } from "./host-spec.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import { EVE_PUBLIC_ROUTE_PREFIX_ENV } from "#shared/public-route-prefix.js";
@@ -129,7 +129,7 @@ vi.mock("./vercel-build-prewarm.js", () => ({
   runVercelBuildPrewarm: runVercelBuildPrewarmMock,
 }));
 
-vi.mock("#execution/sandbox/prewarm.js", () => ({
+vi.mock("#runtime/sandbox/prewarm.js", () => ({
   prewarmAppSandboxes: prewarmAppSandboxesMock,
 }));
 
@@ -138,7 +138,7 @@ const DEPLOYABLE_BUILD_OPTIONS = { skipSandboxPrewarm: false } as const;
 
 async function createPreparedHost(appRoot: string): Promise<PreparedApplicationHost> {
   const agentRoot = join(appRoot, "agent");
-  const { manifest } = await compileFromMemory({
+  const { graph, hostMetadata } = await compileFromMemory({
     agentRoot,
     appRoot,
     model: "openai/gpt-5.4",
@@ -147,7 +147,10 @@ async function createPreparedHost(appRoot: string): Promise<PreparedApplicationH
   return {
     appRoot,
     compileResult: {
-      manifest,
+      diagnostics: [],
+      graph,
+      hostMetadata,
+      metadata: {} as never,
       paths: {
         compileDirectoryPath: join(
           appRoot,
@@ -158,13 +161,13 @@ async function createPreparedHost(appRoot: string): Promise<PreparedApplicationH
           ".eve",
           "compile",
         ),
-      },
+      } as never,
       project: {
         agentRoot,
         appRoot,
         layout: "nested" as const,
       },
-    } as PreparedApplicationHost["compileResult"],
+    },
     compiledArtifacts: {
       bootstrapPath: join(appRoot, ".eve", "compile", "compiled-artifacts-bootstrap.mjs"),
       workflowWorldPluginPath: join(
@@ -235,7 +238,6 @@ describe("buildApplication", () => {
     expect(createHostNitroMock).toHaveBeenCalledTimes(1);
     expect(createHostNitroMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        development: false,
         locations: expect.objectContaining({
           appRoot,
           buildDir: expect.stringContaining(join(appRoot, ".eve", "builds")),
@@ -840,33 +842,23 @@ describe("buildApplication", () => {
     vi.stubEnv("VERCEL", "1");
     const appRoot = await createScratchDirectory("eve-build-application-unreachable-route-");
     const agentRoot = join(appRoot, "agent");
-    const { defineChannel, POST } = await import("#public/definitions/channel.js");
+    const { defineChannel, POST } = await import("#definitions/authoring/channel.js");
     const { eveChannel } = await import("#eve-channel/index.js");
-    const { none } = await import("#public/channels/auth.js");
-    const { manifest } = await compileFromMemory({
+    const { none } = await import("#channels/auth.js");
+    const { graph, hostMetadata } = await compileFromMemory({
       agentRoot,
       appRoot,
       model: "openai/gpt-5.4",
-      modules: [
-        {
-          logicalPath: "channels/eve.ts",
-          loadNamespace: async () => ({
-            default: eveChannel({ auth: none() }),
-          }),
-        },
-        {
-          logicalPath: "channels/custom.ts",
-          loadNamespace: async () => ({
-            default: defineChannel({
-              routes: [
-                POST("/outside/wake", async () => new Response()),
-                POST("/eve/v1/inside/wake", async () => new Response()),
-                POST("/inside/wake", async () => new Response()),
-              ],
-            }),
-          }),
-        },
-      ],
+      channels: {
+        eve: eveChannel({ auth: none() }),
+        custom: defineChannel({
+          routes: [
+            POST("/outside/wake", async () => new Response()),
+            POST("/eve/v1/inside/wake", async () => new Response()),
+            POST("/inside/wake", async () => new Response()),
+          ],
+        }),
+      },
       name: "scenario-test-agent",
     });
 
@@ -876,7 +868,7 @@ describe("buildApplication", () => {
         const prepared = await createPreparedHost(workspace.appRoot);
         return {
           ...prepared,
-          compileResult: { ...prepared.compileResult, manifest },
+          compileResult: { ...prepared.compileResult, graph, hostMetadata },
         };
       },
     );

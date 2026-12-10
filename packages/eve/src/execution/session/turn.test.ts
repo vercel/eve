@@ -1,6 +1,6 @@
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { TurnPause } from "#execution/session/pending-turn-state.js";
-import { createTestSessionState } from "#internal/testing/session-state.js";
+import { createTestSessionState } from "#testing/session-state.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { SessionView } from "#harness/session-machine/view.js";
@@ -10,8 +10,8 @@ import { SessionExecution, type SessionTurnHost } from "#execution/session/turn.
 import { sleep } from "#compiled/@workflow/core/index.js";
 import { createTurnControl } from "#execution/session/turn-control.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
-import { cancelTasksStep } from "#execution/tasks/steps.js";
-import { turnStep } from "#execution/workflow-host/turn-step.js";
+import { cancelTasksStep } from "#hosts/workflow/tasks/steps.js";
+import { turnStep } from "#hosts/workflow/host/turn-step.js";
 import { publishSessionEvents, type Entered } from "#execution/publish-session-events.js";
 import type {
   DeliverHookPayload,
@@ -19,8 +19,8 @@ import type {
   SessionCapabilities,
   TurnCaller,
 } from "#channel/types.js";
-import { dispatchCoordinationStep } from "#execution/workflow-host/dispatch-step.js";
-import { routeDeliverToChildren } from "#execution/route-child-delivery.js";
+import { dispatchCoordinationStep } from "#hosts/workflow/host/dispatch-step.js";
+import { ingestDelivery } from "#execution/session/ingest-delivery.js";
 import {
   type SessionStateValues,
   type WithSessionStateDelta,
@@ -28,7 +28,8 @@ import {
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import type { DurableStepResult, TurnStepInput } from "#execution/session/turn-step-types.js";
 import type { CoordinationDispatchResult } from "#execution/coordination-dispatch-shared.js";
-import type { RoutedDeliverResult } from "#execution/proxied-deliver-step.js";
+import type { IngestDecision } from "#execution/session/ingest-delivery.js";
+import type { PublishedSessionEvents } from "#execution/publish-session-events.js";
 import {
   createTask,
   readTaskTable,
@@ -38,10 +39,10 @@ import {
   writeTaskTable,
   type TaskTable,
 } from "#execution/tasks/table.js";
-import { registerWorkflowToolRun } from "#harness/workflow-tool-runs.js";
-import { startTaskToolCallsStep } from "#execution/session/task-tool-tracing-step.js";
-import { interruptWorkflowToolRun } from "#execution/tools/workflow/interrupt.js";
-import { applyRunMessagesStep } from "#execution/tools/workflow/apply-run-messages-step.js";
+import { registerWorkflowToolRun } from "#execution/core/workflow-tool-runs.js";
+import { startTaskToolCallsStep } from "#hosts/workflow/session/task-tool-tracing-step.js";
+import { interruptWorkflowToolRun } from "#hosts/workflow/tools/interrupt.js";
+import { applyRunMessagesStep } from "#hosts/workflow/tools/apply-run-messages-step.js";
 import type {
   WorkflowToolRunMessage,
   WorkflowToolRunRef,
@@ -60,10 +61,10 @@ vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
   getWorkflowMetadata: () => ({ url: "https://parent.example" }),
   sleep: () => new Promise<never>(() => {}),
 }));
-vi.mock("#execution/workflow-host/dispatch-step.js", () => ({
+vi.mock("#hosts/workflow/host/dispatch-step.js", () => ({
   dispatchCoordinationStep: vi.fn(),
 }));
-vi.mock("#execution/coordination-dispatch-step.js", () => ({
+vi.mock("#hosts/workflow/runtime/coordination-dispatch-step.js", () => ({
   publishDispatchedCallsStep: vi.fn(),
 }));
 
@@ -96,37 +97,37 @@ vi.mock("#execution/publish-session-events.js", async (importOriginal) => {
     ),
   };
 });
-vi.mock("#execution/workflow-host/turn-step.js", () => ({
+vi.mock("#hosts/workflow/host/turn-step.js", () => ({
   turnStep: vi.fn(),
 }));
-vi.mock("#execution/tasks/steps.js", async (importOriginal) => ({
+vi.mock("#hosts/workflow/tasks/steps.js", async (importOriginal) => ({
   ...(await importOriginal()),
   cancelTasksStep: vi.fn(async () => ({ stateDelta: {} })),
 }));
-vi.mock("#execution/route-child-delivery.js", () => ({
-  routeDeliverToChildren: vi.fn(),
+vi.mock("#execution/session/ingest-delivery.js", () => ({
+  ingestDelivery: vi.fn(),
 }));
-vi.mock("#execution/tools/workflow/interrupt.js", () => ({
+vi.mock("#hosts/workflow/tools/interrupt.js", () => ({
   interruptWorkflowToolRun: vi.fn(),
 }));
-vi.mock("#execution/session/task-tool-tracing-step.js", () => ({
+vi.mock("#hosts/workflow/session/task-tool-tracing-step.js", () => ({
   startTaskToolCallsStep: vi.fn(async () => Date.now()),
 }));
-vi.mock("#execution/tools/workflow/apply-run-messages-step.js", async (importOriginal) => {
+vi.mock("#hosts/workflow/tools/apply-run-messages-step.js", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("#execution/tools/workflow/apply-run-messages-step.js")>();
+    await importOriginal<typeof import("#hosts/workflow/tools/apply-run-messages-step.js")>();
   return { ...actual, applyRunMessagesStep: vi.fn(actual.applyRunMessagesStep) };
 });
 
 beforeEach(() => {
   vi.mocked(applyRunMessagesStep).mockReset();
   vi.mocked(cancelTasksStep).mockClear();
-  vi.mocked(routeDeliverToChildren)
+  vi.mocked(ingestDelivery)
     .mockReset()
     .mockImplementation(
       routeWork(async ({ delivery, serializedContext, sessionState }) => ({
-        kind: "continue",
-        remainder: delivery,
+        kind: "queue",
+        delivery: delivery,
         serializedContext,
         sessionState,
       })),
@@ -155,7 +156,10 @@ function dispatchWork(
     pending: { executing: [], refused: [], started: [] },
   }));
 }
-const routeWork = stepWork<Parameters<typeof routeDeliverToChildren>[0], RoutedDeliverResult>;
+const routeWork = stepWork<
+  Parameters<typeof ingestDelivery>[0],
+  IngestDecision & PublishedSessionEvents
+>;
 
 describe("SessionExecution checkpoints", () => {
   it("carries an applied handover to only the next existing turn step", async () => {
@@ -800,6 +804,67 @@ describe("SessionExecution checkpoints", () => {
     expect(queue.takeNext(undefined)).toMatchObject({ delivery: followUp, kind: "turn" });
   });
 
+  it("keeps the superseded-task note on a follow-up that a cancelled turn never took", async () => {
+    const sessionState = stateWithBlockingRun();
+    const queue = new SessionInputQueue([]);
+    const note = "Subagent task deploy (task-1) was stopped.";
+    const followUp: DeliverHookPayload = {
+      kind: "deliver",
+      payloads: [{ message: "Skip the deploy and say hello." }],
+    };
+    let interrupt: ((payload: SessionInboxPayload) => void) | undefined;
+    const inbox: SessionInbox = {
+      claimedTokens: [],
+      ownerRunId: () => "run_owner",
+      takeLeading: () => [],
+      claimSessionHook: vi.fn(),
+      claimSessionHooks: vi.fn(),
+      drain: vi.fn().mockReturnValueOnce([followUp]).mockReturnValue([]),
+      hasPending: vi.fn(() => false),
+      whenPending: () => new Promise<void>(() => {}),
+      next: vi.fn(() => new Promise<never>(() => {})),
+      onDelivery: vi.fn(() => () => {}),
+      onInterrupt: vi.fn((handler) => {
+        interrupt = handler;
+        return () => {};
+      }),
+      restore: vi.fn(),
+    };
+    vi.mocked(ingestDelivery).mockImplementation(
+      routeWork(async ({ delivery, serializedContext, sessionState: current }) => {
+        interrupt?.({ deliveryId: "cancel-delivery", kind: "cancel" });
+        return { context: note, delivery, kind: "steer", serializedContext, sessionState: current };
+      }),
+    );
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementation(
+        turnStepWork(async () => ({
+          action: "paused",
+          ...callsPause({ callIds: ["hold-call"] }),
+          serializedContext: {},
+          sessionState,
+        })),
+      );
+    vi.mocked(dispatchCoordinationStep).mockImplementation(
+      dispatchWork(async () => ({ results: [], serializedContext: {}, sessionState })),
+    );
+    const execution = createExecution({ inbox, queue, sessionState });
+
+    await expect(
+      execution.runTurn({
+        delivery: { kind: "deliver", payloads: [{ message: "Delegate Alice's deploy" }] },
+      }),
+    ).resolves.toMatchObject({ cancelled: true, kind: "park" });
+
+    expect(ingestDelivery).toHaveBeenCalledWith(expect.objectContaining({ delivery: followUp }));
+    expect(queue.takeNext(undefined)).toMatchObject({
+      context: [note],
+      delivery: followUp,
+      kind: "turn",
+    });
+  });
+
   it("applies steering accepted during a blocking action before its result continues the turn", async () => {
     const sessionState = state("");
     const steering: DeliverHookPayload = {
@@ -917,6 +982,16 @@ describe("SessionExecution checkpoints", () => {
   it.each([
     { capabilities: undefined, holds: false, serializedContext: {} },
     { capabilities: { requestInput: true }, holds: true, serializedContext: {} },
+    {
+      capabilities: { requestInput: true },
+      holds: true,
+      serializedContext: { "eve.scheduleId": "daily-summary" },
+    },
+    {
+      capabilities: { requestInput: true },
+      holds: false,
+      serializedContext: { "eve.scheduleId": "workflows", "eve.scheduleInstance": "daily-summary" },
+    },
     {
       capabilities: undefined,
       holds: true,
@@ -1126,10 +1201,9 @@ describe("SessionExecution checkpoints", () => {
         sessionState,
       })),
     );
-    vi.mocked(routeDeliverToChildren).mockImplementation(
+    vi.mocked(ingestDelivery).mockImplementation(
       routeWork(async () => ({
-        kind: "continue",
-        remainder: undefined,
+        kind: "consumed",
         serializedContext: {},
         sessionState: { ...sessionState, hasProxyInputRequests: false },
       })),
@@ -1145,9 +1219,7 @@ describe("SessionExecution checkpoints", () => {
       kind: "park",
     });
 
-    expect(routeDeliverToChildren).toHaveBeenCalledWith(
-      expect.objectContaining({ delivery: answer }),
-    );
+    expect(ingestDelivery).toHaveBeenCalledWith(expect.objectContaining({ delivery: answer }));
     expect(queue.pendingCount).toBe(0);
   });
 
@@ -1213,12 +1285,12 @@ describe("SessionExecution checkpoints", () => {
         })),
       );
     const order: string[] = [];
-    vi.mocked(routeDeliverToChildren).mockImplementation(
+    vi.mocked(ingestDelivery).mockImplementation(
       routeWork(async (input) => {
         order.push("route");
         return {
-          kind: "continue",
-          remainder: correction,
+          kind: "queue",
+          delivery: correction,
           serializedContext: input.serializedContext,
           sessionState: input.sessionState,
         };
@@ -1240,7 +1312,7 @@ describe("SessionExecution checkpoints", () => {
       kind: "park",
     });
 
-    expect(routeDeliverToChildren).toHaveBeenCalledWith(
+    expect(ingestDelivery).toHaveBeenCalledWith(
       expect.objectContaining({ delivery: answerAndCorrection }),
     );
     expect(interruptWorkflowToolRun).toHaveBeenCalledWith({

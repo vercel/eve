@@ -1,22 +1,21 @@
 // @linux-only: Connect event watches (subscription logic)
 import { createHash } from "node:crypto";
-import * as workflowRuntime from "#execution/workflow-runtime.js";
-import { installWorkflowHost } from "#execution/workflow-host/host.js";
-import { eventTracing } from "#internal/testing/event-tracing.js";
+import * as workflowRuntime from "#hosts/workflow/runtime/workflow-runtime.js";
+import { installWorkflowHost } from "#hosts/workflow/host/host.js";
+import { eventTracing } from "#testing/event-tracing.js";
 import { parseJsonValue } from "#shared/json.js";
 import { serializeInputSchema } from "#tools/schema.js";
 import { trace } from "@opentelemetry/api";
-import { ConnectionRegistryImpl } from "#runtime/connections/registry.js";
-import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
-import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
+import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
-import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#channel/principal-identity.js";
+import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#shared/principal-identity.js";
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { requireCompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import {
@@ -24,7 +23,7 @@ import {
   EVENT_STOP_ACTION,
   EVENT_SUBSCRIBE_ACTION,
 } from "#runtime/subscriptions/actions.js";
-import { startSubscriptionOwner } from "#runtime/subscriptions/owner.js";
+import { startSubscriptionOwner } from "#hosts/workflow/subscriptions/owner.js";
 import type {
   ConnectionBinding,
   OpenedSubscription,
@@ -35,8 +34,8 @@ import {
   dispatchSubscriptionStep,
   fanOutEventStep,
   openSubscriptionStep,
-} from "#runtime/subscriptions/steps.js";
-import { isMcpAuthRequiredError } from "#runtime/connections/mcp-client.js";
+} from "#hosts/workflow/subscriptions/steps.js";
+import { isMcpAuthRequiredError } from "#connections/runtime/mcp-client.js";
 import { listToolMetadata } from "#execution/catalog/connection-auth.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type {
@@ -67,8 +66,8 @@ vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
   getWorkflowMetadata: () => ({ workflowRunId: workflowRunId.current }),
   getWritable: () => new WritableStream(),
 }));
-vi.mock("#internal/workflow/runtime.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("#internal/workflow/runtime.js")>();
+vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("#hosts/workflow/runtime/runtime.js")>();
   return {
     ...actual,
     resumeHook: async (token: string, message: unknown) => {
@@ -89,8 +88,8 @@ vi.mock("#internal/workflow/runtime.js", async (importOriginal) => {
   };
 });
 vi.mock("#compiled/@ai-sdk/mcp/index.js", () => ({ createMCPClient: createClient }));
-vi.mock("#runtime/subscriptions/owner.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("#runtime/subscriptions/owner.js")>();
+vi.mock("#hosts/workflow/subscriptions/owner.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("#hosts/workflow/subscriptions/owner.js")>();
   return {
     ...actual,
     startSubscriptionOwner: vi.fn(async (binding: ConnectionBinding, bundle: unknown) => {
@@ -118,7 +117,7 @@ vi.mock("#runtime/subscriptions/owner.js", async (importOriginal) => {
 vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
   getCompiledRuntimeAgentBundle: loadBundle,
 }));
-vi.mock("#execution/terminal-session-completion-step.js", () => ({
+vi.mock("#hosts/workflow/runtime/terminal-session-completion-step.js", () => ({
   emitTerminalSessionCompletionStep: vi.fn(),
 }));
 installWorkflowHost();
@@ -195,23 +194,17 @@ beforeEach(async () => {
       },
     },
   };
-  const { manifest, moduleMap } = await compileFromMemory({
+  const { graph } = await compileFromMemory({
     model: "openai/gpt-5.4",
-    modules: [
-      {
-        logicalPath: "connections/issues.ts",
-        loadNamespace: async () => ({
-          default: defineMcpClientConnection({
-            url: connection.url,
-            description: connection.description,
-            auth: connection.authorization,
-            experimental: { events: { onEvent: callback, onGap: gap, onTerminated: terminated } },
-          }),
-        }),
-      },
-    ],
+    connections: {
+      issues: defineMcpClientConnection({
+        url: connection.url,
+        description: connection.description,
+        auth: connection.authorization,
+        experimental: { events: { onEvent: callback, onGap: gap, onTerminated: terminated } },
+      }),
+    },
   });
-  const graph = await resolveRuntimeAgentGraph({ manifest, moduleMap });
   const root = graph.root;
   connection = root.agent.connections[0]!;
   const bundle: CompiledRuntimeAgentBundle = {
@@ -219,7 +212,6 @@ beforeEach(async () => {
     compiledArtifactsSource: { kind: "disk", appRoot: "/virtual/events" },
     graph,
     modelMetadata: undefined as never,
-    moduleMap,
     resolvedAgent: root.agent,
     subagentRegistry: root.subagentRegistry,
     toolRegistry: root.toolRegistry,
@@ -643,6 +635,27 @@ it.each(["user", "app"] as const)(
   },
 );
 
+it.each([
+  { listingTimeoutMs: undefined, timeout: 15_000 },
+  { listingTimeoutMs: 60_000, timeout: 60_000 },
+])(
+  "requests each event catalog page with the connection's listingTimeoutMs: $listingTimeoutMs",
+  async ({ listingTimeoutMs, timeout }) => {
+    const list = vi.fn(async () => ({ events: [] }));
+    createClient.mockResolvedValue({ close: vi.fn(), experimental_events: { list } });
+    actions = new ConnectionEventActions(
+      { ...connection, listingTimeoutMs },
+      connection.experimental_events!,
+      async () => ({}),
+    );
+    await contextStorage.run(ctx, () => actions.getEvents());
+    expect(list).toHaveBeenCalledExactlyOnceWith({
+      params: { cursor: undefined },
+      options: { timeout },
+    });
+  },
+);
+
 it("rejects invalid event arguments before subscription and fixes destination/identity outside model input", async () => {
   await contextStorage.run(ctx, async () => {
     await expect(
@@ -948,6 +961,25 @@ it.each([
   },
 );
 
+it("keeps cleanup pending without calling Connect when the connection is removed", async () => {
+  const { id } = await watch();
+  const { binding, opened } = handlers.get(id)!;
+  const bundle = requireCompiledBundle(ctx);
+  loadBundle.mockResolvedValueOnce({
+    ...bundle,
+    resolvedAgent: { ...bundle.resolvedAgent, connections: [] },
+  });
+
+  await expect(
+    closeSubscriptionStep({
+      serializedContext: handlerContext(binding, bundle),
+      binding,
+      opened: opened!,
+    }),
+  ).resolves.toBe("pending");
+  expect(adapter.unsubscribe).not.toHaveBeenCalled();
+});
+
 it("records a gap before dispatch and keeps the subscription available for later events", async () => {
   await watch();
   initial = { ...initial, serializedContext: serializeContext(ctx) };
@@ -1041,7 +1073,7 @@ it("links callback sends to the callback span through durable channel delivery m
   await watch();
   initial = { ...initial, serializedContext: serializeContext(ctx) };
   const runtime = workflowRuntime.createWorkflowRuntime({
-    compiledArtifactsSource: requireCompiledBundle(ctx).compiledArtifactsSource,
+    compiledArtifactsSource: requireCompiledBundle(ctx).compiledArtifactsSource!,
   });
   const send = vi.fn().mockResolvedValue({ status: "accepted" });
   vi.spyOn(workflowRuntime, "createWorkflowRuntime").mockReturnValue({

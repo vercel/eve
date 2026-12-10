@@ -170,6 +170,22 @@ interface ConnectionPresentation extends Omit<Presentation, "badge">, Connection
 }
 
 const channelPresentations: Record<string, ChannelPresentation> = {
+  "assistant-ui": {
+    logo: "assistant-ui",
+    docsHref: "https://www.assistant-ui.com/docs/runtimes/eve/quickstart",
+    keywords: ["chat", "ui", "react", "components", "shadcn", "frontend", "hitl", "generative ui"],
+    install: `Create an assistant-ui app with the eve template:
+
+\`\`\`bash
+npx create-assistant-ui@latest -t eve my-app
+\`\`\`
+
+For an existing app, follow the maintained [assistant-ui eve quickstart](https://www.assistant-ui.com/docs/runtimes/eve/quickstart). It owns the required eve agent, Next.js integration, UI components, and CSS setup.`,
+    quickStart: `The template configures the eve agent, mounts \`withEve(withAui(...))\` in \`next.config.ts\`, and creates the assistant-ui runtime page. For an existing app, use the [assistant-ui eve quickstart](https://www.assistant-ui.com/docs/runtimes/eve/quickstart) before adding the runtime page so the eve server, UI components, and required styles are in place.`,
+    configure: `The adapter uses eve's native HTTP channel and its existing session routes; it does not add a server channel or its own authentication. Configure the eve channel to authenticate browser users before production. The default eve policy rejects production browser traffic until you replace it with your application's auth policy.
+
+If the app uses connections that can request authorization, mount the \`authorization\` data-part renderer described in the [assistant-ui eve runtime docs](https://www.assistant-ui.com/docs/runtimes/eve/overview#connector-authorization). The standard thread leaves unmatched authorization parts unrendered, so users cannot complete connector sign-in without it.`,
+  },
   slack: {
     logo: "slack",
     docsHref: "/docs/channels/slack",
@@ -240,7 +256,7 @@ export default discordChannel({
     logo: "teams",
     docsHref: "/docs/channels/teams",
     keywords: ["chat", "messaging", "bot", "microsoft"],
-    install: `Add this channel from eve's registry. This writes \`agent/channels/teams.ts\`:
+    install: `Add Teams from eve's registry. The guided setup runs the [Vercel Connect](https://vercel.com/docs/connect) CLI and writes \`agent/channels/teams.ts\`:
 
 \`\`\`bash
 eve add channel/teams
@@ -249,16 +265,14 @@ eve add channel/teams
 
 \`\`\`ts
 // agent/channels/teams.ts
+import { connectTeamsCredentials } from "@vercel/connect/eve";
 import { teamsChannel } from "eve/channels/teams";
 
 export default teamsChannel({
-  credentials: {
-    appId: () => process.env.TEAMS_APP_ID!,
-    appPassword: () => process.env.TEAMS_APP_PASSWORD!,
-  },
+  credentials: connectTeamsCredentials("microsoft-teams/my-agent"),
 });
 \`\`\``,
-    configure: `Register an Azure Bot, configure the messaging endpoint to eve's route (\`/eve/v1/teams\`), and supply the app ID and password via environment variables. See the [Teams channel docs](/docs/channels/teams) for the full provisioning checklist.`,
+    configure: `Vercel Connect creates and installs a managed Microsoft Teams app, including administrator consent, and routes verified activities to the route eve serves (\`/eve/v1/teams\`). To register an Azure Bot yourself instead, see the [Teams channel docs](/docs/channels/teams) for self-managed credentials.`,
   },
   telegram: {
     logo: "telegram",
@@ -1330,6 +1344,82 @@ For an agent added with \`withEve\`, the schedule name includes the agent's name
 
 **Existing labelled mail is not imported on first setup.** The first successful \`watch()\` initializes the cursor at registration time. Send a new message from another account and apply the handoff label after initialization. Later watch renewals preserve the existing cursor. See the [Gmail adapter setup guide](https://chat-sdk.dev/adapters/official/gmail#setup) for Google Cloud, Pub/Sub, OAuth scopes, and watch-renewal requirements.`,
   },
+  "chat-sdk-inkbox": {
+    logo: "inkbox",
+    docsHref: "/docs/channels/chat-sdk",
+    badge: "Provider official",
+    keywords: [
+      "chat sdk",
+      "inkbox",
+      "email",
+      "sms",
+      "mms",
+      "imessage",
+      "slack",
+      "voice",
+      "a2a",
+      "multichannel",
+    ],
+    install: `Add this Chat SDK channel from eve's registry. This writes \`agent/channels/inkbox.ts\` and installs Chat SDK and its adapter dependencies:
+
+\`\`\`bash
+eve add channel/chat-sdk-inkbox
+\`\`\``,
+    quickStart: `Create \`agent/channels/inkbox.ts\`:
+
+\`\`\`ts
+// agent/channels/inkbox.ts
+import { createInkboxAdapter } from "@inkbox/chat-sdk-adapter";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import type { Message, Thread } from "chat";
+import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
+
+export const inkbox = createInkboxAdapter({
+  apiKey: process.env.INKBOX_API_KEY!,
+  agentHandle: process.env.INKBOX_AGENT_HANDLE!,
+  signingSecret: process.env.INKBOX_SIGNING_SECRET!,
+  // Ignore Slack bot messages to avoid reply loops, and ignore A2A by default
+  // because A2A replies require explicit task-bound inkbox.send() handlers.
+  onMessage: (message) =>
+    message.route.channel !== "a2a" &&
+    !(message.route.channel === "slack" && message.isBot === true),
+});
+
+export const { bot, channel, send } = chatSdkChannel({
+  userName: "My Agent",
+  adapters: { inkbox },
+  state: createMemoryState(),
+  // Hand every message to eve, even mid-reply, so eve can steer the running turn.
+  concurrency: "concurrent",
+  // Email and phone messages can't be edited after they're sent, so send each reply whole.
+  streaming: false,
+});
+
+async function handleMessage(thread: Thread, message: Message) {
+  await thread.subscribe();
+  // Unresolved call observations have no messaging destination; record them without replying.
+  if (inkbox.decodeThreadId(thread.id).channel === "voice") {
+    await thread.setState({ lastCall: { id: message.id, text: message.text } });
+    return;
+  }
+  await send(messageContentOf(message), { thread });
+}
+
+bot.onNewMention(handleMessage);
+bot.onSubscribedMessage(handleMessage);
+
+export default channel;
+\`\`\`
+
+See the [Inkbox Chat SDK adapter README](https://github.com/inkbox-ai/inkbox/tree/main/adapters/chat-sdk) and [Inkbox eve example](https://github.com/inkbox-ai/inkbox/tree/main/examples/eve-agent) for supported events, voice-note transcription recovery, and A2A task handling.`,
+    configure: `Create an identity-scoped API key in the [Inkbox Console](https://inkbox.ai/console) matching \`INKBOX_AGENT_HANDLE\`, create an identity webhook subscription pointing to \`POST /eve/v1/inkbox\`, and set \`INKBOX_API_KEY\`, \`INKBOX_AGENT_HANDLE\`, and \`INKBOX_SIGNING_SECRET\`. Organization-wide API keys are rejected by the adapter. Incoming webhooks are verified against \`INKBOX_SIGNING_SECRET\` using HMAC-SHA256 signatures (\`x-inkbox-signature\`, \`x-inkbox-timestamp\` within a 5-minute window, and \`x-inkbox-request-id\`).
+
+**Conversation state:** The starter uses \`@chat-adapter/state-memory\` for local development. In production or multi-worker deployments, replace it with \`@chat-adapter/state-redis\` and \`REDIS_URL\` so Chat SDK subscriptions, voice-note transcription state, and persistent email retry keys survive restarts; eve owns durable agent execution and session history.
+
+**Voice follow-up:** Completed-call transcripts (\`call.ended\`) route into the caller's existing direct SMS or iMessage conversation on the call's originating channel so replies go out as text — this channel does not stream audio during a call. Calls without an unambiguous existing conversation remain \`voice\` observations stored in \`lastCall\` without triggering a reply.
+
+**A2A:** A2A threads are scoped to \`contextId\` and require explicit task-bound replies via \`inkbox.send(thread.id, text, { a2aTaskId, a2aIntent })\` because \`thread.post()\` carries no task ID. The starter ignores \`a2a\` in \`onMessage\` so generic replies do not fail; see Inkbox's [eve example](https://github.com/inkbox-ai/inkbox/tree/main/examples/eve-agent) for custom \`events\` handlers that bind tasks per turn. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve session dispatch, state, streaming, and human-in-the-loop behavior.`,
+  },
 };
 const baseExtensionPresentations: Record<string, ExtensionPresentation> = {
   blitzreels: {
@@ -2270,14 +2360,14 @@ eve add extension/code
   "self-improvement": {
     logo: "eve",
     docsHref: "/docs/extensions/self-improvement",
-    keywords: ["Agent Runs", "GitHub", "nightly", "telemetry", "evaluations"],
+    keywords: ["Agent Runs", "GitHub", "on-demand", "telemetry", "evaluations"],
     install: `Add Self-Improvement to an eve 1.1 or later project deployed on Vercel:
 
 \`\`\`bash
 eve add extension/self-improvement
 \`\`\``,
     quickStart: `Replace the example project, repository, owner, and models in \`agent/extensions/self-improvement.ts\`. Follow the [setup guide](/docs/extensions/self-improvement) to configure the telemetry policy, private Vercel Blob storage, and credentials before deploying.`,
-    configure: `The schedule uses UTC. Proposal mode is the default: the extension proposes tested GitHub pull requests without shipping changes. After deploying, use \`self-improvement__doctor\` to check setup and \`self-improvement__status\` to inspect the outcome of the first scheduled run.`,
+    configure: `The extension has no built-in schedule. Proposal mode is the default: the extension proposes tested GitHub pull requests without shipping changes. After deploying, use \`self-improvement__doctor\` to check setup, ask the agent for a first run, and use \`self-improvement__status\` to inspect its outcome. Ask the agent to schedule recurring runs if you want them.`,
   },
   "agent-browser": {
     logo: "agent-browser",
@@ -2412,6 +2502,42 @@ const connectionPresentations: Record<string, ConnectionPresentation> = {
     },
     configureNote:
       "Browser Use runs tasks in managed cloud browsers. Add approval gates or tool filters before allowing unattended browser actions.",
+  },
+  dataforseo: {
+    logo: "dataforseo",
+    docsHref: "https://docs.dataforseo.com/v3/",
+    keywords: ["mcp", "seo", "serp", "keywords", "backlinks", "search", "rankings", "analytics"],
+    authModes: [],
+    quickStart: `Create \`agent/connections/dataforseo.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/dataforseo.ts
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.dataforseo.com/v3/mcp",
+  description:
+    "DataForSEO: run SEO, keyword, and SERP data lookups through DataForSEO's MCP server.",
+  headers: () => {
+    const login = process.env.DATAFORSEO_USERNAME!;
+    const password = process.env.DATAFORSEO_PASSWORD!;
+    const token = Buffer.from(\`\${login}:\${password}\`).toString("base64");
+    return {
+      Authorization: \`Basic \${token}\`,
+    };
+  },
+});
+\`\`\`
+
+Keep both credentials in server-side environment variables. eve builds the HTTP Basic \`Authorization\` header at request time and does not expose credentials to the model.`,
+    configure: `Find your API login and password in the [DataForSEO dashboard](https://app.dataforseo.com/api-access), then set them as server-side environment variables:
+
+\`\`\`bash
+DATAFORSEO_USERNAME=your_login
+DATAFORSEO_PASSWORD=your_password
+\`\`\`
+
+DataForSEO bills per API call. Add an \`approval\` callback or narrow \`tools\` before allowing unattended queries. See the [DataForSEO API docs](https://docs.dataforseo.com/v3/) and [Connections docs](/docs/connections).`,
   },
   waydock: {
     logo: "waydock",
@@ -2799,6 +2925,44 @@ The allowlist limits the connection to Context7's two read-only documentation to
     keywords: ["mcp", "treasury", "cash", "payments", "accounting", "oauth", "connect"],
     authModes: ["user"],
   },
+  exa: {
+    logo: "exa",
+    docsHref: "https://docs.exa.ai/reference/exa-mcp",
+    keywords: ["mcp", "web search", "search", "web fetch", "crawl", "research", "oauth", "connect"],
+    authModes: ["user"],
+    connectors: { user: { uid: "exa/exa", service: "exa", name: "exa" } },
+    quickStart: `Create \`agent/connections/exa.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/exa.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa",
+  description: "Exa: search the web and fetch page content through Exa's hosted MCP server.",
+  auth: connect("exa"),
+
+  // For a single-account Exa API key, replace the auth line above with:
+  // headers: () => ({ "x-api-key": process.env.EXA_API_KEY! }),
+
+  tools: { allow: ["web_search_exa", "web_fetch_exa"] },
+});
+\`\`\`
+
+The URL query and tool allowlist pin the connection to Exa's two read-only search and fetch tools (\`web_search_exa\` and \`web_fetch_exa\`), keeping usage-based tools such as \`agent_run\` out of the default surface.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create exa --name exa --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Exa account. For a single-account setup without Vercel Connect, replace \`auth: connect("exa")\` with \`headers: () => ({ "x-api-key": process.env.EXA_API_KEY! })\` using an API key from the [Exa dashboard](https://dashboard.exa.ai/api-keys).
+
+**Overlap with \`web_search\`:** Models running through Vercel AI Gateway already have built-in Exa-backed web search via \`tool/web_search\`. This connection is mainly useful for direct-provider agents; on a Gateway agent, adding both exposes two search tools. Add \`approval: always()\` if you want user confirmation before billed Exa queries. See the [Exa MCP docs](https://docs.exa.ai/reference/exa-mcp) and [Connections docs](/docs/connections).`,
+  },
   firecrawl: {
     logo: "firecrawl",
     docsHref: "https://docs.firecrawl.dev/mcp-server",
@@ -2833,6 +2997,110 @@ Keep the API key in a server-side environment variable. eve sends it directly to
     docsHref: "/docs/connections/mcp",
     keywords: ["mcp", "models", "datasets", "spaces", "gradio", "ai", "oauth", "connect"],
     authModes: ["user"],
+  },
+  inkbox: {
+    logo: "inkbox",
+    docsHref: "https://inkbox.ai/docs/integrations/vercel-eve",
+    keywords: [
+      "mcp",
+      "email",
+      "phone",
+      "sms",
+      "imessage",
+      "whatsapp",
+      "slack",
+      "voice",
+      "calls",
+      "contacts",
+      "notes",
+      "a2a",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { uid: "inkbox/inkbox", service: "inkbox", name: "inkbox" } },
+    quickStart: `Create \`agent/connections/inkbox.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/inkbox.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const NO_APPROVAL_TOOLS = new Set([
+  // Read-only
+  "inkbox_identity_get",
+  "inkbox_channel_status_get",
+  "inkbox_hosted_agent_config_get",
+  "inkbox_emails_list",
+  "inkbox_email_get",
+  "inkbox_email_attachment_get",
+  "inkbox_conversations_list",
+  "inkbox_conversation_get",
+  "inkbox_calls_list",
+  "inkbox_call_get",
+  "inkbox_call_settings_get",
+  "inkbox_contacts_list",
+  "inkbox_contact_get",
+  "inkbox_contact_memories_list",
+  "inkbox_contact_correspondence_list",
+  "inkbox_contact_rules_list",
+  "inkbox_phone_contact_rule_preflight",
+  "inkbox_notes_list",
+  "inkbox_note_get",
+  "inkbox_sms_onboarding_get",
+  "inkbox_sms_consent_get",
+  "inkbox_imessage_onboarding_get",
+  "inkbox_whatsapp_onboarding_get",
+  "inkbox_slack_connections_list",
+  "inkbox_slack_channels_list",
+  "inkbox_slack_conversation_members_list",
+  "inkbox_slack_messages_search",
+  "inkbox_slack_message_get",
+  "inkbox_slack_users_list",
+  "inkbox_slack_user_get",
+  "inkbox_slack_file_get",
+  "inkbox_a2a_agents_list",
+  "inkbox_a2a_tasks_list",
+  "inkbox_a2a_task_get",
+  // The agent's own bookkeeping
+  "inkbox_conversation_mark_read",
+  "inkbox_email_flags_update",
+  "inkbox_thread_folder_update",
+  "inkbox_media_stage",
+  "inkbox_email_attachment_upload",
+  "inkbox_note_create",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://inkbox.ai/mcp/vercel",
+  description:
+    "Inkbox: the agent's own email inbox, phone number, SMS, iMessage, WhatsApp, calls, contacts, and notes.",
+  auth: connect("inkbox"),
+
+  // For a single identity with an Inkbox API key, replace the auth line above with:
+  // headers: () => ({ "X-API-Key": process.env.INKBOX_API_KEY! }),
+
+  approval: ({ toolName }) =>
+    NO_APPROVAL_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Read-only tools and internal bookkeeping run without an approval prompt. Outbound sends, calls, reactions, deletes, identity or contact changes, and any tool added to the server later require user approval by default.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create inkbox --name inkbox --connection-method mcp
+vercel env pull
+\`\`\`
+
+Each user authorizes an Inkbox organization and identity in their browser with scope \`inkbox.full_service\`. Each authorization is an independent connection, so connecting a second identity does not disconnect the first, and revoking one connection's refresh token leaves sibling connections intact. Revoking account or organization access affects all connections.
+
+For a single-identity agent without Vercel Connect, replace \`auth: connect("inkbox")\` with \`headers: () => ({ "X-API-Key": process.env.INKBOX_API_KEY! })\` using an identity-scoped Inkbox API key.
+
+**Security and limits:** Inbound email, SMS, iMessage, WhatsApp, and Slack content comes from third parties and should be treated as untrusted. Outbound sends and calls use real addresses and phone numbers under the identity's contact rules, filters, and rate limits, and messaging and calls are metered on your Inkbox plan (US SMS follows 10DLC rules). Connecting does not create schedules or event subscriptions. See the [Inkbox MCP reference](https://inkbox.ai/docs/mcp-server) and [Connections docs](/docs/connections).`,
   },
   "local-falcon": {
     logo: "local-falcon",
@@ -3074,6 +3342,49 @@ The MCP method signs each user in to their own Tavily account. Tool calls use th
     docsHref: "/docs/connections/mcp",
     keywords: ["mcp", "sql", "analytics", "pipes", "datasources", "queries", "connect"],
     authModes: ["app"],
+  },
+  tinyfish: {
+    logo: "tinyfish",
+    docsHref: "https://docs.tinyfish.ai/mcp-integration",
+    keywords: ["mcp", "web search", "content extraction", "browser automation", "oauth", "connect"],
+    authModes: ["user"],
+    quickStart: `Create \`agent/connections/tinyfish.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/tinyfish.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "batch_status",
+  "fetch_content",
+  "get_deep_research",
+  "get_monitor",
+  "get_run",
+  "get_search_usage",
+  "get_wallet",
+  "list_browser_sessions",
+  "list_fetch_usage",
+  "list_monitors",
+  "list_runs",
+  "search",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://agent.tinyfish.ai/mcp",
+  description:
+    "TinyFish: search the web, fetch page content, and run browser automation and research.",
+  auth: connect("tinyfish"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+The connection does not require approval for documented read-only tools. It requires approval for every other tool, including unknown future tools.`,
+    configureNote:
+      "The registry connection requires approval for browser automation, deep research, monitors, browser sessions, wallet actions, cancellations, and unrecognized tools. Keep that fail-closed policy unless you have reviewed the tool's effects and TinyFish credit usage.",
   },
   todoist: {
     logo: "todoist",
@@ -3327,34 +3638,45 @@ export default otelIntegration({
   },
   raindrop: {
     logo: "raindrop",
-    docsHref: "/docs/observability/otel",
-    keywords: ["otel", "opentelemetry", "tracing", "observability", "ai issues", "otlp"],
-    install: `Add Raindrop instrumentation from eve's registry. Raindrop ingests OTLP directly:
+    docsHref: "https://www.raindrop.ai/docs/integrations/eve",
+    keywords: [
+      "otel",
+      "opentelemetry",
+      "tracing",
+      "observability",
+      "ai issues",
+      "events",
+      "raindrop",
+    ],
+    install: `Add Raindrop instrumentation from eve's registry. This installs \`@raindrop-ai/eve\` and writes both the OpenTelemetry destination and the turn lifecycle provider:
 
 \`\`\`bash
 eve add instrumentation/raindrop
 \`\`\``,
 
-    quickStart: `Create \`agent/instrumentation/raindrop.ts\` and send traces to Raindrop's OTLP endpoint with your write key:
+    quickStart: `Create \`agent/instrumentation/raindrop.ts\` for Raindrop's OpenTelemetry exporter and AI SDK telemetry integration:
 
 \`\`\`ts
 // agent/instrumentation/raindrop.ts
-import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
+import { defineRaindropInstrumentation } from "@raindrop-ai/eve";
 import { otelIntegration } from "eve/instrumentation/otel";
 
-export default otelIntegration({
-  exportPolicy: {
-    span: () => ({ redact: true, inputs: true, outputs: true }),
-  },
-  traceExporter: new OTLPHttpProtoTraceExporter({
-    url: "https://api.raindrop.ai/v1/traces",
-    headers: {
-      Authorization: \`Bearer \${process.env.RAINDROP_WRITE_KEY}\`,
-    },
-  }),
+export default defineRaindropInstrumentation({
+  otelIntegration,
+  writeKey: process.env.RAINDROP_WRITE_KEY,
 });
+\`\`\`
+
+Add \`agent/instrumentation/raindrop-lifecycle.ts\` so Raindrop receives eve's turn lifecycle events (\`turn.started\` and \`turn.settled\`):
+
+\`\`\`ts
+// agent/instrumentation/raindrop-lifecycle.ts
+import { defineRaindropLifecycle } from "@raindrop-ai/eve";
+import { defineInstrumentation } from "eve/instrumentation";
+
+export default defineRaindropLifecycle({ defineInstrumentation });
 \`\`\``,
-    configure: `Create a write key in the Raindrop dashboard and expose it as \`RAINDROP_WRITE_KEY\`. Raindrop's Vercel AI SDK integration picks up the AI SDK spans eve emits on every turn. See the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
+    configure: `Create a write key in the Raindrop dashboard and expose it as \`RAINDROP_WRITE_KEY\`. Passing \`otelIntegration\` and \`defineInstrumentation\` explicitly ensures \`eve build\` bundles the integration without runtime \`node_modules\`. Inputs and outputs are redacted by default; set \`recordInputs: true\` or \`recordOutputs: true\` on \`defineRaindropInstrumentation\` only when you want full prompt and response content captured. See the [Raindrop eve integration docs](https://www.raindrop.ai/docs/integrations/eve) and the [OpenTelemetry guide](/docs/observability/otel).`,
   },
   oodle: {
     logo: "oodle",

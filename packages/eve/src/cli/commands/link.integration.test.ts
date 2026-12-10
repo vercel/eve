@@ -4,19 +4,19 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import type { ApplyAiGatewayCredentialDeps } from "#setup/boxes/apply-ai-gateway-credential.js";
 import type { LinkProjectDeps } from "#setup/boxes/link-project.js";
 import type { ResolveProvisioningDeps } from "#setup/boxes/resolve-provisioning.js";
 import type { LinkFlowDeps } from "#setup/flows/link.js";
 import { isEveProject } from "#setup/scaffold/index.js";
-import { readVercelCliToken } from "#internal/model-auth/vercel-cli.js";
+import { readVercelCliToken } from "#models/auth/vercel-cli.js";
 
 import { runLinkCommand, type LinkCliLogger } from "./link.js";
 import type { NonInteractiveLinkDependencies } from "./vercel-non-interactive.js";
 
-vi.mock("#internal/model-auth/vercel-cli.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#internal/model-auth/vercel-cli.js")>()),
+vi.mock("#models/auth/vercel-cli.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#models/auth/vercel-cli.js")>()),
   readVercelCliToken: vi.fn(),
 }));
 

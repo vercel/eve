@@ -5,7 +5,7 @@ import {
   listLocalTraceSegments,
   readLocalTraceSegment,
   type LocalTraceSpan,
-} from "#tracing/local/trace-reader.js";
+} from "#instrumentation/tracing/local/trace-reader.js";
 
 export interface LocalTraceSpanSource {
   readonly segmentFile: string;

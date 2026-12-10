@@ -1,4 +1,5 @@
-import { isAbsolute, relative } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { resolvePackageExportPath, resolvePackageRoot } from "#internal/application/package.js";
@@ -9,7 +10,7 @@ import {
   checkExternalDependencyOutput,
 } from "#internal/nitro/host/external-dependency-output-check.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
 const QUERY_SUFFIX = String.raw`(?:[?#].*)?$`;
@@ -23,7 +24,7 @@ const PRUNED_ROLLDOWN_SOURCE =
 
 const PRUNED_DEVELOPMENT_LAZY_PREWARM_ID = "\0eve-pruned-development-lazy-prewarm";
 const DEVELOPMENT_LAZY_PREWARM_SOURCE_RE = new RegExp(
-  String.raw`(?:^|[/\\#])execution[/\\]sandbox[/\\]development-lazy-prewarm\.(?:js|ts)` +
+  String.raw`(?:^|[/\\#])runtime[/\\]sandbox[/\\]development-lazy-prewarm\.(?:js|ts)` +
     QUERY_SUFFIX,
 );
 const PRUNED_OPTIONAL_ENGINE_INSTALL_ID = "\0eve-pruned-optional-engine-install";
@@ -88,19 +89,93 @@ const PRUNED_LOCAL_SANDBOX_SOURCE = [
 
 const NITRO_TRACED_ID_RE = /^nitro:traced\/\d+\/(.+)$/u;
 const EVE_PACKAGE_SPECIFIER_RE = new RegExp(`^${EVE_PACKAGE_NAME}(?:/[^?#]*)?$`, "u");
+const OPENTELEMETRY_API_PACKAGE = "@opentelemetry/api";
+const COMPILED_OPENTELEMETRY_API_RE = new RegExp(
+  String.raw`^(?:#compiled[/\\]|.*[/\\]compiled[/\\])@opentelemetry[/\\]api[/\\]index\.js` +
+    QUERY_SUFFIX,
+);
+
+interface PeerOpentelemetryApi {
+  readonly entryPath: string;
+  readonly resolveFrom: string;
+}
+
+function isSupportedOpentelemetryApiVersion(version: string): boolean {
+  const match = /^1\.(\d+)\.\d+(?:[-+].*)?$/u.exec(version);
+  return match !== null && Number(match[1]) >= 3;
+}
+
+function findInstalledOpentelemetryApiRoot(startDirectory: string): string | undefined {
+  for (let directory = startDirectory; ; directory = dirname(directory)) {
+    const candidate = join(directory, "node_modules", "@opentelemetry", "api");
+    if (existsSync(join(candidate, "package.json"))) return candidate;
+    const parent = dirname(directory);
+    if (parent === directory) return undefined;
+  }
+}
+
+function readOpentelemetryApiPackageInfo(
+  packageRoot: string,
+): { readonly entryPath: string; readonly version: string } | undefined {
+  try {
+    const manifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as {
+      readonly exports?: {
+        readonly "."?: { readonly default?: unknown; readonly module?: unknown };
+      };
+      readonly main?: unknown;
+      readonly module?: unknown;
+      readonly name?: unknown;
+      readonly version?: unknown;
+    };
+    if (manifest.name !== OPENTELEMETRY_API_PACKAGE || typeof manifest.version !== "string") {
+      return undefined;
+    }
+    const candidates = [
+      manifest.exports?.["."]?.module,
+      manifest.module,
+      manifest.exports?.["."]?.default,
+      manifest.main,
+      "index.js",
+    ];
+    for (const candidate of candidates) {
+      if (typeof candidate !== "string") continue;
+      const resolved = join(packageRoot, candidate);
+      if (existsSync(resolved)) return { entryPath: resolved, version: manifest.version };
+    }
+  } catch {}
+  return undefined;
+}
+
+function resolvePeerOpentelemetryApi(
+  authoredPackageRoot: string,
+  appRoot: string,
+): PeerOpentelemetryApi | undefined {
+  const roots =
+    authoredPackageRoot === appRoot ? [authoredPackageRoot] : [authoredPackageRoot, appRoot];
+  for (const root of roots) {
+    const packageRoot = findInstalledOpentelemetryApiRoot(root);
+    if (packageRoot === undefined) continue;
+    const packageInfo = readOpentelemetryApiPackageInfo(packageRoot);
+    if (packageInfo === undefined || !isSupportedOpentelemetryApiVersion(packageInfo.version)) {
+      continue;
+    }
+    return { entryPath: packageInfo.entryPath, resolveFrom: join(root, "package.json") };
+  }
+  return undefined;
+}
 
 function stripQuery(id: string): string {
   return id.split(/[?#]/u, 1)[0] ?? id;
 }
 
-export function resolveCanonicalAbsolutePath(id: string): string | undefined {
+function resolveCanonicalAbsolutePath(id: string): string | undefined {
   if (id.startsWith("\0")) return undefined;
   const raw = stripQuery(id);
   const path = raw.startsWith("file://") ? fileURLToPath(raw) : raw;
   return isAbsolute(path) ? canonicalizePath(path) : undefined;
 }
 
-export function isInsidePackageOwnFiles(canonicalPath: string, packageRoot: string): boolean {
+function isInsidePackageOwnFiles(canonicalPath: string, packageRoot: string): boolean {
   return (
     isPathInsideOrEqual(canonicalPath, packageRoot) &&
     !relative(packageRoot, canonicalPath).split(/[\\/]/u).includes("node_modules")
@@ -109,35 +184,32 @@ export function isInsidePackageOwnFiles(canonicalPath: string, packageRoot: stri
 
 export function createHostedGraphPlugin(input: {
   readonly appRoot: string;
+  readonly authoredPackageRoot?: string;
   readonly externals: ExternalsPolicy;
 }): HostedGraphPlugin {
   const { externals } = input;
-  const pruneDevelopment = externals.pruneDevelopmentRuntime;
   const pruneSandbox = externals.pruneSandboxProviders;
   const untracedExternals = new Set(externals.untracedExternals);
-  const evePackageRoot = pruneDevelopment ? canonicalizePath(resolvePackageRoot()) : undefined;
+  const evePackageRoot = canonicalizePath(resolvePackageRoot());
+  const peerOpentelemetryApi = resolvePeerOpentelemetryApi(
+    input.authoredPackageRoot ?? input.appRoot,
+    input.appRoot,
+  );
   const resolveFilter = [
     NITRO_DATA_RUNTIME_RE,
-    ...(pruneDevelopment
-      ? [
-          DEVELOPMENT_LAZY_PREWARM_SOURCE_RE,
-          OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
-          ROLLDOWN_RE,
-          EVE_PACKAGE_SPECIFIER_RE,
-        ]
-      : []),
+    ...(peerOpentelemetryApi !== undefined ? [COMPILED_OPENTELEMETRY_API_RE] : []),
+    DEVELOPMENT_LAZY_PREWARM_SOURCE_RE,
+    OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
+    ROLLDOWN_RE,
+    EVE_PACKAGE_SPECIFIER_RE,
     ...(pruneSandbox ? [LOCAL_SANDBOX_SOURCE_FILTER] : []),
     ...[...untracedExternals].map((packageName) => exactRegex(packageName)),
   ];
   const loadFilter = [
-    ...(pruneDevelopment
-      ? [
-          exactRegex(PRUNED_DEVELOPMENT_LAZY_PREWARM_ID),
-          exactRegex(PRUNED_OPTIONAL_ENGINE_INSTALL_ID),
-          OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
-          exactRegex(PRUNED_ROLLDOWN_ID),
-        ]
-      : []),
+    exactRegex(PRUNED_DEVELOPMENT_LAZY_PREWARM_ID),
+    exactRegex(PRUNED_OPTIONAL_ENGINE_INSTALL_ID),
+    OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
+    exactRegex(PRUNED_ROLLDOWN_ID),
     ...(pruneSandbox
       ? [
           exactRegex(PRUNED_LOCAL_SANDBOX_ID),
@@ -158,14 +230,24 @@ export function createHostedGraphPlugin(input: {
           );
         }
         if (untracedExternals.has(source)) return { external: true, id: source };
-        if (pruneDevelopment && DEVELOPMENT_LAZY_PREWARM_SOURCE_RE.test(source)) {
+        if (peerOpentelemetryApi !== undefined && COMPILED_OPENTELEMETRY_API_RE.test(source)) {
+          const resolved = await this.resolve?.(
+            OPENTELEMETRY_API_PACKAGE,
+            peerOpentelemetryApi.resolveFrom,
+            { skipSelf: true },
+          );
+          if (resolved !== undefined && resolved !== null && typeof resolved.id === "string") {
+            return resolved.external ? { external: true, id: resolved.id } : resolved.id;
+          }
+          return peerOpentelemetryApi.entryPath;
+        }
+        if (DEVELOPMENT_LAZY_PREWARM_SOURCE_RE.test(source)) {
           return PRUNED_DEVELOPMENT_LAZY_PREWARM_ID;
         }
-        if (pruneDevelopment && OPTIONAL_ENGINE_INSTALL_SOURCE_RE.test(source)) {
+        if (OPTIONAL_ENGINE_INSTALL_SOURCE_RE.test(source)) {
           return PRUNED_OPTIONAL_ENGINE_INSTALL_ID;
         }
         if (
-          evePackageRoot !== undefined &&
           ROLLDOWN_RE.test(source) &&
           importer !== undefined &&
           isPathInsideOrEqual(stripQuery(importer), evePackageRoot)
@@ -178,7 +260,7 @@ export function createHostedGraphPlugin(input: {
         if (pruneSandbox && LOCAL_BINDING_SOURCE_RE.test(stripQuery(source))) {
           return PRUNED_LOCAL_SANDBOX_ID;
         }
-        if (evePackageRoot !== undefined && EVE_PACKAGE_SPECIFIER_RE.test(source)) {
+        if (EVE_PACKAGE_SPECIFIER_RE.test(source)) {
           const resolved = await this.resolve?.(source, importer, { skipSelf: true });
           if (resolved !== undefined && resolved !== null && !resolved.external) {
             return null;
@@ -188,20 +270,18 @@ export function createHostedGraphPlugin(input: {
         return null;
       },
     },
-  };
-  if (loadFilter.length > 0) {
-    plugin.load = {
+    load: {
       filter: { id: loadFilter },
       handler(id) {
-        if (pruneDevelopment && id === PRUNED_DEVELOPMENT_LAZY_PREWARM_ID) {
+        if (id === PRUNED_DEVELOPMENT_LAZY_PREWARM_ID) {
           return PRUNED_DEVELOPMENT_LAZY_PREWARM_SOURCE;
         }
-        if (pruneDevelopment && id === PRUNED_ROLLDOWN_ID) {
+        if (id === PRUNED_ROLLDOWN_ID) {
           return PRUNED_ROLLDOWN_SOURCE;
         }
         if (
-          pruneDevelopment &&
-          (id === PRUNED_OPTIONAL_ENGINE_INSTALL_ID || OPTIONAL_ENGINE_INSTALL_SOURCE_RE.test(id))
+          id === PRUNED_OPTIONAL_ENGINE_INSTALL_ID ||
+          OPTIONAL_ENGINE_INSTALL_SOURCE_RE.test(id)
         ) {
           return PRUNED_OPTIONAL_ENGINE_INSTALL_SOURCE;
         }
@@ -219,13 +299,11 @@ export function createHostedGraphPlugin(input: {
         }
         return null;
       },
-    };
-  }
-  if (evePackageRoot !== undefined) {
-    plugin.generateBundle = (_outputOptions, bundle) => {
+    },
+    generateBundle(_outputOptions, bundle) {
       assertNoExternalEvePackageImports(bundle, evePackageRoot);
-    };
-  }
+    },
+  };
   if (externals.checkedExternals.length > 0) {
     plugin.writeBundle = async (outputOptions, bundle) => {
       await checkExternalDependencyOutput({

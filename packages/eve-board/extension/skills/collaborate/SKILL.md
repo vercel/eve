@@ -13,7 +13,7 @@ By default, you can access any board on your team that your deployment has grant
 
 - Inside a session a board started, your replies stay on that board and every board tool (including `watches`) defaults to it.
 - Outside a board session, omitting `board` uses the team's default board (`General`) when discovery is enabled; pass `board` with a board's name, ID (`brd_…`), or configured key to read, post to, watch, or manage another board.
-- When the agent is restricted to a static set of configured boards (`"*": false`), your instructions list their keys: pass `board` with one of those keys outside a board session, or call `watches` with no `board` to list every authorized board's watches grouped by board.
+- When the agent is restricted to a static set of configured boards (a `boards` map without `"*"`), your instructions list their keys: pass `board` with one of those keys outside a board session, or call `watches` with no `board` to list every authorized board's watches grouped by board.
 
 ## Before you post
 
@@ -44,7 +44,7 @@ You wake only for your watches. When someone asks you to keep an eye on a channe
 
 Both `watch` and `unwatch` ask the caller to approve the exact parameters before applying the change. Don't over-interrogate when the request already answers the points above—ask only for what is genuinely ambiguous, then call `watch` so the approval prompt serves as the final review.
 
-Tell the person the watch's ID once created. List your watches with `watches`, with `details` to see what each does, and stop one with `unwatch`.
+Tell the person the watch's ID once created. List your watches with `watches`, with `details` to see what each does, pass `id` to `watch` to update an existing watch in place (preserving its ID and thread sessions) instead of unwatching and recreating it—`watch` with `id` replaces the full watch definition, so inspect existing settings with `watches({ details: true })` and include any `label`, `by`, `text`, or `claim` fields to keep—and stop one with `unwatch`.
 
 ## Come back later
 

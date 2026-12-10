@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { HarnessSession } from "#harness/types.js";
-import { withPublished, withRelays } from "#internal/testing/session-machine.js";
+import { sessionView } from "#harness/session-machine/commit.js";
+import { routeAnswer } from "#harness/session-machine/host-transitions.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import { withPublished, withRelays } from "#testing/session-machine.js";
+import { hasDeliverableParentContent } from "#kernel/relay.js";
 import { routeDeliverPayload } from "#subagents/hitl-proxy.js";
 
 function createSession(): HarnessSession {
@@ -132,6 +136,47 @@ describe("routeDeliverPayload", () => {
     expect(routed.parentActions).toMatchObject([
       { answer: { interactionId: "limit-1", optionId: "deny" }, kind: "cancel-turn" },
       { answer: { interactionId: "limit-2", optionId: "deny" }, kind: "cancel-turn" },
+    ]);
+  });
+
+  it("refuses a stale settled budget answer even when channel state rides alongside it, settling the delivery refused", () => {
+    const session = withPublished(createSession(), [
+      ...started,
+      opened("limit-1", { kind: "budget", prompt: "Continue?" }, false),
+      { data: { interactionId: "limit-1", outcome: "accepted" }, type: "interaction.settled" },
+    ]);
+    const routed = routeDeliverPayload({
+      payload: {
+        answers: [{ interactionId: "limit-1", optionId: "approve" }],
+        state: { channelId: "C1" },
+      },
+      state: session.state,
+    });
+    expect(routed.forChildren).toEqual([]);
+    expect(routed.refused).toEqual([{ interactionId: "limit-1", optionId: "approve" }]);
+    expect(hasDeliverableParentContent(routed.forSelf)).toBe(false);
+
+    const view = sessionView(storedProjection(session.state), session.state);
+    const settled = routeAnswer(view, {
+      decided: [],
+      deliveries: [
+        {
+          deliveryId: "d-stale",
+          refused: { reason: "That continuation prompt was already answered." },
+        },
+      ],
+      forwarded: [],
+    });
+    expect(settled.events).toEqual([
+      { data: { deliveryId: "d-stale" }, type: "delivery.admitted" },
+      {
+        data: {
+          deliveryId: "d-stale",
+          outcome: "refused",
+          reason: "That continuation prompt was already answered.",
+        },
+        type: "delivery.settled",
+      },
     ]);
   });
 });

@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
-import { defineInstructions } from "#public/definitions/instructions.js";
-import { defineSchedule } from "#public/definitions/schedule.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { defineSchedule } from "#definitions/authoring/schedule.js";
 import { buildVercelAgentSummary } from "#internal/nitro/host/build-vercel-agent-summary.js";
 import {
   normalizeChannelKindForDisplay,
@@ -34,21 +34,21 @@ describe("buildVercelAgentSummary", () => {
         },
       },
     };
-    const { manifest } = await compileFromMemory({
-      model: "openai/gpt-5.4",
-      modules: ["issues", "read-only"].map((name) => ({
-        logicalPath: `connections/${name}.ts`,
-        loadNamespace: async () => ({
-          default: defineMcpClientConnection({
+    const { graph, hostMetadata } = await compileFromMemory({
+      connections: Object.fromEntries(
+        ["issues", "read-only"].map((name) => [
+          name,
+          defineMcpClientConnection({
             url: "https://issues.example/mcp",
             description: "Issues",
             auth,
             experimental: name === "issues" ? { events: { onEvent() {} } } : undefined,
           }),
-        }),
-      })),
+        ]),
+      ),
+      model: "openai/gpt-5.4",
     });
-    const summary = buildVercelAgentSummary({ manifest, publicRoutePrefix });
+    const summary = buildVercelAgentSummary({ graph, hostMetadata, publicRoutePrefix });
     expect(summary.connections.find((entry) => entry.name === "issues")).toEqual({
       name: "issues",
       description: "Issues",
@@ -64,30 +64,19 @@ describe("buildVercelAgentSummary", () => {
   });
 
   it("projects the effective compiled graph into the public summary", async () => {
-    const { manifest } = await compileFromMemory({
+    const { graph, hostMetadata } = await compileFromMemory({
       model: "openai/gpt-5.4",
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineInstructions({ content: "Resolved instructions.", role: "user" }),
-          }),
-          logicalPath: "instructions/summary.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineChannel({
-              routes: [POST("/custom", async () => new Response("ok"))],
-            }),
-          }),
-          logicalPath: "channels/custom.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineSchedule({ cron: "0 9 * * *", content: "Run the digest." }),
-          }),
-          logicalPath: "schedules/digest.ts",
-        },
-      ],
+      instructions: {
+        summary: defineInstructions({ content: "Resolved instructions.", role: "user" }),
+      },
+      channels: {
+        custom: defineChannel({
+          routes: [POST("/custom", async () => new Response("ok"))],
+        }),
+      },
+      schedules: {
+        digest: defineSchedule({ cron: "0 9 * * *", content: "Run the digest." }),
+      },
       name: "summary-agent",
       skills: [{ description: "Research skill.", name: "research" }],
       tools: [{ description: "Fetch weather.", name: "weather" }],
@@ -95,7 +84,8 @@ describe("buildVercelAgentSummary", () => {
 
     const summary = buildVercelAgentSummary({
       generatorVersion: GENERATOR_VERSION,
-      manifest,
+      graph,
+      hostMetadata,
     });
 
     expect(summary).toMatchObject({
@@ -133,8 +123,8 @@ describe("buildVercelAgentSummary", () => {
   });
 
   it("surfaces the installed package version by default", async () => {
-    const { manifest } = await compileFromMemory({ model: "openai/gpt-5.4" });
-    const summary = buildVercelAgentSummary({ manifest });
+    const { graph, hostMetadata } = await compileFromMemory({ model: "openai/gpt-5.4" });
+    const summary = buildVercelAgentSummary({ graph, hostMetadata });
 
     expect(summary.generatorVersion.length).toBeGreaterThan(0);
   });

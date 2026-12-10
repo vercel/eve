@@ -1,32 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { ChannelSetupLog } from "#setup/cli/index.js";
-import { parseCreatedGitHubConnector, provisionGitHubConnector } from "./connect.js";
-
-function log(): ChannelSetupLog {
-  return {
-    message: vi.fn(),
-    info: vi.fn(),
-    success: vi.fn(),
-    warning: vi.fn(),
-    error: vi.fn(),
-    commandOutput: vi.fn(),
-  };
-}
+import { createFakePrompter } from "#testing/fake-prompter.js";
+import { provisionGitHubConnector } from "./connect.js";
 
 describe("GitHub Connect provisioning", () => {
-  it("parses an app-scoped GitHub connector", () => {
-    expect(
-      parseCreatedGitHubConnector(
-        JSON.stringify({
-          id: "scl_github",
-          uid: "github/agent",
-          supportedSubjectTypes: ["app"],
-        }),
-      ),
-    ).toEqual({ id: "scl_github", uid: "github/agent" });
-  });
-
   it("creates the connector and replaces its trigger", async () => {
     const runVercelCaptureStdout = vi
       .fn()
@@ -54,7 +31,7 @@ describe("GitHub Connect provisioning", () => {
     await expect(
       provisionGitHubConnector({
         events: ["issue_comment", "pull_request_review_comment"],
-        log: log(),
+        log: createFakePrompter().prompter.log,
         project: { orgId: "team_123", projectId: "prj_123" },
         projectRoot: "/project",
         slug: "agent",

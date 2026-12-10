@@ -6,32 +6,31 @@ import type { InvokeToolOptions, InvokeToolResult } from "#channel/invoke-tool.j
 import {
   compiledToolOwner,
   type CompiledToolBindings,
+  type InvocableToolCandidate,
   isInvocableCompiledTool,
 } from "#channel/tool-eligibility.js";
-import { isAnonymousPrincipal } from "#channel/principal-identity.js";
+import { isAnonymousPrincipal } from "#shared/principal-identity.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import type { CompiledToolDefinition } from "#compiler/manifest.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
+import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
 import { deriveToolSessionId, validateToolSessionKey } from "#execution/tool-session/id.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { isAuthorizationSignal, modelFacingAuthorizationOutput } from "#harness/authorization.js";
 import {
   AuthorizationHookKey,
   CallbackBaseUrlKey,
-  isAuthorizationSignal,
-  modelFacingAuthorizationOutput,
-} from "#harness/authorization.js";
-import { checkToolCallInput, toolCallModelOutput } from "#harness/tool-call-io.js";
-import { normalizeToolJsonOutput } from "#harness/tool-model-output.js";
+} from "#execution/hitl/authorization-attempts.js";
+import { checkToolCallInput, toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
+import { normalizeToolJsonOutput } from "#execution/tool-port/tool-model-output.js";
 import type { HarnessToolMap } from "#harness/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
+import type { AgentNodeBundle } from "#runtime/graph.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { compiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { JsonObject } from "#shared/json.js";
@@ -42,29 +41,30 @@ import {
   type InvokeToolObserver,
   type InvokeToolTraceOrigin,
   withInvokeToolSpan,
-} from "#tracing/eve/invoke-tool-span.js";
+} from "#instrumentation/tracing/eve/invoke-tool-span.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 
 const log = createLogger("invoke-tool");
 
 export interface InvokeToolRuntime {
-  readonly bundle?: CompiledRuntimeAgentBundle;
+  readonly appRoot?: string;
+  readonly bundle?: AgentNodeBundle;
   readonly callbackBaseUrl: string;
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
   readonly manifest: InvokeToolManifest;
   readonly nodeId: string;
   readonly agentName: string;
   readonly origin?: InvokeToolTraceOrigin;
+  readonly preparedArtifacts?: () =>
+    | import("#shared/sandbox-prepared-artifacts.js").SandboxPreparedArtifactsManifest
+    | null;
   readonly sandboxRegistry: RuntimeSandboxRegistry;
   readonly tools: HarnessToolMap;
 }
 
 export interface InvokeToolManifest extends CompiledToolBindings {
-  readonly tools: readonly Pick<
-    CompiledToolDefinition,
-    "behavior" | "hasExecute" | "name" | "sourceId"
-  >[];
+  readonly tools: readonly InvocableToolCandidate[];
 }
 
 function ineligibility(
@@ -199,9 +199,13 @@ interface CallSandbox {
 
 async function keyedSandbox(runtime: InvokeToolRuntime, sessionId: string): Promise<CallSandbox> {
   const access = await ensureSandboxAccess({
+    ...(runtime.appRoot !== undefined && { appRoot: runtime.appRoot }),
     compiledArtifactsSource: runtime.compiledArtifactsSource,
     nodeId: runtime.nodeId,
     ownsSandbox: false,
+    ...(runtime.preparedArtifacts !== undefined && {
+      preparedArtifacts: runtime.preparedArtifacts,
+    }),
     registry: runtime.sandboxRegistry,
     sessionId,
     shutdownTracking: "call",
@@ -212,9 +216,13 @@ async function keyedSandbox(runtime: InvokeToolRuntime, sessionId: string): Prom
 
 async function callSandbox(runtime: InvokeToolRuntime, sessionId: string): Promise<CallSandbox> {
   const access = await ensureSandboxAccess({
+    ...(runtime.appRoot !== undefined && { appRoot: runtime.appRoot }),
     compiledArtifactsSource: runtime.compiledArtifactsSource,
     nodeId: runtime.nodeId,
     ownsSandbox: true,
+    ...(runtime.preparedArtifacts !== undefined && {
+      preparedArtifacts: runtime.preparedArtifacts,
+    }),
     registry: runtime.sandboxRegistry,
     sessionId,
     state: null,

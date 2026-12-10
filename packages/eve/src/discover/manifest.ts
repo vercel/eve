@@ -6,9 +6,9 @@ import type {
   SkillPackageSourceRef,
 } from "#shared/source-ref.js";
 import type { NamedSkillDefinition } from "#shared/skill-definition.js";
-import type { ScheduleDefinition } from "#public/definitions/schedule.js";
-import type { SkillDefinition } from "#public/definitions/skill.js";
-import type { InstructionsDefinition } from "#public/definitions/instructions.js";
+import type { ScheduleDefinition } from "#definitions/authoring/schedule.js";
+import type { SkillDefinition } from "#definitions/authoring/skill.js";
+import type { InstructionsDefinition } from "#definitions/authoring/instructions.js";
 import type { DiscoverDiagnostic, DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
 import { summarizeDiscoverDiagnostics } from "#discover/diagnostics.js";
 import { normalizeLogicalPath } from "#discover/filesystem.js";
@@ -104,6 +104,7 @@ export interface ResolvedExtensionMount {
     readonly importSpecifier: string;
     readonly entryPath: string;
     readonly config: JsonObject;
+    readonly inlineMount?: boolean;
   };
   readonly namespace: string;
   readonly specifier: string;

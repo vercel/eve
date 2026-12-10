@@ -1,5 +1,6 @@
 import type { Dirent } from "node:fs";
-import { sep } from "node:path";
+
+export { normalizeLogicalPath, stripLogicalPathExtension } from "#shared/logical-path.js";
 
 export const SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS = [
   ".cts",
@@ -339,10 +340,6 @@ export function classifySkillsDirectoryEntry(
   return "unknown";
 }
 
-export function normalizeLogicalPath(input: string): string {
-  return input.replaceAll(sep, "/").replace(/^\.\//, "").replace(/^\/+/, "");
-}
-
 export function getSupportedModuleBaseName(name: string): string | null {
   if (isTypeScriptDeclarationFileName(name)) {
     return null;
@@ -376,16 +373,4 @@ export function isGeneratedSourceMapFileName(name: string): boolean {
 
 export function matchesSupportedModuleBaseName(name: string, baseName: string): boolean {
   return getSupportedModuleBaseName(name) === baseName;
-}
-
-export function stripLogicalPathExtension(input: string): string {
-  const normalizedPath = normalizeLogicalPath(input);
-  const lastSlashIndex = normalizedPath.lastIndexOf("/");
-  const lastDotIndex = normalizedPath.lastIndexOf(".");
-
-  if (lastDotIndex === -1 || lastDotIndex < lastSlashIndex) {
-    return normalizedPath;
-  }
-
-  return normalizedPath.slice(0, lastDotIndex);
 }

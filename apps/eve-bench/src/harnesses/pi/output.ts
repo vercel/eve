@@ -137,10 +137,11 @@ export function assistantStep(line: string): { inputTokens?: number; tools: stri
         part.name.length > 0,
     )
     .map((part) => part.name);
-  return {
-    ...(known ? { inputTokens: counts.reduce((total, value) => total + value, 0) } : {}),
-    tools,
-  };
+  const result: { inputTokens?: number; tools: string[] } = { tools };
+  if (known) {
+    result.inputTokens = counts.reduce((total, value) => total + value, 0);
+  }
+  return result;
 }
 
 export interface CliOverhead {

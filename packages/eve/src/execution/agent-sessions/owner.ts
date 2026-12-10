@@ -1,9 +1,9 @@
-import type { DurableCompiledArtifactsSource } from "#runtime/durable-compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { HeldReference, SessionAgentReference } from "#runtime/sessions/session-agent.js";
 
 export interface AgentSessionBundle {
   readonly nodeId?: string;
-  readonly source: DurableCompiledArtifactsSource;
+  readonly source: RuntimeCompiledArtifactsSource;
 }
 
 export type AgentSessionOwner =

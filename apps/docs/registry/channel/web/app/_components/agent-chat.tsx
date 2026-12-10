@@ -45,6 +45,7 @@ export function AgentChat({
   readonly sessionless?: boolean;
 }) {
   const [cancellationError, setCancellationError] = useState<string>();
+  const [endedSessionId, setEndedSessionId] = useState<string>();
   const [hasInputText, setHasInputText] = useState(false);
   const hasSubmittedMessage = useRef(false);
   const replaceSessionRoute = (nextSessionId: string) => {
@@ -102,7 +103,8 @@ export function AgentChat({
   // A session that ended outside eve never settles its requests, so they stay open, yet it
   // accepts no answer. Once the server says so, stop offering them.
   const sessionEnded =
-    SessionNotActiveError.is(agent.error) && agent.error.code === "session_not_active";
+    (endedSessionId !== undefined && endedSessionId === (activeSessionId ?? "")) ||
+    (SessionNotActiveError.is(agent.error) && agent.error.code === "session_not_active");
   // Answers are accepted while work runs; the server's settlement closes each request.
   const canRespond = (interactionId: string) =>
     !isResuming && !sessionEnded && interaction(agent.view, interactionId)?.status === "open";
@@ -198,6 +200,9 @@ export function AgentChat({
                   onAnswers={async (answers) => {
                     setCancellationError(undefined);
                     await agent.respond(answers).catch((cause: unknown) => {
+                      if (SessionNotActiveError.is(cause) && cause.code === "session_not_active") {
+                        setEndedSessionId(activeSessionId ?? "");
+                      }
                       setCancellationError(
                         cause instanceof Error ? cause.message : "Unable to submit the answer.",
                       );

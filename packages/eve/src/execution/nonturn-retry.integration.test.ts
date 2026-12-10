@@ -1,13 +1,14 @@
 // @linux-only: non-turn step retry adoption
 import { expect, it, onTestFinished } from "vitest";
 import { registerHost, registerSessionLineStore } from "#execution/hosts.js";
-import { createMemoryLineStore } from "#execution/in-process/line-store.js";
-import { createStepAttempts } from "#execution/in-process/step-attempts.js";
+import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
+import { createMemoryStorage } from "#hosts/fenced/storage.js";
+import { createStepAttempts } from "#testing/workflow-emulator/step-attempts.js";
 import { streamSessionEvents } from "#execution/session-event-stream.js";
 import { applySessionStateDelta } from "#execution/session/state-delta.js";
-import { emitTerminalSessionCompletionStep } from "#execution/terminal-session-completion-step.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
+import { emitTerminalSessionCompletionStep } from "#hosts/workflow/runtime/terminal-session-completion-step.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import {
   commitTwice,
   initialValues,
@@ -18,20 +19,25 @@ import {
   publishStart,
   settleTurn,
   type TestStepAttempt,
-} from "#internal/testing/nonturn-retry-steps.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { defineDynamic } from "#public/definitions/connections/dynamic.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+} from "#testing/workflow-fixtures/nonturn-retry-steps.js";
+import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
+import { createStreamChecker } from "#protocol/session-events/checker.js";
+import { isStoredLine } from "#protocol/session-events/envelope.js";
+import { schemaViolation } from "#protocol/session-events/schemas.js";
+import { readSessionRecordHistory } from "#execution/session-event-stream.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineDynamic } from "#definitions/authoring/connections/dynamic.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { loadContext } from "#context/container.js";
-import { ConnectionRegistryKey } from "#context/providers/connection.js";
+import { ConnectionRegistryKey } from "#execution/session/step-scope/providers/connection.js";
 
 let nextSession = 0;
 
 function sessionSteps() {
   const sessionId = `session-nonturn-${++nextSession}`;
-  const lines = createMemoryLineStore();
+  const lines = createStoredLineStore(createMemoryStorage());
   const stream = lines.open(sessionId);
-  const attempts = createStepAttempts(undefined);
+  const attempts = createStepAttempts();
   const releases = [
     registerSessionLineStore(sessionId, lines),
     registerHost({
@@ -67,6 +73,16 @@ function sessionSteps() {
   return {
     sessionId,
     closes: () => closes,
+    appendOutOfBand(kind: string, value: { readonly title: string }, id?: string) {
+      return lines.appendActive(
+        sessionId,
+        buildOutOfBandDataLineBytes({
+          kind,
+          value,
+          ...(id !== undefined && { id }),
+        }),
+      );
+    },
     async run<T>(attempt: number, body: (step: TestStepAttempt) => Promise<T>): Promise<T> {
       const result = await attempts.enter(attempt, () =>
         body({ attempt, sessionId, sessionWritable: writable() }),
@@ -89,20 +105,15 @@ it("does not run dynamic connection resolvers for ordinary non-turn publications
   let resolutions = 0;
   const runtime = await createTestRuntime({
     agent: { name: "nonturn-normal-connection" },
-    modules: [
-      {
-        logicalPath: "connections/dynamic.ts",
-        loadNamespace: async () => ({
-          default: defineDynamic(() => {
-            resolutions++;
-            return defineMcpClientConnection({
-              url: "https://example.com/mcp",
-              description: "Test binding",
-            });
-          }),
-        }),
-      },
-    ],
+    connections: {
+      dynamic: defineDynamic(() => {
+        resolutions++;
+        return defineMcpClientConnection({
+          url: "https://example.com/mcp",
+          description: "Test binding",
+        });
+      }),
+    },
   });
   await runtime.run(async () => {
     const session = sessionSteps();
@@ -148,20 +159,15 @@ it("adopts a non-turn publication without running its hooks again after its chec
   const positions: number[] = [];
   const runtime = await createTestRuntime({
     agent: { name: "nonturn-retry" },
-    modules: [
-      {
-        logicalPath: "hooks/audit.ts",
-        loadNamespace: async () => ({
-          default: defineHook({
-            events: {
-              "session.started"(_event, ctx) {
-                positions.push(ctx.position.line);
-              },
-            },
-          }),
-        }),
-      },
-    ],
+    hooks: {
+      audit: defineHook({
+        events: {
+          "session.started"(_event, ctx) {
+            positions.push(ctx.position.line);
+          },
+        },
+      }),
+    },
   });
   await runtime.run(async () => {
     const session = sessionSteps();
@@ -233,20 +239,15 @@ it("adopts a terminal after its step checkpoint is lost", async () => {
   let terminalHooks = 0;
   const runtime = await createTestRuntime({
     agent: { name: "terminal-checkpoint-retry" },
-    modules: [
-      {
-        logicalPath: "hooks/terminal.ts",
-        loadNamespace: async () => ({
-          default: defineHook({
-            events: {
-              "session.ended"() {
-                terminalHooks++;
-              },
-            },
-          }),
-        }),
-      },
-    ],
+    hooks: {
+      terminal: defineHook({
+        events: {
+          "session.ended"() {
+            terminalHooks++;
+          },
+        },
+      }),
+    },
   });
   await runtime.run(async () => {
     const session = sessionSteps();
@@ -263,34 +264,26 @@ it("folds orphan writes without redispatching hooks with uncheckpointed connecti
   const connections: string[][] = [];
   const runtime = await createTestRuntime({
     agent: { name: "terminal-orphan" },
-    modules: [
-      {
-        logicalPath: "connections/dynamic.ts",
-        loadNamespace: async () => ({
-          default: defineDynamic(() =>
-            defineMcpClientConnection({
-              url: "https://example.com/mcp",
-              description: "Local test binding",
-            }),
-          ),
+    connections: {
+      dynamic: defineDynamic(() =>
+        defineMcpClientConnection({
+          url: "https://example.com/mcp",
+          description: "Local test binding",
         }),
-      },
-      {
-        logicalPath: "hooks/audit.ts",
-        loadNamespace: async () => ({
-          default: defineHook({
-            events: {
-              "turn.started"(_event, ctx) {
-                positions.push(ctx.position.line);
-                connections.push([
-                  ...loadContext().require(ConnectionRegistryKey).getConnectionNames(),
-                ]);
-              },
-            },
-          }),
-        }),
-      },
-    ],
+      ),
+    },
+    hooks: {
+      audit: defineHook({
+        events: {
+          "turn.started"(_event, ctx) {
+            positions.push(ctx.position.line);
+            connections.push([
+              ...loadContext().require(ConnectionRegistryKey).getConnectionNames(),
+            ]);
+          },
+        },
+      }),
+    },
   });
   await runtime.run(async () => {
     const session = sessionSteps();
@@ -330,3 +323,44 @@ it.each(["prefix", "none"] as const)(
     });
   },
 );
+
+it("reconciles step retries cleanly when out-of-band data lines land before and after orphaned commits", async () => {
+  const runtime = await createTestRuntime({ agent: { name: "oob-retry-adoption" } });
+  await runtime.run(async () => {
+    const session = sessionSteps();
+    const started = await session.run(1, (step) => publishStart(step, context()));
+    expect(
+      await session.appendOutOfBand("session-title", { title: "Before retry" }, "current"),
+    ).toBe(true);
+
+    const firstAttempt = await session.run(1, (step) => publishRunning(step, started));
+    expect(firstAttempt.sessionState).toBeDefined();
+    expect(
+      await session.appendOutOfBand("session-title", { title: "After orphan" }, "current"),
+    ).toBe(true);
+
+    const retried = await session.run(2, (step) => publishRunning(step, started));
+    await session.run(1, (step) => publishProgress(step, retried, 1));
+
+    const events = await session.lines();
+    expect(events.map((event) => event.type)).toEqual([
+      "session.started",
+      "data.emitted",
+      "turn.started",
+      "model.requested",
+      "call.requested",
+      "call.started",
+      "data.emitted",
+      "call.progress",
+    ]);
+
+    const checker = createStreamChecker({ validate: schemaViolation });
+    const violations = [];
+    let position = 0;
+    for await (const record of readSessionRecordHistory(session.sessionId)) {
+      if (!isStoredLine(record)) throw new Error(`Line ${position} is not a stored line.`);
+      violations.push(...checker.check(record, position++));
+    }
+    expect(violations).toEqual([]);
+  });
+});

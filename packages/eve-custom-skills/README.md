@@ -18,5 +18,5 @@ This private `@eve/custom-skills` workspace package is the extension's source of
 ```sh
 pnpm --filter @eve/custom-skills typecheck
 pnpm --filter @eve/custom-skills test
-EVE_E2E_MODEL=mock pnpm --filter agent-custom-skills exec eve eval --strict
+pnpm --filter eve exec vitest run --config vitest.integration.config.ts src/extensions/custom-skills/custom-skills-evals.integration.test.ts
 ```

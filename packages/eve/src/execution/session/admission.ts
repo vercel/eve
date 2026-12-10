@@ -1,5 +1,5 @@
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
-import { settleDuplicateDeliveryStep } from "#execution/session/settle-duplicate-delivery-step.js";
+import { settleDuplicateDeliveryStep } from "#hosts/workflow/session/settle-duplicate-delivery-step.js";
 
 import type {
   RuntimeActionResultHookPayload,
@@ -22,8 +22,9 @@ import {
   decodeSessionInboxPayload,
   SessionInboxPayloadError,
 } from "#execution/session-inbox/protocol.js";
-import { reportDroppedWirePayloadStep } from "#execution/report-dropped-wire-payload-step.js";
+import { reportDroppedWirePayloadStep } from "#hosts/workflow/runtime/report-dropped-wire-payload-step.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
+import type { DataEmittedData } from "#protocol/session-events/families/data.js";
 
 type SessionAdmission =
   | { readonly admission: DeliveryAdmission; readonly kind: "delivery" }
@@ -39,6 +40,7 @@ export async function admitSessionInboxPayload(
     readonly queue: SessionInputQueue;
     readonly cursor: SessionStateCursor;
     readonly inbox: Pick<SessionInbox, "ownerRunId">;
+    readonly emitData?: (data: DataEmittedData) => Promise<void>;
   },
 ): Promise<SessionAdmission> {
   if (value.kind === "session-failure") throw new Error(value.error);
@@ -67,6 +69,12 @@ export async function admitSessionInboxPayload(
     case "session-prewarm":
       if (command.expectedOwnerRunId === input.inbox.ownerRunId())
         input.queue.prepareOnDeployment(command.targetDeploymentId);
+      return { kind: "consumed" };
+    case "emit-data":
+      if (input.emitData === undefined) {
+        throw new Error("Session admission received emit-data without an emitData handler.");
+      }
+      await input.emitData(command.data);
       return { kind: "consumed" };
     case "deliver": {
       const admission = input.queue.enqueueDelivery(command);

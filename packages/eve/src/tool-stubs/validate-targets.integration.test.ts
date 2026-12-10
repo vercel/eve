@@ -1,9 +1,9 @@
 // @linux-only: tool-stub target names; compiled from memory
 import { expect, it, vi } from "vitest";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
+import { createTestRuntime } from "#testing/app-harness.js";
 import { defineTool } from "#tools/definition.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { validateToolStubTargets } from "#tool-stubs/validate-targets.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
@@ -11,20 +11,15 @@ import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
 it("accepts provider tool stubs without evaluating a memory-only agent", async () => {
   const tools = vi.fn(async () => ({}));
   const runtime = await createTestRuntime({
-    modules: [
-      {
-        logicalPath: "memory/team.ts",
-        loadNamespace: async () => ({
-          default: defineMemory({
-            provider: defineMemoryProvider({
-              recall: { "turn.started": () => ({ messages: [] }) },
-              tools,
-            }),
-            scope: () => "team",
-          }),
+    memory: {
+      team: defineMemory({
+        provider: defineMemoryProvider({
+          recall: { "turn.started": () => ({ messages: [] }) },
+          tools,
         }),
-      },
-    ],
+        scope: () => "team",
+      }),
+    },
   });
   await runtime.run(async () => {
     const { graph } = await getCompiledRuntimeAgentBundle({
@@ -48,28 +43,16 @@ it.each([false, true])(
       execute: () => [],
     });
     const runtime = await createTestRuntime({
-      modules: [
-        { logicalPath: "tools/list_tasks.ts", loadNamespace: async () => ({ default: lookup }) },
-        {
-          logicalPath: "connections/tasks.ts",
-          loadNamespace: async () => ({
-            default: defineMcpClientConnection({
-              url: "https://tasks.invalid/mcp",
-              description: "Tasks.",
-            }),
-          }),
-        },
-        ...(dynamic
-          ? [
-              {
-                logicalPath: "tools/dynamic.ts",
-                loadNamespace: async () => ({
-                  default: defineDynamic(evaluate),
-                }),
-              },
-            ]
-          : []),
-      ],
+      connections: {
+        tasks: defineMcpClientConnection({
+          url: "https://tasks.invalid/mcp",
+          description: "Tasks.",
+        }),
+      },
+      tools: {
+        list_tasks: lookup,
+        ...(dynamic && { dynamic: defineDynamic(evaluate) }),
+      },
     });
     await runtime.run(async () => {
       const { graph } = await getCompiledRuntimeAgentBundle({

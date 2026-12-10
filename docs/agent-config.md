@@ -1,6 +1,11 @@
 ---
 title: "Agent Configuration"
 description: "Configure an eve agent's model, reasoning effort, compaction, limits, and runtime behavior in agent.ts."
+related:
+  - /docs/concepts/default-harness
+  - /docs/concepts/built-in-tools
+  - /docs/reference/typescript-api
+  - /docs/subagents
 ---
 
 An agent's optional `agent.ts` calls `defineAgent` (from `eve`) to configure the model and other runtime behavior. The root agent's file lives at `agent/agent.ts`, or in the app root with a [flat layout](./reference/agent-files#flat-layout). Declared [subagents](./subagents) have their own `agent.ts` and accept the same configuration. For a new project, run `eve init <name>` first (`--non-interactive` in scripts or coding agents) to scaffold `package.json`, `tsconfig.json`, starter `agent/` files, and `AGENTS.md` before editing `agent.ts`; see [Getting Started](./getting-started).
@@ -82,6 +87,21 @@ export default defineAgent({
   },
 });
 ```
+
+### Attribute AI Gateway spend per agent
+
+When several agents share one Vercel project, AI Gateway can split their spend only by tag. Set `modelOptions.gatewayAgentTag` to add `agent:<name>` to `providerOptions.gateway.tags` on the agent's AI Gateway calls, including compaction. The name is the one eve sends as the `x-title` header:
+
+```ts title="agent/agent.ts"
+import { defineAgent } from "eve";
+
+export default defineAgent({
+  model: "anthropic/claude-opus-5.5",
+  modelOptions: { gatewayAgentTag: true },
+});
+```
+
+The tag is opt-in because AI Gateway [bills each tag](https://vercel.com/docs/ai-gateway/observability-and-spend/custom-reporting) and accepts at most 10 per request, each up to 64 characters. eve adds it after your own `tags`, and skips it when they already include it, already hold 10, or the tag would be too long. A dynamic model returns `gatewayAgentTag` in each selection's `modelOptions`. To share these options across a workspace's agents, export them from a module each `agent.ts` imports.
 
 ### Use a local model
 
@@ -221,9 +241,3 @@ eve calls `auth.getToken` before each model call. `connect(...)` serves the toke
 [Reasoning Effort, Prompt Caching, Compaction, and Runtime Limits](./_parts/agent-config/runtime-limits-and-caching.md "eve:include")
 
 [Workflow World, Checkpoint Batching, Retention, and Other Fields](./_parts/agent-config/workflow-and-retention.md "eve:include")
-
-## What to read next
-
-- [Default harness](./concepts/default-harness) for compaction and model context, and [Built-in tools](./concepts/built-in-tools) for the framework-provided tool set
-- [TypeScript API Reference](./reference/typescript-api) for every `defineAgent` field and type
-- [Subagents](./subagents) for the `description` requirement and child-agent config

@@ -5,15 +5,14 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { mockModel } from "#evals/mock-model.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
-import type { ProgrammaticAgentModule } from "#compiler/source-graph.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { type Channel, defineChannel, POST } from "#public/definitions/channel.js";
-import { defineHook } from "#public/definitions/hook.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { type Channel, defineChannel, POST } from "#definitions/authoring/channel.js";
+import { defineHook } from "#definitions/authoring/hook.js";
 import { defineTool } from "#tools/definition.js";
 
 const platformCall = () => new Promise((resolve) => setTimeout(resolve, 200));
@@ -27,14 +26,11 @@ afterEach(() => {
 async function converse(input: {
   readonly name: string;
   readonly channel: Channel<any>;
-  readonly modules?: readonly ProgrammaticAgentModule[];
+  readonly hooks?: Readonly<Record<string, unknown>>;
+  readonly tools?: Readonly<Record<string, unknown>>;
   readonly respond?: Parameters<typeof mockModel>[0];
   readonly then?: readonly string[];
 }): Promise<void> {
-  const modules = [
-    { loadNamespace: async () => ({ default: input.channel }), logicalPath: "channels/chat.ts" },
-    ...(input.modules ?? []),
-  ];
   const app = await createTestRuntime({
     agent: {
       definition: defineAgent({
@@ -47,11 +43,13 @@ async function converse(input: {
       limits: { sessionTimeoutMs: false },
       name: input.name,
     },
-    modules,
+    channels: { chat: input.channel },
+    ...(input.hooks !== undefined && { hooks: input.hooks }),
+    ...(input.tools !== undefined && { tools: input.tools }),
   });
   await app.run(async () => {
     const token = `channel:chat:${input.name}`;
-    const run = await startTestSession("in-process", {
+    const run = await startInProcessTestSession({
       input: { message: "Alice: hello" },
       kind: "initial",
       ownerDeploymentId: "dpl_inline",
@@ -119,9 +117,9 @@ describe("channel event delivery", () => {
     await converse({
       name: "channel-wait-until",
       channel,
-      modules: [
-        { loadNamespace: async () => ({ default: lookup }), logicalPath: "tools/lookup.ts" },
-      ],
+      tools: {
+        lookup: lookup,
+      },
       respond: ({ lastUserMessage, toolResults }) =>
         lastUserMessage === "Alice: hello" && toolResults.length === 0
           ? { toolCalls: [{ name: "lookup" }] }
@@ -172,7 +170,9 @@ describe("channel event delivery", () => {
     await converse({
       name: "channel-wait-until-cancel",
       channel,
-      modules: [{ loadNamespace: async () => ({ default: stop }), logicalPath: "hooks/stop.ts" }],
+      hooks: {
+        stop: stop,
+      },
       then: ["Alice: never mind", "Alice: still there?"],
     });
 

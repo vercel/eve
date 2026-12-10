@@ -7,21 +7,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import {
-  textStreamResult,
-  toolCallStreamResult,
-  usage,
-} from "#internal/testing/approval-resume.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { readStoredTurnState } from "#internal/testing/session-test-helpers.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { textStreamResult, toolCallStreamResult, usage } from "#testing/approval-resume.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { readStoredTurnState } from "#testing/session-test-helpers.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineInstructions } from "#public/instructions/index.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
 import { defineSkill } from "#public/skills/index.js";
-import { defineDynamic as defineDynamicConnection } from "#public/definitions/connections/dynamic.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+import { defineDynamic as defineDynamicConnection } from "#definitions/authoring/connections/dynamic.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
@@ -42,13 +38,18 @@ function recordingModel(respond: Respond, provider = "eve-test") {
   const model = markMockModel(
     new MockLanguageModelV4({
       doStream: async (options) => {
-        calls.push({
+        const entry: {
+          prompt: LanguageModelV4CallOptions["prompt"];
+          providerOptions?: unknown;
+          tools: readonly string[];
+        } = {
           prompt: options.prompt,
-          ...(options.providerOptions === undefined
-            ? {}
-            : { providerOptions: options.providerOptions }),
           tools: (options.tools ?? []).map((tool) => tool.name),
-        });
+        };
+        if (options.providerOptions !== undefined) {
+          entry.providerOptions = options.providerOptions;
+        }
+        calls.push(entry);
         return respond(options, calls.length);
       },
       modelId: "layout",
@@ -57,11 +58,6 @@ function recordingModel(respond: Respond, provider = "eve-test") {
   );
   return { calls, model };
 }
-
-const mod = (logicalPath: string, value: unknown) => ({
-  loadNamespace: async () => ({ default: value }),
-  logicalPath,
-});
 
 const address = (runtime: Runtime, continuationToken: string) =>
   createChannelAddress({
@@ -152,51 +148,34 @@ describe("what eve sends the model", () => {
     const { calls, model } = recordingModel((options, n) => script[n - 1]!(options, n));
     const test = await createTestRuntime({
       agent: { definition: dynamicModel(model), name: "layout-release" },
-      modules: [
-        mod(
-          "instructions/agent.ts",
-          defineInstructions({ content: "You are Ada, a release assistant." }),
+      instructions: {
+        agent: defineInstructions({ content: "You are Ada, a release assistant." }),
+        brief: defineInstructions({ content: "Release brief: v2.3 ships Friday.", role: "user" }),
+        today: defineDynamic(() => defineInstructions({ content: "Today is Thursday." })),
+        viewer: defineDynamic(() =>
+          defineInstructions({ content: "Alice is on the release team.", role: "user" }),
         ),
-        mod(
-          "instructions/brief.ts",
-          defineInstructions({ content: "Release brief: v2.3 ships Friday.", role: "user" }),
-        ),
-        mod(
-          "instructions/today.ts",
-          defineDynamic(() => defineInstructions({ content: "Today is Thursday." })),
-        ),
-        mod(
-          "instructions/viewer.ts",
-          defineDynamic(() =>
-            defineInstructions({ content: "Alice is on the release team.", role: "user" }),
-          ),
-        ),
-        mod(
-          "tools/lookup.ts",
-          defineTool({
-            description: "Look up a change.",
-            execute: async () => ({ changes: 3 }),
-            inputSchema: {},
-          }),
-        ),
-        mod(
-          "skills/rollback.ts",
-          defineSkill({
-            content: "Revert the release tag, then redeploy the previous build.",
-            description: "Roll a release back.",
-            files: { "references/checklist.md": "# Rollback checklist\n" },
-          }),
-        ),
-        mod(
-          "tools/deploy.ts",
-          defineTool({
-            approval: always(),
-            description: "Deploy.",
-            execute: async () => ({ deployed: true }),
-            inputSchema: {},
-          }),
-        ),
-      ],
+      },
+      skills: {
+        rollback: defineSkill({
+          content: "Revert the release tag, then redeploy the previous build.",
+          description: "Roll a release back.",
+          files: { "references/checklist.md": "# Rollback checklist\n" },
+        }),
+      },
+      tools: {
+        lookup: defineTool({
+          description: "Look up a change.",
+          execute: async () => ({ changes: 3 }),
+          inputSchema: {},
+        }),
+        deploy: defineTool({
+          approval: always(),
+          description: "Deploy.",
+          execute: async () => ({ deployed: true }),
+          inputSchema: {},
+        }),
+      },
     });
     await test.run(() =>
       onWorkflow(async (runtime) => {
@@ -235,26 +214,20 @@ describe("what eve sends the model", () => {
     });
     const test = await createTestRuntime({
       agent: { definition: dynamicModel(model), name: "layout-memory" },
-      modules: [
-        mod(
-          "instructions/agent.ts",
-          defineInstructions({ content: "You are Ada, a release assistant." }),
-        ),
-        mod(
-          "memory/team.ts",
-          defineMemory({
-            namespace: "layout-memory",
-            provider: defineMemoryProvider({
-              recall: {
-                "turn.started": async () => ({
-                  messages: [{ content: "Alice prefers short answers.", id: "pref" }],
-                }),
-              },
-            }),
-            scope: () => "team",
+      instructions: { agent: defineInstructions({ content: "You are Ada, a release assistant." }) },
+      memory: {
+        team: defineMemory({
+          namespace: "layout-memory",
+          provider: defineMemoryProvider({
+            recall: {
+              "turn.started": async () => ({
+                messages: [{ content: "Alice prefers short answers.", id: "pref" }],
+              }),
+            },
           }),
-        ),
-      ],
+          scope: () => "team",
+        }),
+      },
     });
     await test.run(() =>
       onWorkflow(async (runtime) => {
@@ -280,36 +253,33 @@ describe("what eve sends the model", () => {
     let failCompaction = true;
     const test = await createTestRuntime({
       agent: { definition: dynamicModel(model), name: "layout-memory-append" },
-      modules: [
-        mod(
-          "memory/project.ts",
-          defineMemory({
-            scope: "team",
-            supersede: "append",
-            provider: defineMemoryProvider({
-              capture: {
-                "compaction.requested": async () => {
-                  if (failCompaction) throw new Error("Could not capture project history.");
-                },
+      memory: {
+        project: defineMemory({
+          scope: "team",
+          supersede: "append",
+          provider: defineMemoryProvider({
+            capture: {
+              "compaction.requested": async () => {
+                if (failCompaction) throw new Error("Could not capture project history.");
               },
-              recall: {
-                "turn.started": async ({ turn }) => {
-                  if (turn.sequence > 2) return null;
-                  return {
-                    messages:
-                      turn.sequence === 0
-                        ? [
-                            { id: "owner", content: "Project owner: Alice." },
-                            { content: "Project archived on Friday." },
-                          ]
-                        : [{ id: "owner", content: "Project owner: Bob." }],
-                  };
-                },
+            },
+            recall: {
+              "turn.started": async ({ turn }) => {
+                if (turn.sequence > 2) return null;
+                return {
+                  messages:
+                    turn.sequence === 0
+                      ? [
+                          { id: "owner", content: "Project owner: Alice." },
+                          { content: "Project archived on Friday." },
+                        ]
+                      : [{ id: "owner", content: "Project owner: Bob." }],
+                };
               },
-            }),
+            },
           }),
-        ),
-      ],
+        }),
+      },
     });
     await test.run(() =>
       onWorkflow(async (runtime) => {
@@ -400,26 +370,22 @@ describe("what eve sends the model", () => {
         } as never),
         name: "layout-native-compaction",
       },
-      modules: [
-        mod(
-          "instructions/agent.ts",
-          defineInstructions({ content: "You are Ada, a release assistant." }),
-        ),
-        mod(
-          "memory/team.ts",
-          defineMemory({
-            namespace: "layout-native-compaction",
-            provider: defineMemoryProvider({
-              recall: {
-                "turn.started": async () => ({
-                  messages: [{ content: "Alice prefers short answers.", id: "pref" }],
-                }),
-              },
-            }),
-            scope: () => "team",
+      instructions: {
+        agent: defineInstructions({ content: "You are Ada, a release assistant." }),
+      },
+      memory: {
+        team: defineMemory({
+          namespace: "layout-native-compaction",
+          provider: defineMemoryProvider({
+            recall: {
+              "turn.started": async () => ({
+                messages: [{ content: "Alice prefers short answers.", id: "pref" }],
+              }),
+            },
           }),
-        ),
-      ],
+          scope: () => "team",
+        }),
+      },
     });
     await test.run(() =>
       onWorkflow(async (runtime) => {
@@ -490,31 +456,27 @@ describe("what eve sends the model", () => {
           } as never),
           name,
         },
-        modules: [
-          mod(
-            "tools/agent.ts",
-            attachToolBehavior(
-              {
-                ...agentTool,
-                toModelOutput: (output: unknown) => {
-                  projections.push(output);
-                  return {
-                    type: "text" as const,
-                    value:
-                      projections.length === 1
-                        ? "QA passed."
-                        : `QA passed. (projection ${projections.length})`,
-                  };
-                },
+        instructions: {
+          agent: defineInstructions({ content: "You are Ada, a release assistant." }),
+        },
+        tools: {
+          agent: attachToolBehavior(
+            {
+              ...agentTool,
+              toModelOutput: (output: unknown) => {
+                projections.push(output);
+                return {
+                  type: "text" as const,
+                  value:
+                    projections.length === 1
+                      ? "QA passed."
+                      : `QA passed. (projection ${projections.length})`,
+                };
               },
-              readToolBehavior(agentTool)!,
-            ),
+            },
+            readToolBehavior(agentTool)!,
           ),
-          mod(
-            "instructions/agent.ts",
-            defineInstructions({ content: "You are Ada, a release assistant." }),
-          ),
-        ],
+        },
       });
       await test.run(async () => {
         const runtime = createWorkflowRuntime({
@@ -554,28 +516,19 @@ describe("what eve sends the model", () => {
     );
     const test = await createTestRuntime({
       agent: { definition: dynamicModel(model), name: "layout-connections" },
-      modules: [
-        mod(
-          "instructions/agent.ts",
-          defineInstructions({ content: "You are Ada, a release assistant." }),
-        ),
-        mod(
-          "connections/linear.ts",
+      connections: {
+        linear: defineMcpClientConnection({
+          description: "Linear issues for the release team.",
+          url: "https://mcp.linear.example/mcp",
+        }),
+        notion: defineDynamicConnection(() =>
           defineMcpClientConnection({
-            description: "Linear issues for the release team.",
-            url: "https://mcp.linear.example/mcp",
+            description: "Alice's Notion workspace.",
+            url: "https://mcp.notion.example/mcp",
           }),
         ),
-        mod(
-          "connections/notion.ts",
-          defineDynamicConnection(() =>
-            defineMcpClientConnection({
-              description: "Alice's Notion workspace.",
-              url: "https://mcp.notion.example/mcp",
-            }),
-          ),
-        ),
-      ],
+      },
+      instructions: { agent: defineInstructions({ content: "You are Ada, a release assistant." }) },
     });
     await test.run(() =>
       onWorkflow(async (runtime) => {

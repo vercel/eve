@@ -1,7 +1,7 @@
 import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
-import { createScheduleRegistrations } from "#runtime/schedules/register.js";
-import { loadResolvedCompiledSchedules } from "#runtime/schedules/resolve-schedule.js";
+import { createScheduleRegistrations } from "#schedules/runtime/register.js";
+import { loadResolvedCompiledSchedules } from "#schedules/runtime/resolve-schedule.js";
 
 export interface DispatchScheduleInDevResult {
   readonly scheduleId: string;
@@ -28,11 +28,8 @@ export async function dispatchScheduleInDev(input: {
   readonly artifactsConfig: DevelopmentNitroArtifactsConfig;
   readonly scheduleId: string;
 }): Promise<DispatchScheduleInDevResult> {
-  const { appRoot, moduleMapLoaderPath } = input.artifactsConfig;
-  if (!appRoot || !moduleMapLoaderPath) {
-    throw new Error(
-      'Dev schedule dispatch requires "appRoot" and "moduleMapLoaderPath" in the artifacts config.',
-    );
+  if (!input.artifactsConfig.appRoot) {
+    throw new Error('Dev schedule dispatch requires "appRoot" in the artifacts config.');
   }
 
   const compiledArtifactsSource = resolveNitroCompiledArtifactsSource(input.artifactsConfig);

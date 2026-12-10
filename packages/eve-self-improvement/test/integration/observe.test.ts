@@ -37,16 +37,38 @@ mock.module("../../extension/extension.js", {
     },
   },
 });
+let purgeScope = "observe-fixture";
+let purgeGate: (() => Promise<void>) | undefined;
+const purges: string[] = [];
+const purgeRecords = new Map<string, unknown>();
+async function writeBatch(values: readonly Observation[]) {
+  observeAttempts++;
+  if (observeGate) await observeGate(values[0]!);
+  if (storageFailure) throw storageFailure;
+  const failing = values.find((value) => failIds.has(value.id));
+  if (failing) throw new Error(`transient failure for ${failing.id}`);
+  samples.push(...values);
+}
 mock.module("../../extension/lib/store.js", {
   exports: {
+    storageBackend: () => "postgres",
     store: () => ({
-      async observe(sample: Observation) {
-        observeAttempts++;
-        if (observeGate) await observeGate(sample);
-        if (storageFailure) throw storageFailure;
-        if (failIds.has(sample.id)) throw new Error(`transient failure for ${sample.id}`);
-        samples.push(sample);
+      scope: purgeScope,
+      async get(key: string) {
+        return purgeRecords.get(`${purgeScope}:${key}`) ?? null;
       },
+      async put(key: string, value: unknown) {
+        purgeRecords.set(`${purgeScope}:${key}`, value);
+      },
+      async purge() {
+        if (purgeGate) await purgeGate();
+        purges.push(purgeScope);
+        return 0;
+      },
+      async observe(sample: Observation) {
+        await writeBatch([sample]);
+      },
+      observeMany: writeBatch,
     }),
   },
 });
@@ -240,7 +262,7 @@ test("turn.started preserves buffered observations, >8 observations span batches
   assert.equal(samples.length, 200);
 });
 
-test("observeBatch stops early on full-batch outage, keeps writing on partial failure, and respects AbortSignal", async () => {
+test("observeBatch writes a whole flush in one storage call and reports it as one unit", async () => {
   const { observeBatch } = await import("../../extension/lib/observe.js");
   const batch: Observation[] = Array.from({ length: 16 }, (_, i) => ({
     at: 1000 + i,
@@ -255,28 +277,19 @@ test("observeBatch stops early on full-batch outage, keeps writing on partial fa
 
   samples.length = 0;
   observeAttempts = 0;
-  storageFailure = new Error("outage");
-  try {
-    const result = await observeBatch(c, batch);
-    assert.deepEqual(result, { status: "failed", unwritten: 16 });
-    assert.equal(observeAttempts, 8);
-  } finally {
-    storageFailure = undefined;
-  }
+  assert.deepEqual(await observeBatch(c, batch), { status: "ok", unwritten: 0 });
+  assert.equal(observeAttempts, 1);
+  assert.equal(samples.length, 16);
 
   samples.length = 0;
   observeAttempts = 0;
-  failIds.clear();
-  failIds.add("obs-1");
-  failIds.add("obs-10");
+  storageFailure = new Error("outage");
   try {
-    const result = await observeBatch(c, batch);
-    assert.deepEqual(result, { status: "failed", unwritten: 2 });
-    assert.equal(observeAttempts, 16);
-    assert.equal(samples.length, 14);
-    assert.ok(!samples.some((sample) => sample.id === "obs-1" || sample.id === "obs-10"));
+    assert.deepEqual(await observeBatch(c, batch), { status: "failed", unwritten: 16 });
+    assert.equal(observeAttempts, 1);
+    assert.equal(samples.length, 0);
   } finally {
-    failIds.clear();
+    storageFailure = undefined;
   }
 
   samples.length = 0;
@@ -287,7 +300,6 @@ test("observeBatch stops early on full-batch outage, keeps writing on partial fa
     status: "aborted",
     unwritten: 16,
   });
-  assert.equal(observeAttempts, 0);
   assert.equal(samples.length, 0);
 
   samples.length = 0;
@@ -303,45 +315,10 @@ test("observeBatch stops early on full-batch outage, keeps writing on partial fa
     await Promise.resolve();
     inFlightAbort.abort();
     assert.deepEqual(await flushing, { status: "aborted", unwritten: 2 });
-    assert.equal(observeAttempts, 2);
+    assert.equal(observeAttempts, 1);
   } finally {
     observeGate = undefined;
     releaseHung();
-    await Promise.resolve();
-    await Promise.resolve();
-  }
-
-  samples.length = 0;
-  observeAttempts = 0;
-  const midBatchAbort = new AbortController();
-  const partialBatch = batch.slice(0, 10);
-  let releaseChunk2!: () => void;
-  const chunk2Gate = new Promise<void>((resolve) => {
-    releaseChunk2 = resolve;
-  });
-  let chunk2Started!: () => void;
-  const chunk2Entered = new Promise<void>((resolve) => {
-    chunk2Started = resolve;
-  });
-  observeGate = async () => {
-    if (observeAttempts > 4) {
-      chunk2Started();
-      await chunk2Gate;
-    }
-  };
-  try {
-    const flushing = observeBatch(c, partialBatch, {
-      concurrency: 4,
-      signal: midBatchAbort.signal,
-    });
-    await chunk2Entered;
-    midBatchAbort.abort();
-    const result = await flushing;
-    assert.deepEqual(result, { status: "aborted", unwritten: 6 });
-    assert.equal(samples.length, 4);
-  } finally {
-    observeGate = undefined;
-    releaseChunk2();
     await Promise.resolve();
     await Promise.resolve();
   }
@@ -513,5 +490,347 @@ test("observation hooks skip recording on non-production Vercel deployments", as
   } finally {
     if (previousEnv === undefined) delete process.env.VERCEL_ENV;
     else process.env.VERCEL_ENV = previousEnv;
+  }
+});
+
+function viewWith(settled: Record<string, unknown>, name = "git__gh", input?: unknown) {
+  return foldEvents(
+    emptySessionView(),
+    [
+      { type: "session.started", data: {} },
+      {
+        type: "turn.started",
+        data: { turnId: "turn", cause: { deliveryId: "delivery" }, follows: null },
+      },
+      {
+        type: "call.requested",
+        data: {
+          callId: "rich",
+          owner: { turnId: "turn" },
+          capability: { kind: "tool", name },
+          ...(input !== undefined && { input }),
+        },
+      },
+      { type: "call.started", data: { callId: "rich" } },
+      { type: "call.settled", data: { callId: "rich", ...settled } },
+    ].map((fact, line) => ({
+      ...fact,
+      meta: { position: { line, index: 0 }, at: "2026-11-20T00:00:00Z", endOfLine: true },
+    })) as ReceivedEvent[],
+  );
+}
+
+async function settle(
+  view: ReturnType<typeof viewWith>,
+  outcome: string,
+  session: Record<string, unknown> = { id: "rich-session", auth: { current: null } },
+  key = "rich",
+) {
+  await hook.events!["call.settled"]!(
+    { data: { callId: "rich", outcome } } as never,
+    {
+      view,
+      now: new Date("2026-11-20T00:00:00Z"),
+      session,
+      occurrence: { idempotencyKey: key },
+    } as never,
+  );
+}
+
+test("thrown errors keep their class and code but never their message", async () => {
+  samples.length = 0;
+  await settle(
+    viewWith({
+      outcome: "failed",
+      error: { name: "PolicyError", code: "ACCESS_DENIED", message: "PRIVATE repo secret-name" },
+    }),
+    "failed",
+  );
+  assert.equal(samples.length, 1);
+  assert.deepEqual(samples[0].error, { name: "PolicyError", code: "ACCESS_DENIED" });
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+});
+
+test("a host classifier sees a failed call's message but only its category is stored", async () => {
+  samples.length = 0;
+  const seen: { error?: { message?: string } }[] = [];
+  activeConfig = config({
+    telemetry: {
+      classify: (facts: { error?: { message?: string } }) => {
+        seen.push(facts);
+        return {
+          attributes: {
+            errorCategory: /ratelimited/.test(facts.error?.message ?? "") ? "rate_limit" : "other",
+          },
+        };
+      },
+    },
+  });
+  try {
+    await settle(
+      viewWith({
+        outcome: "failed",
+        error: { name: "KitError", code: "ACTION_RESULT_FAILED", message: "PRIVATE ratelimited" },
+      }),
+      "failed",
+    );
+    assert.equal(seen[0]!.error?.message, "PRIVATE ratelimited");
+    assert.equal(samples.length, 1);
+    assert.deepEqual(samples[0].error, { name: "KitError", code: "ACTION_RESULT_FAILED" });
+    assert.equal(samples[0].attributes?.errorCategory, "rate_limit");
+    assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+  } finally {
+    activeConfig = c;
+  }
+});
+
+test("error classes and codes that are not short identifiers are never stored", async () => {
+  samples.length = 0;
+  await settle(
+    viewWith({
+      outcome: "failed",
+      error: { name: "PRIVATE class name", code: `PRIVATE ${"x".repeat(200)}`, message: "m" },
+    }),
+    "failed",
+  );
+  assert.equal(samples.length, 1);
+  assert.deepEqual(samples[0].error, { code: "unrecognized" });
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+});
+
+test("a non-zero exit code is a degraded result that is written immediately with its status", async () => {
+  samples.length = 0;
+  await settle(
+    viewWith({
+      outcome: "completed",
+      output: { exitCode: 1, stdout: "PRIVATE stdout", stderr: "PRIVATE stderr", status: "done" },
+    }),
+    "completed",
+  );
+  assert.equal(samples.length, 1);
+  assert.equal(samples[0].degraded, true);
+  assert.deepEqual(samples[0].attributes, { exitCode: 1, status: "done" });
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+});
+
+test("host classification adds bounded attributes and can override degraded", async () => {
+  samples.length = 0;
+  const seen: unknown[] = [];
+  activeConfig = config({
+    telemetry: {
+      classify: (facts: { name: string; input?: unknown; output?: unknown }) => {
+        seen.push(facts);
+        return {
+          degraded: false,
+          attributes: {
+            subcommand: "pr checks",
+            "bad key!": "dropped",
+            long: "x".repeat(500),
+            nested: { dropped: true },
+            control: "line\nbreak",
+          },
+        };
+      },
+    },
+  });
+  try {
+    await settle(
+      viewWith({ outcome: "completed", output: { exitCode: 8 } }, "git__gh", {
+        command: "gh pr checks 1",
+      }),
+      "completed",
+    );
+    assert.equal(samples.length, 0);
+    await hook.events!["turn.paused"]!(
+      { data: { turnId: "turn" } } as never,
+      {
+        view,
+        now: new Date(),
+        session: { id: "rich-session", auth: { current: null } },
+        occurrence: { idempotencyKey: "pause" },
+      } as never,
+    );
+    assert.equal(samples.length, 1);
+    assert.equal(samples[0].degraded, undefined);
+    assert.equal(samples[0].attributes?.exitCode, 8);
+    assert.equal(samples[0].attributes?.subcommand, "pr checks");
+    assert.equal(String(samples[0].attributes?.long).length, 100);
+    assert.equal(samples[0].attributes?.control, "line break");
+    assert.equal("bad key!" in (samples[0].attributes ?? {}), false);
+    assert.equal("nested" in (samples[0].attributes ?? {}), false);
+    assert.deepEqual((seen[0] as { input: unknown }).input, { command: "gh pr checks 1" });
+  } finally {
+    activeConfig = c;
+  }
+});
+
+test("a throwing classifier warns once and keeps the default attributes", async (t) => {
+  samples.length = 0;
+  const warnings: unknown[][] = [];
+  t.mock.method(console, "warn", (...args: unknown[]) => {
+    warnings.push(args);
+  });
+  activeConfig = config({
+    telemetry: {
+      classify: () => {
+        throw new Error("PRIVATE classifier failure");
+      },
+    },
+  });
+  try {
+    for (const key of ["one", "two"])
+      await settle(
+        viewWith({ outcome: "failed", output: { exitCode: 2 } }),
+        "failed",
+        undefined,
+        key,
+      );
+    assert.equal(samples.length, 2);
+    assert.equal(samples[0].attributes?.exitCode, 2);
+    const classifierWarnings = warnings.filter((w) => String(w[0]).includes("classify"));
+    assert.equal(classifierWarnings.length, 1);
+    assert.ok(!JSON.stringify(warnings).includes("PRIVATE"));
+  } finally {
+    activeConfig = c;
+  }
+});
+
+test("delegated child sessions are observed with pseudonymous parent and root, scheduled ones are not", async () => {
+  samples.length = 0;
+  const child = {
+    id: "child-session",
+    auth: { current: null },
+    parent: { sessionId: "parent-session", rootSessionId: "root-session", callId: "x" },
+  };
+  await settle(viewWith({ outcome: "failed" }), "failed", child, "child");
+  assert.equal(samples.length, 1);
+  assert.deepEqual(samples[0].delegated, {
+    parent: pseudonym(c, "parent-session"),
+    root: pseudonym(c, "root-session"),
+  });
+  assert.ok(!JSON.stringify(samples).includes("root-session"));
+  await hook.events!["turn.settled"]!(
+    { data: { turnId: "turn", outcome: "completed" } } as never,
+    { view, now: new Date(), session: child, occurrence: { idempotencyKey: "end" } } as never,
+  );
+  assert.equal(samples.filter((s) => s.kind === "turn").length, 0);
+  samples.length = 0;
+  const appAuth = {
+    authenticator: "app",
+    principalId: "eve:app",
+    principalType: "runtime",
+    attributes: {},
+  };
+  await settle(
+    viewWith({ outcome: "failed" }),
+    "failed",
+    { ...child, auth: { current: appAuth } },
+    "app",
+  );
+  assert.equal(samples.length, 0);
+});
+
+test("observations that cannot be written leave a gap record with their count", async () => {
+  samples.length = 0;
+  scope = {
+    current: "turn",
+    previous: null,
+    currentTargets: [],
+    previousTargets: [],
+    pendingObservations: [],
+  } as typeof scope;
+  const ctx = {
+    view,
+    now: new Date("2026-11-20T00:00:00Z"),
+    session: { id: "gap-session", auth: { current: null } },
+  };
+  for (const key of ["a", "b", "c"])
+    await hook.events!["call.settled"]!(
+      { data: { callId: "call", outcome: "completed" } } as never,
+      { ...ctx, occurrence: { idempotencyKey: key } } as never,
+    );
+  const pending =
+    (scope as typeof scope & { pendingObservations?: Observation[] }).pendingObservations ?? [];
+  failIds.add(pending[0]!.id);
+  try {
+    await hook.events!["turn.paused"]!(
+      { data: { turnId: "turn" } } as never,
+      { ...ctx, occurrence: { idempotencyKey: "pause" } } as never,
+    );
+  } finally {
+    failIds.clear();
+  }
+  const gaps = samples.filter((s) => s.kind === "gap");
+  assert.equal(gaps.length, 1);
+  assert.equal(gaps[0]!.count, 3, "a failed flush loses the whole batch");
+  assert.equal(gaps[0]!.target, "telemetry");
+});
+
+test("observation writes purge expired records at most once per interval across instances", async () => {
+  const { observeBatch } = await import("../../extension/lib/observe.js");
+  const sample: Observation = {
+    at: Date.now(),
+    id: "purge-sample",
+    kind: "tool",
+    outcome: "completed",
+    principal: "p",
+    session: "s",
+    target: "search",
+    turn: "t",
+  };
+  purges.length = 0;
+  purgeScope = "purge-a";
+  await observeBatch(c, [sample]);
+  await observeBatch(c, [sample]);
+  assert.deepEqual(purges, ["purge-a"]);
+  assert.equal(typeof purgeRecords.get("purge-a:purge:last"), "number");
+
+  purgeScope = "purge-b";
+  purgeRecords.set("purge-b:purge:last", Date.now());
+  await observeBatch(c, [sample]);
+  assert.deepEqual(purges, ["purge-a"]);
+
+  purgeScope = "purge-c";
+  purgeRecords.set("purge-c:purge:last", Date.now() - 2 * 3_600_000);
+  await observeBatch(c, [sample]);
+  assert.deepEqual(purges, ["purge-a", "purge-c"]);
+  purgeScope = "observe-fixture";
+});
+
+test("observeBatch stops waiting on a slow purge when the flush signal aborts", async () => {
+  const { observeBatch } = await import("../../extension/lib/observe.js");
+  const sample: Observation = {
+    at: Date.now(),
+    id: "slow-purge-sample",
+    kind: "tool",
+    outcome: "completed",
+    principal: "p",
+    session: "s",
+    target: "search",
+    turn: "t",
+  };
+  let releasePurge!: () => void;
+  const purgeHung = new Promise<void>((resolve) => {
+    releasePurge = resolve;
+  });
+  let purgeStarted!: () => void;
+  const purgeEntered = new Promise<void>((resolve) => {
+    purgeStarted = resolve;
+  });
+  purgeGate = () => {
+    purgeStarted();
+    return purgeHung;
+  };
+  purgeScope = "purge-slow";
+  const abort = new AbortController();
+  try {
+    const flushing = observeBatch(c, [sample], { signal: abort.signal });
+    await purgeEntered;
+    abort.abort();
+    assert.deepEqual(await flushing, { status: "ok", unwritten: 0 });
+  } finally {
+    purgeGate = undefined;
+    releasePurge();
+    purgeScope = "observe-fixture";
   }
 });

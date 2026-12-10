@@ -3,4 +3,4 @@ export type {
   ConnectionEvent,
   ConnectionEventOrigin,
   ConnectionEventContext,
-} from "#public/definitions/connections/events.js";
+} from "#definitions/authoring/connections/events.js";

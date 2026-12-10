@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { Client } from "#client/index.js";
+import { ClientSessionStrandedError } from "#client/client-error.js";
 
 import { EveTUIRunner, type AgentTUIRenderer, type AgentTUISessionOptions } from "./runner.js";
-import type { AgentTUIConversationView } from "./conversation-view.js";
+import type { AgentTUIConversationView } from "./transcript/conversation-view.js";
 import type { DevDiagnostics } from "../diagnostics.js";
-import { FakeEveServer, reply } from "./test/fake-eve-server.js";
+import { createStubSessionHandle, replyEvents } from "#testing/tui/stub-session.js";
 
 beforeEach(() => {
   vi.stubEnv("AI_GATEWAY_API_KEY", "");
@@ -13,7 +13,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
@@ -41,28 +40,36 @@ function turnTaking(texts: Array<string | undefined>, overrides: Partial<AgentTU
 
 describe("EveTUIRunner with a stranded session", () => {
   it("names a stranded session, refuses to clear it, and starts fresh after /new", async () => {
-    const server = new FakeEveServer();
-    const stranded = {
-      code: "session_stranded",
-      error: "This session is stranded.",
+    const stranded = new ClientSessionStrandedError(409, "This session is stranded.", undefined, {
       eveVersion: "0.0.1",
-      ok: false,
-    };
-    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
-      const path = new URL(String(input)).pathname;
-      if (
-        init?.method === "POST" &&
-        (path === "/eve/v1/session/session_1" || path === "/eve/v1/session/session_1/clear")
-      ) {
-        await server.fetch(input, init);
-        return Response.json(stranded, { status: 409 });
-      }
-      return await server.fetch(input, init);
     });
+    let sessions = 0;
+    let firstSent = false;
+    let clearsOnFirst = 0;
+    let endsOnFirst = 0;
+    let lastSessionId: string | undefined;
+
     const outcomes: unknown[] = [];
     const renderError = vi.fn();
     await new EveTUIRunner({
-      client: new Client({ baseUrl: "http://localhost:3000" }),
+      createSession: async () => {
+        const id = `session_${++sessions}`;
+        lastSessionId = id;
+        const first = id === "session_1";
+        return createStubSessionHandle({
+          id,
+          onSend: () => {
+            if (first && firstSent) throw stranded;
+            firstSent ||= first;
+          },
+          onClear: () => {
+            if (first && ++clearsOnFirst) throw stranded;
+          },
+          onEnd: () => {
+            if (first) endsOnFirst++;
+          },
+        });
+      },
       renderer: turnTaking(
         ["Hello.", "Still there?", "/clear", "/new", "Fresh start.", undefined],
         { finishCommand: (outcome) => outcomes.push(outcome), renderError },
@@ -76,43 +83,44 @@ describe("EveTUIRunner with a stranded session", () => {
       { kind: "result", message: notice, summary: "Couldn't clear the session" },
       { kind: "dismiss" },
     ]);
-    expect(server.requestsTo("POST", "/session_1/clear")).toHaveLength(1);
-    expect(server.requestsTo("POST", "/session_1/end")).toHaveLength(1);
-    expect(server.sessionId).toBe("session_2");
+    expect(clearsOnFirst).toBe(1);
+    expect(endsOnFirst).toBe(1);
+    expect(lastSessionId).toBe("session_2");
   });
 });
 
 describe("EveTUIRunner diagnostics", () => {
   it("names a tool that fails in the commit that requested it", async () => {
-    const replied = reply("The lookup failed.");
-    const server = new FakeEveServer((request) => {
-      const events = replied(request);
-      const runId = `${request.turnId}.run`;
-      const at = events.findIndex((event) => event.type === "model.started") + 1;
-      return [
-        ...events.slice(0, at),
-        {
-          data: {
-            callId: "call_1",
-            capability: { kind: "tool", name: "lookup" },
-            owner: { runId },
+    const replied = replyEvents("The lookup failed.");
+    const session = createStubSessionHandle({
+      respond: (request) => {
+        const events = replied(request);
+        const runId = `${request.turnId}.run`;
+        const at = events.findIndex((event) => event.type === "model.started") + 1;
+        return [
+          ...events.slice(0, at),
+          {
+            data: {
+              callId: "call_1",
+              capability: { kind: "tool", name: "lookup" },
+              owner: { runId },
+            },
+            scope: { runId, turnId: request.turnId },
+            type: "call.requested",
           },
-          scope: { runId, turnId: request.turnId },
-          type: "call.requested",
-        },
-        {
-          data: {
-            callId: "call_1",
-            error: { code: "TOOL_FAILED", message: "The ledger is offline." },
-            outcome: "failed",
+          {
+            data: {
+              callId: "call_1",
+              error: { code: "TOOL_FAILED", message: "The ledger is offline." },
+              outcome: "failed",
+            },
+            scope: { turnId: request.turnId },
+            type: "call.settled",
           },
-          scope: { turnId: request.turnId },
-          type: "call.settled",
-        },
-        ...events.slice(at),
-      ];
+          ...events.slice(at),
+        ];
+      },
     });
-    vi.stubGlobal("fetch", server.fetch);
     const append = vi.fn<DevDiagnostics["append"]>();
     const diagnostics: DevDiagnostics = {
       displayPath: "diagnostics.jsonl",
@@ -128,9 +136,9 @@ describe("EveTUIRunner diagnostics", () => {
     };
 
     await new EveTUIRunner({
-      client: new Client({ baseUrl: "http://localhost:3000" }),
       diagnostics,
       renderer: turnTaking(["Look up the ledger.", undefined]).renderer,
+      session,
     }).run();
 
     expect(append).toHaveBeenCalledWith({

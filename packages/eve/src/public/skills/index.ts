@@ -4,8 +4,8 @@ export {
   type SkillDefinition,
   type SkillFileContent,
   type SkillPackageDefinition,
-} from "#public/definitions/skill.js";
-export { defineDynamic, type DynamicSkillResult } from "#public/definitions/skill.js";
+} from "#definitions/authoring/skill.js";
+export { defineDynamic, type DynamicSkillResult } from "#definitions/authoring/skill.js";
 export type {
   DynamicContext,
   DynamicKey,

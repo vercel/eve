@@ -63,6 +63,7 @@ export interface DeliveryRow extends Introduced, Ended {
   readonly deliveryId: string;
   readonly principal?: Principal;
   readonly source?: DeliverySource;
+  readonly reply?: true;
   readonly status: "admitted" | "consumed" | "settled";
   /** The turn that consumed it, or the turn its settlement points at. */
   readonly turnId?: string;
@@ -188,6 +189,18 @@ export interface UsageTotals {
   readonly byKind: { readonly [kind: string]: Usage };
 }
 
+export interface DataRow extends Introduced {
+  readonly kind: string;
+  readonly id?: string;
+  readonly value: JsonValue;
+  readonly turnId?: string;
+  readonly taskId?: string;
+  readonly runId?: string;
+  readonly changeId?: string;
+  readonly updatedAt: number;
+  readonly updatedAtTime: string;
+}
+
 type Table<TRow> = { readonly [id: string]: TRow };
 
 export interface SessionView {
@@ -203,6 +216,7 @@ export interface SessionView {
   readonly responses: Table<ResponseRow>;
   readonly children: Table<ChildRow>;
   readonly changes: Table<ChangeRow>;
+  readonly data: readonly DataRow[];
   readonly usage: UsageTotals;
   readonly selection?: null | { readonly turnId: string };
 }

@@ -4,18 +4,15 @@ import { describe, expect, it } from "vitest";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, captureEvents } from "#internal/testing/entry-test-helpers.js";
-import { filterEventsByType } from "#internal/testing/events.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";
+import { filterEventsByType } from "#testing/events.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { AuthorizationDefinition } from "#shared/connection-types.js";
 import { defineTool } from "#tools/definition.js";
@@ -72,18 +69,13 @@ async function issuesRuntime(name: string) {
       }),
       name,
     },
-    modules: [
-      {
-        loadNamespace: async () => ({
-          default: defineTool({
-            description: "Run create_issue.",
-            execute: async (_input, ctx) => ({ token: (await ctx.getToken(issuesAuth)).token }),
-            inputSchema: {},
-          }),
-        }),
-        logicalPath: "tools/create_issue.ts",
-      },
-    ],
+    tools: {
+      create_issue: defineTool({
+        description: "Run create_issue.",
+        execute: async (_input, ctx) => ({ token: (await ctx.getToken(issuesAuth)).token }),
+        inputSchema: {},
+      }),
+    },
   });
   return { counts, runtime };
 }
@@ -105,7 +97,7 @@ describe("workflowEntry scheduled sign-in", () => {
   it("never asks across ten firings into a conversation, and asks once for the person", async () => {
     const { counts, runtime } = await issuesRuntime("scheduled-sign-in-conversation");
     await runtime.run(async () => {
-      const run = await startTestSession("in-process", {
+      const run = await startInProcessTestSession({
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
         input: { message: "Firing 1: create today's issue." },
@@ -147,7 +139,7 @@ describe("workflowEntry scheduled sign-in", () => {
   it("never asks in a scheduled session nobody can answer", async () => {
     const { counts, runtime } = await issuesRuntime("scheduled-sign-in-unattended");
     await runtime.run(async () => {
-      const run = await startTestSession("in-process", {
+      const run = await startInProcessTestSession({
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
         input: { message: "Create today's issue." },

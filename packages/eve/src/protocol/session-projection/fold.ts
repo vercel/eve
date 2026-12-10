@@ -13,6 +13,7 @@ import type { StoredLine, Usage } from "#protocol/session-events/envelope.js";
 import type { Fact, Progress } from "#protocol/session-events/facts.js";
 import type {
   CallPreview,
+  DataRow,
   PartPreview,
   SessionPreviews,
   SessionView,
@@ -49,6 +50,7 @@ export function emptySessionView(): SessionView {
     calls: dictionary(),
     changes: dictionary(),
     children: dictionary(),
+    data: [],
     deliveries: dictionary(),
     interactions: dictionary(),
     parts: dictionary(),
@@ -117,46 +119,13 @@ export interface ReceivedEvent {
   };
 }
 
-export function foldEvents<TEvent extends ReceivedEvent>(
-  view: SessionView,
-  events: readonly TEvent[],
-  options: FoldOptions & { readonly previews?: SessionPreviews } = {},
-): readonly TEvent[] {
-  let start = 0;
-  while (start < events.length) {
-    const line = events[start]!.meta.position.line;
-    let end = start + 1;
-    while (end < events.length && events[end]!.meta.position.line === line) end += 1;
-    const group = events.slice(start, end);
-    const last = group.at(-1)!;
-    if (last.meta.endOfLine === false) return events.slice(start);
-    const first = group[0]!;
-    const stored: StoredLine =
-      group.length === 1 && isProgressType(first.type)
-        ? { progress: first }
-        : { at: first.meta.at, facts: group };
-    foldLine(view, stored, line, options);
-    start = end;
-  }
-  return [];
-}
-
-export function viewOfEvents(events: readonly ReceivedEvent[]): {
-  readonly view: SessionView;
-  readonly previews: SessionPreviews;
-} {
-  const view = emptySessionView();
-  const previews = emptyPreviews();
-  foldEvents(view, events, { previews });
-  return { previews, view };
-}
-
 export function copyView(view: SessionView): SessionView {
   return {
     ...view,
     calls: dictionary(view.calls),
     changes: dictionary(view.changes),
     children: dictionary(view.children),
+    data: [...(view.data ?? [])],
     deliveries: dictionary(view.deliveries),
     interactions: dictionary(view.interactions),
     parts: dictionary(view.parts),
@@ -174,7 +143,11 @@ export function foldReceivedEvent(
 ): void {
   const state = view as MutableView;
   const line = event.meta?.position?.line ?? state.position;
-  if (line < state.position) return;
+  const trailing =
+    isProgressType(event.type) &&
+    line === state.position - 1 &&
+    (event.meta?.position?.index ?? 0) > 0;
+  if (line < state.position && !trailing) return;
   const into = previews as MutablePreviews | undefined;
   if (isFactType(event.type))
     foldFact(state, into, event, { at: event.meta?.at ?? "", position: line });
@@ -241,6 +214,37 @@ function foldFact(
         ...child,
         deliveries: [...(child.deliveries ?? []), { callId, deliveryId }],
       };
+      return;
+    }
+    case "data.emitted": {
+      const { id, kind, value } = fact.data;
+      if (typeof kind !== "string" || kind.length === 0) return;
+      const scope = fact.scope;
+      const existingData = view.data ?? [];
+      const index =
+        id === undefined
+          ? -1
+          : existingData.findIndex(
+              (row) => row.kind === kind && row.id === id && row.turnId === scope?.turnId,
+            );
+      const prev = index === -1 ? undefined : existingData[index];
+      const row = {
+        introducedAt: prev?.introducedAt ?? introduced.introducedAt,
+        startedAt: prev?.startedAt ?? introduced.startedAt,
+        ...(id !== undefined && { id }),
+        kind,
+        ...(scope?.turnId !== undefined && { turnId: scope.turnId }),
+        ...(scope?.taskId !== undefined && { taskId: scope.taskId }),
+        ...(scope?.runId !== undefined && { runId: scope.runId }),
+        ...(scope?.changeId !== undefined && { changeId: scope.changeId }),
+        updatedAt: at.position,
+        updatedAtTime: at.at,
+        value,
+      };
+      const next = [...existingData];
+      if (index === -1) next.push(row);
+      else next[index] = row;
+      view.data = next;
       return;
     }
     case "usage.recorded": {
@@ -577,6 +581,31 @@ function prune(view: MutableView, keep: FoldOptions["keep"]): void {
   for (const row of Object.values(view.calls)) {
     if (row.status === "settled" && !pinned.has(`calls:${row.callId}`)) withholdLarge(view, row);
   }
+  const dataRows = view.data ?? [];
+  if (dataRows.length > 0) {
+    const kept = dataRows.filter((row) => {
+      const size =
+        row.kind.length + (row.id?.length ?? 0) + (JSON.stringify(row.value)?.length ?? 0);
+      if (size > MAX_KEPT_VALUE_LENGTH) return false;
+      if (row.turnId !== undefined) return turns.has(row.turnId);
+      return row.id !== undefined;
+    });
+    const sessionRows = kept.filter((row) => row.turnId === undefined);
+    const turnRows = kept.filter((row) => row.turnId !== undefined);
+    const retainLatest = (rows: readonly DataRow[]) =>
+      rows.length <= MAX_KEPT_DATA_ROWS
+        ? new Set(rows)
+        : new Set([...rows].sort((a, b) => a.updatedAt - b.updatedAt).slice(-MAX_KEPT_DATA_ROWS));
+    if (sessionRows.length > MAX_KEPT_DATA_ROWS || turnRows.length > MAX_KEPT_DATA_ROWS) {
+      const retainedSession = retainLatest(sessionRows);
+      const retainedTurn = retainLatest(turnRows);
+      view.data = kept.filter((row) =>
+        row.turnId === undefined ? retainedSession.has(row) : retainedTurn.has(row),
+      );
+    } else {
+      view.data = kept;
+    }
+  }
 }
 
 function liveTurns(view: SessionView): ReadonlySet<string> {
@@ -591,6 +620,7 @@ function liveTurns(view: SessionView): ReadonlySet<string> {
 }
 
 const MAX_KEPT_VALUE_LENGTH = 16_384;
+const MAX_KEPT_DATA_ROWS = 64;
 
 function withholdLarge(view: MutableView, row: SessionView["calls"][string]): void {
   const size = (value: unknown) => (value === undefined ? 0 : (JSON.stringify(value)?.length ?? 0));
@@ -598,17 +628,20 @@ function withholdLarge(view: MutableView, row: SessionView["calls"][string]): vo
   const outputSize = size(row.output);
   if (inputSize <= MAX_KEPT_VALUE_LENGTH && outputSize <= MAX_KEPT_VALUE_LENGTH) return;
   const { input, output, ...rest } = row;
-  view.calls[row.callId] = {
-    ...rest,
-    ...(inputSize <= MAX_KEPT_VALUE_LENGTH
-      ? { input }
-      : { inputRef: { size: inputSize, mediaType: "application/json" } }),
-    ...(outputSize <= MAX_KEPT_VALUE_LENGTH
-      ? output === undefined
-        ? {}
-        : { output }
-      : { outputRef: { size: outputSize, mediaType: "application/json" } }),
-  };
+  const next: {
+    -readonly [K in keyof SessionView["calls"][string]]: SessionView["calls"][string][K];
+  } = { ...rest };
+  if (inputSize <= MAX_KEPT_VALUE_LENGTH) {
+    next.input = input;
+  } else {
+    next.inputRef = { size: inputSize, mediaType: "application/json" };
+  }
+  if (outputSize <= MAX_KEPT_VALUE_LENGTH) {
+    if (output !== undefined) next.output = output;
+  } else {
+    next.outputRef = { size: outputSize, mediaType: "application/json" };
+  }
+  view.calls[row.callId] = next;
 }
 
 function addUsage(a: Usage | undefined, b: Usage): Usage {

@@ -6,7 +6,7 @@ import {
   EXTENSION_COMPATIBILITY_MANIFEST_KIND,
   EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
   writeExtensionCompatibilityManifest,
-} from "#compiler/extension-compatibility.js";
+} from "#shared/extension-compatibility.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { discoverFlatModuleSource, readSortedDirectoryEntries } from "#discover/grammar.js";
 import { createDiskProjectSource } from "#discover/project-source.js";
@@ -78,15 +78,18 @@ export async function buildExtensionPackage(
       transactionRoot,
     });
     await ensureExtensionExports(appRoot, config.outDir);
-    await writeExtensionCompatibilityManifest(stagedDistRoot, {
+    const baseManifest: Parameters<typeof writeExtensionCompatibilityManifest>[1] = {
       kind: EXTENSION_COMPATIBILITY_MANIFEST_KIND,
       formatVersion: EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
       builtWithEve: resolveInstalledPackageInfo().version,
       contractMajor: EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
-      ...(config.externalDependencies.length === 0
-        ? {}
-        : { build: { externalDependencies: config.externalDependencies } }),
-    });
+    };
+    await writeExtensionCompatibilityManifest(
+      stagedDistRoot,
+      config.externalDependencies.length === 0
+        ? baseManifest
+        : { ...baseManifest, build: { externalDependencies: config.externalDependencies } },
+    );
     await replaceExtensionBuildOutput({ outDir: config.outDir, stagedOutDir, transactionRoot });
     return config.outDir;
   } catch (error) {

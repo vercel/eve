@@ -7,22 +7,18 @@ import {
   ConnectionAuthorizationRequiredError,
   isConnectionAuthorizationFailedError,
 } from "#connections/errors.js";
-import { workflowEntry } from "#execution/session/entry.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { resumeRoutedHook } from "#execution/hosts.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents, filterEventsByType } from "#internal/testing/events.js";
-import { startSessionOwner } from "#internal/testing/workflow-test-helpers.js";
-import { resumeHook } from "#internal/workflow/runtime.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
-import { defineDynamic } from "#public/definitions/model.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import { defineDynamic } from "#definitions/authoring/model.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
 import { byPrincipal } from "#public/memory/scope.js";
 import type { AuthorizationDefinition } from "#shared/connection-types.js";
@@ -100,6 +96,7 @@ type Stage = Awaited<ReturnType<ReturnType<typeof captureTurnEvents>["nextTurn"]
 
 interface SessionRun {
   readonly commandInbox: string;
+  readonly flushDeliveries: () => Promise<void>;
   readonly next: (label: string) => Promise<Stage>;
   readonly nextUntil: (
     label: string,
@@ -107,6 +104,7 @@ interface SessionRun {
   ) => Promise<Stage>;
   readonly release: () => void;
   readonly send: (auth: User, message: string, principalPolicy?: PrincipalPolicy) => Promise<void>;
+  readonly waitForTurnStepIdle: () => Promise<void>;
 }
 
 interface SteeringRun extends SessionRun {
@@ -123,14 +121,12 @@ interface ApprovalTaskRun extends SessionRun {
   readonly releaseChild: () => void;
 }
 
-type Modules = NonNullable<Parameters<typeof createTestRuntime>[0]>["modules"];
-
 async function answerAs(
   commandInbox: string,
   approver: User | null,
   interactionId: string,
 ): Promise<void> {
-  await resumeHook(commandInbox, {
+  await resumeRoutedHook(commandInbox, {
     auth: approver,
     kind: "send",
     delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
@@ -142,10 +138,12 @@ async function withSession(
   name: string,
   input: {
     readonly channelKind?: string;
+    readonly channels?: Readonly<Record<string, unknown>>;
+    readonly memory?: unknown;
     readonly message: string;
     readonly model: MockLanguageModelV4;
-    readonly modules: Modules;
     readonly release?: () => void;
+    readonly tools?: Readonly<Record<string, unknown>>;
   },
   body: (run: SessionRun) => Promise<void>,
 ) {
@@ -160,22 +158,22 @@ async function withSession(
       }),
       name,
     },
-    modules: input.modules,
+    ...(input.channels !== undefined && { channels: input.channels }),
+    ...(input.memory !== undefined && { memory: input.memory }),
+    ...(input.tools !== undefined && { tools: input.tools }),
   });
   const continuationToken = `${channelKind}:${name}`;
 
   await runtime.run(async () => {
-    const run = await startSessionOwner(workflowEntry, [
-      {
-        kind: "initial",
-        ownerDeploymentId: "dpl_inline",
-        input: { message: input.message },
-        serializedContext: {
-          ...buildSerializedContext({ auth: ALICE, channelKind, continuationToken }),
-          "eve.capabilities": { requestInput: true },
-        },
+    const run = await startInProcessTestSession({
+      kind: "initial",
+      ownerDeploymentId: "dpl_inline",
+      input: { message: input.message },
+      serializedContext: {
+        ...buildSerializedContext({ auth: ALICE, channelKind, continuationToken }),
+        "eve.capabilities": { requestInput: true },
       },
-    ]);
+    });
     const stream = captureTurnEvents(run);
     const next = async (label: string) => {
       return await withTimeout(stream.nextTurn(), label);
@@ -186,11 +184,12 @@ async function withSession(
     try {
       await body({
         commandInbox: sessionInboxHookToken(sessionCommandHookToken(run.runId)),
+        flushDeliveries: () => run.flushDeliveries(),
         next,
         nextUntil,
         release: input.release ?? (() => {}),
         async send(auth, message, principalPolicy) {
-          await resumeHook(sessionInboxHookToken(continuationToken), {
+          await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
             auth,
             kind: "send",
             delivery: createChannelDeliveryMetadata({ channelKind, channelName: "test" }),
@@ -198,6 +197,7 @@ async function withSession(
             ...(principalPolicy !== undefined && { principalPolicy }),
           });
         },
+        waitForTurnStepIdle: () => withTimeout(run.waitForTurnStepIdle(), "turnStep idle"),
       });
     } finally {
       stream.dispose();
@@ -208,56 +208,46 @@ async function withSession(
 
 function holdOpenTool(gates: readonly Promise<void>[]) {
   const pending = [...gates];
-  return {
-    loadNamespace: async () => ({
-      default: defineTool({
-        description: "Wait for the test to release this call.",
-        execute: async () => {
-          await pending.shift();
-          return { released: true };
-        },
-        inputSchema: {},
-      }),
-    }),
-    logicalPath: "tools/hold_open.ts",
-  };
+  return defineTool({
+    description: "Wait for the test to release this call.",
+    execute: async () => {
+      await pending.shift();
+      return { released: true };
+    },
+    inputSchema: {},
+  });
 }
 
 function reportAccessTool(
   reports: AccessReport[],
   options: { readonly approval?: Approval; readonly uncaught?: boolean } = {},
 ) {
-  return {
-    loadNamespace: async () => ({
-      default: defineTool({
-        approval: options.approval,
-        description: "Report the identity and token this call may use.",
-        execute: async (_input, ctx) => {
-          if (options.uncaught === true) {
-            return { token: (await ctx.getToken(userAuth)).token };
-          }
-          let token: string | undefined;
-          let reason: string | undefined;
-          try {
-            token = (await ctx.getToken(userAuth)).token;
-          } catch (error) {
-            if (!isConnectionAuthorizationFailedError(error)) throw error;
-            reason = error.reason;
-          }
-          const report = {
-            caller: ctx.session.auth.current?.principalId ?? null,
-            steeredBy: ctx.session.auth.steeredBy?.map((person) => person.principalId),
-            token,
-            reason,
-          };
-          reports.push(report);
-          return report;
-        },
-        inputSchema: {},
-      }),
-    }),
-    logicalPath: "tools/report_access.ts",
-  };
+  return defineTool({
+    approval: options.approval,
+    description: "Report the identity and token this call may use.",
+    execute: async (_input, ctx) => {
+      if (options.uncaught === true) {
+        return { token: (await ctx.getToken(userAuth)).token };
+      }
+      let token: string | undefined;
+      let reason: string | undefined;
+      try {
+        token = (await ctx.getToken(userAuth)).token;
+      } catch (error) {
+        if (!isConnectionAuthorizationFailedError(error)) throw error;
+        reason = error.reason;
+      }
+      const report = {
+        caller: ctx.session.auth.current?.principalId ?? null,
+        steeredBy: ctx.session.auth.steeredBy?.map((person) => person.principalId),
+        token,
+        reason,
+      };
+      reports.push(report);
+      return report;
+    },
+    inputSchema: {},
+  });
 }
 
 async function withSteeringRun(
@@ -266,9 +256,11 @@ async function withSteeringRun(
   options: {
     readonly approval?: Approval;
     readonly channelKind?: string;
-    readonly extraModules?: Modules;
+    readonly channels?: Readonly<Record<string, unknown>>;
     readonly holds?: number;
+    readonly memory?: unknown;
     readonly model?: MockLanguageModelV4;
+    readonly tools?: Readonly<Record<string, unknown>>;
     readonly uncaught?: boolean;
   } = {},
 ) {
@@ -285,14 +277,16 @@ async function withSteeringRun(
     name,
     {
       channelKind: options.channelKind,
+      ...(options.channels !== undefined && { channels: options.channels }),
+      ...(options.memory !== undefined && { memory: options.memory }),
       message: "Use hold_open.",
       model: options.model ?? scriptedModel,
       release: () => gates[held++]?.release(),
-      modules: [
-        holdOpenTool(gates.map(({ gate }) => gate)),
-        reportAccessTool(reports, options),
-        ...(options.extraModules ?? []),
-      ],
+      tools: {
+        hold_open: holdOpenTool(gates.map(({ gate }) => gate)),
+        report_access: reportAccessTool(reports, options),
+        ...options.tools,
+      },
     },
     async (session) => {
       await body({
@@ -366,27 +360,22 @@ async function withSignInRun(
     {
       message: "Connect my account.",
       model,
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineTool({
-              description: "Connect the caller's account.",
-              execute: async (_input, ctx) => {
-                const token = (
-                  await ctx.getToken(connectAuth, {
-                    authKey: "connect",
-                    displayName: "Account",
-                  })
-                ).token;
-                tokens.push(token);
-                return { token };
-              },
-              inputSchema: {},
-            }),
-          }),
-          logicalPath: "tools/connect_account.ts",
-        },
-      ],
+      tools: {
+        connect_account: defineTool({
+          description: "Connect the caller's account.",
+          execute: async (_input, ctx) => {
+            const token = (
+              await ctx.getToken(connectAuth, {
+                authKey: "connect",
+                displayName: "Account",
+              })
+            ).token;
+            tokens.push(token);
+            return { token };
+          },
+          inputSchema: {},
+        }),
+      },
     },
     async (session) => {
       await body({ ...session, tokens });
@@ -467,16 +456,13 @@ async function withSubagentRun(
     "principal-policy-subagent",
     {
       message: "Use hold_open, then ask the child.",
+      memory: { personal: privateMemory },
       model,
       release: () => release(),
-      modules: [
-        holdOpenTool([gate]),
-        reportAccessTool(reports),
-        {
-          loadNamespace: async () => ({ default: privateMemory }),
-          logicalPath: "memory/personal.ts",
-        },
-      ],
+      tools: {
+        hold_open: holdOpenTool([gate]),
+        report_access: reportAccessTool(reports),
+      },
     },
     async (session) => {
       await body({ ...session, childSawPrivateMemory: () => childLoadedMemory, reports });
@@ -543,20 +529,15 @@ async function withApprovalTaskRun(body: (run: ApprovalTaskRun) => Promise<void>
     {
       message: "Start the task, then publish the notes.",
       model,
-      modules: [
-        holdOpenTool([childGate]),
-        {
-          loadNamespace: async () => ({
-            default: defineTool({
-              approval: always(),
-              description: "Publish the notes.",
-              execute: async () => ({ published: true }),
-              inputSchema: {},
-            }),
-          }),
-          logicalPath: "tools/publish_notes.ts",
-        },
-      ],
+      tools: {
+        hold_open: holdOpenTool([childGate]),
+        publish_notes: defineTool({
+          approval: always(),
+          description: "Publish the notes.",
+          execute: async () => ({ published: true }),
+          inputSchema: {},
+        }),
+      },
     },
     async (session) => {
       await body({
@@ -716,13 +697,8 @@ describe("principal policy", () => {
       },
       {
         channelKind: "channel:shared",
-        extraModules: [
-          { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/shared.ts" },
-          {
-            loadNamespace: async () => ({ default: personalMemory }),
-            logicalPath: "memory/personal.ts",
-          },
-        ],
+        channels: { shared: channel },
+        memory: { personal: personalMemory },
       },
     );
   }, 60_000);
@@ -810,17 +786,12 @@ describe("principal policy", () => {
       }),
     );
     const holdOpenCalls = new Set<string>();
-    const gatedAction = {
-      loadNamespace: async () => ({
-        default: defineTool({
-          approval: always(),
-          description: "Action requiring approval.",
-          execute: async () => ({ ran: true }),
-          inputSchema: {},
-        }),
-      }),
-      logicalPath: "tools/gated_action.ts",
-    };
+    const gatedAction = defineTool({
+      approval: always(),
+      description: "Action requiring approval.",
+      execute: async () => ({ ran: true }),
+      inputSchema: {},
+    });
     await withSteeringRun(
       "principal-policy-typed-denial",
       async (run) => {
@@ -844,7 +815,7 @@ describe("principal policy", () => {
           },
         ]);
       },
-      { extraModules: [gatedAction], model },
+      { model, tools: { gated_action: gatedAction } },
     );
   }, 60_000);
 
@@ -957,11 +928,13 @@ describe("principal policy", () => {
   it("another person's message waits while the caller's sign-in is open", async () => {
     await withSignInRun(async (run) => {
       const paused = await run.nextUntil("sign-in hold", (event) => event.type === "turn.paused");
+      await run.waitForTurnStepIdle();
       const signIn = filterEventsByType(paused, "interaction.opened").find(
         (event) => event.data.request.kind === "sign-in",
       )!;
       await run.send(BOB, "Actually include everyone.", "retain");
-      await resumeHook(run.commandInbox, {
+      await run.flushDeliveries();
+      await resumeRoutedHook(run.commandInbox, {
         kind: "authorization-callback",
         payloads: [
           {
@@ -1085,12 +1058,14 @@ describe("principal policy", () => {
   it("a message sent while an approval is open ends a later wait", async () => {
     await withApprovalTaskRun(async (run) => {
       const paused = await run.next("publish_notes approval");
+      await run.waitForTurnStepIdle();
       const approval = filterEventsByType(paused, "interaction.opened").find(
         (event) => event.data.request.kind === "approval",
       )!;
       const turnId = filterEventsByType(paused, "turn.started")[0]!.data.turnId;
 
       await run.send(BOB, "Bob joins.", "retain");
+      await run.flushDeliveries();
       await run.answer(ALICE, approval.data.interactionId);
       const read = await run.nextUntil(
         "bob's message read in the wait",

@@ -10,21 +10,18 @@ import { evaluateApproval } from "#approval/evaluation.js";
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
-import {
-  CallbackBaseUrlKey,
-  isAuthorizationSignal,
-  PendingAuthorizationResultKey,
-} from "#harness/authorization.js";
-import { McpConnectionClient } from "#runtime/connections/mcp-client.js";
-import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
+import { isAuthorizationSignal, PendingAuthorizationResultKey } from "#harness/authorization.js";
+import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
+import { McpConnectionClient } from "#connections/runtime/mcp-client.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { type ConnectionClient, defineInteractiveAuthorization } from "#shared/connection-types.js";
 
-import { catalogBundle, nativeCatalog } from "#internal/testing/catalog-fixtures.js";
+import { catalogBundle, nativeCatalog } from "#testing/catalog-fixtures.js";
 import { EVENT_SUBSCRIBE_ACTION } from "#runtime/subscriptions/actions.js";
 import { runConnectionEventAction } from "./connection-entry.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 
 const URL = "https://kennel.example.com/mcp";

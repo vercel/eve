@@ -4,19 +4,19 @@ import { createChannelOperations } from "#channel/channel-operations.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import { createSession } from "#channel/session.js";
 import { deliveryIdForIdempotencyKey } from "#channel/delivery-idempotency.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
+import { createTestRuntime } from "#testing/app-harness.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
-import { getRun, getWorld } from "#internal/workflow/runtime.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import { waitForParkedTurnStep } from "#internal/testing/session-test-helpers.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { getRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
 import { ScheduleDispatcher } from "#channel/schedule.js";
-import { slackChannel } from "#public/channels/slack/slackChannel.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { inMemoryScheduleProvider } from "#public/schedules/providers/in-memory.js";
-import { defineDynamicSchedules } from "#public/schedules/subscription.js";
-import { createScheduleCollectionPayload } from "#runtime/schedules/payload.js";
+import { slackChannel } from "#channels/slack/slackChannel.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
+import { defineDynamicSchedules } from "#schedules/subscription.js";
+import { createScheduleCollectionPayload } from "#schedules/runtime/payload.js";
 import { z } from "#compiled/zod/index.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 
@@ -31,20 +31,15 @@ describe("delivery idempotency", () => {
     const messages: string[] = [];
     const app = await createTestRuntime({
       agent: { name: "keyed-delivery", limits: { sessionTimeoutMs: false } },
-      modules: [
-        {
-          logicalPath: "hooks/record.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.started"() {
-                  messages.push("turn");
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      hooks: {
+        record: defineHook({
+          events: {
+            "turn.started"() {
+              messages.push("turn");
+            },
+          },
+        }),
+      },
     });
     await app.run(async () => {
       const runtime = createWorkflowRuntime({
@@ -105,20 +100,15 @@ describe("delivery idempotency", () => {
     let turns = 0;
     const app = await createTestRuntime({
       agent: { name: "racing-first-sends", limits: { sessionTimeoutMs: false } },
-      modules: [
-        {
-          logicalPath: "hooks/record.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.started"() {
-                  turns += 1;
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      hooks: {
+        record: defineHook({
+          events: {
+            "turn.started"() {
+              turns += 1;
+            },
+          },
+        }),
+      },
     });
     await app.run(async () => {
       const runtime = createWorkflowRuntime({
@@ -196,20 +186,15 @@ describe("delivery idempotency", () => {
     let turns = 0;
     const app = await createTestRuntime({
       agent: { name: "keyed-receipt", limits: { sessionTimeoutMs: false } },
-      modules: [
-        {
-          logicalPath: "hooks/record.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.started"() {
-                  turns += 1;
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      hooks: {
+        record: defineHook({
+          events: {
+            "turn.started"() {
+              turns += 1;
+            },
+          },
+        }),
+      },
     });
     await app.run(async () => {
       const runtime = createWorkflowRuntime({
@@ -281,26 +266,18 @@ describe("delivery idempotency", () => {
       const turns: string[] = [];
       const app = await createTestRuntime({
         agent: { name: "keyed-slack-handoff", limits: { sessionTimeoutMs: false } },
-        modules: [
-          {
-            logicalPath: "channels/slack.ts",
-            loadNamespace: async () => ({
-              default: slackChannel({ credentials: { botToken: "xoxb-test", signingSecret: "s" } }),
-            }),
-          },
-          {
-            logicalPath: "hooks/record.ts",
-            loadNamespace: async () => ({
-              default: defineHook({
-                events: {
-                  "turn.started"() {
-                    turns.push("turn");
-                  },
-                },
-              }),
-            }),
-          },
-        ],
+        channels: {
+          slack: slackChannel({ credentials: { botToken: "xoxb-test", signingSecret: "s" } }),
+        },
+        hooks: {
+          record: defineHook({
+            events: {
+              "turn.started"() {
+                turns.push("turn");
+              },
+            },
+          }),
+        },
       });
       await app.run(async () => {
         const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
@@ -356,21 +333,18 @@ describe("delivery idempotency", () => {
     });
     const app = await createTestRuntime({
       agent: { name: "keyed-schedule", limits: { sessionTimeoutMs: false } },
-      modules: [
-        { logicalPath: "channels/outbox.ts", loadNamespace: async () => ({ default: outbox }) },
-        {
-          logicalPath: "hooks/record.ts",
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                "turn.started"() {
-                  turns.push("turn");
-                },
-              },
-            }),
-          }),
-        },
-      ],
+      channels: {
+        outbox: outbox,
+      },
+      hooks: {
+        record: defineHook({
+          events: {
+            "turn.started"() {
+              turns.push("turn");
+            },
+          },
+        }),
+      },
     });
     await app.run(async () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();

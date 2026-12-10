@@ -1,6 +1,6 @@
 // @linux-only: approval requester identity; in-process
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -8,18 +8,15 @@ import {
   textStreamResult,
   toolCallStreamResult,
   toolCallsStreamResult,
-} from "#internal/testing/approval-resume.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineHook } from "#public/definitions/hook.js";
-import { defineDynamic } from "#public/definitions/model.js";
+} from "#testing/approval-resume.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineDynamic } from "#definitions/authoring/model.js";
 import type { Approval, ApprovalResponsePolicy } from "#approval/definition.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents, filterEventsByType } from "#internal/testing/events.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
@@ -27,10 +24,7 @@ import {
   type WorkflowExecuteToolDefinition,
   defineWorkflowTool,
 } from "#tools/workflow-definition.js";
-import {
-  reportCallerBody,
-  reportCallerWorkflow,
-} from "#internal/testing/workflow-tool-fixtures.js";
+import { reportCallerBody, reportCallerWorkflow } from "#testing/workflow-tool-fixtures.js";
 import { STUB_CONTEXT_KEY, type ToolStub } from "#tool-stubs/types.js";
 
 const scriptedModel = markMockModel(
@@ -88,26 +82,21 @@ function recordingTool(
   approval?: Approval,
   approvedBy?: Array<{ tool: string; responder: string }>,
 ) {
-  return {
-    loadNamespace: async () => ({
-      default: defineTool({
-        approval,
-        description: `Run ${name}.`,
-        execute: async (_input, ctx) => {
-          log.push(`start ${name}`);
-          await new Promise((resolve) => setTimeout(resolve, 20));
-          seen.push({ tool: name, caller: ctx.session.auth.current?.principalId ?? null });
-          if (ctx.approval !== undefined) {
-            approvedBy?.push({ tool: name, responder: ctx.approval.responder.principalId });
-          }
-          log.push(`end ${name}`);
-          return { ran: name };
-        },
-        inputSchema: {},
-      }),
-    }),
-    logicalPath: `tools/${name}.ts`,
-  };
+  return defineTool({
+    approval,
+    description: `Run ${name}.`,
+    execute: async (_input, ctx) => {
+      log.push(`start ${name}`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      seen.push({ tool: name, caller: ctx.session.auth.current?.principalId ?? null });
+      if (ctx.approval !== undefined) {
+        approvedBy?.push({ tool: name, responder: ctx.approval.responder.principalId });
+      }
+      log.push(`end ${name}`);
+      return { ran: name };
+    },
+    inputSchema: {},
+  });
 }
 
 type User = ReturnType<typeof testUser>;
@@ -135,9 +124,11 @@ async function withChainRun(
   options: {
     readonly firstApproval?: Approval;
     readonly message?: string;
+    readonly scheduleInstance?: string;
     readonly stubs?: readonly ToolStub[];
     readonly model?: MockLanguageModelV4;
-    readonly modules?: NonNullable<Parameters<typeof createTestRuntime>[0]>["modules"];
+    readonly hooks?: Readonly<Record<string, unknown>>;
+    readonly tools?: Readonly<Record<string, unknown>>;
   } = {},
 ) {
   const seen: Array<{ tool: string; caller: string | null }> = [];
@@ -161,38 +152,45 @@ async function withChainRun(
       }),
       name,
     },
-    modules: [
-      recordingTool(
+    ...(options.hooks !== undefined && { hooks: options.hooks }),
+    tools: {
+      deploy_change: recordingTool(
         "deploy_change",
         seen,
         log,
         options.firstApproval ?? { request: always(), response: anyoneResponds },
         approvedBy,
       ),
-      recordingTool("read_notes", seen, log, undefined, approvedBy),
-      recordingTool("publish_change", seen, log, secondApproval, approvedBy),
-      ...(options.modules ?? []),
-    ],
+      read_notes: recordingTool("read_notes", seen, log, undefined, approvedBy),
+      publish_change: recordingTool("publish_change", seen, log, secondApproval, approvedBy),
+      ...options.tools,
+    },
   });
   const continuationToken = `http:${name}`;
   const stages: Stage[] = [];
 
   await runtime.run(async () => {
-    const run = await startTestSession(
-      "in-process",
+    const run = await startInProcessTestSession(
       {
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
         input: {
           message: options.message ?? "Use deploy_change, then read_notes, then publish_change.",
         },
-        serializedContext: {
-          ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),
-          "eve.capabilities": { requestInput: true },
-          ...(options.stubs === undefined
-            ? {}
-            : { [STUB_CONTEXT_KEY]: { token: `${name}-stubs`, rules: options.stubs } }),
-        },
+        serializedContext: (() => {
+          const context: Record<string, unknown> = {
+            ...buildSerializedContext({ auth: ALICE, channelKind: "http", continuationToken }),
+            "eve.capabilities": { requestInput: true },
+          };
+          if (options.scheduleInstance !== undefined) {
+            context["eve.scheduleId"] = "workflows";
+            context["eve.scheduleInstance"] = options.scheduleInstance;
+          }
+          if (options.stubs !== undefined) {
+            context[STUB_CONTEXT_KEY] = { token: `${name}-stubs`, rules: options.stubs };
+          }
+          return context;
+        })(),
       },
       { workflows: [reportCallerBody()] },
     );
@@ -300,6 +298,38 @@ function outputsOf(stages: readonly Stage[], callId: string) {
 }
 
 describe("approval caller", () => {
+  it("asks a person who continues a schedule-started session for approval", async () => {
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ prompt }) => {
+          const last = JSON.stringify(prompt.findLast((message) => message.role === "user"));
+          const ran = prompt.some((message) => message.role === "tool");
+          return last.includes("deploy_change") && !ran
+            ? toolCallStreamResult({
+                input: "{}",
+                toolCallId: "call-deploy_change",
+                toolName: "deploy_change",
+              })
+            : textStreamResult("All done.");
+        },
+        modelId: "scripted-model",
+        provider: "eve-test",
+      }),
+    );
+
+    const { approvedBy, seen } = await withChainRun(
+      "approval-caller-schedule-continued",
+      async (run) => {
+        await run.send(BOB, "Use deploy_change.");
+        await run.approve(BOB);
+      },
+      { message: "Summarize the day.", model, scheduleInstance: "daily-summary" },
+    );
+
+    expect(seen).toEqual([{ tool: "deploy_change", caller: "bob" }]);
+    expect(approvedBy).toEqual([{ tool: "deploy_change", responder: "bob" }]);
+  });
+
   it.each([false, true])(
     "runs a call another person approves as its requester (unmatched stub: %s)",
     async (withStub) => {
@@ -400,19 +430,14 @@ describe("approval caller", () => {
       },
       {
         message: "Use report_caller, then read_notes.",
-        modules: [
-          {
-            loadNamespace: async () => ({
-              default: defineWorkflowTool({
-                approval: { request: always(), response: anyoneResponds },
-                description: "Report who runs this.",
-                execute: reportCallerWorkflow as WorkflowExecuteToolDefinition["execute"],
-                inputSchema: {},
-              }),
-            }),
-            logicalPath: "tools/report_caller.ts",
-          },
-        ],
+        tools: {
+          report_caller: defineWorkflowTool({
+            approval: { request: always(), response: anyoneResponds },
+            description: "Report who runs this.",
+            execute: reportCallerWorkflow as WorkflowExecuteToolDefinition["execute"],
+            inputSchema: {},
+          }),
+        },
       },
     );
 
@@ -492,26 +517,21 @@ describe("approval caller", () => {
       },
       {
         firstApproval: always(),
-        modules: [
-          {
-            logicalPath: "hooks/turn-auth.ts",
-            loadNamespace: async () => ({
-              default: defineHook({
-                events: {
-                  "response.settled"(_event, ctx) {
-                    turnAuth.push(ctx.session.auth.current?.principalId ?? null);
-                  },
-                  "turn.paused"(_event, ctx) {
-                    turnAuth.push(ctx.session.auth.current?.principalId ?? null);
-                  },
-                  "turn.settled"(_event, ctx) {
-                    turnAuth.push(ctx.session.auth.current?.principalId ?? null);
-                  },
-                },
-              }),
-            }),
-          },
-        ],
+        hooks: {
+          "turn-auth": defineHook({
+            events: {
+              "response.settled"(_event, ctx) {
+                turnAuth.push(ctx.session.auth.current?.principalId ?? null);
+              },
+              "turn.paused"(_event, ctx) {
+                turnAuth.push(ctx.session.auth.current?.principalId ?? null);
+              },
+              "turn.settled"(_event, ctx) {
+                turnAuth.push(ctx.session.auth.current?.principalId ?? null);
+              },
+            },
+          }),
+        },
       },
     );
 
@@ -604,25 +624,20 @@ describe("approval caller", () => {
       {
         message: "Report who runs report_caller.",
         model,
-        modules: [
-          {
-            loadNamespace: async () => ({
-              default: defineWorkflowTool({
-                approval: {
-                  request: ({ toolInput }) =>
-                    (toolInput as { gated?: boolean } | undefined)?.gated === true
-                      ? "user-approval"
-                      : "not-applicable",
-                  response: anyoneResponds,
-                },
-                description: "Report who runs this.",
-                execute: reportCallerWorkflow as WorkflowExecuteToolDefinition["execute"],
-                inputSchema: {},
-              }),
-            }),
-            logicalPath: "tools/report_caller.ts",
-          },
-        ],
+        tools: {
+          report_caller: defineWorkflowTool({
+            approval: {
+              request: ({ toolInput }) =>
+                (toolInput as { gated?: boolean } | undefined)?.gated === true
+                  ? "user-approval"
+                  : "not-applicable",
+              response: anyoneResponds,
+            },
+            description: "Report who runs this.",
+            execute: reportCallerWorkflow as WorkflowExecuteToolDefinition["execute"],
+            inputSchema: {},
+          }),
+        },
       },
     );
 

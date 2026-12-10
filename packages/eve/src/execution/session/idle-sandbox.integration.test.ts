@@ -1,42 +1,33 @@
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { defineTool } from "#tools/definition.js";
-import { always } from "#tools/approval/policies.js";
 import { z } from "zod";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook, type HookDefinition } from "#definitions/authoring/hook.js";
+import { defineDynamic } from "#dynamic/definition.js";
 import { createDurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { stopIdleSessionSandboxStep } from "#execution/session/idle-sandbox-step.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { applyValueDelta } from "#execution/session/value-delta.js";
 import type { HarnessSession } from "#harness/types.js";
-import { applyValueDelta } from "#shared/value-delta.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
-import type { StepFaults } from "#execution/in-process/step-attempts.js";
-import { defineDynamic } from "#dynamic/definition.js";
+import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallsStreamResult } from "#internal/testing/approval-resume.js";
-import { sandboxPrepareWorkflow } from "#internal/testing/workflow-tool-fixtures.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineWorkflowTool } from "#tools/workflow-definition.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import {
-  startTestSession,
-  type TestSessionHostKind,
-} from "#internal/testing/test-session-hosts.js";
-import { getWorld } from "#internal/workflow/runtime.js";
-import { defineHook, type HookDefinition } from "#public/definitions/hook.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
+import type { StepFaults } from "#testing/workflow-emulator/step-faults.js";
+import { always } from "#tools/approval/policies.js";
+import { defineTool } from "#tools/definition.js";
 
 const stopStep = vi.hoisted(() => ({ calls: 0, rejects: false }));
 
-vi.mock("#execution/session/idle-sandbox-step.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("#execution/session/idle-sandbox-step.js")>();
+vi.mock("#hosts/workflow/session/idle-sandbox-step.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("#hosts/workflow/session/idle-sandbox-step.js")>();
   return {
     ...actual,
     stopIdleSessionSandboxStep: async (
@@ -49,8 +40,6 @@ vi.mock("#execution/session/idle-sandbox-step.js", async (importOriginal) => {
   };
 });
 
-vi.setConfig({ testTimeout: 60_000 });
-
 afterEach(() => {
   vi.useRealTimers();
   stopStep.rejects = false;
@@ -58,7 +47,7 @@ afterEach(() => {
 
 type TestAppDescriptor = NonNullable<Parameters<typeof createTestRuntime>[0]>;
 
-const SETTLE_MS = 500;
+const SETTLE_MS = 40;
 
 const ALICE = {
   attributes: {},
@@ -89,42 +78,26 @@ function scriptedAgent(script: (prompt: string, firstUser: string) => StreamResu
   };
 }
 
-function hookModule(slug: string, hook: HookDefinition) {
-  return { logicalPath: `hooks/${slug}.ts`, loadNamespace: async () => ({ default: hook }) };
-}
-
-function sandboxOnTurns(opens: (turn: number) => boolean = () => true) {
+function sandboxOnTurns(opens: (turn: number) => boolean = () => true): HookDefinition {
   let turn = 0;
-  return hookModule(
-    "sandbox",
-    defineHook({
-      events: {
-        async "turn.started"(_event, ctx) {
-          turn += 1;
-          if (opens(turn)) await ctx.getSandbox();
-        },
+  return defineHook({
+    events: {
+      async "turn.started"(_event, ctx) {
+        turn += 1;
+        if (opens(turn)) await ctx.getSandbox();
       },
-    }),
-  );
-}
-
-async function stopStepCount(
-  host: TestSessionHostKind,
-  runId: string,
-): Promise<number | undefined> {
-  if (host !== "workflow") return undefined;
-  const steps = await (await getWorld()).steps.list({ runId });
-  return steps.data.filter((step) => step.stepName.endsWith("//stopIdleSessionSandboxStep")).length;
+    },
+  });
 }
 
 async function withSession(
-  host: TestSessionHostKind,
   options: {
     readonly agent?: TestAppDescriptor["agent"];
     readonly beforeSandboxStart?: TestAppDescriptor["beforeSandboxStart"];
     readonly name: string;
     readonly input: { readonly message?: string };
-    readonly modules: TestAppDescriptor["modules"];
+    readonly hooks?: TestAppDescriptor["hooks"];
+    readonly tools?: TestAppDescriptor["tools"];
     readonly sandboxIdle: TestAppDescriptor["sandboxIdle"];
     readonly stepFaults?: StepFaults;
   },
@@ -141,12 +114,12 @@ async function withSession(
   const runtime = await createTestRuntime({
     agent: { ...options.agent, name: options.name },
     beforeSandboxStart: options.beforeSandboxStart,
-    modules: options.modules,
+    ...(options.hooks !== undefined && { hooks: options.hooks }),
+    ...(options.tools !== undefined && { tools: options.tools }),
     sandboxIdle: options.sandboxIdle,
   });
   await runtime.run(async () => {
-    const run = await startTestSession(
-      host,
+    const run = await startInProcessTestSession(
       {
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
@@ -199,14 +172,13 @@ async function withSession(
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
 
-describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s host", (host) => {
+describe("idle sandbox stop on the in-process host", () => {
   it("stops the sandbox once the session goes idle, and resumes it only when a later turn uses it", async () => {
     await withSession(
-      host,
       {
         input: { message: "Alice opens the project notes." },
-        modules: [sandboxOnTurns()],
-        name: `idle-stop-${host}`,
+        hooks: { sandbox: sandboxOnTurns() },
+        name: "idle-stop-in-process",
         sandboxIdle: { idleTimeoutMs: 0 },
       },
       async (session) => {
@@ -224,11 +196,9 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
 
   it("adds no stop when nothing opened the sandbox, and prewarming with 0 does not start it", async () => {
     await withSession(
-      host,
       {
         input: {},
-        modules: [],
-        name: `idle-untouched-${host}`,
+        name: "idle-untouched-in-process",
         sandboxIdle: { idleTimeoutMs: 0 },
       },
       async (session) => {
@@ -237,7 +207,6 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
         await settle();
 
         expect(session.events()).toEqual([]);
-        expect(await stopStepCount(host, session.id)).toBe(host === "workflow" ? 0 : undefined);
       },
     );
   });
@@ -245,24 +214,20 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
   it("keeps the sandbox running into a turn that a hook starts with ctx.continue()", async () => {
     let settled = 0;
     await withSession(
-      host,
       {
         input: { message: "Alice starts the weekly report." },
-        modules: [
-          sandboxOnTurns(),
-          hookModule(
-            "continue",
-            defineHook({
-              events: {
-                "turn.settled"(_event, ctx) {
-                  settled += 1;
-                  if (settled === 1) ctx.continue("Keep going with the report.");
-                },
+        hooks: {
+          continue: defineHook({
+            events: {
+              "turn.settled"(_event, ctx) {
+                settled += 1;
+                if (settled === 1) ctx.continue("Keep going with the report.");
               },
-            }),
-          ),
-        ],
-        name: `idle-continue-${host}`,
+            },
+          }),
+          sandbox: sandboxOnTurns(),
+        },
+        name: "idle-continue-in-process",
         sandboxIdle: { idleTimeoutMs: 0 },
       },
       async (session) => {
@@ -277,40 +242,34 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
 
   it("skips onSessionIdle when a turn.settled hook ends the session with ctx.end()", async () => {
     await withSession(
-      host,
       {
         input: { message: "Alice finishes the job." },
-        modules: [
-          sandboxOnTurns(),
-          hookModule(
-            "finish-job",
-            defineHook({
-              events: {
-                "turn.settled"(event, ctx) {
-                  if (event.data.outcome === "completed") ctx.end("Job completed.");
-                },
+        hooks: {
+          "finish-job": defineHook({
+            events: {
+              "turn.settled"(event, ctx) {
+                if (event.data.outcome === "completed") ctx.end("Job completed.");
               },
-            }),
-          ),
-        ],
-        name: `idle-end-${host}`,
+            },
+          }),
+          sandbox: sandboxOnTurns(),
+        },
+        name: "idle-end-in-process",
         sandboxIdle: { idleTimeoutMs: 0 },
       },
       async (session) => {
         await session.nextUntil((event) => event.type === "session.ended");
         expect(session.events()).toEqual(["definition", "start", "end"]);
-        expect(await stopStepCount(host, session.id)).toBe(host === "workflow" ? 0 : undefined);
       },
     );
   });
 
   it("clears the marker when the stop fails, without retrying it", async () => {
     await withSession(
-      host,
       {
         input: { message: "Alice opens the project notes." },
-        modules: [sandboxOnTurns((turn) => turn === 1)],
-        name: `idle-failed-stop-${host}`,
+        hooks: { sandbox: sandboxOnTurns((turn) => turn === 1) },
+        name: "idle-failed-stop-in-process",
         sandboxIdle: {
           idleTimeoutMs: 0,
           onSessionIdle: async () => {
@@ -327,7 +286,6 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
         await settle();
 
         expect(session.events()).toEqual(["definition", "start", "idle"]);
-        expect(await stopStepCount(host, session.id)).toBe(host === "workflow" ? 1 : undefined);
       },
     );
   });
@@ -335,7 +293,6 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
   it("stops a sandbox that a cancelled turn opened", async () => {
     const opened = Promise.withResolvers<void>();
     await withSession(
-      host,
       {
         agent: {
           definition: defineAgent({
@@ -358,20 +315,17 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
           }),
         },
         input: { message: "Alice starts a long data export." },
-        modules: [
-          hookModule(
-            "sandbox",
-            defineHook({
-              events: {
-                async "model.started"(_event, ctx) {
-                  await ctx.getSandbox();
-                  opened.resolve();
-                },
+        hooks: {
+          sandbox: defineHook({
+            events: {
+              async "model.started"(_event, ctx) {
+                await ctx.getSandbox();
+                opened.resolve();
               },
-            }),
-          ),
-        ],
-        name: `idle-cancelled-${host}`,
+            },
+          }),
+        },
+        name: "idle-cancelled-in-process",
         sandboxIdle: { idleTimeoutMs: 0 },
       },
       async (session) => {
@@ -390,46 +344,41 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
     );
   });
 
-  it.runIf(host === "in-process")(
-    "stops a sandbox that a turn step opened before its completion was lost",
-    async () => {
-      let lost = false;
-      await withSession(
-        host,
-        {
-          input: { message: "Alice opens the project notes." },
-          modules: [sandboxOnTurns((turn) => turn === 1)],
-          name: `idle-recovered-${host}`,
-          sandboxIdle: { idleTimeoutMs: 0 },
-          stepFaults: {
-            loseCompletion: (step) => {
-              if (lost || step.name !== "turnStep") return false;
-              lost = true;
-              return true;
-            },
+  it("stops a sandbox that a turn step opened before its completion was lost", async () => {
+    let lost = false;
+    await withSession(
+      {
+        input: { message: "Alice opens the project notes." },
+        hooks: { sandbox: sandboxOnTurns((turn) => turn === 1) },
+        name: "idle-recovered-in-process",
+        sandboxIdle: { idleTimeoutMs: 0 },
+        stepFaults: {
+          loseCompletion: (step) => {
+            if (lost || step.name !== "turnStep") return false;
+            lost = true;
+            return true;
           },
         },
-        async (session) => {
-          await session.nextTurn();
+      },
+      async (session) => {
+        await session.nextTurn();
 
-          await vi.waitFor(() => expect(session.events()).toEqual(["definition", "start", "idle"]));
-        },
-      );
-    },
-  );
+        await vi.waitFor(() => expect(session.events()).toEqual(["definition", "start", "idle"]));
+      },
+    );
+  });
 
   it("stops a prewarmed sandbox when no message arrives within the window", async () => {
     await withSession(
-      host,
       {
         input: {},
-        modules: [],
-        name: `idle-prewarmed-${host}`,
-        sandboxIdle: { idleTimeoutMs: 200 },
+        name: "idle-prewarmed-in-process",
+        sandboxIdle: { idleTimeoutMs: 40 },
       },
       async (session) => {
         await vi.waitFor(() => expect(session.events()).toEqual(["definition", "start", "idle"]), {
-          timeout: 10_000,
+          interval: 10,
+          timeout: 5_000,
         });
       },
     );
@@ -438,79 +387,31 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
   it("stops a prewarmed sandbox after a first message that arrived while it was starting", async () => {
     const started = Promise.withResolvers<void>();
     await withSession(
-      host,
       {
         beforeSandboxStart: () => started.promise,
         input: {},
-        modules: [],
-        name: `idle-prewarm-race-${host}`,
-        sandboxIdle: { idleTimeoutMs: 200 },
+        name: "idle-prewarm-race-in-process",
+        sandboxIdle: { idleTimeoutMs: 40 },
       },
       async (session) => {
         await vi.waitFor(() => expect(session.events()).toEqual(["definition"]), {
-          timeout: 10_000,
+          interval: 10,
+          timeout: 5_000,
         });
         await session.send("Alice asks for a short greeting.");
         await session.nextTurn();
         started.resolve();
 
         await vi.waitFor(() => expect(session.events()).toEqual(["definition", "start", "idle"]), {
-          timeout: 10_000,
+          interval: 10,
+          timeout: 5_000,
         });
       },
     );
   });
 
-  it.runIf(host === "workflow")(
-    "stops a sandbox that only a workflow tool run opened",
-    async () => {
-      await withSession(
-        host,
-        {
-          agent: scriptedAgent((prompt) =>
-            prompt.includes('"role":"tool"')
-              ? textStreamResult("The service is prepared.")
-              : toolCallsStreamResult([
-                  {
-                    input: JSON.stringify({ service: "api" }),
-                    toolCallId: "call_prepare",
-                    toolName: "prepare",
-                  },
-                ]),
-          ),
-          input: { message: "Alice asks to prepare the api service." },
-          modules: [
-            {
-              logicalPath: "tools/prepare.ts",
-              loadNamespace: async () => ({
-                default: defineWorkflowTool({
-                  description: "Prepare a service in the sandbox.",
-                  execute: sandboxPrepareWorkflow,
-                  inputSchema: {},
-                }),
-              }),
-            },
-          ],
-          name: `idle-workflow-tool-${host}`,
-          sandboxIdle: { idleTimeoutMs: 0 },
-        },
-        async (session) => {
-          await session.nextTurn();
-
-          await vi.waitFor(
-            () => expect(session.events()).toEqual(["definition", "start", "idle"]),
-            {
-              timeout: 10_000,
-            },
-          );
-        },
-      );
-    },
-  );
-
   it("stops a sandbox that only a child sharing it opened, once the parent goes idle", async () => {
     await withSession(
-      host,
       {
         agent: scriptedAgent((prompt, firstUser) => {
           if (firstUser.includes("CHILD:")) return textStreamResult("The report is exported.");
@@ -525,60 +426,56 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
           return textStreamResult("The report is ready.");
         }),
         input: { message: "Alice asks for the report export." },
-        modules: [
-          hookModule(
-            "child-sandbox",
-            defineHook({
-              events: {
-                async "turn.started"(_event, ctx) {
-                  if (ctx.session.parent !== undefined) await ctx.getSandbox();
-                },
+        hooks: {
+          "child-sandbox": defineHook({
+            events: {
+              async "turn.started"(_event, ctx) {
+                if (ctx.session.parent !== undefined) await ctx.getSandbox();
               },
-            }),
-          ),
-        ],
-        name: `idle-shared-child-${host}`,
+            },
+          }),
+        },
+        name: "idle-shared-child-in-process",
         sandboxIdle: { idleTimeoutMs: 0 },
       },
       async (session) => {
         await session.nextTurn();
 
         await vi.waitFor(() => expect(session.events()).toEqual(["definition", "start", "idle"]), {
-          timeout: 10_000,
+          interval: 10,
+          timeout: 5_000,
         });
       },
     );
   });
 
   it("starts the idle window again after a turn that arrives inside it", async () => {
-    const windowMs = 2_000;
+    const windowMs = 500;
     await withSession(
-      host,
       {
         input: { message: "Alice opens the project notes." },
-        modules: [sandboxOnTurns((turn) => turn === 1)],
-        name: `idle-window-reset-${host}`,
+        hooks: { sandbox: sandboxOnTurns((turn) => turn === 1) },
+        name: "idle-window-reset-in-process",
         sandboxIdle: { idleTimeoutMs: windowMs },
       },
       async (session) => {
         await session.nextTurn();
-        await new Promise((resolve) => setTimeout(resolve, windowMs / 3));
+        await new Promise((resolve) => setTimeout(resolve, Math.floor(windowMs / 3)));
         await session.send("Alice asks for a short greeting.");
         await session.nextTurn();
         const secondTurnEndedAt = Date.now();
 
         await vi.waitFor(() => expect(session.events()).toEqual(["definition", "start", "idle"]), {
-          interval: 20,
-          timeout: 10_000,
+          interval: 10,
+          timeout: 5_000,
         });
-        expect(Date.now() - secondTurnEndedAt).toBeGreaterThanOrEqual(windowMs - 150);
+        expect(Date.now() - secondTurnEndedAt).toBeGreaterThanOrEqual(windowMs - 80);
       },
     );
   });
 
   it("keeps the sandbox running while a turn waits for an approval", async () => {
     await withSession(
-      host,
       {
         agent: scriptedAgent((prompt) =>
           prompt.includes('"toolName":"deploy"')
@@ -588,21 +485,16 @@ describe.each(["in-process", "workflow"] as const)("idle sandbox stop on the %s 
               ]),
         ),
         input: { message: "Alice asks to deploy the api service." },
-        modules: [
-          sandboxOnTurns(),
-          {
-            logicalPath: "tools/deploy.ts",
-            loadNamespace: async () => ({
-              default: defineTool({
-                approval: { request: always() },
-                description: "Deploy the service.",
-                execute: async () => ({ deployed: true }),
-                inputSchema: z.object({}).passthrough(),
-              }),
-            }),
-          },
-        ],
-        name: `idle-approval-${host}`,
+        hooks: { sandbox: sandboxOnTurns() },
+        tools: {
+          deploy: defineTool({
+            approval: { request: always() },
+            description: "Deploy the service.",
+            execute: async () => ({ deployed: true }),
+            inputSchema: z.object({}).passthrough(),
+          }),
+        },
+        name: "idle-approval-in-process",
         sandboxIdle: { idleTimeoutMs: 0 },
       },
       async (session) => {
@@ -664,10 +556,9 @@ describe("idle sandbox stop step", () => {
     stopStep.calls = 0;
     stopStep.rejects = true;
     await withSession(
-      "in-process",
       {
         input: { message: "Alice opens the project notes." },
-        modules: [sandboxOnTurns((turn) => turn === 1)],
+        hooks: { sandbox: sandboxOnTurns((turn) => turn === 1) },
         name: "idle-stop-rejected",
         sandboxIdle: { idleTimeoutMs: 0 },
       },

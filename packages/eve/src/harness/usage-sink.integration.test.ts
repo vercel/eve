@@ -3,20 +3,22 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
+import { createCoreSession } from "#embed/core-session.js";
 import { recordUsage } from "#harness/usage-sink.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { buildSerializedContext, withTimeout } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents, filterEventsByType } from "#internal/testing/events.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineHook } from "#public/definitions/hook.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook } from "#definitions/authoring/hook.js";
 import {
   defineDynamic as defineDynamicInstructions,
   defineInstructions,
-} from "#public/definitions/instructions.js";
-import { defineDynamic } from "#public/definitions/model.js";
+} from "#definitions/authoring/instructions.js";
+import { defineDynamic } from "#definitions/authoring/model.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("usage a session's code records", () => {
@@ -34,53 +36,48 @@ describe("usage a session's code records", () => {
     const runtime = await createTestRuntime({
       agent: {
         definition: defineAgent({
+          experimental: {
+            compaction: async () => {
+              await recordUsage({ inputTokens: 6, outputTokens: 1 });
+              return undefined;
+            },
+          },
           model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
         }),
         name: "usage-sink",
       },
-      modules: [
-        {
-          loadNamespace: async () => ({
-            default: defineTool({
-              description: "Summarize Alice's notes with a model of its own.",
-              execute: async function* () {
-                yield { summary: "One note." };
-                await recordUsage({ inputTokens: 40, outputTokens: 8 });
-                yield { summary: "Two notes." };
-              },
-              inputSchema: {},
-            }),
-          }),
-          logicalPath: "tools/summarize.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineDynamicInstructions(async () => {
-              await recordUsage({ inputTokens: 5, outputTokens: 1 });
-              return defineInstructions({ content: "Be brief." });
-            }),
-          }),
-          logicalPath: "instructions/brief.ts",
-        },
-        {
-          loadNamespace: async () => ({
-            default: defineHook({
-              events: {
-                async "call.progress"() {
-                  await recordUsage({ inputTokens: 2, outputTokens: 1 });
-                },
-                async "call.settled"() {
-                  await recordUsage({ inputTokens: 3, outputTokens: 1 });
-                },
-              },
-            }),
-          }),
-          logicalPath: "hooks/audit.ts",
-        },
-      ],
+      tools: {
+        summarize: defineTool({
+          description: "Summarize Alice's notes with a model of its own.",
+          execute: async function* () {
+            yield { summary: "One note." };
+            await recordUsage({ inputTokens: 40, outputTokens: 8 });
+            yield { summary: "Two notes." };
+          },
+          inputSchema: {},
+        }),
+      },
+      instructions: {
+        brief: defineDynamicInstructions(async () => {
+          await recordUsage({ inputTokens: 5, outputTokens: 1 });
+          return defineInstructions({ content: "Be brief." });
+        }),
+      },
+      hooks: {
+        audit: defineHook({
+          events: {
+            async "call.progress"() {
+              await recordUsage({ inputTokens: 2, outputTokens: 1 });
+            },
+            async "call.settled"() {
+              await recordUsage({ inputTokens: 3, outputTokens: 1 });
+            },
+          },
+        }),
+      },
     });
     const events = await runtime.run(async () => {
-      const run = await startTestSession("in-process", {
+      const run = await startInProcessTestSession({
         input: { message: "Summarize my notes." },
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
@@ -114,12 +111,47 @@ describe("usage a session's code records", () => {
         data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens: 5 }) },
       }),
     );
-    for (const inputTokens of [2, 3]) {
+    for (const inputTokens of [2, 3, 6]) {
       expect(auxiliary).toContainEqual(
         expect.objectContaining({
           data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens }) },
         }),
       );
     }
+
+    const coreEvents: unknown[] = [];
+    const coreSession = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          instructions: async (_ctx, below) => {
+            await recordUsage({ inputTokens: 4, outputTokens: 1 });
+            return await below();
+          },
+        }),
+        model,
+        modelContextWindowTokens: 200_000,
+        tools: {
+          summarize: defineTool({
+            description: "Summarize Alice's notes.",
+            execute: async () => ({ summary: "Done." }),
+            inputSchema: {},
+          }),
+        },
+      },
+      onEvent(publication) {
+        if (Array.isArray(publication)) coreEvents.push(...publication);
+      },
+    });
+    try {
+      await coreSession.send("Summarize my notes.");
+    } finally {
+      coreSession.close();
+    }
+    expect(coreEvents).toContainEqual(
+      expect.objectContaining({
+        data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens: 4 }) },
+        type: "usage.recorded",
+      }),
+    );
   });
 });

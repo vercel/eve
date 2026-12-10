@@ -3,7 +3,7 @@ import type { Duplex } from "node:stream";
 
 import { describe, expect, it } from "vitest";
 
-import { createWebSocketUpgradeServer } from "#public/channels/index.js";
+import { createWebSocketUpgradeServer } from "#channels/index.js";
 
 interface UpgradeFixture {
   readonly head: Buffer;

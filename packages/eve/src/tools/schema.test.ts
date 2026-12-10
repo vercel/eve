@@ -14,6 +14,7 @@ import {
   toOutputSchema,
 } from "#tools/schema.js";
 import { serializeModelInputSchema } from "#tools/schema.js";
+import { callableJsonSchema } from "#testing/callable-schema.js";
 
 const AI_SDK_SCHEMA = Symbol.for("vercel.ai.schema");
 
@@ -444,6 +445,16 @@ describe("toModelSchema", () => {
     ]);
   });
 
+  it("treats a callable Standard Schema as a live model validator, not a lazy AI SDK schema", async () => {
+    const lowered = toModelSchema(callableJsonSchema({ type: "string" }), "input");
+    const model = asSchema(lowered);
+
+    expect("~standard" in lowered).toBe(false);
+    expect(await model.jsonSchema).toEqual({ type: "string" });
+    await expect(model.validate?.("ok")).resolves.toEqual({ success: true, value: "ok" });
+    await expect(model.validate?.(1)).resolves.toMatchObject({ success: false });
+  });
+
   it("passes AI SDK-native and absent schemas through", () => {
     const native = jsonSchema({ type: "object" });
     const lazy = () => native;
@@ -463,10 +474,20 @@ describe("tool schema conversion", () => {
   });
 
   it("preserves a live validated schema", () => {
-    const schema = z.object({ prompt: z.string() });
+    for (const schema of [
+      z.object({ prompt: z.string() }),
+      callableJsonSchema({ type: "string" }),
+    ]) {
+      expect(toInputSchema(schema)).toBe(schema);
+      expect(toOutputSchema(schema)).toBe(schema);
+    }
+  });
 
-    expect(toInputSchema(schema)).toBe(schema);
-    expect(toOutputSchema(schema)).toBe(schema);
+  it("serializes both directions of a callable Standard Schema", () => {
+    const schema = callableJsonSchema({ type: "string" });
+
+    expect(serializeInputSchema(schema)).toEqual({ type: "string" });
+    expect(serializeOutputSchema(schema)).toEqual({ type: "string" });
   });
 
   it("passes null and undefined through every conversion", () => {

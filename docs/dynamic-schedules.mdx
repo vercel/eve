@@ -1,6 +1,10 @@
 ---
 title: "Dynamic Schedules"
 description: "Create and manage creator-owned recurring or one-time schedules at runtime."
+related:
+  - /docs/schedules
+  - /docs/channels
+  - /docs/concepts/sessions-runs-and-streaming
 ---
 
 `defineDynamicSchedules` lets users and agents create recurring or one-time schedules while the agent runs. Export the definition from a file in `agent/schedules/`; the file path names it unless you set [`id`](#keep-a-stable-identity). Use it when a user or the model picks the timing. For fixed cron jobs written in code, use [`defineSchedule`](./schedules) instead.
@@ -194,7 +198,7 @@ The `name` you pass is a display label, and several schedules can share it. It m
 
 Receipts and reads return that unique `name`, which management calls take, plus `displayName`. In callbacks and events, they are `occurrence.name` and `occurrence.displayName`. Approval covers the label, timing, and payload, before the unique name exists.
 
-Generated tools and the client check `scope` on every operation, including in scheduled turns and local delegated work. Scheduled sessions have no one present, so tools that change schedules and need human approval can't wait for it. Authorize these operations with `approval` policies, or use the client in your own code. Neither one bypasses `scope` checks.
+Generated tools and the client check `scope` on every operation, including in scheduled turns and local delegated work. Scheduled turns have no one present, so tools that change schedules and need human approval can't wait for it. Authorize these operations with `approval` policies, or use the client in your own code. Neither one bypasses `scope` checks.
 
 Your tools, hooks, and channel events can read `ctx.session.schedule`. It is `undefined` for ordinary work. Scheduled work, including static schedules that run as a user, gets `{ definition, instance?, occurrenceId? }`. It records where the work came from, not who is authorized. A custom `scope` function can read `context.session.schedule` to restrict scheduled callers. A new ordinary inbound message clears it; approval and input responses keep it.
 
@@ -225,9 +229,3 @@ await client.update(created.name, {
 ```
 
 [Schedule Updates, Providers, Retries, Creator Revalidation, and Payloads](./_parts/dynamic-schedules/providers-retries-delivery.mdx "eve:include")
-
-## What to read next
-
-- [Schedules](./schedules): author fixed cron jobs with `defineSchedule`.
-- [Channels](/docs/channels): deliver schedule output to users.
-- [Sessions, runs & streaming](./concepts/sessions-runs-and-streaming): inspect a scheduled run.

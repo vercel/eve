@@ -7,11 +7,11 @@ import { mockModel } from "#evals/mock-model.js";
 import { createInitialSessionValues } from "#execution/initial-session-values.js";
 import { stampSessionIdentity } from "#execution/session/owner-boot.js";
 import { turnStepOn, type SessionStepHost } from "#execution/session/turn-step.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
-import type { EveAttributeValue } from "#runtime/attributes/normalize.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import { defineTool } from "#tools/definition.js";
 
 const routes = [POST("/messages", async () => new Response(null, { status: 204 }))];
@@ -124,10 +124,12 @@ describe("turnStepOn usage attributes", () => {
         }),
         name: "usage-coalesce-multi-call",
       },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-        { loadNamespace: async () => ({ default: lookup }), logicalPath: "tools/lookup.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
+      tools: {
+        lookup: lookup,
+      },
     });
 
     await app.run(async () => {
@@ -212,9 +214,9 @@ describe("turnStepOn usage attributes", () => {
         }),
         name: "usage-overlap-single-call",
       },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
     });
 
     await app.run(async () => {
@@ -320,10 +322,12 @@ describe("turnStepOn usage attributes", () => {
         }),
         name: "usage-flush-on-cancel",
       },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-        { loadNamespace: async () => ({ default: lookup }), logicalPath: "tools/lookup.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
+      tools: {
+        lookup: lookup,
+      },
     });
 
     await app.run(async () => {
@@ -409,10 +413,12 @@ describe("turnStepOn usage attributes", () => {
         }),
         name: "usage-overlap-inline-tools",
       },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-        { loadNamespace: async () => ({ default: slowTool }), logicalPath: "tools/slow_tool.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
+      tools: {
+        slow_tool: slowTool,
+      },
     });
 
     await app.run(async () => {
@@ -477,10 +483,12 @@ describe("turnStepOn usage attributes", () => {
         }),
         name: "usage-overlap-parallel-and-retry",
       },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/chat.ts" },
-        { loadNamespace: async () => ({ default: tool }), logicalPath: "tools/parallel_tool.ts" },
-      ],
+      channels: {
+        chat: channel,
+      },
+      tools: {
+        parallel_tool: tool,
+      },
     });
 
     await app.run(async () => {

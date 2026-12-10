@@ -414,9 +414,11 @@ test("per-board registration paths, async authorize, instructions, and schema va
     (extension.schema as { safeParse(input: unknown): { success: boolean } }).safeParse(input)
       .success;
   const resolvedWatchChannels = resolveBoards({
+    authorizeClaim: () => true,
     boards: {
+      "*": { authorizeClaim: () => false },
       a: { name: "alpha" },
-      b: { name: "beta", watchChannel: "eve-config/b" },
+      b: { authorizeClaim: () => false, name: "beta", watchChannel: "eve-config/b" },
     },
     can: ["read"],
     team: "acme",
@@ -426,6 +428,26 @@ test("per-board registration paths, async authorize, instructions, and schema va
   assert.equal(resolvedWatchChannels.byKey.get("b")?.watchChannel, "eve-config/b");
   assert.deepEqual(resolvedWatchChannels.byKey.get("a")?.can, ["read"]);
   assert.equal(resolvedWatchChannels.byKey.get("a")?.team, "acme");
+  assert.equal(
+    resolvedWatchChannels.byKey
+      .get("a")
+      ?.authorizeClaim?.({ action: "claim_task", auth: null, board: "a" }),
+    true,
+  );
+  assert.equal(
+    resolvedWatchChannels.byKey
+      .get("b")
+      ?.authorizeClaim?.({ action: "claim_task", auth: null, board: "b" }),
+    false,
+  );
+  assert.equal(
+    resolvedWatchChannels.fallback?.authorizeClaim?.({
+      action: "claim_task",
+      auth: null,
+      board: "brd_1",
+    }),
+    false,
+  );
   assert.notEqual(resolvedWatchChannels.fallback, undefined);
 
   assert.equal(
@@ -437,7 +459,8 @@ test("per-board registration paths, async authorize, instructions, and schema va
     }),
     true,
   );
-  assert.equal(parses({ boards: {} }), true);
+  assert.equal(parses({ boards: {} }), false);
+  assert.equal(parses({ boards: { infra: {} } }), true);
   assert.equal(parses({ boards: { "*": true } }), true);
   assert.equal(parses({ boards: { "*": { can: ["read"] }, security: { can: "all" } } }), true);
   assert.equal(parses({ boards: { "*": false, infra: {} } }), true);
@@ -617,12 +640,30 @@ test("multi-board claim_task targets the chosen board, defaults replies to it, s
       { board: "b", id: String(taskB.id) },
       { auth: boardAPerson, callId: "cx", metadata: { board: "a" } },
     ),
-    /only claim tasks on their own board/u,
+    /only claim tasks on their own board.*authorizeClaim/u,
   );
+
+  const crossBoardAllowed = defineBoardClaimTaskTool(() => ({
+    ...config,
+    authorizeClaim: ({ board }) => board === "b",
+  }));
+  const crossClaim = await runTool(
+    crossBoardAllowed,
+    { board: "b", id: String(taskB.id) },
+    { auth: boardAPerson, callId: "cx-ok", metadata: { board: "a" } },
+  );
+  assert.equal(crossClaim.claimed, true);
+  assert.equal(crossClaim.board, "b");
+  await runTool(
+    defineBoardCompleteTaskTool(settings),
+    { result: "Cross-board check." },
+    { callId: "cx-done", channelKind: "channel:slack" },
+  );
+  const { task: taskB2 } = await b.as("alice", "/tasks", { channel: "work", text: "On board B2." });
 
   const claimed = await runTool(
     claim,
-    { board: "b", id: String(taskB.id) },
+    { board: "b", id: String(taskB2.id) },
     { callId: "c1", channelKind: "channel:slack" },
   );
   assert.equal(claimed.board, "b");
@@ -633,7 +674,7 @@ test("multi-board claim_task targets the chosen board, defaults replies to it, s
     { text: "Working on B." },
     { callId: "r1", channelKind: "channel:slack" },
   );
-  assert.equal(posted.re, String(taskB.id));
+  assert.equal(posted.re, String(taskB2.id));
   await assert.rejects(
     runTool(
       defineBoardReadTool(settings),
@@ -659,5 +700,5 @@ test("multi-board claim_task targets the chosen board, defaults replies to it, s
   const clientA = createBoardClient({ name: "alpha", profile: "helper", url: a.url });
   const clientB = createBoardClient({ name: "beta", profile: "helper", url: b.url });
   assert.equal((await clientA.thread(String(taskA.id))).message.task?.state, "ready");
-  assert.equal((await clientB.thread(String(taskB.id))).message.task?.state, "completed");
+  assert.equal((await clientB.thread(String(taskB2.id))).message.task?.state, "completed");
 });

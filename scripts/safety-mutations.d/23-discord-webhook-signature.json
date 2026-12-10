@@ -1,0 +1,9 @@
+{
+  "id": "23-discord-webhook-signature",
+  "invariant": "Discord inbound webhook verification rejects requests whose Ed25519 signature does not match the payload and timestamp.",
+  "file": "packages/eve/src/channels/discord/verify.ts",
+  "find": "if (!verifyDiscordSignature({ body, publicKey, signature, timestamp })) {",
+  "replace": "if (false && !verifyDiscordSignature({ body, publicKey, signature, timestamp })) {",
+  "test": "src/channels/discord/verify.test.ts",
+  "filter": "throws when the signature does not match"
+}

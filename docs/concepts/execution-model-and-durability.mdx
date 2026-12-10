@@ -1,6 +1,10 @@
 ---
 title: "Execution Model and Durability"
 description: "How an eve session runs. Durable conversations, turns that checkpoint at steps, and parked work that resumes later."
+related:
+  - /docs/concepts/sessions-runs-and-streaming
+  - /docs/concepts/security-model
+  - /docs/concepts/state
 ---
 
 An eve session is a conversation that can run for days and survives process restarts and redeploys. You write the tools, instructions, and channels, and eve runs the loop.
@@ -17,7 +21,7 @@ Every session runs as one workflow on the open-source [Workflow SDK](https://wor
 
 The experimental [`workflow.modelCallsPerStep`](../agent-config#workflow-checkpoint-batching) agent setting groups several sequential model-and-tool cycles into one Workflow step. This reduces checkpoint overhead but makes the whole group one replay unit.
 
-In local development and a self-deployed `eve start` process, eve uses the SDK's local world by default. It persists workflow runs under `.eve/.workflow-data`. On Vercel, the same workflow code runs on Vercel Workflow, which adds deployment-aware routing and dashboard run metadata.
+In a self-deployed `eve start` process, eve uses the SDK's local world by default and persists workflow runs under `.eve/.workflow-data`. On Vercel, the same workflow code runs on Vercel Workflow, which adds deployment-aware routing and dashboard run metadata. Local `eve dev` runs sessions in memory in the same process.
 
 Nitro hosts eve's HTTP routes and workflow entrypoints, but not the workflow store or the sandbox runtime. Workflow state lives in the active world, and the sandbox comes from `agent/sandbox` or the default sandbox. To choose a world for a self-hosted deployment, see [Workflow worlds](../guides/deployment/workflow-worlds) and [agent.ts](../agent-config#workflow-world).
 
@@ -34,13 +38,13 @@ If the target deployment rejects the session, the previous deployment keeps it. 
 | `session handoff refused` | The target deployment, when it can't read the checkpoint | The checkpoint version and reason |
 | `session handoff failed`  | The previous deployment                                  | The target deployment and reason  |
 
-eve doesn't move live work between deployments. A session stays on its current deployment while it has a running turn, pending human input or authorization, queued messages, or active tasks and subagents. After that work finishes, the next delivery can move the idle session.
+eve doesn't move live work between deployments. A session stays on its current deployment while it has a running turn, pending human input or authorization, queued messages, or working tasks and subagents. After that work finishes, the next delivery or prewarm can move the idle session. Moving to a new deployment ends idle resumable tasks—subagents, built-in `agent` copies, and `serve` workflow tools—on the previous deployment (`task.ended` with `reason: "deployment-handoff"`), so the model starts fresh ones on the new deployment instead of calling runs on the old build.
 
 ### Compaction handoff
 
 After [compaction](./default-harness#compaction) rewrites the history, eve moves the session to a fresh workflow run on its current deployment. This keeps the run history of a long session bounded. It applies to automatic compaction and to compaction a client or channel requested.
 
-The move happens once the turn ends and nothing is waiting: no queued messages, running tasks or subagents, or pending human input. If work is pending, eve tries again after a later turn ends. The new run continues with the compacted history and saved state. A message that arrives during the move is accepted right away and runs once, on the new run.
+The move happens once the turn ends and nothing is waiting: no queued messages, working tasks or subagents, or pending human input. Idle resumable tasks stay running across a compaction handoff because the session stays on the same deployment. If work is pending, eve tries again after a later turn ends. The new run continues with the compacted history and saved state. A message that arrives during the move is accepted right away and runs once, on the new run.
 
 The session keeps its ID, event stream, and channel addresses. Its [`sessionTimeoutMs`](../agent-config#runtime-limits) idle window still counts from the turn that compacted. If the new run can't take over the session, the current run keeps it, logs a `session handoff failed` warning, and tries again later.
 
@@ -110,7 +114,7 @@ Only one active session can hold a channel address. A channel-created session cl
 
 A channel send continues the address's session before creating one. A send that fails ambiguously never creates a session.
 
-Pass a [delivery idempotency key](../channels/custom#retried-deliveries) so retried input can't interrupt generation or start another turn. Each session remembers its last 1,024 distinct keys across restarts and handoffs. A keyed send that starts a session returns the winning session's ID. A send without a key can return the ID of a session that loses the race.
+Pass a [delivery idempotency key](../channels/custom#retried-deliveries) so retried input can't interrupt generation or start another turn. Each session remembers its last 1,024 distinct keys across restarts and handoffs. When sends race to start a session at a new address, every send, keyed or not, returns the winning session's ID.
 
 A handoff never leaves the session's addresses unclaimed. A delivery during a handoff is accepted immediately, never reported as an inactive session. A deployment running an earlier eve release releases its addresses briefly instead. A delivery in that interval retries until the new deployment claims the address. Either way, a channel never starts a replacement session for an address that is moving between deployments.
 
@@ -131,9 +135,3 @@ A turn can hand work off to a [subagent](../subagents). Each subagent gets its o
 ## How eve orders session history
 
 Conversation history within a session is append-only. User-role instructions, static and dynamic, are added before a model call when their content changes, and again after a compaction or clear that removes them. Turns follow in order, and the tool calls inside a turn (plus their results) keep their order too.
-
-## What to read next
-
-- [Sessions and streaming](./sessions-runs-and-streaming): the handles you hold and the event stream you watch.
-- [Security model](./security-model): the trust boundaries the runtime enforces.
-- [State](./state): per-session values that survive restarts and redeploys.

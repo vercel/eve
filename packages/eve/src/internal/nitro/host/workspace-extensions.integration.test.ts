@@ -9,17 +9,8 @@ import {
   EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
   EXTENSION_COMPATIBILITY_MANIFEST_KIND,
   writeExtensionCompatibilityManifest,
-} from "#compiler/extension-compatibility.js";
-import { discoverExtensionMountDeclarations } from "#discover/discover-agent.js";
-import { locateExtensionMountPackage } from "#discover/extensions.js";
-import { createDiskProjectSource } from "#discover/project-source.js";
-import { resolveDiscoveryProject } from "#discover/project.js";
+} from "#shared/extension-compatibility.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import {
-  isAuthoredSourcePath,
-  resolveDevelopmentSourceRoot,
-} from "#internal/nitro/dev-runtime-source-snapshot.js";
-import { tryReadExtensionBuildConfig } from "#internal/nitro/host/build-extension.js";
 import { resolveExtensionBuildLockPath } from "#internal/nitro/host/extension-build-lock.js";
 
 const mocks = vi.hoisted(() => ({
@@ -31,10 +22,7 @@ vi.mock("#internal/nitro/host/build-extension.js", async (importOriginal) => ({
   buildExtensionPackage: mocks.buildExtensionPackage,
 }));
 
-import {
-  buildWorkspaceExtensions,
-  prepareDevelopmentWorkspaceExtensions,
-} from "#internal/nitro/host/workspace-extensions.js";
+import { buildWorkspaceExtensions } from "#internal/nitro/host/workspace-extensions.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -48,145 +36,6 @@ afterEach(async () => {
       .splice(0)
       .map(async (path) => await rm(path, { force: true, recursive: true })),
   );
-});
-
-describe("prepareDevelopmentWorkspaceExtensions", () => {
-  it("builds initial mounts and only rebuilds the extension affected by a source edit", async () => {
-    const appRoot = await createWorkspaceAgent(["alpha", "beta"]);
-
-    const mounts = await discoverExtensionMountDeclarations({
-      agentRoot: join(appRoot, "agent"),
-    });
-    await expect(resolveDiscoveryProject(appRoot)).resolves.toMatchObject({
-      agentRoot: join(appRoot, "agent"),
-      appRoot,
-    });
-    expect(mounts.diagnostics).toEqual([]);
-    expect(mounts.mounts).toHaveLength(2);
-    const located = await locateExtensionMountPackage({
-      source: createDiskProjectSource(),
-      agentRoot: join(appRoot, "agent"),
-      appRoot,
-      mount: mounts.mounts[0]!.mountRef,
-      namespace: mounts.mounts[0]!.namespace,
-    });
-    expect(located.diagnostics).toEqual([]);
-    expect(located.location?.authoredSourceRoot).toBe(
-      join(appRoot, "packages", "alpha", "extension"),
-    );
-    expect(
-      isAuthoredSourcePath(
-        join(appRoot, "packages", "alpha"),
-        resolveDevelopmentSourceRoot(appRoot),
-      ),
-    ).toBe(true);
-    await expect(
-      tryReadExtensionBuildConfig(join(appRoot, "packages", "alpha")),
-    ).resolves.not.toBeNull();
-
-    const initial = await prepareDevelopmentWorkspaceExtensions({ appRoot });
-    expect(initial).toHaveLength(2);
-    expect(mocks.buildExtensionPackage).toHaveBeenCalledTimes(2);
-
-    mocks.buildExtensionPackage.mockClear();
-    const alphaSourcePath = join(appRoot, "packages", "alpha", "extension", "tools", "marker.ts");
-    const next = await prepareDevelopmentWorkspaceExtensions({
-      appRoot,
-      changedPaths: [alphaSourcePath],
-      previousExtensions: initial,
-    });
-
-    expect(next).toHaveLength(2);
-    expect(mocks.buildExtensionPackage).toHaveBeenCalledOnce();
-    expect(mocks.buildExtensionPackage).toHaveBeenCalledWith(
-      join(appRoot, "packages", "alpha"),
-      expect.objectContaining({ packageName: "@acme/alpha" }),
-    );
-  });
-
-  it("builds workspace extensions mounted by local subagents", async () => {
-    const appRoot = await createWorkspaceAgent(["alpha"]);
-    await rm(join(appRoot, "agent", "extensions", "alpha.ts"));
-    await writeText(
-      join(appRoot, "agent", "subagents", "researcher", "extensions", "alpha.ts"),
-      'export { default } from "../../../../packages/alpha";\n',
-    );
-
-    const extensions = await prepareDevelopmentWorkspaceExtensions({ appRoot });
-
-    expect(extensions).toHaveLength(1);
-    expect(mocks.buildExtensionPackage).toHaveBeenCalledOnce();
-    expect(mocks.buildExtensionPackage).toHaveBeenCalledWith(
-      join(appRoot, "packages", "alpha"),
-      expect.objectContaining({ packageName: "@acme/alpha" }),
-    );
-  });
-
-  it("does not rebuild an extension for an unrelated workspace dependency edit", async () => {
-    const appRoot = await createWorkspaceAgent(["alpha"]);
-    const initial = await prepareDevelopmentWorkspaceExtensions({ appRoot });
-    mocks.buildExtensionPackage.mockClear();
-
-    await prepareDevelopmentWorkspaceExtensions({
-      appRoot,
-      changedPaths: [join(appRoot, "packages", "shared", "src", "index.ts")],
-      previousExtensions: initial,
-    });
-
-    expect(mocks.buildExtensionPackage).not.toHaveBeenCalled();
-  });
-
-  it("does not build a source-backed package installed inside node_modules", async () => {
-    const appRoot = await createWorkspaceAgent([]);
-    const installedRoot = join(appRoot, "node_modules", "@acme", "installed");
-    await writeText(
-      join(appRoot, "agent", "extensions", "installed.ts"),
-      'export { default } from "@acme/installed";\n',
-    );
-    await writeText(
-      join(installedRoot, "package.json"),
-      `${JSON.stringify({
-        name: "@acme/installed",
-        type: "module",
-        eve: { extension: { source: "extension", dist: "dist/extension" } },
-      })}\n`,
-    );
-    await writeText(join(installedRoot, "extension", "extension.ts"), "export default {};\n");
-
-    const extensions = await prepareDevelopmentWorkspaceExtensions({ appRoot });
-
-    expect(extensions).toEqual([]);
-    expect(mocks.buildExtensionPackage).not.toHaveBeenCalled();
-  });
-
-  it("does not rebuild a workspace package distributed without its authored source", async () => {
-    const appRoot = await createWorkspaceAgent(["alpha"]);
-    const packageRoot = join(appRoot, "packages", "alpha");
-    await writeText(
-      join(packageRoot, "dist", "extension", "extension.mjs"),
-      "export default {};\n",
-    );
-    await rm(join(packageRoot, "extension"), { recursive: true });
-
-    const extensions = await prepareDevelopmentWorkspaceExtensions({ appRoot });
-
-    expect(extensions).toEqual([]);
-    expect(mocks.buildExtensionPackage).not.toHaveBeenCalled();
-  });
-
-  it("rebuilds every mounted workspace extension for a forced reload", async () => {
-    const appRoot = await createWorkspaceAgent(["alpha", "beta"]);
-    const initial = await prepareDevelopmentWorkspaceExtensions({ appRoot });
-    mocks.buildExtensionPackage.mockClear();
-
-    await prepareDevelopmentWorkspaceExtensions({
-      appRoot,
-      changedPaths: [],
-      previousExtensions: initial,
-    });
-
-    expect(mocks.buildExtensionPackage).toHaveBeenCalledTimes(2);
-  });
 });
 
 describe("buildWorkspaceExtensions", () => {

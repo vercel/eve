@@ -138,23 +138,29 @@ export const sessionContext = ({
  */
 export const toolContext = (
   options: SessionOptions & { toolName?: string } = {}
-): ToolContext => ({
-  ...sessionContext(options),
-  abortSignal: new AbortController().signal,
-  callId: "call-1",
-  channel: { kind: "channel:slack", metadata: {} },
-  getToken: () => {
-    throw new Error("This test does not provide connection tokens.");
-  },
-  messages: [],
-  requireAuth: () => {
-    throw new Error("This test does not provide connection auth.");
-  },
-  to: () => {
-    throw new Error("This test does not provide channel delivery.");
-  },
-  toolName: options.toolName ?? "tool",
-});
+): ToolContext => {
+  const context = {
+    ...sessionContext(options),
+    abortSignal: new AbortController().signal,
+    callId: "call-1",
+    channel: { kind: "channel:slack" as const, metadata: {} },
+    emitData: () => {
+      throw new Error("This test does not provide custom data emission.");
+    },
+    getToken: () => {
+      throw new Error("This test does not provide connection tokens.");
+    },
+    messages: [],
+    requireAuth: () => {
+      throw new Error("This test does not provide connection auth.");
+    },
+    to: () => {
+      throw new Error("This test does not provide channel delivery.");
+    },
+    toolName: options.toolName ?? "tool",
+  };
+  return context;
+};
 
 /**
  * Builds a public approval context for exercising request policies directly.

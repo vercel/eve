@@ -4,8 +4,8 @@ import { SessionIdKey } from "#context/keys.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import type { JsonValue } from "#shared/json.js";
 import { sessionFrameOf } from "./frame.js";
-import { effectiveModelId } from "#definitions/model.js";
-import { readDefinitionsState } from "./state.js";
+import { effectiveModelId } from "./harness/stack.js";
+import { readDefinitionsState } from "./cached-slot.js";
 
 export interface DynamicRemoteBinding {
   readonly session: SessionFrame["session"];

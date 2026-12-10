@@ -1,8 +1,8 @@
 import type { MessageContent } from "#shared/message-content.js";
-import { type SessionHistoryMessage, validateSessionHistory } from "#shared/session-history.js";
+import { type SessionHistoryMessage, validateSessionHistory } from "#internal/session-history.js";
 
 import type { SendPayload } from "#channel/routes.js";
-import { serializeUrlFilePart } from "#internal/attachments/url-refs.js";
+import { serializeUrlFilePart } from "#attachments/url-refs.js";
 
 export function normalizeSendInput(input: MessageContent | SendPayload): SendPayload {
   return isMessageContent(input) ? { message: input } : input;

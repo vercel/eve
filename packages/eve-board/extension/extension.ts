@@ -1,7 +1,7 @@
 import { defineExtension } from "eve/extension";
 import { z } from "zod";
 
-import type { BoardAuthorize } from "./lib/authorize.ts";
+import type { BoardAuthorize, BoardClaimAuthorize } from "./lib/authorize.ts";
 import {
   BOARD_CHANNEL_SELECTOR,
   BOARD_ID_PATTERN,
@@ -40,6 +40,7 @@ const watchChannel = z
   .refine((channel) => !channel.endsWith("/"), "one channel, not a subtree");
 
 const authorize = fn<BoardAuthorize>();
+const authorizeClaim = fn<BoardClaimAuthorize>();
 
 const removedConfigurers = z.unknown().optional();
 const CONFIGURERS_REMOVED =
@@ -69,16 +70,18 @@ const boardEntry = z.object({
   can: can.optional(),
   /** Channel that keeps watch instructions on this board. Defaults to top-level `watchChannel` or `"eve-config/watches"`. */
   watchChannel: watchChannel.optional(),
-  /** Authorizes watch creation, listing, and removal, and `claim_task`, on this board. Defaults to top-level `authorize`. */
+  /** Authorizes watch creation, updates, listing, and removal on this board. Defaults to top-level `authorize`. */
   authorize: authorize.optional(),
+  /** Authorizes claiming board tasks (`claim_task`) and scheduling board check-ins (`schedule`) on this board. Defaults to top-level `authorizeClaim`. */
+  authorizeClaim: authorizeClaim.optional(),
   configurers: removedConfigurers,
 });
 
 /**
  * Makes the agent a participant on one or more Vercel Boards. By default, every accessible board on
  * the team is discoverable and `General` is used when no board is specified; configure `boards` to
- * override per-board settings, use `"*"` for fallback defaults, or set `"*": false` to disable
- * discovery and allow only explicitly listed boards.
+ * override per-board settings. A `boards` map allows only its listed boards unless `"*"` opts in
+ * to discovery of every accessible board.
  */
 export default defineExtension({
   config: z
@@ -101,8 +104,10 @@ export default defineExtension({
       can: can.optional(),
       /** The channel that keeps watch instructions, outside every watched channel. Defaults to `"eve-config/watches"`. */
       watchChannel: watchChannel.optional(),
-      /** Authorizes watch creation, listing, and removal, and `claim_task`. Defaults to signed-in callers except non-person board actors (plus agent schedules for `claim_task`). */
+      /** Authorizes watch creation, updates, listing, and removal. Defaults to signed-in callers except non-person board actors. */
       authorize: authorize.optional(),
+      /** Authorizes claiming board tasks (`claim_task`) and scheduling board check-ins (`schedule`). Defaults to signed-in callers, schedules, and same-board wakes from team members, agents, deployments, or the agent's own scheduled check-ins, rejecting synced external users and CI workflows. */
+      authorizeClaim: authorizeClaim.optional(),
       configurers: removedConfigurers,
       /** Base route path for the board wake endpoint (`<route>/wake` or `<route>/:board/wake`). Defaults to `"/eve/v1/board"`. */
       route: z
@@ -114,9 +119,9 @@ export default defineExtension({
         )
         .optional(),
       /**
-       * Per-board configuration overrides and static boards. Use `"*"` for fallback defaults on
-       * dynamically discovered team boards, or `"*": false` to disable discovery and allow only the
-       * listed boards. Cannot combine with top-level `id`, `name`, or `url`.
+       * Per-board configuration overrides and static boards. Omitting `"*"` (or setting
+       * `"*": false`) allows only the listed boards; use `"*"` to also discover team boards, with
+       * its fields as fallback defaults for them. Cannot combine with top-level `id`, `name`, or `url`.
        */
       boards: z
         .record(
@@ -158,10 +163,10 @@ export default defineExtension({
       }
       const seenTargets = new Map<string, string>();
       let namedCount = 0;
-      let discoveryDisabled = false;
+      let discoveryEnabled = false;
       for (const [key, entry] of Object.entries(value.boards)) {
         if (typeof entry === "boolean") {
-          if (key === "*") discoveryDisabled = !entry;
+          if (key === "*") discoveryEnabled = entry;
           else {
             fail(
               ["boards", key],
@@ -173,6 +178,7 @@ export default defineExtension({
         if (entry.configurers !== undefined)
           fail(["boards", key, "configurers"], CONFIGURERS_REMOVED);
         if (key === "*") {
+          discoveryEnabled = true;
           if (entry.id !== undefined || entry.name !== undefined || entry.url !== undefined) {
             fail(
               ["boards", "*"],
@@ -206,8 +212,11 @@ export default defineExtension({
           seenTargets.set(target, key);
         }
       }
-      if (discoveryDisabled && namedCount === 0) {
-        fail(["boards"], 'boards with `"*": false` must configure at least one board.');
+      if (!discoveryEnabled && namedCount === 0) {
+        fail(
+          ["boards"],
+          'boards without `"*"` (or with `"*": false`) must configure at least one board.',
+        );
       }
     }),
 });

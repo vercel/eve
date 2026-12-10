@@ -1,0 +1,9 @@
+{
+  "id": "26-slack-webhook-signature",
+  "invariant": "Slack inbound webhook verification enforces the v0 HMAC signature before accepting the raw request body.",
+  "file": "packages/eve/src/channels/slack/verify.ts",
+  "find": "return await verifySlackWebhookRequest(request, options);",
+  "replace": "return await request.text();",
+  "test": "src/channels/slack/verify.test.ts",
+  "filter": "rejects when the signature was computed with a different secret"
+}

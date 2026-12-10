@@ -1,12 +1,12 @@
 // @linux-only: terminal stream close failure on Workflow
 import { afterEach, expect, it, vi } from "vitest";
 import { FatalError } from "#compiled/@workflow/core/index.js";
-import { getWorld } from "#internal/workflow/runtime.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { startSessionOwner } from "#internal/testing/workflow-test-helpers.js";
-import { workflowEntry } from "#execution/session/entry.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
+import { getWorld } from "#hosts/workflow/runtime/runtime.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { startSessionOwner } from "#testing/workflow-test-helpers.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
 
 let failAnchorStreamWrites = false;
 let terminalEvents: string[] = [];
@@ -30,12 +30,9 @@ afterEach(() => {
 it("does not report an expired session as failed when its terminal stream close fails", async () => {
   const runtime = await createTestRuntime({
     agent: { name: "terminal-session-write-failure" },
-    modules: [
-      {
-        logicalPath: "channels/terminal-write-failure.ts",
-        loadNamespace: async () => ({ default: terminalWriteFailureChannel }),
-      },
-    ],
+    channels: {
+      "terminal-write-failure": terminalWriteFailureChannel,
+    },
   });
 
   await runtime.run(async () => {

@@ -1,11 +1,11 @@
 // @linux-only: pending history
 import { describe, expect, it } from "vitest";
-import { defineChannel, POST } from "#public/definitions/channel.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 
@@ -22,13 +22,13 @@ describe("pending session history", () => {
     const continuationToken = "drop-history-session";
     const runtime = await createTestRuntime({
       agent: { name: "pending-history" },
-      modules: [
-        { loadNamespace: async () => ({ default: channel }), logicalPath: "channels/drop.ts" },
-      ],
+      channels: {
+        drop: channel,
+      },
     });
 
     await runtime.run(async () => {
-      const run = await startTestSession("in-process", {
+      const run = await startInProcessTestSession({
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
         input: {

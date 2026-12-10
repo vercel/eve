@@ -6,7 +6,7 @@ import { handleDevSessionCreateRequest } from "#internal/nitro/routes/dev-sessio
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { EVE_DEV_SESSION_ROUTE_PATH, EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import { EVE_SESSION_ID_HEADER } from "#protocol/session-http.js";
-import { localDev, withAuthChallenges } from "#public/channels/auth.js";
+import { localDev, withAuthChallenges } from "#channels/auth.js";
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";
 
 const mocks = vi.hoisted(() => ({
@@ -20,9 +20,7 @@ vi.mock("#internal/nitro/routes/runtime-stack.js", () => ({
 
 const DEV_CONFIG: NitroArtifactsConfig = {
   appRoot: "/tmp/eve-test",
-  devRuntimeArtifactsPointerPath: "/tmp/eve-test/.eve/dev-runtime/latest.json",
   kind: "development",
-  moduleMapLoaderPath: "/tmp/eve-test/module-map-loader.js",
 };
 
 const PROD_CONFIG: NitroArtifactsConfig = {

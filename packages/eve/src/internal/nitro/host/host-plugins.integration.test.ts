@@ -1,21 +1,19 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
 import {
-  resolvePackageCompiledFilePath,
+  resolvePackageExportPath,
   resolvePackageRoot,
-  resolvePackageSourceFilePath,
   resolveWorkflowModulePath,
 } from "#internal/application/package.js";
 import { buildSingleRolldownChunk } from "#internal/bundler/rolldown.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostPlugins, type HostPluginsInput } from "#internal/nitro/host/host-plugins.js";
 import { createInstrumentationEntry } from "#internal/nitro/host/instrumentation-entry.js";
-import { bundleThroughPlugins } from "#internal/testing/rolldown-plugin-harness.js";
+import { bundleThroughPlugins } from "#testing/rolldown-plugin-harness.js";
 
 const APP_ROOT = "/tmp/weather-agent";
 const WORKFLOW_DIR = `${APP_ROOT}/.eve/workflow`;
@@ -23,7 +21,6 @@ const STEP_SOURCE = 'export async function add(a, b) { "use step"; return a + b;
 
 const NO_EXTERNALS: ExternalsPolicy = {
   checkedExternals: [],
-  pruneDevelopmentRuntime: false,
   pruneSandboxProviders: false,
   traceDeps: [],
   untracedExternals: [],
@@ -66,7 +63,6 @@ describe("createHostPlugins", () => {
       externals: {
         ...NO_EXTERNALS,
         checkedExternals: ["sharp"],
-        pruneDevelopmentRuntime: true,
         pruneSandboxProviders: true,
         untracedExternals: ["just-bash"],
       },
@@ -113,8 +109,17 @@ describe("createHostPlugins", () => {
         workflowsPath: `${WORKFLOW_DIR}/workflows.mjs`,
       },
     });
+    const stepExecutionPath = resolvePackageExportPath("eve/internal/workflow-step-execution")!;
     const bundle = async (id: string) =>
-      await bundleThroughPlugins({ files: { [id]: STEP_SOURCE }, plugins: list, reexports: [id] });
+      await bundleThroughPlugins({
+        files: {
+          [id]: STEP_SOURCE,
+          [stepExecutionPath]:
+            "export const withWorkflowStepAuthorization = (fn) => fn;\nexport const withWorkflowStepScope = (fn) => fn;\n",
+        },
+        plugins: list,
+        reexports: [id],
+      });
 
     expect(await bundle(authoredStep)).toContain(
       'registerStepFunction("step//./agent/steps/add//add", withWorkflowStepScope(add))',
@@ -169,115 +174,6 @@ describe("createHostPlugins", () => {
       expect(code).toContain(`${name} kept`);
     }
     expect(code).not.toContain("other kept");
-  });
-
-  it("loads non-step eve modules and vendored dependencies natively in development hosts while bundling step targets and mounted extensions", async () => {
-    const packageRoot = resolvePackageRoot();
-    const eveModule = join(packageRoot, "src", "execution", "fixture-step.ts");
-    const bundledStep = join(packageRoot, "src", "execution", "nested-step.ts");
-    const relativeRuntime = join(packageRoot, "src", "execution", "runtime-helper.ts");
-    const extensionRoot = join(packageRoot, "src", "self-modification", "extension");
-    const extensionEntry = join(extensionRoot, "fixture-entry.ts");
-    const routeModule = `${APP_ROOT}/.eve/generated-route.mjs`;
-    const appModule = `${APP_ROOT}/agent/tools/fixture.ts`;
-    const nestedDependency = join(packageRoot, "node_modules", "dep", "index.js");
-    const internalShellPath = resolvePackageSourceFilePath(
-      "src/execution/sandbox/internal-shell.ts",
-    );
-    const files = {
-      [eveModule]: [
-        'export { z } from "#compiled/zod/index.js";',
-        'export { getConnectionFastPaths } from "#execution/sandbox/internal-shell.js";',
-        'export { nested } from "./nested-step.ts";',
-        'export { helper } from "./runtime-helper.ts";',
-      ].join("\n"),
-      [bundledStep]: 'export async function nested() { "use step"; return 1; }\n',
-      [relativeRuntime]: "export const helper = 42;\n",
-      [extensionEntry]: [
-        'export { selfModificationConfigSchema } from "./config-schema.ts";',
-        'export { z } from "#compiled/zod/index.js";',
-        'export { getConnectionFastPaths } from "#execution/sandbox/internal-shell.js";',
-      ].join("\n"),
-      [routeModule]: `export { getConnectionFastPaths } from ${JSON.stringify(pathToFileURL(internalShellPath).href)};\n`,
-      [appModule]: 'export { z } from "#compiled/zod/index.js";\n',
-      [nestedDependency]: 'export { z } from "#compiled/zod/index.js";\n',
-    };
-    const bundle = async (native: boolean, id: string) =>
-      await bundleThroughPlugins({
-        files,
-        plugins: plugins({
-          extensionMounts: [
-            {
-              externalDependencies: [],
-              mountId: "extensions/self",
-              mountLogicalPath: "extensions/self.ts",
-              mountSourceId: "extensions/self.ts",
-              mountSourcePath: join(extensionRoot, "extension.ts"),
-              namespace: "self",
-              packageName: "eve",
-              sourceRoot: extensionRoot,
-              specifier: "eve/extensions/self-modification/local",
-            },
-          ],
-          loadPackageModulesNatively: native,
-          workflowArtifacts: {
-            stepTargets: [eveModule, bundledStep],
-            stepsPath: `${WORKFLOW_DIR}/steps.mjs`,
-            workflowsPath: `${WORKFLOW_DIR}/workflows.mjs`,
-          },
-        }),
-        reexports: [id],
-      });
-    const nativeZodUrl = pathToFileURL(
-      resolvePackageCompiledFilePath("src/compiled/zod/index.js"),
-    ).href;
-    const nativeInternalShellUrl = pathToFileURL(internalShellPath).href;
-    const nativeRelativeRuntimeUrl = pathToFileURL(relativeRuntime).href;
-
-    const eveBundle = await bundle(true, eveModule);
-    expect(eveBundle).toContain(JSON.stringify(nativeZodUrl));
-    expect(eveBundle).toContain(JSON.stringify(nativeInternalShellUrl));
-    expect(eveBundle).toContain(JSON.stringify(nativeRelativeRuntimeUrl));
-    expect(eveBundle).toContain(
-      'registerStepFunction("step//./src/execution/nested-step//nested", nested)',
-    );
-    expect(eveBundle).not.toContain("const helper = 42");
-
-    const extensionBundle = await bundle(true, extensionEntry);
-    expect(extensionBundle).toContain("selfModificationConfigSchema");
-    expect(extensionBundle).toContain(JSON.stringify(nativeInternalShellUrl));
-    expect(extensionBundle).toContain(JSON.stringify(nativeZodUrl));
-
-    expect(await bundle(true, routeModule)).toContain(JSON.stringify(nativeInternalShellUrl));
-    expect(await bundle(true, appModule)).toContain("unresolved:#compiled/zod/index.js");
-    expect(await bundle(true, nestedDependency)).toContain("unresolved:#compiled/zod/index.js");
-    expect(await bundle(false, eveModule)).toContain("unresolved:#compiled/zod/index.js");
-  });
-
-  it("fails the development host build when a non-step eve module leaks into the bundle", async () => {
-    const packageRoot = resolvePackageRoot();
-    const leakedModule = join(packageRoot, "src", "execution", "leaked-runtime.ts");
-    const appEntry = `${APP_ROOT}/agent/tools/leak.ts`;
-    const list = plugins({ loadPackageModulesNatively: true });
-    const forceBundleLeak = {
-      name: "test:force-bundle-leak",
-      resolveId(source: string) {
-        return source === "forced:eve-leak" ? leakedModule : null;
-      },
-    };
-
-    await expect(
-      bundleThroughPlugins({
-        files: {
-          [appEntry]: 'export { leaked } from "forced:eve-leak";\n',
-          [leakedModule]: "export const leaked = true;\n",
-        },
-        plugins: [forceBundleLeak, ...list],
-        reexports: [appEntry],
-      }),
-    ).rejects.toThrow(
-      /Development host bundled 1 eve package module\(s\) that must load natively from eve's install:[\s\S]*src\/execution\/leaked-runtime\.ts \(imported by .*agent\/tools\/leak\.ts\)/u,
-    );
   });
 
   it("binds mounted handle config when a step target is itself a chunk-hoisted handle file", async () => {

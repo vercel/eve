@@ -522,7 +522,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
     message: BoardMessage,
     context: string,
     idempotencyKey: string,
-    task?: BoardClaim,
+    options?: { readonly selfSchedule?: boolean; readonly task?: BoardClaim },
   ) =>
     sendRecovering(
       wake.from(boardSessionAddress(record.id, message, boardKey)),
@@ -531,6 +531,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
         auth: defaultBoardAuth(message, {
           key: wake.key,
           name: wake.name,
+          selfSchedule: options?.selfSchedule ?? false,
           shorthand: wake.shorthand,
           watch: record.id,
         }),
@@ -542,14 +543,15 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
           noSync: message.noSync,
           threadId: boardThreadId(message),
           watch: record.id,
-          ...(task !== undefined && { task }),
+          ...(options?.task !== undefined && { task: options.task }),
         },
       },
     );
 
   if (match.event.type === "message.posted") {
     if (posted === undefined || posted.deleted) return false;
-    if (posted.by.actor === self.actor && posted.schedule === undefined) return false;
+    const selfSchedule = posted.by.actor === self.actor && posted.schedule !== undefined;
+    if (posted.by.actor === self.actor && !selfSchedule) return false;
     if (!boardAllows(can, posted.channel, "read")) {
       log.warn("board watch matched a channel outside the agent's read scope; skipped it", {
         ...(boardKey !== undefined && { board: boardKey }),
@@ -559,7 +561,14 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       return false;
     }
     if (record.action.type !== "claim") {
-      await start(posted, formatBoardContext(posted, boardKey), `${idempotencyPrefix}:${match.id}`);
+      await start(
+        posted,
+        formatBoardContext(posted, boardKey),
+        `${idempotencyPrefix}:${match.id}`,
+        {
+          selfSchedule,
+        },
+      );
       return true;
     }
     if (posted.re === null) return false;
@@ -571,6 +580,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       posted,
       formatTaskFollowUpContext(posted, boardKey),
       `${idempotencyPrefix}:${match.id}`,
+      { selfSchedule },
     );
     return true;
   }
@@ -597,7 +607,7 @@ async function dispatch(wake: Wake, match: BoardMatch, record: BoardWatchRecord)
       task,
       formatTaskContext(claimed, boardKey),
       `${idempotencyPrefix}:task:${task.id}:${claim.epoch}`,
-      claim,
+      { selfSchedule: false, task: claim },
     );
   } catch (error) {
     await deployment

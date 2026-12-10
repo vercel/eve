@@ -1,9 +1,10 @@
 import type { PreparedRuntimeTool } from "#runtime/sessions/turn.js";
 import type { ResolvedAgent, ResolvedAgentDefinition } from "#runtime/types.js";
-import type { WorkspaceRuntimeSpec } from "#runtime/workspace/types.js";
+import type { WorkspaceRuntimeSpec } from "#sandbox/workspace-types.js";
 import type {
   AgentReasoningDefinition,
   InternalAgentModelDefinition,
+  PublicAgentDynamicModelDefinition,
 } from "#shared/agent-definition.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 
@@ -11,12 +12,17 @@ export const BOOTSTRAP_RUNTIME_MODEL_ID = "eve-bootstrap-model";
 
 export type RuntimeModelReference = Readonly<
   InternalAgentModelDefinition & {
+    liveModelId?: string;
     reasoning?: AgentReasoningDefinition;
     sourceNodeId?: string;
   }
 >;
 
-export type RuntimeDynamicModelReference = Readonly<ModuleSourceRef>;
+export type RuntimeDynamicModelReference = Readonly<
+  ModuleSourceRef & {
+    definition?: PublicAgentDynamicModelDefinition;
+  }
+>;
 
 interface RuntimeTurnAgentBase {
   readonly id: string;

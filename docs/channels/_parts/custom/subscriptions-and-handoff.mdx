@@ -6,6 +6,8 @@ A channel can let an active session subscribe to future events, such as a build 
 import { defineChannel, POST } from "eve/channels";
 import { z } from "zod";
 
+import { ownsProject, verifyAndParseBuild } from "../lib/builds";
+
 export default defineChannel({
   experimental: {
     subscriptions: {
@@ -31,11 +33,15 @@ export default defineChannel({
   },
   routes: [
     POST("/builds", async (req, { experimental }) => {
-      const build = await req.json();
+      // Verify the provider's signature over the raw body before you parse or emit.
+      const build = await verifyAndParseBuild(req);
+      if (!build) return new Response("unauthorized", { status: 401 });
+      const project = String(build.project).toLowerCase();
+      if (!ownsProject(build.source, project)) return new Response("forbidden", { status: 403 });
       if (build.status === "finished") {
         await experimental.subscriptions.emit(
           "build.finished",
-          { project: String(build.project).toLowerCase() },
+          { project },
           { id: build.id, data: { status: build.status } },
         );
       }
@@ -66,7 +72,7 @@ experimental: {
 },
 ```
 
-`canWatch` stands for your own check of what `auth` may watch.
+`canWatch` stands for your own check of what `auth` may watch. `verifyAndParseBuild` and `ownsProject` are your own helpers. The first verifies the provider's signature over the raw body, then parses and validates it. The second checks that the verified sender owns the project. Without both checks, anyone who can reach the route can pick a project and an event ID, and each matching subscriber gets a turn under its saved `auth`.
 
 `onSubscribe` runs when the model calls `eve__subscribe`, as the subscribing session, before eve holds the subscription. It receives `{ auth, sessionId, subscription: { channelName, event, input } }`. Throw to deny: the message becomes the tool's error, which the model reads. Return `{ input }` to subscribe to a narrower scope than the model asked for, and return nothing to accept the request. A returned `input` goes through the channel's input schema again.
 

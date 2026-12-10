@@ -1,4 +1,4 @@
-import { prewarmAppSandboxes } from "#execution/sandbox/prewarm.js";
+import { prewarmAppSandboxes } from "#runtime/sandbox/prewarm.js";
 
 type PrewarmAppSandboxesInput = Parameters<typeof prewarmAppSandboxes>[0];
 

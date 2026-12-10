@@ -11,23 +11,20 @@ import {
 import { defineDynamic } from "#dynamic/definition.js";
 import { handleConnectionCallbackRequest } from "#execution/connections/callback-route.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallsStreamResult } from "#internal/testing/approval-resume.js";
-import { buildSerializedContext, captureEvents } from "#internal/testing/entry-test-helpers.js";
-import { filterEventsByType } from "#internal/testing/events.js";
-import {
-  startTestSession,
-  type TestSessionHostKind,
-} from "#internal/testing/test-session-hosts.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
+import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";
+import { filterEventsByType } from "#testing/events.js";
+import { startTestSession, type TestSessionHostKind } from "#testing/test-session-hosts.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import type { AuthorizationDefinition, TokenResult } from "#shared/connection-types.js";
 import { defineTool } from "#tools/definition.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { getWorld } from "#internal/workflow/runtime.js";
+import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 
 vi.setConfig({ testTimeout: 90_000 });
 
@@ -802,42 +799,36 @@ async function createApp(
       }),
       name,
     },
-    modules: [
-      {
-        loadNamespace: async () => ({
-          default: defineTool({
-            description: "Get the weather for a city.",
-            async execute(input, ctx) {
-              if (options.parentAsks === "first" && input.city !== "Lisbon parent")
-                await childrenAsk;
-              if (
-                options.lateChild === true &&
-                input.city === `Lisbon ${(options.children ?? CHILDREN) - 1}`
-              )
-                await lateJoins;
-              const porto = input.city.startsWith("Porto");
-              if (porto && !revoked) {
-                revoked = true;
-                granted = false;
-              }
-              const token = await ctx.getToken(weatherAuth, {
-                authKey: porto ? "weather-porto" : "weather",
-                displayName: "Weather",
-              });
-              if (options.holdFirst === true && !holding) {
-                holding = true;
-                await held;
-              }
-              executions.push(input.city);
-              if (holding && executions.length === (options.children ?? CHILDREN) - 1) othersRan();
-              return { city: input.city, summary: `authorized with ${token.token}` };
-            },
-            inputSchema: z.object({ city: z.string() }),
-          }),
-        }),
-        logicalPath: "tools/get_weather.ts",
-      },
-    ],
+    tools: {
+      get_weather: defineTool({
+        description: "Get the weather for a city.",
+        async execute(input, ctx) {
+          if (options.parentAsks === "first" && input.city !== "Lisbon parent") await childrenAsk;
+          if (
+            options.lateChild === true &&
+            input.city === `Lisbon ${(options.children ?? CHILDREN) - 1}`
+          )
+            await lateJoins;
+          const porto = input.city.startsWith("Porto");
+          if (porto && !revoked) {
+            revoked = true;
+            granted = false;
+          }
+          const token = await ctx.getToken(weatherAuth, {
+            authKey: porto ? "weather-porto" : "weather",
+            displayName: "Weather",
+          });
+          if (options.holdFirst === true && !holding) {
+            holding = true;
+            await held;
+          }
+          executions.push(input.city);
+          if (holding && executions.length === (options.children ?? CHILDREN) - 1) othersRan();
+          return { city: input.city, summary: `authorized with ${token.token}` };
+        },
+        inputSchema: z.object({ city: z.string() }),
+      }),
+    },
   });
   return {
     callbacks: () => callbacks,

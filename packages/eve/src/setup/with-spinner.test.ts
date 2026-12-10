@@ -1,4 +1,4 @@
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { withSpinner } from "./with-spinner.js";

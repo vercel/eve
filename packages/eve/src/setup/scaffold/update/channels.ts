@@ -236,7 +236,7 @@ async function patchWebPackageJson(
 
   const evePackage = resolveEvePackageContract(options.evePackage);
   const nodeEngine = pinnedNodeEngineMajor(evePackage.nodeEngine);
-  const dependencies = {
+  const dependencies: Record<string, string> = {
     ...WEB_APP_TEMPLATE_PACKAGE_JSON.dependencies,
     ai: resolveVersionToken("aiPackageVersion", options.aiPackageVersion),
     eve: formatEveDependencySpecifier(evePackage.version),
@@ -245,16 +245,14 @@ async function patchWebPackageJson(
     "react-dom": resolveVersionToken("reactDomPackageVersion", options.reactDomPackageVersion),
     streamdown: resolveVersionToken("streamdownPackageVersion", options.streamdownPackageVersion),
     zod: resolveVersionToken("zodPackageVersion", options.zodPackageVersion),
-    ...(authentication === "sign-in-with-vercel"
-      ? {
-          "@opentelemetry/api": "1.9.0",
-          "better-auth": resolveVersionToken(
-            "betterAuthPackageVersion",
-            options.betterAuthPackageVersion,
-          ),
-        }
-      : {}),
-  } satisfies Record<string, string>;
+  };
+  if (authentication === "sign-in-with-vercel") {
+    dependencies["@opentelemetry/api"] = "1.9.0";
+    dependencies["better-auth"] = resolveVersionToken(
+      "betterAuthPackageVersion",
+      options.betterAuthPackageVersion,
+    );
+  }
   const devDependencies = {
     ...WEB_APP_TEMPLATE_PACKAGE_JSON.devDependencies,
     "@types/node": nodeEngine,
@@ -339,17 +337,42 @@ export async function deriveSlackConnectorSlug(
   return normalizeSlackConnectorSlug(dir || DEFAULT_SLACK_CONNECTOR_SLUG);
 }
 
+interface ConnectChannelTemplateOptions {
+  channel: string;
+  channelExport: string;
+  credentialsExport: string;
+  connectorUid: string;
+  extraChannelImports?: readonly string[];
+  leadingProperties?: readonly string[];
+  trailingProperties?: readonly string[];
+}
+
+export function connectChannelTemplate(options: ConnectChannelTemplateOptions): string {
+  const channelImports = [options.channelExport, ...(options.extraChannelImports ?? [])].join(", ");
+  const properties = [
+    ...(options.leadingProperties ?? []),
+    `  credentials: ${options.credentialsExport}(${JSON.stringify(options.connectorUid)}),`,
+    ...(options.trailingProperties ?? []),
+  ].join("\n");
+  return `import { ${options.credentialsExport} } from "@vercel/connect/eve";
+import { ${channelImports} } from "eve/channels/${options.channel}";
+
+export default ${options.channelExport}({
+${properties}
+});
+`;
+}
+
 function buildSlackConnectTemplate(connectorUid: string): string {
   if (!connectorUid.startsWith("slack/") || connectorUid.length === "slack/".length) {
     throw new Error(`Invalid Slack connector UID "${connectorUid}".`);
   }
-  return `import { connectSlackCredentials } from "@vercel/connect/eve";
-import { slackChannel } from "eve/channels/slack";
-
-export default slackChannel({
-  credentials: connectSlackCredentials(${JSON.stringify(connectorUid)}),
-});
-`;
+  return connectChannelTemplate({
+    channel: "slack",
+    channelExport: "slackChannel",
+    credentialsExport: "connectSlackCredentials",
+    connectorUid,
+  });
 }
 
 const SLACK_ENV_TEMPLATE = `import { slackChannel } from "eve/channels/slack";
@@ -571,10 +594,10 @@ async function ensureSlackChannel(
     template = SLACK_ENV_TEMPLATE;
     const envExamplePath = join(options.environmentRoot ?? options.projectRoot, ".env.example");
     const envExampleExisted = await pathExists(envExamplePath);
-    envExampleRollback = {
-      path: envExamplePath,
-      ...(envExampleExisted ? { content: await readFile(envExamplePath, "utf8") } : {}),
-    };
+    envExampleRollback = { path: envExamplePath };
+    if (envExampleExisted) {
+      envExampleRollback.content = await readFile(envExamplePath, "utf8");
+    }
     const envExample = await appendEnv(envExamplePath, SLACK_ENV_EXAMPLE_VALUES);
     if (envExample.written.length > 0) filesWritten.push(envExamplePath);
     else filesSkipped.push(envExamplePath);

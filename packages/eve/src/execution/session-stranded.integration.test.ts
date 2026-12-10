@@ -5,7 +5,7 @@ import { createChannelAddress } from "#channel/channel-address.js";
 import { ScheduleDispatcher } from "#channel/schedule.js";
 import { createSession } from "#channel/session.js";
 import { handleConnectionCallbackRequest } from "#execution/connections/callback-route.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import { createSessionStreamResponse } from "#eve-channel/request.js";
 import type { Runtime } from "#channel/types.js";
 import {
@@ -13,40 +13,37 @@ import {
   EVE_TYPE_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
 } from "#execution/eve-workflow-attributes.js";
-import { workflowEntry } from "#execution/session/entry.js";
-import { signalSessionTimeoutStep } from "#execution/session/timeout-steps.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { signalSessionTimeoutStep } from "#hosts/workflow/session/timeout-steps.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { readSessionEventStream, streamSessionEvents } from "#execution/session-event-stream.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { encodeLine } from "#protocol/session-events/envelope.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, handoffFollowUp } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { captureLogRecords } from "#testing/log-records.js";
 import {
   parkedAnchorWorkflow,
   sessionCommandInboxWorkflow,
-} from "#internal/testing/session-inbox-workflow.js";
-import { waitForParkedTurnStep } from "#internal/testing/session-test-helpers.js";
+} from "#testing/session-inbox-workflow.js";
+import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
 import {
   startSessionOwner,
   waitForHook,
   waitForHookOwner,
-} from "#internal/testing/workflow-test-helpers.js";
-import { currentTestWorld } from "#internal/testing/workflow-test-world.js";
-import { getRun, getWorld, start } from "#internal/workflow/runtime.js";
+} from "#testing/workflow-test-helpers.js";
+import { currentTestWorld } from "#testing/workflow-test-world.js";
+import { getRun, getWorld, start } from "#hosts/workflow/runtime/runtime.js";
 import { type SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { transcriptOf, type TranscriptData } from "#client/transcript.js";
-import { defaultEvents as defaultSlackEvents } from "#public/channels/slack/defaults.js";
-import { defineChannel, POST } from "#public/definitions/channel.js";
+import { defaultEvents as defaultSlackEvents } from "#channels/slack/defaults.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { sessions } from "#public/server/index.js";
-import { defineDynamic, defineInstructions } from "#public/definitions/instructions.js";
+import { defineDynamic, defineInstructions } from "#definitions/authoring/instructions.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 const PREVIOUS_EVE_VERSION = "0.0.1";
@@ -816,12 +813,9 @@ describe("stranded sessions", () => {
     });
     const test = await createTestRuntime({
       agent: { name: "schedule-server-end" },
-      modules: [
-        {
-          logicalPath: "channels/slack-end-observer.ts",
-          loadNamespace: async () => ({ default: slackChannel }),
-        },
-      ],
+      channels: {
+        "slack-end-observer": slackChannel,
+      },
     });
     await test.run(async () => {
       const anchor = await startSessionOwner(workflowEntry, [
@@ -884,21 +878,16 @@ describe("stranded sessions", () => {
     const channelEndedCalls: string[] = [];
     const test = await createTestRuntime({
       agent: { name: "deleted-anchor-end" },
-      modules: [
-        {
-          logicalPath: "channels/deleted-anchor-end.ts",
-          loadNamespace: async () => ({
-            default: defineChannel({
-              events: {
-                async "session.ended"({ data }) {
-                  channelEndedCalls.push(data.outcome);
-                },
-              },
-              routes: [POST("/deleted-anchor-end", async () => new Response("ok"))],
-            }),
-          }),
-        },
-      ],
+      channels: {
+        "deleted-anchor-end": defineChannel({
+          events: {
+            async "session.ended"({ data }) {
+              channelEndedCalls.push(data.outcome);
+            },
+          },
+          routes: [POST("/deleted-anchor-end", async () => new Response("ok"))],
+        }),
+      },
     });
     await test.run(async () => {
       const continuationToken = "http:deleted-anchor-end";
@@ -949,21 +938,16 @@ describe("stranded sessions", () => {
     const channelEndedCalls: string[] = [];
     const test = await createTestRuntime({
       agent: { name: "deleted-anchor-timeout" },
-      modules: [
-        {
-          logicalPath: "channels/deleted-anchor-timeout.ts",
-          loadNamespace: async () => ({
-            default: defineChannel({
-              events: {
-                async "session.ended"({ data }) {
-                  channelEndedCalls.push(data.outcome);
-                },
-              },
-              routes: [POST("/deleted-anchor-timeout", async () => new Response("ok"))],
-            }),
-          }),
-        },
-      ],
+      channels: {
+        "deleted-anchor-timeout": defineChannel({
+          events: {
+            async "session.ended"({ data }) {
+              channelEndedCalls.push(data.outcome);
+            },
+          },
+          routes: [POST("/deleted-anchor-timeout", async () => new Response("ok"))],
+        }),
+      },
     });
     await test.run(async () => {
       const continuationToken = "http:deleted-anchor-timeout";
@@ -1087,32 +1071,27 @@ async function transcriptReadingRuntime(name: string) {
   const recorded: TranscriptRead[] = [];
   const test = await createTestRuntime({
     agent: { name },
-    modules: [
-      {
-        logicalPath: "instructions/replaced-conversation.ts",
-        loadNamespace: async () => ({
-          default: defineDynamic(async (ctx) => {
-            const predecessor = ctx.session.predecessor;
-            if (predecessor === undefined) return null;
-            const messages = await ctx.memo(predecessor.sessionId, async () => {
-              const events = [];
-              for await (const event of sessions.attach(predecessor.sessionId).stream({
-                follow: false,
-                startIndex: -2000,
-              })) {
-                events.push(event);
-              }
-              const transcript = transcriptOf(events, { maxMessages: 40 });
-              recorded.push({ ...transcript, predecessor });
-              return transcript.messages.map((message) => JSON.stringify(message));
-            });
-            return messages.length === 0
-              ? null
-              : defineInstructions({ content: messages.join("\n"), role: "user" });
-          }),
-        }),
-      },
-    ],
+    instructions: {
+      "replaced-conversation": defineDynamic(async (ctx) => {
+        const predecessor = ctx.session.predecessor;
+        if (predecessor === undefined) return null;
+        const messages = await ctx.memo(predecessor.sessionId, async () => {
+          const events = [];
+          for await (const event of sessions.attach(predecessor.sessionId).stream({
+            follow: false,
+            startIndex: -2000,
+          })) {
+            events.push(event);
+          }
+          const transcript = transcriptOf(events, { maxMessages: 40 });
+          recorded.push({ ...transcript, predecessor });
+          return transcript.messages.map((message) => JSON.stringify(message));
+        });
+        return messages.length === 0
+          ? null
+          : defineInstructions({ content: messages.join("\n"), role: "user" });
+      }),
+    },
   });
   const reads = {
     async wait(): Promise<readonly TranscriptRead[]> {

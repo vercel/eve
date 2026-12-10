@@ -1,6 +1,6 @@
 import { decodeJwt } from "#compiled/jose/index.js";
 
-import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#channel/principal-identity.js";
+import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#shared/principal-identity.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import {
   isEveDevEnvironment,
@@ -9,8 +9,8 @@ import {
 import {
   isLocalMachineAddress,
   readTrustedDevelopmentPeer,
-} from "#internal/nitro/dev-client-address.js";
-import { createLogger } from "#internal/logging.js";
+} from "#internal/http/dev-client-address.js";
+import { createLogger } from "#context/logging.js";
 import {
   authenticateHttpBasicStrategy,
   isHttpBasicStrategyConfigured,
@@ -773,10 +773,10 @@ const LOCAL_DEV_AUTH_SYMBOL = Symbol.for("eve.channels.auth.localDev");
  * machine's own address, still authenticate.
  *
  * On `eve dev`, `localDev()` also refuses callers whose connection comes from
- * another machine, such as LAN clients of a server started with
- * `--host 0.0.0.0`. A tunnel or reverse proxy on this machine still forwards
- * its callers as `local-dev`, so expose a development server that way only
- * behind an authenticator that runs before `localDev()`.
+ * another machine, including LAN clients of `--host 0.0.0.0` or of an eve
+ * framework integration's dev proxy. Another same-machine tunnel or reverse
+ * proxy still forwards its callers as `local-dev`, so expose a development
+ * server that way only behind an authenticator that runs before `localDev()`.
  */
 export function localDev(): AuthFn<Request> {
   const authenticate: AuthFn<Request> = (request) =>

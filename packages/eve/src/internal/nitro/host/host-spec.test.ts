@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { resolveCompilerArtifactPaths } from "#compiler/artifacts.js";
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import { createHostSpec, type HostMode } from "#internal/nitro/host/host-spec.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/nitro/host/vercel-build-output-config.js";
-import { compileFromMemory } from "#internal/testing/compile-from-memory.js";
-import { defineChannel, WS } from "#public/definitions/channel.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
-import { defineDynamicSchedules } from "#public/schedules/subscription.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import { defineChannel, WS } from "#definitions/authoring/channel.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
+import { defineDynamicSchedules } from "#schedules/subscription.js";
 import { HostSandbox } from "#sandbox/providers/host.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { VercelSandbox } from "#sandbox/providers/vercel.js";
@@ -18,11 +19,8 @@ import { attachWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import { z } from "zod";
 
 const APP_ROOT = "/tmp/weather-agent";
-const DEVELOPMENT: HostMode = { kind: "development" };
-const PRODUCTION: HostMode = { kind: "production", preset: undefined };
-const VERCEL: HostMode = { kind: "production", preset: "vercel" };
-
-type Modules = Array<NonNullable<Parameters<typeof compileFromMemory>[0]["modules"]>[number]>;
+const PRODUCTION: HostMode = { preset: undefined };
+const VERCEL: HostMode = { preset: "vercel" };
 
 interface AgentVariant {
   readonly externalDependencies?: readonly string[];
@@ -34,53 +32,40 @@ interface AgentVariant {
 
 async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") {
   const agentRoot = `${APP_ROOT}/agent`;
-  const modules: Modules = [];
-  if (variant.sandbox !== undefined) {
-    const provider =
-      variant.sandbox === "host"
-        ? HostSandbox
-        : variant.sandbox === "just-bash"
-          ? JustBashSandbox
-          : VercelSandbox;
-    modules.push({
-      logicalPath: "sandbox.ts",
-      loadNamespace: async () => {
-        const environment = provider.environment();
-        return { environment, default: defineSandbox(() => environment.open()) };
-      },
-    });
-  }
-  if (variant.websocket === true) {
-    modules.push({
-      logicalPath: "channels/voice.ts",
-      loadNamespace: async () => ({
-        default: defineChannel({ routes: [WS("/eve/v1/voice/ws", async () => ({ open() {} }))] }),
-      }),
-    });
-  }
-  if (variant.dynamicSchedules === true) {
-    modules.push({
-      logicalPath: "schedules/reminders.ts",
-      loadNamespace: async () => ({
-        default: defineDynamicSchedules({
-          auth: () => null,
-          inputSchema: z.object({ task: z.string() }),
-          run: async () => {},
-          tool: false,
-        }),
-      }),
-    });
-  }
+  const sandbox =
+    variant.sandbox === undefined
+      ? undefined
+      : (() => {
+          const provider =
+            variant.sandbox === "host"
+              ? HostSandbox
+              : variant.sandbox === "just-bash"
+                ? JustBashSandbox
+                : VercelSandbox;
+          const environment = provider.environment();
+          return { environment, default: defineSandbox(() => environment.open()) };
+        })();
+  const channels =
+    variant.websocket === true
+      ? { voice: defineChannel({ routes: [WS("/eve/v1/voice/ws", async () => ({ open() {} }))] }) }
+      : undefined;
+  const schedules =
+    variant.dynamicSchedules === true
+      ? {
+          reminders: defineDynamicSchedules({
+            auth: () => null,
+            inputSchema: z.object({ task: z.string() }),
+            run: async () => {},
+            tool: false,
+          }),
+        }
+      : undefined;
+  const tools: Record<string, unknown> = {};
   if (variant.tool === "ordinary") {
-    modules.push({
-      logicalPath: "tools/weather.ts",
-      loadNamespace: async () => ({
-        default: defineTool({
-          description: "Check the weather.",
-          execute: async () => null,
-          inputSchema: {},
-        }),
-      }),
+    tools.weather = defineTool({
+      description: "Check the weather.",
+      execute: async () => null,
+      inputSchema: {},
     });
   }
   if (variant.tool === "workflow" || variant.tool === "workflow-program") {
@@ -91,16 +76,12 @@ async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") 
       }),
       inputSchema: {},
     });
-    const tool =
+    tools["run-program"] =
       variant.tool === "workflow-program"
         ? attachWorkflowProgramOptions(definition, { maxSubagents: 4 })
         : definition;
-    modules.push({
-      logicalPath: "tools/run-program.ts",
-      loadNamespace: async () => ({ default: tool }),
-    });
   }
-  const { manifest } = await compileFromMemory({
+  const { graph, hostMetadata } = await compileFromMemory({
     agentRoot,
     appRoot: APP_ROOT,
     agent: {
@@ -109,43 +90,67 @@ async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") 
         build: { externalDependencies: [...variant.externalDependencies] },
       }),
     },
+    ...(channels !== undefined && { channels }),
     model: "openai/gpt-5.4",
-    modules,
     name,
+    ...(sandbox !== undefined && { sandbox }),
+    ...(schedules !== undefined && { schedules }),
+    ...(Object.keys(tools).length > 0 && { tools }),
   });
-  return manifest;
+  return { graph, hostMetadata };
 }
 
-function withSubagent(root: CompiledAgentManifest, child: CompiledAgentManifest) {
-  const { kind: _kind, subagents: _subagents, version: _version, ...agent } = child;
-  root.subagents = [
-    {
-      agent,
-      backing: { kind: "resource", sourcePath: `${APP_ROOT}/agent/subagents/researcher` },
-      description: "Researches questions.",
-      entryPath: "subagents/researcher",
-      logicalPath: "subagents/researcher/agent.ts",
-      name: "researcher",
-      nodeId: "root:subagents/researcher",
-      owner: { kind: "application" },
-      parentNodeId: "__root__",
-      rootPath: `${APP_ROOT}/agent/subagents/researcher`,
-      sourceId: "subagents/researcher/agent.ts",
-      sourceKind: "module",
+type CompiledAgentFixture = {
+  readonly graph: ResolvedAgentGraphBundle;
+  readonly hostMetadata: HostBuildMetadata;
+};
+
+function withSubagent(
+  root: CompiledAgentFixture,
+  child: CompiledAgentFixture,
+): CompiledAgentFixture {
+  const nodesByNodeId = new Map(root.graph.nodesByNodeId);
+  nodesByNodeId.set("root:subagents/researcher", child.graph.root);
+  const childMeta = child.hostMetadata.nodes.__root__!;
+  return {
+    graph: { nodesByNodeId, root: root.graph.root },
+    hostMetadata: {
+      ...root.hostMetadata,
+      externalDependencies: [
+        ...new Set([
+          ...root.hostMetadata.externalDependencies,
+          ...child.hostMetadata.externalDependencies,
+        ]),
+      ],
+      nodes: { ...root.hostMetadata.nodes, "root:subagents/researcher": childMeta },
+      subagents: [
+        {
+          description: "Researches questions.",
+          entryPath: "subagents/researcher",
+          logicalPath: "subagents/researcher/agent.ts",
+          name: "researcher",
+          nodeId: "root:subagents/researcher",
+          owner: { kind: "application" },
+          parentNodeId: "__root__",
+          rootPath: `${APP_ROOT}/agent/subagents/researcher`,
+          sourceId: "subagents/researcher/agent.ts",
+          sourceKind: "module",
+        },
+      ],
     },
-  ];
-  return root;
+  };
 }
 
 function spec(
-  manifest: CompiledAgentManifest,
+  compiled: CompiledAgentFixture,
   mode: HostMode,
   options: { readonly instrumented?: boolean } = {},
 ) {
   const host: PreparedApplicationHost = {
     appRoot: APP_ROOT,
     compileResult: {
-      manifest,
+      graph: compiled.graph,
+      hostMetadata: compiled.hostMetadata,
       paths: resolveCompilerArtifactPaths(APP_ROOT),
     } as PreparedApplicationHost["compileResult"],
     compiledArtifacts: {
@@ -170,39 +175,14 @@ afterEach(() => {
 });
 
 describe("createHostSpec", () => {
-  it("captures traces locally in dev and adds no other runtime plugin", async () => {
-    const development = spec(await compileAgent(), DEVELOPMENT);
-    expect(development.runtime.localTracing).toBe(true);
-    expect(development.runtimePlugins).toEqual([]);
+  it("adds instrumentation runtime plugin when authored instrumentation is present", async () => {
+    const instrumented = spec(await compileAgent(), PRODUCTION, { instrumented: true });
+    expect(instrumented.runtimePlugins).toContain("instrumentation");
   });
 
-  it("adds the local schedules consumer under vc dev only for an agent with a Vercel collection", async () => {
-    vi.stubEnv("NODE_ENV", "development");
-    vi.stubEnv("VERCEL_DEPLOYMENT_ID", undefined);
-    vi.stubEnv("VERCEL_SCHEDULE_DEV_API_VERSION", "1");
-    const staticOnly = await compileAgent();
-    expect(spec(staticOnly, DEVELOPMENT).runtimePlugins).not.toContain("local-schedules");
-    const dynamic = await compileAgent({ dynamicSchedules: true });
-    expect(dynamic.scheduleCollections?.map(({ providerKind }) => providerKind)).toEqual([
-      "vercel",
-    ]);
-    expect(spec(dynamic, DEVELOPMENT).runtimePlugins).toContain("local-schedules");
-    expect(spec(dynamic, PRODUCTION).runtimePlugins).not.toContain("local-schedules");
-  });
-
-  it("lets authored instrumentation replace local tracing and wrap the server entry", async () => {
-    for (const mode of [DEVELOPMENT, PRODUCTION]) {
-      const instrumented = spec(await compileAgent(), mode, { instrumented: true });
-      expect(instrumented.instrumented).toBe(true);
-      expect(instrumented.runtimePlugins).toContain("instrumentation");
-      expect(instrumented.runtime.localTracing).toBe(false);
-    }
-  });
-
-  it("adds embedded skill files, sandbox shutdown, and development-runtime pruning only to production hosts", async () => {
+  it("adds embedded skill files and sandbox shutdown to production hosts", async () => {
     const manifest = await compileAgent();
     const production = spec(manifest, PRODUCTION);
-    const development = spec(manifest, DEVELOPMENT);
 
     expect(production.runtimePlugins).toEqual([
       "skill-files",
@@ -210,11 +190,6 @@ describe("createHostSpec", () => {
       "connection-drain",
     ]);
     expect(spec(manifest, VERCEL).runtimePlugins).not.toContain("connection-drain");
-    expect(production.runtime.localTracing).toBe(false);
-    expect(production.externals.pruneDevelopmentRuntime).toBe(true);
-    expect(development.runtimePlugins).not.toContain("skill-files");
-    expect(development.runtimePlugins).not.toContain("sandbox-shutdown");
-    expect(development.externals.pruneDevelopmentRuntime).toBe(false);
   });
 
   it.each([
@@ -243,7 +218,6 @@ describe("createHostSpec", () => {
     ["Vercel with host sandbox", VERCEL, "host", false],
     ["Vercel with just-bash", VERCEL, "just-bash", false],
     ["a self-hosted build", PRODUCTION, undefined, false],
-    ["dev", DEVELOPMENT, undefined, false],
   ] as const)(
     "prunes local sandbox providers from %s: %s",
     async (_label, mode, sandbox, expected) => {
@@ -273,34 +247,35 @@ describe("createHostSpec", () => {
     expect(externals.checkedExternals).toEqual(
       expect.arrayContaining(["fixture-external", "sharp", "subagent-external"]),
     );
-    expect(spec(manifest, DEVELOPMENT).externals).toMatchObject({
-      checkedExternals: [],
-      traceDeps: [],
-    });
   });
 
   it("fully traces mounted extensions' dependencies in production", async () => {
-    const manifest = await compileAgent({ externalDependencies: ["sharp"] });
-    manifest.extensionMounts = [
-      {
-        externalDependencies: ["zod", "sharp"],
-        mountId: "extensions/layout",
-        mountLogicalPath: "extensions/layout.ts",
-        mountSourceId: "extensions/layout.ts",
-        mountSourcePath: `${APP_ROOT}/node_modules/layout-extension/dist/extension.mjs`,
-        namespace: "layout",
-        packageName: "layout-extension",
-        sourceRoot: `${APP_ROOT}/node_modules/layout-extension/dist/extension`,
-        specifier: "layout-extension",
+    const compiled = await compileAgent({ externalDependencies: ["sharp"] });
+    const withMount: CompiledAgentFixture = {
+      ...compiled,
+      hostMetadata: {
+        ...compiled.hostMetadata,
+        extensionMounts: [
+          {
+            externalDependencies: ["zod", "sharp"],
+            mountId: "extensions/layout",
+            mountLogicalPath: "extensions/layout.ts",
+            mountSourceId: "extensions/layout.ts",
+            mountSourcePath: `${APP_ROOT}/node_modules/layout-extension/dist/extension.mjs`,
+            namespace: "layout",
+            packageName: "layout-extension",
+            sourceRoot: `${APP_ROOT}/node_modules/layout-extension/dist/extension`,
+            specifier: "layout-extension",
+          },
+        ],
       },
-    ];
+    };
 
-    expect(spec(manifest, PRODUCTION).externals.traceDeps).toEqual(["sharp", "zod*", "sharp*"]);
+    expect(spec(withMount, PRODUCTION).externals.traceDeps).toEqual(["sharp", "zod*", "sharp*"]);
   });
 
-  it("enables WebSocket support in dev and for production hosts that declare a WebSocket route", async () => {
+  it("enables WebSocket support for production hosts that declare a WebSocket route", async () => {
     const plain = await compileAgent();
-    expect(spec(plain, DEVELOPMENT).websocket).toBe(true);
     expect(spec(plain, VERCEL).websocket).toBe(false);
     expect(spec(await compileAgent({ websocket: true }), VERCEL).websocket).toBe(true);
   });
@@ -315,6 +290,5 @@ describe("createHostSpec", () => {
       maxDuration: "max",
     });
     expect(spec(manifest, PRODUCTION).vercel).toBeUndefined();
-    expect(spec(manifest, DEVELOPMENT).vercel).toBeUndefined();
   });
 });

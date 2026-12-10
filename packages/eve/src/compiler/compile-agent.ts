@@ -1,32 +1,25 @@
 import { join } from "node:path";
 
-import type { DiscoverDiagnostic } from "#discover/diagnostics.js";
-import { discoverAgent } from "#discover/discover-agent.js";
-import type { ResolvedDiscoveryProject } from "#discover/project.js";
-import { resolveDiscoveryProject } from "#discover/project.js";
-import { createDiskProjectSource, type ProjectSource } from "#discover/project-source.js";
-import type { AgentSourceManifest } from "#discover/manifest.js";
+import type { CompileMetadata } from "#shared/compile-artifact.js";
 import {
+  writeCompilerArtifacts,
   type CompilerArtifactLocations,
   type CompilerArtifactPaths,
-  writeCompilerArtifacts,
 } from "#compiler/artifacts.js";
-import { type CompileMetadata } from "#compiler/artifact-contract.js";
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
-import { summarizeCompilerDiagnostics, type CompilerDiagnostic } from "#compiler/diagnostics.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
-import type { ModelMetadata } from "#internal/model-catalog.js";
+import { summarizeCompilerDiagnostics, type CompilerDiagnostic } from "#compiler/diagnostics.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
+import { discoverAgent } from "#discover/discover-agent.js";
+import { resolveDiscoveryProject, type ResolvedDiscoveryProject } from "#discover/project.js";
+import { createDiskProjectSource, type ProjectSource } from "#discover/project-source.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
-
-interface CompileAgentInput {
-  developmentExtensions?: DevelopmentExtensionSelection;
-  source?: ProjectSource;
-  startPath?: string;
-}
+import type { ModelMetadata } from "#internal/model-catalog.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 
 export interface CompileAgentResult {
   diagnostics: CompilerDiagnostic[];
-  manifest: CompiledAgentManifest;
+  graph: ResolvedAgentGraphBundle;
+  hostMetadata: HostBuildMetadata;
   metadata: CompileMetadata;
   modelMetadata?: ModelMetadata;
   paths: CompilerArtifactPaths;
@@ -43,7 +36,7 @@ export class CompileAgentError extends Error {
   }
 
   static fromDurableArtifacts(result: CompileAgentResult): CompileAgentError {
-    const [summary, ...diagnostics] = formatCompileAgentErrorLines(result.diagnostics);
+    const [summary, ...diagnostics] = formatErrorLines(result.diagnostics);
     return new CompileAgentError(
       result,
       [summary, `Diagnostics artifact: ${result.paths.diagnosticsPath}`, ...diagnostics].join("\n"),
@@ -51,22 +44,18 @@ export class CompileAgentError extends Error {
   }
 
   static fromTransientArtifacts(result: CompileAgentResult): CompileAgentError {
-    return new CompileAgentError(
-      result,
-      formatCompileAgentErrorLines(result.diagnostics).join("\n"),
-    );
+    return new CompileAgentError(result, formatErrorLines(result.diagnostics).join("\n"));
   }
 }
 
-export async function compileAgent(input: CompileAgentInput = {}): Promise<CompileAgentResult> {
-  const discovered = await discoverAgentForCompilation(input);
-  const artifactsRoot = join(discovered.project.appRoot, ".eve");
-  const { compileResult } = await writeAgentCompilation(discovered, {
-    publishedRoot: artifactsRoot,
-    writeRoot: artifactsRoot,
-  });
-
-  return finishAgentCompilation(compileResult, CompileAgentError.fromDurableArtifacts);
+export async function compileAgent(
+  input: {
+    developmentExtensions?: DevelopmentExtensionSelection;
+    source?: ProjectSource;
+    startPath?: string;
+  } = {},
+): Promise<CompileAgentResult> {
+  return (await runCompile(input, CompileAgentError.fromDurableArtifacts)).compileResult;
 }
 
 export async function compileAgentInWorkspace(input: {
@@ -78,127 +67,69 @@ export async function compileAgentInWorkspace(input: {
   readonly compileResult: CompileAgentResult;
   readonly moduleGraph: AuthoredModuleGraph;
 }> {
-  const discovered = await discoverAgentForCompilation({
-    developmentExtensions: input.developmentExtensions,
-    startPath: input.startPath,
-  });
-  const { compileResult, moduleGraph } = await writeAgentCompilation(
-    discovered,
-    input.artifactLocations,
-    input.writeToDisk,
-  );
-
-  return {
-    compileResult: finishAgentCompilation(compileResult, CompileAgentError.fromTransientArtifacts),
-    moduleGraph,
-  };
+  return await runCompile(input, CompileAgentError.fromTransientArtifacts);
 }
 
-interface DiscoveredAgentCompilation {
-  readonly developmentExtensions: DevelopmentExtensionSelection | undefined;
-  readonly diagnostics: DiscoverDiagnostic[];
-  readonly manifest: AgentSourceManifest;
-  readonly project: ResolvedDiscoveryProject;
-}
-
-async function discoverAgentForCompilation(
-  input: CompileAgentInput,
-): Promise<DiscoveredAgentCompilation> {
+async function runCompile(
+  input: {
+    readonly artifactLocations?: CompilerArtifactLocations;
+    readonly developmentExtensions?: DevelopmentExtensionSelection;
+    readonly source?: ProjectSource;
+    readonly startPath?: string;
+    readonly writeToDisk?: boolean;
+  },
+  createError: (result: CompileAgentResult) => CompileAgentError,
+) {
   const source = input.source ?? createDiskProjectSource();
   const project = await resolveDiscoveryProject(input.startPath, { source });
-  const discoveryResult = await discoverAgent({ ...project, source });
-
-  return {
+  const discovered = await discoverAgent({ ...project, source });
+  const defaultRoot = join(project.appRoot, ".eve");
+  const written = await writeCompilerArtifacts({
+    appRoot: project.appRoot,
+    artifactLocations: input.artifactLocations ?? {
+      publishedRoot: defaultRoot,
+      writeRoot: defaultRoot,
+    },
     developmentExtensions: input.developmentExtensions,
-    diagnostics: discoveryResult.diagnostics,
-    manifest: discoveryResult.manifest,
+    diagnostics: discovered.diagnostics,
+    manifest: discovered.manifest,
+    writeToDisk: input.writeToDisk,
+  });
+  const compileResult: CompileAgentResult = {
+    diagnostics: written.diagnosticsArtifact.diagnostics,
+    graph: written.graph,
+    hostMetadata: written.hostMetadata,
+    metadata: written.metadata,
+    modelMetadata: written.modelMetadata,
+    paths: written.paths,
     project,
   };
-}
-
-async function writeAgentCompilation(
-  discovered: DiscoveredAgentCompilation,
-  artifactLocations: CompilerArtifactLocations,
-  writeToDisk?: boolean,
-): Promise<{
-  readonly compileResult: CompileAgentResult;
-  readonly moduleGraph: AuthoredModuleGraph;
-}> {
-  const writtenArtifacts = await writeCompilerArtifacts({
-    appRoot: discovered.project.appRoot,
-    artifactLocations,
-    diagnostics: discovered.diagnostics,
-    developmentExtensions: discovered.developmentExtensions,
-    manifest: discovered.manifest,
-    writeToDisk,
-  });
-
-  return {
-    compileResult: {
-      diagnostics: writtenArtifacts.diagnosticsArtifact.diagnostics,
-      manifest: writtenArtifacts.compiledManifest,
-      metadata: writtenArtifacts.metadata,
-      modelMetadata: writtenArtifacts.modelMetadata,
-      paths: writtenArtifacts.paths,
-      project: discovered.project,
-    },
-    moduleGraph: writtenArtifacts.moduleGraph,
-  };
-}
-
-function finishAgentCompilation(
-  result: CompileAgentResult,
-  createError: (result: CompileAgentResult) => CompileAgentError,
-): CompileAgentResult {
-  if (result.diagnostics.some((diagnostic) => diagnostic.severity === "error")) {
-    throw createError(result);
+  if (compileResult.diagnostics.some((d) => d.severity === "error")) {
+    throw createError(compileResult);
   }
-
-  reportDiscoverWarnings(result.diagnostics);
-
-  return result;
+  for (const w of compileResult.diagnostics) {
+    if (w.severity === "warning") {
+      console.warn(`Warning [${w.code}]: ${w.message}\n  source: ${formatSources(w)}`);
+    }
+  }
+  return { compileResult, moduleGraph: written.moduleGraph };
 }
 
-function reportDiscoverWarnings(diagnostics: readonly CompilerDiagnostic[]): void {
-  const warnings = diagnostics.filter((diagnostic) => diagnostic.severity === "warning");
-
-  if (warnings.length === 0) {
-    return;
-  }
-
-  for (const warning of warnings) {
-    console.warn(
-      `Warning [${warning.code}]: ${warning.message}\n  source: ${formatDiagnosticSources(warning)}`,
-    );
-  }
-}
-
-function formatCompileAgentErrorLines(diagnostics: readonly CompilerDiagnostic[]): string[] {
+function formatErrorLines(diagnostics: readonly CompilerDiagnostic[]): string[] {
   const summary = summarizeCompilerDiagnostics(diagnostics);
-  const lines: string[] = [
+  const lines = [
     `Discovery failed with ${summary.errors} error(s) and ${summary.warnings} warning(s).`,
   ];
-
-  if (diagnostics.length === 0) {
-    return lines;
-  }
-
+  if (diagnostics.length === 0) return lines;
   lines.push("Discovery diagnostics:");
-
-  for (const diagnostic of diagnostics) {
-    lines.push(`- ${formatDiagnosticSeverity(diagnostic.severity)}: ${diagnostic.message}`);
-    lines.push(`  source: ${formatDiagnosticSources(diagnostic)}`);
+  for (const d of diagnostics) {
+    lines.push(
+      `- ${d.severity === "error" ? "Error" : "Warning"}: ${d.message}`,
+      `  source: ${formatSources(d)}`,
+    );
   }
-
   return lines;
 }
 
-function formatDiagnosticSources(diagnostic: CompilerDiagnostic): string {
-  return diagnostic.sources
-    .map((source) => source.sourcePath ?? source.logicalPath ?? source.sourceId ?? source.nodeId)
-    .join(", ");
-}
-
-function formatDiagnosticSeverity(severity: DiscoverDiagnostic["severity"]): string {
-  return severity === "error" ? "Error" : "Warning";
-}
+const formatSources = (d: CompilerDiagnostic): string =>
+  d.sources.map((s) => s.sourcePath ?? s.logicalPath ?? s.sourceId ?? s.nodeId).join(", ");

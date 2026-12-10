@@ -1,9 +1,9 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
-import { callOutputSource } from "#protocol/session-projection/selectors.js";
+import { callOutputSource } from "#protocol/session-projection/ui-selectors.js";
 import type { CallRow } from "#protocol/session-projection/tables.js";
 import { ownerOf } from "#protocol/session-projection/tree.js";
-import { interaction, type Interaction } from "#protocol/session-projection/reader.js";
+import { interaction, type Interaction } from "#protocol/session-projection/ui-selectors.js";
 import { isJsonObjectValue } from "#shared/json.js";
 import type {
   EveEvalDerivedFacts,
@@ -88,7 +88,7 @@ export function deriveRunFacts(
   const skillLoads: EveEvalSkillLoad[] = [];
   for (const [callId, turnIndex] of callTurns) {
     const row = view.calls[callId];
-    if (row === undefined) continue;
+    if (row === undefined || row.inputError !== undefined) continue;
     if (row.capability.kind === "skill") {
       skillLoads.push({ sessionId, skill: row.capability.name, turnIndex, ...settled(row) });
       continue;

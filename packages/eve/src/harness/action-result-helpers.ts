@@ -1,6 +1,6 @@
 import type { ModelMessage, ToolSet, TypedToolError, TypedToolResult } from "ai";
 
-import type { RuntimeToolResultActionResult } from "#shared/action-types.js";
+import type { RuntimeToolResultActionResult } from "#shared/runtime-action-types.js";
 import { toError } from "#shared/errors.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
 import {
@@ -8,10 +8,11 @@ import {
   isAuthorizationSignal,
   isAuthorizationPendingModelOutput,
 } from "#harness/authorization.js";
-import { withToolOutputSerializationError } from "#harness/tool-output-serialization.js";
+import { withToolOutputSerializationError } from "#shared/tool-output-serialization.js";
 
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];
 type ToolResultPart = Extract<ToolResponsePart, { type: "tool-result" }>;
+export type ToolCallError = Pick<TypedToolError<ToolSet>, "toolCallId" | "toolName" | "error">;
 type ToolResultOutputCandidate =
   | ToolResultPart["output"]
   | { readonly type: "error-json" | "json"; readonly value: unknown };
@@ -69,7 +70,7 @@ export function createRuntimeToolResultFromStepResult(
 }
 
 export function createRuntimeToolResultFromToolError(
-  toolError: TypedToolError<ToolSet>,
+  toolError: ToolCallError,
 ): RuntimeToolResultActionResult {
   return createRuntimeToolResultFromValue({
     callId: toolError.toolCallId,
@@ -79,9 +80,7 @@ export function createRuntimeToolResultFromToolError(
   });
 }
 
-export function createToolResultMessagePartFromToolError(
-  toolError: TypedToolError<ToolSet>,
-): ToolResultPart {
+export function createToolResultMessagePartFromToolError(toolError: ToolCallError): ToolResultPart {
   return {
     type: "tool-result",
     toolCallId: toolError.toolCallId,

@@ -1,5 +1,5 @@
 import type { SessionStateMap } from "#harness/types.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 
 const PENDING_HISTORY_STATE_KEY = "eve.session.pendingHistory";
 

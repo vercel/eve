@@ -43,7 +43,6 @@ import type {
 import { remoteAgentCredentials } from "#execution/agent-sessions/remote-credentials.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import type { JsonValue } from "#shared/json.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
 import type { Answer } from "#shared/input.js";
 import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
@@ -52,9 +51,9 @@ import {
   writeForwardedAudienceBaggage,
   writeForwardedParentSessionBaggage,
 } from "#protocol/baggage.js";
-import { decisionToTraceContentCeiling } from "#shared/forwarded-trace-policy.js";
-import { writeConversationBaggage } from "#tracing/eve/conversation-context.js";
-import { agentDelegation } from "#tracing/eve/delegation.js";
+import { decisionToTraceContentCeiling } from "#shared/trace-policy.js";
+import { writeConversationBaggage } from "#instrumentation/tracing/eve/conversation-context.js";
+import { agentDelegation } from "#instrumentation/tracing/eve/delegation.js";
 
 const DeliveryReceiptResponseSchema = z.object({
   ok: z.literal(true),
@@ -314,26 +313,26 @@ export async function respondToRemoteAgentSession(input: {
   readonly idempotencyKey?: string;
   readonly responses: readonly Answer[];
 }): Promise<string | undefined> {
+  const payload: Record<string, unknown> =
+    input.remote.earlierProtocol === V26_INPUT_REMOTE_AGENT_PROTOCOL
+      ? {
+          inputResponses: input.responses.map(({ interactionId, optionId, text }) => ({
+            requestId: interactionId,
+            ...(optionId !== undefined && { optionId }),
+            ...(text !== undefined && { text }),
+          })),
+        }
+      : { answers: input.responses };
+  if (input.remote.earlierProtocol === undefined && input.idempotencyKey !== undefined) {
+    payload.idempotencyKey = input.idempotencyKey;
+  }
+  if (input.remote.forwardPrincipal === true && input.auth != null) {
+    payload.forwardedPrincipal = { current: input.auth };
+  }
   const response = await fetch(
     createRemoteAgentRouteUrl(input.remote.url, createEveSessionRoutePath(input.remote.sessionId)),
     {
-      body: JSON.stringify({
-        ...(input.remote.earlierProtocol === V26_INPUT_REMOTE_AGENT_PROTOCOL
-          ? {
-              inputResponses: input.responses.map(({ interactionId, optionId, text }) => ({
-                requestId: interactionId,
-                ...(optionId !== undefined && { optionId }),
-                ...(text !== undefined && { text }),
-              })),
-            }
-          : { answers: input.responses }),
-        ...(input.remote.earlierProtocol === undefined &&
-          input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
-        ...(input.remote.forwardPrincipal === true &&
-          input.auth != null && {
-            forwardedPrincipal: { current: input.auth },
-          }),
-      }),
+      body: JSON.stringify(payload),
       headers: { "content-type": "application/json", ...input.headers },
       method: "POST",
       redirect: "error",
@@ -570,7 +569,7 @@ export function resolveRemoteAgentForAction(input: {
 }
 
 export async function resolveRemoteAgentStreamHeaders(input: {
-  readonly bundle?: CompiledRuntimeAgentBundle;
+  readonly bundle?: import("#runtime/graph.js").AgentNodeBundle;
   readonly subagentRegistry?: RuntimeSubagentRegistry;
   readonly name: string;
   readonly resolverId?: string;

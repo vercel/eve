@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { SelfImprovementOptions } from "./types.js";
+import type { AccessOperation, AccessRequest, SelfImprovementOptions } from "./types.js";
 import type { AgentStaticModelDefinition } from "eve";
 
 const segment = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/);
@@ -60,24 +60,11 @@ export const configSchema = z
         .default(".")
         .refine((v) => v === "." || safePath(v), "Expected a relative application directory"),
     }),
-    owner: z.object({ authenticator: z.string().min(1), principalId: z.string().min(1) }),
-    models: z.object({ analyst: model, maintainer: model }),
-    cron: z
-      .string()
-      .regex(/^\S+( \S+){4}$/)
-      .default("0 10 * * *"),
-    timezone: z
-      .string()
-      .min(1)
-      .refine((value) => {
-        try {
-          new Intl.DateTimeFormat("en-US", { timeZone: value });
-          return true;
-        } catch {
-          return false;
-        }
-      }, "Expected a valid IANA timezone")
+    owner: z
+      .object({ authenticator: z.string().min(1), principalId: z.string().min(1) })
       .optional(),
+    authorize: callback<NonNullable<SelfImprovementOptions["authorize"]>>().optional(),
+    models: z.object({ analyst: model, maintainer: model }),
     credentials: z
       .object({
         github:
@@ -145,6 +132,20 @@ export const configSchema = z
       })
       .default({}),
     signals: callback<NonNullable<SelfImprovementOptions["signals"]>>().optional(),
+    telemetry: z
+      .object({
+        classify:
+          callback<
+            NonNullable<NonNullable<SelfImprovementOptions["telemetry"]>["classify"]>
+          >().optional(),
+        traces: z
+          .object({
+            maxRuns: z.number().int().min(1).max(2000).default(200),
+            concurrency: z.number().int().min(1).max(16).default(6),
+          })
+          .optional(),
+      })
+      .default({}),
     report: callback<NonNullable<SelfImprovementOptions["report"]>>().optional(),
   })
   .superRefine((c, ctx) => {
@@ -189,11 +190,18 @@ export function namespace(c: Config): string {
     c.instance,
   ]).slice(0, 32);
 }
+const generatedSecrets = new Map<string, string>();
+export function configuredHmacSecret(c: Config): string | undefined {
+  return c.privacy.hmacSecret?.() ?? process.env.EVE_SELF_IMPROVEMENT_HMAC_SECRET;
+}
+export function rememberGeneratedSecret(c: Config, secret: string): void {
+  generatedSecrets.set(namespace(c), secret);
+}
 export function hmacSecret(c: Config): string {
-  const secret = c.privacy.hmacSecret?.() ?? process.env.EVE_SELF_IMPROVEMENT_HMAC_SECRET;
+  const secret = configuredHmacSecret(c) ?? generatedSecrets.get(namespace(c));
   if (!secret || secret.length < 32)
     throw new Error(
-      "A private EVE_SELF_IMPROVEMENT_HMAC_SECRET of at least 32 characters is required",
+      "The pseudonymization key is unavailable: set EVE_SELF_IMPROVEMENT_HMAC_SECRET (32+ characters) or let the private store generate one",
     );
   return secret;
 }
@@ -211,28 +219,45 @@ export async function credential(c: Config, kind: "github" | "vercel"): Promise<
 }
 export function owned(
   c: Config,
-  auth: { authenticator?: string; principalId?: string } | null,
+  auth: { authenticator?: string; principalId?: string } | null | undefined,
 ): boolean {
-  return auth?.authenticator === c.owner.authenticator && auth.principalId === c.owner.principalId;
+  return (
+    c.owner !== undefined &&
+    auth?.authenticator === c.owner.authenticator &&
+    auth.principalId === c.owner.principalId
+  );
 }
-export function isOwnerPrivateSession(
+type AccessContext = {
+  session: {
+    auth: AccessRequest["auth"];
+    schedule?: AccessRequest["schedule"];
+  };
+  conversation?: AccessRequest["conversation"];
+};
+export function steeredByOthers(auth: Pick<AccessRequest["auth"], "steeredBy">): boolean {
+  return (auth.steeredBy?.length ?? 0) > 0;
+}
+export async function permitted(
   c: Config,
-  ctx: {
-    session: {
-      auth: {
-        current: { authenticator?: string; principalId?: string } | null;
-        initiator?: { authenticator?: string; principalId?: string } | null;
-      };
-      schedule?: { definition?: string } | null;
+  ctx: AccessContext,
+  operation: AccessOperation,
+): Promise<boolean> {
+  if (!ctx.session.auth.current || steeredByOthers(ctx.session.auth)) return false;
+  if (c.authorize) {
+    const request: AccessRequest = {
+      operation,
+      auth: ctx.session.auth,
+      conversation: ctx.conversation,
+      schedule: ctx.session.schedule ?? null,
     };
-    conversation?: { space?: { type?: string; visibility?: string } };
-  },
-): boolean {
+    return (await c.authorize(request)) === true;
+  }
   if (!owned(c, ctx.session.auth.current)) return false;
+  if (operation === "doctor") return true;
   if (ctx.session.auth.initiator && !owned(c, ctx.session.auth.initiator)) return false;
   const space = ctx.conversation?.space;
   if (space?.type === "direct" && space.visibility === "private") return true;
-  return Boolean(ctx.session.schedule) && space?.type !== "shared";
+  return operation === "cycle" && Boolean(ctx.session.schedule) && space?.type !== "shared";
 }
 export function checkPath(c: Config, path: string): void {
   if (

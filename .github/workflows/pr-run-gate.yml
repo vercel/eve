@@ -1,0 +1,74 @@
+name: PR Run Gate
+
+on:
+  workflow_call:
+    inputs:
+      workflow-file:
+        required: true
+        type: string
+    outputs:
+      duplicate:
+        description: Whether this run duplicates an older active or succeeded run for the same PR head and base
+        value: ${{ jobs.decide.outputs.duplicate }}
+      duplicate-of:
+        description: Run ID of the canonical run that covers this PR head and base
+        value: ${{ jobs.decide.outputs.duplicate-of }}
+
+jobs:
+  decide:
+    name: decide
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      duplicate: ${{ steps.gate.outputs.duplicate }}
+      duplicate-of: ${{ steps.gate.outputs.duplicate_of }}
+      canonical-verified: ${{ steps.gate.outputs.canonical_verified }}
+    steps:
+      - name: Checkout gate script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Check duplicate PR run and cancel superseded runs
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_FILE: ${{ inputs.workflow-file }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
+        run: node .github/scripts/pr-run-gate.mjs
+
+      - name: Mark canonical run
+        if: steps.gate.outputs.duplicate != 'true'
+        run: echo "Canonical run proceeding."
+
+  wait:
+    name: wait
+    needs: [decide]
+    if: needs.decide.outputs.duplicate == 'true' && needs.decide.outputs.canonical-verified != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout gate script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: false
+
+      - name: Wait for canonical run
+        env:
+          GATE_MODE: wait
+          GH_TOKEN: ${{ github.token }}
+          CANONICAL_RUN_ID: ${{ needs.decide.outputs.duplicate-of }}
+        run: node .github/scripts/pr-run-gate.mjs

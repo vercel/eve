@@ -8,7 +8,7 @@
  * verified against a pinned SHA-256.
  */
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -21,8 +21,11 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 
-const NODE_VERSION = "26.13.1";
+const execFileAsync = promisify(execFile);
+
+const NODE_VERSION = "26.15.0";
 const UV_VERSION = "0.12.17";
 const TOOLS = [
   {
@@ -31,13 +34,15 @@ const TOOLS = [
     url: `https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-musl.tar.gz`,
     sha256: "6401c4665d8fa2a9893e087c91f585430738e3170f5398a1141483efb4a93310",
     files: { uv: "uv", uvx: "uvx" },
+    extract: [],
   },
   {
     name: "Node.js",
     version: NODE_VERSION,
     url: `https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz`,
-    sha256: "5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864",
+    sha256: "8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6",
     files: { node: "bin/node" },
+    extract: [`node-v${NODE_VERSION}-linux-x64/bin/node`],
   },
 ];
 
@@ -71,25 +76,29 @@ const download = async (url) => {
 
 const bin = join(root, "node_modules", ".bin");
 mkdirSync(bin, { recursive: true });
-for (const tool of TOOLS) {
-  const archive = await download(tool.url);
-  const digest = createHash("sha256").update(archive).digest("hex");
-  if (digest !== tool.sha256) {
-    throw new Error(`${tool.url} has SHA-256 ${digest}, expected ${tool.sha256}.`);
-  }
-  const work = mkdtempSync(join(tmpdir(), "eve-ci-tools-"));
-  try {
-    writeFileSync(join(work, "archive"), archive);
-    execFileSync("tar", ["-xf", "archive", "--strip-components=1"], { cwd: work });
-    for (const [name, path] of Object.entries(tool.files)) {
-      copyFileSync(join(work, path), join(bin, name));
-      chmodSync(join(bin, name), 0o755);
+await Promise.all(
+  TOOLS.map(async (tool) => {
+    const archive = await download(tool.url);
+    const digest = createHash("sha256").update(archive).digest("hex");
+    if (digest !== tool.sha256) {
+      throw new Error(`${tool.url} has SHA-256 ${digest}, expected ${tool.sha256}.`);
     }
-  } finally {
-    rmSync(work, { force: true, recursive: true });
-  }
-  console.log(`Installed ${tool.name} ${tool.version} in ${bin}`);
-}
+    const work = mkdtempSync(join(tmpdir(), "eve-ci-tools-"));
+    try {
+      writeFileSync(join(work, "archive"), archive);
+      await execFileAsync("tar", ["-xf", "archive", "--strip-components=1", ...tool.extract], {
+        cwd: work,
+      });
+      for (const [name, path] of Object.entries(tool.files)) {
+        copyFileSync(join(work, path), join(bin, name));
+        chmodSync(join(bin, name), 0o755);
+      }
+    } finally {
+      rmSync(work, { force: true, recursive: true });
+    }
+    console.log(`Installed ${tool.name} ${tool.version} in ${bin}`);
+  }),
+);
 
 const nodeVersion = execFileSync(join(bin, "node"), ["--version"], { encoding: "utf8" }).trim();
 if (nodeVersion !== `v${NODE_VERSION}`) {

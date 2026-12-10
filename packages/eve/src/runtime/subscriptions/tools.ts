@@ -1,6 +1,6 @@
 import type { ApprovalPrompt } from "#approval/definition.js";
 import { contextStorage } from "#context/container.js";
-import { steeredModelCall, turnSteeredMessage } from "#runtime/connections/identity-hold.js";
+import { steeredModelCall, turnSteeredMessage } from "#connections/runtime/identity-hold.js";
 import { AuthKey, SessionIdKey, SessionTraceSeedKey } from "#context/keys.js";
 import { installedDurableHost } from "#execution/hosts.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
