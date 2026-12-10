@@ -41,7 +41,7 @@ jobs:
         id: filter
         run: bash .github/scripts/e2e-changes.sh vercel
 
-      - name: Plan stress gate and sandbox image check
+      - name: Plan stress gate
         id: plan
         env:
           RELEVANT: ${{ steps.filter.outputs.relevant }}
@@ -50,25 +50,16 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" != "pull_request" || "${GITHUB_HEAD_REF:-}" == "changeset-release/main" ]]; then
             echo "run_stress=true" >> "$GITHUB_OUTPUT"
           else
-            echo "run_stress=false" >> "$GITHUB_OUTPUT"
-          fi
-          if [[ "$RELEVANT" != "true" ]]; then
-            echo "resolve_sandbox_image=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
-            echo "resolve_sandbox_image=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          changed="$(git diff --name-only HEAD^1 HEAD)"
-          if grep -qE '^(packages/eve/Dockerfile(\.git)?|packages/eve/src/sandbox/runtime/bindings/eve-image\.ts|scripts/sandbox-image-tag\.mjs)$' <<< "$changed"; then
-            echo "resolve_sandbox_image=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "resolve_sandbox_image=false" >> "$GITHUB_OUTPUT"
+            changed="$(git diff --name-only HEAD^1 HEAD)"
+            if grep -qE '^(e2e/fixtures/agent-workflow-stress/|\.github/scripts/workflow-stress-report)' <<< "$changed"; then
+              echo "run_stress=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run_stress=false" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
       - name: Resolve eve sandbox image
-        if: steps.plan.outputs.resolve_sandbox_image == 'true'
+        if: steps.filter.outputs.relevant == 'true'
         uses: ./.github/actions/sandbox-image
 
       - name: Export sandbox image tag
