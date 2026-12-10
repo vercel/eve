@@ -83,3 +83,4 @@ Set `VERCEL_AUTOMATION_BYPASS_SECRET` locally first if a Vercel deployment uses 
 - [Deploy to Vercel](/docs/guides/deployment/vercel): use Vercel Build Output, Workflow, Sandbox, Cron, and observability
 - [Self-host eve](/docs/guides/deployment/self-hosting): run the eve server on Node with backends you choose
 - [Frontend integrations](/docs/guides/frontend): mount eve alongside Next.js, Nuxt, SvelteKit, TanStack Start, or another Vite app
+- [Data storage, retention, and residency](/docs/guides/deployment/data-storage-and-residency): see where each backend keeps data, what deletion covers, and how to keep data in one region
