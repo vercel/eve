@@ -1,7 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { posix, relative, resolve } from "node:path";
+import { posix, resolve } from "node:path";
 
+import {
+  applyToolPolicies,
+  canDisableToolWithoutSelectedSource,
+  compileAgentConfig,
+  type ComposedNodeSourceGraph,
+} from "#compiler/agent-config.js";
 import type { AgentSpec } from "#compiler/agent-graph/spec.js";
 import { createCompiledChannelRoutePlan } from "#compiler/channel-route-plan.js";
 import {
@@ -17,7 +23,6 @@ import {
   deriveResourceRootEntries,
   disabledToolNames,
   type ChannelRoutePlan,
-  type ExtensionMountMetadata,
   type HostBuildMetadata,
   type HostNodeMetadata,
   type HostRemoteAgentMetadata,
@@ -45,16 +50,18 @@ import {
   projectAgentSources,
   projectSelectedSources,
   type ProjectedAgentSources,
-  type ProjectedSource,
 } from "#compiler/project-sources.js";
 import { resolveWorkspaceSubagentDefinition } from "#compiler/resolve-workspace-subagent.js";
 import {
-  canonicalSourceSlot,
+  collectSelectedSourceIds,
+  compileExtensionMounts,
+  createExtensionCompileMounts,
+} from "#compiler/extension-mounts.js";
+import {
   composeAgentModuleCandidates,
   createAgentModuleBinding,
   describeAgentSourceCandidate,
   disableComposedCandidate,
-  extensionMountId,
   isAgentModuleCandidate,
   type AgentModuleBinding,
   type AgentModuleCandidate,
@@ -66,12 +73,8 @@ import {
   type ProgrammaticModuleNamespace,
 } from "#compiler/source-graph.js";
 import { projectAgentSpec, type SpecExtraModule } from "#compiler/spec-projection.js";
-import { mountRefNamespace } from "#discover/extensions.js";
-import { normalizeLogicalPath } from "#discover/filesystem.js";
 import type { AgentSourceManifest, LocalSubagentSourceRef } from "#discover/manifest.js";
-import { isDynamicSentinel } from "#dynamic/definition.js";
 import { createFrameworkModuleCandidates } from "#framework/sources/registry.js";
-import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
 import { pruneAuthoredModuleCache } from "#internal/authored-module-cache.js";
 import {
   createAuthoredModuleGraph,
@@ -81,13 +84,8 @@ import {
   getAuthoredModuleExport,
   materializeAuthoredModuleExport,
 } from "#internal/authored-module.js";
-import { classifyModelRouting } from "#internal/classify-model-routing.js";
 import { isInProcessCompile, runWithInProcessCompile } from "#internal/in-process-compile-scope.js";
-import { isMockModel } from "#internal/mock-model-identity.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
-import { formatLanguageModelGatewayId, isRuntimeLanguageModel } from "#internal/runtime-model.js";
-import { isDefinedModel } from "#models/definition.js";
-import { isDefinedAgent } from "#definitions/authoring/agent.js";
 import { workspaceSubagentName } from "#definitions/authoring/workspace-agent.js";
 import { bindLiveRuntimeModelsToOwner } from "#runtime/agent/resolve-model.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
@@ -105,9 +103,7 @@ import {
   type ResolvedRuntimeAgentNode,
 } from "#runtime/graph.js";
 import {
-  deriveMemorySlot,
   ResolveAgentError,
-  resolveAgentConfig,
   resolveDynamicSourceFromValue,
   resolveNodeFromModules,
   resolveRemoteAgentValue,
@@ -119,25 +115,13 @@ import type {
   ResolvedAgentDefinition,
   ResolvedRuntimeDelegationNode,
   ResolvedRuntimeSubagentNode,
-  ResolvedScheduleCollection,
 } from "#runtime/types.js";
-import {
-  isDynamicModelDefinition,
-  type AgentPromptCacheDefinition,
-  type InternalAgentModelDefinition,
-  type ModelRouting,
-  type PublicAgentTurnModelDefinition,
-} from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
-import { isChatGptModelRouting } from "#shared/chatgpt-model.js";
 import { toErrorMessage } from "#shared/errors.js";
-import { parseJsonObject, type JsonObject } from "#shared/json.js";
-import { isPathInsideOrEqual } from "#shared/path-inside.js";
 import {
   createSandboxPreparedArtifactsManifest,
   type SandboxPreparedArtifactsManifest,
 } from "#shared/sandbox-prepared-artifacts.js";
-import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 
 export type { SpecExtraModule };
@@ -165,13 +149,6 @@ interface NodeCompileInput {
   readonly nodeId: string;
   readonly nodePath: string;
   readonly owner: AgentSourceOwner;
-}
-
-interface ComposedNodeSourceGraph {
-  composed: ComposedAgentModuleCandidates;
-  readonly orderedCandidates: readonly AgentSourceCandidate[];
-  readonly projected: ProjectedAgentSources;
-  readonly sourcesBySourceId: ReadonlyMap<string, ProjectedSource>;
 }
 
 interface PhaseOneNodeSourceState {
@@ -534,7 +511,7 @@ class AgentGraphBuilder {
         `Workflow world configuration is only supported on the root agent config. Remove "experimental.workflow.world" from "${input.manifest.agentId}".`,
       );
     }
-    applyToolPolicies(phaseOne, config);
+    applyToolPolicies(phaseOne.graph, config);
     const externalDependencies = mergeExternalDependencies(
       input.inheritedExternalDependencies,
       config.build?.externalDependencies,
@@ -922,221 +899,6 @@ class AgentGraphBuilder {
   }
 }
 
-async function compileAgentConfig(
-  manifest: AgentSourceManifest,
-  modelCatalog: CompiledRuntimeModelCatalogLoader,
-  options: {
-    readonly binding: AgentModuleBinding;
-    readonly definition: unknown;
-    readonly source: ModuleSourceRef;
-  },
-): Promise<{ readonly config: ResolvedAgentDefinition; readonly facts: StaticAgentConfigFacts }> {
-  const { source } = options;
-  const configPath =
-    options.binding.backing.kind === "programmatic"
-      ? source.logicalPath
-      : normalizeLogicalPath(
-          relative(
-            isPathInsideOrEqual(resolve(manifest.agentRoot), resolve(manifest.appRoot, "agent"))
-              ? resolve(manifest.appRoot, "agent")
-              : resolve(manifest.appRoot),
-            options.binding.backing.sourcePath,
-          ),
-        );
-  if (!isDefinedAgent(options.definition) && !isDynamicSentinel(options.definition)) {
-    throw new Error(`Export defineAgent({...}) from "${configPath}".`);
-  }
-  const def = normalizeAgentDefinition(
-    options.definition,
-    `Expected the agent config export "${source.exportName ?? "default"}" from "${configPath}" to match the public eve shape.`,
-  );
-  const resolveModel = async (
-    value: PublicAgentTurnModelDefinition,
-    purpose: string,
-    extra: {
-      readonly contextWindowTokens?: number;
-      readonly promptCache?: AgentPromptCacheDefinition;
-      readonly sourceField?: InternalAgentModelDefinition["sourceField"];
-    },
-  ) =>
-    normalizeModelRef({
-      ...extra,
-      gatewayAgentTag: def.modelOptions?.gatewayAgentTag,
-      modelCatalog,
-      providerOptions: def.modelOptions?.providerOptions,
-      purpose,
-      source,
-      sourcePath: configPath,
-      value,
-    });
-  const isDynamic = isDynamicModelDefinition(def.model);
-  const model = isDynamic
-    ? undefined
-    : await resolveModel(
-        def.model as PublicAgentTurnModelDefinition,
-        "the primary compaction trigger model",
-        {
-          contextWindowTokens: def.modelContextWindowTokens,
-          promptCache: def.modelOptions?.promptCache,
-        },
-      );
-  const compactionModel =
-    def.compaction?.model === undefined
-      ? undefined
-      : await resolveModel(def.compaction.model, "the compaction summary model", {
-          contextWindowTokens: def.compaction.modelContextWindowTokens,
-          sourceField: "compaction.model",
-        });
-  const stripRouting = (m: InternalAgentModelDefinition & { readonly routing: ModelRouting }) => {
-    const { routing: _r, ...rest } = m;
-    return rest;
-  };
-  const configSource: ModuleSourceRef = {
-    ...(source.exportName !== undefined && { exportName: source.exportName }),
-    logicalPath: source.logicalPath,
-    sourceId: source.sourceId,
-    sourceKind: "module",
-  };
-  const facts: StaticAgentConfigFacts = {
-    ...(def.build !== undefined && {
-      build: {
-        externalDependencies: def.build.externalDependencies && [...def.build.externalDependencies],
-      },
-    }),
-    compaction: {
-      ...(compactionModel !== undefined && { model: stripRouting(compactionModel) }),
-      ...(def.compaction?.threshold !== undefined && {
-        thresholdPercent: def.compaction.threshold,
-      }),
-    },
-    ...(def.defaultTools !== undefined && { defaultTools: def.defaultTools }),
-    ...(def.description !== undefined && { description: def.description }),
-    ...(isDynamic && { dynamicModel: configSource }),
-    ...(def.experimental?.workflow !== undefined && {
-      experimental: { workflow: { ...def.experimental.workflow } },
-    }),
-    ...(def.limits !== undefined && {
-      limits: {
-        ...(def.limits.sessionTimeoutMs !== undefined && {
-          sessionTimeoutMs: def.limits.sessionTimeoutMs,
-        }),
-        ...(def.limits.sessionUsage === false && { sessionUsage: false as const }),
-      },
-    }),
-    ...(model !== undefined && { model: stripRouting(model), modelRouting: model.routing }),
-    name: manifest.agentId,
-    ...(def.reasoning !== undefined && { reasoning: def.reasoning }),
-    source: configSource,
-    ...(def.tool !== undefined && { tool: def.tool }),
-  };
-  return { config: resolveAgentConfig(facts, options.definition), facts };
-}
-
-async function normalizeModelRef(input: {
-  readonly contextWindowTokens?: number;
-  readonly gatewayAgentTag?: boolean;
-  readonly modelCatalog: CompiledRuntimeModelCatalogLoader;
-  readonly promptCache?: AgentPromptCacheDefinition;
-  readonly providerOptions?: Record<string, JsonObject>;
-  readonly purpose: string;
-  readonly source: ModuleSourceRef;
-  readonly sourceField?: InternalAgentModelDefinition["sourceField"];
-  readonly sourcePath: string;
-  readonly value: PublicAgentTurnModelDefinition;
-}): Promise<InternalAgentModelDefinition & { routing: ModelRouting }> {
-  const providerOptions =
-    input.providerOptions === undefined
-      ? undefined
-      : Object.fromEntries(
-          Object.entries(input.providerOptions).map(([k, v]) => [k, parseJsonObject(v)]),
-        );
-  const checkCache = (routing: ModelRouting) => {
-    if (
-      input.promptCache !== undefined &&
-      routing.kind === "gateway" &&
-      routing.target !== "anthropic"
-    ) {
-      throw new Error(
-        `${input.sourcePath}: modelOptions.promptCache applies to Anthropic models and to models eve calls directly, but "${formatLanguageModelGatewayId(input.value)}" routes through AI Gateway, which manages its own prompt caching. Remove promptCache, or configure Gateway caching with providerOptions.gateway.caching.`,
-      );
-    }
-  };
-  const withLimits = async (m: InternalAgentModelDefinition & { routing: ModelRouting }) => {
-    if (input.contextWindowTokens !== undefined)
-      return { ...m, contextWindowTokens: input.contextWindowTokens };
-    const limits = await input.modelCatalog.getModelLimits(m.id).catch((error: unknown) => {
-      throw new Error(
-        `Failed to load AI Gateway model metadata for ${input.purpose} "${m.id}". ${toErrorMessage(error)}`,
-        {
-          cause: error,
-        },
-      );
-    });
-    if (limits === null) {
-      throw new Error(
-        `Cannot compile agent compaction because ${input.purpose} "${m.id}" does not have known AI Gateway context window metadata.`,
-      );
-    }
-    return {
-      ...m,
-      contextWindowTokens: limits.contextWindowTokens,
-      maxOutputTokens: limits.maxOutputTokens,
-    };
-  };
-  const options = {
-    ...(input.gatewayAgentTag !== undefined && { gatewayAgentTag: input.gatewayAgentTag }),
-    ...(input.promptCache !== undefined && { promptCache: input.promptCache }),
-    providerOptions,
-  };
-  if (typeof input.value === "string") {
-    const routing = classifyModelRouting(input.value, input.providerOptions);
-    checkCache(routing);
-    return await withLimits({ ...options, id: formatLanguageModelGatewayId(input.value), routing });
-  }
-  const shared = {
-    ...options,
-    source: { ...input.source, sourceKind: "module" as const },
-    ...(input.sourceField !== undefined && { sourceField: input.sourceField }),
-  };
-  if (isDefinedModel(input.value)) {
-    return await withLimits({
-      ...shared,
-      id: input.value.id,
-      routing: classifyModelRouting(input.value, input.providerOptions),
-    });
-  }
-  if (!isRuntimeLanguageModel(input.value)) {
-    throw new Error(
-      `Expected the authored agent config export "${input.source.exportName ?? "default"}" from "${input.sourcePath}" to provide a valid AI SDK language model.`,
-    );
-  }
-  const routing = classifyModelRouting(input.value, input.providerOptions);
-  checkCache(routing);
-  const ref = { ...shared, id: formatLanguageModelGatewayId(input.value), routing };
-  if (input.contextWindowTokens === undefined) {
-    if (isChatGptModelRouting(routing)) return { ...ref, contextWindowTokens: 200_000 };
-    if (isMockModel(input.value)) return { ...ref, contextWindowTokens: 1_000_000 };
-    try {
-      const hit = await input.modelCatalog.getByProviderModelId(
-        input.value.provider,
-        input.value.modelId,
-      );
-      if (hit) {
-        return {
-          ...ref,
-          contextWindowTokens: hit.contextWindowTokens,
-          id: hit.slug,
-          maxOutputTokens: hit.maxOutputTokens,
-        };
-      }
-    } catch {}
-  }
-  return await withLimits(ref);
-}
-
-const collectSelectedSourceIds = (composed: ComposedAgentModuleCandidates): Set<string> =>
-  new Set([...composed.selected.values()].map((c) => c.sourceId));
-
 function finalizeNodeSourceState(
   phaseOne: PhaseOneNodeSourceState,
   externalDependencies: readonly string[],
@@ -1176,53 +938,6 @@ function finalizeNodeSourceState(
   return { ...graph, bindings, composed, evaluation: phaseOne.evaluation };
 }
 
-function applyToolPolicies(
-  phaseOne: PhaseOneNodeSourceState,
-  config: ResolvedAgentDefinition,
-): void {
-  const filterDefaults = (keepDefault: (slot: string) => boolean) => {
-    phaseOne.graph.composed = composeAgentModuleCandidates(
-      phaseOne.graph.orderedCandidates.filter(
-        (c) => c.layer !== "framework-default" || keepDefault(canonicalSourceSlot(c.logicalPath)),
-      ),
-    );
-  };
-  if (config.tool === false) {
-    const overridden = phaseOne.graph.orderedCandidates.some(
-      (c) =>
-        c.layer !== "framework-default" && canonicalSourceSlot(c.logicalPath) === "tools/agent",
-    );
-    if (!overridden) filterDefaults((slot) => slot !== "tools/agent");
-  }
-  if (config.defaultTools === false) {
-    const overridden = new Set(
-      phaseOne.graph.orderedCandidates
-        .filter((c) => c.layer !== "framework-default")
-        .map((c) => canonicalSourceSlot(c.logicalPath)),
-    );
-    filterDefaults((slot) => !slot.startsWith("tools/") || overridden.has(slot));
-  }
-}
-
-function canDisableToolWithoutSelectedSource(
-  state: FinalizedNodeSourceState,
-  toolName: string,
-  collections: readonly ResolvedScheduleCollection[],
-): boolean {
-  return (
-    state.projected.subagents.some((e) => e.source.subagentId === toolName) ||
-    collections.some((c) => scheduleCollectionToolSlot(c) === toolName) ||
-    state.orderedCandidates.some((c) => {
-      if (c.backing.kind === "resource") return false;
-      const slot = canonicalSourceSlot(c.logicalPath);
-      return (
-        (slot === "memory" || slot.startsWith("memory/")) &&
-        deriveMemorySlot(c.logicalPath) === toolName
-      );
-    })
-  );
-}
-
 function expectSubagentDescription(
   config: ResolvedAgentDefinition,
   source: LocalSubagentSourceRef,
@@ -1231,88 +946,6 @@ function expectSubagentDescription(
     throw new Error(`Subagent "${source.logicalPath}" must define a non-empty description.`);
   }
   return config.description;
-}
-
-function resolveExtensionMountSource(
-  manifest: AgentSourceManifest,
-  mount: AgentSourceManifest["resolvedExtensions"][number],
-  nodePath: string,
-) {
-  const ref =
-    mount.programmaticDeclaration ??
-    manifest.extensions.find((e) => mountRefNamespace(e.logicalPath) === mount.namespace);
-  if (ref === undefined) return undefined;
-  return {
-    logicalPath: ref.logicalPath,
-    mountId: extensionMountId(nodePath, mount.namespace),
-    mountSourceId: ref.sourceId,
-    mountSourcePath: posix.join(manifest.agentRoot, ref.logicalPath),
-  };
-}
-
-function createExtensionCompileMounts(manifest: AgentSourceManifest, nodePath: string) {
-  const mounts = new Map<string, ExtensionCompileMount>();
-  const sourceIds = new Map<string, string>();
-  for (const mount of manifest.resolvedExtensions) {
-    const src = resolveExtensionMountSource(manifest, mount, nodePath);
-    if (src === undefined) continue;
-    sourceIds.set(src.mountId, src.mountSourceId);
-    mounts.set(src.mountId, {
-      entry:
-        mount.programmaticDeclaration === undefined
-          ? {
-              mountSourcePath: src.mountSourcePath,
-              packageName: mount.packageName,
-              sourceRoot: mount.sourceRoot,
-              specifier: mount.specifier,
-            }
-          : mount.programmaticDeclaration.inlineMount === true
-            ? {
-                config: mount.programmaticDeclaration.config,
-                declarationPath: mount.programmaticDeclaration.entryPath,
-                mountSourcePath: src.mountSourcePath,
-                packageName: mount.packageName,
-                sourceRoot: mount.sourceRoot,
-                specifier: mount.specifier,
-              }
-            : undefined,
-      mountId: src.mountId,
-      sourceRoot: mount.sourceRoot,
-    });
-  }
-  return { mounts, sourceIds };
-}
-
-function compileExtensionMounts(
-  manifest: AgentSourceManifest,
-  composed: ComposedAgentModuleCandidates,
-  nodePath: string,
-): ExtensionMountMetadata[] {
-  const selected = collectSelectedSourceIds(composed);
-  return manifest.resolvedExtensions.flatMap((mount) => {
-    const src = resolveExtensionMountSource(manifest, mount, nodePath);
-    if (src === undefined || !selected.has(src.mountSourceId)) return [];
-    return [
-      {
-        externalDependencies: [...mount.externalDependencies],
-        mountId: src.mountId,
-        mountLogicalPath: src.logicalPath,
-        mountSourceId: src.mountSourceId,
-        mountSourcePath: src.mountSourcePath,
-        namespace: mount.namespace,
-        packageName: mount.packageName,
-        ...(mount.programmaticDeclaration !== undefined && {
-          programmaticImport: {
-            config: mount.programmaticDeclaration.config,
-            entryPath: mount.programmaticDeclaration.entryPath,
-            specifier: mount.programmaticDeclaration.importSpecifier,
-          },
-        }),
-        sourceRoot: mount.sourceRoot,
-        specifier: mount.specifier,
-      },
-    ];
-  });
 }
 
 const mergeExternalDependencies = (

@@ -1,3 +1,14 @@
+import {
+  responseLedger,
+  responseOf,
+  settleInteraction,
+  standingAnswers,
+} from "./interaction-ledger.js";
+
+export { openLimit, requestLimit, settleLimit } from "./limits.js";
+export { requireSignIn, withdrawSignIns } from "./sign-in-requests.js";
+export type { RunnableCall } from "./interaction-ledger.js";
+
 import { transition } from "#harness/session-machine/commit.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { ModelMessage } from "ai";
@@ -9,56 +20,26 @@ import {
 
 import { pendingApprovals } from "./approval-prompt.js";
 import type { ResponderCheck } from "./responders.js";
-import type { AuthorizationChallenge } from "#harness/authorization.js";
-import type { StoppedCall } from "#harness/inline-tool-authorization.js";
-import {
-  signInAttemptKey,
-  supersededChallenges,
-  withSignIns,
-  type SignInWaiter,
-} from "./sign-ins.js";
+
 import {
   failedCall,
   resolveApprovalOutcome,
   TOOL_EXECUTION_DENIED_MESSAGE,
   unavailableToolMessage,
 } from "#harness/approval-outcome.js";
-import { coalesceTurnInputs } from "#harness/messages.js";
-import { limitDecision, type LimitAsk } from "#harness/hitl/budget-request.js";
-import type { HarnessStepInput, HarnessToolLookup, SubmittedAnswer } from "#harness/types.js";
+
+import type { HarnessToolLookup } from "#harness/types.js";
 import { callSettledFrom } from "#harness/call-facts.js";
-import {
-  approvalOpened,
-  interactionOpened,
-  interactionSettled,
-  responseAdmitted,
-  responseSettled,
-  responseSubmitted,
-  signInInteractionId,
-  signInOpened,
-} from "#harness/interaction-facts.js";
-import { isWorkApproved } from "#kernel/work-phase.js";
-import { interactionOwner } from "#protocol/session-projection/selectors.js";
-import { openRequests, SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
+import { approvalOpened, interactionSettled } from "#harness/interaction-facts.js";
+
+import { SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
 import type { InteractionOutcome } from "#protocol/session-events/families/interaction.js";
-import type { ResponseOutcome } from "#protocol/session-events/families/response.js";
-import type {
-  InteractionRow,
-  ResponseRow,
-  SessionView as PublicView,
-} from "#protocol/session-projection/tables.js";
+
 import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
-import type { Answer } from "#shared/input.js";
+
 import type { Transition } from "#harness/session-machine/commit.js";
-import { isEmptyInput, type ResolvedStepInput } from "./delivery.js";
-import type {
-  ApprovalAsk,
-  ApprovedCall,
-  Batch,
-  StepCoordinates,
-  TurnState,
-} from "#harness/session-machine/view.js";
-import { awaitSignIns, runnableCalls, settle } from "#harness/session-machine/transitions.js";
+import { type ResolvedStepInput } from "./delivery.js";
+import type { ApprovalAsk, Batch, StepCoordinates } from "#harness/session-machine/view.js";
 import {
   addBatch,
   approvalHold,
@@ -68,13 +49,8 @@ import {
   readyPhase,
   setWorkPhase,
   settledPhase,
-  workSignIns,
 } from "#harness/session-machine/suspended-steps.js";
-import {
-  ownOpenRequestIds,
-  turnPosition,
-  type SessionView,
-} from "#harness/session-machine/view.js";
+import { type SessionView } from "#harness/session-machine/view.js";
 
 export function askApprovals(
   view: SessionView,
@@ -189,22 +165,6 @@ export function dispatch(
   return transition({ events: [], turn: { ...view.turn, batches } });
 }
 
-export function clearQueuedInput(view: SessionView): Transition {
-  return transition({ events: [], turn: { ...view.turn, queued: undefined } });
-}
-
-export function queueInput(view: SessionView, input: HarnessStepInput | undefined): Transition {
-  return transition({ events: [], turn: withQueued(view.turn, input) });
-}
-
-function withQueued(turn: TurnState, queued: HarnessStepInput | undefined): TurnState {
-  if (queued === undefined || isEmptyInput(queued)) return turn;
-  return {
-    ...turn,
-    queued: turn.queued === undefined ? queued : coalesceTurnInputs(turn.queued, queued),
-  };
-}
-
 export function admitAnswers(
   view: SessionView,
   input: {
@@ -252,48 +212,6 @@ export function admitAnswers(
     responders: check.weigh,
     ...(input.responderContext !== undefined && { responderContext: input.responderContext }),
     turn: view.turn,
-  });
-}
-
-function standingAnswers(tables: PublicView): ReadonlyMap<string, ResponseRow> {
-  const standing = new Map<string, ResponseRow>();
-  const rows = Object.values(tables.responses).sort((a, b) => a.introducedAt - b.introducedAt);
-  for (const row of rows) {
-    if (row.status === "admitted") standing.set(row.interactionId, row);
-  }
-  return standing;
-}
-
-function responseOf(interactionId: string, row: ResponseRow | undefined): Answer | undefined {
-  if (row?.value === undefined) return undefined;
-  const response: { interactionId: string; optionId?: string; text?: string } = { interactionId };
-  if (row.value.optionId !== undefined) response.optionId = row.value.optionId;
-  if (row.value.text !== undefined) response.text = row.value.text;
-  return response;
-}
-
-export interface RunnableCall {
-  readonly approval: ApprovedCall;
-  readonly batch: Batch;
-}
-
-function settleInteraction(
-  responses: ReturnType<typeof responseLedger>,
-  interactionId: string,
-  outcome: InteractionOutcome,
-  options: {
-    readonly answer?: ResponseRow;
-    readonly reason?: string;
-    readonly response?: Answer;
-  } = {},
-): SessionEvent {
-  const { answer, reason, response } = options;
-  if (answer !== undefined) responses.settle(answer.responseId, "applied");
-  responses.closeOthers(interactionId, answer?.responseId);
-  return interactionSettled(interactionId, outcome, {
-    cause: answer === undefined ? undefined : { responseId: answer.responseId },
-    reason,
-    response,
   });
 }
 
@@ -417,215 +335,5 @@ export function approvalMemory(view: SessionView): ApprovalMemory {
       ),
     ),
     remembered: view.turn.remembered,
-  };
-}
-
-const INVALID_BUDGET_ANSWER = "The budget prompt takes Continue or Stop.";
-
-export function openLimit(
-  view: SessionView,
-): { readonly row: InteractionRow; readonly turnId?: string } | undefined {
-  const own = ownOpenRequestIds(view);
-  const tables = view.projection.view;
-  const row = openRequests(tables).find(
-    (open) => open.request.kind === "budget" && own.has(open.interactionId),
-  );
-  return row === undefined ? undefined : { row, turnId: interactionOwner(tables, row).turnId };
-}
-
-export function requestLimit(view: SessionView, ask: LimitAsk): Transition {
-  const { turnId } = turnPosition(view.projection);
-  return transition({
-    events: [interactionOpened({ ...ask, subject: { turnId } })],
-    turn: view.turn,
-  });
-}
-
-export function settleLimit(view: SessionView): Transition & {
-  readonly limit?: { readonly granted: boolean };
-} {
-  const open = openLimit(view);
-  const tables = view.projection.view;
-  const interactionId = open?.row.interactionId;
-  const answer =
-    interactionId === undefined ? undefined : standingAnswers(tables).get(interactionId);
-  const response = interactionId === undefined ? undefined : responseOf(interactionId, answer);
-  if (
-    open === undefined ||
-    interactionId === undefined ||
-    answer === undefined ||
-    response === undefined
-  )
-    return transition({ events: [], turn: view.turn });
-  const responses = responseLedger(tables);
-  const granted = limitDecision(response);
-  if (granted === undefined) {
-    responses.settle(answer.responseId, "refused", INVALID_BUDGET_ANSWER);
-    return transition({ events: responses.facts(), turn: view.turn });
-  }
-  const settled = settleInteraction(
-    responses,
-    interactionId,
-    granted.granted ? "accepted" : "declined",
-    { answer, response },
-  );
-  return transition({
-    events: [...responses.facts(), settled],
-    limit: granted,
-    turn: view.turn,
-  });
-}
-
-export function withdrawSignIns(
-  view: SessionView,
-  reason: string,
-  continuations?: readonly import("#harness/session-machine/transitions.js").ContinuationTransitionHooks[],
-): Transition {
-  const tables = view.projection.view;
-  const waiting = view.turn.batches.flatMap((batch) => {
-    const runnableIds = new Set(runnableCalls(view, batch).map((entry) => entry.call.callId));
-    return Object.entries(batch.work).flatMap(([callId, work]) =>
-      isWorkApproved(work) && !runnableIds.has(callId)
-        ? [{ callId, signIns: workSignIns(work), toolName: work.call.toolName }]
-        : [],
-    );
-  });
-  const withdrawn = [...view.signIns, ...waiting.flatMap((call) => call.signIns)];
-  const events = [
-    ...new Map(withdrawn.map((challenge) => [signInAttemptKey(challenge), challenge])).values(),
-  ].flatMap((challenge) => {
-    const interactionId = signInInteractionId(challenge);
-    return tables.interactions[interactionId]?.status === "open"
-      ? [interactionSettled(interactionId, "withdrawn", { reason })]
-      : [];
-  });
-  const settled = settle(
-    view,
-    {
-      results: waiting.map(({ callId, toolName }) =>
-        failedCall({ callId, message: reason, toolName }),
-      ),
-    },
-    continuations,
-  );
-  return transition({ ...settled, events: [...events, ...settled.events], signIns: [] });
-}
-
-export function requireSignIn(
-  view: SessionView,
-  input: {
-    readonly challenges: readonly AuthorizationChallenge[];
-    readonly calls?: readonly StoppedCall[];
-    readonly waitOn?: SignInWaiter;
-    readonly queued?: HarnessStepInput;
-    readonly requester?: Batch["requester"];
-  },
-): Transition {
-  const { turnId } = turnPosition(view.projection);
-  const tables = view.projection.view;
-  const opening = input.challenges.filter(
-    (challenge) => tables.interactions[signInInteractionId(challenge)] === undefined,
-  );
-  const superseded = new Set(
-    supersededChallenges(view.signIns, input.challenges)
-      .map(signInInteractionId)
-      .filter((interactionId) => tables.interactions[interactionId]?.status === "open"),
-  );
-  const events: SessionEvent[] = [
-    ...[...superseded].map((interactionId) =>
-      interactionSettled(interactionId, "abandoned", {
-        reason: "Superseded by a newer authorization attempt.",
-      }),
-    ),
-    ...opening.map((challenge) => {
-      const opened = signInOpened(challenge, {
-        subject:
-          challenge.candidateId !== undefined &&
-          tables.responses[challenge.candidateId] !== undefined
-            ? { responseId: challenge.candidateId }
-            : { turnId },
-      });
-      return { ...opened, data: input.waitOn?.(tables, opened.data, superseded) ?? opened.data };
-    }),
-  ];
-  const turn = withQueued(view.turn, input.queued);
-  const signIns = withSignIns(view.signIns, input.challenges);
-  const { calls } = input;
-  const batches =
-    calls === undefined
-      ? turn.batches
-      : turn.batches.map((batch) =>
-          awaitSignIns(batch, {
-            challenges: input.challenges,
-            requester: input.requester,
-            stopped: calls,
-          }),
-        );
-  return transition({ events, signIns, turn: { ...turn, batches } });
-}
-
-interface ResponseLedger {
-  submit(answers: readonly SubmittedAnswer[]): void;
-  admit(responseId: string): void;
-  settle(responseId: string, outcome: ResponseOutcome, reason?: string): void;
-  closeOthers(interactionId: string, decidedBy: string | undefined): void;
-  facts(): SessionEvent[];
-}
-
-function responseLedger(tables: PublicView): ResponseLedger {
-  const facts: SessionEvent[] = [];
-  const fresh = new Map<string, SubmittedAnswer>();
-  const status = new Map<string, "submitted" | "admitted" | "settled">();
-  for (const row of Object.values(tables.responses)) status.set(row.responseId, row.status);
-  const submit = (answers: readonly SubmittedAnswer[]) => {
-    for (const answer of answers) {
-      const { deliveryId, interactionId, optionId, responseId, text } = answer;
-      if (status.has(responseId)) continue;
-      if (tables.interactions[interactionId]?.status !== "open") continue;
-      fresh.set(responseId, answer);
-      status.set(responseId, "submitted");
-      const value: { optionId?: string; text?: string } = {};
-      if (optionId !== undefined) value.optionId = optionId;
-      if (text !== undefined) value.text = text;
-      facts.push(responseSubmitted({ deliveryId, interactionId, responseId, value }));
-    }
-  };
-  const interactionOf = (responseId: string) =>
-    fresh.get(responseId)?.interactionId ?? tables.responses[responseId]?.interactionId;
-  const order = (responseId: string) =>
-    tables.responses[responseId]?.introducedAt ?? Number.MAX_SAFE_INTEGER;
-  const openFor = (interactionId: string) =>
-    [...status]
-      .filter(([id, state]) => state !== "settled" && interactionOf(id) === interactionId)
-      .map(([id]) => id)
-      .sort((a, b) => order(a) - order(b));
-  const settle = (responseId: string, outcome: ResponseOutcome, reason?: string) => {
-    const current = status.get(responseId);
-    if (current === undefined || current === "settled") return;
-    status.set(responseId, "settled");
-    facts.push(responseSettled(responseId, outcome, reason));
-  };
-  return {
-    admit(responseId) {
-      if (status.get(responseId) !== "submitted") return;
-      const interactionId = interactionOf(responseId);
-      if (interactionId !== undefined) {
-        for (const other of openFor(interactionId)) {
-          if (other !== responseId && status.get(other) === "admitted")
-            settle(other, "abandoned", "revised");
-        }
-      }
-      status.set(responseId, "admitted");
-      facts.push(responseAdmitted(responseId));
-    },
-    closeOthers(interactionId, decidedBy) {
-      for (const other of openFor(interactionId)) {
-        if (other === decidedBy) continue;
-        settle(other, status.get(other) === "admitted" ? "abandoned" : "withdrawn");
-      }
-    },
-    facts: () => facts,
-    submit,
-    settle,
   };
 }
