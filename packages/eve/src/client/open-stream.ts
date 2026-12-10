@@ -74,6 +74,7 @@ interface FollowStreamInput {
   readonly onPosition?: (position: number) => void;
   readonly onCaughtUp?: () => void;
   readonly baseUrl: string;
+  readonly fetch?: typeof globalThis.fetch;
   readonly resolveReconnectPolicy?: () => false | ReconnectOptions | undefined;
   readonly reconnect?: false | ReconnectOptions;
   /** @internal */
@@ -305,7 +306,8 @@ export async function openStreamBody(
       : connectionController.signal;
     let response: Response;
     try {
-      response = await fetch(url, {
+      const fetchFn = input.fetch ?? globalThis.fetch;
+      response = await fetchFn(url, {
         cache: "no-store",
         headers,
         redirect: input.redirect,

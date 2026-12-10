@@ -115,6 +115,11 @@ export interface UseEveAgentOptions<
    * @default ""
    */
   readonly baseUrl?: string;
+  /**
+   * Optional custom `fetch` implementation used for all eve HTTP and stream requests
+   * (for example an in-browser `createFetchHandler` with zero network backend).
+   */
+  readonly fetch?: typeof globalThis.fetch;
   /** Ordered prefix of the session stream used to rehydrate projected state. */
   readonly initialEvents?: readonly SessionStreamEvent[];
   readonly initialSession?: ClientSessionState;
@@ -162,7 +167,7 @@ export interface UseEveAgentOptions<
  * `resume`, `cancel`, `newSession`, and `end`. Read lifecycle from `view` with selectors
  * from `eve/events`.
  *
- * Session-shaping options (`baseUrl`, `session`, `initialEvents`,
+ * Session-shaping options (`baseUrl`, `fetch`, `session`, `initialEvents`,
  * `initialSession`, `auth`, `headers`, `optimistic`, `resume`) are read once
  * when the store is created; remount to change them. `prewarm` and lifecycle
  * callbacks (`onError`, `onEvent`, `onFinish`, `onSessionChange`, `prepareSend`)
@@ -192,6 +197,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
       auth: options.auth,
       headers: options.headers,
       baseUrl: resolveEveAgentBaseUrl({ agent: options.agent, baseUrl: options.baseUrl }),
+      fetch: options.fetch,
       initialEvents: options.initialEvents,
       initialSession: options.initialSession,
       optimistic: options.optimistic,

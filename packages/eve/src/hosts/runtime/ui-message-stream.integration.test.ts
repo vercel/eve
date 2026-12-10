@@ -14,7 +14,7 @@ import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
-import { createUIMessageRoute as createNextUIMessageRoute } from "#framework/adapters/next/runtime.js";
+import { createUIMessageRoute as createNextUIMessageRoute } from "#public/experimental/next/index.js";
 import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
 import type { FetchHandler } from "#hosts/runtime/fetch-handler.js";

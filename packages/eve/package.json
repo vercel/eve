@@ -482,6 +482,12 @@
       "import": "./dist/src/public/experimental/workflow/index.js",
       "default": "./dist/src/public/experimental/workflow/index.js"
     },
+    "./experimental/next": {
+      "eve-source": "./src/public/experimental/next/index.ts",
+      "types": "./dist/src/public/experimental/next/index.d.ts",
+      "import": "./dist/src/public/experimental/next/index.js",
+      "default": "./dist/src/public/experimental/next/index.js"
+    },
     "./experimental/runtime": {
       "eve-source": "./src/public/experimental/runtime/index.ts",
       "types": "./dist/src/public/experimental/runtime/index.d.ts",
