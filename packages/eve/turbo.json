@@ -23,7 +23,10 @@
         "!src/extensions/code/extension/**",
         "!src/extensions/git/extension/**",
         "!src/extensions/custom-skills/extension/**",
-        "!src/computer-use/extension/**"
+        "!src/computer-use/extension/**",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!test/**"
       ],
       "outputs": ["$TURBO_EXTENDS$", "docs/**"],
       "tags": ["ci", "ci:cpus:8"]
@@ -40,7 +43,10 @@
         "!src/extensions/code/extension/**",
         "!src/extensions/git/extension/**",
         "!src/extensions/custom-skills/extension/**",
-        "!src/computer-use/extension/**"
+        "!src/computer-use/extension/**",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!test/**"
       ],
       "outputs": [
         ".generated/compiled/**",
@@ -63,7 +69,10 @@
         "!src/extensions/code/extension/**",
         "!src/extensions/git/extension/**",
         "!src/extensions/custom-skills/extension/**",
-        "!src/computer-use/extension/**"
+        "!src/computer-use/extension/**",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!test/**"
       ],
       "outputs": ["dist/**"]
     },
@@ -85,7 +94,10 @@
         "!src/extensions/code/extension/**",
         "!src/extensions/git/extension/**",
         "!src/extensions/custom-skills/extension/**",
-        "!src/computer-use/extension/**"
+        "!src/computer-use/extension/**",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!test/**"
       ],
       "outputs": ["dist/**", "docs/**"]
     },
@@ -106,7 +118,10 @@
         "!src/extensions/code/extension/**",
         "!src/extensions/git/extension/**",
         "!src/extensions/custom-skills/extension/**",
-        "!src/computer-use/extension/**"
+        "!src/computer-use/extension/**",
+        "!**/*.test.ts",
+        "!**/*.test.tsx",
+        "!test/**"
       ]
     },
     "test:unit": {
@@ -238,6 +253,18 @@
       "tags": ["ci", "ci:cpus:8"]
     },
     "test:integration:3": {
+      "cache": false,
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/**",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/.turbo/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "test:integration:4": {
       "cache": false,
       "dependsOn": ["build"],
       "inputs": [
