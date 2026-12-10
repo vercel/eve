@@ -1,6 +1,6 @@
 import type { ContextContainer } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
-import { sandboxPrewarmer } from "#context/providers/sandbox.js";
+import { sandboxPrewarmer } from "#execution/session/step-scope/providers/sandbox.js";
 import { createLogger } from "#context/logging.js";
 
 const log = createLogger("context.prewarm");

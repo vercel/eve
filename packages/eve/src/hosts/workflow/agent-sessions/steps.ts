@@ -12,10 +12,7 @@ import type {
   OpenedAgentSession,
   StartedAgentSession,
 } from "#execution/agent-sessions/start.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import { resumeSessionStartHook } from "#hosts/workflow/session-inbox/resume.js";

@@ -1,4 +1,4 @@
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { context as apiContext } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
@@ -30,7 +30,7 @@ import {
   workflowEntryReference,
   workflowToolRunWorkflowReference,
 } from "#hosts/workflow/runtime/workflow-references.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";

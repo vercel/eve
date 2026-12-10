@@ -1,7 +1,11 @@
-import type { StandardJSONSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type {
+  StandardJSONSchemaV1,
+  StandardSchemaV1,
+} from "#compiled/@standard-schema/spec/index.js";
 
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
-import type { ToolSchemaSource } from "#tools/schema.js";
+
+export type ToolSchemaSource = StandardJSONSchemaV1 | StandardSchemaV1 | Record<string, unknown>;
 
 export type SchemaDirection = "input" | "output";
 

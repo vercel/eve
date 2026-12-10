@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
 import { SessionKey, type Session } from "#context/keys.js";
-import { withContextScope } from "#context/run-step.js";
+import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import { createStatefulMcpServer, type StatefulMcpServer } from "#testing/stateful-mcp-server.js";
@@ -19,7 +19,7 @@ import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 
 const testSession = vi.hoisted(() => ({ current: undefined as Session | undefined }));
 
-vi.mock("#context/providers/session.js", async () => {
+vi.mock("#execution/session/step-scope/providers/session.js", async () => {
   const { SessionKey: key } = await import("#context/keys.js");
   return {
     sessionProvider: {
@@ -29,7 +29,7 @@ vi.mock("#context/providers/session.js", async () => {
     },
   };
 });
-vi.mock("#context/providers/sandbox.js", () => ({
+vi.mock("#execution/session/step-scope/providers/sandbox.js", () => ({
   sandboxProvider: { create: () => undefined, key: { name: "test.sandbox" } },
 }));
 vi.mock("#connections/runtime/mcp-client-pool.js", async (importOriginal) => {

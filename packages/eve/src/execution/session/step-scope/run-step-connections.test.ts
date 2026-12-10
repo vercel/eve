@@ -1,18 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
-import { withContextScope } from "#context/run-step.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
+import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import { createStatefulMcpServer, type StatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 
-vi.mock("#context/providers/session.js", () => ({
+vi.mock("#execution/session/step-scope/providers/session.js", () => ({
   sessionProvider: { create: () => undefined, key: { name: "test.session" } },
 }));
-vi.mock("#context/providers/sandbox.js", () => ({
+vi.mock("#execution/session/step-scope/providers/sandbox.js", () => ({
   sandboxProvider: { create: () => undefined, key: { name: "test.sandbox" } },
 }));
 

@@ -15,10 +15,7 @@ import { HandleEventKey, SessionKey } from "#context/keys.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { registerInProcessRuntime } from "#execution/hosts.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { dispatchWorkflowSessionCommand } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createTestRuntime } from "#testing/app-harness.js";

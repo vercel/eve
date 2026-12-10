@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
-import { answerFromText } from "#channel/resolve-text.js";
+import { answerFromText } from "#shared/resolve-text.js";
 
 const asked = (interactionId: string, request: InteractionRequest) => ({ interactionId, request });
 

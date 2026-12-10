@@ -3,7 +3,7 @@ import type { MessageContent } from "#shared/message-content.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 
 import type { RemoteChildBinding } from "#execution/child-binding.js";
-import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
+import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import type { CancelTurnResult as ProtocolCancelTurnResult } from "#protocol/cancel-turn.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type {

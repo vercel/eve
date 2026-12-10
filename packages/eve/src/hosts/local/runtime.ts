@@ -40,7 +40,7 @@ import {
 import {
   logicalSessionInboxToken,
   sessionCommandHookToken,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { bootInitialOwner } from "#execution/session/owner-boot.js";

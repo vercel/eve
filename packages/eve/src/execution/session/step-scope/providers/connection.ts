@@ -1,13 +1,13 @@
 import { SessionKey } from "#context/keys.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
 import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
-import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { FrameworkContextProvider } from "#context/provider.js";
+import type { FrameworkContextProvider } from "#execution/session/step-scope/provider.js";
 
-export { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+export { ConnectionRegistryKey } from "#context/keys.js";
 
 export const connectionProvider: FrameworkContextProvider<ConnectionRegistry> = {
   key: ConnectionRegistryKey,

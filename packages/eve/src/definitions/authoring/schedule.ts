@@ -5,7 +5,7 @@ import type {
   GenericScheduleDefinition,
   GenericScheduleRunHandler,
   GenericScheduleDefinitionFields,
-} from "#shared/schedule-definition.js";
+} from "#definitions/authoring/schedule-definition.js";
 
 export type { InferReceiveTarget, TypedReceiveTarget } from "#channel/receive-target.js";
 

@@ -1,7 +1,7 @@
 import { workflowInboxTransport } from "#hosts/workflow/session-inbox/workflow-transport.js";
 import { isHookConflictError } from "#hosts/workflow/runtime/hook-ownership.js";
 import { sessionHookTokens } from "#execution/session/hook-tokens.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 import { createSessionInbox } from "#execution/session-inbox/inbox.js";
 import { failSession, runPreparedSession, type SessionBoot } from "#execution/session/program.js";
 import { workflowSessionHost } from "#hosts/workflow/session/workflow-host.js";

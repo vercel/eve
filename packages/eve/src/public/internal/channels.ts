@@ -6,7 +6,7 @@ export {
   type SignInSurface,
 } from "#channel/sign-in.js";
 export type { PromptQueueState } from "#channel/prompt-queue.js";
-export { renderTextInteraction } from "#channel/resolve-text.js";
+export { renderTextInteraction } from "#shared/resolve-text.js";
 export type { RouteHandler } from "#channel/routes.js";
 export { ContextKey, type ContextAccessor } from "#context/key.js";
 export { createLogger } from "#context/logging.js";

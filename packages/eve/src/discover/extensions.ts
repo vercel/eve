@@ -5,7 +5,7 @@ import {
   EXTENSION_COMPATIBILITY_MANIFEST_FILENAME,
   parseExtensionCompatibilityManifest,
   UnsupportedExtensionManifestVersionError,
-} from "#compiler/extension-compatibility.js";
+} from "#shared/extension-compatibility.js";
 import { createDiscoverErrorDiagnostic, type DiscoverDiagnostic } from "#discover/diagnostics.js";
 import { parseExtensionMountSpecifier } from "#discover/extension-specifier.js";
 import { SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS } from "#discover/filesystem.js";

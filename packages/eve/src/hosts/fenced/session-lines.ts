@@ -1,4 +1,4 @@
-import type { SessionLineStore } from "#execution/session-line-store.js";
+import type { SessionLineStore } from "#shared/session-line-store.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { createEventReader } from "#protocol/session-lines.js";

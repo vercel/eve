@@ -179,11 +179,21 @@ export async function executeToolCall(
   let started = false;
   let invoked = false;
   let completed: CallResult | undefined;
-  if (approval === "recheck" && changedSinceOffered(call, definition)) {
-    const failed = failedCall({ callId, message: changedToolMessage(toolName), toolName });
-    await input.beforeResult?.({ failure: undefined, invoked });
+  const deniedOutcome = async (
+    message: string,
+    options?: { readonly denied?: boolean; readonly failure?: string },
+  ): Promise<CallOutcome> => {
+    const failed = failedCall({ callId, message, toolName });
+    await input.beforeResult?.({ failure: options?.failure, invoked });
     await input.publish(settleCall(failed.result));
-    return { denied: true, settled: [{ part: failed.part }], toolResults };
+    return {
+      ...(options?.denied === true && { denied: true }),
+      settled: [{ part: failed.part }],
+      toolResults,
+    };
+  };
+  if (approval === "recheck" && changedSinceOffered(call, definition)) {
+    return deniedOutcome(changedToolMessage(toolName), { denied: true });
   }
   const target = callTarget(input.continuations, {
     callId,
@@ -194,11 +204,9 @@ export async function executeToolCall(
     toolName,
   });
   if (definition === undefined || (approval === "recheck" && target === undefined)) {
-    const message = unavailableToolMessage(toolName, input.searchable === true);
-    const failed = failedCall({ callId, message, toolName });
-    await input.beforeResult?.({ failure: undefined, invoked });
-    await input.publish(settleCall(failed.result));
-    return { denied: true, settled: [{ part: failed.part }], toolResults };
+    return deniedOutcome(unavailableToolMessage(toolName, input.searchable === true), {
+      denied: true,
+    });
   }
   try {
     throwIfTurnAborted(input.abortSignal);
@@ -208,26 +216,7 @@ export async function executeToolCall(
         : undefined;
     if (validation?.success === false) {
       const message = `The approved input is no longer valid for tool "${toolName}". Request a new tool call and approval.`;
-      await input.beforeResult?.({ failure: message, invoked });
-      await input.publish(
-        settleCall(
-          createRuntimeToolResultFromValue({ callId, isError: true, output: message, toolName }),
-          {},
-        ),
-      );
-      return {
-        settled: [
-          {
-            part: {
-              type: "tool-result" as const,
-              toolCallId: callId,
-              toolName,
-              output: { type: "error-text" as const, value: message },
-            },
-          },
-        ],
-        toolResults,
-      };
+      return deniedOutcome(message, { failure: message });
     }
     const decision = await decideApproval(definition, {
       abortSignal: input.abortSignal,

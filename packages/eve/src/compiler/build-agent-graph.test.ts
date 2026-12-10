@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { declared } from "#runtime/types.js";
 
 import { createAgentSourceManifest, createLocalSubagentSourceRef } from "#discover/manifest.js";
-import { scheduleCollectionTools } from "#context/schedule-collection-tools.js";
+import { scheduleCollectionTools } from "#schedules/tools/collection.js";
 import {
   buildAgentGraph,
   buildAgentGraphFromSource,

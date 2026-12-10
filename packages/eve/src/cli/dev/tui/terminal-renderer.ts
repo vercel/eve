@@ -153,7 +153,7 @@ import {
   PROGRESS_PULSE_GLYPH,
 } from "#cli/ui/progress-pulse.js";
 import { eveVersionTag } from "#cli/banner.js";
-import { readGatewayServiceTier } from "#shared/gateway-service-tier.js";
+import { readGatewayServiceTier } from "#cli/dev/tui/gateway-service-tier.js";
 import {
   formatAssistantResponseStats,
   formatTokenFlow,

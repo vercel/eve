@@ -12,10 +12,10 @@ import {
   SessionAgentKey,
 } from "#runtime/sessions/runtime-context-keys.js";
 import { ContextContainer } from "#context/container.js";
-import { sandboxProvider } from "#context/providers/sandbox.js";
+import { sandboxProvider } from "#execution/session/step-scope/providers/sandbox.js";
 import { createStubSandboxRegistry } from "#testing/sandbox/stub-sandbox-registry.js";
 
-vi.mock("../../runtime/sandbox/ensure.js", () => ({
+vi.mock("#runtime/sandbox/ensure.js", () => ({
   ensureSandboxAccess: vi.fn(),
 }));
 

@@ -5,7 +5,7 @@ import type { RemoteConnectionSnapshot } from "./remote-connection.js";
 import { remoteHost } from "./target.js";
 import type { VercelStatusSnapshot } from "./vercel-status.js";
 import type { AgentInfoResult } from "#client/index.js";
-import { formatModelSummary } from "#shared/model-summary.js";
+import { formatModelSummary } from "#cli/dev/tui/model-summary.js";
 
 export interface DevBuildStatus {
   readonly phase: "building" | "complete";

@@ -17,8 +17,8 @@ import {
 } from "#context/keys.js";
 import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { runtimeNodeId, type SessionAgent } from "#runtime/sessions/session-agent.js";
-import type { FrameworkContextProvider } from "#context/provider.js";
-import type { SessionPrewarmer } from "#context/prewarm.js";
+import type { FrameworkContextProvider } from "#execution/session/step-scope/provider.js";
+import type { SessionPrewarmer } from "#execution/session/step-scope/prewarm.js";
 import { createLogger, logError } from "#context/logging.js";
 
 const log = createLogger("context.sandbox");

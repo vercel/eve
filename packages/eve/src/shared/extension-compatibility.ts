@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import semver from "#compiled/semver/index.js";
 import { z } from "#compiled/zod/index.js";
-import { formatValidationError } from "#runtime/validation.js";
+import { formatValidationError } from "#shared/validation.js";
 
 export const EXTENSION_COMPATIBILITY_MANIFEST_KIND = "eve-extension";
 export const EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION = 3;

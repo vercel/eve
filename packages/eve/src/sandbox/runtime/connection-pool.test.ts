@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
 import { AuthKey, SandboxKey, SessionIdKey } from "#context/keys.js";
-import { withContextScope } from "#context/run-step.js";
+import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { withSandboxConnectionDisposal } from "#sandbox/runtime/connection-disposal.js";

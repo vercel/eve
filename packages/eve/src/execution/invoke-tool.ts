@@ -9,7 +9,7 @@ import {
   type InvocableToolCandidate,
   isInvocableCompiledTool,
 } from "#channel/tool-eligibility.js";
-import { isAnonymousPrincipal } from "#channel/principal-identity.js";
+import { isAnonymousPrincipal } from "#shared/principal-identity.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";

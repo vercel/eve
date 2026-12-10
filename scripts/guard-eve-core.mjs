@@ -64,32 +64,23 @@ const ALLOWED_CORE_PREFIXES = [
   "internal/runtime-model.ts",
   "internal/user-agent.ts",
   "models/definition.ts",
-  "runtime/actions/results.ts",
   "runtime/sessions/session-agent-key.ts",
   "runtime/sessions/session-agent.ts",
-  "runtime/validation.ts",
   "tools/json-schema-refs.ts",
   "tools/json-schema-validator.ts",
   "tools/model-output.ts",
-  "tools/schema-emission.ts",
   "tools/schema.ts",
   "tools/task-handoff.ts",
 ];
 
 const ALLOWED_CORE_TYPE_FILES = new Set([
   "channel/cross-channel-receive.ts",
-  "channel/instrumentation.ts",
-  "channel/principal-identity.ts",
   "definitions/remote.ts",
   "dynamic/session-frame.ts",
-  "eve-channel/support.ts",
   "execution/agent-sessions/roster.ts",
   "execution/agent-sessions/runtime-overrides.ts",
   "execution/agent-sessions/target.ts",
-  "execution/invocation/attributes.ts",
   "execution/publish-session-events.ts",
-  "execution/session-inbox/address.ts",
-  "execution/session-line-store.ts",
   "internal/session-history.ts",
   "runtime/agent/bootstrap.ts",
   "runtime/channels/registry.ts",
@@ -103,7 +94,6 @@ const ALLOWED_CORE_TYPE_FILES = new Set([
   "tools/definition.ts",
   "tools/dynamic.ts",
   "tools/workflow-definition.ts",
-  "tools/workflow-entry-point.ts",
 ]);
 
 const rootRequire = createRequire(import.meta.url);
@@ -223,9 +213,7 @@ const SRC_PREFIX = `${SRC}${path.sep}`;
 
 const EXCLUDED_CORE_FILES = new Set([
   "approval/agent.ts",
-  "context/turn-authority-host.ts",
   "harness/session-machine/host-transitions.ts",
-  "harness/workflow-admission.ts",
   "kernel/interrupted-batch.ts",
   "kernel/relay.ts",
   "protocol/session-events/checker.ts",

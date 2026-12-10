@@ -12,8 +12,7 @@ import {
   type SessionHandle,
   type SubagentReadable,
 } from "#shared/session.js";
-import type { ToolSchemaSource } from "#tools/schema.js";
-import { serializeOutputSchema } from "#tools/schema-emission.js";
+import { serializeOutputSchema, type ToolSchemaSource } from "#shared/schema-emission.js";
 
 export interface SessionStoreStreamOpenOptions {
   readonly signal: AbortSignal;

@@ -8,7 +8,7 @@ import type {
   ScheduleScopeValue,
 } from "#schedules/subscription.js";
 import type { ScheduleCollectionPayload } from "#schedules/runtime/payload.js";
-import type { ScheduleProviderContext } from "#schedules/runtime/provider-types.js";
+import type { ScheduleProviderContext } from "#schedules/provider-types.js";
 import type { AgentNodeBundle } from "#runtime/graph.js";
 
 type ScheduleDispatchBundle = Pick<AgentNodeBundle, "compiledArtifactsSource" | "graph">;

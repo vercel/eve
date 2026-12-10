@@ -1,10 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type {
-  MemoryRecallResult,
-  MemoryScope,
-  MemoryScopeResolverResult,
-} from "#shared/memory-types.js";
+import type { MemoryRecallResult, MemoryScope, MemoryScopeResolverResult } from "#memory/types.js";
 
 const MEMORY_NAMESPACE_MAX_BYTES = 1_024;
 const MEMORY_SCOPE_COMPONENT_MAX_BYTES = 1_024;

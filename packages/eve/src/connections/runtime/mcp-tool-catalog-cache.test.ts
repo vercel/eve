@@ -21,7 +21,7 @@ import {
   McpToolCatalogCache,
   McpToolCatalogKey,
 } from "#connections/runtime/mcp-tool-catalog-cache.js";
-import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";

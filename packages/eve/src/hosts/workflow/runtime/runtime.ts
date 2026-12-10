@@ -1,5 +1,5 @@
 import * as workflowRuntime from "#compiled/@workflow/core/runtime.js";
-import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
+import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 
 export * from "#compiled/@workflow/core/runtime.js";
 export type {

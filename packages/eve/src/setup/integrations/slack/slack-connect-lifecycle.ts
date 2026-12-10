@@ -1,7 +1,7 @@
 import { CONNECT_MUTATION_TIMEOUT_MS } from "#setup/connect-provisioning.js";
 import { createPromptCommandOutput, type ChannelSetupLog } from "#setup/cli/index.js";
 import { captureVercel, runVercel } from "#setup/primitives/run-vercel.js";
-import { mapWithConcurrency } from "#shared/map-with-concurrency.js";
+import { mapConcurrent } from "#shared/map-concurrent.js";
 import { isNotFoundApiFailure, normalizeVercelApiResult } from "#setup/vercel-api-failure.js";
 import {
   parseConnectorProjects,
@@ -243,13 +243,13 @@ export async function inspectSlackConnectors(input: {
       createdAt: 0,
     });
   };
-  const inspected = await mapWithConcurrency(
+  const inspected = await mapConcurrent(
     [
       ...list.connectors.map((connector) => () => inspectListed(connector)),
       ...unlisted.map((uid) => () => inspectNamed(uid)),
     ],
-    INSPECTION_CONCURRENCY,
     (inspect) => inspect(),
+    INSPECTION_CONCURRENCY,
   );
   const failure = inspected.find((entry) => typeof entry === "string");
   if (failure !== undefined) return { state: "failed", message: failure };

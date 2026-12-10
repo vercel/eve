@@ -38,7 +38,7 @@ import {
   isWorkflowToolDefinition,
   readWorkflowToolEntryPoints,
 } from "#tools/workflow-definition.js";
-import type { WorkflowToolEntryPoint } from "#tools/workflow-entry-point.js";
+import type { WorkflowToolEntryPoint } from "#execution/core/workflow-entry-point.js";
 import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import {
   authoredEvaluate,

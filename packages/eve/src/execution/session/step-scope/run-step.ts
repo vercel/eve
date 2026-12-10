@@ -1,9 +1,9 @@
 import type { HarnessSession, HarnessSessionBase, StepResult } from "#harness/types.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
-import type { FrameworkContextProvider } from "#context/provider.js";
-import { connectionProvider } from "#context/providers/connection.js";
-import { sandboxProvider } from "#context/providers/sandbox.js";
-import { sessionProvider } from "#context/providers/session.js";
+import type { FrameworkContextProvider } from "#execution/session/step-scope/provider.js";
+import { connectionProvider } from "#execution/session/step-scope/providers/connection.js";
+import { sandboxProvider } from "#execution/session/step-scope/providers/sandbox.js";
+import { sessionProvider } from "#execution/session/step-scope/providers/session.js";
 
 const frameworkProviders: readonly FrameworkContextProvider<any>[] = [
   sessionProvider,

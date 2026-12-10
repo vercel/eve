@@ -1,6 +1,6 @@
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { HistoryStateKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
 import {
   defineDynamic,
   type DynamicContext,

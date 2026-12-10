@@ -9,7 +9,7 @@ import {
 import { sessionAuthSummary } from "#context/turn-authority.js";
 import type { ContextReader } from "#context/key.js";
 import type { HarnessSession } from "#harness/types.js";
-import type { FrameworkContextProvider } from "#context/provider.js";
+import type { FrameworkContextProvider } from "#execution/session/step-scope/provider.js";
 import { activeTurnId, turnPosition } from "#harness/session-machine/view.js";
 import { projectionFor } from "#harness/session-machine/current.js";
 

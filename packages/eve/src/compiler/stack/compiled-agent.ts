@@ -230,7 +230,7 @@ function scheduleToolsLayers(
     if (collection.namedScope === undefined) {
       layers.push(
         toolsLayer(source, async () => {
-          const { scheduleCollectionTools } = await import("#context/schedule-collection-tools.js");
+          const { scheduleCollectionTools } = await import("#schedules/tools/collection.js");
           return scheduleCollectionTools(collection.definition, collection.name);
         }),
       );
@@ -245,7 +245,7 @@ function scheduleToolsLayers(
     scoped.set(slug, opened);
     layers.push(
       toolsLayer(source, async () => {
-        const { scheduleScopesTools } = await import("#context/schedule-collection-tools.js");
+        const { scheduleScopesTools } = await import("#schedules/tools/collection.js");
         return scheduleScopesTools(
           opened.map((scope) => ({
             collection: scope.name,

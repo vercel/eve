@@ -10,7 +10,7 @@ import { mockModel, type MockModelRequest } from "#evals/mock-model.js";
 import { defineHook } from "#public/hooks/index.js";
 import { always } from "#public/tools/approval/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { getInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
+import { getInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 import { installWorkflowSandboxLoader } from "#shared/workflow-sandbox.js";
 import { defineTool } from "#tools/definition.js";
 import { defineDynamic as defineDynamicTool } from "#tools/dynamic.js";

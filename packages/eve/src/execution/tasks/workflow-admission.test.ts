@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { mintClearance } from "#harness/clearance.js";
-import { admitWorkflowTask, hasWorkflowAdmission } from "#harness/workflow-admission.js";
+import { admitWorkflowTask, hasWorkflowAdmission } from "#execution/tasks/workflow-admission.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 
 const request: RuntimeWorkflowTaskRequest = {
