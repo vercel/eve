@@ -153,7 +153,12 @@ export default defineHook({
           outcome: event.data.outcome,
           input: observed.input,
           output: observed.output,
-          ...(error && { error }),
+          ...(error && {
+            error: {
+              ...error,
+              ...(observed.error?.message && { message: observed.error.message }),
+            },
+          }),
           delegated: delegated !== undefined,
         });
         if (classified.failed) warnClassifier();
