@@ -19,6 +19,7 @@ import {
 import { Client } from "#client/client.js";
 import { SessionFailedError, TurnFailedError } from "#client/recorded-failure-error.js";
 import { EveError } from "#shared/eve-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { testTurnFacts } from "#testing/events.js";
 import { convertLegacyEvents } from "#backcompat/v26/legacy-events.js";
 import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
@@ -115,7 +116,11 @@ function agent(onPost?: (deliveryId: string, path: string) => Promise<void> | vo
       },
     );
   });
-  return { append, log, reads, posts, cancellations };
+  const failStreams = (error: unknown) => {
+    for (const controller of open) controller.error(error);
+    open.clear();
+  };
+  return { append, failStreams, log, reads, posts, cancellations };
 }
 function texts(current: SessionStore) {
   return current.snapshot.messages.map(
@@ -777,6 +782,29 @@ describe("SessionStore acceptance and observation", () => {
     const [first, second] = current.snapshot.messages;
     expect(texts(current)).toEqual(["user: sunny.", "user: sunny."]);
     expect(first?.id).not.toBe(second?.id);
+  });
+
+  it("preserves a terminal SessionNotActiveError when the open stream later errors", async () => {
+    const server = agent();
+    appendPersonWait(server);
+    const current = store({ initialSession });
+    await current.resume();
+    vi.mocked(fetch).mockResolvedValueOnce(
+      Response.json(
+        { code: "session_not_active", error: "The session is no longer active.", ok: false },
+        { status: 409 },
+      ),
+    );
+    await expect(
+      current.send({ answers: [{ interactionId: "question", text: "Saturday" }] }),
+    ).rejects.toThrow(SessionNotActiveError);
+    expect(SessionNotActiveError.is(current.snapshot.error)).toBe(true);
+    expect((current.snapshot.error as SessionNotActiveError).code).toBe("session_not_active");
+
+    server.failStreams(new Error("stream transport error"));
+    await vi.waitFor(() => expect(server.reads[0]?.signal?.aborted).toBe(true));
+    expect(SessionNotActiveError.is(current.snapshot.error)).toBe(true);
+    expect((current.snapshot.error as SessionNotActiveError).code).toBe("session_not_active");
   });
 });
 

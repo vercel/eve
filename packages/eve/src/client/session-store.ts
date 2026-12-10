@@ -677,7 +677,9 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
 
   #fail(error: unknown): void {
     const reported = this.#error !== undefined;
-    this.#error = toError(error);
+    if (!(SessionNotActiveError.is(this.#error) && this.#error.code === "session_not_active")) {
+      this.#error = toError(error);
+    }
     for (const check of this.#turnWaiters) check();
     if (!reported) this.#callbacks.onError?.(this.#error);
     this.#publish();

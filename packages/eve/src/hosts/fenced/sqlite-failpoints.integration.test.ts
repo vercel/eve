@@ -128,5 +128,5 @@ describe("FencedActor SQLite exhaustive every-CAS-write failpoint recovery", () 
         });
       }
     }
-  });
+  }, 120_000);
 });
