@@ -4,7 +4,7 @@ description: "Highlights for each eve 1.x minor release: migration steps and beh
 navTitle: "Within 1.x"
 ---
 
-This page curates what changed in each eve 1.x minor release. To upgrade, read every section newer than the version you run, newest first. Do the migration steps before you deploy, then check the fixes for workarounds you can remove. Each item links its pull request. The [eve changelog](https://github.com/vercel/eve/blob/main/packages/eve/CHANGELOG.md) lists every change.
+This page curates what changed in each eve 1.x minor release. To upgrade, read every section newer than the version you run, newest first. Do the migration steps before you deploy, then check the fixes for workarounds you can remove. Each item links the pull request that made the change. The [eve changelog](https://github.com/vercel/eve/blob/main/packages/eve/CHANGELOG.md) lists every change.
 
 Upgrading from 0.91 or earlier? Start with [Upgrade to 1.0](/docs/guides/upgrade).
 
