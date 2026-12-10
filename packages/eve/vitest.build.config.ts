@@ -15,7 +15,7 @@ export default defineConfig({
   },
   test: {
     globalSetup: ["./test/setup/sandbox-image.ts"],
-    maxWorkers: process.env.CI ? 6 : 4,
+    maxWorkers: 4,
     projects: [
       {
         extends: true,
