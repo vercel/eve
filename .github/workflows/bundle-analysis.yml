@@ -1,5 +1,5 @@
 name: Bundle Analysis
-run-name: ${{ github.event_name == 'pull_request' && (github.event.action == 'labeled' && format('PR #{0} [labeled] {1}', github.event.pull_request.number, github.event.pull_request.title) || format('PR #{0} [base:{1}] {2}', github.event.pull_request.number, github.event.pull_request.base.sha, github.event.pull_request.title)) || format('{0} ({1})', github.workflow, github.ref_name) }}
+run-name: "${{ github.event_name == 'pull_request' && (github.event.action == 'labeled' && format('PR #{0} [labeled] {1}', github.event.pull_request.number, github.event.pull_request.title) || format('PR #{0} [base:{1}] {2}', github.event.pull_request.number, github.event.pull_request.base.sha, github.event.pull_request.title)) || format('{0} ({1})', github.workflow, github.ref_name) }}"
 
 on:
   workflow_dispatch:

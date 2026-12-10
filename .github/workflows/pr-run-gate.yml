@@ -14,9 +14,6 @@ on:
         description: Run ID of the canonical run that covers this PR head and base
         value: ${{ jobs.decide.outputs.duplicate-of }}
 
-permissions:
-  contents: read
-
 jobs:
   decide:
     name: decide
