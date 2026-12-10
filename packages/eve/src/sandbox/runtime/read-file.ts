@@ -14,8 +14,7 @@ import type { SandboxSession } from "#shared/sandbox-session.js";
 import { readSandboxFileBounded } from "#sandbox/runtime/bounded-read.js";
 import { capLineLength, MAX_OUTPUT_BYTES } from "#sandbox/runtime/truncate-output.js";
 
-export const READ_FILE_MAX_BYTES = INLINE_PDF_MAX_BYTES;
-const READ_FILE_MAX_MIB = READ_FILE_MAX_BYTES / (1024 * 1024);
+const READ_FILE_MAX_MIB = INLINE_PDF_MAX_BYTES / (1024 * 1024);
 
 const DEFAULT_OFFSET = 1;
 const DEFAULT_LIMIT = 2000;
@@ -145,7 +144,7 @@ async function readBoundedFile(
   resolvedPath: string,
   normalizedPath: string,
 ): Promise<Uint8Array> {
-  const read = await readSandboxFileBounded(sandbox, resolvedPath, READ_FILE_MAX_BYTES);
+  const read = await readSandboxFileBounded(sandbox, resolvedPath, INLINE_PDF_MAX_BYTES);
   if (read === null) {
     throw new Error(
       `File not found: ${normalizedPath}. Verify the path exists and is accessible in the sandbox.`,

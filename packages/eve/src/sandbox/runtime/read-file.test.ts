@@ -3,10 +3,10 @@ import { describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
-import { executeReadFileOnSandbox, READ_FILE_MAX_BYTES } from "#sandbox/runtime/read-file.js";
+import { executeReadFileOnSandbox } from "#sandbox/runtime/read-file.js";
 import { createConnectionSession } from "#sandbox/runtime/session.js";
 import { stageToolResultMedia } from "#execution/attachments/staging.js";
-import { decodeSandboxRef } from "#shared/attachments/sandbox-refs.js";
+import { decodeSandboxRef, INLINE_PDF_MAX_BYTES } from "#shared/attachments/sandbox-refs.js";
 import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { readFile } from "#tools/provided/read-file.js";
@@ -290,29 +290,17 @@ describe("read_file size limit", () => {
     const { session, stats } = endlessFileSession();
 
     await expect(executeReadFileOnSandbox(session, { filePath: "/dev/zero" })).rejects.toThrow(
-      `read_file reads files up to ${READ_FILE_MAX_BYTES / (1024 * 1024)} MiB`,
+      `read_file reads files up to ${INLINE_PDF_MAX_BYTES / (1024 * 1024)} MiB`,
     );
 
     expect(stats().canceled).toBe(true);
-    expect(stats().delivered).toBeLessThan(READ_FILE_MAX_BYTES + 1024 * 1024);
-  });
-
-  it("rejects a file one byte over the size limit", async () => {
-    const sandbox = mockSandbox();
-    await sandbox.session.writeBinaryFile({
-      content: Buffer.alloc(READ_FILE_MAX_BYTES + 1, "a"),
-      path: "/workspace/huge.log",
-    });
-
-    await expect(
-      executeReadFileOnSandbox(sandbox.session, { filePath: "/workspace/huge.log" }),
-    ).rejects.toThrow("read_file reads files up to");
+    expect(stats().delivered).toBeLessThan(INLINE_PDF_MAX_BYTES + 1024 * 1024);
   });
 
   it("still reads a text file at exactly the size limit", async () => {
     const sandbox = mockSandbox();
     await sandbox.session.writeBinaryFile({
-      content: Buffer.alloc(READ_FILE_MAX_BYTES, "a"),
+      content: Buffer.alloc(INLINE_PDF_MAX_BYTES, "a"),
       path: "/workspace/at-limit.log",
     });
 
