@@ -87,6 +87,7 @@ export default defineConfig({
   test: {
     env: { EVE_CHECK_SESSION_EVENTS: "1" },
     environment: "node",
+    globalSetup: ["./test/setup/sandbox-image.ts"],
     server: {
       deps: {
         inline: [/@beeper\/chat-adapter-matrix/u],
