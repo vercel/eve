@@ -135,6 +135,8 @@ function AgentMessagePart({
       return <ReasoningPart isStreaming={part.state === "streaming"} text={part.text} />;
     case "tool":
       return null;
+    default:
+      return null;
   }
 }
 

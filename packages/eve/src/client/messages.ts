@@ -13,7 +13,12 @@ import type {
   SessionPreviews,
   SessionView,
 } from "#protocol/session-projection/tables.js";
-import { callPlace, partPlace, runPlace } from "#protocol/session-projection/ui-selectors.js";
+import {
+  callPlace,
+  partPlace,
+  runPlace,
+  turnStepAt,
+} from "#protocol/session-projection/ui-selectors.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -84,6 +89,22 @@ export function assistantMessages(
       at: row.introducedAt,
       part: { id: row.partId, state: "done", stepIndex: at.stepIndex, text: row.value, type },
       rank: 0,
+    });
+  }
+
+  for (const row of view.data ?? []) {
+    if (!shows(row.turnId)) continue;
+    if (abandonedRun(row.runId)) continue;
+    place(row.turnId, {
+      at: row.introducedAt,
+      part: {
+        ...(row.id !== undefined && { id: row.id }),
+        kind: row.kind,
+        stepIndex: turnStepAt(view, row.turnId, row.introducedAt),
+        type: "data",
+        value: row.value,
+      },
+      rank: 1,
     });
   }
 

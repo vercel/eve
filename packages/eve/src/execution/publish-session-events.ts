@@ -11,6 +11,7 @@ import {
   AuthKey,
   InitiatorAuthKey,
   ParentSessionKey,
+  PendingDataPublicationsKey,
   SessionKey,
   SteeredByKey,
 } from "#context/keys.js";
@@ -74,6 +75,7 @@ import { initialSessionProjection, type SessionProjection } from "#protocol/sess
 import type { Cause, ErrorInfo } from "#protocol/session-events/envelope.js";
 import type { ControlSettlement } from "#harness/facts.js";
 import { endSession } from "#harness/session-machine/deliveries.js";
+import { commitDataFact } from "#harness/session-machine/data.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
@@ -309,7 +311,10 @@ interface EventDispatcher extends SessionEventDispatcher {
 export interface SessionEventPublisher {
   readonly dispatcher: SessionEventDispatcher;
   readonly writer: Pick<SessionEventWriter, "close">;
-  emit(publication: SessionPublication): Promise<readonly WrittenEvent[]>;
+  emit(
+    publication: SessionPublication,
+    options?: { readonly close?: boolean },
+  ): Promise<readonly WrittenEvent[]>;
   publish(publication: SessionPublication): Promise<void>;
   drain(): Promise<void>;
   finish(options?: { readonly announce?: boolean }): Promise<void>;
@@ -368,20 +373,42 @@ export function followInterruptedAttempt(
   });
 }
 
+function isDataEmittedLine(line: StoredLine): boolean {
+  return (
+    "facts" in line &&
+    line.facts.length === 1 &&
+    (line.facts[0] as { readonly type?: unknown })?.type === "data.emitted"
+  );
+}
+
+function isOutOfBandLine(line: StoredLine | undefined): boolean {
+  return line !== undefined && "facts" in line && line.outOfBand === true;
+}
+
 async function readLinesFrom(sessionId: string, first: number): Promise<OrphanedLine[]> {
   const tail = await readSessionStreamTailIndex(sessionId);
   if (tail + 1 < first) throw new Error("Session checkpoint is ahead of its stream.");
   const lines: OrphanedLine[] = [];
   if (tail < first) return lines;
-  let position = first;
-  for await (const record of streamSessionLines(sessionId, { follow: false, startIndex: first })) {
+  let physical = 0;
+  let stepPosition = 0;
+  for await (const record of streamSessionLines(sessionId, { follow: false, startIndex: 0 })) {
     if (record.position > tail) break;
-    if (record.line === undefined || record.position !== position) {
+    if (record.position !== physical) {
       throw new Error("Cannot reconcile an unreadable or missing session line.");
     }
-    lines.push({ line: record.line, position: position++ });
+    physical += 1;
+    if (isOutOfBandLine(record.line)) continue;
+    if (stepPosition >= first) {
+      if (record.line === undefined) {
+        throw new Error("Cannot reconcile an unreadable or missing session line.");
+      }
+      lines.push({ line: record.line, position: stepPosition });
+    }
+    stepPosition += 1;
   }
-  if (position !== tail + 1) throw new Error("Session stream ended before its reported tail.");
+  if (physical !== tail + 1) throw new Error("Session stream ended before its reported tail.");
+  if (stepPosition < first) throw new Error("Session checkpoint is ahead of its stream.");
   return lines;
 }
 
@@ -435,11 +462,29 @@ export function openSessionEventPublisher(input: {
 }): SessionEventPublisher {
   const { ctx } = input;
   const orphaned = [...(input.orphaned ?? [])];
-  const dispatcher = createSessionEventDispatcher(input);
-  const writer = openSessionEventWriter(input.sessionWritable);
   const committing = createLineCommitter();
   let before: SessionView | undefined;
-  const emitOne = async (publication: SessionPublication): Promise<readonly WrittenEvent[]> => {
+  let emit: (
+    publication: SessionPublication,
+    options?: { readonly close?: boolean },
+  ) => Promise<readonly WrittenEvent[]>;
+  const dispatcher = createSessionEventDispatcher({
+    ...input,
+    flushPendingData: async () => {
+      const pendingData = ctx.get(PendingDataPublicationsKey);
+      if (pendingData === undefined || pendingData.length === 0) return;
+      const queued = pendingData.splice(0);
+      if (currentView(ctx).session.status === "ended") return;
+      for (const { data, scope } of queued) {
+        await emit(commitDataFact(data, scope));
+      }
+    },
+  });
+  const writer = openSessionEventWriter(input.sessionWritable);
+  const emitOne = async (
+    publication: SessionPublication,
+    options?: { readonly close?: boolean },
+  ): Promise<readonly WrittenEvent[]> => {
     const committer = await committing;
     if (before === undefined) before = copyView(currentView(ctx));
     const at = new Date().toISOString();
@@ -460,6 +505,22 @@ export function openSessionEventPublisher(input: {
           position,
           eventsOfLine(earlier.line, position, lineAt),
         );
+        if (!isDataEmittedLine(earlier.line)) {
+          while (
+            orphaned[0] !== undefined &&
+            orphaned[0].position === nextLinePosition(ctx) &&
+            isDataEmittedLine(orphaned[0].line)
+          ) {
+            const trailing = orphaned.shift()!;
+            const trailingAt = "facts" in trailing.line ? trailing.line.at : at;
+            recordPublishedLine(
+              ctx,
+              trailing.line,
+              trailing.position,
+              eventsOfLine(trailing.line, trailing.position, trailingAt),
+            );
+          }
+        }
         continue;
       }
       await writer.write(bytes).catch((error: unknown) => {
@@ -474,16 +535,21 @@ export function openSessionEventPublisher(input: {
         written.push({ event, position: event.meta.position, progress, view }),
       );
     }
+    if (options?.close === true) await writer.close();
     await dispatcher.deliver(written);
     return written;
   };
   const drain = async (): Promise<void> => {
     await publicationTail;
     await dispatcher.settle();
+    await publicationTail;
   };
   let publicationTail: Promise<unknown> = Promise.resolve();
-  const emit = (publication: SessionPublication): Promise<readonly WrittenEvent[]> => {
-    const next = publicationTail.then(() => emitOne(publication));
+  emit = (
+    publication: SessionPublication,
+    options?: { readonly close?: boolean },
+  ): Promise<readonly WrittenEvent[]> => {
+    const next = publicationTail.then(() => emitOne(publication, options));
     publicationTail = next.then(
       () => undefined,
       () => undefined,
@@ -523,9 +589,10 @@ export function openSessionEventPublisher(input: {
 
 function createSessionEventDispatcher(input: {
   readonly ctx: ContextContainer;
+  readonly flushPendingData: () => Promise<void>;
   readonly inputSource?: string;
 }): EventDispatcher {
-  const { ctx, inputSource } = input;
+  const { ctx, flushPendingData, inputSource } = input;
   const adapter = ctx.require(ChannelKey);
   const adapterCtx = buildAdapterContext(adapter, ctx);
   const deliveryCtx = inputSource === undefined ? adapterCtx : { ...adapterCtx, inputSource };
@@ -574,6 +641,7 @@ function createSessionEventDispatcher(input: {
       saveChannelState();
     },
     async settle() {
+      await reacting;
       if (await background.settle()) saveChannelState();
     },
     close: background.close,
@@ -588,6 +656,7 @@ function createSessionEventDispatcher(input: {
             options?.conversation,
           ),
         );
+        await flushPendingData();
       });
       reacting = reacted.catch(() => undefined);
       return reacted;
@@ -721,8 +790,7 @@ export async function publishTerminalSessionEvent(input: {
   });
 
   const publish: HandleEventFn = async (event) => {
-    await publisher.emit(event);
-    await publisher.writer.close();
+    await publisher.emit(event, { close: true });
   };
   let instrumentation: ReturnType<typeof bindSessionInstrumentation>;
   try {

@@ -1,7 +1,9 @@
+import type { AppDataMap } from "#protocol/session-projection/public-view.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { throwIfAborted } from "#client/abort-signal.js";
 import { Client } from "#client/client.js";
 import type {
+  CustomDataEvent,
   SessionStoreCallbacks,
   SessionStoreInit,
   SessionStoreSnapshot,
@@ -34,6 +36,7 @@ import { waitWithSignal } from "#shared/wait-with-signal.js";
 import type { ClientSessionState, SendTurnPayload } from "#client/types.js";
 
 export type {
+  CustomDataEvent,
   SessionStoreCallbacks,
   SessionStoreInit,
   SessionStoreSnapshot,
@@ -46,7 +49,7 @@ const attachStore = Symbol("attachSessionStore");
 const bindHandle = Symbol("bindSessionHandle");
 
 /** An observable durable session. Commands resolve on acceptance; only its stream changes its lifecycle. */
-export class SessionStore {
+export class SessionStore<TData extends AppDataMap = AppDataMap> {
   #client: Client | undefined;
   readonly #autoPrewarm: boolean;
   readonly #followChildStreams: NonNullable<SessionStoreInit["followAgents"]>;
@@ -62,7 +65,7 @@ export class SessionStore {
   #mounted = false;
   #observers = 0;
   #streamingWhenDetached = false;
-  #callbacks: SessionStoreCallbacks = {};
+  #callbacks: SessionStoreCallbacks<TData> = {};
   #controller = new AbortController();
   #creation: Promise<Delivery | undefined> | undefined;
   #preparation: { lifetime: AbortController; promise: Promise<void> } | undefined;
@@ -71,7 +74,7 @@ export class SessionStore {
   #createHandle: (() => Promise<SessionHandle>) | undefined;
   #error: Error | undefined;
   #events: readonly SessionStreamEvent[];
-  #snapshot: SessionStoreSnapshot;
+  #snapshot: SessionStoreSnapshot<TData>;
   #observedSession: ClientSessionState | undefined;
   #inLine = false;
   #posting = 0;
@@ -117,7 +120,7 @@ export class SessionStore {
     this.#snapshot = this.#createSnapshot();
   }
 
-  get snapshot(): SessionStoreSnapshot {
+  get snapshot(): SessionStoreSnapshot<TData> {
     return this.#snapshot;
   }
 
@@ -134,7 +137,7 @@ export class SessionStore {
     };
   }
 
-  setCallbacks(callbacks: SessionStoreCallbacks): void {
+  setCallbacks(callbacks: SessionStoreCallbacks<TData>): void {
     this.#callbacks = callbacks;
   }
 
@@ -573,6 +576,17 @@ export class SessionStore {
     this.#events = [...this.#events, event];
     this.#callbacks.onEvent?.(event);
     if (lifetime !== this.#controller) return;
+    if (!historical && event.type === "data.emitted") {
+      this.#callbacks.onData?.(
+        narrowDataEvent<TData>({
+          ...(event.data.id !== undefined && { id: event.data.id }),
+          kind: event.data.kind,
+          ...(event.scope !== undefined && { scope: event.scope }),
+          value: event.data.value,
+        }),
+      );
+      if (lifetime !== this.#controller) return;
+    }
     if (event.type === "turn.started" && !historical) this.#error = undefined;
     if (event.type === "turn.settled" || event.type === "session.ended")
       this.#endings.push({ event, historical });
@@ -684,13 +698,13 @@ export class SessionStore {
     return this.#observedSession;
   }
 
-  #createSnapshot(): SessionStoreSnapshot {
+  #createSnapshot(): SessionStoreSnapshot<TData> {
     this.#conversationClient.holdUnconfirmedMessages(
       this.#posting > 0 && this.#messageSubmissions.awaitingReceipt,
     );
     const data = this.#conversationClient.conversation;
     const { view } = data;
-    return {
+    return narrowSnapshot<TData>({
       ...data,
       view,
       error: this.#error,
@@ -702,7 +716,7 @@ export class SessionStore {
           : this.#hasLocalObligation || !idle(this.#conversationClient.view)
             ? "busy"
             : "idle",
-    };
+    });
   }
 
   #publish(force = false): void {
@@ -744,13 +758,29 @@ export class SessionStore {
   }
 }
 
+function narrowDataEvent<TData extends AppDataMap>(
+  event: Readonly<Record<string, unknown>>,
+): CustomDataEvent<TData> {
+  return event as CustomDataEvent<TData>;
+}
+
+function narrowSnapshot<TData extends AppDataMap>(
+  snapshot: Omit<SessionStoreSnapshot, "messages"> & { readonly messages: readonly object[] },
+): SessionStoreSnapshot<TData> {
+  return snapshot as SessionStoreSnapshot<TData>;
+}
+
 /** @internal */
-export function detachSessionStore(store: SessionStore): void {
+export function detachSessionStore<TData extends AppDataMap = AppDataMap>(
+  store: SessionStore<TData>,
+): void {
   store[detachStore]();
 }
 
 /** @internal */
-export function attachSessionStore(store: SessionStore): void {
+export function attachSessionStore<TData extends AppDataMap = AppDataMap>(
+  store: SessionStore<TData>,
+): void {
   store[attachStore]();
 }
 

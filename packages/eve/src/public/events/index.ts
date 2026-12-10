@@ -190,6 +190,13 @@ export type {
 } from "#protocol/session-events/families/turn.js";
 
 export type {
+  EmitDataOptions,
+  DataEmittedData,
+  DataEmitted,
+  DataFact,
+} from "#protocol/session-events/families/data.js";
+
+export type {
   UsageOwner,
   UsageRecordedData,
   UsageRecorded,
@@ -227,6 +234,8 @@ export {
   reply,
   children,
   contentPreviews,
+  data,
+  latestData,
   usage,
   failure,
   idle,
@@ -251,6 +260,9 @@ export {
   type SessionUsage,
   type CallPreviewObservation,
   type ContentPreviewObservation,
+  type AppDataMap,
+  type DataFilter,
+  type DataObservation,
 } from "#protocol/session-projection/public-view.js";
 
 export { signInEnding, type Interaction } from "#protocol/session-projection/ui-selectors.js";
