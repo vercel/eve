@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import type { Config } from "./config.js";
+import { createHmac } from "node:crypto";
+import { hmacSecret, type Config } from "./config.js";
 import type { ObservationAttributes, ToolCallClassification, ToolCallFacts } from "./types.js";
 
 const MAX_ATTRIBUTES = 16;
@@ -69,36 +69,33 @@ export function sanitizeAttributes(value: unknown): ObservationAttributes | unde
 }
 
 const errorCategories: readonly (readonly [string, RegExp])[] = [
-  ["rate_limit", /rate[ _-]?limit|ratelimited|too many requests|submitted too quickly|\b429\b/iu],
+  ["rate_limit", /rate[ _-]?limit|ratelimited|too many requests|submitted too quickly/iu],
+  [
+    "network",
+    /econnreset|econnrefused|enotfound|eai_again|socket hang up|network is unreachable|could not resolve host|name or service not known|temporary failure in name resolution/iu,
+  ],
   [
     "auth",
-    /unauthori[sz]ed|authentication (?:required|failed)|bad credentials|invalid[_ ]auth|not[_ ]authed|token[_ ](?:expired|revoked)|saml|\b401\b/iu,
+    /unauthori[sz]ed|authentication (?:required|failed)|bad credentials|invalid[_ ](?:auth|token|credentials|api[ _-]?key|access token)|not[_ ]authed|token[_ ](?:expired|revoked)|saml/iu,
   ],
   [
     "permission",
-    /forbidden|permission denied|access denied|not authorized|missing[_ ]scope|not[_ ]allowed|resource not accessible|\b403\b/iu,
+    /forbidden|permission denied|access denied|not authorized|missing[_ ]scope|not[_ ]allowed|resource not accessible/iu,
   ],
   [
     "not_found",
-    /not[ _]found|no such file|does not exist|could not resolve|unknown revision|did not match any|not a git repository|\b404\b/iu,
+    /not[ _]found|no such file|does not exist|could not resolve|unknown revision|did not match any|not a git repository/iu,
   ],
   [
     "conflict",
-    /conflict|non-fast-forward|already exists|updates were rejected|not mergeable|was modified|would be overwritten|\b409\b|\b412\b/iu,
+    /conflict|non-fast-forward|already exists|updates were rejected|not mergeable|was modified|would be overwritten/iu,
   ],
   [
     "invalid_request",
-    /invalid|bad request|validation|unprocessable|usage:|unknown (?:flag|option|command|shorthand)|\b400\b|\b422\b/iu,
+    /invalid|bad request|validation|unprocessable|usage:|unknown (?:flag|option|command|shorthand)/iu,
   ],
   ["timeout", /timed? ?out|deadline exceeded|etimedout/iu],
-  [
-    "network",
-    /econnreset|econnrefused|enotfound|eai_again|socket hang up|network is unreachable/iu,
-  ],
-  [
-    "unavailable",
-    /service unavailable|bad gateway|internal server error|upstream error|\b50[0-4]\b/iu,
-  ],
+  ["unavailable", /service unavailable|bad gateway|internal server error|upstream error/iu],
   ["resource_limit", /out of memory|enomem|no space left|disk quota exceeded/iu],
 ];
 
@@ -110,16 +107,40 @@ const exitCategories: ReadonlyMap<number, string> = new Map([
   [137, "killed"],
 ]);
 
+const statusCategories: ReadonlyMap<number, string> = new Map([
+  [400, "invalid_request"],
+  [401, "auth"],
+  [403, "permission"],
+  [404, "not_found"],
+  [408, "timeout"],
+  [409, "conflict"],
+  [412, "conflict"],
+  [422, "invalid_request"],
+  [429, "rate_limit"],
+  [500, "unavailable"],
+  [502, "unavailable"],
+  [503, "unavailable"],
+  [504, "unavailable"],
+]);
+
 const httpStatusPattern =
   /\bHTTP\/?[\d.]*\s+(\d{3})\b|\bstatus(?: code)?[:= ]+(\d{3})\b|\bfailed with (\d{3})\b/iu;
 
+const MAX_ERROR_TEXT = 4096;
+
 function errorText(facts: ToolCallFacts): string | undefined {
-  if (facts.error?.message) return facts.error.message;
-  if (typeof facts.output === "string") return facts.output;
-  const output = record(facts.output);
-  for (const key of ["stderr", "error", "message"])
-    if (typeof output?.[key] === "string" && output[key]) return output[key] as string;
-  return undefined;
+  let text: string | undefined;
+  if (facts.error?.message) text = facts.error.message;
+  else if (typeof facts.output === "string") text = facts.output;
+  else {
+    const output = record(facts.output);
+    for (const key of ["stderr", "error", "message"])
+      if (typeof output?.[key] === "string" && output[key]) {
+        text = output[key] as string;
+        break;
+      }
+  }
+  return text?.slice(0, MAX_ERROR_TEXT);
 }
 
 function errorTemplate(text: string): string {
@@ -142,26 +163,32 @@ function errorTemplate(text: string): string {
 export function failureAttributes(
   facts: ToolCallFacts,
   attributes: ObservationAttributes,
+  secret: string,
 ): ObservationAttributes {
   const added: ObservationAttributes = {};
   const text = errorText(facts);
+  let status = typeof attributes.httpStatus === "number" ? attributes.httpStatus : undefined;
+  if (status === undefined && text !== undefined) {
+    const match = httpStatusPattern.exec(text);
+    const parsed = Number(match?.[1] ?? match?.[2] ?? match?.[3]);
+    if (parsed >= 300 && parsed <= 599) added.httpStatus = status = parsed;
+  }
   let category =
     typeof attributes.errorCategory === "string" && attributes.errorCategory !== "other"
       ? attributes.errorCategory
       : undefined;
   if (category === undefined && typeof attributes.exitCode === "number")
     category = exitCategories.get(attributes.exitCode);
+  if (category === undefined && status !== undefined) category = statusCategories.get(status);
   if (category === undefined && text !== undefined)
     category = errorCategories.find(([, pattern]) => pattern.test(text))?.[0];
   if (category !== undefined && attributes.errorCategory !== category)
     added.errorCategory = category;
-  if (attributes.httpStatus === undefined && text !== undefined) {
-    const match = httpStatusPattern.exec(text);
-    const status = Number(match?.[1] ?? match?.[2] ?? match?.[3]);
-    if (status >= 100 && status <= 599) added.httpStatus = status;
-  }
   if (category === undefined && text !== undefined && attributes.errorShape === undefined)
-    added.errorShape = createHash("sha256").update(errorTemplate(text)).digest("hex").slice(0, 12);
+    added.errorShape = createHmac("sha256", secret)
+      .update(`error-shape:${errorTemplate(text)}`)
+      .digest("hex")
+      .slice(0, 12);
   if (attributes.failure === undefined) {
     const named = (key: string) =>
       typeof attributes[key] === "string" ? (attributes[key] as string) : undefined;
@@ -196,9 +223,9 @@ export function classifyCall(
   }
   const merged = { ...base.attributes, ...host?.attributes };
   const degraded = typeof host?.degraded === "boolean" ? host.degraded : base.degraded;
-  const attributes = sanitizeAttributes(
-    degraded === true || facts.error ? { ...merged, ...failureAttributes(facts, merged) } : merged,
-  );
+  const added =
+    degraded === true || facts.error ? failureAttributes(facts, merged, hmacSecret(c)) : undefined;
+  const attributes = sanitizeAttributes(added ? { ...added, ...merged, ...added } : merged);
   return {
     ...(attributes && { attributes }),
     ...(degraded !== undefined && { degraded }),

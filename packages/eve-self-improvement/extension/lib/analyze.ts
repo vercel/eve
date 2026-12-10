@@ -310,12 +310,17 @@ export function describeFinding(
   };
 }
 
-export function uncategorizedFailures(observations: readonly Observation[]): {
+export function uncategorizedFailures(
+  observations: readonly Observation[],
+  excludedRoots: ReadonlySet<string> = new Set(),
+): {
   failures: number;
   uncategorized: number;
   shapes: { shape: string; count: number }[];
 } {
-  const failed = observations.filter((o) => o.kind === "tool" && isFailure(o));
+  const failed = withoutRoots(observations, excludedRoots).filter(
+    (o) => o.kind === "tool" && isFailure(o),
+  );
   const shapes = new Map<string, number>();
   let uncategorized = 0;
   for (const o of failed) {

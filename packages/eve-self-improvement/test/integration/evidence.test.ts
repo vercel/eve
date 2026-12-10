@@ -464,3 +464,24 @@ test("uncategorized failures are counted with their most common unknown error sh
     ],
   });
 });
+
+test("uncategorized failures skip the self-improvement agent's own sessions", async () => {
+  const { uncategorizedFailures } = await import("../../extension/lib/analyze.js");
+  const failed = (id: string, session: string) => ({
+    id,
+    at: 1,
+    session,
+    turn: "t",
+    principal: "p",
+    kind: "tool" as const,
+    target: "bash",
+    outcome: "failed",
+    attributes: { errorShape: "aaa" },
+  });
+  const result = uncategorizedFailures(
+    [failed("a", "s"), failed("b", "coordinator"), failed("c", "coordinator")],
+    new Set(["coordinator"]),
+  );
+  assert.equal(result.failures, 1);
+  assert.equal(result.uncategorized, 1);
+});

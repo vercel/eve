@@ -839,6 +839,7 @@ test("observeBatch stops waiting on a slow purge when the flush signal aborts", 
 
 test("default failure attributes categorize errors, record HTTP status and group unknown errors", async () => {
   const { failureAttributes } = await import("../../extension/lib/classify.js");
+  const secret = "s".repeat(32);
   const facts = (error: string, extra: Record<string, unknown> = {}) => ({
     name: "git__gh",
     outcome: "failed",
@@ -846,19 +847,21 @@ test("default failure attributes categorize errors, record HTTP status and group
     error: { code: "ACTION_RESULT_FAILED", message: error },
     ...extra,
   });
+  const categorize = (error: string) => failureAttributes(facts(error), {}, secret).errorCategory;
   assert.deepEqual(
-    failureAttributes(facts("gh: Not Found (HTTP 404) PRIVATE repo"), {
-      program: "gh",
-      subcommand: "run view",
-    }),
-    { errorCategory: "not_found", httpStatus: 404, failure: "gh run view:not_found" },
+    failureAttributes(
+      facts("gh: Not Found (HTTP 404) PRIVATE repo"),
+      { program: "gh", subcommand: "run view" },
+      secret,
+    ),
+    { httpStatus: 404, errorCategory: "not_found", failure: "gh run view:not_found" },
   );
   assert.deepEqual(
-    failureAttributes(facts("You have exceeded a secondary rate limit"), {
-      service: "weather",
-      capability: "forecast",
-      errorCategory: "other",
-    }),
+    failureAttributes(
+      facts("You have exceeded a secondary rate limit"),
+      { service: "weather", capability: "forecast", errorCategory: "other" },
+      secret,
+    ),
     { errorCategory: "rate_limit", failure: "weather.forecast:rate_limit" },
   );
   assert.deepEqual(
@@ -870,18 +873,44 @@ test("default failure attributes categorize errors, record HTTP status and group
         output: { exitCode: 127, stderr: "bash: pnpmx: command not found" },
       },
       { exitCode: 127, program: "pnpmx" },
+      secret,
     ),
     { errorCategory: "command_not_found", failure: "pnpmx:command_not_found" },
     "a fixed shell exit code wins over error text",
   );
-  const first = failureAttributes(facts("frobnicate: gizmo 42 at /PRIVATE/a.ts wobbled"), {});
-  const second = failureAttributes(facts("frobnicate: gizmo 7 at /other/b.ts wobbled"), {});
+  assert.equal(categorize("Request failed with status code 503"), "unavailable");
+  assert.equal(
+    categorize("GraphQL: Could not resolve to a PullRequest with the number of 401."),
+    "not_found",
+    "a bare number is not an HTTP status",
+  );
+  assert.equal(categorize("log line 429: build failed"), undefined);
+  assert.equal(categorize("Invalid API key provided"), "auth");
+  assert.equal(categorize("invalid token"), "auth");
+  assert.equal(categorize("Could not resolve host: github.com"), "network");
+  assert.equal(
+    failureAttributes(facts("exit status 128"), {}, secret).httpStatus,
+    undefined,
+    "an exit status is not an HTTP status",
+  );
+  const first = failureAttributes(
+    facts("frobnicate: gizmo 42 at /PRIVATE/a.ts wobbled"),
+    {},
+    secret,
+  );
+  const second = failureAttributes(facts("frobnicate: gizmo 7 at /other/b.ts wobbled"), {}, secret);
+  const rekeyed = failureAttributes(
+    facts("frobnicate: gizmo 42 at /PRIVATE/a.ts wobbled"),
+    {},
+    "t".repeat(32),
+  );
   assert.match(String(first.errorShape), /^[0-9a-f]{12}$/);
   assert.equal(first.errorShape, second.errorShape, "the same unknown error groups together");
+  assert.notEqual(first.errorShape, rekeyed.errorShape, "the shape is keyed, not a plain hash");
   assert.equal(first.failure, "git__gh:other");
   assert.ok(!JSON.stringify(first).includes("PRIVATE"));
   assert.deepEqual(
-    failureAttributes(facts("PRIVATE ratelimited"), { errorCategory: "permission" }),
+    failureAttributes(facts("PRIVATE ratelimited"), { errorCategory: "permission" }, secret),
     { failure: "git__gh:permission" },
     "a host category wins",
   );

@@ -382,7 +382,7 @@ export async function prepare(
       evidence.reasons.push(
         `${gaps} observation(s) could not be written; counts are lower bounds and rates may be overstated`,
       );
-    const unexplained = uncategorizedFailures(evidence.observations);
+    const unexplained = uncategorizedFailures(evidence.observations, excludedRoots);
     if (unexplained.uncategorized >= 5 && unexplained.uncategorized * 4 >= unexplained.failures)
       evidence.reasons.push(
         `${unexplained.uncategorized} of ${unexplained.failures} tool failures have no error category${unexplained.shapes.length ? `; most common unknown error shapes: ${unexplained.shapes.map(({ shape, count }) => `${shape} (${count})`).join(", ")}` : ""}`,
