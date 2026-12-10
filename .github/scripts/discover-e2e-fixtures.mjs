@@ -24,6 +24,16 @@ const LOCAL_REQUIRED_SHARDS = 12;
 const LOCAL_OPTIONAL_SHARDS = 1;
 const VERCEL_PACKED_SHARDS = 6;
 const VERCEL_STRESS_FIXTURE = "agent-workflow-stress";
+const LOCAL_EXTENSION_BUILD_FIXTURES = new Set([
+  "extensions",
+  "dist-extensions",
+  "world-canary-extensions-bundling",
+]);
+const LOCAL_NEED_TYPES_FIXTURES = new Set([
+  ...LOCAL_EXTENSION_BUILD_FIXTURES,
+  "agent-self-modification",
+]);
+const LOCAL_NEED_TYPES_BUILD_PENALTY = 50;
 const LOCAL_FIXTURE_MIN_WEIGHT = {
   "agent-self-modification": 110,
   "agent-tasks": 105,
@@ -132,7 +142,26 @@ function packModelSuiteShards(modelMatrix, fixturesByName) {
   const groupOf = (leg) => leg.dir;
 
   const toShards = (legs, targetCount, prefix, isOptional) => {
-    const bins = packByWeight(legs, targetCount, weightOf, keyOf, groupOf);
+    let bins;
+    if (!isOptional && targetCount > 1) {
+      const extensionLegs = legs.filter((leg) => LOCAL_EXTENSION_BUILD_FIXTURES.has(leg.name));
+      const otherLegs = legs.filter((leg) => !LOCAL_EXTENSION_BUILD_FIXTURES.has(leg.name));
+      const distinctExtensionDirs = new Set(extensionLegs.map((leg) => leg.dir)).size;
+      if (
+        extensionLegs.length > 0 &&
+        otherLegs.length > 0 &&
+        distinctExtensionDirs === extensionLegs.length
+      ) {
+        const sortedExtensionBin = [...extensionLegs].sort((a, b) =>
+          keyOf(a).localeCompare(keyOf(b)),
+        );
+        bins = [
+          sortedExtensionBin,
+          ...packByWeight(otherLegs, targetCount - 1, weightOf, keyOf, groupOf),
+        ].sort((a, b) => keyOf(a[0]).localeCompare(keyOf(b[0])));
+      }
+    }
+    bins ??= packByWeight(legs, targetCount, weightOf, keyOf, groupOf);
     const total = String(bins.length).padStart(2, "0");
     return bins.map((items, index) => {
       const num = String(index + 1).padStart(2, "0");
@@ -238,8 +267,11 @@ function estimateLocalLegWeight(leg, fixture) {
       : Math.max(0, totalIds - taggedIds);
   }
   const shardPenalty = leg.shard === undefined ? 0 : 20;
+  const needTypesPenalty = LOCAL_NEED_TYPES_FIXTURES.has(leg.name)
+    ? LOCAL_NEED_TYPES_BUILD_PENALTY
+    : 0;
   const estimated = Math.min(realCount, 6) * 14 + Math.min(mockCount, 30) * 1.5 + shardPenalty + 5;
-  return Math.max(estimated, LOCAL_FIXTURE_MIN_WEIGHT[leg.name] ?? 0);
+  return Math.max(estimated, LOCAL_FIXTURE_MIN_WEIGHT[leg.name] ?? 0) + needTypesPenalty;
 }
 
 function estimateWorldLegWeight(fixture) {

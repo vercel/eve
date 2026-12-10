@@ -168,7 +168,7 @@ jobs:
             packages/eve/src/extensions/custom-skills/extension
             packages/eve/src/extensions/computer-use/extension
             packages/eve/src/computer-use/extension
-          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/package.json', 'packages/eve/scripts/vendor-compiled*', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/scripts/vendor-compiled*', 'packages/eve/scripts/vendor-compiled/**', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
 
       - name: Build fixture dependencies
         if: needs.changes.outputs.relevant == 'true'
@@ -217,7 +217,7 @@ jobs:
               for (const dep of deps) console.log(`--filter=${dep}`);
             ')
             if [ "${#ext_deps[@]}" -gt 0 ]; then
-              pnpm "${ext_deps[@]}" run build
+              pnpm --parallel "${ext_deps[@]}" run build
             fi
             if node -e 'process.exit(JSON.parse(process.env.SHARD_PACKAGES_JSON).includes("dist-extensions") ? 0 : 1)'; then
               pnpm --filter dist-extensions run e2e:dependencies
@@ -337,7 +337,7 @@ jobs:
             packages/eve/src/extensions/custom-skills/extension
             packages/eve/src/extensions/computer-use/extension
             packages/eve/src/computer-use/extension
-          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/package.json', 'packages/eve/scripts/vendor-compiled*', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/scripts/vendor-compiled*', 'packages/eve/scripts/vendor-compiled/**', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
 
       - name: Build fixture dependencies
         env:
@@ -379,7 +379,7 @@ jobs:
               for (const dep of deps) console.log(`--filter=${dep}`);
             ')
             if [ "${#ext_deps[@]}" -gt 0 ]; then
-              pnpm "${ext_deps[@]}" run build
+              pnpm --parallel "${ext_deps[@]}" run build
             fi
             if node -e 'process.exit(JSON.parse(process.env.SHARD_PACKAGES_JSON).includes("dist-extensions") ? 0 : 1)'; then
               pnpm --filter dist-extensions run e2e:dependencies
