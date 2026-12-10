@@ -1,13 +1,11 @@
+import { resolve } from "node:path";
+
 import { Command, CommanderError, Option } from "#compiled/commander/index.js";
 import { registerBuildCommand, type BuildHost } from "#cli/commands/build.js";
-import { resolveApplicationRoot } from "#internal/application/paths.js";
-import { areSchedulesDisabled } from "#schedules/internal/disabled.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { isCodingAgentLaunch } from "#cli/agent-detection.js";
 import type { CliApplicationContext } from "#cli/application-command.js";
 import { agentCommand } from "#cli/agent-command.js";
 import { findCliApplicationRoot, resolveCliApplicationProject } from "#cli/application-root.js";
-import { eveCliBanner } from "#cli/banner.js";
 import { registerIntegrationCommands } from "#cli/commands/register-integration-commands.js";
 import { registerProjectCommands } from "#cli/commands/register-project-commands.js";
 import { registerRegistryCommands } from "#cli/commands/register-registry-commands.js";
@@ -18,7 +16,6 @@ import {
   type ResolveVerifiedRemoteDevelopmentClient,
   type RunAcpServer,
 } from "#cli/acp/command.js";
-import { waitForShutdownSignal } from "#cli/shutdown.js";
 import type { ProductionCliOptions } from "#cli/dev/command-options.js";
 import type { RunDevelopmentTuiInput } from "#cli/dev/tui/tui.js";
 import type { EvalCliOptions } from "#cli/commands/eval.js";
@@ -28,15 +25,11 @@ import {
   parseReasoningOption,
 } from "#cli/option-parsers.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
-import { findEveProjectContext, resolveEveProjectContext } from "#internal/project-context.js";
 import { parseDevelopmentServerUrl } from "#cli/dev/url.js";
-import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
 import { registerEveTelemetryCommands } from "#cli/telemetry/command.js";
-import {
-  canonicalCommand,
-  createEveCliTelemetry,
-  type EveCliTelemetry,
-} from "#cli/telemetry/index.js";
+import { canonicalCommand } from "#cli/telemetry/command-path.js";
+import { createDeferredTelemetry } from "#cli/telemetry/deferred.js";
+import type { EveCliTelemetry } from "#cli/telemetry/index.js";
 import type {
   DevelopmentServer,
   DevelopmentServerOptions,
@@ -102,7 +95,6 @@ export function createCliProgram(
 ): Command {
   const packageVersion = resolveInstalledPackageInfo().version;
   const program = new Command();
-  const theme = createCliTheme();
 
   program
     .name("eve")
@@ -110,13 +102,14 @@ export function createCliProgram(
     .version(packageVersion)
     .showHelpAfterError()
     .exitOverride()
-    .hook("preAction", (_program, actionCommand) => {
+    .hook("preAction", async (_program, actionCommand) => {
       const { json } = actionCommand.opts<{ json?: boolean }>();
       if (
         !json &&
         (actionCommand.name() === "info" ||
           (actionCommand.name() === "init" && actionCommand.parent !== program))
       ) {
+        const { eveCliBanner } = await import("#cli/banner.js");
         logger.log(eveCliBanner());
       }
     })
@@ -257,7 +250,18 @@ export function createCliProgram(
     .option("--host <host>", "Host interface to bind")
     .option("--port <port>", "Port to listen on (defaults to $PORT, then 3000)", parsePortOption)
     .action(async (options: ProductionCliOptions) => {
-      const { loadDevelopmentEnvironmentFiles } = await import("#cli/dev/environment.js");
+      const [
+        { loadDevelopmentEnvironmentFiles },
+        { areSchedulesDisabled },
+        { waitForShutdownSignal },
+        { createCliTheme, renderCliTaggedLine },
+      ] = await Promise.all([
+        import("#cli/dev/environment.js"),
+        import("#schedules/internal/disabled.js"),
+        import("#cli/shutdown.js"),
+        import("#cli/ui/output.js"),
+      ]);
+      const theme = createCliTheme();
 
       await loadDevelopmentEnvironmentFiles(applicationContext.root);
 
@@ -403,7 +407,7 @@ export async function runCli(
   runtime: CliRuntimeOverrides = {},
 ): Promise<void> {
   const applicationContext: CliApplicationContext = {
-    root: resolveApplicationRoot(),
+    root: resolve(process.cwd()),
     async resolve() {
       const project = await (runtime.resolveApplicationProject ?? resolveCliApplicationProject)(
         applicationContext.root,
@@ -412,16 +416,18 @@ export async function runCli(
       applicationContext.root = project.appRoot;
     },
     async resolveAgent() {
+      const { resolveEveProjectContext } = await import("#internal/project-context.js");
       return resolveEveProjectContext(applicationContext.root);
     },
   };
-  const telemetry = createEveCliTelemetry(resolveInstalledPackageInfo().version);
+  const telemetry = createDeferredTelemetry(resolveInstalledPackageInfo().version);
   const program = createCliProgram(logger, runtime, applicationContext, telemetry);
   let input = argv;
   if (input.length === 0) {
     const findApplicationRoot = runtime.findApplicationRoot ?? findCliApplicationRoot;
     const appRoot = await findApplicationRoot(applicationContext.root);
     if (appRoot === undefined) {
+      const { findEveProjectContext } = await import("#internal/project-context.js");
       const projectContext = await findEveProjectContext(applicationContext.root);
       input = projectContext?.kind === "workspace" ? ["dev"] : ["init"];
     } else {
@@ -446,7 +452,9 @@ export async function runCli(
 
     telemetry.trackOutcome(error instanceof CommanderError ? "usage_error" : "error");
     if (error instanceof CommanderError) {
-      const detectCodingAgentLaunch = runtime.isCodingAgentLaunch ?? isCodingAgentLaunch;
+      const detectCodingAgentLaunch =
+        runtime.isCodingAgentLaunch ??
+        (await import("#cli/agent-detection.js")).isCodingAgentLaunch;
       const agentLaunched = await detectCodingAgentLaunch();
       if (input[0] === "init" && agentLaunched) {
         const { initAgentInstructions } = await import("#cli/commands/agent-instructions.js");

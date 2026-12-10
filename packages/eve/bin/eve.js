@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import { spawn } from "node:child_process";
-import { access, readdir, realpath, stat } from "node:fs/promises";
+import { readdirSync, statSync } from "node:fs";
+import { access, realpath, stat } from "node:fs/promises";
 import * as nodeModule from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -54,21 +55,51 @@ async function getPathMtimeMs(path) {
   }
 }
 
-async function getLatestDirectoryMtimeMs(path) {
-  const stats = await stat(path);
+const SIMPLE_MIN_ENGINE_RANGE = /^>=(\d+)(?:\.(\d+)(?:\.(\d+))?)?$/;
+const STRICT_RELEASE_VERSION = /^v?(\d+)\.(\d+)\.(\d+)$/;
+
+function satisfiesSimpleMinNodeEngine(version, requiredRange) {
+  const rangeMatch = SIMPLE_MIN_ENGINE_RANGE.exec(requiredRange.trim());
+  if (rangeMatch === null) {
+    return false;
+  }
+  const versionMatch = STRICT_RELEASE_VERSION.exec(version);
+  if (versionMatch === null) {
+    return false;
+  }
+  const major = Number(versionMatch[1]);
+  const minor = Number(versionMatch[2]);
+  const patch = Number(versionMatch[3]);
+  const minMajor = Number(rangeMatch[1]);
+  const minMinor = rangeMatch[2] === undefined ? 0 : Number(rangeMatch[2]);
+  const minPatch = rangeMatch[3] === undefined ? 0 : Number(rangeMatch[3]);
+  if (major !== minMajor) {
+    return major > minMajor;
+  }
+  if (minor !== minMinor) {
+    return minor > minMinor;
+  }
+  return patch >= minPatch;
+}
+
+function getLatestDirectoryMtimeMsSync(path) {
+  const stats = statSync(path);
   let latestMtimeMs = stats.mtimeMs;
 
   if (!stats.isDirectory()) {
     return latestMtimeMs;
   }
 
-  const entries = await readdir(path, {
+  const entries = readdirSync(path, {
     withFileTypes: true,
   });
 
   for (const entry of entries) {
     const entryPath = resolve(path, entry.name);
-    const entryLatestMtimeMs = await getLatestDirectoryMtimeMs(entryPath);
+    const entryLatestMtimeMs =
+      entry.isDirectory() || entry.isSymbolicLink()
+        ? getLatestDirectoryMtimeMsSync(entryPath)
+        : statSync(entryPath).mtimeMs;
 
     if (entryLatestMtimeMs > latestMtimeMs) {
       latestMtimeMs = entryLatestMtimeMs;
@@ -83,13 +114,12 @@ async function getLatestBuildInputMtimeMs({ packageRoot }) {
 
   for (const relativePath of ["src", "bin", "scripts"]) {
     const path = resolve(packageRoot, relativePath);
-    const pathMtimeMs = await getPathMtimeMs(path);
-
-    if (pathMtimeMs === undefined) {
+    let latestPathMtimeMs;
+    try {
+      latestPathMtimeMs = getLatestDirectoryMtimeMsSync(path);
+    } catch {
       continue;
     }
-
-    const latestPathMtimeMs = await getLatestDirectoryMtimeMs(path);
 
     if (latestPathMtimeMs > latestMtimeMs) {
       latestMtimeMs = latestPathMtimeMs;
@@ -101,11 +131,11 @@ async function getLatestBuildInputMtimeMs({ packageRoot }) {
 
 async function canBuildWorkspaceCli({ exists, packageRoot, postBuildScriptPaths }) {
   for (const requiredPath of [
+    resolve(packageRoot, "src"),
     resolve(packageRoot, "bin"),
     inputTsconfigPath({
       packageRoot,
     }),
-    resolve(packageRoot, "src"),
     vendorCompiledScriptPath({ packageRoot }),
     ...postBuildScriptPaths,
   ]) {
@@ -186,6 +216,16 @@ async function assertSupportedNodeVersion(
   dependencies = {},
   bunVersion = process.versions.bun,
 ) {
+  if (
+    bunVersion === undefined &&
+    dependencies.importBootstrapModule === undefined &&
+    typeof version === "string" &&
+    typeof requiredRange === "string" &&
+    satisfiesSimpleMinNodeEngine(version, requiredRange)
+  ) {
+    return;
+  }
+
   const semver = await loadVendoredSemver(options, dependencies);
 
   if (semver.validRange(requiredRange) === null) {
@@ -253,13 +293,16 @@ export async function ensureBuiltCli(overrides = {}, dependencies = {}) {
     dependencies.getLatestBuildInputMtimeMs ?? getLatestBuildInputMtimeMs;
   const getEntrypointMtimeMs = dependencies.getPathMtimeMs ?? getPathMtimeMs;
   const executeCommand = dependencies.runCommand ?? runCommand;
-  const packageCanBuildCli = await canBuildWorkspaceCli({
-    exists,
-    packageRoot: options.packageRoot,
-    postBuildScriptPaths: options.postBuildScriptPaths,
-  });
+  const [entrypointExists, packageCanBuildCli] = await Promise.all([
+    exists(options.cliEntrypointPath),
+    canBuildWorkspaceCli({
+      exists,
+      packageRoot: options.packageRoot,
+      postBuildScriptPaths: options.postBuildScriptPaths,
+    }),
+  ]);
 
-  if (await exists(options.cliEntrypointPath)) {
+  if (entrypointExists) {
     if (!packageCanBuildCli) {
       return options.cliEntrypointPath;
     }

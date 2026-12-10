@@ -1,7 +1,9 @@
 import { InvalidArgumentError } from "#compiled/commander/index.js";
 import { LOG_DISPLAY_MODES, parseLogDisplayMode } from "#cli/dev/tui/log-display-mode.js";
-import { ALL_REASONING_LEVELS } from "#setup/boxes/model-capabilities.js";
-import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
+import {
+  EXPLICIT_REASONING_LEVELS,
+  type AgentReasoningDefinition,
+} from "#shared/agent-definition.js";
 import type {
   AssistantResponseStatsMode,
   LogDisplayMode,
@@ -79,7 +81,7 @@ export function parseContextSizeOption(value: string): number {
 
 const REASONING_VALUES: readonly AgentReasoningDefinition[] = [
   "provider-default",
-  ...ALL_REASONING_LEVELS,
+  ...EXPLICIT_REASONING_LEVELS,
 ];
 
 export function parseAgentNamesOption(value: string): string[] {

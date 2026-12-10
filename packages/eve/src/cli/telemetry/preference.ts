@@ -7,8 +7,6 @@ import {
 } from "#cli/telemetry/identity.js";
 import { dirname, isAbsolute, join } from "node:path";
 
-import { z } from "#compiled/zod/index.js";
-
 const EVE_TELEMETRY_NOTICE_VERSION = 1;
 
 type EveTelemetryPreference = {
@@ -39,20 +37,44 @@ function eveConfigPath(): string {
   );
 }
 
-const EveConfigSchema = z.looseObject({
-  telemetry: z
-    .looseObject({
-      enabled: z.boolean().default(true),
-      installationId: z.string().optional(),
-      noticeVersion: z.number().int().positive().optional(),
-      notifiedAt: z.string().optional(),
-      projectSalt: z.string().optional(),
-    })
-    .optional(),
-});
+type ParsedTelemetryConfig = {
+  readonly enabled: boolean;
+  readonly installationId?: string;
+  readonly noticeVersion?: number;
+  readonly notifiedAt?: string;
+  readonly projectSalt?: string;
+};
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseTelemetrySection(value: unknown): ParsedTelemetryConfig | undefined {
+  if (!isPlainObject(value) || !isPlainObject(value.telemetry)) return undefined;
+  const raw = value.telemetry;
+  if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") return undefined;
+  if (raw.installationId !== undefined && typeof raw.installationId !== "string") return undefined;
+  if (
+    raw.noticeVersion !== undefined &&
+    (typeof raw.noticeVersion !== "number" ||
+      !Number.isInteger(raw.noticeVersion) ||
+      raw.noticeVersion <= 0)
+  ) {
+    return undefined;
+  }
+  if (raw.notifiedAt !== undefined && typeof raw.notifiedAt !== "string") return undefined;
+  if (raw.projectSalt !== undefined && typeof raw.projectSalt !== "string") return undefined;
+  return {
+    enabled: raw.enabled ?? true,
+    installationId: raw.installationId,
+    noticeVersion: raw.noticeVersion,
+    notifiedAt: raw.notifiedAt,
+    projectSalt: raw.projectSalt,
+  };
+}
 
 function parsePreference(value: unknown): EveTelemetryPreference {
-  const telemetry = EveConfigSchema.safeParse(value).data?.telemetry;
+  const telemetry = parseTelemetrySection(value);
   return {
     enabled: telemetry?.enabled ?? true,
     notified: telemetry?.noticeVersion === EVE_TELEMETRY_NOTICE_VERSION,
@@ -68,11 +90,11 @@ export async function readEveTelemetryPreference(): Promise<EveTelemetryPreferen
 }
 
 export async function readOrCreateEveTelemetryIdentity(): Promise<EveCliTelemetryIdentity> {
-  let telemetry: z.infer<typeof EveConfigSchema>["telemetry"];
+  let telemetry: ParsedTelemetryConfig | undefined;
   try {
-    telemetry = EveConfigSchema.safeParse(
+    telemetry = parseTelemetrySection(
       JSON.parse(await readFile(eveConfigPath(), "utf8")) as unknown,
-    ).data?.telemetry;
+    );
   } catch {}
 
   const identity =

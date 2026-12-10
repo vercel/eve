@@ -1,14 +1,9 @@
 import { InvalidArgumentError, Option, type Command } from "#compiled/commander/index.js";
 import type { CliApplicationContext } from "#cli/application-command.js";
 import { agentCommand } from "#cli/agent-command.js";
-import { eveCliBanner } from "#cli/banner.js";
-import { FORCED_EXIT_BACKSTOP_MS, installShutdownSignal } from "#cli/shutdown.js";
-import { startCliLiveRow } from "#cli/ui/live-row.js";
-import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
 import type { EveCliSetupStepEvent, EveCliTelemetry } from "#cli/telemetry/index.js";
 import type { DevelopmentServer, DevelopmentServerOptions } from "#internal/nitro/host/types.js";
 
-import { createDevBootProgressReporter } from "./boot-progress.js";
 import {
   EVE_INIT_INPUT_ENV,
   EVE_INIT_QUEUED_INPUT_ENV,
@@ -24,7 +19,6 @@ import {
   type DevelopmentRequestHeaders,
 } from "./url-target.js";
 import { parseDevelopmentServerUrl } from "./url.js";
-import { waitForServerOrStop, waitForUiOrServer } from "./wait-for-ui.js";
 import {
   parseContextSizeOption,
   parseDisplayMode,
@@ -143,7 +137,6 @@ export function registerRemoteCommands(input: {
   telemetry: DevelopmentCommandTelemetry;
 }): void {
   const { applicationContext, logger, program, runtime, telemetry } = input;
-  const theme = createCliTheme();
 
   program
     .command("info")
@@ -209,9 +202,17 @@ export function registerRemoteCommands(input: {
         if (prompt === undefined || prompt.trim().length === 0) {
           throw new InvalidArgumentError("--print requires a prompt.");
         }
-        const { loadDevelopmentEnvironmentFiles } = await import("#cli/dev/environment.js");
-        const { runRemotePrint } = await import("#cli/dev/remote-print.js");
-        const { findEveProjectContext } = await import("#internal/project-context.js");
+        const [
+          { loadDevelopmentEnvironmentFiles },
+          { runRemotePrint },
+          { findEveProjectContext },
+          { installShutdownSignal },
+        ] = await Promise.all([
+          import("#cli/dev/environment.js"),
+          import("#cli/dev/remote-print.js"),
+          import("#internal/project-context.js"),
+          import("#cli/shutdown.js"),
+        ]);
         await loadDevelopmentEnvironmentFiles(applicationContext.root);
         const projectContext = await findEveProjectContext(applicationContext.root);
         const lifecycle = installShutdownSignal();
@@ -239,7 +240,16 @@ export function registerRemoteCommands(input: {
         throw new InvalidArgumentError("eve remote connect requires an interactive terminal.");
       }
       telemetry.trackDevContext({ target: "remote", ui: mode });
-      const { loadDevelopmentEnvironmentFiles } = await import("#cli/dev/environment.js");
+      const [
+        { loadDevelopmentEnvironmentFiles },
+        { createCliTheme },
+        { FORCED_EXIT_BACKSTOP_MS, installShutdownSignal },
+      ] = await Promise.all([
+        import("#cli/dev/environment.js"),
+        import("#cli/ui/output.js"),
+        import("#cli/shutdown.js"),
+      ]);
+      const theme = createCliTheme();
       await loadDevelopmentEnvironmentFiles(applicationContext.root);
       logger.log(`↗ remote agent ${theme.info(new URL(remoteTarget.serverUrl).host)}`);
       logger.log("");
@@ -271,7 +281,6 @@ export function registerDevelopmentCommand(input: {
   telemetry: DevelopmentCommandTelemetry;
 }): void {
   const { applicationContext, logger, program, runtime, telemetry } = input;
-  const theme = createCliTheme();
 
   addTerminalDisplayOptions(
     agentCommand(program.command("dev"), applicationContext)
@@ -285,6 +294,22 @@ export function registerDevelopmentCommand(input: {
       .addOption(new Option("--onboard", "Start fresh-agent onboarding").hideHelp())
       .addOption(new Option("--onboarded", "Continue onboarding that eve init ran").hideHelp()),
   ).action(async (options: DevelopmentCliOptions) => {
+    const [
+      { eveCliBanner },
+      { FORCED_EXIT_BACKSTOP_MS, installShutdownSignal },
+      { startCliLiveRow },
+      { createCliTheme, renderCliTaggedLine },
+      { createDevBootProgressReporter },
+      { waitForServerOrStop, waitForUiOrServer },
+    ] = await Promise.all([
+      import("#cli/banner.js"),
+      import("#cli/shutdown.js"),
+      import("#cli/ui/live-row.js"),
+      import("#cli/ui/output.js"),
+      import("./boot-progress.js"),
+      import("./wait-for-ui.js"),
+    ]);
+    const theme = createCliTheme();
     const interactive = hasInteractiveTerminal();
     const mode = resolveDevUiMode({ options, interactive });
     const initInput = process.env[EVE_INIT_INPUT_ENV];

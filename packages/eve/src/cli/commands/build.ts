@@ -2,14 +2,7 @@ import { resolve } from "node:path";
 
 import type { Command } from "#compiled/commander/index.js";
 import type { CliApplicationContext } from "#cli/application-command.js";
-import { resolveInternalVercelServiceOutput } from "#cli/vercel-service-output.js";
-import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
-import { EVE_INTERNAL_AGENT_WORKSPACE_MEMBER_ENV } from "#internal/application/build-output-environment.js";
 import type { ApplicationBuildOptions } from "#internal/nitro/host/types.js";
-import {
-  EVE_PUBLIC_ROUTE_PREFIX_ENV,
-  normalizePublicRoutePrefix,
-} from "#shared/public-route-prefix.js";
 
 export type BuildHost = (appRoot: string, options: ApplicationBuildOptions) => Promise<string>;
 
@@ -28,8 +21,6 @@ export function registerBuildCommand(input: {
   readonly logger: BuildCommandLogger;
   readonly program: Command;
 }): void {
-  const theme = createCliTheme();
-
   input.program
     .command("build")
     .hook("preAction", async () => {
@@ -40,7 +31,20 @@ export function registerBuildCommand(input: {
     .option("--profile <path>", "Write best-effort timing and output-size profile JSON to a file")
     .option("--skip-sandbox-prewarm", "Skip sandbox preparation; output may not be deployable")
     .action(async (options: BuildCliOptions) => {
-      const { loadDevelopmentEnvironmentFiles } = await import("#cli/dev/environment.js");
+      const [
+        { loadDevelopmentEnvironmentFiles },
+        { createCliTheme, renderCliTaggedLine },
+        { resolveInternalVercelServiceOutput },
+        { EVE_INTERNAL_AGENT_WORKSPACE_MEMBER_ENV },
+        { EVE_PUBLIC_ROUTE_PREFIX_ENV, normalizePublicRoutePrefix },
+      ] = await Promise.all([
+        import("#cli/dev/environment.js"),
+        import("#cli/ui/output.js"),
+        import("#cli/vercel-service-output.js"),
+        import("#internal/application/build-output-environment.js"),
+        import("#shared/public-route-prefix.js"),
+      ]);
+      const theme = createCliTheme();
 
       await loadDevelopmentEnvironmentFiles(input.applicationContext.root);
 
