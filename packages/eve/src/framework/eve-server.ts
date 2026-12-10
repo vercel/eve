@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { constants, existsSync } from "node:fs";
+import { access, mkdir, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { delimiter, join } from "node:path";
 
 import { resolvePackageRoot } from "#internal/application/package.js";
 import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
@@ -442,13 +442,50 @@ function installProcessShutdown(handle: EveProcessHandle): EveProcessHandle {
   return handle;
 }
 
-function startEveDevServer(input: {
+async function isExecutable(path: string): Promise<boolean> {
+  return await access(path, constants.X_OK).then(
+    () => true,
+    () => false,
+  );
+}
+
+export async function resolveEveChildCommand(
+  runtime: {
+    readonly bunVersion?: string;
+    readonly execPath: string;
+    readonly path?: string;
+    readonly platform: NodeJS.Platform;
+  } = {
+    bunVersion: process.versions.bun,
+    execPath: process.execPath,
+    path: process.env.PATH,
+    platform: process.platform,
+  },
+): Promise<string> {
+  if (runtime.bunVersion === undefined) return runtime.execPath;
+  const bun = await realpath(runtime.execPath);
+  const name = runtime.platform === "win32" ? "node.exe" : "node";
+  for (const directory of (runtime.path ?? "").split(delimiter)) {
+    if (directory === "") continue;
+    const candidate = join(directory, name);
+    const resolved = await realpath(candidate).catch(() => undefined);
+    if (resolved !== undefined && resolved !== bun && (await isExecutable(resolved))) {
+      return candidate;
+    }
+  }
+  throw new Error(
+    `eve needs Node.js to run its dev server, but this process runs on Bun ${runtime.bunVersion} and no Node.js \`${name}\` is on PATH. Install Node.js, or run the app without \`--bun\`.`,
+  );
+}
+
+async function startEveDevServer(input: {
   readonly appRoot: string;
   readonly logLabel?: string;
   readonly timeoutMs: number;
   readonly workspaceAgentName?: string;
 }): Promise<EveProcessHandle> {
-  return startServerProcess({
+  const command = await resolveEveChildCommand();
+  return await startServerProcess({
     args: [
       createEveBinaryPath(),
       "dev",
@@ -457,7 +494,7 @@ function startEveDevServer(input: {
       "0",
       ...(input.workspaceAgentName === undefined ? [] : ["--agent", input.workspaceAgentName]),
     ],
-    command: process.execPath,
+    command,
     cwd: input.appRoot,
     logLabel: input.logLabel,
     timeoutMs: input.timeoutMs,
