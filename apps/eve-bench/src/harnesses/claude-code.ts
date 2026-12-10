@@ -15,7 +15,7 @@ import { ensureNodeRuntime } from "./node-runtime.ts";
 import { agentBudgetEnv, SUPERVISE_MJS, withAgentTimeout } from "./agent-deadline.ts";
 
 const execFileAsync = promisify(execFile);
-const CLAUDE_CODE_VERSION = "2.1.267";
+const CLAUDE_CODE_VERSION = "2.1.341";
 const NODE_VERSION = "24.19.0";
 
 export interface ClaudeCodeHarnessOptions {

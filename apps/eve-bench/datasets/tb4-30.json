@@ -1,0 +1,316 @@
+{
+  "name": "tb4-30",
+  "version": "v1",
+  "sources": [
+    {
+      "category": "terminal",
+      "kind": "git",
+      "url": "https://github.com/harbor-framework/terminal-bench.git",
+      "commit": "452bf305c6daa62fc59061d22133a7cbc7c1572e",
+      "tasks": [
+        "tasks/wal-recovery-ordering",
+        "tasks/mvcc-lsm-compaction",
+        "tasks/session-window-debug",
+        "tasks/bun-sourcemap-leak",
+        "tasks/react-lead-form",
+        "tasks/vba-userform-port",
+        "tasks/photonic-waveguide-routing",
+        "tasks/vf2-speedup-networkx",
+        "tasks/rs-archive-clone",
+        "tasks/ontology-kg-querying",
+        "tasks/telecom-entity-resolution",
+        "tasks/data-anonymization",
+        "tasks/production-planning",
+        "tasks/fin-saccr-rwa",
+        "tasks/cargo-flight-dispatch",
+        "tasks/ks-solver-cpp",
+        "tasks/biped-contact-dynamics",
+        "tasks/sound-change-cascade",
+        "tasks/foodstuff-beta-activity",
+        "tasks/roy-polymorph-cn",
+        "tasks/glycan-ms2-elucidation",
+        "tasks/lake-temp-glm",
+        "tasks/batched-eval-parity",
+        "tasks/risk-scorer-replay",
+        "tasks/embedding-drift-monitor",
+        "tasks/mp-checkpoint-consolidation",
+        "tasks/music-harmony",
+        "tasks/satb-audio-transcription",
+        "tasks/layout-config-recreation2",
+        "tasks/cad-model"
+      ],
+      "corrections": [
+        {
+          "task": "wal-recovery-ordering",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "147d7d1f314a9a0240335984d8ecb025baed41cb4e80f352e82dfba37b174fe0",
+              "replacement": "release/verifiers/tb4/wal-recovery-ordering/task.toml"
+            }
+          }
+        },
+        {
+          "task": "mvcc-lsm-compaction",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "a183fa449530a316735635cdb40dd60322b8de7dbeaa058ef83f6472ce8d014a",
+              "replacement": "release/verifiers/tb4/mvcc-lsm-compaction/task.toml"
+            }
+          }
+        },
+        {
+          "task": "session-window-debug",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "6906eb9b22f63e59346ba720dd7ff46ae7937e9485ffa63ca832ac16c023ad82",
+              "replacement": "release/verifiers/tb4/session-window-debug/task.toml"
+            }
+          }
+        },
+        {
+          "task": "bun-sourcemap-leak",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "d33774eabad9d50fab9d4c6872dc3fe5687bfc87da6b8b23d91a1253939825c7",
+              "replacement": "release/verifiers/tb4/bun-sourcemap-leak/task.toml"
+            }
+          }
+        },
+        {
+          "task": "react-lead-form",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "34e881a1984ad63a1ccd26a14752d05314423dca80df97691c01d1a27b4a98fc",
+              "replacement": "release/verifiers/tb4/react-lead-form/task.toml"
+            }
+          }
+        },
+        {
+          "task": "vba-userform-port",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "c0e6af253d72850095286ae63b380a0f70afed9135c3675019e92c340beb2198",
+              "replacement": "release/verifiers/tb4/vba-userform-port/task.toml"
+            }
+          }
+        },
+        {
+          "task": "photonic-waveguide-routing",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "b9e17fb3072bb5cf02b98acb2980e891b7a51615ac4dce386771a868d6be3f33",
+              "replacement": "release/verifiers/tb4/photonic-waveguide-routing/task.toml"
+            }
+          }
+        },
+        {
+          "task": "vf2-speedup-networkx",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "56beb527be8643b3562500999113fff01e07513654b5f1efc3a49e3c71a39dd0",
+              "replacement": "release/verifiers/tb4/vf2-speedup-networkx/task.toml"
+            }
+          }
+        },
+        {
+          "task": "rs-archive-clone",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "69fa8da3adb67acd66547107ed8b616e889882e1eb70f66db2cd3414fb645d32",
+              "replacement": "release/verifiers/tb4/rs-archive-clone/task.toml"
+            }
+          }
+        },
+        {
+          "task": "ontology-kg-querying",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "be1af4fc21bd32f5bdea331b2d8742787c9564f0ff724bb81608a0ebc5eaaa1b",
+              "replacement": "release/verifiers/tb4/ontology-kg-querying/task.toml"
+            }
+          }
+        },
+        {
+          "task": "telecom-entity-resolution",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "e17352a4924288cd698438762ffcc869576159228958a87ec69beeaefe1aed67",
+              "replacement": "release/verifiers/tb4/telecom-entity-resolution/task.toml"
+            }
+          }
+        },
+        {
+          "task": "data-anonymization",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "18886a592f71f491661a00016c25598c6393035fdf3b37ddbf89fb0ac6be9e84",
+              "replacement": "release/verifiers/tb4/data-anonymization/task.toml"
+            }
+          }
+        },
+        {
+          "task": "production-planning",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "a962b61e413c3b1d17c90699018725a618f3050229e136087792c97cde2243cd",
+              "replacement": "release/verifiers/tb4/production-planning/task.toml"
+            }
+          }
+        },
+        {
+          "task": "fin-saccr-rwa",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "8c65d87bfc462bebccd5df55cbc0efb40c9bbd27dfb2ad9359d700640bd8b9e1",
+              "replacement": "release/verifiers/tb4/fin-saccr-rwa/task.toml"
+            }
+          }
+        },
+        {
+          "task": "cargo-flight-dispatch",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "30d8d613c086cb5ab40d11955d78cde5eaa29fc9f36eed8da2e4a555512ff354",
+              "replacement": "release/verifiers/tb4/cargo-flight-dispatch/task.toml"
+            }
+          }
+        },
+        {
+          "task": "ks-solver-cpp",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "1bb5ed9446377fa7bc0b5705ee88d5c59fee09496680f2e80f7a20d1d51a6790",
+              "replacement": "release/verifiers/tb4/ks-solver-cpp/task.toml"
+            }
+          }
+        },
+        {
+          "task": "biped-contact-dynamics",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "5a1c6a9ea6a01699b8fcb60bee4f617fc3b430b47c5df5a440b40163fa728008",
+              "replacement": "release/verifiers/tb4/biped-contact-dynamics/task.toml"
+            }
+          }
+        },
+        {
+          "task": "sound-change-cascade",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "68676db0911b9ca6613ba601da5a2150fbbb1b48e4f7a1c727b7132e0e6aa8c5",
+              "replacement": "release/verifiers/tb4/sound-change-cascade/task.toml"
+            }
+          }
+        },
+        {
+          "task": "foodstuff-beta-activity",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "91d54d22dde55748957c08022907eb2d1058c73da8c5ab74d04eedfbb96ea07d",
+              "replacement": "release/verifiers/tb4/foodstuff-beta-activity/task.toml"
+            }
+          }
+        },
+        {
+          "task": "roy-polymorph-cn",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "105883d44d8daced9beebbeff89eadadc6f2ec03069428aa844981683073715a",
+              "replacement": "release/verifiers/tb4/roy-polymorph-cn/task.toml"
+            }
+          }
+        },
+        {
+          "task": "glycan-ms2-elucidation",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "14735188209e03464a5890d81cb398d93cea7bd51a15031ad789168b13ab9db7",
+              "replacement": "release/verifiers/tb4/glycan-ms2-elucidation/task.toml"
+            }
+          }
+        },
+        {
+          "task": "lake-temp-glm",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "565268868b0aa9e8457315eaa757e6bd2b9e7f062645bfa99c78786ebb48884d",
+              "replacement": "release/verifiers/tb4/lake-temp-glm/task.toml"
+            }
+          }
+        },
+        {
+          "task": "batched-eval-parity",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "f9b7572461c0263731973adc9c03caaa8541144bbd32bd0f3f5f1fa24fa64b81",
+              "replacement": "release/verifiers/tb4/batched-eval-parity/task.toml"
+            }
+          }
+        },
+        {
+          "task": "risk-scorer-replay",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "8baefd659c792031962dadfc95355a9d3145dc7fe6a33038d5588693c03f2a52",
+              "replacement": "release/verifiers/tb4/risk-scorer-replay/task.toml"
+            }
+          }
+        },
+        {
+          "task": "embedding-drift-monitor",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "ac799e963328258b3301d52e5c58f2dfb10cf575850dd997ceef89cce463da3d",
+              "replacement": "release/verifiers/tb4/embedding-drift-monitor/task.toml"
+            }
+          }
+        },
+        {
+          "task": "mp-checkpoint-consolidation",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "45b8bfb754577fef5bfdbafaa4e202c5554bcfddc90f0abc2ceac4a53fc30276",
+              "replacement": "release/verifiers/tb4/mp-checkpoint-consolidation/task.toml"
+            }
+          }
+        },
+        {
+          "task": "music-harmony",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "178e02eb0ed798f6e968668c9745b4bfaa72f91db5e65d99caff1c82806eccee",
+              "replacement": "release/verifiers/tb4/music-harmony/task.toml"
+            }
+          }
+        },
+        {
+          "task": "satb-audio-transcription",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "cc0a2112c98594a71791233fe9850ffcb13c1f4d51c83c946725ff725f07142e",
+              "replacement": "release/verifiers/tb4/satb-audio-transcription/task.toml"
+            }
+          }
+        },
+        {
+          "task": "layout-config-recreation2",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "b62395ba267ed679223d71669df6e57cac114f1a85011bab536bc0e8f1850f07",
+              "replacement": "release/verifiers/tb4/layout-config-recreation2/task.toml"
+            }
+          }
+        },
+        {
+          "task": "cad-model",
+          "files": {
+            "task.toml": {
+              "sourceSha256": "cf84c2efade23c0884b95737e13994173f2c1c28808480fd95deddd66aa0e3ad",
+              "replacement": "release/verifiers/tb4/cad-model/task.toml"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
