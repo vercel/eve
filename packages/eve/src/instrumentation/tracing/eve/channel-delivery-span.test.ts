@@ -8,7 +8,7 @@ import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { createLogger } from "#context/logging.js";
 import { eventTracing } from "#testing/event-tracing.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { reportUndeliveredReply } from "#channels/undelivered-reply.js";
+import { reportUndeliveredReply } from "#channel/undelivered-reply.js";
 import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 
 const reply = {

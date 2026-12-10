@@ -3,7 +3,7 @@ import { EveAttachmentError } from "#internal/attachments/errors.js";
 import { readLimitedBytes } from "#internal/attachments/limited-read.js";
 import { createLogger, logError } from "#context/logging.js";
 import { type AuthFn, localDev, routeAuth } from "#channels/auth.js";
-import { sameEnvironmentVercelOidc } from "#channels/same-environment-oidc.js";
+import { sameEnvironmentVercelOidc } from "#channel/auth/same-environment-oidc.js";
 import {
   callDiscordApi,
   discordContinuationToken,

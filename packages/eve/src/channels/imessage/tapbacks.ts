@@ -13,7 +13,7 @@ import type {
   ChatSdkChannelBridge,
   ChatSdkChannelState,
 } from "#channels/chat-sdk/index.js";
-import { isChannel } from "#channels/index.js";
+import { isChannel } from "#channel/instrumentation.js";
 import { fetchMessageBestEffort } from "#channels/chat-sdk/fetch-message.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";

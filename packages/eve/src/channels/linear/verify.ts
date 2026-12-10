@@ -1,10 +1,8 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
 
-import { createLogger } from "#context/logging.js";
 import { resolveLinearWebhookSecret, type LinearWebhookSecret } from "#channels/linear/auth.js";
+import { constantTimeCompare, readVerifiedWebhookBody } from "#channel/webhook-verify.js";
 import { isObject } from "#shared/guards.js";
-
-const log = createLogger("linear.verify");
 
 /**
  * Caller-supplied inbound webhook verifier. Use it as an alternative to
@@ -28,15 +26,12 @@ export async function verifyLinearRequest(
   request: Request,
   options: LinearVerifyOptions,
 ): Promise<string> {
-  const body = await request.text();
-
-  if (options.webhookVerifier !== undefined) {
-    const result = await options.webhookVerifier(request, body);
-    if (!result) {
-      throw new Error("linearChannel: inbound webhook verifier rejected the request.");
-    }
-    return typeof result === "string" ? result : body;
-  }
+  const { body, verified } = await readVerifiedWebhookBody(
+    request,
+    options.webhookVerifier,
+    "linearChannel: inbound webhook verifier rejected the request.",
+  );
+  if (verified) return body;
 
   const secret = await resolveLinearWebhookSecret(options.webhookSecret);
   const signatureHeader = request.headers.get("linear-signature") ?? "";
@@ -76,15 +71,5 @@ function verifyWebhookTimestamp(body: string, maxSkewMs: number): void {
 
   if (Math.abs(Date.now() - timestamp) > maxSkewMs) {
     throw new Error("linearChannel: inbound request timestamp outside allowed skew.");
-  }
-}
-
-function constantTimeCompare(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  try {
-    return timingSafeEqual(Buffer.from(a), Buffer.from(b));
-  } catch (error) {
-    log.debug("timingSafeEqual threw", { error });
-    return false;
   }
 }

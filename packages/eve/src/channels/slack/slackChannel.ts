@@ -27,7 +27,7 @@ import {
   shouldDropSlackHttpTimeoutRetry,
   verifyInbound,
 } from "#channels/slack/webhook.js";
-import { withUndeliveredReplyNote } from "#channels/undelivered-reply.js";
+import { withUndeliveredReplyNote } from "#channel/undelivered-reply.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { maxBytesOf } from "#internal/attachments/limited-read.js";
 import { slackConversationSpace } from "#channels/slack/space.js";

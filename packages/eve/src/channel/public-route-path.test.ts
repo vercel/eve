@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { publicRoutePath } from "#channels/public-route-path.js";
+import { publicRoutePath } from "#channel/public-route-path.js";
 import { EVE_PUBLIC_ROUTE_PREFIX_ENV } from "#shared/public-route-prefix.js";
 
 describe("publicRoutePath", () => {

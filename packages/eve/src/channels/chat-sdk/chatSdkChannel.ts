@@ -49,7 +49,7 @@ import {
   reportUndeliveredReply,
   type UndeliveredReplyState,
   withUndeliveredReplyNote,
-} from "#channels/undelivered-reply.js";
+} from "#channel/undelivered-reply.js";
 import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
 import { isNotImplemented } from "#channels/chat-sdk/notImplemented.js";
 import {

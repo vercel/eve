@@ -40,7 +40,7 @@ import type { LoadThreadContextMessagesOptions } from "#channels/slack/thread.js
 import type { SlackSessionOperations } from "#channels/slack/session-operations.js";
 import type { SlackWebhookVerifier } from "#channels/slack/verify.js";
 import type { UploadPolicyInput } from "#channel/upload-policy.js";
-import type { UndeliveredReplyState } from "#channels/undelivered-reply.js";
+import type { UndeliveredReplyState } from "#channel/undelivered-reply.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type {
   ConversationSpaceType,
