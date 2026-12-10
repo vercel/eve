@@ -1,5 +1,5 @@
 // @linux-only: in-process dynamic/static tool, channel-metadata, and offload evals migrated from e2e/fixtures/agent-tools
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -262,7 +262,10 @@ describe("agent-tools deterministic defineEval suite (in-process over createAgen
         }
         const message = request.lastUserMessage ?? "";
 
-        if (request.userMessages.some((entry) => entry.includes("`render-stripes`"))) {
+        if (
+          request.userMessages.some((entry) => entry.includes("`render-stripes`")) ||
+          STAGED_IMAGE_PATH.test(message)
+        ) {
           const colors = promptStripeColors(request);
           if (colors !== undefined) return colors.join(", ");
           if (message.includes("`render-stripes` exactly once")) {
@@ -1091,18 +1094,20 @@ describe("agent-tools deterministic defineEval suite (in-process over createAgen
               rendered.calledTool("render-stripes", { count: 1 });
               rendered.messageIncludes("red, green, blue");
 
+              const output = rendered.requireToolCall("render-stripes").output as {
+                readonly imageBase64: string;
+              };
+              const sha = createHash("sha256")
+                .update(Buffer.from(output.imageBase64, "base64"))
+                .digest("hex");
+              const staged = `.eve/attachments/${sha.slice(0, 16)}/stripes.png`;
+
               await session.compact();
-              const staged = rendered.events
-                .map((e) => JSON.stringify(e.data))
-                .join("\n")
-                .match(STAGED_IMAGE_PATH)?.[0];
-              if (staged !== undefined) {
-                const reopened = (
-                  await session.send(`Reopen ${staged} and list colors.`)
-                ).expectOk();
-                reopened.calledTool("read_file", { count: 1 });
-                reopened.messageIncludes("red, green, blue");
-              }
+              const reopened = (await session.send(`Reopen ${staged} and list colors.`)).expectOk();
+              reopened.noFailedCalls();
+              reopened.calledTool("read_file", { count: 1 });
+              reopened.notCalledTool("render-stripes");
+              reopened.messageIncludes("red, green, blue");
             },
           }),
           id: "tools/to-model-output-and-compacted-image",
