@@ -1,4 +1,8 @@
-import { ContextContainer, contextStorage } from "#context/container.js";
+import {
+  ContextContainer,
+  contextStorage,
+  runWithIsolatedAsyncContext,
+} from "#context/container.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import { CapabilitiesKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { runInReadOnlyState } from "#context/read-only-state.js";
@@ -93,6 +97,7 @@ export interface CoreStepInput {
   readonly stop?: CoreStop;
   readonly now?: () => number;
   readonly maxSteps?: number;
+  readonly priority?: "foreground" | "background";
 }
 
 export interface CoreStepResult extends CoreSnapshot {
@@ -130,6 +135,7 @@ async function settleInterruptedCalls(
 
 export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult> {
   const hostPorts = input.hostPorts ?? EMPTY_HOST_PORTS;
+  let inExecute = false;
   const execute = async (): Promise<CoreStepResult> => {
     const ctx = await hydrateCoreContext(input.serializedContext);
     ctx.set(SessionIdKey, input.session.sessionId);
@@ -150,7 +156,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       await input.onEvent?.(materialized, messages);
     };
     const snapshot = (session: HarnessSession): CoreSnapshot => ({
-      react: (facts) => reactTo(ctx, input.agent, facts, session.history),
+      react: (facts) =>
+        reactTo(ctx, input.agent, facts, session.history, !inExecute, input.priority),
       serializedContext: serializeCoreContext(ctx),
       session: dropClosedRecords(saveSessionProjection(session, ctx), currentProjection(ctx)),
     });
@@ -304,7 +311,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           stop === "cancel" ? cancel(view) : fail(view, stop),
           publish,
         );
-        const settled = saveSessionProjection(stopped, ctx);
+        const { outputSchema: _clearedSchema, ...settled } = saveSessionProjection(stopped, ctx);
         slice = {
           outcome: {
             kind: "settled",
@@ -321,7 +328,10 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       const sliceOf = () =>
         runSlice({
           initialInput: input.input,
-          initialSession: session,
+          initialSession:
+            input.input?.outputSchema !== undefined
+              ? { ...session, outputSchema: input.input.outputSchema }
+              : session,
           maxSteps: input.maxSteps ?? DEFAULT_MAX_CORE_STEPS,
           runStep: ({ session: current, stepInput }) => step(current, stepInput),
           steeringSignal: input.steeringSignal,
@@ -357,7 +367,17 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       stepsRun: slice.stepsRun,
     };
   };
-  return withCoreHost(hostPorts, execute);
+  return runWithIsolatedAsyncContext(
+    async () => {
+      inExecute = true;
+      try {
+        return await withCoreHost(hostPorts, execute);
+      } finally {
+        inExecute = false;
+      }
+    },
+    { priority: input.priority, signal: input.abortSignal },
+  );
 }
 
 async function reactTo(
@@ -365,32 +385,36 @@ async function reactTo(
   agent: SessionAgent,
   facts: readonly SessionEvent[],
   history: HarnessSession["history"],
+  isolate: boolean,
+  priority?: "foreground" | "background",
 ): Promise<void> {
   if (facts.length === 0) return;
   try {
     const layers = (await agent.harness()).layers.filter((layer) => layer.definition?.on);
     if (layers.length === 0) return;
-    await contextStorage.run(ctx, () =>
-      runInReadOnlyState(async () => {
-        const { harness: _harness, ...eventCtx } = harnessContext(ctx, {
-          history,
-          system: async () => [],
-          tools: async () => EMPTY_TOOLS,
-        });
-        for (const layer of layers.toReversed()) {
-          const handlers = layer.definition!.on as Readonly<
-            Record<string, ((event: SessionEvent, ctx: unknown) => unknown) | undefined>
-          >;
-          for (const fact of facts) {
-            try {
-              await handlers[fact.type]?.(fact, eventCtx);
-            } catch (error) {
-              log.warn("a harness event handler failed", { error, event: fact.type });
+    const run = () =>
+      contextStorage.run(ctx, () =>
+        runInReadOnlyState(async () => {
+          const { harness: _harness, ...eventCtx } = harnessContext(ctx, {
+            history,
+            system: async () => [],
+            tools: async () => EMPTY_TOOLS,
+          });
+          for (const layer of layers.toReversed()) {
+            const handlers = layer.definition!.on as Readonly<
+              Record<string, ((event: SessionEvent, ctx: unknown) => unknown) | undefined>
+            >;
+            for (const fact of facts) {
+              try {
+                await handlers[fact.type]?.(fact, eventCtx);
+              } catch (error) {
+                log.warn("a harness event handler failed", { error, event: fact.type });
+              }
             }
           }
-        }
-      }),
-    );
+        }),
+      );
+    await (isolate ? runWithIsolatedAsyncContext(run, { priority }) : run());
   } catch (error) {
     log.warn("the harness event handlers could not run", { error });
   }

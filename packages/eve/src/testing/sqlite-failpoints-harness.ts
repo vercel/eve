@@ -64,27 +64,27 @@ export function withCrashFailpoint(
   const storage: SessionStorage = {
     async cas(key, expectedVersion, value) {
       if (closed) throw crashError("connection closed");
-      writes += 1;
+      const writeNumber = (writes += 1);
       if (
         crashAtWrite !== undefined &&
         !didCrash &&
         mode === "before-cas" &&
-        writes === crashAtWrite
+        writeNumber === crashAtWrite
       ) {
         didCrash = true;
         closeOnce();
-        throw crashError(`before cas #${writes}`);
+        throw crashError(`before cas #${writeNumber}`);
       }
       const result = await inner.cas(key, expectedVersion, value);
       if (
         crashAtWrite !== undefined &&
         !didCrash &&
         mode === "after-cas" &&
-        writes === crashAtWrite
+        writeNumber === crashAtWrite
       ) {
         didCrash = true;
         closeOnce();
-        throw crashError(`after cas #${writes}`);
+        throw crashError(`after cas #${writeNumber}`);
       }
       return result;
     },

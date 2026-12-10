@@ -19,6 +19,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { InstrumentationStepScope, SessionInstrumentation } from "#instrumentation/runtime.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { TurnPrincipalPolicy } from "#kernel/principal.js";
 
 export type SessionStateMap = Readonly<Record<string, unknown>>;
 
@@ -81,9 +82,12 @@ export interface SubmittedAnswer extends Answer {
 
 export interface HarnessStepInput extends Omit<StepInput, "answers"> {
   readonly answers?: readonly SubmittedAnswer[];
+  readonly auth?: SessionAuthContext | null;
   readonly runtimeActionResults?: readonly RuntimeActionResult[];
   readonly delegatedUsage?: Readonly<Record<string, TokenUsage>>;
   readonly deliveries?: readonly ConsumedDelivery[];
+  readonly principalPolicy?: TurnPrincipalPolicy;
+  readonly turnPolicy?: "steer" | "queue";
 }
 
 export interface SettledTurn {
