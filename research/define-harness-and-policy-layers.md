@@ -1,331 +1,143 @@
 ---
 issue: https://github.com/vercel/eve/stack/7449
 status: in-progress
-last_updated: "2026-12-07"
+last_updated: "2026-12-10"
 ---
 
-# `defineHarness` and policy as harness layers
+# `defineHarness` v2 and policy as harness layers
 
-> This document builds on the v0 proposal in [`research/define-harness.md`](./define-harness.md). It covers what landed with `eve/experimental/harness` in #7406, as carried forward in Stack #7449.
+> This document updates the v1 architecture that landed with #7406 and Stack #7449. It records the v2 simplifications: promoting `call` to a first-class stage, evaluating stages as a fixed DAG with static `activeStages` fast-paths, separating static `provideTools` from pure JSON `tools()` shaping, unifying turn and compaction model selection under one `model` stage, removing `name` / `disable` magic-string splicing, and keeping HITL answer intake cleanly in the engine below `extends: false`.
 
 ## The short version
 
-A lot of what makes eve dependable is operational behavior rather than safety. When a provider rejects an image, eve retries without it. When the output cap is too high, it lowers the cap. When a reply gets cut off at the length limit, it asks the model to continue. When a person types "yes", it treats that as an approval. Each of these behaviors used to be hard-coded in a different corner of the codebase. Some were written twice, and none could be changed or turned off per agent.
+A lot of what makes eve dependable is operational behavior rather than safety. When a provider rejects an image, eve retries without it. When `maxOutputTokens` is rejected, eve lowers the cap. When a reply hits the output length limit or answers a structured-output turn in prose, eve nudges the model to continue. Each of these behaviors is middleware around one stage of the agent loop.
 
-All of them turn out to be the same thing: a small piece of middleware wrapped around one stage of the agent loop. This stack gives that shape one name, `defineHarness()`, and rewrites eve's own policies as named layers in the default harness. You can read each layer, replace it, or turn it off. The things that must never be turned off, such as spend limits, approval gates, and sign-in, stay underneath every layer, where no harness can reach them.
+In v1 (#7406), eve moved those policies into `defaultEveHarness`, but the internal implementation still relied on five private escape hatches that users couldn't touch: a `recoveryRules` `WeakMap`, a `DefaultModelRetryLayer` symbol, a `WeakSet`-gated `defineInternalHarness({ call, intake })`, a `defaultCompactionOptionsOf` `WeakMap` keyed off `layer.name === "eve/compaction"`, and `ModelMaxOutputTokensKey` / `DisabledProviderToolsKey` hacks on `ctx.store`. On top of that, v1 exposed `name` and `disable: ["eve/..."]` magic strings, which risked semver-locking internal provider workarounds as public API.
 
-## Start from the loop
+`defineHarness` v2 removes every one of those escape hatches:
 
-At its core, an agent harness is a loop:
+1. **No public `policies` config blob and no `disable: ["eve/..."]` magic strings.** Users compose on top of eve's defaults via `below()`, or opt out of operational defaults en masse with `extends: false` while keeping authored `defineAgent` declarations and safety limits underneath.
+2. **`call(ctx, below)` is a first-class stage.** All six model-call recovery policies (`retry`, `empty-response`, `max-output-tokens`, `unsupported-provider-tools`, `degrade-images`, `compact-on-overflow`) are ordinary `defineHarness({ call })` layers using plain `defineState` and clean `HarnessCallRequest` overrides — and users get the exact same stage for 6-line model fallback chains or custom degradation.
+3. **Static `provideTools` is separate from pure JSON `tools(ctx, below)` shaping.** Executable tools enter the static tool table and declaration-version hash once at composition time; `tools(ctx, below)` only filters, reorders, defers, or edits descriptions.
+4. **Stages evaluate as a fixed DAG with an `activeStages` bitmask.** Stages run strictly in order (`model` → `tools` → `instructions` → `context` → `compact` → `request` → `call` → `next`) with pre-resolved read-only snapshots (`ctx.model`, `ctx.tools`, `ctx.instructions`) instead of lazy re-entrant thunks. Untouched stages skip `HarnessContext` construction and onion dispatch in O(1).
+5. **One composable `model` stage handles both turns and compaction (`purpose: "turn" | "compaction"`).** Static `compaction.model`, dynamic `compaction.model: defineDynamic(...)` (#6602), and user `defineHarness({ model })` compose through one onion, and `ctx.call()` inside `compact(ctx, below)` inherits the resolved compaction model uniformly for both built-in and user compaction layers.
+6. **HITL answer intake stays below `extends: false` in the engine.** Typed-answer parsing and stale-click protection operate on raw deliveries before a turn opens; keeping them in `harness/hitl/` avoids smuggling an internal `intake` stage into `HarnessDefinition`.
 
-```ts
-while (true) {
-  const response = await callModel({ model, system, tools, history });
-  history.push(...response.messages);
-  if (response.toolCalls.length === 0) return response.text;
-  for (const call of response.toolCalls) history.push(await runTool(call));
-}
-```
+## Architecture: fixed DAG and three layers
 
-Everything anyone wants to customize in that loop answers one of two questions:
-
-1. **What goes into each model call?** The model, the system prompt, the tools, per-turn context, the history, and any last-second request shaping.
-2. **What happens next?** Call the model again, run a tool, wait for background work, settle with an answer, or react to something that just happened.
-
-Before this stack, eve answered those questions with a different mechanism for nearly every feature:
-
-- **Memory** needed special access to prompt assembly to pin recalled messages just before the turn's input. No other feature could do that.
-- **Compaction** was a one-off field on the agent, which risked pulling provider quirks and retry flags onto `defineAgent`.
-- **Model-call recovery**, the image, output-cap, provider-tool, empty-response, and overflow fixes, lived inside the model-call code and was copied a second time into the compaction code.
-- **Turn continuations**, the retries for a reply cut off at the length limit or written as prose when the agent expected structured output (#7376), lived inside the kernel's after-model logic.
-- **Answer intake heuristics**, such as reading typed "yes" as an approval or ignoring a repeat click on a settled prompt (#7377), were woven into the approval state machine.
-- **Dynamic definitions** ran on a separate eight-file engine whose caching bugs kept recurring in production.
-
-<details>
-<summary>Where each mechanism lived before #7406</summary>
-
-- Model-call recovery: `execution/model-port/call/call.ts`, duplicated in `execution/compaction/step.ts`.
-- Turn continuations: `kernel/after-model.ts` and `execution/step/after-model.ts`.
-- Answer intake: `harness/hitl/approvals.ts` and `harness/hitl/delivery.ts`.
-- Dynamic definitions: `definitions/{kernel,definition,combine,model,state,step,agent-definitions,approvals}.ts`. Its cache bugs included #6562, #6630, #6974, #6987, and #7089.
-
-</details>
-
-## One shape for every policy
-
-A harness layer is a set of optional functions, one per loop stage. Each function receives the current context and a `below` function that produces whatever the layers underneath would have returned. A layer can call `below()` and adjust the result, return its own result without calling it, or skip the stage entirely and let it pass through. Layers stack the way middleware does, and the agent's own declarations sit at the bottom.
-
-eve's built-in behavior is itself a stack of named layers called the default harness. Your layers sit on top of it. You can replace a built-in layer by reusing its name, remove one with `disable`, or drop all of them with `extends: false`. Underneath everything sits a floor that no setting removes.
+Every turn evaluates stages strictly top-to-bottom along one directed acyclic graph, with read-only post-commit `on` observers hanging off committed session events:
 
 ```text
-┌──────────────────────────────────────────────────────────────┐
-│  Your layers and extension layers (defineHarness)            │
-│    stack with `use`, replace by `name`, remove with          │
-│    `disable`, or drop every default with `extends: false`    │
-├──────────────────────────────────────────────────────────────┤
-│  Default harness (named eve/* layers)                        │
-│    model-call recovery · turn continuations ·                │
-│    compaction · answer intake                                │
-├══════════════════════════════════════════════════════════════┤
-│  Sealed floor (always runs)                                  │
-│    the agent's own tools, instructions, connections, skills  │
-│    spend cap · approval gates · responder auth ·             │
-│    tool-version checks · OAuth sign-in · event stream        │
-└──────────────────────────────────────────────────────────────┘
+  model ──▶ tools ──▶ instructions ──▶ context ──▶ compact ──▶ request ──▶ call ──▶ next
+    │         │            │              │           │           │          │        │
+    │         ▼            ▼              ▼           │           ▼          │        ▼
+    └───▶ ctx.model   ctx.tools   ctx.instructions ───┴───────▶ full      attempt   turn
+                                                              snapshot    wrapper   loop
+                                                                                     │
+                                                                       (post-commit) ▼
+                                                                                     on
 ```
 
-### The eight stages
+Because each stage only reads snapshots from stages to its left, re-entrant cycles (like `instructions` calling `ctx.harness.tools()` while `tools` calls `ctx.harness.instructions()`) are structurally impossible. At `defineHarness()` composition time, eve computes a static `activeStages` bitmask across the stack so untouched stages skip `HarnessContext` allocation and onion dispatch completely.
 
-| Stage          | When it runs                                        | What `below()` returns at the bottom           |
-| -------------- | --------------------------------------------------- | ---------------------------------------------- |
-| `instructions` | Each model step                                     | The agent's and eve's system prompt sections   |
-| `tools`        | Each model step                                     | The agent's and eve's tools and connections    |
-| `context`      | Once when a turn starts                             | Lower anchored context, such as memory recall  |
-| `model`        | When the step's model is resolved                   | The agent's configured model                   |
-| `request`      | Every model call attempt, including retries         | The assembled request for that attempt         |
-| `compact`      | Before each model call and on `session.compact()`   | eve's default compaction (`eve/compaction`)    |
-| `next`         | On turn input, after model and tool calls, on tasks | eve's default decision about what happens next |
-| `on`           | After session events commit                         | Nothing; every matching handler runs           |
-
-`on` handlers are observers only. Their errors are logged and never fail a turn.
-
-<details>
-<summary>What each stage persists</summary>
-
-| Stage          | Persisted                                            |
-| -------------- | ---------------------------------------------------- |
-| `instructions` | No                                                   |
-| `tools`        | No                                                   |
-| `context`      | Yes, per turn, and pruned on compaction              |
-| `model`        | Yes, for the step                                    |
-| `request`      | No; it's ephemeral                                   |
-| `compact`      | Yes; it rewrites history                             |
-| `next`         | Yes; continuation counts and tags                    |
-| `on`           | No, except `defineState` updates made by the handler |
-
-The stack lives in [`definitions/harness/stack.ts`](../packages/eve/src/definitions/harness/stack.ts) and [`shared/harness-definition.ts`](../packages/eve/src/shared/harness-definition.ts).
-
-</details>
-
-Two internal kinds of layer use the same stack without becoming public API. Model-call recovery rules wrap a single model call attempt, and answer intake rules decide how incoming answers are read. Both respect `name`, `disable`, and `extends: false`. `defineHarness` validation rejects any hand-written object that tries to add their private stages.
-
-## How model-call recovery works
-
-Recovery runs around one model call attempt, for both normal turns and compaction summaries. The model is simple. When an attempt fails, eve asks each recovery rule in order whether it can fix the error. The first rule that can returns a small patch to the request, such as stripping images, lowering the output cap, disabling a provider tool, or adding a nudge, and eve retries. If no rule can fix the error, it propagates.
-
-Rules differ in how long their patch lasts:
-
-- **Sticky rules** keep their patch for every later retry of the same call. Image degradation, output-cap clamping, and disabling unsupported provider tools are sticky, so a transient retry afterward doesn't undo them.
-- **One-shot rules** apply their patch to the next attempt only. The empty-response rule adds a one-time nudge this way.
-- **Transport rules** back off and retry without touching the request. The retry rule handles rate limits and transient network errors this way.
-
-Each rule is attached to an ordinary named layer. Disabling one by name removes it before recovery ever sees it, and `extends: false` removes all six. Rule objects sit in a private map, so user code can't forge one.
-
-<details>
-<summary>How <code>recoveryLayer()</code> and <code>recoverCall()</code> are built</summary>
-
-[`execution/model-port/call/recovery.ts`](../packages/eve/src/execution/model-port/call/recovery.ts) attaches a `RecoveryRule` to a named layer through a private `WeakMap`:
-
-```ts
-const recoveryRules = new WeakMap<HarnessDefinition, RecoveryRule>();
-
-export function recoveryLayer(rule: RecoveryRule): Harness {
-  const harness = defineHarness({ name: rule.name });
-  recoveryRules.set(harness.layers[0]!, rule);
-  return harness;
-}
-```
-
-The turn runner (`run.ts`) and the compaction runner (`compaction/step.ts`) both resolve the active rules from the session's stack and pass them to `recoverCall()`:
+Orthogonally, eve enforces a strict three-tier boundary:
 
 ```text
-recoverCall(span, state, base, initial, bottom)
-  ├─ 1. Seed overrides: rule.initial?.(ctx) for each rule
-  │     (eve/max-output-tokens and eve/unsupported-provider-tools read cached per-model values)
-  └─ 2. Loop:
-        ├─ abortSignal?.throwIfAborted()
-        ├─ await bottom(request) ──▶ the one shared streamText() runner
-        └─ on error:
-             ├─ throwIfSessionStreamDead(error)   never retry a dead stream
-             ├─ first rule whose recover() returns a patch wins:
-             │    count it; unless transport, record lastRule and
-             │    merge the patch (sticky unless once: true), then retry
-             └─ no rule matched ──▶ rethrow
+┌────────────────────────────────────────────────────────────────────────┐
+│  Tier 1 — User & extension layers (defineHarness)                      │
+│    stack with arrays or `use`, wrap defaults with `below()`,           │
+│    or drop every operational default with `extends: false`             │
+├────────────────────────────────────────────────────────────────────────┤
+│  Tier 2 — Default eve operational harness (defaultEveHarness)          │
+│    honest defineHarness layers using the exact same primitives:        │
+│    call: compact-on-overflow · degrade-images · empty-response ·       │
+│          max-output-tokens · unsupported-provider-tools · retry        │
+│    compact: defaultCompaction (native OpenAI or text summarization)    │
+│    next: missing-final-output · length-continuation                    │
+├════════════════════════════════════════════════════════════════════════┤
+│  Tier 3 — Sealed floor (always runs, below `extends: false`)           │
+│    agent's own authored tools, instructions, connections, skills       │
+│    spend cap (limits.sessionUsage) · approval gates & responder auth · │
+│    HITL delivery intake (typed answers, stale-click normalization) ·   │
+│    tool declaration-version checks · OAuth sign-in · v27 event stream  │
+└────────────────────────────────────────────────────────────────────────┘
 ```
 
-The three rule flags:
+### The stages
 
-- Default (sticky): `eve/degrade-images` (`strippedImages`), `eve/max-output-tokens` (`maxOutputTokens`), and `eve/unsupported-provider-tools` (`disabledProviderTools`) merge into `span.overrides`.
-- `once: true`: `eve/empty-response` adds a one-shot `trailingUserNote`, and lowers `reasoning` to `"low"` if the empty step hit `length`.
-- `transport: true`: `eve/retry` sleeps for backoff without changing `request` or `state.lastRule`, so `eve/unsupported-provider-tools` can still tell whether the previous retry came from `eve/empty-response`.
+| Stage          | Runs when                                         | Pre-resolved snapshots on `ctx`                              | What `below()` returns at the bottom          |
+| -------------- | ------------------------------------------------- | ------------------------------------------------------------ | --------------------------------------------- |
+| `provideTools` | Once at composition time (`stackOf`)              | None (static `defineTool()` map)                             | Static tool table entries                     |
+| `model`        | Selecting turn or compaction model (`purpose`)    | `purpose`, `turnModel` (when compacting)                     | Configured turn or compaction model           |
+| `tools`        | Each model step (pure JSON shaping only)          | `ctx.model`                                                  | Agent, `provideTools`, and connection entries |
+| `instructions` | Each model step                                   | `ctx.model`, `ctx.tools`                                     | Agent and eve system prompt sections          |
+| `context`      | Once when a turn starts (persisted per turn)      | `ctx.model`, `ctx.tools`, `ctx.instructions`                 | Lower anchored context (e.g. memory recall)   |
+| `compact`      | Before each model call and on `session.compact()` | `CompactionContext` + `ctx.call()`                           | Built-in `defaultCompaction`                  |
+| `request`      | Every model attempt (ephemeral)                   | `ctx.model`, `ctx.tools`, `ctx.instructions`                 | Assembled request for that attempt            |
+| `call`         | Wrapping every model attempt (turn + compaction)  | `ctx.request`, `ctx.hasEmittedOutput`, `ctx.compact()`       | Provider `streamText()` attempt               |
+| `next`         | On turn input, after model/tool calls, on tasks   | `ctx.model`, `ctx.tools`, `ctx.instructions`, `ctx.lastStep` | Kernel's default next action                  |
+| `on`           | After session events commit (observer-only)       | Session frame + history                                      | Nothing; handler errors are logged only       |
 
-```ts
-export async function recoverCall<TResult>(
-  span: RecoverySpan,
-  state: RecoveryState,
-  base: InternalHarnessCallContext,
-  initial: HarnessCallRequest,
-  bottom: (request: HarnessCallRequest) => Promise<TResult>,
-): Promise<TResult> {
-  let prepared = initial;
-  for (const rule of span.rules) {
-    const patch = rule.initial?.({ ...base, request: prepared });
-    if (patch !== undefined) prepared = { ...prepared, ...patch };
-  }
-  let request = { ...prepared, ...span.overrides };
-  for (;;) {
-    base.abortSignal?.throwIfAborted();
-    try {
-      return await bottom(request);
-    } catch (error) {
-      throwIfSessionStreamDead(error);
-      base.abortSignal?.throwIfAborted();
-      const ctx = { ...base, request };
-      let handled = false;
-      for (const rule of span.rules) {
-        const patch = await rule.recover(ctx, error, state);
-        if (patch === undefined) continue;
-        state.counts.set(rule.name, (state.counts.get(rule.name) ?? 0) + 1);
-        handled = true;
-        if (rule.transport !== true) {
-          state.lastRule = rule.name;
-          if (rule.once !== true) span.overrides = { ...span.overrides, ...patch };
-          request = { ...prepared, ...span.overrides, ...patch };
-        }
-        break;
-      }
-      if (!handled) throw error;
-    }
-  }
-}
-```
+## Why no `policies` config blob or `disable: ["eve/..."]` magic strings
+
+Provider workarounds age poorly. Today Anthropic rejects >5 MB images, OpenAI rejects `web_search_call.action.sources` on some models, and reasoning models occasionally spend their entire output budget thinking without emitting text. Turning each workaround into a named public key — either `policies: { degradeImages: false }` on `defineAgent` or `disable: ["eve/degrade-images"]` on `defineHarness` — semver-locks internal quirks forever and forces a 90-line N-way tree-splicing engine inside `stackOf()`.
+
+Instead, v2 gives users two clean, durable operations:
+
+- **Compose above the defaults (`below()`):** wrap any stage (`call`, `compact`, `next`, `request`, `model`, `tools`, `instructions`, `context`) to intercept errors, rewrite prompts, substitute a fallback model, or short-circuit before eve's defaults run.
+- **Opt out en masse (`extends: false`):** drop `defaultEveHarness` cleanly and build from the sealed floor up, keeping authored tools/instructions and all safety invariants intact.
+
+## What changed from v1 to v2
+
+Every internal mechanism that used a private backdoor in v1 now runs on the exact same `defineHarness` primitives users get.
+
+<details>
+<summary>Escape hatches deleted in v2</summary>
+
+| Removed v1 mechanism                                                       | Replaced in v2 by                                                                                                         |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `recoveryRules` `WeakMap` + `recoveryLayer()` + `recoverCall()`            | First-class `defineHarness({ call })` onion (6 honest layers in `default-policies.ts`)                                    |
+| `defineInternalHarness()` + `internalLayers` `WeakSet`                     | First-class `call` on `defineHarness`; HITL intake in `harness/hitl/` below `extends: false`                              |
+| `InternalHarnessCallContext` (`store`, `retryPolicies`)                    | Plain `HarnessCallContext` + `defineState` + `CompactionStageError` non-retryable wrapper                                 |
+| `trailingUserNote`, `extraSystemNote`, `strippedImages`                    | Clean `HarnessCallRequest` (`messages`, `instructions`, `model`, `maxOutputTokens`, `reasoning`, `disabledProviderTools`) |
+| `ModelMaxOutputTokensKey` & `DisabledProviderToolsKey`                     | Plain `defineState("eve/max-output-tokens", ...)` & `defineState("eve/unsupported-provider-tools", ...)`                  |
+| `[DefaultModelRetryLayer]` symbol + `AfterModelRetry`                      | Honest `defineHarness({ next })` layers reading `ctx.lastStep` and `ctx.continuations`                                    |
+| `layer.name === "eve/compaction"` + `defaultCompactionOptionsOf` `WeakMap` | Unified `resolveModel({ purpose: "compaction", turnModel })` + uniform `ctx.call()` default                               |
+| `name` / `disable` N-way tree splicing in `stackOf()`                      | Straight-line stack flattening + static `activeStages` bitmask                                                            |
+| Lazy async `ctx.harness.tools()` / `ctx.harness.instructions()`            | Fixed-DAG read-only snapshots (`ctx.model`, `ctx.tools`, `ctx.instructions`)                                              |
+| Mid-turn `defineTool()` fabrication inside `tools()`                       | Static `provideTools` + pure JSON `tools(ctx, below)` shaping                                                             |
 
 </details>
 
-## eve's own policies, rewritten as layers
+### Before and after: model-call recovery as honest `call` layers
 
-The real test of an abstraction is whether the framework itself can be written in it. Before #7406, eve's policy code was spread across 17 files in four subsystems. Now every built-in policy is a named layer in a handful of small modules. Image and output-cap recovery exist once instead of twice. Retry prompts no longer live in the kernel. Answer intake fits in one 69-line file. One public stack engine replaces the internal eight-file one.
+In v1, recovery rules were hidden behind a private `WeakMap` and executed by a bespoke `recoverCall()` state machine with `once: true`, `transport: true`, `state.lastRule`, and one-off request fields (`trailingUserNote`, `extraSystemNote`, `strippedImages`).
 
-<details>
-<summary>File-level before and after, with line counts at #7406</summary>
+In v2, the six default recovery layers compose as an ordinary middleware onion from outermost to innermost:
 
 ```text
-BEFORE (origin/main — scattered across 17 files, 4,895 lines total)
-  execution/model-port/call/call.ts (762)        ──┐ image degrade, maxOutputTokens,
-  execution/model-port/call/recovery.ts (176)    ──┤ unsupported tools, empty-response,
-  execution/compaction/step.ts (770)             ──┤ DUPLICATE image/maxOutputTokens loop
-  execution/model-port/stream/ordered-* (354)    ──┘
-  definitions/{kernel,definition,combine,model,  ──┐ 8-file Definition[] / combine engine
-               state,step,agent-definitions,     ──┤ (1,461 lines) + bespoke memory recall
-               approvals}.ts                     ──┘
-  kernel/after-model.ts (64)                     ──┐ hardcoded length & outputSchema retries
-  execution/step/after-model.ts (447)            ──┘
-  harness/hitl/approvals.ts (620)                ──┐ typed answers & stale-answer heuristics
-  harness/hitl/delivery.ts (241)                 ──┘ mixed into approval state machine
-
-                                        │
-                                        ▼
-
-AFTER (#7406 — isolated in named layers & one shared runner)
-  execution/model-port/call/run.ts (1,099)       ◀── single streamText runner for turn + compaction
-  execution/model-port/call/recovery.ts (125)    ◀── generic recoverCall() engine
-  execution/model-port/default-policies.ts (189) ◀── all 6 model-call recovery policies in ONE file
-  execution/compaction/step.ts (453)             ◀── −317 lines! delegates recovery to run.ts
-  execution/compaction/control.ts (70)           ◀── manual compaction entrypoint
-  execution/default-harness.ts (79)              ◀── defaultEveHarness + length & outputSchema retries
-  harness/hitl/default-intake.ts (69)            ◀── eve/text-answers + eve/stale-answers
-  definitions/harness/{stack,context}.ts (1,275) ◀── one HarnessStack engine replacing 8 files
-  definitions/cached-slot.ts (603)               ◀── unified memoized slot evaluation
-  execution/harness-next.ts (519)                ◀── public next stage ({ model, call, wait, settle })
+compact-on-overflow           catches overflow once → await ctx.compact({ overflow: true }) → retry below()
+ └─ degrade-images            catches image rejection once → rewriteHistory + strip messages → retry below()
+     └─ empty-response        catches EmptyModelResponseError ≤3x → append nudge + retryReason → retry below()
+         └─ max-output-tokens reads/persists cap via defineState → retries with lower maxOutputTokens
+             └─ unsupported-provider-tools  reads/persists disabled tools via defineState (skips if retryReason === "empty-response")
+                 └─ retry     innermost: backs off & retries transient errors on the exact same request
+                     └─ streamText() + credential renewal
 ```
 
-| Area                               | Before (`origin/main`)                                                                                                                      | After (#7406)                                                                                                                             | Result                                                                                          |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| Model-call and compaction recovery | 5 files, 2,062 lines (`call.ts` 762, `compaction/step.ts` 770, `recovery.ts` 176, `ordered-stream-emitter.ts` 251, `stream-actions.ts` 103) | 5 files, 1,936 lines (`run.ts` 1,099, `compaction/step.ts` 453, `default-policies.ts` 189, `recovery.ts` 125, `control.ts` 70)            | −126 lines, `compaction/step.ts` −317; no duplicated recovery loops; every rule can be disabled |
-| Turn continuation retries          | `kernel/after-model.ts` (64) + `execution/step/after-model.ts` (447) = 511 lines                                                            | `kernel/after-model.ts` (46) + `execution/step/after-model.ts` (359) + 35 lines in `default-harness.ts` = 440 lines                       | −71 lines; length and structured-output retries (#7376) are ordinary `next` layers              |
-| Answer intake heuristics           | `harness/hitl/approvals.ts` (620) + `delivery.ts` (241) = 861 lines                                                                         | [`harness/hitl/default-intake.ts`](../packages/eve/src/harness/hitl/default-intake.ts), 69 lines for both rules                           | Typed-answer and stale-click rules (#7377) are separate from approval authorization             |
-| Composition engine                 | 8 files, 1,461 lines, internal only                                                                                                         | 6 files, 2,532 lines (`harness/{stack,context}.ts`, `cached-slot.ts`, `compiled-stack.ts`, `harness-definition.ts`, `default-harness.ts`) | The public eight-stage API, with `extends: false`, `name`, `disable`, and validation            |
+Because the onion order encodes the interaction naturally, every subtle cross-rule invariant falls out without flags:
 
-</details>
-
-### Image degradation and output-cap recovery
-
-Before #7406, the code that retried without images after a provider rejected them, and the code that lowered the output cap, were each written twice, once for turns and once for compaction. Neither could be turned off per agent. Both kinds of call now share one model-call runner, and six small named rules wrap it. An agent that would rather fail loudly than silently drop screenshots turns image degradation off with one line:
-
-```ts
-defineHarness({ disable: ["eve/degrade-images"] });
-```
+- `empty-response` sits outside `retry`, so a transient 503 on a nudged attempt automatically retries with the exact same nudge and `reasoning: "low"`.
+- `empty-response` sits outside `unsupported-provider-tools` and sets `retryReason: "empty-response"`, so a rejected nudge never falsely disables provider tools.
+- `empty-response` sits outside `max-output-tokens`, so empty-response retry counts are never reset by a mid-call output-cap recovery, while `defineState` preserves the lowered cap across subsequent retries and turns.
+- `compact-on-overflow` sits outermost and calls `await ctx.compact({ overflow: true })`, which refreshes the call's base `messages` and `instructions` before retrying `below()`.
 
 <details>
-<summary>Before and after: two duplicate retry loops become two named rules in <code>default-policies.ts</code></summary>
+<summary>Before (v1) vs After (v2): recovery layer and user fallback chain</summary>
 
-**Before (`origin/main`), copy 1 in `execution/model-port/call/call.ts`:**
-
-```ts
-if (!options.strippedImages && isImageRejectionError(error)) {
-  log.warn("provider rejected image input; retrying without inline images", {
-    sessionId: diagnostics.sessionId,
-    turnId: diagnostics.turnId,
-  });
-  this.stripHistoryImages();
-  await this.prepareRetry(error);
-  options = { ...options, strippedImages: true };
-  continue;
-}
-const recovery = recoverModelCall(error, options, {
-  ...diagnostics,
-  attemptedMaxOutputTokens: this.lastMaxOutputTokens,
-});
-if (recovery === undefined) throw error;
-if (
-  recovery.maxOutputTokensOverride !== undefined &&
-  recovery.maxOutputTokensOverride !== options.maxOutputTokensOverride
-) {
-  const previous = this.runtime.ctx.get(ModelMaxOutputTokensKey) ?? {};
-  this.runtime.ctx.set(ModelMaxOutputTokensKey, {
-    ...previous,
-    [modelId]: recovery.maxOutputTokensOverride,
-  });
-}
-```
-
-**Before (`origin/main`), copy 2 in `execution/compaction/step.ts`:**
+**Before (v1 — private `WeakMap` + `ctx.store` hack + one-off flags):**
 
 ```ts
-if (!strippedImages && isImageRejectionError(error)) {
-  log.warn("compaction model rejected image input; retrying without inline images", retryScope);
-  strippedImages = true;
-  continue;
-}
-const adjustment = nextMaxOutputTokensOverride(error, maxOutputTokensOverride, maxOutputTokens);
-if (adjustment === undefined) throw error;
-maxOutputTokensOverride = adjustment.next;
-if (reference !== undefined) {
-  const previous = runtime.ctx.get(ModelMaxOutputTokensKey) ?? {};
-  runtime.ctx.set(ModelMaxOutputTokensKey, {
-    ...previous,
-    [reference.id]: adjustment.next,
-  });
-}
-```
-
-**After (#7406):** one copy in [`execution/model-port/default-policies.ts`](../packages/eve/src/execution/model-port/default-policies.ts) serves turns and compaction, through the shared runner in [`execution/model-port/call/run.ts`](../packages/eve/src/execution/model-port/call/run.ts).
-
-```ts
-recoveryLayer({
-  name: "eve/degrade-images",
-  recover(ctx, error) {
-    if (ctx.request.strippedImages === true || !isImageRejectionError(error)) return;
-    log.warn(
-      ctx.purpose === "compaction"
-        ? "compaction model rejected image input; retrying without inline images"
-        : "provider rejected image input; retrying without inline images",
-      { sessionId: ctx.sessionId, turnId: ctx.turnId },
-    );
-    if (ctx.purpose === "turn") ctx.rewriteHistory(stripInlineImages);
-    return { strippedImages: true };
-  },
-}),
 recoveryLayer({
   name: "eve/max-output-tokens",
   initial(ctx) {
@@ -341,251 +153,216 @@ recoveryLayer({
       ctx.attemptedMaxOutputTokens(),
     );
     if (adjustment === undefined) return;
-    if (ctx.store !== undefined && ctx.modelId.length > 0) {
-      ctx.store.set(ModelMaxOutputTokensKey, {
-        ...ctx.store.get(ModelMaxOutputTokensKey),
-        [ctx.modelId]: adjustment.next,
-      });
-    }
+    ctx.store?.set(ModelMaxOutputTokensKey, {
+      ...ctx.store.get(ModelMaxOutputTokensKey),
+      [ctx.modelId]: adjustment.next,
+    });
     return { maxOutputTokens: adjustment.next };
   },
-}),
+});
 ```
 
-</details>
-
-### Turn continuations
-
-Some turns end early for reasons the model can fix itself. The reply hits the output length limit, or an agent that should return structured output answers in prose instead (#7376). eve already nudged the model to continue in both cases, but the nudge prompts and their retry counting lived inside the kernel. Both are now ordinary `next` layers in the default harness. Each one waits for the layers below to decide the turn should settle, and if its condition holds, it asks for one more model call with a short notice instead.
-
-At the top of Stack #7449, each layer bounds its own retries with the per-layer continuation count that every `next` layer gets. The structured-output retry counter no longer lives on core turn state (#7444).
-
-<details>
-<summary>Code: <code>eve/length-continuation</code> and <code>eve/missing-final-output</code> in <code>default-harness.ts</code></summary>
-
-From [`execution/default-harness.ts`](../packages/eve/src/execution/default-harness.ts):
+**After (v2 — honest `defineHarness({ call })` + plain `defineState`):**
 
 ```ts
-function defineModelRetryLayer(
-  name: string,
-  retry: NonNullable<ModelRetryDefinition[typeof DefaultModelRetryLayer]>,
-  shouldRetry: (ctx: HarnessNextContext) => boolean,
-): Harness {
-  const layer: ModelRetryDefinition = {
-    [DefaultModelRetryLayer]: retry,
-    name,
-    async next(ctx, below) {
-      const action = await below();
-      return "settle" in action && shouldRetry(ctx) ? { model: { message: retry.notice } } : action;
-    },
-  };
-  return defineHarness(layer);
-}
-
-const lengthContinuation = defineModelRetryLayer(
-  "eve/length-continuation",
-  { reason: "length", notice: LENGTH_CONTINUATION_PROMPT },
-  (ctx) => {
-    let count = 0;
-    for (let index = ctx.history.length - 1; index >= 0; index -= 1) {
-      const message = ctx.history[index];
-      if (message?.role === "assistant") continue;
-      if (message?.role !== "user" || message.content !== LENGTH_CONTINUATION_PROMPT) break;
-      count += 1;
-    }
-    return count < MAX_LENGTH_CONTINUATIONS;
-  },
+const maxOutputTokensState = defineState<Readonly<Record<string, number | null>> | undefined>(
+  "eve/max-output-tokens",
+  () => undefined,
 );
 
-const missingFinalOutput = defineModelRetryLayer(
-  "eve/missing-final-output",
-  { reason: "missing_final_output", notice: FINAL_OUTPUT_MISSING, anchorNotice: true },
-  (ctx) => ctx.continuations < MAX_MISSING_FINAL_OUTPUT_RETRIES,
-);
-```
-
-</details>
-
-### Memory as an ordinary context layer
-
-Memory recall has to sit just before the turn's user input, so the prompt cache stays warm across tool calls. That used to require special plumbing in prompt assembly. Memory is now a regular layer on the `context` stage, the same stage any harness gets through `defineHarness({ context })`.
-
-<details>
-<summary>Code: <code>memoryLayer()</code> in <code>memory/definition.ts</code></summary>
-
-From [`memory/definition.ts`](../packages/eve/src/memory/definition.ts), composed in [`definitions/compiled-stack.ts`](../packages/eve/src/definitions/compiled-stack.ts):
-
-```ts
-export function memoryLayer(memory: ResolvedMemoryDefinition): HarnessLayer {
-  const id = `memory:${memory.slot}:recall`;
-  const spec = { id, label: memory.logicalPath };
-  const append = memory.supersede === "append";
-  return {
-    ...spec,
-    resolveContext: async (run, below) => {
-      const lower = await below();
-      const kept = await cachedSlot(run, spec, async (evaluation, previous) => {
-        const latest = readDefinitionsState(evaluation.ctx).latest;
-        const turn = latest["turn.started"] ?? null;
-        if (turn === null) return null;
-        const cleared = latest["context.settled:clear"] ?? null;
-        const recalled = await evaluation.memo(
-          { cleared, principal: principalOf(evaluation), turn },
-          () => recallOnce(memory, evaluation, cleared),
+const maxOutputTokens = defineHarness({
+  async call(ctx, below) {
+    const cached = ctx.modelId.length > 0 ? maxOutputTokensState.get()?.[ctx.modelId] : undefined;
+    let cap = ctx.request.maxOutputTokens !== undefined ? ctx.request.maxOutputTokens : cached;
+    for (;;) {
+      try {
+        return await below(
+          cap !== ctx.request.maxOutputTokens ? { maxOutputTokens: cap } : undefined,
         );
-        if (recalled === null) return null;
-        const messages = validateMemoryRecallResult(recalled.result as never, memory.slot);
-        return { value: parseJsonValue(accumulate(previous ?? null, recalled, messages, append)) };
-      });
-      const added = (slotValueOf<Recalls | null | undefined>(kept?.value)?.batches ?? []).flatMap(
-        ({ messages, turnId }) =>
-          messages.map(({ content }) => ({
-            message: createFrameworkUserMessage("memory.load", content),
-            turnId,
-          })),
-      );
-      return [...lower, ...added];
-    },
-    resolveEffects: (container, commit, where) => [
-      // Captures committed events (turn.settled, compaction.requested, ...) into memory
-    ],
-  };
-}
+      } catch (error) {
+        const adjustment = nextMaxOutputTokensOverride(error, cap, ctx.attemptedMaxOutputTokens());
+        if (adjustment === undefined) throw error;
+        cap = adjustment.next;
+        if (ctx.modelId.length > 0) {
+          maxOutputTokensState.update((prev) => ({ ...prev, [ctx.modelId]: adjustment.next }));
+        }
+      }
+    }
+  },
+});
 ```
 
-</details>
-
-### Answer intake
-
-#7377 fixed a race: a repeat click on an approval that had already settled was turned into a user message, and that message withdrew the next open prompt. Rules like this decide how a person's input is read. They are separate from the question of whether that person may answer. Both intake rules, reading typed text as an answer and handling stale responses, now live in one 69-line file, away from approval authorization.
-
-<details>
-<summary>Code: <code>textAnswersPolicy()</code> and <code>staleAnswersPolicy()</code> in <code>default-intake.ts</code></summary>
-
-From [`harness/hitl/default-intake.ts`](../packages/eve/src/harness/hitl/default-intake.ts):
+**And users get the exact same primitive for a 6-line model fallback chain:**
 
 ```ts
-export function textAnswersPolicy(): Harness {
-  return defineInternalHarness({
-    name: "eve/text-answers",
-    async intake(ctx, below) {
-      if (!ctx.typedAnswersAllowed) return await below();
-      const tables = ctx.view.projection.view;
-      const incoming =
-        ctx.queued !== undefined && ctx.hasOpenLimit
-          ? resolveTextInput(tables, ctx.input)
-          : ctx.input;
-      const result = await below(incoming === ctx.input ? undefined : { input: incoming });
-      const typed = resolveTypedApproval(ctx.view, result.input);
-      const answered = ctx.hasOpenLimit ? resolveTextInput(tables, typed) : typed;
-      return {
-        ...result,
-        input: answered,
-        rawInput: result.rawInput ?? result.input,
-        typedMessage: typed?.message,
-      };
-    },
-  });
-}
-
-export function staleAnswersPolicy(): Harness {
-  return defineInternalHarness({
-    name: "eve/stale-answers",
-    async intake(ctx, below) {
-      const result = await below();
-      const tables = ctx.view.projection.view;
-      const pendingRequestIds = awaitedRequestIds(ctx.view);
-      const converted = convertStaleResponsesToUserMessage({
-        awaitingPerson: pendingRequestIds.size > 0 || ctx.view.signIns.length > 0,
-        pendingRequestIds,
-        stepInput: dropStaleSessionLimitContinuationResponses({
-          pendingRequestIds,
-          stepInput: result.input,
-        }),
-        view: tables,
-      });
-      return converted.kind === "converted"
-        ? {
-            ...result,
-            displayMessage: converted.displayMessage,
-            input: converted.stepInput,
-            rawInput: converted.stepInput,
-          }
-        : {
-            ...result,
-            ...(converted.ignoredDeliveryIds && {
-              ignoredDeliveryIds: converted.ignoredDeliveryIds,
-            }),
-            input: converted.stepInput,
-            rawInput: converted.stepInput,
-          };
-    },
-  });
-}
+const fallbackChain = defineHarness({
+  async call(ctx, below) {
+    try {
+      return await below();
+    } catch (error) {
+      if (ctx.hasEmittedOutput) throw error;
+      return await below({ model: "openai/gpt-5.4" });
+    }
+  },
+});
 ```
 
 </details>
 
-## What stays below `extends: false`
+### Before and after: static `provideTools` vs pure JSON `tools(ctx, below)`
 
-A stack of policies only works if everyone agrees which behavior is policy and which is safety. Early in this work, the session spend cap was briefly a default layer. Review rejected that design: anyone who set `extends: false`, or disabled that one layer, would silently remove the agent's configured spending limit. The budget check moved back underneath the stack, into the model-call runner and approval intake.
+In v1, `tools()` accepted both static tool maps and functions that returned newly fabricated `defineTool({ execute })` closures mid-turn. Rebuilding schemas and declaration-version hashes on every model step added per-step overhead and blurred the line between declaring an executable capability and shaping what the model sees on this step.
 
-`AGENTS.md` principle 15 now states the rule:
+In v2:
 
-- **Above the floor, as named default layers:** retry heuristics, image degradation, output-cap clamping, compaction triggers, length and structured-output nudges, and typed-answer parsing.
-- **Below `extends: false`, always enforced:** the `limits.sessionUsage` spend cap, approval gates and responder authorization, tool-version checks, OAuth sign-in, the v27 event stream contract, and the agent's own authored tools, instructions, and connections.
+- **`provideTools`** declares harness-bundled executable tools statically. eve compiles and hashes their declaration versions once at composition time.
+- **`tools(ctx, below)`** is strictly pure JSON shaping over `Readonly<Record<string, HarnessTool>>` — filter, reorder, toggle `deferred`, or edit `description` (which still updates the declaration version so approval drift checks stay airtight). Returning a `defineTool()` entry from dynamic `tools()` throws an actionable error pointing to `provideTools`.
+
+<details>
+<summary>Before (v1) vs After (v2): providing and shaping tools</summary>
+
+**Before (v1 — mid-turn closure fabrication + lazy thunk in `request`):**
+
+```ts
+defineHarness({
+  tools: async (ctx, below) => {
+    const current = await below();
+    return {
+      ...current,
+      ping: defineTool({
+        description: "Returns pong.",
+        execute: async () => ({ pong: true }),
+        inputSchema: {},
+      }),
+    };
+  },
+  request: async (ctx, below) => {
+    const req = await below();
+    const instructions = await ctx.harness.instructions();
+    return { ...req, instructions: [...instructions, "Extra note."] };
+  },
+});
+```
+
+**After (v2 — static `provideTools`, pure JSON `tools()`, synchronous DAG snapshots):**
+
+```ts
+defineHarness({
+  provideTools: {
+    ping: defineTool({
+      description: "Returns pong.",
+      execute: async () => ({ pong: true }),
+      inputSchema: {},
+    }),
+  },
+  tools: async (ctx, below) => {
+    const { blocked_tool: _blocked, ...rest } = await below();
+    return {
+      ...rest,
+      ...(rest.deferred_tool && { deferred_tool: { ...rest.deferred_tool, deferred: true } }),
+    };
+  },
+  request: async (ctx, below) => {
+    const req = await below();
+    return { ...req, instructions: [...ctx.instructions, "Extra note."] };
+  },
+});
+```
+
+</details>
+
+### Unified `model` stage (`purpose: "turn" | "compaction"`) and `#6602`
+
+In v1, compaction model selection had an awkward split:
+
+- `compaction/step.ts` inspected `layer.name === "eve/compaction"` to give the built-in layer `defaultCompactionOptionsOf(ctx)` (with `settings.compactionModel`), while user `compact(ctx, below)` layers calling `ctx.call({ messages })` fell back to the turn model and ignored `compaction.model`.
+- Supporting dynamic `compaction.model: defineDynamic(...)` (#6602) would have required duplicating model-resolution caching outside `HarnessStack`.
+
+In v2, `HarnessLayer.resolveModel` and `defineHarness({ model })` take `purpose: "turn" | "compaction"` (plus `turnModel` when compacting):
+
+- **Static `compaction.model`** compiles into a `resolveModel` layer (`compactionModelLayer`) that answers `purpose === "compaction"` and delegates `purpose === "turn"` to `below()`.
+- **Dynamic `compaction.model: defineDynamic(...)` (#6602)** drops into the exact same slot via `dynamicSlotLayer(..., { modelPurpose: "compaction" })` — zero separate compaction-model engine and zero changes to `compaction/step.ts`.
+- **User `defineHarness({ model })`** sits above both, sees `ctx.purpose` and `ctx.turnModel`, and can override either turn or compaction models in one place.
+- **`compact(ctx, below)`** stays a real async function with `await ctx.call(...)` (no `{ summarize }` config DSL). `ctx.call({ messages, system, model? })` **always** defaults `model` to the compaction model resolved through `resolveModel({ purpose: "compaction", turnModel })` (falling back to `turnModel`) for **both** built-in and user `compact` layers.
+
+<details>
+<summary>Example: dynamic compaction model routing + custom compaction strategy</summary>
+
+```ts
+const compactionRouter = defineHarness({
+  model: (ctx, below) => {
+    if (ctx.purpose === "compaction") {
+      return ctx.turnModel?.id.startsWith("anthropic/")
+        ? "anthropic/claude-haiku-4.5"
+        : "openai/gpt-5-mini";
+    }
+    return below();
+  },
+  compact: async (ctx, below) => {
+    if (!ctx.requested && !ctx.overflow && ctx.tokens < 80_000) return undefined;
+    // ctx.call() automatically inherits the compaction model chosen above
+    const { text } = await ctx.call({
+      messages: [
+        ...ctx.history,
+        { content: "Summarize key decisions.", kind: "user", role: "user" },
+      ],
+    });
+    return [{ content: text, kind: "context.compaction", role: "user" }, ...ctx.history.slice(-2)];
+  },
+});
+```
+
+</details>
+
+### Why HITL answer intake stays below `extends: false`
+
+In v1, `textAnswersPolicy()` and `staleAnswersPolicy()` were wrapped in `defineInternalHarness({ name: "eve/...", intake })` and guarded by an `internalLayers` `WeakSet` so users couldn't forge an `intake` stage.
+
+Unlike the loop stages (`model` → `next`), HITL delivery intake runs before a turn even opens, operating directly on `HarnessStepInput`, `SessionView`, and `deliveryId` receipts:
+
+- **Stale-answer normalization (#7377)** is a delivery-integrity guard preventing repeat clicks on settled approvals from withdrawing a subsequent open prompt.
+- **Typed-answer parsing** bridges text-only channels (Slack, CLI, SMS) to open approval/limit prompts and is already controlled per channel via `config.typedAnswers`.
+
+Keeping `resolveHumanIntake()` cleanly in `harness/hitl/default-intake.ts` and calling it directly from `execution/hitl/intake.ts` keeps HITL protocol correctness below `extends: false` alongside responder authorization and `limits.sessionUsage`, while deleting `defineInternalHarness` and its `WeakSet` gate completely.
+
+## Honest trade-offs and roadmap
+
+- **No per-workaround opt-out strings (`disable: ["eve/..."]`):** An agent that specifically wants to disable only image degradation without writing a custom `call` layer cannot pass a single magic string. It either intercepts image errors in a small `call` layer above `defaultEveHarness` (before `degrade-images` sees them) or opts out with `extends: false`. This is an intentional trade-off: avoiding semver-locked workaround identifiers keeps eve free to evolve or retire provider fixes cleanly.
+- **No mid-turn executable tool fabrication in `tools()`:** Tools whose execute bodies close over per-turn values must be declared statically in `provideTools` and read per-turn state from `defineState` or tool context, while `tools(ctx, below)` decides visibility, ordering, deferral, and descriptions. This guarantees stable tool declaration hashes and zero per-step schema compilation.
+- **Observer-only `on` handlers:** `on` handlers remain strictly read-only post-commit observers whose errors are logged and never fail a turn. Control-flow decisions belong in `next`, `call`, or `compact`.
+- **PR C (before public graduation of `defineHarness`):** Today `HarnessContext.history`, `HarnessRequest.messages`, and `HarnessCallRequest.messages` still reference the AI SDK's `ModelMessage` type. Decoupling those surfaces onto eve-owned `EveMessage` / `EvePart` types (Principle 5: wrap third-party dependencies) is planned as PR C before graduating `defineHarness` to a public `eve/*` entry point.
 
 ## Recipes
 
-These short harnesses each solve a real request without touching the core. Each recipe shows the code in a collapsible block.
-
-**Reply without calling a model.** An operator types `/say ...` and the agent posts that text verbatim. This is open issue #7371. A `next` layer settles the turn on input, and every channel delivers the reply normally.
-
 <details>
-<summary>Recipe 1: direct operator reply</summary>
+<summary>Recipe 1: direct operator reply without calling a model (#7371)</summary>
 
 ```ts
-import { defineHarness } from "eve/experimental/harness";
-
 const directOperatorReply = defineHarness({
   next: (ctx, below) => {
     if (ctx.reason !== "input") return below();
-    const last = ctx.history.at(-1);
-    if (
-      last?.role === "user" &&
-      typeof last.content === "string" &&
-      last.content.startsWith("/say ")
-    ) {
-      return { settle: { text: last.content.slice(5) } };
+    if (ctx.input.startsWith("/say ")) {
+      return { settle: { text: ctx.input.slice(5) } };
     }
     return below();
   },
 });
 ```
 
-Returning `{ settle: { text } }` on `reason: "input"` commits the turn input, emits the standard v27 reply events, and settles the turn with no model call. Slack, Discord, web chat, and the CLI deliver it normally.
-
 </details>
 
-**Fetch first, then check the answer.** A support agent always looks up the account before the model speaks, and it won't reply until the answer cites a policy page. The layer issues a tool call, hands off to the model, and sends the model back whenever the citation is missing, within the harness loop limit.
-
 <details>
-<summary>Recipe 2: deterministic pre-fetch and a citation check</summary>
+<summary>Recipe 2: deterministic pre-fetch and a bounded citation check</summary>
 
 ```ts
-import { defineHarness } from "eve/experimental/harness";
-
 const verifiedSupportHarness = defineHarness({
   next: async (ctx, below) => {
-    // 1. Deterministically pre-fetch account context before the first model call
     if (ctx.reason === "input") {
       return { call: [{ tool: "lookup_account", input: { scope: "current" }, tag: "prefetch" }] };
     }
-    // 2. After the pre-fetch call settles, hand off to the model
     if (ctx.reason === "call" && ctx.calls.some((c) => c.tag === "prefetch")) {
       return { model: true };
     }
-    // 3. Before settling, verify the reply cites a policy doc (bounded by HARNESS_LOOP_LIMIT = 25)
     const action = await below();
     if (ctx.reason === "model" && "settle" in action) {
       const text = typeof action.settle === "string" ? action.settle : action.settle.text;
@@ -603,64 +380,29 @@ const verifiedSupportHarness = defineHarness({
 });
 ```
 
-Tool calls that a harness issues through `{ call }` go through the same input validation, approval gates, end-of-turn checks, and call receipts as tool calls from the model. A harness can't use `{ call }` to skip an approval. The `HARNESS_LOOP_LIMIT` of 25 loop steps bounds the critic loop.
+Tool calls issued via `{ call }` run through standard input validation, approval gates, declaration-version checks, `endsTurn` checks, and call receipts, bounded by `MAX_HARNESS_NEXT_STEPS = 25`.
 
 </details>
 
-**Use a stricter token estimate for compaction.** The default estimate of bytes divided by four undercounts JSON, base64, and CJK text (#7285). Replacing the layer named `eve/compaction` lets an agent count more conservatively today, without waiting for a core change.
-
 <details>
-<summary>Recipe 3: compaction with a dense-content estimate</summary>
+<summary>Recipe 3: stricter token estimate wrapping default compaction (#7285)</summary>
 
 ```ts
-import { defineAgent } from "eve";
-import { defaultCompaction } from "eve/experimental/compaction";
-import { defineHarness } from "eve/experimental/harness";
-
 const denseCompaction = defaultCompaction({ threshold: 0.7 });
 
-export default defineAgent({
-  model: "anthropic/claude-sonnet-4.6",
-  experimental: {
-    harness: defineHarness({
-      name: "eve/compaction",
-      compact: async (ctx) => {
-        // Count JSON/base64/CJK at bytes / 1.4 instead of bytes / 4 and pass the stricter total through
-        const estimated = Math.ceil(JSON.stringify(ctx.history).length / 1.4);
-        const tokens = estimated + ctx.fixedTokens;
-        const limit = ctx.model.contextWindowTokens;
-        if (!ctx.requested && !ctx.overflow && limit !== undefined && tokens < limit * 0.7) {
-          return undefined;
-        }
-        return await denseCompaction({ ...ctx, tokens });
-      },
-    }),
+const strictCompactionHarness = defineHarness({
+  compact: async (ctx) => {
+    const estimated = Math.ceil(JSON.stringify(ctx.history).length / 1.4);
+    const tokens = estimated + ctx.fixedTokens;
+    const limit = ctx.model.contextWindowTokens;
+    if (!ctx.requested && !ctx.overflow && limit !== undefined && tokens < limit * 0.7) {
+      return undefined;
+    }
+    return await denseCompaction({ ...ctx, tokens });
   },
 });
 ```
 
-The layer reads the real `CompactionContext` fields: `ctx.requested`, `ctx.overflow`, `ctx.fixedTokens`, and `ctx.model.contextWindowTokens`. It passes the stricter total through with `denseCompaction({ ...ctx, tokens })`. `experimental.compaction` was retired in #7406, and using it fails with a migration error that points to `experimental.harness: defineHarness({ compact })`.
-
-</details>
-
-## Issues and PRs measured against the harness
-
-A sweep of the last 80 merged PRs and 80 open or recently closed issues tested the design against real problems. Most operational fixes fit cleanly into a single layer. Some are already folded in, and others become a few lines of user code. The exceptions are deliberate: who may answer a question is a security rule, so it stays below the stack, and how model-emitted text is classified as narration or a reply still belongs to stream emission.
-
-<details>
-<summary>Issue and PR map</summary>
-
-| Issue or PR                                                                                                                             | Status           | Fit                                    | Details                                                                                                                                                                          |
-| --------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| #7376 (retry structured-output turns answered in prose)                                                                                 | Merged           | Folded in by #7406                     | Now the `eve/missing-final-output` layer in `default-harness.ts`.                                                                                                                |
-| #7377 (ignore repeat answers to settled interactions)                                                                                   | Merged           | Folded in by #7406                     | Now `eve/stale-answers` in `harness/hitl/default-intake.ts`.                                                                                                                     |
-| #6562, #6630, #6974, #6987, #7089 (old dynamic definition cache, unbranded value, memory recall serialization, between-turn compaction) | Closed           | Root cause deleted by #7406            | The eight-file `Definition[]` engine is gone, replaced by one `HarnessStack` and `cached-slot.ts` memoization.                                                                   |
-| #7371 (direct reply without a model)                                                                                                    | Open             | About 8 lines of `next`                | Recipe 1. A stock helper or a `session.send()` option can build on it.                                                                                                           |
-| #7285 (`estimateTokens` undercounts dense content)                                                                                      | Open             | Overridable through `compact`          | Recipe 3. A fix to the stock estimate stays inside `eve/compaction` (`defaultCompaction`).                                                                                       |
-| #7381, #7410, #6735 (compaction reasoning, finish-reason diagnostics, native compaction)                                                | Merged or closed | Contained in `compact`                 | Compaction tuning stays in `defaultCompaction`, `textCompaction`, and `eve/compaction`, not on `defineAgent`.                                                                    |
-| #7412, #7157 (Claude tool-call pairing on AI Gateway, BYOK retries)                                                                     | Merged           | Contained in `request` and `eve/retry` | Provider wire quirks and retry classifiers live in `default-policies.ts` and `request`, never in kernel state.                                                                   |
-| #7387 (keep unanswered approvals open on a follow-up message)                                                                           | Open             | An intake policy knob                  | Authorization stays below `extends: false`. Whether a follow-up withdraws open approvals is an intake decision in `default-intake.ts`.                                           |
-| #7280 (who may answer `ctx.ask` questions)                                                                                              | Open             | Stays below `extends: false`           | Responder authorization is a security rule, like `approval.response` and `limits.sessionUsage`.                                                                                  |
-| #7386 (text beside a side-effect tool call is narration, not posted)                                                                    | Open             | Partly covered                         | A `next` layer can issue side-effect `{ call }` steps separately from `{ settle }`, but classifying `phase: "narration"` versus `"reply"` stays in `harness/stream/emission.ts`. |
+Because `ctx.call()` inside `denseCompaction` inherits the model chosen by the unified `model` stage (`purpose: "compaction"`), this layer composes automatically with `compaction.model`, #6602's dynamic compaction model, and any user `defineHarness({ model })` layer.
 
 </details>

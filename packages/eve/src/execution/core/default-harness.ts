@@ -1,12 +1,13 @@
+import { contextStorage } from "#context/container.js";
 import {
   DefaultModelRetryLayer,
   type ModelRetryDefinition,
 } from "#execution/core/default-model-retry-layer.js";
+import { agentSettings } from "#execution/core/effective-agent-config.js";
 import { defaultRecoveryLayers } from "#execution/model-port/default-policies.js";
 import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
 import { staleAnswersPolicy, textAnswersPolicy } from "#harness/hitl/index.js";
 import { defaultCompaction } from "#execution/compaction/strategies/default.js";
-import { defaultCompactionOptionsOf } from "#shared/compaction-strategy.js";
 import {
   defineHarness,
   type Harness,
@@ -15,7 +16,12 @@ import {
 
 const compactionPolicy = defineHarness({
   name: "eve/compaction",
-  compact: (ctx) => defaultCompaction(defaultCompactionOptionsOf(ctx))(ctx),
+  compact: (ctx) => {
+    const store = contextStorage.getStore();
+    const threshold =
+      store === undefined ? undefined : agentSettings({ ctx: store }).thresholdPercent;
+    return defaultCompaction(threshold === undefined ? undefined : { threshold })(ctx);
+  },
 });
 
 const MAX_LENGTH_CONTINUATIONS = 3;

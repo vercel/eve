@@ -166,11 +166,17 @@ export type Effect = {
   readonly run: () => Promise<void>;
   readonly blocking?: true;
 };
+export type ModelRequestWhere = {
+  readonly purpose: "turn" | "compaction";
+  readonly turnLiveModel?: LanguageModel;
+  readonly turnModel?: RuntimeModelReference;
+};
 export type StepWhere = {
   readonly step?: StepInfo;
   readonly call?: CallInput;
   readonly commit?: CommitInput;
   readonly history?: readonly ModelMessage[];
+  readonly model?: ModelRequestWhere;
   readonly signal?: AbortSignal;
 };
 export type HarnessStepDraft = {
@@ -712,7 +718,9 @@ export async function chooseModel(
       ),
     () => undefined,
   );
-  if (choice !== undefined) ctx.set(ChosenModelKey, { reference: choice.reference });
+  if (choice !== undefined && (input.where.model?.purpose ?? "turn") === "turn") {
+    ctx.set(ChosenModelKey, { reference: choice.reference });
+  }
   return choice;
 }
 
@@ -1010,52 +1018,68 @@ async function layerModel(
   below: () => Promise<ModelChoice | undefined>,
   resolveModel: ResolveHarnessModel,
 ): Promise<ModelChoice | undefined> {
+  const purpose = run.where.model?.purpose ?? "turn";
+  const turnLiveModel = run.where.model?.turnLiveModel;
+  const turnModel = run.where.model?.turnModel;
   const loadBelow = once(below);
   const sessionId = run.container.get(SessionIdKey);
   if (sessionId === undefined) return await loadBelow();
-  const cache = run.container.get(ModelCacheKey) ?? {};
-  const existing = cache[id];
-  if (run.mode === "read") {
+  const cache = purpose === "turn" ? (run.container.get(ModelCacheKey) ?? {}) : undefined;
+  const existing = cache?.[id];
+  if (purpose === "turn" && run.mode === "read") {
     if (existing?.reference == null) return await loadBelow();
     if (existing.live !== true) return { reference: existing.reference };
-    const entries = liveModels.get(sessionId);
+    const entries = liveModels.get(sessionId!);
     const live = entries?.get(id);
     if (entries !== undefined && live !== undefined) {
-      touchLiveSession(liveModels, sessionId, entries);
+      touchLiveSession(liveModels, sessionId!, entries);
       return live;
     }
   }
   try {
     let under: ModelChoice | undefined;
     let called = false;
+    const fallback: ModelChoice | undefined =
+      purpose === "compaction" && turnModel !== undefined
+        ? { ...(turnLiveModel !== undefined && { model: turnLiveModel }), reference: turnModel }
+        : undefined;
     const belowResult = once(
-      async () => ((called = true), modelResultOf((under = await loadBelow()))),
+      async () => ((called = true), modelResultOf((under = await loadBelow()) ?? fallback)),
     );
-    const { harness: _h, ...modelCtx } = ctxFor(run);
-    const chosen = await model(modelCtx, belowResult);
+    const { harness: _h, ...baseCtx } = ctxFor(run);
+    const chosen = await model(
+      { ...baseCtx, purpose, ...(turnModel !== undefined && { turnModel }) },
+      belowResult,
+    );
     let choice: ModelChoice | undefined;
     let live: ModelChoice | undefined;
+    const effective = under ?? fallback;
     if (chosen !== undefined && !(called && chosen === (await belowResult()))) {
       ({ choice, live } =
         called &&
-        under !== undefined &&
+        effective !== undefined &&
         isSelection(chosen) &&
-        chosen.model === (under.model ?? under.reference.id)
-          ? { choice: mergeModelOptions(under, chosen), live: mergeModelOptions(under, chosen) }
+        chosen.model === (effective.model ?? effective.reference.id)
+          ? {
+              choice: mergeModelOptions(effective, chosen),
+              live: mergeModelOptions(effective, chosen),
+            }
           : await resolveModel(chosen));
     }
-    (run.container as ContextContainer).set(ModelCacheKey, {
-      ...run.container.get(ModelCacheKey),
-      [id]: {
-        ...(live !== undefined && { live: true as const }),
-        reference: choice?.reference ?? null,
-      },
-    });
-    if (live === undefined) liveModels.get(sessionId)?.delete(id);
-    else {
-      const entries = liveModels.get(sessionId) ?? new Map<string, ModelChoice>();
-      touchLiveSession(liveModels, sessionId, entries);
-      entries.set(id, live);
+    if (purpose === "turn") {
+      (run.container as ContextContainer).set(ModelCacheKey, {
+        ...run.container.get(ModelCacheKey),
+        [id]: {
+          ...(live !== undefined && { live: true as const }),
+          reference: choice?.reference ?? null,
+        },
+      });
+      if (live === undefined) liveModels.get(sessionId!)?.delete(id);
+      else {
+        const entries = liveModels.get(sessionId!) ?? new Map<string, ModelChoice>();
+        touchLiveSession(liveModels, sessionId!, entries);
+        entries.set(id, live);
+      }
     }
     return choice ?? (await loadBelow());
   } catch (error) {

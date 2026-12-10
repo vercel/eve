@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { SessionIdKey } from "#context/keys.js";
 import { createCoreAgent, defineTool } from "#embed/core-agent.js";
 import { createTestKernel } from "#testing/kernel.js";
 import { foldingHandler } from "#testing/session-machine.js";
@@ -186,4 +187,138 @@ it("sends compacted history on overflow even when call middleware copied the ori
   expect(retried).toContain("Keep only the relevant contract details.");
   expect(retried).toContain("Is the report done yet?");
   expect(retried).not.toContain("Review Alice's contract.");
+});
+
+describe("unified model stage with purpose: compaction", () => {
+  it("routes user compact(ctx, below) ctx.call() through defineHarness({ model }) for purpose: compaction without overwriting the turn model", async () => {
+    const turnBodies: ResponsesBody[] = [];
+    const compactionBodies: ResponsesBody[] = [];
+    const turnModel = openaiWithFetch(turnBodies, () => textReply("Turn answer."));
+    const compactionModel = openaiWithFetch(compactionBodies, () =>
+      textReply("Compaction harness summary."),
+    );
+    const seenPurposes: { readonly purpose: string; readonly turnModelId?: string }[] = [];
+    const { agent, tools, modelReference } = createCoreAgent({
+      harness: defineHarness({
+        compact: SUMMARIZE,
+        model: async (ctx, below) => {
+          seenPurposes.push({ purpose: ctx.purpose, turnModelId: ctx.turnModel?.id });
+          if (ctx.purpose === "compaction") return "anthropic/claude-haiku-4.5";
+          return await below();
+        },
+      }),
+      instructions: "You help Alice.",
+      model: "openai/gpt-5",
+    });
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "send-test");
+    ctx.set(SessionAgentKey, agent);
+    const kernel = createTestKernel({
+      agent: { model: modelReference },
+      handleEvent: foldingHandler(),
+      resolveModel: async (reference) =>
+        reference.id === "anthropic/claude-haiku-4.5" ? compactionModel : turnModel,
+      tools,
+    });
+
+    const session = await contextStorage.run(ctx, () =>
+      turn(kernel, fresh(), "Which sources back the claim?"),
+    );
+
+    expect(compactionBodies).toHaveLength(1);
+    expect(turnBodies).toHaveLength(1);
+    expect(seenPurposes).toContainEqual({ purpose: "compaction", turnModelId: "openai/gpt-5" });
+    expect(JSON.stringify(session.history)).toContain("Compaction harness summary.");
+    expect(JSON.stringify(session.history.at(-1))).toContain("Turn answer.");
+  });
+
+  it("does not invoke defineHarness({ model }) for purpose: compaction on normal non-compacting turns", async () => {
+    const turnBodies: ResponsesBody[] = [];
+    const turnModel = openaiWithFetch(turnBodies, () => textReply("Turn answer."));
+    const seenPurposes: string[] = [];
+    const { agent, tools, modelReference } = createCoreAgent({
+      harness: defineHarness({
+        model: async (ctx, below) => {
+          seenPurposes.push(ctx.purpose);
+          if (ctx.purpose === "compaction") {
+            throw new Error("Compaction model selector should not run below threshold.");
+          }
+          return await below();
+        },
+      }),
+      instructions: "You help Alice.",
+      model: "openai/gpt-5",
+      modelContextWindowTokens: 200_000,
+    });
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "lazy-compaction-model");
+    ctx.set(SessionAgentKey, agent);
+    const kernel = createTestKernel({
+      agent: { model: modelReference },
+      handleEvent: foldingHandler(),
+      resolveModel: async () => turnModel,
+      tools,
+    });
+
+    const session = await contextStorage.run(ctx, () =>
+      turn(
+        kernel,
+        {
+          compaction: {},
+          continuationToken: "http:lazy",
+          history: [],
+          sessionId: "lazy-compaction-model",
+        },
+        "Hello.",
+      ),
+    );
+
+    expect(turnBodies).toHaveLength(1);
+    expect(seenPurposes).not.toContain("compaction");
+    expect(JSON.stringify(session.history.at(-1))).toContain("Turn answer.");
+  });
+
+  it("reuses the live turn provider when compaction model middleware adds options to below()", async () => {
+    const turnBodies: ResponsesBody[] = [];
+    const turnModel = openaiWithFetch(turnBodies, () => textReply("Summary from live turn model."));
+    let resolvedIds = 0;
+    const { agent, tools, modelReference } = createCoreAgent({
+      harness: defineHarness({
+        compact: SUMMARIZE,
+        model: async (ctx, below) => {
+          const base = await below();
+          if (ctx.purpose === "compaction" && base !== undefined) {
+            return {
+              model: (typeof base === "object" && "model" in base ? base.model : base) as never,
+              modelOptions: { providerOptions: { openai: { user: "compaction-tag" } } },
+            };
+          }
+          return base;
+        },
+      }),
+      instructions: "You help Alice.",
+      model: turnModel,
+    });
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "live-compaction-options");
+    ctx.set(SessionAgentKey, agent);
+    const kernel = createTestKernel({
+      agent: { model: modelReference },
+      handleEvent: foldingHandler(),
+      resolveModel: async () => {
+        resolvedIds += 1;
+        throw new Error("Should not re-resolve live turn model by ID.");
+      },
+      tools,
+    });
+
+    const session = await contextStorage.run(ctx, () =>
+      turn(kernel, fresh(), "Which sources back the claim?"),
+    );
+
+    expect(resolvedIds).toBe(0);
+    expect(turnBodies).toHaveLength(2);
+    expect(turnBodies[0]).toMatchObject({ user: "compaction-tag" });
+    expect(JSON.stringify(session.history)).toContain("Summary from live turn model.");
+  });
 });
