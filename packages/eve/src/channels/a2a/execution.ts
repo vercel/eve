@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
-import { isAnonymousPrincipal } from "#channel/principal-identity.js";
-import { answerFromText } from "#channel/resolve-text.js";
+import { isAnonymousPrincipal } from "#shared/principal-identity.js";
+import { answerFromText } from "#shared/resolve-text.js";
 import type { ChannelResolveSession } from "#channel/channel-operations.js";
 import type { AttachSessionFn } from "#channel/routes.js";
 import type { Session } from "#channel/session.js";

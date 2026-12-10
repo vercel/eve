@@ -23,7 +23,7 @@ const BUILD_CODE_FILES = [
   "internal/application/package.js",
   "shared/package-name.js",
   "runtime/subagents/workflow-reference.js",
-  "tools/workflow-entry-point.js",
+  "execution/core/workflow-entry-point.js",
 ];
 
 const buildCodeHashes = new Map<string, Promise<Record<string, string>>>();

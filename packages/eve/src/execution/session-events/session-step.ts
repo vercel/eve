@@ -1,6 +1,6 @@
 import { isRetriedStep } from "#execution/hosts.js";
 import { type ContextContainer } from "#context/container.js";
-import { withContextScope } from "#context/run-step.js";
+import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
 import {
   createDurableSessionState,

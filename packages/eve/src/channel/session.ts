@@ -1,5 +1,5 @@
 import type { RemoteChildBinding } from "#execution/child-binding.js";
-import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
+import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import type { SessionReader } from "#shared/session.js";
 import type { Delivery } from "#shared/delivery.js";
 import { commandDelivery } from "#channel/delivery.js";
@@ -43,7 +43,7 @@ import {
 import { type Answer, type StrictAnswers, parseAnswers } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
-import { toChannelLocalContinuationToken } from "#shared/continuation-token.js";
+import { toChannelLocalContinuationToken } from "#channel/continuation-token.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 
 /** Immutable-ID handle for one exact durable session. */

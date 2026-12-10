@@ -8,7 +8,7 @@ import type { TurnMode } from "#protocol/turn-mode.js";
 export type { TurnMode };
 import type { Answer } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
-import type { ToolStub } from "#tool-stubs/types.js";
+import type { ToolStub } from "#shared/tool-stubs.js";
 export type { HealthResult } from "#client/health-types.js";
 
 export type {

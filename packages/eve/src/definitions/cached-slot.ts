@@ -4,7 +4,7 @@ import { sandboxOf } from "#context/build-callback-context.js";
 import type { AlsContext, ContextContainer } from "#context/container.js";
 import { ContextKey, type ContextReader } from "#context/key.js";
 import { HistoryStateKey, SessionIdKey } from "#context/keys.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import type { CatalogSkill } from "#execution/catalog/skills.js";
 import type { WrittenEvent } from "#execution/publish-session-events.js";

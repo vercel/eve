@@ -1,7 +1,7 @@
 import { assertNotConnectionOwned } from "#shared/connection-ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
 import { CONNECTION_SLUG_PATTERN } from "#discover/grammar.js";
 import { readStampedConnectionProtocol } from "#definitions/authoring/connections/protocol.js";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";

@@ -16,17 +16,13 @@ import {
 } from "#shared/public-route-prefix.js";
 import { resolveVercelProjectIdFromEnvironment } from "#shared/vercel-project.js";
 import type { ToolDefinition } from "#tools/definition.js";
-import type {
-  MemoryRecallResult,
-  MemoryScope,
-  MemoryScopeResolverResult,
-} from "#shared/memory-types.js";
+import type { MemoryRecallResult, MemoryScope, MemoryScopeResolverResult } from "#memory/types.js";
 export type {
   MemoryRecallMessage,
   MemoryRecallResult,
   MemoryScope,
   MemoryScopeResolverResult,
-} from "#shared/memory-types.js";
+} from "#memory/types.js";
 
 /**
  * What a namespace function receives: the application root, the agent or subagent, and the slot

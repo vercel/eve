@@ -25,8 +25,8 @@ import { schemaViolation } from "#protocol/session-events/schemas.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 const answerTexts = vi.hoisted((): string[] => []);
-vi.mock("#channel/resolve-text.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("#channel/resolve-text.js")>();
+vi.mock("#shared/resolve-text.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("#shared/resolve-text.js")>();
   return {
     ...original,
     answerFromText: (...args: Parameters<typeof original.answerFromText>) => {

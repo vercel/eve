@@ -1,5 +1,5 @@
 // @linux-only: session reset semantics on Workflow
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";

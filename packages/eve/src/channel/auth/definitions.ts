@@ -1,6 +1,6 @@
 import { decodeJwt } from "#compiled/jose/index.js";
 
-import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#channel/principal-identity.js";
+import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#shared/principal-identity.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import {
   isEveDevEnvironment,

@@ -1,6 +1,6 @@
 import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
 
-import type { ChannelInstrumentationProjection } from "#channel/instrumentation.js";
+import type { ChannelInstrumentationProjection } from "#shared/channel-context.js";
 import type {
   ChannelDeliveryMetadata,
   SessionAuthContext,
@@ -16,7 +16,7 @@ import type { StubScope } from "#shared/tool-stubs.js";
 import {
   SESSION_INBOX_CONTEXT_KEY,
   type SessionInboxAddress,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 import {
   EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME,
   SESSION_CALLBACK_CONTEXT_KEY_NAME,
@@ -37,6 +37,7 @@ import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { RuntimeModel } from "#internal/runtime-model.js";
 import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 
 export type {
   SessionAuthContext,
@@ -193,3 +194,5 @@ export const DynamicSkillSandboxKey = new ContextKey<Readonly<Record<string, str
 export const PendingDataPublicationsKey = new ContextKey<
   { readonly data: DataEmittedData; readonly scope?: Scope }[]
 >("eve.pendingDataPublications");
+
+export const ConnectionRegistryKey = new ContextKey<ConnectionRegistry>("eve.connectionRegistry");

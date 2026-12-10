@@ -2,7 +2,7 @@ import { createHook, getWorkflowMetadata, type Hook } from "#compiled/@workflow/
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
   sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 import type { SessionInboxPayload, SessionInboxTransport } from "#execution/session-inbox/inbox.js";
 import {
   claimHookOwnership,

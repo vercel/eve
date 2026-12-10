@@ -10,7 +10,7 @@ import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workfl
 import { createTestRuntime } from "#testing/app-harness.js";
 import { withParkedStep } from "#testing/session-machine.js";
 import { mintClearance } from "#harness/clearance.js";
-import { admitWorkflowTask } from "#harness/workflow-admission.js";
+import { admitWorkflowTask } from "#execution/tasks/workflow-admission.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/action-types.js";
 import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";

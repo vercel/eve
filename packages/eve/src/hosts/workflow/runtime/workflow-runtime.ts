@@ -78,7 +78,7 @@ import {
   sessionCommandHookToken,
   sessionInboxHookToken,
   type SessionInboxAddress,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import {
   endStrandedSession,
@@ -99,7 +99,7 @@ import {
   resolveSessionInbox,
   resumeSessionInbox,
 } from "#hosts/workflow/session-inbox/resume.js";
-import { logicalSessionToken } from "#execution/session-inbox/address.js";
+import { logicalSessionToken } from "#shared/session-inbox-address.js";
 import {
   assertRunnableSessionInbox,
   assertRunnableSessionOwner,

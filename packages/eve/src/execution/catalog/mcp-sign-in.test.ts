@@ -10,11 +10,11 @@ import { evaluateApproval } from "#approval/evaluation.js";
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
 import { isAuthorizationSignal, PendingAuthorizationResultKey } from "#harness/authorization.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { McpConnectionClient } from "#connections/runtime/mcp-client.js";
-import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { type ConnectionClient, defineInteractiveAuthorization } from "#shared/connection-types.js";
 

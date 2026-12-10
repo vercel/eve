@@ -6,7 +6,7 @@ import type { McpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import type { McpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import { OpenApiConnectionClient } from "#connections/runtime/openapi-client.js";
 import type { ConnectionClient } from "#shared/connection-types.js";
-import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 
 export interface ConnectionClientSharing {
   readonly catalogCache?: McpToolCatalogCache;

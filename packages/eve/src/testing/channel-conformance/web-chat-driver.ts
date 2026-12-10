@@ -342,7 +342,7 @@ async function buildTemplate(): Promise<string> {
       alias: [
         { find: /^@\//u, replacement: `${appRoot}/` },
         { find: /^eve\/client$/u, replacement: join(EVE_SOURCE_ROOT, "client/index.ts") },
-        { find: /^eve\/react$/u, replacement: join(EVE_SOURCE_ROOT, "react/index.ts") },
+        { find: /^eve\/react$/u, replacement: join(EVE_SOURCE_ROOT, "public/react/index.ts") },
         { find: /^eve\/events$/u, replacement: join(EVE_SOURCE_ROOT, "public/events/index.ts") },
       ],
       conditions: [...defaultClientConditions, "eve-source"],

@@ -26,7 +26,7 @@ import {
   createMemoryScope,
   type NormalizedMemoryRecallMessage,
   validateMemoryRecallResult,
-} from "#shared/memory-state.js";
+} from "#memory/state.js";
 import {
   cachedSlot,
   committed,

@@ -1,3 +1,4 @@
+import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
 import type { SandboxDeleteOptions } from "#shared/sandbox-provider.js";
 
 /** Options for running a command in the sandbox's working directory. */
@@ -125,4 +126,11 @@ export type RuntimeSandboxSession<Session extends SandboxSession = SandboxSessio
   delete(options?: SandboxDeleteOptions): Promise<void>;
   /** Stops compute while retaining the durable session for a later reopen. */
   stop(): Promise<void>;
+};
+
+export type NetworkPolicySandboxSession = SandboxSession & {
+  setNetworkPolicy(
+    policy: SandboxNetworkPolicy,
+    options?: { readonly persist?: boolean },
+  ): Promise<void>;
 };

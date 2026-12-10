@@ -9,7 +9,7 @@ import { compileAgent } from "../../src/compiler/compile-agent.js";
 import {
   EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
   EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
-} from "../../src/compiler/extension-compatibility.js";
+} from "../../src/shared/extension-compatibility.js";
 import { loadAgent } from "../../src/embed/load-agent.js";
 import {
   buildExtensionPackage,

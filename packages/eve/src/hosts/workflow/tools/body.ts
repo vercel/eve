@@ -1,4 +1,4 @@
-import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
+import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 import { findStubTarget, stubCallId } from "#tool-stubs/target.js";
 import { toolStubOutput } from "#tool-stubs/output.js";
 import { callToolStub } from "#execution/tool-stub-host.js";

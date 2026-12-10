@@ -13,7 +13,7 @@ import type {
   VercelRouteConfig,
   VercelServiceConfig,
 } from "#framework/adapters/vercel/vercel-services-config.js";
-import { resolveInstalledEveVersion } from "#shared/resolve-eve-version.js";
+import { resolveInstalledEveVersion } from "#framework/adapters/vercel/resolve-eve-version.js";
 
 interface EveVercelServiceTarget {
   readonly agent: EveVercelAgentTarget;

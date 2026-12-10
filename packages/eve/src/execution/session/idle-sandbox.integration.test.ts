@@ -8,10 +8,7 @@ import { defineHook, type HookDefinition } from "#definitions/authoring/hook.js"
 import { defineDynamic } from "#dynamic/definition.js";
 import { createDurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { applyValueDelta } from "#execution/session/value-delta.js";
 import type { HarnessSession } from "#harness/types.js";
 import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";

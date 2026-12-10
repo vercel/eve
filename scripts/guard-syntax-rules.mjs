@@ -555,13 +555,13 @@ function checkRule45(file, allowlist, violations) {
 
 const TASK_TABLE_FILE_RE = /^packages\/eve\/src\/execution\/tasks\/table[\w-]*\.ts$/;
 const TASK_RENDER_FILE = "packages/eve/src/execution/tasks/render.ts";
-const RUNNING_WORK_FILE = "packages/eve/src/execution/running-work.ts";
+const RUNNING_WORK_FILE = "packages/eve/src/execution/core/running-work.ts";
 const CHECKPOINT_MIGRATIONS_FILE =
   "packages/eve/src/backcompat/checkpoints/checkpoint-migrations.ts";
 const RUNNING_WORK_ACCESS_FNS = new Set(["readRunningWork", "writeRunningWork"]);
 const RUNNING_WORK_OWNER_FILES = new Set([
   RUNNING_WORK_FILE,
-  "packages/eve/src/execution/tools/workflow/runs.ts",
+  "packages/eve/src/execution/core/workflow-tool-runs.ts",
 ]);
 const TASK_MODEL_MARKERS = ["<task_result", "[Tasks]", "Started task ", "Sent to task "];
 
@@ -590,7 +590,7 @@ function checkRule46(file, violations) {
           file,
           ast,
           node,
-          "names the session's record of running work outside execution/running-work.ts. Read and write it through its owners' helpers.",
+          "names the session's record of running work outside execution/core/running-work.ts. Read and write it through its owners' helpers.",
         );
       }
       if (checkMarkers) {
@@ -617,7 +617,7 @@ function checkRule46(file, violations) {
         file,
         ast,
         node,
-        "reads or writes the record of running work outside its owners. Use execution/tasks/table.ts for tasks and execution/tools/workflow/runs.ts for the runs a turn waits on.",
+        "reads or writes the record of running work outside its owners. Use execution/tasks/table.ts for tasks and execution/core/workflow-tool-runs.ts for the runs a turn waits on.",
       );
     }
   });
@@ -1233,7 +1233,7 @@ export function checkRule71(file, violations) {
   if (!file.posix.startsWith("packages/eve/src/kernel/") || file.posix.endsWith(".test.ts")) return;
   const ast = file.getAst();
   const msg =
-    "`packages/eve/src/kernel/` must remain pure and synchronous (no `async`, `await`, `Promise`, or `PromiseLike`). Return a decision and execute I/O in `execution/kernel-host.ts`.";
+    "`packages/eve/src/kernel/` must remain pure and synchronous (no `async`, `await`, `Promise`, or `PromiseLike`). Return a decision and execute I/O in `execution/core/kernel-host.ts`.";
   walkAst(ast, (node) => {
     if (ts.isAwaitExpression(node)) push(violations, 71, file, ast, node, msg);
     else if (ts.isForOfStatement(node) && node.awaitModifier !== undefined)
@@ -1339,7 +1339,7 @@ export function checkDomainImports(file, violations) {
           target.startsWith(`#${leaf}/`) &&
           ![`${leaf}/`, ...callers].some((prefix) => from.startsWith(prefix)),
       ) &&
-      !(from === "internal/git.ts" && EXTENSION_MOUNT_IMPORTS.has(target))
+      !(from === "public/internal/git.ts" && EXTENSION_MOUNT_IMPORTS.has(target))
     ) {
       rule = 78;
     }
@@ -1452,7 +1452,6 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     ],
     "execution/tasks/session.ts": ["tasks/steps.js"],
     "execution/tools/agent-router.ts": ["tools/agent-router-workflow.js"],
-    "execution/tools/workflow/step-execution.ts": ["tools/step-execution.js"],
     "framework/host-inventory.ts": ["flow-route.js"],
     "hosts/local/runs.ts": ["runtime/framework-workflow-bodies.js", "tools/run.js"],
     "hosts/local/runtime.ts": [
@@ -1476,6 +1475,7 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "internal/workflow-build/workflow-builders.ts": ["runtime/stable-workflow-names.js"],
     "internal/workflow-build/workflow-transformer.ts": ["runtime/workflow-registry.js"],
     "public/experimental/workflow/index.ts": ["rate-limit.js"],
+    "public/internal/workflow-step-execution.ts": ["tools/step-execution.js"],
     "public/workflow/api.ts": ["public-api.js"],
     "public/workflow/index.ts": ["public-sdk.js"],
     "runtime/channels/registry.ts": ["subagents/adapter.js"],
@@ -1535,7 +1535,7 @@ export function checkWorkflowBoundary(file, violations) {
 const CHANNEL_ADAPTER_IMPORTERS =
   /^(?:channels|public\/channels|public\/experimental\/channels|testing)\//;
 const BUILTIN_CHANNEL_IMPORT = /^(?:#(?:public\/)?channels\/|eve\/channels(?:\/|$))/;
-const CLIENT_FRAMEWORK_ENTRY = /^(react|vue|solid|svelte)\/index\.ts$/;
+const CLIENT_FRAMEWORK_ENTRY = /^public\/(react|vue|solid|svelte)\/index\.ts$/;
 const PUBLIC_CONTRACT_IMPORTERS =
   /^(?:public\/|testing\/|index\.ts$|tools\/provided\/|hosts\/workflow\/tools\/provided\/|hosts\/workflow\/subagents\/workflow\.ts$|sandbox\/providers\/|sandbox\/runtime\/bindings\/)/;
 

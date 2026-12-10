@@ -5,7 +5,7 @@ import {
   type CompileMetadata,
 } from "#shared/compile-artifact.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { formatValidationError } from "#runtime/validation.js";
+import { formatValidationError } from "#shared/validation.js";
 import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/bundled-artifacts.js";
 import { readBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 

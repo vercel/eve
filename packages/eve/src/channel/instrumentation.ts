@@ -8,14 +8,11 @@ import {
   resolveInstrumentationProjection,
 } from "#internal/instrumentation.js";
 import { createLogger } from "#context/logging.js";
+import type { ChannelInstrumentationProjection } from "#shared/channel-context.js";
+
+export type { ChannelInstrumentationProjection } from "#shared/channel-context.js";
 
 const log = createLogger("channel.instrumentation");
-
-export interface ChannelInstrumentationProjection {
-  readonly channelType?: string;
-  readonly kind: string;
-  readonly metadata: ChannelInstrumentationMetadata;
-}
 
 export function buildChannelInstrumentationProjection(input: {
   readonly adapter: ChannelAdapter;

@@ -2,7 +2,7 @@ import { workflowInboxTransport } from "#hosts/workflow/session-inbox/workflow-t
 import { createHook, getWorkflowMetadata } from "#compiled/@workflow/core/index.js";
 
 import { createSessionInbox, type SessionInboxPayload } from "#execution/session-inbox/inbox.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 
 export async function sessionCommandInboxWorkflow(input: {
   readonly sessionId?: string;

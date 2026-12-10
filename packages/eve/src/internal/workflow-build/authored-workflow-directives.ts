@@ -3,7 +3,7 @@ import {
   readWorkflowDirective,
 } from "#internal/workflow-build/workflow-directive-ast.js";
 import { parseWorkflowSourceAst } from "#internal/workflow-build/workflow-source-ast.js";
-import { WORKFLOW_TOOL_ENTRY_POINTS } from "#tools/workflow-entry-point.js";
+import { WORKFLOW_TOOL_ENTRY_POINTS } from "#execution/core/workflow-entry-point.js";
 
 function formatEntryPointMethods(): string {
   return new Intl.ListFormat("en", { type: "disjunction" }).format(

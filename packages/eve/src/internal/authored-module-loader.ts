@@ -320,7 +320,7 @@ export async function bundleAuthoredAgentEntryForGeneration(input: {
 }): Promise<AuthoredAgentEntryBundle> {
   const packageRoot = resolveAuthoredPackageRoot(input.hostMetadata.agentRoot);
   const programmaticLoaderImportSpecifier = resolvePackageSourceFilePath(
-    "src/internal/programmatic-source-loader.ts",
+    "src/public/internal/programmatic-source-loader.ts",
   );
   const externalDependencies = normalizeExternalDependencies(
     input.hostMetadata.externalDependencies,

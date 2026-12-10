@@ -1,10 +1,7 @@
 // @linux-only: sign-in signal forgery guard
 import { describe, expect, it } from "vitest";
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";

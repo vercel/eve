@@ -29,7 +29,7 @@ import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic } from "#definitions/authoring/connections/dynamic.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { loadContext } from "#context/container.js";
-import { ConnectionRegistryKey } from "#context/providers/connection.js";
+import { ConnectionRegistryKey } from "#execution/session/step-scope/providers/connection.js";
 
 let nextSession = 0;
 

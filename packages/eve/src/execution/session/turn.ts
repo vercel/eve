@@ -24,10 +24,7 @@ import {
   sessionTaskTable,
 } from "#execution/tasks/session.js";
 import { taskWaitResult } from "#execution/tasks/table.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import type { SessionInboxReader } from "#execution/session-inbox/inbox.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import {
@@ -60,9 +57,9 @@ import type { TurnControl } from "#execution/session/turn-control.js";
 import {
   findBlockingWorkflowToolRun,
   isInboxToolResultFromRecordedWorkflowToolRun,
-} from "#execution/tools/workflow/runs.js";
+} from "#execution/core/workflow-tool-runs.js";
 import { nextTaskHold } from "#kernel/session-state.js";
-import { resolveRuntimeActionResultsForCallIds } from "#runtime/actions/results.js";
+import { resolveRuntimeActionResultsForCallIds } from "#shared/action-results.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import { startTaskToolCallsStep } from "#hosts/workflow/session/task-tool-tracing-step.js";

@@ -7,10 +7,7 @@ import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { installWorkflowHost } from "#hosts/workflow/host/host.js";
-import {
-  scheduleCollectionTools,
-  scheduleScopesTools,
-} from "#context/schedule-collection-tools.js";
+import { scheduleCollectionTools, scheduleScopesTools } from "#schedules/tools/collection.js";
 import { agentContentsOf } from "#compiler/stack/compiled-agent.js";
 import { z } from "#compiled/zod/index.js";
 import {

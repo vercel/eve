@@ -12,7 +12,7 @@ import {
   type ToolModelOutputContext,
   type WarnOnceContext,
 } from "#tools/model-output.js";
-import { formatValidationError } from "#runtime/validation.js";
+import { formatValidationError } from "#shared/validation.js";
 import { withToolOutputSerializationError } from "#shared/tool-output-serialization.js";
 
 export type ToolModelOutputValue =

@@ -9,7 +9,7 @@ import type {
   ScheduleProvider,
   ScheduleRecord,
 } from "#schedules/subscription.js";
-import type { ScheduleProviderContext } from "#schedules/runtime/provider-types.js";
+import type { ScheduleProviderContext } from "#schedules/provider-types.js";
 import { parseScheduleLocalDateTime } from "#shared/schedule-timezone.js";
 
 /**

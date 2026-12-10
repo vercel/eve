@@ -1,7 +1,7 @@
 import { cp, mkdir, readdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
-import { EXTENSION_COMPATIBILITY_MANIFEST_FILENAME } from "#compiler/extension-compatibility.js";
+import { EXTENSION_COMPATIBILITY_MANIFEST_FILENAME } from "#shared/extension-compatibility.js";
 import {
   isAuthoredTestPath,
   SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS,

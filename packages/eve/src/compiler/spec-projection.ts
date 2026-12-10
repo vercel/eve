@@ -10,7 +10,7 @@ import type {
   AgentSpec,
 } from "#compiler/agent-graph/spec.js";
 import { projectDiscoverDiagnostic, type CompilerDiagnostic } from "#compiler/diagnostics.js";
-import { EXTENSION_COMPATIBILITY_MANIFEST_FILENAME } from "#compiler/extension-compatibility.js";
+import { EXTENSION_COMPATIBILITY_MANIFEST_FILENAME } from "#shared/extension-compatibility.js";
 import { createCompiledSubagentNodeId } from "#shared/host-metadata.js";
 import {
   projectResolvedExtensionMount,

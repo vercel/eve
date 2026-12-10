@@ -559,6 +559,12 @@
       ],
       "outputs": []
     },
+    "@eve/core#typecheck": {
+      "dependsOn": ["eve#build:compiled"],
+      "tags": ["ci"],
+      "inputs": ["$TURBO_DEFAULT$", "../../packages/eve/src/**", "../../packages/eve/package.json"],
+      "outputs": []
+    },
     "typecheck": {
       "dependsOn": ["^build"],
       "tags": ["ci"],

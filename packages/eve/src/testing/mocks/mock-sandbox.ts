@@ -6,7 +6,6 @@ import type {
   SandboxRemovePathOptions,
   SandboxReadTextFileOptions,
   SandboxRunOptions,
-  SandboxSession,
   SandboxSpawnOptions,
   SandboxWriteBinaryFileOptions,
   SandboxWriteFileOptions,
@@ -17,9 +16,9 @@ import { posix } from "node:path";
 
 import type { SandboxConnection } from "#sandbox/provider.js";
 import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
-type NetworkPolicySandboxSession = SandboxSession & {
+import type { NetworkPolicySandboxSession as BaseNetworkPolicySandboxSession } from "#shared/sandbox-session.js";
+type NetworkPolicySandboxSession = BaseNetworkPolicySandboxSession & {
   readonly name: string;
-  setNetworkPolicy(policy: SandboxNetworkPolicy): Promise<void>;
 };
 import type { SandboxAccess, SandboxState } from "#sandbox/state.js";
 import { bufferToStream, streamToBuffer } from "#sandbox/runtime/stream-utils.js";

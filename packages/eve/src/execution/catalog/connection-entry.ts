@@ -26,7 +26,7 @@ import { hasPendingAuthorizationResult } from "#execution/hitl/authorization-att
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
 import { withModelCall } from "#connections/runtime/identity-hold.js";
-import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import {
   connectionToolModelOutput,
   toConnectionToolResult,

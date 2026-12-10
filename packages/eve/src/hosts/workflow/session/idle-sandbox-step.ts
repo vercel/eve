@@ -1,5 +1,5 @@
 import { SandboxKey } from "#context/keys.js";
-import { withContextScope } from "#context/run-step.js";
+import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import { deserializeContext } from "#context/serialize.js";
 import {
   readDurableSession,

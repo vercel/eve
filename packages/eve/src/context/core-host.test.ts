@@ -9,7 +9,7 @@ import {
   resolvedCoreHost,
   withCoreHost,
 } from "#context/core-host.js";
-import { runCoreStep } from "#execution/core-step.js";
+import { runCoreStep } from "#execution/core/core-step.js";
 import type { HarnessSession } from "#harness/types.js";
 
 function textModel(reply: string) {
