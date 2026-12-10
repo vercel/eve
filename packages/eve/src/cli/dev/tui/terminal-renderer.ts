@@ -52,7 +52,6 @@ import {
   type PromptCommandSpec,
 } from "./prompt-commands.js";
 import {
-  enterBadge,
   flowMessageRows,
   renderAcknowledgeQuestion,
   renderSelectQuestion,
@@ -72,11 +71,9 @@ import type {
   SetupSelectRequest,
   SetupSelectResult,
 } from "./setup-flow.js";
-import type { PlannerNavigation, SelectNotice } from "#setup/prompter.js";
-import type { ProviderPickerChoice, ProviderPickerRequest } from "#setup/flows/provider.js";
+import type { SelectNotice } from "#setup/prompter.js";
 import {
   initialSelectState,
-  orderedSelection,
   reduceSelect,
   searchActionQuery,
   selectValueAtCursor,
@@ -102,11 +99,6 @@ import {
 } from "./blocks.js";
 import { DevRebuildLogCapture } from "./dev-rebuild-log.js";
 import { promptInputRows } from "./prompt-input.js";
-import {
-  initialProviderPickerState,
-  transitionProviderPicker,
-  type ProviderPickerEvent,
-} from "./provider-picker.js";
 import { buildAgentHeader } from "./agent-header.js";
 import { detectMarkdownRendering } from "./markdown.js";
 import {
@@ -219,7 +211,6 @@ type SetupFlowStatusState = { text: string; startedAtMs: number };
 
 type SetupFlowState = {
   title: string;
-  navigation?: PlannerNavigation;
   startedAtMs: number;
   lines: FlowPanelLine[];
   summary?: { headline: string; facts: readonly { label: string; value: string }[] };
@@ -390,11 +381,9 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #terminalBackground?: RgbColor;
   readonly setupFlow: SetupFlowRenderer = {
     begin: (title) => this.#beginSetupFlow(title),
-    setNavigation: (navigation) => this.#setSetupFlowNavigation(navigation),
     end: (options) => this.#endSetupFlow(options?.preserveDiagnostics ?? true),
     readSelect: (options) => this.#readSetupSelect(options),
     readEditableSelect: (options) => this.#readSetupEditableSelect(options),
-    readProviderPicker: (options) => this.#readProviderPicker(options),
     readText: (options) => this.#readSetupText(options),
     readAcknowledge: (options) => this.#readSetupAcknowledge(options),
     readChoice: (options) => this.#readSetupChoice(options),
@@ -402,8 +391,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
     renderLine: (text, tone) => this.#renderFlowLine(text, tone),
     replaceContent: (content) => this.#replaceFlowContent(content),
     renderOutput: (text) => this.#renderFlowOutput(text),
-    withInheritedStdio: (task) => this.#withInheritedStdio(task),
-    withExclusiveTerminal: (task) => this.#withInheritedStdio(task),
     waitForInterrupt: (options) => this.#waitForFlowInterrupt(options),
   };
 
@@ -1621,12 +1608,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#paint();
   }
 
-  #setSetupFlowNavigation(navigation: PlannerNavigation | undefined): void {
-    if (this.#setupFlow === undefined) return;
-    this.#setupFlow.navigation = navigation;
-    this.#paint();
-  }
-
   #endSetupFlow(preserveDiagnostics: boolean): void {
     this.#flowInterrupt = undefined;
     this.#disarmFlowIdleTrap();
@@ -1667,11 +1648,10 @@ export class TerminalRenderer implements AgentTUIRenderer {
     const searchableField = opts.kind === "search" && opts.layout === undefined;
     let selectOptions: readonly SetupPanelOption[] = opts.options;
 
-    const plannerNavigation = opts.navigation?.kind === "planner";
     const initial: Parameters<typeof initialSelectState>[0] = {
       options: selectOptions,
       searchAction,
-      submitRow: multiple && !plannerNavigation,
+      submitRow: multiple,
     };
     if ("initialValue" in opts && opts.initialValue !== undefined) {
       initial.defaultValue = opts.initialValue;
@@ -1694,7 +1674,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
         {
           options: selectOptions,
           searchAction,
-          submitRow: multiple && !plannerNavigation,
+          submitRow: multiple,
         },
       );
       this.#paint();
@@ -1718,7 +1698,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
           ...initialSelectState({
             options,
             searchAction,
-            submitRow: multiple && !plannerNavigation,
+            submitRow: multiple,
           }),
           filter,
         };
@@ -1771,33 +1751,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
           return;
         }
 
-        const plannerStep = opts.navigation?.kind === "planner" ? opts.navigation : undefined;
-        const plannerDirection =
-          key.type === "left" &&
-          (plannerStep?.activeStep ?? 0) > (plannerStep?.firstNavigableStep ?? 0)
-            ? "back"
-            : key.type === "right" &&
-                plannerStep !== undefined &&
-                plannerStep.activeStep >= (plannerStep.firstNavigableStep ?? 0) &&
-                plannerStep.activeStep < plannerStep.steps.length - 1
-              ? "forward"
-              : undefined;
-        if (plannerDirection !== undefined) {
-          close({
-            kind: "navigate",
-            direction: plannerDirection,
-            values: multiple ? orderedSelection(selectOptions, select.selected) : [],
-          });
-          return;
-        }
-
         const base = { key, options: selectOptions, searchAction, select };
         const result = multiple
           ? reduceSetupSelectInput({
               ...base,
               kind: opts.kind,
               required: opts.required,
-              plannerNavigation: plannerNavigation || undefined,
             })
           : reduceSetupSelectInput({ ...base, kind: opts.kind });
         switch (result.kind) {
@@ -2000,141 +1959,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
         if (edited !== undefined) applyEditor(edited);
       },
       () => this.#stopCaretBlink(),
-    );
-    return await question.promise;
-  }
-
-  async #readProviderPicker(
-    opts: ProviderPickerRequest,
-  ): Promise<ProviderPickerChoice | undefined> {
-    this.#killRing.clear();
-    const flow = this.#beginSetupQuestion(opts.message);
-    let interaction = initialProviderPickerState(opts.options, opts.initialValue);
-    let validation: AbortController | undefined;
-
-    const cursorBadge = (): string | undefined => {
-      if (interaction.phase.kind !== "inactive") return undefined;
-      const value = selectValueAtCursor([...opts.options], interaction.select.cursor);
-      const row = opts.options.find((option) => option.value === value);
-      if (row === undefined) return undefined;
-      return enterBadge(this.#theme, row.checked === true ? "change" : undefined);
-    };
-
-    flow.question = (width) => {
-      const badge = cursorBadge();
-      const panel: SetupSelectPanelState = {
-        kind: "inline-edit",
-        layout: "stacked",
-        message: "",
-        options: opts.options,
-        select: interaction.select,
-        edit: {
-          optionValue: "ai-gateway-key",
-          caretVisible: this.#caretVisible,
-          editor: { kind: "key", phase: interaction.phase },
-        },
-      };
-      if (badge !== undefined) panel.cursorBadge = badge;
-      return renderSelectQuestion(panel, this.#theme, width);
-    };
-
-    const syncCaret = () => {
-      if (interaction.phase.kind === "editing" || interaction.phase.kind === "invalid") {
-        this.#startCaretBlink();
-      } else {
-        this.#stopCaretBlink();
-      }
-    };
-    syncCaret();
-    this.#paint();
-
-    const question = this.#captureSetupQuestion<ProviderPickerChoice | undefined>(
-      (key, settle, reject) => {
-        const dispatch = (event: ProviderPickerEvent) => {
-          const transition = transitionProviderPicker(interaction, event, opts.options);
-          switch (transition.kind) {
-            case "ignore":
-              return;
-            case "clear":
-              validation?.abort();
-              validation = undefined;
-              interaction = transition.state;
-              syncCaret();
-              this.#paint();
-              return;
-            case "cancel":
-              settle(undefined);
-              return;
-            case "render":
-              interaction = transition.state;
-              syncCaret();
-              this.#paint();
-              return;
-            case "validate": {
-              interaction = transition.state;
-              syncCaret();
-              this.#paint();
-              const controller = new AbortController();
-              validation = controller;
-              let result: ReturnType<typeof opts.validateInlineKey>;
-              try {
-                result = opts.validateInlineKey(transition.key, controller.signal);
-              } catch (error) {
-                reject(error);
-                return;
-              }
-              void result.then(
-                (outcome) => {
-                  if (validation !== controller || controller.signal.aborted) return;
-                  validation = undefined;
-                  dispatch({ type: "validated", validation: outcome });
-                },
-                (error: unknown) => {
-                  if (validation !== controller || controller.signal.aborted) return;
-                  validation = undefined;
-                  reject(error);
-                },
-              );
-              return;
-            }
-            case "settle":
-              settle(transition.result);
-              return;
-          }
-        };
-
-        const intent = setupSelectionIntent(key, {
-          textNavigation: interaction.phase.kind === "inactive",
-        });
-        switch (intent?.kind) {
-          case "cancel":
-            dispatch({ type: "cancel" });
-            return;
-          case "move":
-            dispatch({ type: "move", direction: intent.direction });
-            return;
-          case "submit":
-            dispatch({ type: "submit" });
-            return;
-          case "repaint":
-            this.#paint();
-            return;
-          case undefined:
-            break;
-        }
-
-        if (interaction.phase.kind !== "editing" && interaction.phase.kind !== "invalid") return;
-        const edited = applyLineEditorKey(interaction.phase.editor, key);
-        if (edited !== undefined) {
-          this.#showCaret();
-          dispatch({ type: "edit", editor: edited });
-        }
-      },
-      () => {
-        validation?.abort();
-        validation = undefined;
-        this.#stopCaretBlink();
-      },
     );
     return await question.promise;
   }
@@ -2453,39 +2277,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
     flow.outputBuffer.push(content);
     if (flow.outputBuffer.length > FLOW_OUTPUT_BUFFER_CAP) flow.outputBuffer.shift();
     this.#paint();
-  }
-
-  async #withInheritedStdio<T>(task: () => Promise<T>): Promise<T> {
-    this.#keyBuffer = "";
-    this.#clearKeyFlush();
-    this.#flowInterrupt = undefined;
-    this.#disarmFlowIdleTrap();
-    this.#detachInput();
-    this.#clearTicker();
-    this.#live.clear();
-    this.#devRebuildLog.remove();
-    this.#altScreen.enter({ cursor: "visible", mouse: false });
-    if (this.#input.isTTY) this.#input.setRawMode?.(false);
-    this.#input.pause();
-    try {
-      return await task();
-    } finally {
-      this.#altScreen.exit();
-      if (this.#input.isTTY) this.#input.setRawMode?.(true);
-      this.#input.resume();
-      this.#keyBuffer = "";
-      this.#clearKeyFlush();
-      this.#live.hideCursor();
-      this.#devRebuildLog.install();
-      if (this.#setupFlow !== undefined) {
-        this.#startTicker();
-        this.#armFlowIdleTrap();
-      } else {
-        this.#syncActivityTicker();
-      }
-      this.#live.reset();
-      this.#paint();
-    }
   }
 
   setSessionId(sessionId: string): void {
@@ -3182,7 +2973,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
       }
       const state: Parameters<typeof renderFlowDrawer>[0] = {
         title: flow.title,
-        navigation: flow.navigation,
         lines:
           flow.summary === undefined
             ? flow.hideLinesWhileQuestion === true
