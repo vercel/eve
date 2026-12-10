@@ -197,11 +197,6 @@ export interface GitHubChannelConfig {
        * `check_suite.completed`. Defaults to every GitHub webhook event.
        */
       readonly events?: readonly GitHubWebhookEventName[];
-      /**
-       * Set it when `onSubscribe` denies every subscription without a `repo`. eve then skips the
-       * account-wide lookup (`{ owner }`) for each webhook, which no subscription can hold.
-       */
-      readonly requireRepo?: boolean;
     };
   };
   /** Policy for accepted messages that arrive while a turn is active. */
@@ -348,7 +343,6 @@ export function githubChannel(config: GitHubChannelConfig = {}): GitHubChannel {
                 body,
                 contentType: req.headers.get("content-type") ?? undefined,
                 declaredEvents: subscriptionEvents,
-                requireRepo: config.experimental?.subscriptions?.requireRepo,
                 emit: experimental.subscriptions.emit,
                 headers: req.headers,
               });

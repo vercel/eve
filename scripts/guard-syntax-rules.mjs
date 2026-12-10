@@ -1475,7 +1475,7 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "internal/nitro/routes/schedule-collection-consumer.ts": ["runtime.js"],
     "internal/nitro/routes/schedule-task.ts": ["runtime.js"],
     "internal/node-esm-compat-banner.ts": ["source-ast.js"],
-    "public/experimental/workflow/index.ts": ["rate-limit.js", "subscriptions/key-index.js"],
+    "public/experimental/workflow/index.ts": ["rate-limit.js"],
     "public/workflow/api.ts": ["public-api.js"],
     "public/workflow/index.ts": ["public-sdk.js"],
     "runtime/channels/registry.ts": ["subagents/adapter.js"],

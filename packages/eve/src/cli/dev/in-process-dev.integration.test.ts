@@ -471,9 +471,7 @@ export default defineTool({
           source,
         ),
       ).resolves.toBe(false);
-      await expect(subscriptions!.emit("slack", ["key-1"], occurrence, source)).resolves.toBe(
-        false,
-      );
+      await expect(subscriptions!.emit("slack", "key-1", occurrence, source)).resolves.toBe(false);
       await expect(subscriptions!.retire("missing")).resolves.toBe(false);
     } finally {
       await server.close();
