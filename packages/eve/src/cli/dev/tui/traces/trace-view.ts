@@ -10,7 +10,7 @@ import {
 import type { LocalTraceSpan } from "#instrumentation/tracing/local/trace-reader.js";
 import { describeLocalTraceSpan } from "#instrumentation/tracing/local/trace-reader.js";
 
-import type { Theme } from "../theme.js";
+import type { Theme } from "../terminal/theme.js";
 import { formatAttributeContent } from "./trace-content.js";
 import { renderConversationItem } from "./trace-conversation.js";
 import type { TraceViewerSurfaces } from "./trace-surfaces.js";

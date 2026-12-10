@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { LocalTrace, LocalTraceSpan } from "#instrumentation/tracing/local/trace-reader.js";
 
 import type { TraceStoreEntry } from "./trace-store.js";
-import type { TerminalKey } from "../key-stream.js";
+import type { TerminalKey } from "../terminal/key-stream.js";
 import {
   applyLoadedTrace,
   applyTraceList,

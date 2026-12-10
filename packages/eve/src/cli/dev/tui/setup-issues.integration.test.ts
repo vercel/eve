@@ -8,7 +8,7 @@ import { Client, type AgentInfoResult } from "#client/index.js";
 import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
 
 import { EveTUIRunner, type AgentTUIRenderer } from "./runner.js";
-import { detectSetupIssues } from "./setup-issues.js";
+import { detectSetupIssues } from "./setup/setup-issues.js";
 import { createFakeSetupFlowRenderer } from "#testing/tui/fake-setup-flow-renderer.js";
 
 afterEach(() => {

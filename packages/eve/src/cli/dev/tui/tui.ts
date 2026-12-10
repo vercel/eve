@@ -19,8 +19,8 @@ import { resolveVercelDeployment } from "#setup/vercel-deployment.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { SessionHandle } from "#shared/session.js";
 
-import { createPromptCommandHandler } from "./prompt-command-handler.js";
-import { promptCommandsFor } from "./prompt-commands.js";
+import { createPromptCommandHandler } from "./composer/prompt-command-handler.js";
+import { promptCommandsFor } from "./composer/prompt-commands.js";
 import { formatRemoteAuthChallengeMessage } from "#setup/remote-auth/remote-auth-result.js";
 import { EveTUIRunner, type EveTUIRunnerOptions } from "./runner.js";
 import { createDevDiagnostics } from "../diagnostics.js";

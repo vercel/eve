@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClientSessionStrandedError } from "#client/client-error.js";
 
 import { EveTUIRunner, type AgentTUIRenderer, type AgentTUISessionOptions } from "./runner.js";
-import type { AgentTUIConversationView } from "./conversation-view.js";
+import type { AgentTUIConversationView } from "./transcript/conversation-view.js";
 import type { DevDiagnostics } from "../diagnostics.js";
 import { createStubSessionHandle, replyEvents } from "#testing/tui/stub-session.js";
 

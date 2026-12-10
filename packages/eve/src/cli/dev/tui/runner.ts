@@ -28,8 +28,8 @@ import type { SessionHandle } from "#shared/session.js";
 
 import type { CommandLifecycle } from "../../shutdown.js";
 import type { DevDiagnostics } from "../diagnostics.js";
-import type { PromptArgumentSuggestion } from "./argument-typeahead.js";
-import { CommandRouter } from "./command-router.js";
+import type { PromptArgumentSuggestion } from "./composer/argument-typeahead.js";
+import { CommandRouter } from "./composer/command-router.js";
 import type {
   AgentTUIInput,
   AgentTUIRenderer,
@@ -39,30 +39,30 @@ import type {
   TerminalInput,
   TerminalOutput,
 } from "./contracts.js";
-import { conversationView, isWorking, tuiSessionData } from "./conversation-view.js";
-import { EnvironmentMonitor } from "./environment-monitor.js";
+import { conversationView, isWorking, tuiSessionData } from "./transcript/conversation-view.js";
+import { EnvironmentMonitor } from "./session/environment-monitor.js";
 import {
   formatStrandedSessionNotice,
   interruptedError,
   isInterruptedError,
   localFailureHint,
-} from "./errors.js";
-import { HitlAdapter } from "./hitl-adapter.js";
-import { coalesceQueuedMessages, MessageQueue } from "./message-queue.js";
+} from "./session/errors.js";
+import { HitlAdapter } from "./modals/hitl-adapter.js";
+import { coalesceQueuedMessages, MessageQueue } from "./composer/message-queue.js";
 import {
   parsePromptCommand,
   PROMPT_COMMANDS,
   type ArgumentTypeaheadCommand,
   type PromptCommandSpec,
-} from "./prompt-commands.js";
+} from "./composer/prompt-commands.js";
 import {
   createRemoteConnectionController,
   type RemoteConnectionController,
   type RemoteConnectionControllerOptions,
-} from "./remote-connection.js";
-import { prepareRemoteTuiAccess } from "./remote-startup.js";
-import { SessionObservers } from "./session-observers.js";
-import type { BootDetection } from "./setup-issues.js";
+} from "./session/remote-connection.js";
+import { prepareRemoteTuiAccess } from "./session/remote-startup.js";
+import { SessionObservers } from "./session/session-observers.js";
+import type { BootDetection } from "./setup/setup-issues.js";
 import type { StartupOnboardingResult } from "./startup-onboarding.js";
 import type { RemoteDevelopmentTarget } from "./target.js";
 import { TerminalRenderer } from "./terminal-renderer.js";
@@ -84,7 +84,7 @@ export type {
   PromptCommandHandlerContext,
   PromptCommandOutcome,
 } from "./contracts.js";
-export { registryHandoffAddress } from "./session-observers.js";
+export { registryHandoffAddress } from "./session/session-observers.js";
 
 type TuiStartup = {
   finish(): { draft: string; queued: readonly string[] };

@@ -6,7 +6,7 @@ import {
   conversationItemExpandable,
 } from "#cli/dev/tui/traces/trace-conversation.js";
 import type { TraceStoreEntry } from "#cli/dev/tui/traces/trace-store.js";
-import type { TerminalKey } from "#cli/dev/tui/key-stream.js";
+import type { TerminalKey } from "#cli/dev/tui/terminal/key-stream.js";
 
 export const TRACE_VIEWER_HEADER_ROWS = 3;
 

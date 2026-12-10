@@ -10,8 +10,8 @@ import { agentTurnIdentity } from "#instrumentation/tracing/local/inspection.js"
 import { localTraceSpanCostUsd } from "#instrumentation/tracing/local/trace-summary.js";
 import { traceStringAttribute } from "#instrumentation/tracing/local/trace-operations.js";
 
-import { formatCompactTokenCount } from "../format-metrics.js";
-import type { Theme } from "../theme.js";
+import { formatCompactTokenCount } from "../session/format-metrics.js";
+import type { Theme } from "../terminal/theme.js";
 import { formatPayloadContent, wrapPlainText } from "./trace-content.js";
 import type { TraceViewerSurfaces } from "./trace-surfaces.js";
 import { SURFACE_CLOSE } from "./trace-surfaces.js";
