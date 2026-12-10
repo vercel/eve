@@ -10,7 +10,7 @@ import type {
   SlackViewContext,
   SlackViewEventFields,
   SlackViewResponse,
-} from "#channels/slack/slackChannel.js";
+} from "#channels/slack/types.js";
 
 const log = createLogger("slack.views");
 

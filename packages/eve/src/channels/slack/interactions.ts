@@ -43,7 +43,7 @@ import type {
   SlackInteractionUser,
   SlackShortcut,
   SlackShortcutContext,
-} from "#channels/slack/slackChannel.js";
+} from "#channels/slack/types.js";
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
 import {
   INACTIVE_REQUEST_NOTICE,

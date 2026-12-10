@@ -1,4 +1,4 @@
-import { type AuthFn, vercelOidc } from "#channels/auth.js";
+import { type AuthFn, vercelOidc } from "#channel/auth/definitions.js";
 
 export function sameEnvironmentVercelOidc(): AuthFn<Request> {
   const oidc = vercelOidc();

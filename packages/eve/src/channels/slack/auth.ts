@@ -1,5 +1,5 @@
 import type { SessionAuthContext } from "#channel/types.js";
-import type { SlackChannelState } from "#channels/slack/slackChannel.js";
+import type { SlackChannelState } from "#channels/slack/types.js";
 
 interface SlackAuthContextInput {
   readonly actionToken?: string;

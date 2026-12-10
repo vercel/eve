@@ -1,5 +1,8 @@
 import type { ChannelAdapter, ChannelInstrumentationMetadata } from "#channel/adapter.js";
 import { getAdapterKind } from "#channel/adapter.js";
+import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
+import type { Channel, InferChannelMetadata } from "#definitions/authoring/channel.js";
+import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 import {
   isInstrumentationChannelKind,
   resolveInstrumentationProjection,
@@ -45,6 +48,31 @@ function resolveKind(input: {
 
   const adapterKind = getAdapterKind(adapter);
   return isInstrumentationChannelKind(adapterKind) ? adapterKind : `channel:${adapterKind}`;
+}
+
+/** Instrumentation channel narrowed to the metadata projected by `TChannel`. */
+export type InstrumentationChannelForChannel<TChannel extends Channel<any, any, any>> = Omit<
+  InstrumentationChannel,
+  "kind" | "metadata"
+> & {
+  readonly kind: `channel:${string}`;
+  readonly metadata: InferChannelMetadata<TChannel>;
+};
+
+/** Narrows authored metadata only when the input actually carries metadata. */
+export function isChannel<TChannel extends Channel<any, any, any>>(
+  channel: InstrumentationChannel,
+  target: TChannel,
+): channel is InstrumentationChannelForChannel<TChannel>;
+export function isChannel<TChannel extends Channel<any, any, any>>(
+  channel: { readonly kind?: string },
+  target: TChannel,
+): channel is { readonly kind: `channel:${string}` };
+export function isChannel(
+  channel: { readonly kind?: string },
+  target: Channel<any, any, any>,
+): boolean {
+  return channel.kind === getChannelInstrumentationKind(target);
 }
 
 function resolveMetadata(adapter: ChannelAdapter): ChannelInstrumentationMetadata {

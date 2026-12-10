@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { verify } = vi.hoisted(() => ({ verify: vi.fn() }));
 
-vi.mock("#channels/auth.js", () => ({ vercelOidc: () => verify }));
+vi.mock("#channel/auth/definitions.js", () => ({ vercelOidc: () => verify }));
 
-import { sameEnvironmentVercelOidc } from "#channels/same-environment-oidc.js";
+import { sameEnvironmentVercelOidc } from "#channel/auth/same-environment-oidc.js";
 
 const request = new Request("https://agent.example/webhook", { method: "POST" });
 
