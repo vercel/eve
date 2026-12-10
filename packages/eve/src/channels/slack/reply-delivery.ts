@@ -6,7 +6,7 @@ import type {
   SlackChannelInternalEvents,
   SlackChannelContext,
   SlackContext,
-} from "#channels/slack/slackChannel.js";
+} from "#channels/slack/types.js";
 
 const log = createLogger("slack.reply");
 const LONG_RESPONSE_FILENAME = "eve-response.md";

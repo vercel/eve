@@ -24,7 +24,7 @@ import {
   slackApiOptions,
   type SlackTransportOptions,
 } from "#channels/slack/transport.js";
-import type { SlackSessionTarget } from "#channels/slack/slackChannel.js";
+import type { SlackSessionTarget } from "#channels/slack/types.js";
 
 const log = createLogger("slack.api");
 
