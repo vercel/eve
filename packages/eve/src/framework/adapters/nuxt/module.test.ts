@@ -4,7 +4,7 @@ import type { IncomingMessage } from "node:http";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DEVELOPMENT_PROXY_PEER_HEADER } from "#internal/nitro/dev-client-address.js";
+import { DEVELOPMENT_PROXY_PEER_HEADER } from "#internal/http/dev-client-address.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 
 const nuxtKit = vi.hoisted(() => ({

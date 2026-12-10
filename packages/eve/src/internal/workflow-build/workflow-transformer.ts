@@ -3,11 +3,11 @@ import {
   readWorkflowDirective,
   mayContainWorkflowDirective,
   type WorkflowDirective,
-} from "#hosts/workflow/bundle/workflow-directive-ast.js";
+} from "#internal/workflow-build/workflow-directive-ast.js";
 import {
   collectAstReferencedIdentifiers,
   parseWorkflowSourceAst,
-} from "#hosts/workflow/bundle/workflow-source-ast.js";
+} from "#internal/workflow-build/workflow-source-ast.js";
 
 import type { WorkflowManifest } from "./workflow-builders.js";
 

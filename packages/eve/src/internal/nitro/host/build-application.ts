@@ -9,18 +9,18 @@ import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
   type ApplicationBuildWorkspace,
-} from "#internal/application/build-workspace.js";
+} from "#internal/nitro/host/build-workspace.js";
 import {
   ApplicationBuildProfiler,
   createApplicationBuildProfile,
   measureApplicationBuildOutput,
   writeApplicationBuildProfile,
-} from "#internal/application/build-profile.js";
+} from "#internal/nitro/host/build-profile.js";
 import {
   publishApplicationBuildArtifacts,
   RecoverablePublicationError,
 } from "#internal/application/output-publication.js";
-import { stageProductionCompilerArtifacts } from "#internal/application/production-compiler-artifacts.js";
+import { stageProductionCompilerArtifacts } from "#internal/nitro/host/production-compiler-artifacts.js";
 import { stageBuildDeploymentId } from "#internal/nitro/host/stage-build-deployment-id.js";
 import { createHostNitro } from "#internal/nitro/host/create-host-nitro.js";
 import { createHostSpec } from "#internal/nitro/host/host-spec.js";

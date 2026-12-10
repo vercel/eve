@@ -1,8 +1,8 @@
 import {
   mayContainWorkflowDirective,
   readWorkflowDirective,
-} from "#hosts/workflow/bundle/workflow-directive-ast.js";
-import { parseWorkflowSourceAst } from "#hosts/workflow/bundle/workflow-source-ast.js";
+} from "#internal/workflow-build/workflow-directive-ast.js";
+import { parseWorkflowSourceAst } from "#internal/workflow-build/workflow-source-ast.js";
 import { WORKFLOW_TOOL_ENTRY_POINTS } from "#tools/workflow-entry-point.js";
 
 function formatEntryPointMethods(): string {

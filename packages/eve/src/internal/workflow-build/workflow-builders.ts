@@ -9,14 +9,14 @@ import {
   type WorkflowExtensionMount,
 } from "#internal/bundler/extension-mount-plugin.js";
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
-import { preserveFrameworkWorkflowFilename } from "#hosts/workflow/bundle/workflow-file-identity.js";
+import { preserveFrameworkWorkflowFilename } from "#internal/workflow-build/workflow-file-identity.js";
 import { AGENT_TOOL_SERVE_WORKFLOW_NAME } from "#runtime/subagents/workflow-reference.js";
-import { prepareAuthoredWorkflowDirectives } from "#hosts/workflow/bundle/authored-workflow-directives.js";
+import { prepareAuthoredWorkflowDirectives } from "#internal/workflow-build/authored-workflow-directives.js";
 import {
   findWorkflowDirectiveFunctions,
   stripJavaScriptExtension,
   transformWorkflowDirectives,
-} from "#hosts/workflow/bundle/workflow-transformer.js";
+} from "#internal/workflow-build/workflow-transformer.js";
 
 export type WorkflowManifest = {
   steps?: {

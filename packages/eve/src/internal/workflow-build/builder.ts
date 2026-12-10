@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import type { Plugin } from "rolldown";
 import { mapConcurrent } from "#shared/map-concurrent.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
-import { compareFrameworkWorkflowFilenames } from "#hosts/workflow/bundle/workflow-file-identity.js";
+import { compareFrameworkWorkflowFilenames } from "#internal/workflow-build/workflow-file-identity.js";
 
 import type { ExtensionMountMetadata } from "#compiler/host-metadata.js";
 import {
@@ -38,22 +38,22 @@ import {
   type WorkflowBundleCreateWorkflowsBundleOptions,
   type WorkflowBundleCreateWorkflowsBundleResult,
   type WorkflowBundleDiscoveredEntries,
-} from "#hosts/workflow/bundle/builder-support.js";
+} from "#internal/workflow-build/builder-support.js";
 import { buildSingleRolldownChunk } from "#internal/bundler/rolldown.js";
 import { onVendoredDependencyLog } from "#internal/bundler/vendored-dependency-log.js";
 import {
   type DriverChunk,
   resolveInstalledEveRoot,
   reuseFrameworkDriverChunk,
-} from "#hosts/workflow/bundle/framework-driver-cache.js";
+} from "#internal/workflow-build/framework-driver-cache.js";
 import {
   type NitroStepEntrypointDiscoveredEntries,
   writeNitroStepEntrypoint,
-} from "#hosts/workflow/bundle/nitro-step-entry.js";
+} from "#internal/workflow-build/nitro-step-entry.js";
 import {
   findWorkflowPatterns,
   type WorkflowManifest,
-} from "#hosts/workflow/bundle/workflow-builders.js";
+} from "#internal/workflow-build/workflow-builders.js";
 import { deriveEveWorkflowQueueNamespace } from "#hosts/workflow/runtime/queue-namespace.js";
 
 export interface WorkflowArtifacts {
@@ -162,7 +162,7 @@ export class WorkflowBundleBuilder {
   protected async getInputFiles(): Promise<string[]> {
     const roots = this.config.dirs.map((dir) => resolve(this.config.workingDir, dir));
     const files = await Promise.all(roots.map((root) => collectWorkflowInputFiles(root)));
-    const bundleRoot = resolvePackageSourceDirectoryPath("src/hosts/workflow/bundle");
+    const bundleRoot = resolvePackageSourceDirectoryPath("src/internal/workflow-build");
     const builtins = resolveWorkflowModulePath("workflow/internal/builtins");
     return files
       .flat()

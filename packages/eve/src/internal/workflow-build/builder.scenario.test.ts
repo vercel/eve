@@ -29,9 +29,9 @@ import {
   resolveWorkflowModulePath,
 } from "#internal/application/package.js";
 
-import { WorkflowBundleBuilder } from "#hosts/workflow/bundle/builder.js";
-import { bundleFinalWorkflowOutput } from "#hosts/workflow/bundle/builder-support.js";
-import type { WorkflowManifest } from "#hosts/workflow/bundle/workflow-builders.js";
+import { WorkflowBundleBuilder } from "#internal/workflow-build/builder.js";
+import { bundleFinalWorkflowOutput } from "#internal/workflow-build/builder-support.js";
+import type { WorkflowManifest } from "#internal/workflow-build/workflow-builders.js";
 
 const runFile = promisify(execFile);
 const scenarioApp = useScenarioApp();
@@ -41,7 +41,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 const [eveRoot, appRoot, outDir, inlineSourcemap] = process.argv.slice(1);
-const builderPath = join(eveRoot, "dist", "src", "hosts", "workflow", "bundle", "builder.js");
+const builderPath = join(eveRoot, "dist", "src", "internal", "workflow-build", "builder.js");
 const { WorkflowBundleBuilder } = await import(pathToFileURL(builderPath).href);
 const compiledArtifactsBootstrapPath = join(outDir, "bootstrap.mjs");
 await mkdir(outDir, { recursive: true });
@@ -957,7 +957,7 @@ describe("WorkflowBundleBuilder", () => {
     await expect(build(true)).resolves.toEqual(cold);
     expect((await stat(mappedEntryPath)).mtimeMs).toBe(mtimeMs);
 
-    await editInstalledEve("hosts/workflow/bundle/workflow-transformer.js", "// edited in place");
+    await editInstalledEve("internal/workflow-build/workflow-transformer.js", "// edited in place");
     await build(true);
     expect((await stat(mappedEntryPath)).mtimeMs).not.toBe(mtimeMs);
 

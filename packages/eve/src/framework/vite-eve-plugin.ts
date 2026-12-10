@@ -7,7 +7,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Plugin, PluginOption, ProxyOptions, UserConfig, ViteBuilder } from "vite";
 
 import { escapeRegex } from "#internal/bundler/filters.js";
-import { stampDevelopmentProxyPeerHeader } from "#internal/nitro/dev-client-address.js";
+import { stampDevelopmentProxyPeerHeader } from "#internal/http/dev-client-address.js";
 import {
   parseVercelServicesConfig,
   type VercelServicesConfig,

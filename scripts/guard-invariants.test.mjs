@@ -481,13 +481,23 @@ test("rule 80 contains Workflow SDK imports and directives, leaving only exact e
     ["hosts/local/new.ts", 'import("#hosts/workflow/tools/run.js");', true],
     ["hosts/local/runs.ts", 'import("../workflow/tools/run.js");', false],
     ["hosts/workflow/runtime/start.ts", 'export * from "workflow/runtime";', false],
-    ["internal/nitro/host/host-plugins.ts", 'import("#hosts/workflow/transform.js");', false],
+    ["internal/nitro/host/host-routes.ts", 'import("#hosts/workflow/flow-route.js");', false],
     [
-      "internal/nitro/host/host-plugins.ts",
-      'import("#hosts/workflow/bundle/workflow-builders.js");',
+      "internal/nitro/host/host-routes.ts",
+      'import("#hosts/workflow/runtime/workflow-runtime.js");',
       true,
     ],
-    ["internal/nitro/host/other.ts", 'import("#hosts/workflow/transform.js");', true],
+    ["internal/nitro/host/other.ts", 'import("#hosts/workflow/flow-route.js");', true],
+    [
+      "internal/workflow-build/workflow-core-shim.ts",
+      'import("#compiled/@workflow/errors/index.js");',
+      false,
+    ],
+    [
+      "internal/workflow-build/workflow-core-shim.ts",
+      'import("#hosts/workflow/runtime/workflow-runtime.js");',
+      true,
+    ],
   ];
   for (const [file, code, blocked] of cases) {
     const violations = [];

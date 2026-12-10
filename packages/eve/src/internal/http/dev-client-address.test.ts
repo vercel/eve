@@ -13,7 +13,7 @@ import {
   stampDevelopmentClientAddress,
   stampDevelopmentProxyPeerHeader,
   timingSafeEqualStrings,
-} from "#internal/nitro/dev-client-address.js";
+} from "#internal/http/dev-client-address.js";
 
 const SECRET = "test-transport-secret";
 

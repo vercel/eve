@@ -11,7 +11,7 @@ vi.mock("node:os", async (importOriginal) => ({
 import { installMockedVercelIssuer } from "#testing/auth-oidc/mock-vercel-oidc-issuer.js";
 
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
-import { stampDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
+import { stampDevelopmentClientAddress } from "#internal/http/dev-client-address.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { EveAuthFn, EveAuthResult } from "#channels/eve.js";

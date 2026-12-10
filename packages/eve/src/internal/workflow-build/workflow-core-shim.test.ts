@@ -6,7 +6,7 @@ import {
   createWebhook,
   rateLimit,
   sleep,
-} from "#hosts/workflow/bundle/workflow-core-shim.js";
+} from "#internal/workflow-build/workflow-core-shim.js";
 
 const WORKFLOW_RATE_LIMIT = Symbol.for("WORKFLOW_RATE_LIMIT");
 const WORKFLOW_SLEEP = Symbol.for("WORKFLOW_SLEEP");

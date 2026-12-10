@@ -5,7 +5,7 @@ import {
 } from "#internal/authored-module-loader.js";
 import { collectHostTracedDependencies } from "#internal/host-traced-dependencies.js";
 import { resolveInstrumentationLayout } from "#internal/instrumentation-layout.js";
-import type { AuthoredWorkflowModules } from "#hosts/workflow/build.js";
+import type { AuthoredWorkflowModules } from "#internal/workflow-build/builder-support.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import { mapConcurrent } from "#shared/map-concurrent.js";
 

@@ -9,7 +9,7 @@ import {
 import {
   isLocalMachineAddress,
   readTrustedDevelopmentPeer,
-} from "#internal/nitro/dev-client-address.js";
+} from "#internal/http/dev-client-address.js";
 import { createLogger } from "#context/logging.js";
 import {
   authenticateHttpBasicStrategy,

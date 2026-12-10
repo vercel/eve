@@ -9,7 +9,7 @@ import type { BundledAgentEntry } from "#compiler/host-metadata.js";
 import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
-} from "#internal/application/build-workspace.js";
+} from "#internal/nitro/host/build-workspace.js";
 import { prepareProductionApplicationHost } from "#internal/nitro/host/prepare-application-host.js";
 import { useScenarioApp } from "#testing/scenario-app.js";
 

@@ -14,7 +14,7 @@ import {
   rewriteLocalWorldRunAttributes,
   type StoredWait,
 } from "#testing/local-world-database.js";
-import { workflowDriverCodePath } from "#hosts/workflow/bundle/builder-support.js";
+import { workflowDriverCodePath } from "#internal/workflow-build/builder-support.js";
 import { setWorld, workflowEntrypoint } from "#hosts/workflow/runtime/runtime.js";
 
 type LocalWorld = ReturnType<typeof createWorld>;

@@ -22,7 +22,7 @@ import { principalKey, resolveConnectionPrincipal } from "#connections/runtime/p
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { eveChannel, type EveChannelConfig } from "#channels/eve.js";
-import { attachRouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
+import { attachRouteSessionCreator } from "#channel/route-context.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 

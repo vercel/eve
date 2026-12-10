@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createWorkflowNodeBuiltinGuardPlugin } from "#hosts/workflow/bundle/builder-support.js";
+import { createWorkflowNodeBuiltinGuardPlugin } from "#internal/workflow-build/builder-support.js";
 
 describe("createWorkflowNodeBuiltinGuardPlugin", () => {
   const plugin = createWorkflowNodeBuiltinGuardPlugin();

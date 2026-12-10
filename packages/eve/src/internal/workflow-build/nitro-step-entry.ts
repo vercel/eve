@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, relative } from "node:path";
-import { compareFrameworkWorkflowFilenames } from "#hosts/workflow/bundle/workflow-file-identity.js";
+import { compareFrameworkWorkflowFilenames } from "#internal/workflow-build/workflow-file-identity.js";
 
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import {
@@ -11,7 +11,7 @@ import {
 import {
   applyWorkflowTransform,
   type WorkflowManifest,
-} from "#hosts/workflow/bundle/workflow-builders.js";
+} from "#internal/workflow-build/workflow-builders.js";
 
 export interface NitroStepEntrypointDiscoveredEntries {
   readonly discoveredSerdeFiles: readonly string[];

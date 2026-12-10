@@ -9,8 +9,8 @@ import { BUILD_DEPLOYMENT_ID_PLACEHOLDER } from "./build-deployment-id.js";
 import {
   APPLICATION_BUILD_PROFILE_SCHEMA_VERSION,
   type ApplicationBuildProfile,
-} from "#internal/application/build-profile.js";
-import type { ApplicationBuildWorkspace } from "#internal/application/build-workspace.js";
+} from "#internal/nitro/host/build-profile.js";
+import type { ApplicationBuildWorkspace } from "#internal/nitro/host/build-workspace.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import type { HostSpec } from "./host-spec.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";

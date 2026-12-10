@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createWorkflowWorldPluginSource } from "#internal/application/compiled-artifacts.js";
+import { createWorkflowWorldPluginSource } from "#internal/nitro/host/compiled-artifacts.js";
 
 describe("createWorkflowWorldPluginSource", () => {
   it("imports a configured world package and delegates its construction to Workflow", () => {

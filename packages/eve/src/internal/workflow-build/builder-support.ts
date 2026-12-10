@@ -24,7 +24,7 @@ import {
   applyWorkflowTransform,
   getImportPath,
   type WorkflowManifest,
-} from "#hosts/workflow/bundle/workflow-builders.js";
+} from "#internal/workflow-build/workflow-builders.js";
 
 export const WORKFLOW_VIRTUAL_ENTRY_ID = "\0eve-workflow-entry";
 
@@ -232,8 +232,8 @@ export function createWorkflowDriverAliasPlugin(workingDir: string): WorkflowRol
       }
 
       return resolveFirstExistingPath([
-        join(workingDir, "src", "hosts", "workflow", "bundle", "workflow-core-shim.ts"),
-        join(workingDir, "dist", "src", "hosts", "workflow", "bundle", "workflow-core-shim.js"),
+        join(workingDir, "src", "internal", "workflow-build", "workflow-core-shim.ts"),
+        join(workingDir, "dist", "src", "internal", "workflow-build", "workflow-core-shim.js"),
       ]);
     },
   };
@@ -250,8 +250,8 @@ export function createEvePackageImportsPlugin(workingDir: string): WorkflowRolld
         if (compiledSubpath === "@workflow/core/index.js") {
           return resolveFirstExistingPath(
             roots.flatMap((root) => [
-              join(root, "src", "hosts", "workflow", "bundle", "workflow-core-shim.ts"),
-              join(root, "dist", "src", "hosts", "workflow", "bundle", "workflow-core-shim.js"),
+              join(root, "src", "internal", "workflow-build", "workflow-core-shim.ts"),
+              join(root, "dist", "src", "internal", "workflow-build", "workflow-core-shim.js"),
             ]),
           );
         }

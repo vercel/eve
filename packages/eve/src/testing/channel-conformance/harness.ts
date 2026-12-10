@@ -14,7 +14,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { createAttachSessionFn, type Session } from "#channel/session.js";
-import { attachRouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
+import { attachRouteSessionCreator } from "#channel/route-context.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ConversationSpace } from "#context/conversation-context.js";
 import { eveChannel } from "#channels/eve.js";

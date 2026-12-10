@@ -4,7 +4,7 @@ import { Server as HttpsServer } from "node:https";
 import {
   isEveDevHttpServer,
   stampDevelopmentProxyPeerHeader,
-} from "#internal/nitro/dev-client-address.js";
+} from "#internal/http/dev-client-address.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { readEveBaseUrlOrigin } from "#framework/eve-integration.js";
 import {

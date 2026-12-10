@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { writeNitroStepEntrypoint } from "#hosts/workflow/bundle/nitro-step-entry.js";
+import { writeNitroStepEntrypoint } from "#internal/workflow-build/nitro-step-entry.js";
 
 describe("writeNitroStepEntrypoint", () => {
   it("serializes Windows absolute imports as file URLs", async () => {

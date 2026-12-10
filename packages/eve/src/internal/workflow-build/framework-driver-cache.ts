@@ -7,13 +7,13 @@ import type { Plugin } from "rolldown";
 
 import { resolvePackageRoot } from "#internal/application/package.js";
 import { resolveRolldownPackageDir } from "#internal/bundler/rolldown.js";
-import type { WorkflowManifest } from "#hosts/workflow/bundle/workflow-builders.js";
+import type { WorkflowManifest } from "#internal/workflow-build/workflow-builders.js";
 import { atomicWriteFile } from "#shared/atomic-write-file.js";
 import { mapConcurrent } from "#shared/map-concurrent.js";
 
 const CACHE_DIRECTORY_PATH = join("node_modules", ".cache", "eve", "workflow-driver");
 
-const BUILD_CODE_DIRECTORIES = ["hosts/workflow/bundle", "internal/bundler"];
+const BUILD_CODE_DIRECTORIES = ["internal/workflow-build", "internal/bundler"];
 const BUILD_CODE_FILES = [
   "execution/code-mode/agent-call-reference.js",
   "sandbox/runtime/bash-job-reference.js",

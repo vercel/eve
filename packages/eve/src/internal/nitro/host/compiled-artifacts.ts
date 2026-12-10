@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { AuthoredWorkflowModules } from "#hosts/workflow/build.js";
+import type { AuthoredWorkflowModules } from "#internal/workflow-build/builder-support.js";
 import { createAgentEntryData } from "#compiler/agent-entry.js";
 import type { CompileAgentResult } from "#compiler/compile-agent.js";
 import {
