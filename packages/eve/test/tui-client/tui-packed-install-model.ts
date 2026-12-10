@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { isPrepackedTarballFresh } from "../setup/prepacked-tarball.ts";
 import { theme } from "./lib/theme.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -43,10 +44,20 @@ void (async () => {
       "VERCEL_TOKEN",
     ])
       delete process.env[key];
-    const tarballPath = join(consumerRoot, "eve.tgz");
-
-    await exec("pnpm", ["pack", "--config.ignore-scripts=true", "--out", tarballPath], packageRoot);
-    console.log(theme.muted("[tui-packed-install] packed eve tarball"));
+    const prepackedTarballPath = join(packageRoot, ".package", "eve.tgz");
+    let tarballPath: string;
+    if (await isPrepackedTarballFresh(packageRoot, prepackedTarballPath)) {
+      tarballPath = prepackedTarballPath;
+      console.log(theme.muted("[tui-packed-install] reusing prepacked eve tarball"));
+    } else {
+      tarballPath = join(consumerRoot, "eve.tgz");
+      await exec(
+        "pnpm",
+        ["pack", "--config.ignore-scripts=true", "--out", tarballPath],
+        packageRoot,
+      );
+      console.log(theme.muted("[tui-packed-install] packed eve tarball"));
+    }
 
     await writeFile(
       join(consumerRoot, "package.json"),
