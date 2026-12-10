@@ -10,7 +10,7 @@ import {
   stripTerminalControls,
   visibleLength,
   wrapVisibleLine,
-} from "#setup/cli/terminal-text.js";
+} from "#shared/terminal-text.js";
 
 describe("stripTerminalControls", () => {
   it("removes C0 and C1 controls while preserving tabs and newlines", () => {

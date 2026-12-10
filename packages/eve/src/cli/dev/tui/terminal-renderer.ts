@@ -4,7 +4,6 @@ import type { DevDiagnostics } from "../diagnostics.js";
 import type {
   AgentTUIInput,
   AgentTUIInputContext,
-  AgentTUIInputOption,
   AgentTUIInputQuestion,
   AgentTUIInputQuestionResponse,
   AgentTUIRenderer,
@@ -14,7 +13,12 @@ import type {
   CommandPresentation,
 } from "./runner.js";
 import type { AgentTUIConversationView, TokenUsage } from "./conversation-view.js";
-import { ConversationTranscript, turnActivity, type TranscriptOptions } from "./transcript.js";
+import {
+  clipLiveRows,
+  ConversationTranscript,
+  turnActivity,
+  type TranscriptOptions,
+} from "./transcript.js";
 import { renderTaskPanelRows } from "./task-activity.js";
 import { interruptedError } from "./errors.js";
 import {
@@ -86,20 +90,18 @@ import type {
 } from "./types.js";
 import type { AgentInfoResult } from "#client/index.js";
 import { initialPromptPlaceholder } from "./prompt-placeholder.js";
-import type { LogRecord } from "#context/logging.js";
-import {
-  parseDevRebuildLogLine,
-  type DevRebuildLogUpdate,
-} from "#internal/nitro/host/dev-watcher-log.js";
 import { toErrorMessage } from "#shared/errors.js";
 import {
   type Block,
   type DisplayBlock,
-  type BlockKind,
+  type PreviousBlock,
+  leadsWithGap,
+  previousBlockOf,
   renderAttentionRows,
   renderBlockLines,
 } from "./blocks.js";
-import { formatDevRebuildStatus, summarizeChangedFiles } from "./dev-rebuild-status.js";
+import { DevRebuildLogCapture } from "./dev-rebuild-log.js";
+import { promptInputRows } from "./prompt-input.js";
 import {
   initialProviderPickerState,
   transitionProviderPicker,
@@ -113,31 +115,25 @@ import {
   PromptHistory,
   applyLineEditorKey,
   deleteForward,
-  layoutPromptInput,
   lineOf,
   movePromptLine,
-  visibleLine,
   type LineState,
 } from "./line-editor.js";
-import { LiveRegion } from "#setup/cli/live-region.js";
+import { LiveRegion } from "#shared/live-region.js";
 import { AltScreen } from "#cli/ui/alt-screen.js";
 import { copyTextToClipboard } from "./clipboard.js";
 import type { TraceViewerOpenOptions, TraceViewerRenderer } from "./traces/trace-viewer-session.js";
 import { TraceViewerSession } from "./traces/trace-viewer-session.js";
-import { buildStatusLine, type DevBuildStatus } from "./status-line.js";
+import { buildStatusLine } from "./status-line.js";
 import { isLogVisible, nextLogDisplayMode } from "./log-display-mode.js";
-import { setConsoleRecordSubscriber, type ConsoleRecord } from "../console-records.js";
 import type { LogLevel } from "#context/logging.js";
-import { format } from "node:util";
 import { createTheme, detectUnicode, type Theme } from "./theme.js";
 import {
   clipVisible,
-  renderInputText,
-  renderInputWithBlockCursor,
   stripAnsi,
   wrapVisibleLine,
   stripTerminalControls,
-} from "#setup/cli/terminal-text.js";
+} from "#shared/terminal-text.js";
 import type { VercelStatusSnapshot } from "./vercel-status.js";
 import type { RemoteConnectionSnapshot } from "./remote-connection.js";
 import { groupToolBlocksForDisplay } from "./tool-block-groups.js";
@@ -146,10 +142,10 @@ import {
   inputContextLabel,
   renderQuestionPanel,
   renderQuestionPrompt,
+  resolveQuestionText,
 } from "./question-panel.js";
 import { TurnClock } from "./turn-clock.js";
 import { MessageQueue, renderMessageQueueRows } from "./message-queue.js";
-import { formatStoredDiagnostic, presentDiagnostic } from "./diagnostic-presentation.js";
 import { reduceSetupSelectInput, setupSelectionIntent } from "./setup-selection-input.js";
 import {
   isProgressPulseVisible,
@@ -277,8 +273,6 @@ const hitlDrawerChromeRows = 5;
 const escFlushMs = 30;
 const incompletePasteFlushMs = 1_000;
 const logLevelHintMs = 5_000;
-const devBuildProgressDelayMs = 250;
-const devBuildLoadedStatusMs = 4_000;
 
 const turnStatsMinDurationMs = 10_000;
 const turnStatsMinInputTokens = 20_000;
@@ -295,7 +289,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
   readonly #subagents: SubagentDisplayMode;
   readonly #connectionAuth: TerminalPartDisplayMode;
   readonly #assistantResponseStats: AssistantResponseStatsMode;
-  readonly #captureForeignOutput: boolean;
   readonly #diagnostics?: DevDiagnostics;
   readonly #availablePromptCommands: readonly PromptCommandSpec[];
   #logs: LogDisplayMode;
@@ -383,15 +376,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #paintAgain = false;
   #contextSize?: number;
 
-  #restoreLogCapture?: () => void;
-  #stdoutLogBuffer = "";
-  #stderrLogBuffer = "";
-  #delayedDevBuildError?: string;
-  #devRebuild?: { id: string; summary: string };
-  #devBuildStatus?: DevBuildStatus;
-  #devBuildStatusVisible = false;
-  #devBuildStatusTimer?: ReturnType<typeof setTimeout>;
-  #devRebuildSequence = 0;
+  readonly #devRebuildLog: DevRebuildLogCapture;
   #hitlDrawer?: (width: number) => ReturnType<typeof renderTransientDrawer>;
   #transientPanel?: (width: number) => ReturnType<typeof renderTransientDrawer>;
   #transientPanelClose?: () => void;
@@ -442,12 +427,19 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#connectionAuth = options?.connectionAuth ?? "full";
     this.#assistantResponseStats = options?.assistantResponseStats ?? defaultAssistantResponseStats;
     this.#contextSize = options?.contextSize;
-    this.#captureForeignOutput = options?.captureForeignOutput ?? this.#output === process.stdout;
     this.#diagnostics = options?.diagnostics;
     this.#onExitRequest = options?.onExitRequest;
     this.#argumentSuggestions = options?.argumentSuggestions;
     this.#logs = options?.logs ?? "error";
     this.#availablePromptCommands = options?.availablePromptCommands ?? PROMPT_COMMANDS;
+    this.#devRebuildLog = new DevRebuildLogCapture({
+      captureForeignOutput: options?.captureForeignOutput ?? this.#output === process.stdout,
+      diagnostics: this.#diagnostics,
+      getLogMode: () => this.#logs,
+      getBlockById: (id) => this.#blockById.get(id),
+      pushBlock: (block) => this.#pushBlock(block),
+      paint: () => this.#paint(),
+    });
   }
 
   #syncTypeahead(text: string): void {
@@ -942,7 +934,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
       this.#pushBlock(block);
       return;
     }
-    if (block.id !== this.#devRebuild?.id) this.#settleDevRebuildStatus();
+    this.#devRebuildLog.settle(block.id);
     this.#blocks.splice(index, 0, block);
     this.#blockById.set(block.id!, block);
   }
@@ -1373,7 +1365,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#agentHeaderBody = undefined;
     this.#clearConversationState();
     this.#hasUserMessage = false;
-    this.#devRebuild = undefined;
+    this.#devRebuildLog.resetActiveRebuild();
     if (this.#isInteractive) {
       this.#live.clearAll();
       this.#paint();
@@ -1468,24 +1460,23 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   async choosePromptCommand(commands: readonly PromptCommandSpec[]): Promise<string | undefined> {
-    this.#start();
-    this.#inputActive = false;
     let state = typeaheadFor(commands, "/");
-    this.#transientPanel = (width) => {
-      const rows = renderCommandSuggestions(state, this.#theme, width);
-      const visible = Math.max(1, this.#height() - 7);
-      const start = Math.max(0, Math.min(state.selectedIndex - visible + 1, rows.length - visible));
-      return renderTransientDrawer(
-        rows.slice(start, start + visible),
-        ["↑/↓ move · Enter select · Esc close"],
-        this.#theme,
-        width,
-      );
-    };
-    this.#paint();
-    return await new Promise((resolve) => {
-      this.#transientPanelClose = () => resolve(undefined);
-      this.#consumeKey = (key) => {
+    return await this.#runTransientPanel<string | undefined>({
+      cancelledValue: undefined,
+      render: (width, visible) => {
+        const rows = renderCommandSuggestions(state, this.#theme, width);
+        const start = Math.max(
+          0,
+          Math.min(state.selectedIndex - visible + 1, rows.length - visible),
+        );
+        return renderTransientDrawer(
+          rows.slice(start, start + visible),
+          ["↑/↓ move · Enter select · Esc close"],
+          this.#theme,
+          width,
+        );
+      },
+      onKey: (key, close) => {
         if (key.type === "up" || key.type === "ctrl-p") {
           state = moveTypeaheadSelection(state, -1);
           this.#paint();
@@ -1494,20 +1485,15 @@ export class TerminalRenderer implements AgentTUIRenderer {
           this.#paint();
         } else if (key.type === "enter") {
           const command = selectedTypeaheadCommand(state);
-          this.#closeTransientPanel();
-          resolve(command === undefined ? undefined : typeaheadCompletion(command));
+          close(command === undefined ? undefined : typeaheadCompletion(command));
         } else if (key.type === "escape" || key.type === "ctrl-c") {
-          this.#closeTransientPanel();
-          resolve(undefined);
+          close(undefined);
         }
-      };
-      this.#attachInput();
+      },
     });
   }
 
   async showInfoPanel(text: string): Promise<void> {
-    this.#start();
-    this.#inputActive = false;
     const plainText = stripAnsi(text);
     let scroll = 0;
     const infoRows = (width: number) =>
@@ -1516,33 +1502,52 @@ export class TerminalRenderer implements AgentTUIRenderer {
         .flatMap((line) =>
           wrapVisibleLine(line, Math.max(1, width - 4)).map((part) => `  ${part}`),
         );
-    this.#transientPanel = (width) => {
-      const rows = infoRows(width);
-      const visible = Math.max(1, this.#height() - 7);
-      scroll = Math.min(scroll, Math.max(0, rows.length - visible));
-      return renderTransientDrawer(
-        rows.slice(scroll, scroll + visible),
-        [rows.length > visible ? "↑/↓ scroll · Esc close" : "Esc to close"],
-        this.#theme,
-        width,
-      );
-    };
-    this.#paint();
-    await new Promise<void>((resolve) => {
-      this.#transientPanelClose = resolve;
-      this.#consumeKey = (key) => {
+    await this.#runTransientPanel<void>({
+      cancelledValue: undefined,
+      render: (width, visible) => {
+        const rows = infoRows(width);
+        scroll = Math.min(scroll, Math.max(0, rows.length - visible));
+        return renderTransientDrawer(
+          rows.slice(scroll, scroll + visible),
+          [rows.length > visible ? "↑/↓ scroll · Esc close" : "Esc to close"],
+          this.#theme,
+          width,
+        );
+      },
+      onKey: (key, close, visible) => {
         if (key.type === "up" || key.type === "ctrl-p") {
           scroll = Math.max(0, scroll - 1);
           this.#paint();
         } else if (key.type === "down" || key.type === "ctrl-n") {
-          const visible = Math.max(1, this.#height() - 7);
           scroll = Math.min(scroll + 1, Math.max(0, infoRows(this.#width()).length - visible));
           this.#paint();
         } else if (key.type === "escape" || key.type === "ctrl-c" || key.type === "enter") {
-          this.#closeTransientPanel();
-          resolve();
+          close(undefined);
         }
+      },
+    });
+  }
+
+  #transientPanelVisibleRows(): number {
+    return Math.max(1, this.#height() - 7);
+  }
+
+  #runTransientPanel<T>(panel: {
+    render: (width: number, visibleRows: number) => ReturnType<typeof renderTransientDrawer>;
+    onKey: (key: TerminalKey, close: (value: T) => void, visibleRows: number) => void;
+    cancelledValue: T;
+  }): Promise<T> {
+    this.#start();
+    this.#inputActive = false;
+    this.#transientPanel = (width) => panel.render(width, this.#transientPanelVisibleRows());
+    this.#paint();
+    return new Promise<T>((resolve) => {
+      const close = (value: T) => {
+        this.#closeTransientPanel();
+        resolve(value);
       };
+      this.#transientPanelClose = () => resolve(panel.cancelledValue);
+      this.#consumeKey = (key) => panel.onKey(key, close, this.#transientPanelVisibleRows());
       this.#attachInput();
     });
   }
@@ -2458,7 +2463,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#detachInput();
     this.#clearTicker();
     this.#live.clear();
-    this.#removeLogCapture();
+    this.#devRebuildLog.remove();
     this.#altScreen.enter({ cursor: "visible", mouse: false });
     if (this.#input.isTTY) this.#input.setRawMode?.(false);
     this.#input.pause();
@@ -2471,7 +2476,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
       this.#keyBuffer = "";
       this.#clearKeyFlush();
       this.#live.hideCursor();
-      this.#installLogCapture();
+      this.#devRebuildLog.install();
       if (this.#setupFlow !== undefined) {
         this.#startTicker();
         this.#armFlowIdleTrap();
@@ -2574,7 +2579,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#everInteractive = true;
     this.#live.reset();
     this.#live.hideCursor();
-    this.#installLogCapture();
+    this.#devRebuildLog.install();
 
     if (this.#input.isTTY) {
       this.#input.setRawMode?.(true);
@@ -2619,11 +2624,11 @@ export class TerminalRenderer implements AgentTUIRenderer {
       this.#logLevelHintTimer = undefined;
     }
     this.#logLevelHintActive = false;
-    this.#clearDevBuildStatus();
+    this.#devRebuildLog.clearStatus();
 
     if (!this.#isInteractive) return;
 
-    this.#settleDevRebuildStatus();
+    this.#devRebuildLog.settle();
     this.#settleCommandEcho();
     for (const block of this.#blocks) {
       if (block.kind === "log" && block.id === undefined) block.live = false;
@@ -2637,7 +2642,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
       this.#live.clear();
       this.#live.showCursor();
     }
-    this.#removeLogCapture();
+    this.#devRebuildLog.remove();
     if (!this.#handingOff) this.#live.newline();
 
     if (this.#input.isTTY) {
@@ -2827,7 +2832,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #pushBlock(block: Block) {
-    if (block.id !== this.#devRebuild?.id) this.#settleDevRebuildStatus();
+    this.#devRebuildLog.settle(block.id);
     block.updateSeq = ++this.#updateSequence;
     this.#blocks.push(block);
     if (block.id) this.#blockById.set(block.id, block);
@@ -3046,11 +3051,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   flushDelayedDevBuildErrors(): void {
-    const body = this.#delayedDevBuildError;
-    if (body === undefined) return;
-    this.#delayedDevBuildError = undefined;
-    this.#pushBlock({ kind: "log", title: "stderr", logLevel: "error", body, live: false });
-    this.#paint();
+    this.#devRebuildLog.flushDelayedErrors();
   }
 
   #cycleLogDisplayMode(): void {
@@ -3378,8 +3379,9 @@ export class TerminalRenderer implements AgentTUIRenderer {
       theme: this.#theme,
       width: contentWidth,
     };
-    if (this.#devBuildStatusVisible && this.#devBuildStatus !== undefined) {
-      input.devBuild = this.#devBuildStatus;
+    const devBuildStatus = this.#devRebuildLog.visibleStatus;
+    if (devBuildStatus !== undefined) {
+      input.devBuild = devBuildStatus;
     }
     if (this.#logLevelHintActive) input.logLevel = this.#logs;
     const agentModel = this.#agentHeader?.info?.agent.model;
@@ -3443,284 +3445,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
     return Math.max(8, this.#output.rows || 24);
   }
 
-  #installLogCapture(): void {
-    if (this.#restoreLogCapture !== undefined || !this.#captureForeignOutput) return;
-
-    this.#stdoutLogBuffer = "";
-    this.#stderrLogBuffer = "";
-
-    const capture = (target: NodeJS.WriteStream, source: "stdout" | "stderr"): (() => void) => {
-      const original = target.write.bind(target);
-      target.write = ((
-        chunk: string | Uint8Array,
-        encodingOrCallback?: BufferEncoding | ((error?: Error | null) => void),
-        callback?: (error?: Error | null) => void,
-      ): boolean => {
-        const encoding = typeof encodingOrCallback === "string" ? encodingOrCallback : undefined;
-        const done = typeof encodingOrCallback === "function" ? encodingOrCallback : callback;
-        this.#handleForeignOutput(source, chunkToString(chunk, encoding));
-        done?.();
-        return true;
-      }) as typeof target.write;
-      return () => {
-        target.write = original;
-      };
-    };
-
-    const consoleMethods = ["error", "warn", "log", "info", "debug"] as const;
-    const originals = consoleMethods.map((method) => [method, console[method]] as const);
-    for (const method of consoleMethods) {
-      console[method] = (...args: unknown[]) =>
-        this.#displayConsoleRecord({
-          level: method === "log" ? "info" : method,
-          text: format(...args),
-        });
-    }
-    setConsoleRecordSubscriber((record) => this.#displayConsoleRecord(record));
-    const restoreStdout = capture(process.stdout, "stdout");
-    const restoreStderr = capture(process.stderr, "stderr");
-    this.#diagnostics?.subscribeLogRecords((record) => this.#displayLogRecord(record));
-    this.#restoreLogCapture = () => {
-      this.#diagnostics?.unsubscribeLogRecords();
-      setConsoleRecordSubscriber(undefined);
-      for (const [method, original] of originals) console[method] = original;
-      restoreStdout();
-      restoreStderr();
-    };
-  }
-
-  #removeLogCapture(): void {
-    const restore = this.#restoreLogCapture;
-    if (restore === undefined) return;
-    this.#restoreLogCapture = undefined;
-    restore();
-
-    if (this.#stdoutLogBuffer.length > 0) {
-      this.#diagnostics?.append({ source: "stdout", detail: this.#stdoutLogBuffer });
-      if (this.#shouldRenderLog()) process.stdout.write(`${this.#stdoutLogBuffer}\n`);
-      this.#stdoutLogBuffer = "";
-    }
-    if (this.#stderrLogBuffer.length > 0) {
-      this.#diagnostics?.append({ source: "stderr", detail: this.#stderrLogBuffer });
-      if (this.#shouldRenderLog()) process.stderr.write(`${this.#stderrLogBuffer}\n`);
-      this.#stderrLogBuffer = "";
-    }
-  }
-
-  #displayLogRecord(record: LogRecord): void {
-    const fieldsText = record.fields === undefined ? "" : ` ${JSON.stringify(record.fields)}`;
-    this.#handleCapturedStderr(
-      `[eve:${record.namespace}] ${record.message}${fieldsText}`,
-      record.level,
-    );
-    this.#paint();
-  }
-
-  #displayConsoleRecord(record: ConsoleRecord): void {
-    const source = record.level === "error" || record.level === "warn" ? "stderr" : "stdout";
-    this.#diagnostics?.append({ source, level: record.level, detail: record.text });
-    if (source === "stderr") this.#handleCapturedStderr(stripAnsi(record.text), record.level);
-    else this.#handleCapturedStdout(stripAnsi(record.text), record.level);
-    this.#paint();
-  }
-
-  #handleForeignOutput(source: "stdout" | "stderr", text: string): void {
-    const combined = (source === "stdout" ? this.#stdoutLogBuffer : this.#stderrLogBuffer) + text;
-    if (source === "stdout" && parseDevRebuildLogLine(combined.trimEnd()) !== undefined) {
-      this.#stdoutLogBuffer = "";
-      this.#diagnostics?.append({ source, detail: combined.trimEnd() });
-      this.#handleCapturedStdout(combined.trimEnd());
-      this.#paint();
-      return;
-    }
-    const lastNewline = combined.lastIndexOf("\n");
-    const remainder = lastNewline === -1 ? combined : combined.slice(lastNewline + 1);
-
-    if (source === "stdout") {
-      this.#stdoutLogBuffer = remainder;
-    } else {
-      this.#stderrLogBuffer = remainder;
-    }
-
-    if (lastNewline === -1) return;
-
-    const content = stripAnsi(combined.slice(0, lastNewline)).replace(/\s+$/u, "");
-    if (content.trim().length === 0) return;
-
-    this.#diagnostics?.append({ source, detail: content });
-    if (source === "stdout") this.#handleCapturedStdout(content);
-    else this.#handleCapturedStderr(content);
-    this.#paint();
-  }
-
-  #handleCapturedStdout(content: string, logLevel?: LogLevel): void {
-    let pending: string[] = [];
-    const flushPending = () => {
-      if (pending.length === 0) return;
-      const body = pending.join("\n");
-      pending = [];
-      if (body.trim().length === 0) return;
-      this.#pushBlock({ kind: "log", title: "stdout", logLevel, body, live: false });
-    };
-
-    for (const line of content.split("\n")) {
-      const sandboxMessage = parseSandboxLogLine(line.trimEnd());
-      if (sandboxMessage !== undefined) {
-        flushPending();
-        this.#pushBlock({ kind: "sandbox", logLevel, body: sandboxMessage, live: false });
-        continue;
-      }
-
-      const update = parseDevRebuildLogLine(line.trimEnd());
-      if (update === undefined) {
-        pending.push(line);
-        continue;
-      }
-      flushPending();
-      this.#applyDevRebuildUpdate(update, line.trimEnd());
-    }
-    flushPending();
-  }
-
-  #handleCapturedStderr(content: string, logLevel?: LogLevel): void {
-    const lines = content.split("\n");
-    const failedIndex = lines.findIndex((line) => {
-      return parseDevRebuildLogLine(line.trimEnd())?.kind === "failed";
-    });
-    if (failedIndex === -1) {
-      if (this.#diagnostics === undefined) {
-        this.#pushBlock({ kind: "log", title: "stderr", logLevel, body: content, live: false });
-        return;
-      }
-      const presentation = presentDiagnostic(content, this.#diagnostics.displayPath);
-      if (presentation.kind === "inline") {
-        this.#pushBlock({
-          kind: "log",
-          title: "stderr",
-          logLevel,
-          body: presentation.text,
-          live: false,
-        });
-        return;
-      }
-      this.#pushBlock({
-        kind: "log",
-        title: "stderr",
-        body: formatStoredDiagnostic(presentation),
-        logVisibility: "summary",
-        logLevel,
-        live: false,
-      });
-      this.#pushBlock({
-        kind: "log",
-        title: "stderr",
-        body: content,
-        logVisibility: "all-only",
-        logLevel,
-        live: false,
-      });
-      return;
-    }
-
-    const previous = lines.slice(0, failedIndex).join("\n");
-    if (previous.trim().length > 0) {
-      this.#pushBlock({ kind: "log", title: "stderr", logLevel, body: previous, live: false });
-    }
-    const failedBody = lines.slice(failedIndex).join("\n");
-    this.#handleDevRebuildFailure(failedBody);
-  }
-
-  #handleDevRebuildFailure(body: string): void {
-    this.#clearDevBuildStatus();
-    if (this.#logs === "all") {
-      if (body.trim().length === 0) return;
-      this.#pushBlock({ kind: "log", title: "stderr", logLevel: "error", body, live: false });
-      return;
-    }
-    this.#delayedDevBuildError = body;
-  }
-
-  #applyDevRebuildUpdate(update: DevRebuildLogUpdate, line: string): void {
-    const cycle = this.#activeDevRebuildCycle();
-
-    if (update.kind === "failed") {
-      this.#handleDevRebuildFailure(line);
-      return;
-    }
-
-    if (update.kind === "rebuilding") {
-      const summary = summarizeChangedFiles(update.events, update.more);
-      this.#setDevBuildStatus({ phase: "building", summary });
-      if (cycle !== undefined) {
-        cycle.state.summary = summary;
-        cycle.block.body = formatDevRebuildStatus(summary, "rebuilding");
-        return;
-      }
-      const id = `dev-rebuild:${this.#devRebuildSequence}`;
-      this.#devRebuildSequence += 1;
-      this.#devRebuild = { id, summary };
-      this.#pushBlock({
-        kind: "log",
-        id,
-        title: "stdout",
-        body: formatDevRebuildStatus(summary, "rebuilding"),
-        live: true,
-      });
-      return;
-    }
-
-    const summary = cycle?.state.summary ?? this.#devBuildStatus?.summary;
-    if (summary !== undefined) this.#setDevBuildStatus({ phase: "complete", summary });
-    if (cycle !== undefined) {
-      cycle.block.body = formatDevRebuildStatus(cycle.state.summary, update.kind);
-      if (update.kind === "rebuilt") this.#delayedDevBuildError = undefined;
-      return;
-    }
-    if (update.kind === "rebuilt") this.#delayedDevBuildError = undefined;
-    this.#pushBlock({ kind: "log", title: "stdout", body: line, live: false });
-  }
-
-  #setDevBuildStatus(status: DevBuildStatus): void {
-    if (this.#devBuildStatusTimer !== undefined) clearTimeout(this.#devBuildStatusTimer);
-    this.#devBuildStatus = status;
-    this.#devBuildStatusVisible = status.phase === "complete";
-    this.#devBuildStatusTimer = setTimeout(
-      () => {
-        if (status.phase === "building") {
-          this.#devBuildStatusVisible = true;
-          this.#devBuildStatusTimer = undefined;
-        } else {
-          this.#clearDevBuildStatus();
-        }
-        this.#paint();
-      },
-      status.phase === "building" ? devBuildProgressDelayMs : devBuildLoadedStatusMs,
-    );
-  }
-
-  #clearDevBuildStatus(): void {
-    if (this.#devBuildStatusTimer !== undefined) clearTimeout(this.#devBuildStatusTimer);
-    this.#devBuildStatus = undefined;
-    this.#devBuildStatusVisible = false;
-    this.#devBuildStatusTimer = undefined;
-  }
-
-  #activeDevRebuildCycle(): { state: { id: string; summary: string }; block: Block } | undefined {
-    const state = this.#devRebuild;
-    if (state === undefined) return undefined;
-    const block = this.#blockById.get(state.id);
-    if (block === undefined || block.live !== true) return undefined;
-    return { state, block };
-  }
-
-  #settleDevRebuildStatus(): void {
-    const active = this.#devRebuild;
-    if (active === undefined) return;
-    this.#devRebuild = undefined;
-    const block = this.#blockById.get(active.id);
-    if (block !== undefined) block.live = false;
-  }
-
   #shouldRenderLog(level?: LogLevel): boolean {
     return isLogVisible(this.#logs, level);
   }
@@ -3734,228 +3458,10 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 }
 
-function chunkToString(chunk: string | Uint8Array, encoding?: BufferEncoding): string {
-  return typeof chunk === "string" ? chunk : Buffer.from(chunk).toString(encoding);
-}
-
 function clip(line: string, width: number): string {
   return clipVisible(line, width);
 }
 
-interface PromptInputRowsInput {
-  readonly text: string;
-  readonly cursor: number;
-  readonly width: number;
-  readonly theme: Theme;
-  readonly caretVisible: boolean;
-  readonly ghost: string;
-  readonly maxRows: number;
-  placeholder?: string;
-  inert?: boolean;
-}
-
-function promptInputRows({
-  text,
-  cursor,
-  width,
-  theme,
-  caretVisible,
-  ghost,
-  maxRows,
-  placeholder,
-  inert,
-}: PromptInputRowsInput): string[] {
-  const c = theme.colors;
-
-  if (text.length === 0 && placeholder !== undefined) {
-    const body = renderInputWithBlockCursor({
-      ...visibleLine(
-        { text: placeholder, cursor: 0 },
-        Math.max(1, width - 3),
-        theme.glyph.ellipsis,
-      ),
-      visible: caretVisible,
-      inverse: c.inverse,
-      render: (segment) => c.dim(renderInputText(segment)),
-    });
-    return [clip(`${theme.glyph.prompt} ${body}`, width), ""];
-  }
-
-  const style = renderInputText;
-
-  const layout = layoutPromptInput({ text, cursor });
-  const visibleCount = Math.min(Math.max(1, maxRows), layout.rows.length);
-  const top = Math.max(
-    0,
-    Math.min(layout.caretRow - visibleCount + 1, layout.rows.length - visibleCount),
-  );
-  const promptGlyph =
-    inert === true
-      ? c.dim(theme.glyph.prompt)
-      : text.startsWith("/")
-        ? theme.glyph.user
-        : theme.glyph.prompt;
-  const ellipsis = c.dim(theme.glyph.ellipsis);
-  const budget = Math.max(1, width - 3);
-  const out: string[] = [];
-  for (let r = top; r < top + visibleCount; r += 1) {
-    const row = layout.rows[r]!;
-    let gutter = r === 0 ? promptGlyph : " ";
-    if (r === top && top > 0) gutter = ellipsis;
-    else if (r === top + visibleCount - 1 && top + visibleCount < layout.rows.length) {
-      gutter = ellipsis;
-    }
-
-    let body: string;
-    if (r === layout.caretRow) {
-      const { before, under, after } = visibleLine(
-        { text: row.text, cursor: layout.caretOffset },
-        budget,
-        theme.glyph.ellipsis,
-      );
-      body = renderInputWithBlockCursor({
-        before,
-        under,
-        after,
-        visible: caretVisible,
-        inverse: c.inverse,
-        render: style,
-      });
-      if (ghost.length > 0 && layout.rows.length === 1) body += ghost;
-    } else {
-      body = style(row.text);
-    }
-    out.push(clip(`${gutter} ${body}`, width));
-  }
-  out.push("");
-  return out;
-}
-
-type PreviousBlock = { kind: BlockKind; title?: string; subagentCallId?: string };
-
-function previousBlockOf(block: Block): PreviousBlock {
-  const previous: PreviousBlock = { kind: block.kind };
-  if (block.title !== undefined) previous.title = block.title;
-  if (block.subagentCallId !== undefined) previous.subagentCallId = block.subagentCallId;
-  return previous;
-}
-
-function leadsWithGap(block: Block, previous: PreviousBlock | undefined): boolean {
-  if (
-    (block.kind === "tool" || block.kind === "task") &&
-    (previous?.kind === "user" || previous?.kind === "assistant" || previous?.kind === "question")
-  ) {
-    return true;
-  }
-  if (block.kind === "sandbox" && previous?.kind === "sandbox") {
-    return false;
-  }
-  if (previous?.kind === "sandbox" && block.kind !== "sandbox") return true;
-  if (previous?.kind === "log") return true;
-  switch (block.kind) {
-    case "user":
-    case "assistant":
-    case "reasoning":
-    case "error":
-    case "notice":
-    case "question":
-    case "connection-auth":
-    case "sandbox":
-    case "log":
-    case "command":
-    case "warning":
-    case "flow":
-    case "turn-stats":
-    case "session-boundary":
-    case "agent-header":
-      return true;
-    default:
-      return false;
-  }
-}
-
-function parseSandboxLogLine(line: string): string | undefined {
-  const trimmed = line.trim();
-  if (!trimmed.startsWith("eve: ")) {
-    return undefined;
-  }
-
-  const message = trimmed.slice("eve: ".length);
-  return /\bsandbox\b/i.test(message) && !isLowValueSandboxLogLine(message) ? message : undefined;
-}
-
-function isLowValueSandboxLogLine(message: string): boolean {
-  return (
-    /^initializing (?:\d+ )?sandbox templates?\b/i.test(message) ||
-    /^initialized \d+ sandbox\b/i.test(message) ||
-    /^reused cached sandbox template\b/i.test(message) ||
-    /^sandbox template "[^"]+" \([^)]+\): (checking|reusing)\b/i.test(message)
-  );
-}
-
-function clipLiveRows(
-  rows: readonly string[],
-  maxRows: number,
-  width: number,
-  theme: Theme,
-): string[] {
-  if (maxRows <= 0) return [];
-  if (rows.length <= maxRows) return [...rows];
-  if (maxRows <= 1) {
-    return [clip(hiddenRowsMarker(rows.length, theme), width)];
-  }
-
-  const visibleTailCount = maxRows - 1;
-  const hidden = rows.length - visibleTailCount;
-  return [
-    clip(hiddenRowsMarker(hidden, theme), width),
-    ...rows.slice(rows.length - visibleTailCount),
-  ];
-}
-
-function hiddenRowsMarker(hidden: number, theme: Theme): string {
-  const count = hidden.toLocaleString();
-  const noun = hidden === 1 ? "row" : "rows";
-  return theme.colors.dim(
-    `${theme.glyph.dot} ${theme.glyph.ellipsis} ${count} earlier ${noun} hidden while streaming`,
-  );
-}
-
 function questionSectionId(requestId: string): string {
   return `question:${requestId}`;
-}
-
-function resolveQuestionText(
-  rawText: string,
-  question: AgentTUIInputQuestion,
-): { optionId?: string; text?: string; label: string } | undefined {
-  const trimmed = rawText.trim();
-  if (trimmed.length === 0) return undefined;
-
-  const normalized = trimmed.toLowerCase();
-  const options = question.options ?? [];
-
-  if (options.length > 0) {
-    const matched = matchQuestionOption(normalized, options);
-    if (matched !== undefined) return { optionId: matched.id, label: matched.label };
-  }
-
-  const acceptsFreeform = question.allowFreeform === true || options.length === 0;
-  if (acceptsFreeform) return { text: trimmed, label: trimmed };
-  return undefined;
-}
-
-function matchQuestionOption(
-  normalized: string,
-  options: ReadonlyArray<AgentTUIInputOption>,
-): AgentTUIInputOption | undefined {
-  const byId = options.find((option) => option.id.toLowerCase() === normalized);
-  if (byId !== undefined) return byId;
-  const byLabel = options.find((option) => option.label.toLowerCase() === normalized);
-  if (byLabel !== undefined) return byLabel;
-  const numericIndex = Number(normalized);
-  if (Number.isInteger(numericIndex) && numericIndex > 0 && numericIndex <= options.length) {
-    return options[numericIndex - 1];
-  }
-  return undefined;
 }

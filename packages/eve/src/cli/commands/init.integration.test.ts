@@ -18,7 +18,7 @@ import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestAgentInfoResult } from "#testing/agent-info-fixture.js";
 import { textStreamResult } from "#testing/approval-resume.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { stripAnsi } from "#setup/cli/terminal-text.js";
+import { stripAnsi } from "#shared/terminal-text.js";
 import { packageInstallResult, packageProcessResult } from "#testing/package-process.js";
 import { detectPackageManager } from "#setup/package-manager.js";
 import {

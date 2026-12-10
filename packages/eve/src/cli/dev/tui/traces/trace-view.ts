@@ -6,7 +6,7 @@ import {
   stripTerminalControls,
   visibleLength,
   wrapVisibleLine,
-} from "#setup/cli/terminal-text.js";
+} from "#shared/terminal-text.js";
 import type { LocalTraceSpan } from "#instrumentation/tracing/local/trace-reader.js";
 import { describeLocalTraceSpan } from "#instrumentation/tracing/local/trace-reader.js";
 

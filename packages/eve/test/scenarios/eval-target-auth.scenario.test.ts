@@ -6,7 +6,7 @@ import { z } from "#compiled/zod/index.js";
 import { extractBearerToken, verifyJwtHmac, withAuthChallenges } from "#channels/auth.js";
 import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createEvalClient } from "#evals/cli/eval-client.js";
+import { createEvalClient } from "#cli/eval/eval-client.js";
 import { defineEval } from "#evals/define-eval.js";
 import { equals } from "#evals/expect/index.js";
 import { mockModel } from "#evals/mock-model.js";

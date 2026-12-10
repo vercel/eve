@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { buildStatusLine } from "./status-line.js";
-import { stripAnsi, visibleLength } from "#setup/cli/terminal-text.js";
+import { stripAnsi, visibleLength } from "#shared/terminal-text.js";
 import { createTheme } from "./theme.js";
 import type { RemoteConnectionSnapshot } from "./remote-connection.js";
 

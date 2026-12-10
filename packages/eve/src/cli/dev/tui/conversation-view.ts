@@ -1,6 +1,6 @@
 import { snapshotState } from "#protocol/session-projection/session-view.js";
 import type { ConversationState } from "#client/conversation-state.js";
-import { stripAnsi } from "#setup/cli/terminal-text.js";
+import { stripAnsi } from "#shared/terminal-text.js";
 import type { SessionStoreSnapshot } from "#client/session-store.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import type { SessionPreviews, SessionView } from "#protocol/session-projection/tables.js";

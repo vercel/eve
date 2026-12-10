@@ -1,4 +1,4 @@
-import type { AgentTUIInputContext, AgentTUIInputOption } from "./runner.js";
+import type { AgentTUIInputContext, AgentTUIInputOption, AgentTUIInputQuestion } from "./runner.js";
 import { visibleLine, type LineState } from "./line-editor.js";
 import type { Theme } from "./theme.js";
 import {
@@ -7,7 +7,7 @@ import {
   renderInputWithBlockCursor,
   stripTerminalControls,
   wrapVisibleLine,
-} from "#setup/cli/terminal-text.js";
+} from "#shared/terminal-text.js";
 import { renderOptionRow } from "#setup/cli/option-row.js";
 
 const FREEFORM_ROW_LABEL = "Type your own answer…";
@@ -132,4 +132,39 @@ function renderFreeformRow(state: QuestionPanelState, theme: Theme, width: numbe
     inverse: c.inverse,
     render: placeholder ? (text) => c.dim(renderInputText(text)) : undefined,
   })}`;
+}
+
+export function resolveQuestionText(
+  rawText: string,
+  question: AgentTUIInputQuestion,
+): { optionId?: string; text?: string; label: string } | undefined {
+  const trimmed = rawText.trim();
+  if (trimmed.length === 0) return undefined;
+
+  const normalized = trimmed.toLowerCase();
+  const options = question.options ?? [];
+
+  if (options.length > 0) {
+    const matched = matchQuestionOption(normalized, options);
+    if (matched !== undefined) return { optionId: matched.id, label: matched.label };
+  }
+
+  const acceptsFreeform = question.allowFreeform === true || options.length === 0;
+  if (acceptsFreeform) return { text: trimmed, label: trimmed };
+  return undefined;
+}
+
+export function matchQuestionOption(
+  normalized: string,
+  options: ReadonlyArray<AgentTUIInputOption>,
+): AgentTUIInputOption | undefined {
+  const byId = options.find((option) => option.id.toLowerCase() === normalized);
+  if (byId !== undefined) return byId;
+  const byLabel = options.find((option) => option.label.toLowerCase() === normalized);
+  if (byLabel !== undefined) return byLabel;
+  const numericIndex = Number(normalized);
+  if (Number.isInteger(numericIndex) && numericIndex > 0 && numericIndex <= options.length) {
+    return options[numericIndex - 1];
+  }
+  return undefined;
 }

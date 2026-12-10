@@ -1,4 +1,4 @@
-import { stripTerminalControls } from "#setup/cli/terminal-text.js";
+import { stripTerminalControls } from "#shared/terminal-text.js";
 
 const ELLIPSIS = "…";
 

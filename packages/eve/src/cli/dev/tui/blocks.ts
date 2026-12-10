@@ -12,7 +12,7 @@ import {
   sliceVisible,
   visibleLength,
   wrapVisibleLine,
-} from "#setup/cli/terminal-text.js";
+} from "#shared/terminal-text.js";
 
 export type ToolStatus = "running" | "done" | "error" | "denied" | "approval";
 
@@ -83,12 +83,55 @@ export interface ToolGroupItem {
   readonly result?: string;
 }
 
+export type PreviousBlock = { kind: BlockKind; title?: string; subagentCallId?: string };
+
+export function previousBlockOf(block: Block): PreviousBlock {
+  const previous: PreviousBlock = { kind: block.kind };
+  if (block.title !== undefined) previous.title = block.title;
+  if (block.subagentCallId !== undefined) previous.subagentCallId = block.subagentCallId;
+  return previous;
+}
+
+export function leadsWithGap(block: Block, previous: PreviousBlock | undefined): boolean {
+  if (
+    (block.kind === "tool" || block.kind === "task") &&
+    (previous?.kind === "user" || previous?.kind === "assistant" || previous?.kind === "question")
+  ) {
+    return true;
+  }
+  if (block.kind === "sandbox" && previous?.kind === "sandbox") {
+    return false;
+  }
+  if (previous?.kind === "sandbox" && block.kind !== "sandbox") return true;
+  if (previous?.kind === "log") return true;
+  switch (block.kind) {
+    case "user":
+    case "assistant":
+    case "reasoning":
+    case "error":
+    case "notice":
+    case "question":
+    case "connection-auth":
+    case "sandbox":
+    case "log":
+    case "command":
+    case "warning":
+    case "flow":
+    case "turn-stats":
+    case "session-boundary":
+    case "agent-header":
+      return true;
+    default:
+      return false;
+  }
+}
+
 export interface RenderBlockContext {
   activityPulse: string;
   setupFlowOpen?: boolean;
   transientPanelOpen?: boolean;
   renderMarkdown?: boolean;
-  previous?: { kind: BlockKind; title?: string; subagentCallId?: string };
+  previous?: PreviousBlock;
 }
 
 export function renderBlockLines(

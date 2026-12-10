@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 
 import { CODING_AGENT_ENV_MARKERS } from "../../src/setup/primitives/coding-agent-env.js";
-import { stripAnsi } from "../../src/setup/cli/terminal-text.js";
+import { stripAnsi } from "../../src/shared/terminal-text.js";
 import { loadYaml } from "../../src/evals/loaders/yaml.js";
 import { pathExists } from "../../src/setup/path-exists.js";
 import { eveDevArguments } from "../../src/setup/primitives/index.js";

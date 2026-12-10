@@ -1,5 +1,5 @@
 import type { Theme } from "./theme.js";
-import { sliceVisible, visibleLength } from "#setup/cli/terminal-text.js";
+import { sliceVisible, visibleLength } from "#shared/terminal-text.js";
 import { renderFlowPanel, type FlowPanelState } from "./setup-panel.js";
 
 interface FlowDrawer {
