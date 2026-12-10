@@ -87,6 +87,7 @@ export default defineConfig({
   test: {
     env: { EVE_CHECK_SESSION_EVENTS: "1" },
     environment: "node",
+    globalSetup: ["./test/setup/sandbox-image.ts"],
     maxWorkers: 4,
     server: {
       deps: {

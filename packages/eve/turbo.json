@@ -186,6 +186,7 @@
         "!$TURBO_ROOT$/**/node_modules/**",
         "!$TURBO_ROOT$/**/.turbo/**"
       ],
+      "env": ["EVE_SANDBOX_IMAGE_TAG"],
       "tags": []
     },
     "test:integration:wf:1": {
@@ -197,6 +198,7 @@
         "!$TURBO_ROOT$/**/node_modules/**",
         "!$TURBO_ROOT$/**/.turbo/**"
       ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
       "tags": ["ci", "ci:cpus:8"]
     },
     "test:integration:wf:2": {
@@ -208,6 +210,7 @@
         "!$TURBO_ROOT$/**/node_modules/**",
         "!$TURBO_ROOT$/**/.turbo/**"
       ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
       "tags": ["ci", "ci:cpus:8"]
     },
     "test:integration:1": {
@@ -219,6 +222,7 @@
         "!$TURBO_ROOT$/**/node_modules/**",
         "!$TURBO_ROOT$/**/.turbo/**"
       ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
       "tags": ["ci", "ci:cpus:8"]
     },
     "test:integration:2": {
@@ -230,6 +234,7 @@
         "!$TURBO_ROOT$/**/node_modules/**",
         "!$TURBO_ROOT$/**/.turbo/**"
       ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
       "tags": ["ci", "ci:cpus:8"]
     },
     "test:integration:3": {
@@ -241,6 +246,7 @@
         "!$TURBO_ROOT$/**/node_modules/**",
         "!$TURBO_ROOT$/**/.turbo/**"
       ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
       "tags": ["ci", "ci:cpus:8"]
     },
     "test:scenario": {
