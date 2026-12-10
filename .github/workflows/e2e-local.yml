@@ -1,4 +1,5 @@
 name: E2E Tests (Local)
+run-name: "${{ github.event_name == 'pull_request' && format('PR #{0} [base:{1}] {2}', github.event.pull_request.number, github.event.pull_request.base.sha, github.event.pull_request.title) || format('{0} ({1})', github.workflow, github.ref_name) }}"
 
 on:
   workflow_dispatch:
@@ -6,14 +7,19 @@ on:
   schedule:
     - cron: "0 7 * * *"
 
-concurrency:
-  group: e2e-local-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 permissions:
   contents: read
 
 jobs:
+  gate:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/pr-run-gate.yml
+    permissions:
+      contents: read
+      actions: write
+    with:
+      workflow-file: e2e-local.yml
+
   # The e2e matrix jobs are required status checks, so they must report on
   # every PR. An `on.pull_request.paths` filter would leave them permanently
   # "expected" on PRs that don't touch e2e-relevant paths, blocking merge.
@@ -22,6 +28,8 @@ jobs:
   # required checks count as satisfied.
   changes:
     name: changes
+    needs: [gate]
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' }}
     runs-on: ubuntu-latest
     outputs:
       relevant: ${{ steps.filter.outputs.relevant }}
@@ -43,7 +51,7 @@ jobs:
           fi
           node .github/scripts/discover-e2e-fixtures.mjs
 
-      - name: Check changed paths and settle duplicate PR triggers
+      - name: Check changed paths
         id: filter
         run: bash .github/scripts/e2e-changes.sh local
 
@@ -390,13 +398,24 @@ jobs:
   e2e-required:
     name: e2e-local
     runs-on: ubuntu-latest
-    needs: [e2e]
-    if: always()
+    needs: [gate, e2e]
+    if: ${{ !cancelled() }}
     steps:
       - name: Require successful e2e matrix
         env:
+          GATE_RESULT: ${{ needs.gate.result }}
+          DUPLICATE: ${{ needs.gate.outputs.duplicate }}
+          DUPLICATE_OF: ${{ needs.gate.outputs.duplicate-of }}
           E2E_RESULT: ${{ needs.e2e.result }}
         run: |
+          if [ "$GATE_RESULT" != "success" ] && [ "$GATE_RESULT" != "skipped" ]; then
+            echo "PR run gate failed ($GATE_RESULT); canonical run did not succeed."
+            exit 1
+          fi
+          if [ "$DUPLICATE" = "true" ]; then
+            echo "Duplicate of verified succeeded run $DUPLICATE_OF."
+            exit 0
+          fi
           if [ "$E2E_RESULT" != "success" ]; then
             echo "E2E matrix result: $E2E_RESULT"
             exit 1

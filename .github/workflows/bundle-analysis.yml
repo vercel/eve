@@ -1,4 +1,5 @@
 name: Bundle Analysis
+run-name: "${{ github.event_name == 'pull_request' && (github.event.action == 'labeled' && format('PR #{0} [labeled] {1}', github.event.pull_request.number, github.event.pull_request.title) || format('PR #{0} [base:{1}] {2}', github.event.pull_request.number, github.event.pull_request.base.sha, github.event.pull_request.title)) || format('{0} ({1})', github.workflow, github.ref_name) }}"
 
 on:
   workflow_dispatch:
@@ -69,16 +70,22 @@ on:
       - "scripts/package-publish-report.mjs"
       - "scripts/sandbox-image-tag.mjs"
 
-concurrency:
-  group: weather-agent-bundle-analysis-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name != 'push' }}
-
 permissions:
   contents: read
 
 jobs:
+  gate:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled'
+    uses: ./.github/workflows/pr-run-gate.yml
+    permissions:
+      contents: read
+      actions: write
+    with:
+      workflow-file: bundle-analysis.yml
+
   head-bundle:
-    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled') }}
+    needs: [gate]
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled')) }}
     runs-on: ubuntu-latest
     env:
       VERCEL_USE_EXPERIMENTAL_FRAMEWORKS: "1"
@@ -131,7 +138,8 @@ jobs:
           retention-days: 1
 
   head-profile:
-    if: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled') }}
+    needs: [gate]
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled')) }}
     runs-on: ubuntu-latest
     environment:
       name: eve-ci
@@ -223,7 +231,8 @@ jobs:
           retention-days: 1
 
   base-bundle:
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled' }}
+    needs: [gate]
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled' }}
     runs-on: ubuntu-latest
     env:
       VERCEL_USE_EXPERIMENTAL_FRAMEWORKS: "1"
@@ -326,7 +335,8 @@ jobs:
           retention-days: 1
 
   base-profile:
-    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled' }}
+    needs: [gate]
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled' }}
     runs-on: ubuntu-latest
     environment:
       name: eve-ci
@@ -458,8 +468,8 @@ jobs:
           retention-days: 1
 
   analyze:
-    needs: [head-bundle, head-profile, base-bundle, base-profile]
-    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && (github.event.action != 'labeled' || github.event.label.name == 'acknowledge-bundle-warning'))) }}
+    needs: [gate, head-bundle, head-profile, base-bundle, base-profile]
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && (github.event.action != 'labeled' || github.event.label.name == 'acknowledge-bundle-warning'))) }}
     permissions:
       contents: read
       issues: write
