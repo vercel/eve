@@ -1,29 +1,14 @@
 import { spawn } from "node:child_process";
-import { access, cp, rm } from "node:fs/promises";
+import { cp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { copyCompiledAssets } from "./copy-compiled-assets.mjs";
 import { copyRuntimeAssets } from "./copy-runtime-assets.mjs";
+import { hasBuildPrerequisites } from "./sync-extensions.mjs";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const monorepoRoot = fileURLToPath(new URL("../../..", import.meta.url));
-const requiredCompiledPaths = [
-  join(packageRoot, ".generated", "compiled"),
-  join(packageRoot, "src", "extensions", "code", "extension"),
-  join(packageRoot, "src", "extensions", "git", "extension"),
-  join(packageRoot, "src", "extensions", "custom-skills", "extension"),
-  join(packageRoot, "src", "computer-use", "extension"),
-];
-
-async function hasCompiledPrereqs() {
-  try {
-    await Promise.all(requiredCompiledPaths.map((path) => access(path)));
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 async function copyRawDocs() {
   const packageDocsDir = join(packageRoot, "docs");
@@ -43,7 +28,7 @@ async function run(args) {
   });
 }
 
-if (!(await hasCompiledPrereqs())) {
+if (!(await hasBuildPrerequisites())) {
   await run(["./scripts/vendor-compiled.mjs"]);
 }
 

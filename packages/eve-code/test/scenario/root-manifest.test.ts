@@ -21,6 +21,10 @@ test("built extension adds no grep tool or GitHub contributions to the root agen
   try {
     const extensionRoot = join(root, "extension-package");
     await mkdir(extensionRoot);
+    await cp(
+      join(packageRoot, "..", "tsconfig.extension.json"),
+      join(root, "tsconfig.extension.json"),
+    );
     for (const path of ["package.json", "tsconfig.json", "extension"]) {
       await cp(join(packageRoot, path), join(extensionRoot, path), { recursive: true });
     }

@@ -1,31 +1,16 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { copyCompiledAssets } from "./copy-compiled-assets.mjs";
 import { copyRuntimeAssets } from "./copy-runtime-assets.mjs";
+import { hasBuildPrerequisites } from "./sync-extensions.mjs";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const require = createRequire(import.meta.url);
-const requiredCompiledPaths = [
-  join(packageRoot, ".generated", "compiled"),
-  join(packageRoot, "src", "extensions", "code", "extension"),
-  join(packageRoot, "src", "extensions", "git", "extension"),
-  join(packageRoot, "src", "extensions", "custom-skills", "extension"),
-  join(packageRoot, "src", "computer-use", "extension"),
-];
-
-async function hasCompiledPrereqs() {
-  try {
-    await Promise.all(requiredCompiledPaths.map((path) => access(path)));
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 async function run(command, args, options = {}) {
   await new Promise((resolve, reject) => {
@@ -77,7 +62,7 @@ async function computeTarballStamp(root) {
   return hash.digest("hex");
 }
 
-if (!process.env.TURBO_HASH || !(await hasCompiledPrereqs())) {
+if (!process.env.TURBO_HASH || !(await hasBuildPrerequisites())) {
   await runNode(["./scripts/vendor-compiled.mjs"]);
 }
 
