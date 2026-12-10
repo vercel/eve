@@ -855,11 +855,11 @@ test("default failure attributes categorize errors, record HTTP status and group
   );
   assert.deepEqual(
     failureAttributes(facts("You have exceeded a secondary rate limit"), {
-      service: "slack",
-      capability: "search_messages",
+      service: "weather",
+      capability: "forecast",
       errorCategory: "other",
     }),
-    { errorCategory: "rate_limit", failure: "slack.search_messages:rate_limit" },
+    { errorCategory: "rate_limit", failure: "weather.forecast:rate_limit" },
   );
   assert.deepEqual(
     failureAttributes(
