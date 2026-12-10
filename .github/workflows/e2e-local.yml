@@ -141,7 +141,11 @@ jobs:
             console.log(needsTypes ? "true" : "false");
           ')"
           if [ "$need_types" = "true" ]; then
-            pnpm --filter eve run build:js
+            pnpm exec turbo run build:js --filter=eve
+            if node -e 'process.exit(JSON.parse(process.env.SHARD_PACKAGES_JSON).includes("agent-self-modification") ? 0 : 1)'; then
+              rm -rf packages/eve/docs
+              cp -R docs packages/eve/docs
+            fi
             mapfile -t ext_deps < <(node -e '
               const pkgs = new Set(JSON.parse(process.env.SHARD_PACKAGES_JSON));
               const deps = new Set();
@@ -175,11 +179,7 @@ jobs:
               pnpm --filter world-canary-extensions-bundling run --if-present e2e:dependencies
             fi
           else
-            if node -e 'const pkg = require("./packages/eve/package.json"); process.exit(pkg.scripts?.["build:runtime"] ? 0 : 1)'; then
-              pnpm --filter eve run build:runtime
-            else
-              pnpm --filter eve run build:js
-            fi
+            pnpm exec turbo run build:runtime --filter=eve
           fi
 
       - name: Stage workspace extension fixtures as dist-only
@@ -303,7 +303,11 @@ jobs:
             console.log(needsTypes ? "true" : "false");
           ')"
           if [ "$need_types" = "true" ]; then
-            pnpm --filter eve run build:js
+            pnpm exec turbo run build:js --filter=eve
+            if node -e 'process.exit(JSON.parse(process.env.SHARD_PACKAGES_JSON).includes("agent-self-modification") ? 0 : 1)'; then
+              rm -rf packages/eve/docs
+              cp -R docs packages/eve/docs
+            fi
             mapfile -t ext_deps < <(node -e '
               const pkgs = new Set(JSON.parse(process.env.SHARD_PACKAGES_JSON));
               const deps = new Set();
@@ -337,11 +341,7 @@ jobs:
               pnpm --filter world-canary-extensions-bundling run --if-present e2e:dependencies
             fi
           else
-            if node -e 'const pkg = require("./packages/eve/package.json"); process.exit(pkg.scripts?.["build:runtime"] ? 0 : 1)'; then
-              pnpm --filter eve run build:runtime
-            else
-              pnpm --filter eve run build:js
-            fi
+            pnpm exec turbo run build:runtime --filter=eve
           fi
 
       - name: Run fixture evals
