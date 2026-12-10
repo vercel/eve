@@ -1,14 +1,18 @@
-import { DisabledProviderToolsKey, ModelMaxOutputTokensKey } from "#context/keys.js";
+import { createLogger } from "#context/logging.js";
+import { defineState } from "#definitions/authoring/state.js";
 import {
   EmptyModelResponseError,
   extractUnsupportedProviderToolTypes,
   isContextOverflowError,
   isImageRejectionError,
 } from "#execution/model-port/call/errors.js";
-import { nextMaxOutputTokensOverride, recoveryLayer } from "#execution/model-port/call/recovery.js";
+import { nextMaxOutputTokensOverride } from "#execution/model-port/call/recovery.js";
 import { retryTransientError } from "#execution/model-port/call/retry.js";
+import { createFrameworkUserMessage } from "#harness/messages.js";
+import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import { stripInlineImages } from "#harness/strip-inline-images.js";
-import { createLogger } from "#context/logging.js";
+import { defineHarness, type HarnessCallRequest } from "#shared/harness-definition.js";
+import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 
 const log = createLogger("harness.tool-loop");
 
@@ -23,144 +27,184 @@ const UPSTREAM_TOOL_TYPE_TO_FRAMEWORK_NAME: Readonly<Record<string, string>> = {
   "web_search_call.action.sources": "web_search",
 };
 
+export const maxOutputTokensState = defineState<
+  Readonly<Record<string, number | null>> | undefined
+>("eve/max-output-tokens", () => undefined);
+
+export const disabledProviderToolsState = defineState<
+  Readonly<Record<string, readonly string[]>> | undefined
+>("eve/unsupported-provider-tools", () => undefined);
+
 export const defaultRecoveryLayers = [
-  recoveryLayer({
-    name: "eve/compact-on-overflow",
-    recover(ctx, error, { counts }) {
-      if (
-        ctx.purpose !== "turn" ||
-        counts.has("eve/compact-on-overflow") ||
-        !ctx.canCompactOverflow() ||
-        !isContextOverflowError(error)
-      )
-        return;
-      ctx.requestOverflowCompaction();
-      return {};
+  defineHarness([
+    {
+      async call(ctx, below) {
+        try {
+          return await below();
+        } catch (error) {
+          if (ctx.purpose !== "turn" || ctx.hasEmittedOutput || !isContextOverflowError(error))
+            throw error;
+          if (!(await ctx.compact({ overflow: true }))) throw error;
+          return await below();
+        }
+      },
     },
-  }),
-  recoveryLayer({
-    name: "eve/degrade-images",
-    recover(ctx, error) {
-      if (ctx.request.strippedImages === true || !isImageRejectionError(error)) return;
-      log.warn(
-        ctx.purpose === "compaction"
-          ? "compaction model rejected image input; retrying without inline images"
-          : "provider rejected image input; retrying without inline images",
-        { sessionId: ctx.sessionId, turnId: ctx.turnId },
-      );
-      if (ctx.purpose === "turn") ctx.rewriteHistory(stripInlineImages);
-      return { strippedImages: true };
+    {
+      async call(ctx, below) {
+        try {
+          return await below();
+        } catch (error) {
+          if (!isImageRejectionError(error)) throw error;
+          log.warn(
+            ctx.purpose === "compaction"
+              ? "compaction model rejected image input; retrying without inline images"
+              : "provider rejected image input; retrying without inline images",
+            { sessionId: ctx.sessionId, turnId: ctx.turnId },
+          );
+          if (ctx.purpose === "turn") ctx.rewriteHistory(stripInlineImages);
+          return await below({ messages: stripInlineImages(ctx.request.messages ?? []) });
+        }
+      },
     },
-  }),
-  recoveryLayer({
-    name: "eve/max-output-tokens",
-    initial(ctx) {
-      const maxOutputTokens = ctx.store?.get(ModelMaxOutputTokensKey)?.[ctx.modelId];
-      if (ctx.request.maxOutputTokens === undefined && maxOutputTokens !== undefined) {
-        return { maxOutputTokens };
-      }
+    {
+      async call(ctx, below) {
+        let override: Partial<HarnessCallRequest> | undefined;
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            return await below(override);
+          } catch (error) {
+            if (
+              ctx.purpose !== "turn" ||
+              !(error instanceof EmptyModelResponseError) ||
+              attempt >= DEFAULT_MAX_EMPTY_RESPONSE_RETRIES
+            )
+              throw error;
+            log.warn("empty model response; reissuing the model call", {
+              attempt: attempt + 1,
+              finishReason: error.finishReason,
+              sessionId: ctx.sessionId,
+              turnId: ctx.turnId,
+            });
+            const nudge = buildEmptyResponseNudge(error);
+            const messages = ctx.request.messages ?? [];
+            const next: {
+              instructions?: readonly string[];
+              messages?: readonly (typeof messages)[number][];
+              reasoning?: HarnessCallRequest["reasoning"];
+              retryReason: "empty-response";
+            } = { retryReason: "empty-response" };
+            if (error.finishReason === "length") next.reasoning = "low";
+            if (awaitsProviderToolResult(messages)) {
+              next.instructions = [...(ctx.request.instructions ?? []), nudge];
+            } else {
+              next.messages = [...messages, createFrameworkUserMessage("execution.retry", nudge)];
+            }
+            override = next;
+          }
+        }
+      },
     },
-    recover(ctx, error) {
-      const adjustment = nextMaxOutputTokensOverride(
-        error,
-        ctx.request.maxOutputTokens,
-        ctx.attemptedMaxOutputTokens(),
-      );
-      if (adjustment === undefined) return;
-      log.warn(
-        ctx.purpose === "compaction"
-          ? "compaction model rejected maxOutputTokens; retrying with adjusted cap"
-          : "provider rejected maxOutputTokens; retrying step with adjusted cap",
-        { maxAllowed: adjustment.next, sessionId: ctx.sessionId, turnId: ctx.turnId },
-      );
-      if (ctx.store !== undefined && ctx.modelId.length > 0) {
-        ctx.store.set(ModelMaxOutputTokensKey, {
-          ...ctx.store.get(ModelMaxOutputTokensKey),
-          [ctx.modelId]: adjustment.next,
-        });
-      }
-      return { maxOutputTokens: adjustment.next };
+    {
+      async call(ctx, below) {
+        const cached = ctx.model.id ? maxOutputTokensState.get()?.[ctx.model.id] : undefined;
+        let cap = ctx.request.maxOutputTokens !== undefined ? ctx.request.maxOutputTokens : cached;
+        for (;;) {
+          try {
+            return await below(
+              cap !== ctx.request.maxOutputTokens ? { maxOutputTokens: cap } : undefined,
+            );
+          } catch (error) {
+            const adjustment = nextMaxOutputTokensOverride(
+              error,
+              cap,
+              ctx.attemptedMaxOutputTokens(),
+            );
+            if (adjustment === undefined) throw error;
+            log.warn(
+              ctx.purpose === "compaction"
+                ? "compaction model rejected maxOutputTokens; retrying with adjusted cap"
+                : "provider rejected maxOutputTokens; retrying step with adjusted cap",
+              { maxAllowed: adjustment.next, sessionId: ctx.sessionId, turnId: ctx.turnId },
+            );
+            cap = adjustment.next;
+            if (ctx.model.id) {
+              maxOutputTokensState.update((prev) => ({ ...prev, [ctx.model.id]: adjustment.next }));
+            }
+          }
+        }
+      },
     },
-  }),
-  recoveryLayer({
-    name: "eve/unsupported-provider-tools",
-    initial(ctx) {
-      if (ctx.purpose !== "turn") return;
-      const cached = ctx.store?.get(DisabledProviderToolsKey)?.[ctx.modelId];
-      if (cached !== undefined && cached.length > 0) {
-        return {
-          disabledProviderTools: new Set([...(ctx.request.disabledProviderTools ?? []), ...cached]),
-        };
-      }
+    {
+      async call(ctx, below) {
+        if (ctx.purpose !== "turn") return await below();
+        const cached = ctx.model.id ? disabledProviderToolsState.get()?.[ctx.model.id] : undefined;
+        let disabled = cached?.length
+          ? new Set([...(ctx.request.disabledProviderTools ?? []), ...cached])
+          : ctx.request.disabledProviderTools;
+        let extraNote: string | undefined;
+        for (;;) {
+          try {
+            const override: {
+              disabledProviderTools?: ReadonlySet<string>;
+              instructions?: readonly string[];
+            } = {};
+            if (disabled !== ctx.request.disabledProviderTools)
+              override.disabledProviderTools = disabled;
+            if (extraNote !== undefined)
+              override.instructions = [...(ctx.request.instructions ?? []), extraNote];
+            return await below(
+              override.disabledProviderTools !== undefined || override.instructions !== undefined
+                ? override
+                : undefined,
+            );
+          } catch (error) {
+            if (ctx.request.retryReason === "empty-response") throw error;
+            const upstreamTypes = extractUnsupportedProviderToolTypes(error);
+            const nextDisabled = new Set(disabled);
+            for (const type of upstreamTypes) {
+              const name = UPSTREAM_TOOL_TYPE_TO_FRAMEWORK_NAME[type];
+              if (name !== undefined) nextDisabled.add(name);
+            }
+            if (nextDisabled.size === (disabled?.size ?? 0)) throw error;
+            const merged = [...nextDisabled];
+            log.warn("disabling unsupported provider tool(s); retrying step", {
+              disabled: merged,
+              sessionId: ctx.sessionId,
+              turnId: ctx.turnId,
+              upstreamTypes,
+            });
+            disabled = nextDisabled;
+            extraNote = buildDisabledToolNote(merged);
+            if (ctx.model.id) {
+              disabledProviderToolsState.update((prev) => ({ ...prev, [ctx.model.id]: merged }));
+            }
+          }
+        }
+      },
     },
-    recover(ctx, error, { lastRule }) {
-      if (ctx.purpose !== "turn" || lastRule === "eve/empty-response") return;
-      const unsupportedTypes = extractUnsupportedProviderToolTypes(error);
-      const disabled = new Set(ctx.request.disabledProviderTools);
-      const previousSize = disabled.size;
-      for (const type of unsupportedTypes) {
-        const name = UPSTREAM_TOOL_TYPE_TO_FRAMEWORK_NAME[type];
-        if (name !== undefined) disabled.add(name);
-      }
-      if (disabled.size === previousSize) return;
-      const merged = [...disabled];
-      log.warn("disabling unsupported provider tool(s); retrying step", {
-        disabled: merged,
-        sessionId: ctx.sessionId,
-        turnId: ctx.turnId,
-        upstreamTypes: unsupportedTypes,
-      });
-      if (ctx.store !== undefined && ctx.modelId.length > 0) {
-        ctx.store.set(DisabledProviderToolsKey, {
-          ...ctx.store.get(DisabledProviderToolsKey),
-          [ctx.modelId]: merged,
-        });
-      }
-      return { disabledProviderTools: disabled, extraSystemNote: buildDisabledToolNote(merged) };
+    {
+      async call(ctx, below) {
+        for (let attempt = 1; ; attempt += 1) {
+          ctx.abortSignal?.throwIfAborted();
+          try {
+            return await below();
+          } catch (error) {
+            throwIfSessionStreamDead(error);
+            ctx.abortSignal?.throwIfAborted();
+            if (
+              !(await retryTransientError(
+                error,
+                attempt,
+                { sessionId: ctx.sessionId, turnId: ctx.turnId },
+                ctx.abortSignal,
+              ))
+            )
+              throw error;
+          }
+        }
+      },
     },
-  }),
-  recoveryLayer({
-    name: "eve/empty-response",
-    once: true,
-    recover(ctx, error, { counts }) {
-      const count = counts.get("eve/empty-response") ?? 0;
-      if (
-        ctx.purpose !== "turn" ||
-        !(error instanceof EmptyModelResponseError) ||
-        count >= DEFAULT_MAX_EMPTY_RESPONSE_RETRIES
-      )
-        return;
-      log.warn("empty model response; reissuing the model call", {
-        attempt: count + 1,
-        finishReason: error.finishReason,
-        sessionId: ctx.sessionId,
-        turnId: ctx.turnId,
-      });
-      return {
-        ...(error.finishReason === "length" && { reasoning: "low" }),
-        retryReason: "empty-response",
-        trailingUserNote: buildEmptyResponseNudge(error),
-      };
-    },
-  }),
-  recoveryLayer({
-    name: "eve/retry",
-    transport: true,
-    async recover(ctx, error, { counts }) {
-      if (
-        await retryTransientError(
-          error,
-          (counts.get("eve/retry") ?? 0) + 1,
-          {
-            ...ctx,
-            policies: ctx.retryPolicies,
-          },
-          ctx.abortSignal,
-        )
-      )
-        return {};
-    },
-  }),
+  ]),
 ];
 
 function buildDisabledToolNote(toolNames: readonly string[]): string {

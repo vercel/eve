@@ -1,65 +1,52 @@
 import "#runtime/register-eve-host.js";
 import { describe, expect, it, vi } from "vitest";
 
+import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
-import type { HarnessCallRequest, InternalHarnessCallContext } from "#shared/harness-definition.js";
+import type { HarnessCallContext, HarnessCallRequest } from "#shared/harness-definition.js";
 import { sleep } from "#shared/wait-with-signal.js";
 import { EmptyModelResponseError } from "./errors.js";
-
-import { ALLOW_RETRY, STOP_RETRY } from "./retry.js";
 
 vi.mock("#shared/wait-with-signal.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#shared/wait-with-signal.js")>()),
   sleep: vi.fn(async () => {}),
 }));
 
-const session: InternalHarnessCallContext = {
+const session: HarnessCallContext = {
   attemptedMaxOutputTokens: () => undefined,
-  canCompactOverflow: () => false,
-  modelId: "test",
+  compact: async () => false,
+  hasEmittedOutput: false,
+  model: { id: "test" },
   purpose: "turn",
   request: {},
-  requestOverflowCompaction: () => {},
   rewriteHistory: () => {},
   sessionId: "session-alice",
   turnId: "turn-1",
 };
 const stack = stackOf([{ harness: defaultEveHarness, label: "eve" }]);
 const busy = () => Object.assign(new Error("The provider is busy."), { isRetryable: true });
+const inContext = <T>(fn: () => Promise<T>) => contextStorage.run(new ContextContainer(), fn);
 
-describe("eve/retry", () => {
+describe("default retry call layer", () => {
   it("doesn't retry a dead session stream, even when its cause reads as transient", async () => {
     const dead = new SessionStreamWriteError(busy());
     const call = vi.fn(async () => {
       throw new Error("The model call failed.", { cause: dead });
     });
 
-    await expect(runCallStage(stack, session, call)).rejects.toBe(dead);
+    await expect(inContext(() => runCallStage(stack, session, call))).rejects.toBe(dead);
     expect(call).toHaveBeenCalledOnce();
   });
 
-  it("doesn't retry a failure eve's policies stop, whatever another policy allows", async () => {
+  it("doesn't retry non-transient failures", async () => {
     const call = vi.fn(async () => {
       throw new Error("The request is malformed.");
     });
 
-    await expect(
-      runCallStage(stack, { ...session, retryPolicies: [() => ALLOW_RETRY] }, call),
-    ).rejects.toThrow("malformed");
-    expect(call).toHaveBeenCalledOnce();
-  });
-
-  it("stops retrying a transient failure when a policy stops it", async () => {
-    const call = vi.fn(async () => {
-      throw busy();
-    });
-
-    await expect(
-      runCallStage(stack, { ...session, retryPolicies: [() => STOP_RETRY] }, call),
-    ).rejects.toThrow("busy");
+    await expect(inContext(() => runCallStage(stack, session, call))).rejects.toThrow("malformed");
     expect(call).toHaveBeenCalledOnce();
   });
 
@@ -70,7 +57,9 @@ describe("eve/retry", () => {
       });
     });
 
-    await expect(runCallStage(stack, session, call)).rejects.toThrow("maximum duration");
+    await expect(inContext(() => runCallStage(stack, session, call))).rejects.toThrow(
+      "maximum duration",
+    );
     expect(call).toHaveBeenCalledTimes(2);
   });
 
@@ -79,30 +68,32 @@ describe("eve/retry", () => {
       throw busy();
     });
 
-    await expect(runCallStage(stack, session, call)).rejects.toThrow("busy");
+    await expect(inContext(() => runCallStage(stack, session, call))).rejects.toThrow("busy");
     expect(call).toHaveBeenCalledTimes(5);
   });
 
   it("keeps an empty-response nudge when the nudged attempt gets a transient 503", async () => {
     const requests: HarnessCallRequest[] = [];
-    await runCallStage(stack, session, async (request) => {
-      requests.push(request);
-      if (requests.length === 1) {
-        throw new EmptyModelResponseError({
-          finishReason: "length",
-          reasoningTail: "Check the report.",
-        });
-      }
-      if (requests.length === 2) {
-        throw Object.assign(busy(), { name: "AI_APICallError", statusCode: 503 });
-      }
-      return "The report is ready.";
-    });
-    const nudge = expect.objectContaining({
-      reasoning: "low",
-      trailingUserNote: expect.stringContaining("Check the report."),
-    });
-    expect(requests).toEqual([{}, nudge, nudge]);
+    await inContext(() =>
+      runCallStage(stack, session, async (request) => {
+        requests.push(request);
+        if (requests.length === 1) {
+          throw new EmptyModelResponseError({
+            finishReason: "length",
+            reasoningTail: "Check the report.",
+          });
+        }
+        if (requests.length === 2) {
+          throw Object.assign(busy(), { name: "AI_APICallError", statusCode: 503 });
+        }
+        return "The report is ready.";
+      }),
+    );
+    expect(requests).toHaveLength(3);
+    expect(requests[0]).toEqual({});
+    expect(requests[1]?.reasoning).toBe("low");
+    expect(JSON.stringify(requests[1]?.messages)).toContain("Check the report.");
+    expect(requests[2]).toEqual(requests[1]);
   });
 
   it("honors Retry-After headers on rate-limited responses", async () => {
@@ -119,7 +110,7 @@ describe("eve/retry", () => {
       return "ok";
     });
 
-    await expect(runCallStage(stack, session, call)).resolves.toBe("ok");
+    await expect(inContext(() => runCallStage(stack, session, call))).resolves.toBe("ok");
     expect(vi.mocked(sleep)).toHaveBeenCalledWith(7_000, undefined);
   });
 });

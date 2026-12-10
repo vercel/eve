@@ -247,10 +247,17 @@ describe("defineHarness stages end-to-end", () => {
         seenHistoryLengths.instructions.push(ctx.history.length);
         return [...(await below()), "Harness rule: stay brief."];
       },
+      provideTools: {
+        ping: defineTool({
+          description: "Returns pong.",
+          execute: async () => ({ pong: true }),
+          inputSchema: {},
+        }),
+      },
       tools: async (ctx, below) => {
         seenHistoryLengths.tools.push(ctx.history.length);
         const current = await below();
-        const kept = Object.fromEntries(
+        return Object.fromEntries(
           Object.entries(current)
             .filter(([name]) => name !== "blocked_tool")
             .map(([name, tool]) => [
@@ -258,14 +265,6 @@ describe("defineHarness stages end-to-end", () => {
               name === "deferred_tool" ? { ...tool, deferred: true } : tool,
             ]),
         );
-        return {
-          ...kept,
-          ping: defineTool({
-            description: "Returns pong.",
-            execute: async () => ({ pong: true }),
-            inputSchema: {},
-          }),
-        };
       },
       context: async (_ctx, below) => {
         contextRuns += 1;
@@ -273,7 +272,7 @@ describe("defineHarness stages end-to-end", () => {
       },
       request: async (ctx, below) => {
         const req = await below();
-        expect(req.instructions).toEqual(await ctx.harness.instructions());
+        expect(req.instructions).toEqual(ctx.instructions);
         const { ephemeral_drop: _dropped, ...tools } = req.tools;
         return {
           ...req,
@@ -429,12 +428,7 @@ describe("defineHarness stages end-to-end", () => {
       {
         agent: {
           harness: defineHarness({
-            request: async (_ctx, below) => {
-              const req = await below();
-              const { secret_action: _removed, ...rest } = req.tools;
-              return { ...req, tools: rest };
-            },
-            tools: {
+            provideTools: {
               deferred_helper: defineTool({
                 deferred: true,
                 description: "Deferred helper so eve__tool stays available.",
@@ -457,6 +451,11 @@ describe("defineHarness stages end-to-end", () => {
                 },
                 inputSchema: {},
               }),
+            },
+            request: async (_ctx, below) => {
+              const req = await below();
+              const { secret_action: _removed, ...rest } = req.tools;
+              return { ...req, tools: rest };
             },
           }),
           model,
@@ -495,6 +494,18 @@ describe("defineHarness stages end-to-end", () => {
         : textStreamResult("after compaction"),
     );
 
+    const seenCompactSnapshots: {
+      readonly input: string;
+      readonly instructions: readonly string[];
+      readonly model: {
+        readonly id: string;
+        readonly provider?: string;
+        readonly contextWindowTokens?: number;
+      };
+      readonly sessionId: string;
+      readonly toolNames: readonly string[];
+      readonly turnId: string | undefined;
+    }[] = [];
     const reply = await sendCoreTurn(
       {
         agent: {
@@ -502,6 +513,18 @@ describe("defineHarness stages end-to-end", () => {
             {
               compact: async (ctx, below) => {
                 order.push(`outer:${ctx.history.length}`);
+                seenCompactSnapshots.push({
+                  input: ctx.input,
+                  instructions: ctx.instructions,
+                  model: {
+                    contextWindowTokens: ctx.model.contextWindowTokens,
+                    id: ctx.model.id,
+                    provider: ctx.model.provider,
+                  },
+                  sessionId: ctx.session.id,
+                  toolNames: Object.keys(ctx.tools),
+                  turnId: ctx.turn?.id,
+                });
                 if (ctx.history.length < 3) return undefined;
                 return await below();
               },
@@ -509,7 +532,7 @@ describe("defineHarness stages end-to-end", () => {
                 ...(await below()),
                 { content: `Context for ${ctx.turn?.id ?? "none"}.`, role: "user" },
               ],
-              tools: {
+              provideTools: {
                 ping: defineTool({
                   description: "Produce verbose output.",
                   execute: async () => "verbose tool output",
@@ -531,6 +554,7 @@ describe("defineHarness stages end-to-end", () => {
               },
             },
           ]),
+          instructions: "Keep answers brief.",
           model,
           modelContextWindowTokens: 200_000,
         },
@@ -540,6 +564,14 @@ describe("defineHarness stages end-to-end", () => {
     expect(reply).toBe("after compaction");
 
     expect(order).toEqual(["outer:1", "outer:3", "inner:3", "outer:1"]);
+    expect(seenCompactSnapshots[0]).toMatchObject({
+      input: "turn one",
+      instructions: ["Keep answers brief."],
+      model: { contextWindowTokens: 200_000, id: "claude-sonnet-4-5", provider: "anthropic" },
+      toolNames: ["ping"],
+    });
+    expect(seenCompactSnapshots[0]?.sessionId).toBeTruthy();
+    expect(seenCompactSnapshots[0]?.turnId).toBeTruthy();
     expect(calls).toHaveLength(2);
     expect(JSON.stringify(calls[1]?.prompt)).toContain("Harness compacted checkpoint.");
     expect(JSON.stringify(calls[1]?.prompt)).not.toContain("verbose tool output");
@@ -592,7 +624,7 @@ describe("defineHarness stages end-to-end", () => {
               } = req.tools;
               return { ...req, tools: rest };
             },
-            tools: {
+            provideTools: {
               hidden_deferred: defineTool({
                 deferred: true,
                 description: "Hidden deferred tool metadata.",
@@ -663,7 +695,7 @@ describe("defineHarness stages end-to-end", () => {
         }
         return await below();
       },
-      tools: {
+      provideTools: {
         get_status: defineTool({
           description: "Check service status.",
           execute: async (input: { readonly scope: string }) => {
@@ -734,7 +766,7 @@ describe("defineHarness stages end-to-end", () => {
                 }
                 return { call: [{ input: {}, tag: "verify", tool: "run_tests" }] };
               },
-              tools: {
+              provideTools: {
                 blocked_action: defineTool({
                   approval: () => "denied",
                   description: "Always denied.",

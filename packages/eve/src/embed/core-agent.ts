@@ -197,6 +197,7 @@ export function createCoreAgent(input: CoreAgentInput): {
   ];
 
   const stack: HarnessStack = {
+    activeStages: userHarness.activeStages,
     layers: [...userHarness.layers, ...baseLayers],
     naked: userHarness.naked,
   };

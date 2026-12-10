@@ -1,4 +1,5 @@
 import {
+  type LanguageModel,
   type LanguageModelCallEndEvent,
   type ModelMessage,
   streamText,
@@ -7,11 +8,18 @@ import {
 } from "ai";
 
 import { AgentSessionRuntimeOverridesKey, AuthKey, HistoryStateKey } from "#context/keys.js";
-import { harnessContext, partsOf, sectionsOf } from "#definitions/harness/context.js";
+import {
+  harnessContext,
+  partsOf,
+  sectionsOf,
+  toPublicTools,
+} from "#definitions/harness/context.js";
 import {
   DefinitionFailedError,
   evaluateStepValues,
   hasStage,
+  modelSnapshotOf,
+  rebaseCallRequest,
   renderSystem,
   runCallStage,
   runStage,
@@ -19,14 +27,16 @@ import {
   stepCatalog,
   stepDraft,
   stepMessages,
-  stepSystem,
+  type CallRequestTransition,
   type HarnessStepDraft,
+  type Section,
 } from "#definitions/harness/stack.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
 import { coreAttachments, coreHost } from "#context/core-host.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
+import type { NextStageSnapshot } from "#execution/core/harness-next.js";
 import { enforceBudget, humanInputContext } from "#execution/hitl/intake.js";
 import {
   modelIdentity,
@@ -79,7 +89,6 @@ import {
 import { discardAttempt } from "#harness/session-machine/transitions.js";
 import { activeTurnId, suspendedSteps } from "#harness/session-machine/view.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
-import { stripInlineImages } from "#harness/strip-inline-images.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { StepResult } from "#harness/types.js";
 import { createLogger, logError } from "#context/logging.js";
@@ -88,12 +97,16 @@ import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextRunId } from "#protocol/session-projection.js";
 
+import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import { CompactionOverflowError } from "#shared/compaction-strategy.js";
-import type { HarnessCallRequest, HarnessRequest } from "#shared/harness-definition.js";
+import type {
+  HarnessCallRequest,
+  HarnessRequest,
+  HarnessTool,
+} from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import { readEnv } from "#shared/node-runtime.js";
-import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 import { toModelSchema } from "#tools/schema.js";
 import { cancelPromotedTasks } from "#tools/task-handoff.js";
 import {
@@ -104,7 +117,11 @@ import {
   narrowRequestTools,
 } from "./call.js";
 import type { CredentialedModel } from "./credential.js";
-import { handleModelCredentialError, resolveModel } from "./credentialed-model.js";
+import {
+  credentialedModelOf,
+  handleModelCredentialError,
+  resolveModel,
+} from "./credentialed-model.js";
 import {
   credentialErrorIn,
   EmptyModelResponseError,
@@ -126,7 +143,6 @@ import {
   withTrailingUserNote,
 } from "./request.js";
 import { answerSkippedToolCalls, extractToolResultCallIds, withCallResults } from "./response.js";
-import { ALLOW_RETRY, STOP_RETRY } from "./retry.js";
 import {
   type EndsTurnTools,
   endsTurnTools,
@@ -160,56 +176,103 @@ export function modelAttempts<TResult>(
     readonly checkFailure?: () => void;
     readonly beforeRetry?: (error: unknown) => Promise<void>;
   },
-): (override: HarnessCallRequest) => Promise<TResult> {
+): {
+  readonly flushRetry: () => Promise<void>;
+  readonly run: (override: HarnessCallRequest) => Promise<TResult>;
+} {
   let failure: { readonly error: unknown } | undefined;
-  return async (override) => {
-    if (failure !== undefined) {
-      await options.beforeRetry?.(failure.error);
-      failure = undefined;
-    }
-    for (;;) {
-      try {
-        return await execute(override);
-      } catch (error) {
-        throwIfSessionStreamDead(error);
-        options.checkFailure?.();
-        if (options.renew === undefined || !rejectsCredential(error)) {
-          failure = { error };
-          throw error;
-        }
-        await options.renew(error);
-        await options.beforeRetry?.(error);
-      }
-    }
+  const flushRetry = async () => {
+    if (failure === undefined) return;
+    const error = failure.error;
+    failure = undefined;
+    await options.beforeRetry?.(error);
   };
-}
-
-function callFraming(
-  override: HarnessCallRequest,
-  messages: readonly ModelMessage[],
-  profile: ModelProfile,
-) {
-  const note = override.trailingUserNote;
-  const asSystem = note !== undefined && awaitsProviderToolResult(messages);
   return {
-    extraSystemNote: asSystem
-      ? [override.extraSystemNote, note].filter((part) => part !== undefined).join("\n\n")
-      : override.extraSystemNote,
-    messages: asSystem ? [...messages] : withTrailingUserNote(messages, note, profile),
+    flushRetry,
+    run: async (override) => {
+      await flushRetry();
+      for (;;) {
+        try {
+          return await execute(override);
+        } catch (error) {
+          throwIfSessionStreamDead(error);
+          options.checkFailure?.();
+          if (options.renew === undefined || !rejectsCredential(error)) {
+            failure = { error };
+            throw error;
+          }
+          await options.renew(error);
+          await options.beforeRetry?.(error);
+        }
+      }
+    },
   };
 }
 
 export async function materializeAttempt(
-  override: HarnessCallRequest,
   messages: readonly ModelMessage[],
   profile: ModelProfile,
-) {
+): Promise<ModelMessage[]> {
   let hydrated = await coreAttachments().hydrateSandboxAttachments(messages);
-  if (override.strippedImages) hydrated = stripInlineImages(hydrated);
   if (profile.filesOutsideToolResults) {
     hydrated = coreAttachments().moveToolResultFilesToUserMessages(hydrated);
   }
-  return callFraming(override, hydrated, profile);
+  return withTrailingUserNote(hydrated, undefined, profile);
+}
+
+export function extraInstructionSuffix(
+  override: readonly string[] | undefined,
+  initial: readonly string[],
+): string | null | undefined {
+  if (override === undefined || override === initial) return undefined;
+  return override.length >= initial.length &&
+    initial.every((part, index) => override[index] === part)
+    ? override.slice(initial.length).join("\n\n")
+    : null;
+}
+
+function resolveCallInstructions(
+  override: readonly string[] | undefined,
+  initial: readonly string[],
+  baseSystem: string | readonly string[],
+  baseSections: readonly Section[],
+  profile: ModelProfile,
+) {
+  const suffix = extraInstructionSuffix(override, initial);
+  if (suffix === undefined) return modelInstructions({ instructions: baseSystem, profile });
+  if (suffix !== null) {
+    return modelInstructions({
+      ...(suffix.length > 0 && { extraSystemNote: suffix }),
+      instructions: baseSystem,
+      profile,
+    });
+  }
+  return modelInstructions({
+    instructions: renderSystem(sectionsOf(baseSections, override!, "harness:call")),
+    profile,
+  });
+}
+
+export async function resolveAttemptModel(
+  override: HarnessCallRequest["model"],
+  base: {
+    readonly model: LanguageModel;
+    readonly profile: ModelProfile;
+    readonly reference: RuntimeModelReference;
+  },
+  resolveRuntimeModel: StepRuntime["config"]["resolveModel"],
+) {
+  if (override === undefined || override === base.reference.id) return base;
+  const loaded = await credentialedModelOf(
+    typeof override === "string" ? await resolveRuntimeModel({ id: override }) : override,
+  );
+  return {
+    model: loaded.model,
+    profile: resolveModelProfile(loaded.model),
+    reference: {
+      id: typeof override === "string" ? override : modelIdentity(loaded.model).modelId,
+    },
+  };
 }
 
 export interface ModelResponse {
@@ -221,6 +284,7 @@ export interface ModelResponse {
   readonly promptMessages: readonly HarnessModelMessage[];
   readonly requestEnvelopeTokens?: number;
   readonly result: HarnessStepResult;
+  readonly snapshot?: NextStageSnapshot;
 }
 
 class CompactionStageError {
@@ -283,16 +347,19 @@ export async function runModelStep(
   };
   let requestEnvelopeTokens = 0;
   let draft: HarnessStepDraft | undefined;
+  let baseSections: readonly Section[] = [];
+  let initialInstructions: readonly string[] = [];
+  let draftTools: Readonly<Record<string, HarnessTool>> = {};
   let initialMessages: readonly ModelMessage[] | undefined;
   let system: string | readonly string[] = "";
   let unkeptUsage: Usage | undefined;
   let compactionFailure: { readonly error: unknown } | undefined;
-  let overflow: "requested" | "compacted" | undefined;
   let attemptIndex = 0;
   let started: number | undefined;
   let acceptedOutput = false;
   let lastMaxOutputTokens: number | undefined;
   let earlyUsageRecord: Promise<boolean> | undefined;
+  let activeModel = { model, profile, reference };
 
   const takeUnkeptUsage = () => {
     const usage = unkeptUsage;
@@ -334,8 +401,6 @@ export async function runModelStep(
       await store.apply(retryRun({ attempt, error: modelCallErrorInfo(error), runId, usage }));
     }
   };
-  const turnInstructions = (extraSystemNote: string | undefined, instructions = system) =>
-    modelInstructions({ extraSystemNote, instructions, profile });
   const shapeRequest = hasStage(stack, "request");
 
   const prepareMessages = async () => {
@@ -346,7 +411,10 @@ export async function runModelStep(
       skillCatalog: catalog.advertised.has(SKILL_TOOL_NAME) ? catalog.skills : undefined,
     };
     draft = await stepDraft(stepSourceOf(runtime, store), call);
-    system = await stepSystem(stepSourceOf(runtime, store), draft);
+    draftTools = toPublicTools(await draft.tools());
+    baseSections = await draft.system();
+    initialInstructions = partsOf(baseSections);
+    system = renderSystem(baseSections);
     const messages = await stepMessages(draft, {
       call,
       project: (record) =>
@@ -361,58 +429,74 @@ export async function runModelStep(
       nonSystemMessages: messages.view,
     };
   };
-  const prepare = async (override: HarnessCallRequest) => {
+  const prepare = async (
+    override: HarnessCallRequest,
+    active: {
+      readonly model: LanguageModel;
+      readonly profile: ModelProfile;
+      readonly reference: RuntimeModelReference;
+    },
+  ) => {
     runtime.setFrameworkTools(frameworkToolNames(catalog));
     const tools = await prepareModelTools({
       applyCacheBreakpoint: !shapeRequest,
       catalog,
       disabledProviderTools: override.disabledProviderTools,
       outputSchema: store.session().outputSchema,
-      profile,
+      profile: active.profile,
     });
-    const native = prepareNativeCompactionRequest(profile, {
+    const native = prepareNativeCompactionRequest(active.profile, {
       messages:
-        overflow !== undefined || override.messages === initialMessages
+        override.messages === undefined || override.messages === initialMessages
           ? request.nonSystemMessages
-          : (override.messages ?? request.nonSystemMessages),
-      providerOptions: reference.providerOptions,
+          : override.messages,
+      providerOptions: active.reference.providerOptions,
     });
-    const framed = callFraming(override, native.messages, profile);
-    const instructions = turnInstructions(framed.extraSystemNote);
+    const instructions = resolveCallInstructions(
+      override.instructions,
+      initialInstructions,
+      system,
+      baseSections,
+      active.profile,
+    );
     const envelopeTokens = await estimateRequestEnvelope({
-      history: prepareNativeCompactionRequest(profile, {
+      history: prepareNativeCompactionRequest(active.profile, {
         messages: projectedMessages,
         providerOptions: undefined,
       }).messages,
       instructions,
-      messages: framed.messages,
+      messages: native.messages,
       tools,
     });
     return { ...native, envelopeTokens, instructions, tools };
   };
 
-  const compact = async (
-    override: HarnessCallRequest,
+  let refreshCallStage: ((transition: CallRequestTransition) => void) | undefined;
+  const runCompaction = async (
+    active: typeof activeModel,
     attempt: Awaited<ReturnType<typeof prepare>>,
-  ) => {
+    overflow?: true,
+  ): Promise<CallRequestTransition | undefined> => {
     let compacted: HarnessModelMessage[] | undefined;
     try {
       compacted = await historyBeforeCall(runtime, store, {
         messages: prompt.messages,
-        model,
+        model: active.model,
+        ...(overflow && { overflow }),
         promptMessages: withClientContext(prompt),
-        reference,
+        reference: active.reference,
         renew: renewCredential,
         request: attempt,
         requestEnvelopeTokens: attempt.envelopeTokens,
-        ...(overflow === "requested" && { overflow: true as const }),
+        snapshot: { instructions: initialInstructions, tools: draftTools },
       });
     } catch (error) {
       compactionFailure = { error };
-      throw error;
+      throw new CompactionStageError(error);
     }
-    if (compacted === undefined) return attempt;
-    if (overflow === "requested") overflow = "compacted";
+    if (compacted === undefined) return undefined;
+    const prevInstructions = initialInstructions;
+    const prevMessages = initialMessages;
     store.setSession(compactPrompt(store.session(), prompt, compacted));
     const turnInput = compactedTurnInput(prompt.messages);
     turnMessages =
@@ -429,27 +513,55 @@ export async function runModelStep(
       catalog = await stepCatalog(stepSourceOf(runtime, store));
     } catch (error) {
       compactionFailure = { error };
-      throw error;
+      throw new CompactionStageError(error);
     }
     await prepareMessages();
-    return await prepare(override);
+    initialMessages = request.nonSystemMessages;
+    const transition: CallRequestTransition = {
+      next: { instructions: initialInstructions, messages: initialMessages },
+      prev: { instructions: prevInstructions, messages: prevMessages },
+    };
+    refreshCallStage?.(transition);
+    return transition;
+  };
+
+  const compact = async (
+    override: HarnessCallRequest,
+    active: typeof activeModel,
+    attempt: Awaited<ReturnType<typeof prepare>>,
+  ) => {
+    const transition = await runCompaction(active, attempt);
+    if (transition === undefined) return { ...attempt, override };
+    const rebased = rebaseCallRequest(override, transition.prev, transition.next);
+    return { ...(await prepare(rebased, active)), override: rebased };
   };
 
   let result: HarnessStepResult | undefined;
   try {
     await prepareMessages();
     initialMessages = request.nonSystemMessages;
+    const attempts = modelAttempts(runAttempt, {
+      beforeRetry: prepareRetry,
+      checkFailure: () => {
+        if (compactionFailure !== undefined)
+          throw new CompactionStageError(compactionFailure.error);
+        throwIfTurnAborted(runtime.config.abortSignal);
+        generation.check();
+      },
+      renew: renewCredential,
+    });
     result = await runCallStage(
       stack,
       {
         abortSignal: generation.signal,
         attemptedMaxOutputTokens: () => lastMaxOutputTokens,
-        canCompactOverflow: () => prompt.messages.length > 1 && !acceptedOutput,
-        modelId: reference.id,
+        compact: async () => false,
+        get hasEmittedOutput() {
+          return acceptedOutput;
+        },
+        model: modelSnapshotOf(reference, modelIdentity(model))!,
         purpose: "turn" as const,
-        request: { messages: initialMessages },
-        requestOverflowCompaction: () => void (overflow = "requested"),
-        retryPolicies: [() => (compactionFailure === undefined ? ALLOW_RETRY : STOP_RETRY)],
+        request: { instructions: initialInstructions, messages: initialMessages },
         rewriteHistory: (transform) => {
           const previous = prompt.messages;
           const rewritten = validateHarnessModelMessages(transform([...previous]));
@@ -487,19 +599,26 @@ export async function runModelStep(
           draft = undefined;
         },
         sessionId: store.session().sessionId,
-        store: runtime.ctx,
         turnId: store.position().turnId,
       },
-      modelAttempts(runAttempt, {
-        beforeRetry: prepareRetry,
-        checkFailure: () => {
-          if (compactionFailure !== undefined)
-            throw new CompactionStageError(compactionFailure.error);
-          throwIfTurnAborted(runtime.config.abortSignal);
-          generation.check();
+      attempts.run,
+      {
+        bindCompact: (refresh) => {
+          refreshCallStage = refresh;
+          return async (options) => {
+            if (prompt.messages.length <= 1 || acceptedOutput) return false;
+            await attempts.flushRetry();
+            if (draft === undefined) await prepareMessages();
+            return (
+              (await runCompaction(
+                activeModel,
+                await prepare({}, activeModel),
+                options?.overflow === true ? true : undefined,
+              )) !== undefined
+            );
+          };
         },
-        renew: renewCredential,
-      }),
+      },
     );
   } catch (rawError) {
     const error = rawError instanceof CompactionStageError ? rawError.error : rawError;
@@ -562,11 +681,16 @@ export async function runModelStep(
           ? request.history.length
           : undefined,
       endsTurnTools: endsTurnTools(catalog, runtime.endsTurn),
-      modelId: reference.id,
-      profile,
+      modelId: activeModel.reference.id,
+      profile: activeModel.profile,
       promptMessages: request.history,
       requestEnvelopeTokens,
       result,
+      snapshot: {
+        instructions: initialInstructions,
+        model: modelSnapshotOf(activeModel.reference, modelIdentity(activeModel.model)),
+        tools: draftTools,
+      },
     });
   } catch (error) {
     const promoted = result.promotedTasks ?? [];
@@ -588,46 +712,54 @@ export async function runModelStep(
 
   async function runAttempt(override: HarnessCallRequest): Promise<HarnessStepResult> {
     if (draft === undefined) await prepareMessages();
+    const active = await resolveAttemptModel(
+      override.model,
+      { model, profile, reference },
+      runtime.config.resolveModel,
+    );
+    activeModel = active;
     const {
       envelopeTokens: preparedTokens,
+      instructions: preparedInstructions,
       messages,
+      override: effectiveOverride,
       providerOptions,
       tools,
-    } = await compact(override, await prepare(override));
+    } = await compact(override, active, await prepare(override, active));
     const attempt = attemptIndex++;
     const runId = store.position().runId;
     if (runId !== undefined)
-      await store.apply(startRunFact({ attempt, modelId: reference.id, runId }));
+      await store.apply(startRunFact({ attempt, modelId: active.reference.id, runId }));
     started = attempt;
     requestEnvelopeTokens = Math.max(
       0,
       preparedTokens - (estimateTokens(request.history) - estimateTokens(prompt.messages)),
     );
     generation.begin();
-    const framed = await materializeAttempt(override, messages, profile);
-    let instructions = turnInstructions(framed.extraSystemNote);
-    let callMessages = framed.messages;
+    let instructions = preparedInstructions;
+    let callMessages = await materializeAttempt(messages, active.profile);
     let effectiveTools = tools;
     let attemptCatalog = catalog;
     let excludedTools: ReadonlySet<string> | undefined;
     let requestProviderOptions: Record<string, JsonObject> | undefined;
     let envelopeTokens = requestEnvelopeTokens;
     if (shapeRequest) {
-      const activeDraft = draft ?? (await stepDraft(stepSourceOf(runtime, store)));
-      const draftSections = await activeDraft.system();
+      const draftSections = baseSections;
+      const callInstructions = effectiveOverride.instructions ?? initialInstructions;
       const shaped = await runStage<ReturnType<typeof harnessContext>, HarnessRequest>(
         stack,
         "request",
         () =>
           harnessContext(runtime.ctx, {
             history: request.history,
-            system: async () => draftSections,
-            tools: activeDraft.tools,
+            instructions: initialInstructions,
+            model: modelSnapshotOf(active.reference, modelIdentity(active.model)),
+            tools: draftTools,
             view: store.view().projection.view,
           }),
         async () => ({
-          instructions: partsOf(draftSections),
-          messages: framed.messages,
+          instructions: callInstructions,
+          messages: callMessages,
           ...(providerOptions !== undefined && { providerOptions }),
           tools: Object.fromEntries(
             Object.entries(tools)
@@ -643,10 +775,12 @@ export async function runModelStep(
           ),
         }),
       );
-      instructions = turnInstructions(
-        framed.extraSystemNote,
-        renderSystem(sectionsOf(draftSections, shaped.instructions, "harness:request")),
-      );
+      instructions = modelInstructions({
+        instructions: renderSystem(
+          sectionsOf(draftSections, shaped.instructions, "harness:request"),
+        ),
+        profile: active.profile,
+      });
       callMessages = [...shaped.messages];
       effectiveTools = narrowRequestTools(tools, shaped.tools);
       const removed = new Set(
@@ -666,8 +800,11 @@ export async function runModelStep(
           };
         }
       }
-      if (profile.anthropicCache) {
-        effectiveTools = applyLastToolCacheBreakpoint(effectiveTools, profile.anthropicCache);
+      if (active.profile.anthropicCache) {
+        effectiveTools = applyLastToolCacheBreakpoint(
+          effectiveTools,
+          active.profile.anthropicCache,
+        );
       }
       requestProviderOptions = shaped.providerOptions;
       envelopeTokens = await estimateRequestEnvelope({
@@ -699,7 +836,7 @@ export async function runModelStep(
     });
     const compaction = store.session().compaction;
     const maxOutputTokens = resolveMaxOutputTokens(
-      reference.contextWindowTokens,
+      active.reference.contextWindowTokens,
       getInputTokenCount(
         request.history,
         compaction,
@@ -710,19 +847,23 @@ export async function runModelStep(
     );
     lastMaxOutputTokens = maxOutputTokens;
 
+    const activeHeaders =
+      active.profile === profile
+        ? attributionHeaders
+        : buildGatewayAttributionHeaders(active.profile, runtime.config.runtimeIdentity);
     const auth = runtime.ctx.get(AuthKey) ?? null;
     const session = store.session();
     try {
       const streamResult = streamModelAttempt(override, {
         abortSignal: generation.signal,
         messages: callMessages,
-        headers: attributionHeaders,
+        headers: activeHeaders,
         instructions,
         ...(maxOutputTokens !== undefined && { maxOutputTokens }),
         model: withUniqueCallIds(
           withGatewayTraceContext(
-            model,
-            profile,
+            active.model,
+            active.profile,
             runtime.instrumentation?.gatewayTraceContextHeaders,
           ),
           [
@@ -745,16 +886,16 @@ export async function runModelStep(
         },
         prepareStep: async ({ messages }) =>
           prepareStepRequest({
-            agentTag: gatewayAgentTag(reference.gatewayAgentTag, attributionHeaders),
+            agentTag: gatewayAgentTag(active.reference.gatewayAgentTag, activeHeaders),
             auth,
             messages,
-            profile,
+            profile: active.profile,
             providerOptions: requestProviderOptions ?? providerOptions,
             session,
           }),
         reasoning:
           runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
-          reference.reasoning ??
+          active.reference.reasoning ??
           agentSettings(runtime).reasoning,
         runtimeContext,
         telemetry: attemptInstrumentation?.telemetry,

@@ -1,6 +1,6 @@
 import "#runtime/register-eve-host.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { ConnectionRegistryKey } from "#context/keys.js";
+import { ConnectionRegistryKey, SessionIdKey } from "#context/keys.js";
 import { catalogLayer } from "#compiler/stack/catalog.js";
 import { connectionsLayer } from "#compiler/stack/connections.js";
 import type { HarnessLayer } from "#definitions/harness/stack.js";
@@ -16,7 +16,7 @@ import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
-import { defineHarness } from "#shared/harness-definition.js";
+import { adaptCompactionStrategy, defineHarness } from "#shared/harness-definition.js";
 
 export interface TestKernelConfig extends KernelConfig {
   readonly compactOnly?: boolean;
@@ -37,6 +37,7 @@ export function createTestKernel({ agent, compactOnly, ...config }: TestKernelCo
   const run: StepFn = async (session, input) => {
     const ctx = contextStorage.getStore();
     if (ctx !== undefined) {
+      if (!ctx.has(SessionIdKey)) ctx.set(SessionIdKey, session.sessionId);
       if (!ctx.has(SessionAgentKey)) ctx.set(SessionAgentKey, testAgent(agent));
       if (!ctx.has(ConnectionRegistryKey)) {
         ctx.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
@@ -44,6 +45,7 @@ export function createTestKernel({ agent, compactOnly, ...config }: TestKernelCo
       return await step(session, input);
     }
     const own = new ContextContainer();
+    own.set(SessionIdKey, session.sessionId);
     own.set(SessionAgentKey, testAgent(agent));
     own.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
     const folding = createKernel({
@@ -64,7 +66,7 @@ function testAgent(agent: TestKernelConfig["agent"]): SessionAgent {
       compaction: { threshold: agent.thresholdPercent },
     }),
     ...(agent.compactionStrategy !== undefined && {
-      harness: defineHarness({ compact: agent.compactionStrategy }),
+      harness: defineHarness({ compact: adaptCompactionStrategy(agent.compactionStrategy) }),
     }),
     instructions: agent.instructions,
     model: agent.model.id,

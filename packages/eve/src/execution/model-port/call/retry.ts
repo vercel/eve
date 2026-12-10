@@ -3,60 +3,13 @@ import { classifyModelCallError } from "#execution/model-port/call/errors.js";
 import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
-import { decide, type Policy, type Restriction } from "#shared/restriction.js";
 import { sleep } from "#shared/wait-with-signal.js";
 
 const log = createLogger("harness.tool-loop");
 const MODEL_CALL_MAX_ATTEMPTS = 5;
-
 const GATEWAY_STREAM_TIMEOUT_MAX_ATTEMPTS = 2;
-
 const MODEL_CALL_RETRY_BASE_DELAY_MS = 500;
 const MODEL_CALL_RETRY_MAX_DELAY_MS = 30_000;
-
-export type RetryDecision =
-  | { readonly retry: false }
-  | { readonly retry: true; readonly delayMs: number };
-
-export interface RetryQuestion {
-  readonly attempt: number;
-  readonly error: unknown;
-}
-
-export type RetryPolicy = Policy<RetryQuestion, RetryDecision>;
-
-export const ALLOW_RETRY: RetryDecision = { delayMs: 0, retry: true };
-export const STOP_RETRY: RetryDecision = { retry: false };
-
-const retryLaw: Restriction<RetryDecision> = {
-  meet: (a, b) =>
-    !a.retry ? a : !b.retry ? b : { delayMs: Math.max(a.delayMs, b.delayMs), retry: true },
-  open: ALLOW_RETRY,
-};
-
-const BUILT_IN: readonly RetryPolicy[] = [
-  ({ error }) => (classifyModelCallError(error) === "retry" ? ALLOW_RETRY : STOP_RETRY),
-  ({ attempt }) => (attempt < MODEL_CALL_MAX_ATTEMPTS ? ALLOW_RETRY : STOP_RETRY),
-  ({ attempt, error }) =>
-    attempt >= GATEWAY_STREAM_TIMEOUT_MAX_ATTEMPTS &&
-    summarizeKnownError(error)?.id === "gateway-stream-timeout"
-      ? STOP_RETRY
-      : ALLOW_RETRY,
-  ({ attempt, error }) => {
-    const backoff = Math.min(
-      MODEL_CALL_RETRY_MAX_DELAY_MS,
-      MODEL_CALL_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1) + Math.floor(Math.random() * 250),
-    );
-    const retryAfter = extractRetryAfterMs(error);
-    return {
-      delayMs:
-        retryAfter !== undefined
-          ? Math.min(MODEL_CALL_RETRY_MAX_DELAY_MS, Math.max(backoff, retryAfter))
-          : backoff,
-      retry: true,
-    };
-  },
-];
 
 function extractRetryAfterMs(error: unknown): number | undefined {
   for (const candidate of walkCauseChain(error)) {
@@ -94,16 +47,25 @@ function readHeader(headers: Record<string, unknown>, name: string): string | un
 export async function retryTransientError(
   error: unknown,
   attempt: number,
-  diag: {
-    readonly sessionId: string;
-    readonly turnId: string;
-    readonly policies?: readonly RetryPolicy[];
-  },
+  diag: { readonly sessionId: string; readonly turnId: string },
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const decision = decide(retryLaw, [...BUILT_IN, ...(diag.policies ?? [])], { attempt, error });
-  if (!decision.retry) return false;
-  const { delayMs } = decision;
+  if (classifyModelCallError(error) !== "retry" || attempt >= MODEL_CALL_MAX_ATTEMPTS) return false;
+  if (
+    attempt >= GATEWAY_STREAM_TIMEOUT_MAX_ATTEMPTS &&
+    summarizeKnownError(error)?.id === "gateway-stream-timeout"
+  ) {
+    return false;
+  }
+  const backoff = Math.min(
+    MODEL_CALL_RETRY_MAX_DELAY_MS,
+    MODEL_CALL_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1) + Math.floor(Math.random() * 250),
+  );
+  const retryAfter = extractRetryAfterMs(error);
+  const delayMs =
+    retryAfter !== undefined
+      ? Math.min(MODEL_CALL_RETRY_MAX_DELAY_MS, Math.max(backoff, retryAfter))
+      : backoff;
   log.warn("model call failed transiently — retrying", {
     attempt,
     delayMs,

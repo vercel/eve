@@ -60,7 +60,7 @@ export const skillsLayer: HarnessLayer = {
     const bundle = compiledBundleOf(run.container);
     const own = bundle?.resolvedAgent.skills ?? [];
     const skillRoot = modelSkillRootOf(run.container);
-    const lower = await run.tools();
+    const lower = run.tools;
     const listed = skillsSection(
       own.map((skill) => lower.skills.get(skill.name) ?? skill),
       skillRoot,

@@ -141,7 +141,7 @@ describe("runNextStage default policies", () => {
     const { runtime, store } = setupHarnessTurn();
     const result = await runNextStage(runtime, store, {
       defaultAction: () => ({ settle: "partial reply" }),
-      modelRetry: "length",
+      lastStep: () => ({ finishReason: "length", text: "partial reply", toolCalls: [] }),
       modelTextEmitted: true,
       reason: "model",
       settle: async ({ stepOutput }) => ({
@@ -155,34 +155,33 @@ describe("runNextStage default policies", () => {
   });
 
   it.each([
-    ["length", 3, "reached the output length limit"],
-    ["missing_final_output", 2, FINAL_OUTPUT_MISSING],
-  ] as const)("applies and caps the %s next policy", async (modelRetry, max, notice) => {
-    let rewriteRetry = modelRetry === "missing_final_output";
+    [
+      "length",
+      3,
+      "reached the output length limit",
+      { finishReason: "length", text: "", toolCalls: [] as const },
+    ],
+    [
+      "missing_final_output",
+      2,
+      FINAL_OUTPUT_MISSING,
+      { finishReason: "stop", hasOutputSchema: true, text: "", toolCalls: [] as const },
+    ],
+  ] as const)("applies and caps the %s next policy", async (_kind, max, notice, lastStep) => {
     const { runtime, store } = setupHarnessTurn(
       defineHarness({
         async next(_ctx, below) {
-          const action = await below();
-          if (!("model" in action) || action.model === true) return action;
-          if (rewriteRetry) {
-            rewriteRetry = false;
-            return { model: true };
-          }
-          return structuredClone(action);
+          return structuredClone(await below());
         },
       }),
     );
     const request = () =>
       runNextStage(runtime, store, {
         defaultAction: () => ({ settle: {} }),
-        modelRetry,
+        lastStep: () => lastStep,
         reason: "model",
         settle: async () => ({ outcome: { kind: "idle" }, session: store.session() }),
       });
-    if (rewriteRetry) {
-      expect((await request()).outcome.kind).toBe("continue");
-      expect(store.session().history).toEqual([]);
-    }
     for (let index = 0; index < max; index += 1)
       expect((await request()).outcome.kind).toBe("continue");
     expect((await request()).outcome.kind).not.toBe("continue");
