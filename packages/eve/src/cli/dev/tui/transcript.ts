@@ -9,7 +9,7 @@ import type { EveInteractionPart, EveToolPart, EveMessage } from "#client/messag
 import { activity, callOutputSource } from "#protocol/session-projection/ui-selectors.js";
 import type { TaskRow, CallRow, SessionView } from "#protocol/session-projection/tables.js";
 import { clipVisible, stripTerminalControls } from "#shared/terminal-text.js";
-import type { Block } from "./blocks.js";
+import type { Block } from "./block-types.js";
 import type { Theme } from "./theme.js";
 import type { AgentTUIConversationView, AgentTUIFailure, ToolLabels } from "./conversation-view.js";
 import { FileContentCache } from "./file-content-cache.js";

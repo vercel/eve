@@ -1,16 +1,14 @@
 import { describe, expect, it } from "vitest";
 
+import { formatCompactTokenCount, formatTokenFlow, formatTurnDuration } from "./format-metrics.js";
 import {
-  formatCompactTokenCount,
-  formatTokenFlow,
-  formatTurnDuration,
   isIncompletePaste,
   nextKey,
   parseKey,
   sanitizePastedText,
   stripPasteStart,
   stripPromptControlCharacters,
-} from "./stream-format.js";
+} from "./key-stream.js";
 
 const FLOW_GLYPHS = { arrowUp: "↑", arrowDown: "↓" };
 

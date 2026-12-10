@@ -1,5 +1,4 @@
-import type { TerminalKey } from "../stream-format.js";
-import type { RgbColor } from "../terminal-background.js";
+import type { RgbColor, TerminalKey } from "../key-stream.js";
 import type { Theme } from "../theme.js";
 import type { TraceStore, TraceStoreEntry } from "./trace-store.js";
 import { createTraceStore } from "./trace-store.js";

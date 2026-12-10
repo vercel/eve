@@ -11,9 +11,8 @@ import type {
   EveMessagePart,
 } from "#client/message-types.js";
 import { stripTerminalControls } from "#shared/terminal-text.js";
-import type { Block, ToolStatus } from "./blocks.js";
-import { formatTurnDuration } from "./stream-format.js";
-import { isTerminalToolCallPart } from "./terminal-tool-part.js";
+import type { Block, ToolStatus } from "./block-types.js";
+import { formatTurnDuration } from "./format-metrics.js";
 import { summarizeChildTools } from "./tool-block-groups.js";
 import {
   agentDisplayName,
@@ -314,6 +313,10 @@ export function subagentSteps(messages: readonly EveMessage[]): SubagentStep[] {
       message: stripTerminalControls(step.message).trim(),
     }))
     .filter((step) => step.reasoning.length > 0 || step.message.length > 0);
+}
+
+export function isTerminalToolCallPart(part: EveMessagePart): part is EveToolPart {
+  return part.type === "tool" && part.kind === "tool";
 }
 
 export function isToolCallRow(part: EveMessagePart): part is EveToolPart {

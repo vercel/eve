@@ -1,5 +1,4 @@
-import type { Theme } from "./theme.js";
-import { TOOL_COLUMN_LEAD } from "./rail.js";
+import { TOOL_COLUMN_LEAD, type Theme } from "./theme.js";
 import { clipVisible, stripTerminalControls } from "#shared/terminal-text.js";
 
 export const MESSAGE_QUEUE_LIMIT = 5;

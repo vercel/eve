@@ -1,4 +1,4 @@
-import type { TerminalKey } from "./stream-format.js";
+import type { TerminalKey } from "./key-stream.js";
 import {
   graphemeBoundaryAtOrAfter,
   graphemes,

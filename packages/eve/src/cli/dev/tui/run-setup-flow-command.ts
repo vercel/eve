@@ -1,6 +1,6 @@
 import { toErrorMessage } from "#shared/errors.js";
 
-import type { PromptCommandOutcome } from "./runner.js";
+import type { PromptCommandOutcome } from "./contracts.js";
 import type { TuiSetupCommandInput } from "./setup-commands.js";
 import type { SetupFlowRenderer } from "./setup-flow.js";
 

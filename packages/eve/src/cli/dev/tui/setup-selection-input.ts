@@ -9,7 +9,7 @@ import {
   type SelectState,
 } from "#setup/cli/select-state.js";
 
-import type { TerminalKey } from "./stream-format.js";
+import type { TerminalKey } from "./key-stream.js";
 
 type SetupSelectionIntent =
   | { kind: "cancel" }

@@ -1,4 +1,8 @@
-import type { AgentTUIInputContext, AgentTUIInputOption, AgentTUIInputQuestion } from "./runner.js";
+import type {
+  AgentTUIInputContext,
+  AgentTUIInputOption,
+  AgentTUIInputQuestion,
+} from "./contracts.js";
 import { visibleLine, type LineState } from "./line-editor.js";
 import type { Theme } from "./theme.js";
 import {

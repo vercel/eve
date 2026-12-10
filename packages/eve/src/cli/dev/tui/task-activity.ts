@@ -1,12 +1,12 @@
-import type { Block } from "./blocks.js";
+import type { Block, TaskKind } from "./block-types.js";
 import { agentTaskLabel, isSelfModificationAgent } from "./tool-presentation.js";
 import type { Theme } from "./theme.js";
-import { formatTurnDuration } from "./stream-format.js";
+import { formatTurnDuration } from "./format-metrics.js";
 import { renderTransientDrawer } from "./flow-drawer.js";
 import { truncate } from "./tool-format.js";
 import { clipVisible, visibleLength } from "#shared/terminal-text.js";
 
-export type TaskKind = "agent" | "tool";
+export type { TaskKind } from "./block-types.js";
 
 export interface TaskEntry {
   readonly callId: string;

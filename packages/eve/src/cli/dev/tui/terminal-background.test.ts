@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseBackgroundColorReply } from "./terminal-background.js";
+import { parseBackgroundColorReply } from "./key-stream.js";
 
 describe("parseBackgroundColorReply", () => {
   it("parses the common 16-bit-per-channel reply", () => {
