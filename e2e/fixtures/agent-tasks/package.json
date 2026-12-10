@@ -21,6 +21,25 @@
     "typescript": "catalog:"
   },
   "e2e": {
-    "modelMatrix": "full"
+    "modelMatrix": "full",
+    "modelShards": [
+      {
+        "name": "lifecycle",
+        "evals": [
+          "continues-an-agent",
+          "fans-out-then-waits",
+          "keeps-tasks-after-unrelated-message",
+          "no-rush"
+        ]
+      },
+      {
+        "name": "coordination",
+        "evals": [
+          "redirects-an-agent",
+          "side-effect-after-result",
+          "waits-when-needed"
+        ]
+      }
+    ]
   }
 }

@@ -34,19 +34,12 @@
     "build:compiled": {
       "dependsOn": ["^build"],
       "inputs": [
-        "$TURBO_DEFAULT$",
+        "package.json",
+        "scripts/vendor-compiled*",
         "$TURBO_ROOT$/packages/eve-code/extension/**",
         "$TURBO_ROOT$/packages/eve-git/extension/**",
         "$TURBO_ROOT$/packages/eve-custom-skills/extension/**",
-        "$TURBO_ROOT$/packages/eve-computer-use/extension/**",
-        "!.generated/**",
-        "!src/extensions/code/extension/**",
-        "!src/extensions/git/extension/**",
-        "!src/extensions/custom-skills/extension/**",
-        "!src/computer-use/extension/**",
-        "!**/*.test.ts",
-        "!**/*.test.tsx",
-        "!test/**"
+        "$TURBO_ROOT$/packages/eve-computer-use/extension/**"
       ],
       "outputs": [
         ".generated/compiled/**",
