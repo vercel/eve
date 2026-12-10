@@ -67,7 +67,7 @@
     },
     "//#check:templates:1": {
       "cache": false,
-      "dependsOn": ["eve#build"],
+      "dependsOn": ["eve#pack:tarball"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.agents/**",
@@ -91,7 +91,7 @@
     },
     "//#check:templates:2": {
       "cache": false,
-      "dependsOn": ["eve#build"],
+      "dependsOn": ["eve#pack:tarball"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.agents/**",
@@ -115,7 +115,7 @@
     },
     "//#check:templates:3": {
       "cache": false,
-      "dependsOn": ["eve#build"],
+      "dependsOn": ["eve#pack:tarball"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.agents/**",
@@ -139,7 +139,7 @@
     },
     "//#check:templates:4": {
       "cache": false,
-      "dependsOn": ["eve#build"],
+      "dependsOn": ["eve#pack:tarball"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.agents/**",
@@ -163,7 +163,7 @@
     },
     "//#check:templates:5": {
       "cache": false,
-      "dependsOn": ["eve#build"],
+      "dependsOn": ["eve#pack:tarball"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.agents/**",
@@ -187,7 +187,7 @@
     },
     "//#check:templates:6": {
       "cache": false,
-      "dependsOn": ["eve#build"],
+      "dependsOn": ["eve#pack:tarball"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.agents/**",
@@ -211,7 +211,7 @@
     },
     "//#check:templates:7": {
       "cache": false,
-      "dependsOn": ["eve#build"],
+      "dependsOn": ["eve#pack:tarball"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.agents/**",
@@ -235,7 +235,7 @@
     },
     "//#check:templates:8": {
       "cache": false,
-      "dependsOn": ["eve#build"],
+      "dependsOn": ["eve#pack:tarball"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.agents/**",
