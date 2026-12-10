@@ -23,6 +23,8 @@ import {
   STUB_CONTEXT_KEY,
 } from "#context/key-names.js";
 import type { HandleEventFn } from "#harness/types.js";
+import type { Scope } from "#protocol/session-events/envelope.js";
+import type { DataEmittedData } from "#protocol/session-events/families/data.js";
 import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 import type {
@@ -187,3 +189,7 @@ export interface DurableDynamicSkillMetadata {
 export const DynamicSkillSandboxKey = new ContextKey<Readonly<Record<string, string>>>(
   "eve.dynamicSkillSandbox",
 );
+
+export const PendingDataPublicationsKey = new ContextKey<
+  { readonly data: DataEmittedData; readonly scope?: Scope }[]
+>("eve.pendingDataPublications");

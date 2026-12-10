@@ -1,6 +1,5 @@
 import { decideAfterModel } from "#kernel/after-model.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import { coreAttachments } from "#context/core-host.js";
 import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 
 import type { StepResult } from "#harness/types.js";
@@ -92,7 +91,7 @@ export async function handleStepResult(
     profile: input.profile,
     providerExecutedOutcomeIds,
   });
-  const responseMessages = await coreAttachments().stageToolResultMedia(
+  const responseMessages = await runtime.hostPorts.attachments.stageToolResultMedia(
     normalizedProviderHistory.messages,
   );
 

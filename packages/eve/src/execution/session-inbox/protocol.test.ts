@@ -38,5 +38,22 @@ describe("session inbox payloads", () => {
         decodeSessionInboxPayload({ kind: "send", idempotencyKey, payload: { message: "hello" } }),
       ).toThrowError(SessionInboxPayloadError);
     }
+    expect(
+      decodeSessionInboxPayload({
+        data: { id: "current", kind: "session-title", value: { title: "Hi" } },
+        kind: "emit-data",
+      }),
+    ).toEqual({
+      data: { id: "current", kind: "session-title", value: { title: "Hi" } },
+      kind: "emit-data",
+    });
+    for (const bad of [
+      { kind: "emit-data" },
+      { data: { kind: "   ", value: { ok: true } }, kind: "emit-data" },
+      { data: { id: "", kind: "title", value: { ok: true } }, kind: "emit-data" },
+      { data: { kind: "title" }, kind: "emit-data" },
+    ]) {
+      expect(() => decodeSessionInboxPayload(bad)).toThrowError(SessionInboxPayloadError);
+    }
   });
 });

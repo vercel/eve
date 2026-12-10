@@ -1433,6 +1433,7 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     ],
     "execution/session/program.ts": [
       "runtime/settle-cancelled-turn-step.js",
+      "session/emit-data-step.js",
       "session/handoff.js",
       "session/idle-sandbox-step.js",
       "session/prewarm-step.js",

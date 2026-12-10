@@ -19,6 +19,7 @@ export type {
   ConversationState,
 } from "#client/conversation-state.js";
 export type {
+  EveDataPart,
   EveInteractionPart,
   EveMessage,
   EveMessageMetadata,

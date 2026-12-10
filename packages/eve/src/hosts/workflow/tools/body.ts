@@ -264,6 +264,11 @@ export function createSharedContext(
         'pass ctx directly to a "use step" helper to request authorization',
       ),
     to: () => unavailable("to()", 'pass ctx directly to a "use step" helper to send to a channel'),
+    emitData: () =>
+      unavailable(
+        "emitData()",
+        'call sessions.emitData(ctx.session.id, ...) from a "use step" helper',
+      ),
     channel: workflowToolChannel(input.agentContext),
     toolName: input.toolName,
   };

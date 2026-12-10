@@ -1,5 +1,6 @@
 import type { EveMessage } from "#client/message-types.js";
 import type { DeliveryOutcome } from "#protocol/session-events/families/delivery.js";
+import type { AppDataMap } from "#protocol/session-projection/public-view.js";
 import type { CallRow, DeliveryRow, TaskRow } from "#protocol/session-projection/tables.js";
 import { sessionTables, type SessionView } from "#protocol/session-projection/session-view.js";
 
@@ -60,9 +61,9 @@ export interface ConversationAgentSession {
 }
 
 /** Immutable lifecycle observations, with renderable messages and local answers. */
-export interface ConversationState {
+export interface ConversationState<TData extends AppDataMap = AppDataMap> {
   readonly view: SessionView;
-  readonly messages: readonly EveMessage[];
+  readonly messages: readonly EveMessage<TData>[];
   readonly agents: Readonly<Record<string, ConversationAgentSession>>;
 }
 
