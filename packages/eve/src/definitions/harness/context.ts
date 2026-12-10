@@ -4,10 +4,12 @@ import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import type { ContextReader } from "#context/key.js";
 import { sessionFrameOf } from "#definitions/frame.js";
 import { declarationVersionFor, overrideDeclarationVersion } from "#definitions/memo-version.js";
+import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { type HarnessModelMessage, turnAnchorOf } from "#harness/messages.js";
 import { currentView } from "#harness/session-machine/current.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
+import type { EveMessage } from "#shared/eve-message.js";
+import { eveMessageText } from "#shared/eve-message.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import type {
   HarnessContext,
@@ -38,33 +40,25 @@ export function harnessObserverContext(
     ...(where.sessionId !== undefined && { sessionId: where.sessionId }),
     view: where.view ?? currentView(container),
   });
+  const history: readonly EveMessage[] = fromAiSdkMessages(where.history);
   const turnId = frame.turn?.status === "settled" ? undefined : frame.turn?.id;
   const userMsgs =
     turnId === undefined
       ? []
-      : where.history.filter(
-          (m) =>
-            m.role === "user" &&
-            (m as { readonly kind?: string }).kind === "user" &&
-            turnAnchorOf(m as HarnessModelMessage) === turnId,
+      : history.filter(
+          (m) => m.role === "user" && m.kind === "user" && m.metadata?.["eve.turn"] === turnId,
         );
   const input =
     turnId === undefined
       ? ""
       : userMsgs.length > 0
-        ? userMsgs
-            .map((m) =>
-              typeof m.content === "string"
-                ? m.content
-                : m.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join(""),
-            )
-            .join("\n")
+        ? userMsgs.map(eveMessageText).join("\n")
         : (frame.turn?.input ?? [])
             .flatMap((p) => (p.kind === "text" ? [p.text ?? ""] : []))
             .join("\n");
   return {
     ...frame,
-    history: where.history,
+    history,
     input,
   };
 }

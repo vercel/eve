@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ModelMessage } from "ai";
+import type { EveMessage } from "#shared/eve-message.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
@@ -43,16 +43,16 @@ const inContext = <T>(ctx: ContextContainer, fn: () => Promise<T>) => contextSto
 
 describe("policy-as-harness default model-call layers", () => {
   it("degradeImages strips inline images and rewrites turn history, and omits history rewrite during compaction", async () => {
-    const imageMessages: ModelMessage[] = [
+    const imageMessages: EveMessage[] = [
       {
         content: [
           { text: "Look at this", type: "text" },
-          { image: "abc", mediaType: "image/png", type: "image" },
+          { mediaType: "image/png", source: { data: "abc", kind: "base64" }, type: "file" },
         ],
         role: "user",
       },
     ];
-    let rewritten: readonly ModelMessage[] | undefined;
+    let rewritten: readonly EveMessage[] | undefined;
     let attempts = 0;
     const seenRequests: HarnessCallRequest[] = [];
 

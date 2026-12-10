@@ -21,14 +21,29 @@ import {
   turn,
 } from "#testing/openai-responses.js";
 import { withoutInjected } from "#execution/compaction/strategies/injected.js";
+import type { CompactionStrategy } from "#shared/compaction-strategy.js";
+import type { EveMessage } from "#shared/eve-message.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
-const SUMMARIZE = async (
-  ctx: Pick<
-    Parameters<HarnessCompactionStrategy>[0],
-    "call" | "history" | "overflow" | "requested" | "tokens"
-  >,
-) => {
+const INJECTED_KINDS = new Set([
+  "memory.load",
+  "context.instruction",
+  "context.state",
+  "context.compaction",
+  "execution.retry",
+]);
+
+function withoutInjectedEve(history: readonly EveMessage[]): EveMessage[] {
+  return history.filter((message, index) => {
+    if (message.role === "user") {
+      return message.kind === undefined || !INJECTED_KINDS.has(message.kind);
+    }
+    const before = history[index - 1];
+    return !(before?.role === "user" && before.kind === "context.compaction");
+  });
+}
+
+const SUMMARIZE_PUBLIC: CompactionStrategy = async (ctx) => {
   if (!ctx.requested && !ctx.overflow && ctx.tokens <= 80) return undefined;
   const { history } = ctx;
   const sendable = withoutInjected(history);
@@ -41,6 +56,21 @@ const SUMMARIZE = async (
     { content: text, role: "assistant" },
     ...history.slice(-1),
   ] satisfies StoredHistoryMessage[];
+};
+
+const SUMMARIZE: HarnessCompactionStrategy = async (ctx) => {
+  if (!ctx.requested && !ctx.overflow && ctx.tokens <= 80) return undefined;
+  const { history } = ctx;
+  const sendable = withoutInjectedEve(history);
+  const { text } = await ctx.call({
+    messages: sendable,
+    providerOptions: { openai: { store: false } },
+  });
+  return [
+    { content: "Summary:", kind: "context.compaction", role: "user" },
+    { content: text, role: "assistant" },
+    ...history.slice(-1),
+  ] satisfies EveMessage[];
 };
 
 function withHarness(
@@ -83,7 +113,7 @@ describe("a strategy that calls the model with ctx.call()", () => {
 
     await contextStorage.run(new ContextContainer(), () =>
       turn(
-        kernelFor(SUMMARIZE, openaiWithFetch(bodies), providers),
+        kernelFor(SUMMARIZE_PUBLIC, openaiWithFetch(bodies), providers),
         fresh(),
         "Which sources back the claim?",
       ),
@@ -105,10 +135,10 @@ describe("a strategy that calls the model with ctx.call()", () => {
     const model = openaiWithFetch(bodies);
 
     await contextStorage.run(new ContextContainer(), () =>
-      kernelFor(SUMMARIZE, model, [], { compactOnly: true })(fresh(), {}),
+      kernelFor(SUMMARIZE_PUBLIC, model, [], { compactOnly: true })(fresh(), {}),
     );
     await contextStorage.run(new ContextContainer(), () =>
-      turn(kernelFor(SUMMARIZE, model), fresh(), "Which sources back the claim?"),
+      turn(kernelFor(SUMMARIZE_PUBLIC, model), fresh(), "Which sources back the claim?"),
     );
 
     const [manual, ofTurn] = bodies;
@@ -150,7 +180,7 @@ describe("a strategy that calls the model with ctx.call()", () => {
     });
     const compact: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return;
-      await ctx.call({ messages: withoutInjected(ctx.history), tools: "turn" });
+      await ctx.call({ messages: withoutInjectedEve(ctx.history), tools: "turn" });
     };
     await withHarness(openaiWithFetch(bodies), harness, compact, true)();
     expect(bodies).toHaveLength(1);

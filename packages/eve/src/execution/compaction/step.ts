@@ -9,11 +9,9 @@ import {
 } from "#execution/compaction/strategy.js";
 import { checkHistory } from "#execution/compaction/check.js";
 import { requestPrefix } from "#execution/compaction/request-prefix.js";
-import {
-  type CompactionCallRequest,
-  type CompactionCallResult,
-  CompactionOverflowError,
-} from "#shared/compaction-strategy.js";
+import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
+import { CompactionOverflowError } from "#shared/compaction-strategy.js";
+import type { EveMessage } from "#shared/eve-message.js";
 import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
   chooseModel,
@@ -25,8 +23,11 @@ import {
   stepDraft,
   takeBlockingFailure,
 } from "#definitions/harness/stack.js";
-import type { HarnessTool } from "#shared/harness-definition.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+import type {
+  HarnessCompactionCallRequest,
+  HarnessCompactionCallResult,
+  HarnessTool,
+} from "#shared/harness-definition.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
 import { deepEqual } from "#shared/deep-equal.js";
@@ -227,7 +228,9 @@ export async function decideHistory(
     PublicAgentStaticModelDefinition | undefined,
     ReturnType<typeof createDirectModelCaller>
   >();
-  const call = async (request: CompactionCallRequest): Promise<CompactionCallResult> => {
+  const call = async (
+    request: HarnessCompactionCallRequest,
+  ): Promise<HarnessCompactionCallResult> => {
     callFailures.forEach(throwIfSessionStreamDead);
     await openChange();
     const defaultChoice = await compactionChoice();
@@ -252,7 +255,7 @@ export async function decideHistory(
     let called: Awaited<ReturnType<typeof run>>;
     try {
       called = await run({
-        messages: request.messages,
+        messages: toAiSdkMessages(request.messages),
         promptCache: request.promptCache,
         providerOptions: request.providerOptions,
         system,
@@ -266,7 +269,7 @@ export async function decideHistory(
     summaryUsage.push(called.usage);
     return {
       finishReason: called.finishReason,
-      messages: validateHarnessModelMessages(called.messages) as StoredHistoryMessage[],
+      messages: fromAiSdkMessages(validateHarnessModelMessages(called.messages)),
       text: called.text,
     };
   };
@@ -354,13 +357,13 @@ export async function decideHistory(
     run: DecideRun,
     history: readonly HarnessModelMessage[],
     tokens: number,
-  ): Promise<readonly StoredHistoryMessage[] | undefined> =>
+  ): Promise<readonly EveMessage[] | undefined> =>
     runOnion(
       compactLayers,
       undefined,
       async (compact, _, below) =>
         compact(await compactionContext(runAt(run, history), { history, tokens }), () => below()),
-      (): readonly StoredHistoryMessage[] | undefined => undefined,
+      (): readonly EveMessage[] | undefined => undefined,
     );
   const attempt = async (): Promise<HarnessModelMessage[] | undefined> => {
     const kept = await decide(
@@ -373,9 +376,11 @@ export async function decideHistory(
       input.size,
     );
     callFailures.forEach(throwIfSessionStreamDead);
-    if (kept === undefined || deepEqual(kept, before)) return undefined;
+    if (kept === undefined || deepEqual(kept, fromAiSdkMessages(before))) return undefined;
     await openChange();
-    const checked = checkHistory(before, kept, { limit: fitLimit(input) });
+    const checked = checkHistory(before, toAiSdkMessages(kept) as HarnessModelMessage[], {
+      limit: fitLimit(input),
+    });
     await assertFixpoint(
       checked,
       (history, tokens) =>
@@ -467,7 +472,7 @@ async function assertFixpoint(
   again: (
     history: readonly HarnessModelMessage[],
     tokens: number,
-  ) => Promise<readonly HarnessModelMessage[] | undefined>,
+  ) => Promise<readonly EveMessage[] | undefined>,
   input: {
     readonly compaction: CompactionConfig;
     readonly messages: readonly HarnessModelMessage[];
@@ -480,7 +485,7 @@ async function assertFixpoint(
     history,
     estimateTokens(history) * estimateScale(input.compaction) + aroundHistory(input),
   );
-  if (kept !== undefined && !deepEqual(kept, history)) {
+  if (kept !== undefined && !deepEqual(kept, fromAiSdkMessages(history))) {
     throw new Error(
       "The compaction strategy changes what it returned when asked again. Return the history as it is when nothing needs to change.",
     );

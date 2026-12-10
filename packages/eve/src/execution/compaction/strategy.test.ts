@@ -1,18 +1,24 @@
 import { describe, expect, it } from "vitest";
 
-import { compactionContext, type StrategyRun } from "#execution/compaction/strategy.js";
+import {
+  compactionContext,
+  toCompactionContext,
+  type StrategyRun,
+} from "#execution/compaction/strategy.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { emptySessionView } from "#protocol/session-projection/public-view.js";
 import { isRecompacting } from "#shared/compaction-strategy.js";
-import { toCompactionContext, type HarnessContext } from "#shared/harness-definition.js";
+import type { EveMessage } from "#shared/eve-message.js";
+import type { HarnessContext } from "#shared/harness-definition.js";
 
 const history: HarnessModelMessage[] = [{ content: "hello", kind: "user", role: "user" }];
+const eveHistory: EveMessage[] = [{ content: "hello", kind: "user", role: "user" }];
 
 function baseContext(overrides: Partial<HarnessContext> = {}): HarnessContext {
   return {
     channel: { kind: "unknown", metadata: {} },
-    history,
+    history: eveHistory,
     input: "hello",
     instructions: ["Be concise."],
     model: {
@@ -56,7 +62,7 @@ describe("compactionContext", () => {
     expect(ctx).toMatchObject({
       channel: { kind: "unknown", metadata: {} },
       fixedTokens: 650,
-      history,
+      history: eveHistory,
       input: "hello",
       instructions: ["Be concise."],
       model: {
@@ -114,7 +120,7 @@ describe("compactionContext", () => {
   it("scales eve's estimate by the measured ratio, so it compares with the window", async () => {
     const ctx = await compactionContext(run(), { history, tokens: 10 });
 
-    expect(ctx.estimate(history)).toBeCloseTo(estimateTokens(history) * 1.3);
+    expect(ctx.estimate(eveHistory)).toBeCloseTo(estimateTokens(history) * 1.3);
   });
 
   it("tells only the context eve built that it is recompacting", async () => {
@@ -178,7 +184,7 @@ describe("compactionContext", () => {
     expect(original[0]?.content).toEqual([{ text: "hello", type: "text" }]);
   });
 
-  it("copies file parts whose data is a URL or bytes", async () => {
+  it("normalizes file parts whose data is a URL or bytes into canonical EveFilePart sources", async () => {
     const url = new URL("https://example.com/report.pdf");
     const bytes = new Uint8Array([1, 2, 3]);
     const buffer = Buffer.from([4, 5, 6]);
@@ -196,13 +202,28 @@ describe("compactionContext", () => {
 
     const { history: seen } = await compactionContext(run(), { history: original, tokens: 1 });
 
-    expect(seen).toEqual(original);
-    const parts = (seen[0]?.content ?? []) as { data: unknown }[];
-    expect(parts[0]?.data).toBeInstanceOf(URL);
-    expect(parts[0]?.data).not.toBe(url);
-    expect(parts[1]?.data).toBeInstanceOf(Uint8Array);
-    expect(parts[1]?.data).not.toBe(bytes);
-    expect(Buffer.isBuffer(parts[2]?.data)).toBe(true);
-    expect(parts[2]?.data).not.toBe(buffer);
+    expect(seen).toEqual([
+      {
+        content: [
+          {
+            mediaType: "application/pdf",
+            source: { kind: "url", url: "https://example.com/report.pdf" },
+            type: "file",
+          },
+          {
+            mediaType: "image/png",
+            source: { data: "AQID", kind: "base64" },
+            type: "file",
+          },
+          {
+            mediaType: "image/gif",
+            source: { data: "BAUG", kind: "base64" },
+            type: "file",
+          },
+        ],
+        kind: "user",
+        role: "user",
+      },
+    ]);
   });
 });

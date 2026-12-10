@@ -1,15 +1,21 @@
-import type { SystemModelMessage, ToolSet } from "ai";
+import type { ModelMessage, SystemModelMessage, ToolSet } from "ai";
 
 import type { HarnessModelMessage } from "#harness/messages.js";
+import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { nativeCompactionFor } from "#execution/model-port/model-profile.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import {
-  type CompactionCallRequest,
-  type CompactionCallResult,
+  copyCompactionInternals,
+  type CompactionContext,
+  type CompactionStrategy,
   withCompactionInternals,
 } from "#shared/compaction-strategy.js";
+import type { EveMessage } from "#shared/eve-message.js";
 import type {
   HarnessCompactContext,
+  HarnessCompactionCallRequest,
+  HarnessCompactionCallResult,
+  HarnessCompactionStrategy,
   HarnessContext,
   HarnessModelSnapshot,
 } from "#shared/harness-definition.js";
@@ -34,7 +40,7 @@ export interface StrategyRun extends Pick<
     "contextWindowTokens" | "maxOutputTokens" | "reasoning"
   >;
   readonly recompacting: boolean;
-  call(request: CompactionCallRequest): Promise<CompactionCallResult>;
+  call(request: HarnessCompactionCallRequest): Promise<HarnessCompactionCallResult>;
   identity(): Promise<{
     readonly allowNative?: boolean;
     readonly isNativeEnabled?: () => Promise<boolean>;
@@ -57,17 +63,17 @@ export async function compactionContext(
     baseNative === undefined || isNativeEnabled === undefined
       ? baseNative
       : { ...baseNative, isEnabled: isNativeEnabled };
-  let history: StoredHistoryMessage[] | undefined;
+  let history: EveMessage[] | undefined;
   return withCompactionInternals<HarnessCompactContext>(
     {
       ...base,
       abortSignal: run.abortSignal,
       call: (request) => run.call(request),
-      estimate: (messages: readonly StoredHistoryMessage[]) =>
-        estimateTokens(messages as HarnessModelMessage[]) * run.estimateRatio,
+      estimate: (messages: readonly EveMessage[]) =>
+        estimateTokens(toAiSdkMessages(messages) as HarnessModelMessage[]) * run.estimateRatio,
       fixedTokens: run.fixedTokens * run.estimateRatio,
       get history() {
-        return (history ??= cloneValue(input.history) as StoredHistoryMessage[]);
+        return (history ??= cloneValue(fromAiSdkMessages(input.history)));
       },
       model: {
         ...run.model,
@@ -85,6 +91,56 @@ export async function compactionContext(
       summaryRatio: run.summaryRatio,
     },
   );
+}
+
+export function toCompactionContext(ctx: HarnessCompactContext): CompactionContext {
+  let history: StoredHistoryMessage[] | undefined;
+  const adapted: CompactionContext = {
+    abortSignal: ctx.abortSignal,
+    call: async (request) => {
+      const result = await ctx.call({
+        ...request,
+        messages: fromAiSdkMessages(request.messages as readonly ModelMessage[]),
+      });
+      return {
+        finishReason: result.finishReason,
+        messages: toAiSdkMessages(result.messages) as StoredHistoryMessage[],
+        text: result.text,
+      };
+    },
+    estimate: (messages) => ctx.estimate(fromAiSdkMessages(messages as readonly ModelMessage[])),
+    fixedTokens: ctx.fixedTokens,
+    get history() {
+      return (history ??= toAiSdkMessages(ctx.history) as StoredHistoryMessage[]);
+    },
+    model: {
+      ...(ctx.model.contextWindowTokens !== undefined && {
+        contextWindowTokens: ctx.model.contextWindowTokens,
+      }),
+      ...(ctx.model.maxOutputTokens !== undefined && {
+        maxOutputTokens: ctx.model.maxOutputTokens,
+      }),
+      modelId: ctx.model.id,
+      provider: ctx.model.provider ?? "unknown",
+    },
+    overflow: ctx.overflow,
+    requested: ctx.requested,
+    session: { id: ctx.session.id },
+    tokens: ctx.tokens,
+  };
+  return copyCompactionInternals(ctx, adapted);
+}
+
+export function adaptCompactionStrategy(strategy: CompactionStrategy): HarnessCompactionStrategy {
+  return async (ctx, below) => {
+    let lowerPromise: Promise<readonly StoredHistoryMessage[] | undefined> | undefined;
+    const adaptedBelow = () =>
+      (lowerPromise ??= below().then((lower) =>
+        lower === undefined ? undefined : (toAiSdkMessages(lower) as StoredHistoryMessage[]),
+      ));
+    const result = await strategy(toCompactionContext(ctx), adaptedBelow);
+    return result === undefined ? undefined : fromAiSdkMessages(result as readonly ModelMessage[]);
+  };
 }
 
 function cloneValue<T>(value: T): T {

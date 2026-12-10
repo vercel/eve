@@ -1,25 +1,26 @@
 import { contextStorage } from "#context/container.js";
 import { defaultCompaction } from "#execution/compaction/strategies/default.js";
+import { toCompactionContext } from "#execution/compaction/strategy.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import { defaultRecoveryLayers } from "#execution/model-port/default-policies.js";
 import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
-import { anchorToTurn, createFrameworkUserMessage } from "#harness/messages.js";
+import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
 import {
   defineHarness,
-  toCompactionContext,
   type Harness,
   type HarnessAction,
   type HarnessNextContext,
 } from "#shared/harness-definition.js";
 
 const compactionPolicy = defineHarness({
-  compact: (ctx) => {
+  compact: async (ctx) => {
     const store = contextStorage.getStore();
     const threshold =
       store === undefined ? undefined : agentSettings({ ctx: store }).thresholdPercent;
-    return defaultCompaction(threshold === undefined ? undefined : { threshold })(
+    const kept = await defaultCompaction(threshold === undefined ? undefined : { threshold })(
       toCompactionContext(ctx),
     );
+    return kept === undefined ? undefined : fromAiSdkMessages(kept as never);
   },
 });
 
@@ -45,10 +46,14 @@ const missingFinalOutput = defineHarness({
     ) {
       return action;
     }
-    const notice = createFrameworkUserMessage("execution.retry", FINAL_OUTPUT_MISSING);
     return {
       model: {
-        message: ctx.turn?.id === undefined ? notice : anchorToTurn(notice, ctx.turn.id),
+        message: {
+          content: FINAL_OUTPUT_MISSING,
+          kind: "execution.retry",
+          ...(ctx.turn?.id !== undefined && { metadata: { "eve.turn": ctx.turn.id } }),
+          role: "user",
+        },
       },
     };
   },

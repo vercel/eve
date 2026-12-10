@@ -12,6 +12,7 @@ import {
   stepDraft,
 } from "#definitions/harness/stack.js";
 import { enforceBudget, humanInputContext, parkBatch } from "#execution/hitl/intake.js";
+import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { callsEndTurn } from "#execution/step/after-model.js";
@@ -38,6 +39,7 @@ import type { StepResult } from "#harness/types.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { CallRow } from "#protocol/session-projection/tables.js";
 import { nextTaskHold } from "#kernel/session-state.js";
+import type { EveMessage } from "#shared/eve-message.js";
 import {
   type HarnessAction,
   type HarnessContext,
@@ -288,13 +290,11 @@ function commitNextInput(store: SessionStore, input: RunNextInput): void {
   }
 }
 
-function harnessMessage(
-  message: string | ModelMessage | undefined,
-): HarnessModelMessage | undefined {
+function harnessMessage(message: string | EveMessage | undefined): HarnessModelMessage | undefined {
   if (message === undefined) return undefined;
   return typeof message === "string"
     ? createFrameworkUserMessage("execution.retry", message)
-    : (message as HarnessModelMessage);
+    : (toAiSdkMessage(message) as HarnessModelMessage);
 }
 
 async function executeHarnessCalls(

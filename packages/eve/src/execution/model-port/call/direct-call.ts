@@ -7,6 +7,7 @@ import {
   runCallStage,
   sessionHarness,
 } from "#definitions/harness/stack.js";
+import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import {
   modelIdentity,
   prepareNativeCompactionRequest,
@@ -144,6 +145,7 @@ export async function createDirectModelCaller(
           : Array.isArray(rest.system)
             ? rest.system.map((entry) => entry.content)
             : [rest.system.content];
+    const initialMessages = fromAiSdkMessages(rest.messages);
     const directAttempts = modelAttempts(
       async (override) => {
         const active = await resolveAttemptModel(
@@ -152,7 +154,9 @@ export async function createDirectModelCaller(
           config.resolveModel,
         );
         const messages = await materializeAttempt(
-          override.messages ?? rest.messages,
+          override.messages === undefined || override.messages === initialMessages
+            ? rest.messages
+            : toAiSdkMessages(override.messages),
           active.profile,
         );
         const suffix = extraInstructionSuffix(override.instructions, initialInstructions);
@@ -240,7 +244,7 @@ export async function createDirectModelCaller(
           modelIdentity(model),
         )!,
         purpose: "compaction",
-        request: { instructions: initialInstructions, messages: rest.messages },
+        request: { instructions: initialInstructions, messages: initialMessages },
         rewriteHistory: () => {},
         sessionId: session.sessionId,
         turnId: store.position().turnId,

@@ -35,7 +35,8 @@ import type {
   PublicAgentTurnModelDefinition,
 } from "#shared/agent-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
-import { bytesToBase64 } from "#shared/bytes.js";
+import { decodeStoredMessage, fromAiSdkMessage } from "#execution/model-port/message-codec.js";
+import { isEveMessage } from "#shared/eve-message.js";
 import {
   HARNESS_STAGE,
   stagesOf,
@@ -953,22 +954,12 @@ async function layerContext(
         const produced = await context(
           ctx,
           once(async () =>
-            (await loadBelow()).filter((e) => e.turnId === turnId).map((e) => e.message),
+            (await loadBelow())
+              .filter((e) => e.turnId === turnId)
+              .map((e) => fromAiSdkMessage(e.message)),
           ),
         );
-        const json = parseJsonValue(
-          JSON.parse(
-            JSON.stringify(produced, (_k, v: unknown) =>
-              v instanceof Uint8Array
-                ? bytesToBase64(v)
-                : v instanceof ArrayBuffer
-                  ? bytesToBase64(new Uint8Array(v))
-                  : v instanceof URL
-                    ? v.href
-                    : v,
-            ),
-          ),
-        ) as readonly JsonValue[];
+        const json = parseJsonValue(JSON.parse(JSON.stringify(produced))) as readonly JsonValue[];
         retained = [...retained, { messages: json, turnId }];
         dirty = true;
       } catch (error) {
@@ -993,15 +984,18 @@ async function layerContext(
   return [
     ...lower,
     ...retained.flatMap(({ messages: list, turnId: t }) =>
-      list.map((value) => {
-        const m = value as ModelMessage;
-        return {
-          message:
-            m.role !== "user" || isUserModelMessage(m)
-              ? (m as HarnessModelMessage)
-              : createFrameworkUserMessage("context.instruction", m.content),
-          turnId: t,
-        };
+      list.flatMap((value) => {
+        if (!isEveMessage(value)) return [];
+        const m = decodeStoredMessage(value);
+        return [
+          {
+            message:
+              m.role !== "user" || isUserModelMessage(m)
+                ? (m as HarnessModelMessage)
+                : createFrameworkUserMessage("context.instruction", m.content),
+            turnId: t,
+          },
+        ];
       }),
     ),
   ];

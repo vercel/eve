@@ -11,7 +11,7 @@ import {
   saveHistoryChunks,
   type SessionRecord,
 } from "#hosts/fenced/session-record.js";
-import { anchorToTurn, createUserMessage } from "#harness/messages.js";
+import { anchorToTurn, createUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -1215,5 +1215,153 @@ describe("FencedActor + chunked SessionRecord", () => {
 
     expect(successor).not.toEqual(staged);
     expect(await loadHistoryChunks(storage, successor)).toEqual(history);
+  });
+
+  it("stores canonical EveMessage JSON in history chunks and hydrates back to HarnessModelMessage losslessly", async () => {
+    const storage = createMemoryStorage();
+    const history: HarnessModelMessage[] = [
+      anchorToTurn(
+        createUserMessage("user", [
+          { text: "Analyze chart", type: "text" },
+          {
+            data: new Uint8Array([1, 2, 3]),
+            filename: "chart.png",
+            mediaType: "image/png",
+            type: "file",
+          },
+        ]),
+        "turn_1",
+      ),
+      {
+        content: [
+          {
+            providerOptions: { anthropic: { signature: "sig-1" } },
+            text: "Thinking.",
+            type: "reasoning",
+          },
+          { input: { metric: "p95" }, toolCallId: "call_1", toolName: "query", type: "tool-call" },
+        ],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            output: { type: "error-text", value: "Timed out" },
+            toolCallId: "call_1",
+            toolName: "query",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+
+    const chunkIds = await saveHistoryChunks(storage, "sess-eve-chunk", history, []);
+    expect(chunkIds).toHaveLength(1);
+
+    const rawChunk = await storage.get(`chunk:${chunkIds[0]!}`);
+    const parsed = JSON.parse(rawChunk!.value) as unknown[];
+    expect(parsed).toEqual([
+      {
+        content: [
+          { text: "Analyze chart", type: "text" },
+          {
+            filename: "chart.png",
+            mediaType: "image/png",
+            source: { data: "AQID", kind: "base64" },
+            type: "file",
+          },
+        ],
+        kind: "user",
+        metadata: { "eve.turn": "turn_1" },
+        role: "user",
+      },
+      {
+        content: [
+          { signature: "sig-1", text: "Thinking.", type: "reasoning" },
+          { callId: "call_1", input: { metric: "p95" }, toolName: "query", type: "tool-call" },
+        ],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            callId: "call_1",
+            isError: true,
+            output: "Timed out",
+            toolName: "query",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ]);
+
+    const hydrated = await loadHistoryChunks(storage, chunkIds);
+    expect(hydrated[0]).toEqual({
+      content: [
+        { text: "Analyze chart", type: "text" },
+        { data: "AQID", filename: "chart.png", mediaType: "image/png", type: "file" },
+      ],
+      kind: "user",
+      metadata: { "eve.turn": "turn_1" },
+      role: "user",
+    });
+    expect(hydrated[1]).toEqual(history[1]);
+    expect(hydrated[2]).toEqual(history[2]);
+  });
+
+  it("hydrates pre-upgrade AI SDK ModelMessage history chunks without corrupting tool calls or files", async () => {
+    const storage = createMemoryStorage();
+    const legacyChunk = [
+      {
+        content: [
+          {
+            data: "AQID",
+            filename: "legacy.bin",
+            mediaType: "application/octet-stream",
+            type: "file",
+          },
+        ],
+        kind: "user",
+        role: "user",
+      },
+      {
+        content: [
+          { input: { id: 1 }, toolCallId: "legacy_c1", toolName: "lookup", type: "tool-call" },
+        ],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            providerOptions: { anthropic: { signature: "sig-legacy-1" } },
+            text: "Legacy thought.",
+            type: "reasoning",
+          },
+          {
+            providerOptions: { anthropic: { signature: "sig-cmp-1", type: "compaction" } },
+            text: "Legacy summary.",
+            type: "text",
+          },
+        ],
+        providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } },
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            output: { type: "text", value: "ok" },
+            toolCallId: "legacy_c1",
+            toolName: "lookup",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+    await storage.cas("chunk:legacy-chunk-1", null, JSON.stringify(legacyChunk));
+
+    expect(await loadHistoryChunks(storage, ["legacy-chunk-1"])).toEqual(legacyChunk);
   });
 });
