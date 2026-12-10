@@ -256,9 +256,16 @@ let sharedToolRuns = 0;
 
 function getSharedAgent() {
   if (sharedAgentPromise === undefined) {
-    const { model } = createScriptedModel((options) => scriptedReply(options), {
-      chunkDelayInMs: null,
-    });
+    const scripted = createScriptedModel(
+      (options) => {
+        scripted.calls.length = 0;
+        return scriptedReply(options);
+      },
+      {
+        chunkDelayInMs: null,
+      },
+    );
+    const { model } = scripted;
     sharedAgentPromise = createAgent({
       instructions: "Follow each instruction concisely.",
       model: markMockModel(model),
