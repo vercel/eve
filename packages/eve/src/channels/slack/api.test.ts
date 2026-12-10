@@ -4,6 +4,7 @@ import { Card, CardText } from "#channels/slack/cards.js";
 import { decodeSlackApiBody } from "#testing/slack-api-body.js";
 import {
   buildSlackBinding,
+  fetchSlackFileInfo,
   fetchSlackThreadWindow,
   callSlackApi,
   resolveSlackBotToken,
@@ -448,6 +449,62 @@ describe("fetchSlackThreadWindow", () => {
     expect(bodies[0]).toMatchObject({ inclusive: "true", latest: "4.0", ts: "1.0" });
     expect(bodies[1]).toMatchObject({ cursor: "page2" });
     expect(thread.recentMessages).toEqual([]);
+  });
+});
+
+describe("fetchSlackFileInfo", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("fills a file stub through files.info", async () => {
+    const calls: { body: Record<string, unknown> | undefined; url: string }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+        const contentType = init?.headers ? new Headers(init.headers).get("content-type") : null;
+        calls.push({
+          body: decodeSlackApiBody(init?.body, contentType) as Record<string, unknown>,
+          url: String(url),
+        });
+        return Response.json({
+          file: { id: "F123ABC456", url_private: "https://files.slack.com/a/b/shot.png" },
+          ok: true,
+        });
+      }),
+    );
+    const { thread } = buildSlackBinding({
+      botToken: "xoxb-test",
+      channelId: "C01",
+      threadTs: "1.0",
+      teamId: undefined,
+    });
+
+    const file = await fetchSlackFileInfo(thread, "F123ABC456");
+
+    expect(file).toMatchObject({
+      id: "F123ABC456",
+      url_private: "https://files.slack.com/a/b/shot.png",
+    });
+    expect(calls[0]).toEqual({
+      body: { file: "F123ABC456" },
+      url: "https://slack.com/api/files.info",
+    });
+  });
+
+  it("throws when Slack does not return the file", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error: "file_not_found", ok: false })),
+    );
+    const { thread } = buildSlackBinding({
+      botToken: "xoxb-test",
+      channelId: "C01",
+      threadTs: "1.0",
+      teamId: undefined,
+    });
+
+    await expect(fetchSlackFileInfo(thread, "F123ABC456")).rejects.toThrow("file_not_found");
   });
 });
 
