@@ -28,11 +28,11 @@ import { GATEWAY_BASE_URL, WITHHELD_CREDENTIAL_ENV } from "./pi/plan.ts";
 
 const execFileAsync = promisify(execFile);
 const ARCHES = ["x64", "arm64"] as const;
-const CODEX_VERSION = "0.154.0";
+const CODEX_VERSION = "0.175.0";
 const NODE_VERSION = "24.19.0";
 // The fixed cutoff makes the install reproducible and also permits a release that
 // is newer than npm's package-age guard at the time this harness was authored.
-const NPM_BEFORE = "2026-09-11T00:00:00Z";
+const NPM_BEFORE = "2026-12-11T00:00:00Z";
 
 export interface CodexHarnessOptions {
   readonly version?: string;

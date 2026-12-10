@@ -13,7 +13,7 @@
         "tasks/session-window-debug",
         "tasks/bun-sourcemap-leak",
         "tasks/react-lead-form",
-        "tasks/vba-userform-port",
+        "tasks/retro-console-soc",
         "tasks/photonic-waveguide-routing",
         "tasks/vf2-speedup-networkx",
         "tasks/rs-archive-clone",
@@ -86,11 +86,11 @@
           }
         },
         {
-          "task": "vba-userform-port",
+          "task": "retro-console-soc",
           "files": {
             "task.toml": {
-              "sourceSha256": "c0e6af253d72850095286ae63b380a0f70afed9135c3675019e92c340beb2198",
-              "replacement": "release/verifiers/tb4/vba-userform-port/task.toml"
+              "sourceSha256": "73def52f650ac70782ad6e3a817723e48b12a201eaebac75b3b099d58161b22a",
+              "replacement": "release/verifiers/tb4/retro-console-soc/task.toml"
             }
           }
         },
