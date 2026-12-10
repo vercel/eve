@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { dirname as posixDirname } from "node:path/posix";
 
-import type { DockerCli } from "#sandbox/runtime/bindings/docker-cli.js";
+import type { DockerCli, DockerProcess } from "#sandbox/runtime/bindings/docker-cli.js";
 import { stopDockerContainerIfRunning } from "#sandbox/runtime/bindings/docker-container.js";
 import { setDockerNetworkPolicy } from "#sandbox/runtime/bindings/docker-network.js";
 import { expectDockerSuccess } from "#sandbox/runtime/bindings/docker-utils.js";
 import { withConnectionFastPaths } from "#sandbox/runtime/internal-shell.js";
 import { shellQuote } from "#sandbox/runtime/shell-quote.js";
+import { streamToBuffer } from "#sandbox/runtime/stream-utils.js";
 import type { DockerSandboxSession } from "#public/sandbox/docker.js";
 import type { SandboxConnection } from "#public/sandbox/provider.js";
 
@@ -36,6 +37,53 @@ const DOCKER_KILL_TREE_SCRIPT = [
   'rm -f "$pid_file"',
   "exit 0",
 ].join("\n");
+
+const DOCKER_READ_MISSING_EXIT_CODE = 43;
+const DOCKER_READ_STDERR_MAX_BYTES = 4096;
+
+async function openDockerReadStream(
+  child: DockerProcess,
+  action: string,
+): Promise<ReadableStream<Uint8Array> | null> {
+  const stderr = streamToBuffer(child.stderr, { maxBytes: DOCKER_READ_STDERR_MAX_BYTES }).catch(
+    () => Buffer.alloc(0),
+  );
+  const failure = async (exitCode: number) => {
+    const detail = (await stderr).toString("utf8").trim() || `exit code ${exitCode}`;
+    return new Error(`Failed to ${action}: ${detail}`);
+  };
+  const reader = child.stdout.getReader();
+  let first = await reader.read();
+  while (!first.done && first.value.byteLength === 0) first = await reader.read();
+  if (first.done) {
+    const { exitCode } = await child.wait();
+    if (exitCode === DOCKER_READ_MISSING_EXIT_CODE) return null;
+    if (exitCode !== 0) throw await failure(exitCode);
+    return new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
+  }
+  let pending: Uint8Array | undefined = first.value;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (pending !== undefined) {
+        controller.enqueue(pending);
+        pending = undefined;
+        return;
+      }
+      const next = await reader.read();
+      if (!next.done) {
+        controller.enqueue(next.value);
+        return;
+      }
+      const { exitCode } = await child.wait();
+      if (exitCode === 0) controller.close();
+      else controller.error(await failure(exitCode));
+    },
+    async cancel(reason) {
+      await reader.cancel(reason).catch(() => {});
+      await child.kill();
+    },
+  });
+}
 
 export function createDockerConnection(input: {
   readonly cli: DockerCli;
@@ -98,7 +146,7 @@ export function createDockerConnection(input: {
     },
     async readFile(options) {
       const quoted = shellQuote(options.path);
-      const result = await cli.run(
+      const child = cli.stream(
         [
           "exec",
           containerIdentity,
@@ -108,11 +156,7 @@ export function createDockerConnection(input: {
         ],
         { signal: options.signal },
       );
-      if (result.exitCode === 43) {
-        return null;
-      }
-      expectDockerSuccess(result, `read "${options.path}" from sandbox container`);
-      return result.stdoutBytes;
+      return await openDockerReadStream(child, `read "${options.path}" from sandbox container`);
     },
     async removePath(options) {
       const flags = `${options.recursive === true ? "r" : ""}${options.force === true ? "f" : ""}`;

@@ -575,7 +575,7 @@ describe("Docker provider create", () => {
     const { calls, handle } = await createRunningSessionHandle({
       respond: (args) => {
         if (args[0] === "exec" && String(args.at(-1)).includes("exec cat")) {
-          return { exitCode: 0, stdoutBytes: written ?? Buffer.alloc(0) };
+          return { exitCode: 0, streamStdout: written ?? Buffer.alloc(0) };
         }
         return undefined;
       },
@@ -589,6 +589,50 @@ describe("Docker provider create", () => {
 
     const readBack = await handle.sandbox.readBinaryFile({ path: "assets/fixture.bin" });
     expect(readBack === null ? null : Buffer.from(readBack).equals(bytes)).toBe(true);
+  });
+
+  it("streams readFile and stops the container read when the reader cancels", async () => {
+    const chunk = new Uint8Array(64 * 1024);
+    let delivered = 0;
+    const { handle, killedStreams } = await createRunningSessionHandle({
+      respond: (args) => {
+        if (args[0] === "exec" && String(args.at(-1)).includes("exec cat")) {
+          return {
+            exitCode: 0,
+            streamStdout: new ReadableStream<Uint8Array>({
+              pull(controller) {
+                delivered += chunk.byteLength;
+                controller.enqueue(chunk);
+              },
+            }),
+          };
+        }
+        return undefined;
+      },
+    });
+
+    const stream = await handle.sandbox.readFile({ path: "/dev/zero" });
+    const reader = stream!.getReader();
+    await reader.read();
+    await reader.cancel();
+
+    expect(delivered).toBeLessThan(1024 * 1024);
+    expect(killedStreams.some((args) => String(args.at(-1)).includes("exec cat"))).toBe(true);
+  });
+
+  it("reports a failed container read with its stderr", async () => {
+    const { handle } = await createRunningSessionHandle({
+      respond: (args) => {
+        if (args[0] === "exec" && String(args.at(-1)).includes("exec cat")) {
+          return { exitCode: 1 };
+        }
+        return undefined;
+      },
+    });
+
+    await expect(handle.sandbox.readBinaryFile({ path: "locked.txt" })).rejects.toThrow(
+      'Failed to read "/workspace/locked.txt" from sandbox container: exit code 1',
+    );
   });
 
   it("maps removePath options onto rm flags", async () => {
