@@ -1,5 +1,6 @@
-import { readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { join, relative } from "node:path";
 
 export async function isPrepackedTarballFresh(
   evePackageRoot: string,
@@ -11,6 +12,17 @@ export async function isPrepackedTarballFresh(
   }
 
   const stagedRoot = join(evePackageRoot, ".package");
+  const stamp = await readFile(join(stagedRoot, ".eve-tarball-stamp"), "utf8").catch(
+    () => undefined,
+  );
+  if (stamp !== undefined) {
+    const expected = await computeTarballStamp(evePackageRoot).catch(() => undefined);
+    if (expected !== undefined && stamp.trim() === expected) {
+      return true;
+    }
+    return false;
+  }
+
   const requiredFiles = [
     join(evePackageRoot, "dist", "src", "index.js"),
     join(evePackageRoot, "package.json"),
@@ -24,6 +36,28 @@ export async function isPrepackedTarballFresh(
   }
 
   return await hasNoFilesNewerThan(stagedRoot, tarballStat.mtimeMs, tarballPath);
+}
+
+async function computeTarballStamp(root: string): Promise<string> {
+  const hash = createHash("sha256");
+  const addFile = async (relativePath: string) => {
+    hash.update(relativePath);
+    hash.update("\0");
+    hash.update(await readFile(join(root, relativePath)));
+    hash.update("\0");
+  };
+  await addFile("package.json");
+  await addFile(".package/package.json");
+  for (const dir of ["bin", "dist"]) {
+    const entries = (await readdir(join(root, dir), { recursive: true, withFileTypes: true }))
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(root, join(entry.parentPath, entry.name)).replaceAll("\\", "/"))
+      .sort();
+    for (const file of entries) {
+      await addFile(file);
+    }
+  }
+  return hash.digest("hex");
 }
 
 async function hasNoFilesNewerThan(

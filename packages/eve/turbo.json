@@ -2,7 +2,7 @@
   "extends": ["//"],
   "tasks": {
     "build": {
-      "dependsOn": ["$TURBO_EXTENDS$", "build:js"],
+      "dependsOn": ["$TURBO_EXTENDS$", "build:compiled"],
       "env": ["EVE_PACKAGE_DEPENDENCY_URL", "VERCEL"],
       "inputs": [
         "$TURBO_EXTENDS$",
@@ -110,7 +110,7 @@
       ]
     },
     "test:unit": {
-      "dependsOn": ["build:js"],
+      "dependsOn": ["build"],
       "inputs": [
         "$TURBO_EXTENDS$",
         "$TURBO_ROOT$/apps/templates/eve-discord-agent-template/**",
@@ -119,7 +119,47 @@
         "$TURBO_ROOT$/packages/eve-recall/src/**",
         "$TURBO_ROOT$/scripts/build-profile-report.mjs"
       ],
-      "tags": ["$TURBO_EXTENDS$", "ci:cpus:8"]
+      "tags": []
+    },
+    "test:unit:1": {
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.eve/**",
+        "!.next/**",
+        "!.nuxt/**",
+        "!.output/**",
+        "!.svelte-kit/**",
+        "!.turbo/**",
+        "!node_modules/**",
+        "$TURBO_ROOT$/apps/templates/eve-discord-agent-template/**",
+        "!$TURBO_ROOT$/apps/templates/eve-discord-agent-template/**/node_modules/**",
+        "$TURBO_ROOT$/apps/templates/openinstinct/agent/instrumentation/otel.ts",
+        "$TURBO_ROOT$/packages/eve-recall/src/**",
+        "$TURBO_ROOT$/scripts/build-profile-report.mjs"
+      ],
+      "outputs": [],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "test:unit:2": {
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!.eve/**",
+        "!.next/**",
+        "!.nuxt/**",
+        "!.output/**",
+        "!.svelte-kit/**",
+        "!.turbo/**",
+        "!node_modules/**",
+        "$TURBO_ROOT$/apps/templates/eve-discord-agent-template/**",
+        "!$TURBO_ROOT$/apps/templates/eve-discord-agent-template/**/node_modules/**",
+        "$TURBO_ROOT$/apps/templates/openinstinct/agent/instrumentation/otel.ts",
+        "$TURBO_ROOT$/packages/eve-recall/src/**",
+        "$TURBO_ROOT$/scripts/build-profile-report.mjs"
+      ],
+      "outputs": [],
+      "tags": ["ci", "ci:cpus:8"]
     },
     "typecheck": {
       "dependsOn": ["$TURBO_EXTENDS$", "build:compiled"],
@@ -148,9 +188,31 @@
       ],
       "tags": []
     },
+    "test:integration:wf:1": {
+      "cache": false,
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/**",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/.turbo/**"
+      ],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "test:integration:wf:2": {
+      "cache": false,
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/**",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/.turbo/**"
+      ],
+      "tags": ["ci", "ci:cpus:8"]
+    },
     "test:integration:1": {
       "cache": false,
-      "dependsOn": ["build:js"],
+      "dependsOn": ["build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -161,7 +223,18 @@
     },
     "test:integration:2": {
       "cache": false,
-      "dependsOn": ["build:js"],
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/**",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/.turbo/**"
+      ],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "test:integration:3": {
+      "cache": false,
+      "dependsOn": ["build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -180,7 +253,7 @@
     },
     "test:build": {
       "cache": false,
-      "dependsOn": ["pack:tarball"],
+      "dependsOn": ["build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -203,7 +276,7 @@
     },
     "test:build:1": {
       "cache": false,
-      "dependsOn": ["pack:tarball"],
+      "dependsOn": ["build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -215,7 +288,7 @@
     },
     "test:build:2": {
       "cache": false,
-      "dependsOn": ["pack:tarball"],
+      "dependsOn": ["build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -227,7 +300,19 @@
     },
     "test:build:3": {
       "cache": false,
-      "dependsOn": ["pack:tarball"],
+      "dependsOn": ["build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/**",
+        "!$TURBO_ROOT$/**/node_modules/**",
+        "!$TURBO_ROOT$/**/.turbo/**"
+      ],
+      "passThroughEnv": ["EVE_SANDBOX_IMAGE_TAG"],
+      "tags": ["ci", "ci:cpus:8"]
+    },
+    "test:build:4": {
+      "cache": false,
+      "dependsOn": ["build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -239,12 +324,12 @@
     },
     "test:public-types": {
       "cache": false,
-      "dependsOn": ["pack:tarball"],
+      "dependsOn": ["build"],
       "tags": ["ci", "ci:cpus:4"]
     },
     "test:tui": {
       "cache": false,
-      "dependsOn": ["pack:tarball"],
+      "dependsOn": ["build"],
       "env": ["EVE_SANDBOX_IMAGE_TAG"],
       "inputs": [
         "$TURBO_DEFAULT$",
