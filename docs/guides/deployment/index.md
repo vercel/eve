@@ -58,7 +58,7 @@ Loading on first use moves the cost to the first call that needs it. It helps mo
 
 Keep credentials in your deployment environment or secret manager, not in source or compiled artifacts.
 
-Your model configuration determines the required credential. A string model ID uses the [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) and requires Vercel project OpenID Connect (OIDC) or `AI_GATEWAY_API_KEY`. When both are set, AI Gateway uses `AI_GATEWAY_API_KEY`. A `VERCEL_OIDC_TOKEN` pulled into `.env.local` expires, so set `AI_GATEWAY_API_KEY` off Vercel: on a self-hosted server, in CI, or in a long-running local server. A provider-authored model uses that provider’s package and API key. See [Agent configuration](/docs/agent-config#set-the-model) for both forms.
+Your model configuration determines the required credential. A string model ID uses the [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) and requires Vercel project OpenID Connect (OIDC) or `AI_GATEWAY_API_KEY`. When both are set, AI Gateway uses `AI_GATEWAY_API_KEY`. A `VERCEL_OIDC_TOKEN` pulled into `.env.local` expires, so set `AI_GATEWAY_API_KEY` off Vercel, where no Vercel CLI login can refresh it: on a self-hosted server or in CI. A provider-authored model uses that provider’s package and API key. See [Agent configuration](/docs/agent-config#set-the-model) for both forms.
 
 Route authentication is separate from model access. Route auth on `eveChannel({ auth })` does not depend on Vercel OIDC: use `oidc()`, `httpBasic()`, or a custom `AuthFn` on any host. The default policy rejects browser traffic in production. See [Authentication](/docs/guides/auth-and-route-protection) for the available policies and secret requirements.
 
