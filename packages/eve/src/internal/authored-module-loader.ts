@@ -332,7 +332,7 @@ export async function bundleAuthoredAgentEntryForGeneration(input: {
   );
   const agentEntrySource = createAgentEntrySource({
     agentEntryPath: input.agentEntryPath,
-    data: input.portable ? "portable" : (input.data ?? "inline"),
+    data: input.portable ? "inline" : (input.data ?? "inline"),
     graph: input.graph,
     hostMetadata: input.hostMetadata,
     programmaticLoaderImportSpecifier,

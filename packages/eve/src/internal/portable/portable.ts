@@ -65,17 +65,14 @@ export async function compilePortableBundle(
   await assertPortableAgentEntryCode(prepared.agentEntryCode, hostRoots);
 
   await writeFile(compiled.paths.agentEntryPath, prepared.agentEntryCode);
-  const metadata = {
-    ...createCompileMetadata({
-      agentEntrySource: prepared.agentEntryCode,
-      appRoot: compiled.project.appRoot,
-      diagnosticsArtifactJson: await readFile(compiled.paths.diagnosticsPath, "utf8"),
-      diagnosticsSummary: compiled.metadata.discovery.summary,
-      discoveryManifestJson: await readFile(compiled.paths.discoveryManifestPath, "utf8"),
-      paths: compiled.paths,
-    }),
-    bundleFormatVersion: BUNDLE_FORMAT_VERSION,
-  };
+  const metadata = createCompileMetadata({
+    agentEntrySource: prepared.agentEntryCode,
+    appRoot: compiled.project.appRoot,
+    diagnosticsArtifactJson: await readFile(compiled.paths.diagnosticsPath, "utf8"),
+    diagnosticsSummary: compiled.metadata.discovery.summary,
+    discoveryManifestJson: await readFile(compiled.paths.discoveryManifestPath, "utf8"),
+    paths: compiled.paths,
+  });
   await writeFile(compiled.paths.compileMetadataPath, `${JSON.stringify(metadata, null, 2)}\n`);
 
   if (input.prewarmSandboxes !== false) {

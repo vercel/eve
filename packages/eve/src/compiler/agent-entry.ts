@@ -69,7 +69,7 @@ export function createAgentEntryData(input: {
 
 export function createAgentEntrySource(input: {
   readonly agentEntryPath: string;
-  readonly data: "factory" | "inline" | "portable";
+  readonly data: "factory" | "inline";
   readonly graph: ResolvedAgentGraphBundle;
   readonly hostMetadata: HostBuildMetadata;
   readonly importSpecifierStyle?: "absolute" | "relative";
@@ -172,14 +172,6 @@ export function createAgentEntrySource(input: {
     `    nodes: ${renderedNodes},`,
     "  });",
     ...(input.data === "inline"
-      ? [
-          "",
-          `export const agentEntry = createAgentEntry(${JSON.stringify(createAgentEntryData(input))});`,
-          "",
-          "export default agentEntry;",
-        ]
-      : []),
-    ...(input.data === "portable"
       ? [
           "",
           `export const bundleFormatVersion = ${BUNDLE_FORMAT_VERSION};`,

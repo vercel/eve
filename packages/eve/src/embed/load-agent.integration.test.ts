@@ -1,3 +1,4 @@
+import { resolveAppRootPaths } from "#shared/portable-app-root.js";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -658,10 +659,14 @@ export default defineParentSandbox();
         const compiled = await compileAgent({ startPath: app.appRoot });
         const loaded = (await import(
           `${pathToFileURL(compiled.paths.agentEntryPath).href}?parity=${Date.now()}`
-        )) as { readonly agentEntry?: BundledAgentEntry; readonly default?: BundledAgentEntry };
-        const entry = loaded.agentEntry ?? loaded.default;
-        expect(entry).toBeDefined();
-        const bundledGraph = await entry!.buildGraph();
+        )) as {
+          readonly agentEntryData: unknown;
+          readonly createAgentEntry: (data: unknown) => BundledAgentEntry;
+        };
+        const entry = loaded.createAgentEntry(
+          resolveAppRootPaths(loaded.agentEntryData, app.appRoot),
+        );
+        const bundledGraph = await entry.buildGraph();
         const workerNode = bundledGraph.nodesByNodeId.get("subagents/worker")!;
         childSandboxKind = workerNode.agent.sandbox.kind;
         childInheritsRoot = workerNode.sandboxRegistry.sandbox.inheritance?.nodeId === "__root__";
@@ -684,7 +689,7 @@ export default defineParentSandbox();
         const artifactsSource = createMemoryRuntimeCompiledArtifactsSource({
           appRoot: app.appRoot,
           graph: bundledGraph,
-          hostMetadata: entry!.hostMetadata,
+          hostMetadata: entry.hostMetadata,
           id: "parity-bundled",
           metadata: compiled.metadata,
           modelMetadata,
@@ -693,7 +698,7 @@ export default defineParentSandbox();
           createPrewarmedAgentGraph({
             appRoot: app.appRoot,
             compiledArtifactsSource: artifactsSource,
-            hostMetadata: entry!.hostMetadata,
+            hostMetadata: entry.hostMetadata,
             id: "parity-bundled",
             modelMetadata,
             resolvedGraph: bundledGraph,

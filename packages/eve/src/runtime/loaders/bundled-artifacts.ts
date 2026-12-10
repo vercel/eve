@@ -109,22 +109,23 @@ export async function loadBundledAgentEntry(input: {
     try {
       const mod = (await (input.importAgentEntry?.(agentEntryPath) ??
         import(createFileImportSpecifier(agentEntryPath)))) as {
-        agentEntry?: unknown;
         agentEntryData?: unknown;
         bundleFormatVersion?: number;
         createAgentEntry?: (data: unknown) => unknown;
-        default?: unknown;
       };
       assertBundleFormatVersion(mod.bundleFormatVersion, agentEntryPath);
-      if (mod.bundleFormatVersion !== undefined && typeof mod.createAgentEntry === "function") {
-        return assertBundledAgentEntry(
-          mod.createAgentEntry(
-            resolveAppRootPaths(mod.agentEntryData, input.compiledArtifactsSource.appRoot),
-          ),
-          agentEntryPath,
-        );
+      if (mod.bundleFormatVersion === undefined || typeof mod.createAgentEntry !== "function") {
+        throw new IncompatibleBundleFormatError({
+          actualVersion: mod.bundleFormatVersion,
+          bundlePath: agentEntryPath,
+        });
       }
-      return assertBundledAgentEntry(mod.agentEntry ?? mod.default, agentEntryPath);
+      return assertBundledAgentEntry(
+        mod.createAgentEntry(
+          resolveAppRootPaths(mod.agentEntryData, input.compiledArtifactsSource.appRoot),
+        ),
+        agentEntryPath,
+      );
     } catch (error) {
       if (error instanceof LoadAgentEntryError || error instanceof IncompatibleBundleFormatError)
         throw error;
