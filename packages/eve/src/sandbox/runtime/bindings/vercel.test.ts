@@ -3,7 +3,7 @@ import {
   sandboxConnectionDisposal,
   sandboxConnectionPooling,
 } from "#sandbox/runtime/connection-disposal.js";
-import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
+import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { Readable } from "node:stream";
@@ -21,7 +21,7 @@ import {
   type VercelSandboxPreparedArtifact,
   type VercelSandboxSessionState,
 } from "#sandbox/runtime/bindings/vercel.js";
-import { createSandboxEnvironmentHarness } from "#testing/sandbox-provider-harness.js";
+import { createSandboxEnvironmentHarness } from "#testing/sandbox/sandbox-provider-harness.js";
 import { RetryableError } from "#public/workflow/index.js";
 import { defineSandboxProvider } from "#public/sandbox/provider.js";
 import type { VercelSandboxSession } from "#public/sandbox/vercel.js";

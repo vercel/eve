@@ -2,19 +2,22 @@ import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { findEveProjectContext } from "#internal/project-context.js";
-import { assembleEveVercelServices } from "#internal/vercel/assemble-eve-services.js";
-import { quoteVercelShellArgument, toVercelRelativePath } from "#internal/vercel/build-command.js";
+import { assembleEveVercelServices } from "#framework/adapters/vercel/assemble-eve-services.js";
+import {
+  quoteVercelShellArgument,
+  toVercelRelativePath,
+} from "#framework/adapters/vercel/build-command.js";
 import {
   createEveServiceName,
   type EveVercelAgentTarget,
-} from "#internal/vercel/eve-service-contribution.js";
-import { findConfiguredEveServiceEntry } from "#internal/vercel/vercel-service-config-operations.js";
+} from "#framework/adapters/vercel/eve-service-contribution.js";
+import { findConfiguredEveServiceEntry } from "#framework/adapters/vercel/vercel-service-config-operations.js";
 import {
   createServiceConfigRecord,
   hasServices,
   readVercelJsonFile,
   type VercelServicesConfig,
-} from "#internal/vercel/vercel-services-config.js";
+} from "#framework/adapters/vercel/vercel-services-config.js";
 import {
   resolveSharedEveDevServer,
   type EveFrameworkHost,

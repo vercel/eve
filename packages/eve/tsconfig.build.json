@@ -11,6 +11,7 @@
   "exclude": [
     "src/**/*.test.ts",
     "src/**/*.integration.test.ts",
+    "src/**/*.fixtures.ts",
     "src/testing/**/*.ts",
     "src/hosts/local/**/*.ts",
     "src/setup/build.ts"

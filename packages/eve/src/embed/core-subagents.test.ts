@@ -6,7 +6,7 @@ import { createCoreSubagentDriver } from "#embed/core-subagents.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
+import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 

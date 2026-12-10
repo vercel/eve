@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { isLinuxDockerDaemonAvailableSync } from "#sandbox/runtime/bindings/local.js";
-import { ensureSandboxAccess, sandboxIdleTimeoutMs } from "#sandbox/runtime/ensure.js";
-import { createSandboxPrepareContext } from "#sandbox/runtime/prewarm.js";
+import { ensureSandboxAccess, sandboxIdleTimeoutMs } from "#runtime/sandbox/ensure.js";
+import { createSandboxPrepareContext } from "#runtime/sandbox/prewarm.js";
 import { createSandboxProviderFiles } from "#sandbox/runtime/provider-files.js";
 import { TOOL_SESSION_ID_PREFIX } from "#execution/tool-session/id.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";

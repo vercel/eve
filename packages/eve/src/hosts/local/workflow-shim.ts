@@ -9,7 +9,7 @@ import { eveGlobal } from "#shared/eve-global.js";
 import {
   setInProcessWorkflowShim,
   type InProcessWorkflowShim,
-} from "#shared/in-process-workflow-shim.js";
+} from "#hosts/in-process-workflow-shim.js";
 import { createUlid } from "#shared/ulid.js";
 import type { ToolContext } from "#tools/definition.js";
 

@@ -1,6 +1,15 @@
-import type { RemoteAgentBinding } from "#eve-channel/support.js";
-import type { SessionInboxAddress } from "#execution/session-inbox/address.js";
+import type { JsonValue } from "#shared/json.js";
+import type { SessionInboxAddress } from "#shared/session-inbox-address.js";
 import type { ForwardedTraceAssertion, InstrumentationDecision } from "#shared/trace-policy.js";
+
+export interface RemoteAgentBinding {
+  readonly forwardPrincipal?: boolean;
+  readonly name: string;
+  readonly resolverId?: string;
+  readonly dynamicBinding?: JsonValue;
+  readonly url: string;
+  readonly earlierProtocol?: number;
+}
 
 /**
  * Identifies one turn within a session.

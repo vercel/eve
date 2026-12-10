@@ -2,7 +2,7 @@
 import { jsonSchema } from "ai";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey, ToolStubsKey } from "#context/keys.js";
-import { ToolStubPlaybackKey } from "#context/providers/tool-stubs-key.js";
+import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
 import { toolStubPlayback } from "#execution/tool-stub-host.js";
 import { workflowToolStubs } from "#hosts/workflow/host/tool-stubs.js";
 import { appendTaskContext } from "#execution/tasks/model-step.js";

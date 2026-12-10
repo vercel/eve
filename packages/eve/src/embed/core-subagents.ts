@@ -15,7 +15,7 @@ import {
   replaceContinuation,
   settleContinuationCall,
   type ContinuationDriver,
-} from "#execution/continuation-driver.js";
+} from "#execution/core/continuation-driver.js";
 import type { HostPorts } from "#context/core-host.js";
 import {
   answerOf,
@@ -44,7 +44,7 @@ import {
   type SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
-import { parkSession, type SessionStore, type StepRuntime } from "#execution/step-session.js";
+import { parkSession, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import { resolveAssistantStepText } from "#harness/messages.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";

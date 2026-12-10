@@ -6,7 +6,7 @@ import { createCoreAgent } from "#embed/core-agent.js";
 import { NOOP_ATTACHMENTS, resolveCoreHost, withCoreHost } from "#context/core-host.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import { callsEndTurn, handleStepResult, type EndingCall } from "#execution/step/after-model.js";
-import type { SessionStore, StepRuntime } from "#execution/step-session.js";
+import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
 import { eventsOf } from "#harness/publication.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";

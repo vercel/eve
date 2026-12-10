@@ -20,7 +20,7 @@ import {
   invocationContinuationToken,
   readOwnedInvocationRun,
 } from "#hosts/workflow/invocation/owned-run.js";
-import type { RouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
+import type { RouteSessionCreator } from "#channel/route-context.js";
 import {
   emptyPreviews,
   emptySessionView,

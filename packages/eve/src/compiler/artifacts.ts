@@ -7,7 +7,7 @@ import {
   COMPILE_METADATA_KIND,
   COMPILE_METADATA_VERSION,
   type CompileMetadata,
-} from "#compiler/artifact-contract.js";
+} from "#shared/compile-artifact.js";
 import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
 import {
@@ -15,7 +15,7 @@ import {
   summarizeCompilerDiagnostics,
   type CompilerDiagnostic,
 } from "#compiler/diagnostics.js";
-import type { HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
 import { materializeWorkspaceResources } from "#compiler/workspace-resources.js";
 import type { DiscoverDiagnostic, DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";

@@ -1,4 +1,3 @@
-import type { SessionHistoryMessage } from "#internal/session-history.js";
 import type { TeamsChannelCredentials } from "#channels/teams/credentials.js";
 export type { TeamsChannelCredentials } from "#channels/teams/credentials.js";
 import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
@@ -18,6 +17,7 @@ import {
   respondOrRetireInactivePrompt,
   type PromptResponse,
 } from "#channel/inactive-prompt.js";
+import type { ChannelInboundResult } from "#channel/inbound-result.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
 
@@ -185,18 +185,7 @@ export interface TeamsReceiveTarget {
 }
 
 /** Result of an inbound Teams message hook. Return `null` to acknowledge without dispatching. */
-export type TeamsInboundResult = {
-  readonly auth: SessionAuthContext | null;
-  readonly context?: readonly string[];
-  /** Prior conversation added as user and assistant turns before this message. */
-  readonly history?: readonly SessionHistoryMessage[];
-  /** Overrides the workflow run title without changing the message sent to the model. */
-  readonly title?: string;
-  /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
-  readonly turnPolicy?: TurnPolicy;
-} | null;
-
-/** Sync or async {@link TeamsInboundResult}. */
+export type TeamsInboundResult = ChannelInboundResult;
 
 /** Result of a Teams HITL submission authorization hook. Return `null` to reject. */
 export type TeamsAnswerResult = { readonly auth: SessionAuthContext | null } | null;

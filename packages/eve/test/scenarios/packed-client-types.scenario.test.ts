@@ -5,8 +5,8 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describe, it } from "vitest";
-import { runPnpmCommand } from "../../src/testing/run-pnpm-command.js";
-import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createTemporaryDirectory = useTemporaryDirectories();
 const runFile = promisify(execFile);

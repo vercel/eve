@@ -1,11 +1,17 @@
 import { StreamDelivery } from "#client/delivery.js";
 import { deliveryEvents } from "#client/delivery-events.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
+import { emitSessionData } from "#channel/session.js";
 import { controlCommand, type SessionControlOptions } from "#channel/types.js";
 import { activeServerSessionRuntime } from "#execution/default-session-runtime.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
+import type { JsonValue } from "#protocol/session-events/envelope.js";
+import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { SessionReader } from "#shared/session.js";
+
+/** Options for emitting session-scoped custom data with `sessions.emitData()`. */
+export type SessionEmitDataOptions = Pick<EmitDataOptions, "id">;
 
 export type { PrewarmSessionResult };
 
@@ -94,5 +100,21 @@ export const sessions = {
       command: { kind: "prewarm" },
       sessionId,
     });
+  },
+
+  /**
+   * Appends a session-scoped app-defined custom data event to an active session's stream by ID.
+   * Throws `SessionNotActiveError` when the session is not active. Runs without
+   * channel auth, so check that the caller may write to the session before passing
+   * an ID from a request.
+   */
+  async emitData(
+    sessionId: string,
+    kind: string,
+    value: JsonValue,
+    options?: SessionEmitDataOptions,
+  ): Promise<void> {
+    const runtime = await activeServerSessionRuntime();
+    await emitSessionData(runtime, sessionId, kind, value, options);
   },
 };

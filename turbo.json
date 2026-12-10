@@ -7,6 +7,7 @@
   "globalDependencies": [
     ".nvmrc",
     "pnpm-workspace.yaml",
+    "packages/tsconfig.extension.json",
     "scripts/install-ci-tools.mjs",
     "tsconfig.json"
   ],
@@ -556,6 +557,12 @@
         "!.turbo/**",
         "!node_modules/**"
       ],
+      "outputs": []
+    },
+    "@eve/core#typecheck": {
+      "dependsOn": ["eve#build:compiled"],
+      "tags": ["ci"],
+      "inputs": ["$TURBO_DEFAULT$", "../../packages/eve/src/**", "../../packages/eve/package.json"],
       "outputs": []
     },
     "typecheck": {

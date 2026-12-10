@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { runPnpmCommand } from "../../src/testing/run-pnpm-command.js";
+import { runPnpmCommand } from "../../src/testing/process-cli/run-pnpm-command.js";
 import { isPrepackedTarballFresh } from "./prepacked-tarball.js";
 
 const EVE_PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));

@@ -6,7 +6,7 @@ import { decodeBytesToUtf8, defineCommand, InMemoryFs, MountableFs, ReadWriteFs 
 import { describe, expect, it } from "vitest";
 
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
-import { createSandboxEnvironmentHarness } from "#testing/sandbox-provider-harness.js";
+import { createSandboxEnvironmentHarness } from "#testing/sandbox/sandbox-provider-harness.js";
 import { SandboxSessionGoneError } from "#public/sandbox/provider.js";
 import { JustBashSandbox, type JustBashEnvironmentOptions } from "#sandbox/providers/just-bash.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";

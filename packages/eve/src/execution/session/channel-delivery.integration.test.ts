@@ -5,7 +5,7 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { mockModel } from "#evals/mock-model.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";

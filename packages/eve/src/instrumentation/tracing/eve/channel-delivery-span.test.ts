@@ -4,11 +4,11 @@ import { callAdapterEventHandler, type ChannelAdapter } from "#channel/adapter.j
 import type { ChannelAdapterContext } from "#channel/adapter.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { createLogger } from "#context/logging.js";
 import { eventTracing } from "#testing/event-tracing.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { reportUndeliveredReply } from "#channels/undelivered-reply.js";
+import { reportUndeliveredReply } from "#channel/undelivered-reply.js";
 import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 
 const reply = {

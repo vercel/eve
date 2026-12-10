@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppType, ConfigEnv, Plugin, UserConfig } from "vite";
 
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
-import type { VercelServicesConfig } from "#internal/vercel/vercel-services-config.js";
+import type { VercelServicesConfig } from "#framework/adapters/vercel/vercel-services-config.js";
 import { resolveSharedEveDevServer } from "#framework/eve-server.js";
 
 import { createEveVitePlugin } from "./vite-eve-plugin.js";

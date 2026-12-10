@@ -3,13 +3,13 @@ export type { TelegramChannelCredentials } from "#channels/telegram/credentials.
 import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { TelegramInstrumentationMetadata } from "#channels/telegram/index.js";
-import type { SessionHistoryMessage } from "#internal/session-history.js";
 import { defaultDeliverResult, type ChannelAdapterContext } from "#channel/adapter.js";
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
 import {
   INACTIVE_REQUEST_NOTICE,
   respondOrRetireInactivePrompt,
 } from "#channel/inactive-prompt.js";
+import type { ChannelInboundResult } from "#channel/inbound-result.js";
 import type { DeliverPayload, SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
@@ -129,18 +129,7 @@ export interface TelegramReceiveTarget {
 }
 
 /** Result of an inbound Telegram message hook. Return `null` to drop the update. */
-export type TelegramInboundResult = {
-  readonly auth: SessionAuthContext | null;
-  readonly context?: readonly string[];
-  /** Prior conversation added as user and assistant turns before this message. */
-  readonly history?: readonly SessionHistoryMessage[];
-  /** Overrides the workflow run title without changing the message sent to the model. */
-  readonly title?: string;
-  /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
-  readonly turnPolicy?: TurnPolicy;
-} | null;
-
-/** Sync or async {@link TelegramInboundResult}. */
+export type TelegramInboundResult = ChannelInboundResult;
 
 type TelegramEventHandler<T extends SessionEvent["type"]> = (
   event: ChannelEventOf<T>,

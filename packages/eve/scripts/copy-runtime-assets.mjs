@@ -1,15 +1,12 @@
 import { cp, mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { builtInExtensions } from "./sync-extensions.mjs";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const runtimeAssetDirs = ["src/cli/commands/agent-prompt"];
-const extensionAssetDirs = [
-  "src/extensions/code/extension",
-  "src/extensions/git/extension",
-  "src/extensions/custom-skills/extension",
-  "src/computer-use/extension",
-];
+const extensionAssetDirs = builtInExtensions.map(({ target }) => relative(packageRoot, target));
 const runtimeAssetFiles = ["src/public/workflow-modules.d.ts"];
 
 export async function copyRuntimeAssets() {

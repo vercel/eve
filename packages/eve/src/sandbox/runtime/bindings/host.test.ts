@@ -5,7 +5,7 @@ import {
   HOST_PROVIDER_NAME,
   resolveHostEnvironment,
 } from "#sandbox/runtime/bindings/host.js";
-import { createSandboxPrepareContext } from "#sandbox/runtime/prewarm.js";
+import { createSandboxPrepareContext } from "#runtime/sandbox/prewarm.js";
 import { createSandboxProviderFiles } from "#sandbox/runtime/provider-files.js";
 import type { SandboxProviderResourceFile } from "#shared/sandbox-provider.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";

@@ -20,11 +20,6 @@ fi
 changed=$(git diff --name-only HEAD^1 HEAD)
 if grep -qE "^($paths)" <<< "$changed"; then
   echo "relevant=true" >> "$GITHUB_OUTPUT"
-  # Give concurrency time to cancel the run before its matrix fans out when
-  # a stacked PR receives two events from simultaneous head and base updates.
-  if [[ "${GITHUB_BASE_REF:-main}" != main ]]; then
-    sleep 5
-  fi
 else
   echo "relevant=false" >> "$GITHUB_OUTPUT"
 fi

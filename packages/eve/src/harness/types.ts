@@ -1,4 +1,4 @@
-import type { EveAttributeValue } from "#runtime/attributes/normalize.js";
+import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import type { Fact, Progress } from "#protocol/session-events/facts.js";
 import type { ConsumedDelivery } from "#harness/session-machine/transitions.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
@@ -152,7 +152,7 @@ export interface KernelConfig {
   readonly abortSignal?: AbortSignal;
   readonly capabilities?: SessionCapabilities;
   readonly checkpoint?: (session: HarnessSession) => Promise<void>;
-  readonly continuations?: readonly import("#execution/continuation-driver.js").ContinuationDriver[];
+  readonly continuations?: readonly import("#execution/core/continuation-driver.js").ContinuationDriver[];
   readonly now?: () => number;
   readonly environment?: string;
   readonly eveVersion?: string;
@@ -161,8 +161,8 @@ export interface KernelConfig {
     sessionId: string,
   ) => Promise<import("#shared/token-usage.js").TokenUsage | undefined>;
   readonly control?: (
-    runtime: import("#execution/step-session.js").StepRuntime,
-    store: import("#execution/step-session.js").SessionStore,
+    runtime: import("#execution/core/step-session.js").StepRuntime,
+    store: import("#execution/core/step-session.js").SessionStore,
   ) => Promise<StepResult>;
   readonly controlDelivery?: ControlDelivery;
   readonly deferCallerSteeredClear?: boolean;

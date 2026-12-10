@@ -16,7 +16,7 @@ import { agent } from "#public/tools/agent.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
 import { forgetSessionLive } from "./cached-slot.js";
-import { parentModelLayer } from "./compiled-stack.js";
+import { parentModelLayer } from "#compiler/stack/compiled-stack.js";
 import { chooseModel, currentModel } from "./harness/stack.js";
 
 it("records the chosen model through a writable context without requiring class identity", async () => {

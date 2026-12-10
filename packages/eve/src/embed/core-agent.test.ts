@@ -4,7 +4,7 @@ import { z } from "#compiled/zod/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { createCoreAgent, defineTool as defineCoreTool } from "#embed/core-agent.js";
-import { createKernel } from "#execution/kernel-host.js";
+import { createKernel } from "#execution/core/kernel-host.js";
 import { eventsOf } from "#harness/publication.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { SessionEvent } from "#protocol/session-event.js";

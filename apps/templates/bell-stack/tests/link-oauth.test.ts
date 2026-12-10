@@ -575,6 +575,7 @@ describe.skipIf(!databaseUrl)("Link OAuth with PostgreSQL", () => {
         messages: [],
         getToken: () => execution.getToken(scoped),
         getSandbox: vi.fn(),
+        emitData: vi.fn(),
         to: vi.fn(),
         channel: { kind: "http", metadata: {} },
         requireAuth: () => execution.requireAuth(scoped),

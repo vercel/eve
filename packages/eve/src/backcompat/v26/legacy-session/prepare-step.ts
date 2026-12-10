@@ -3,7 +3,7 @@ import { getWorld, resolveRunEncryptionKey } from "#hosts/workflow/runtime/runti
 import { DEFAULT_SESSION_TIMEOUT_MS } from "#execution/session/timeout.js";
 import { readLegacyTurnInput, type LegacyTurnInput } from "./input.js";
 import { readLegacySnapshot, importConversation } from "./snapshot.js";
-import { SESSION_INBOX_CONTEXT_KEY } from "#execution/session-inbox/address.js";
+import { SESSION_INBOX_CONTEXT_KEY } from "#shared/session-inbox-address.js";
 import { isObject } from "#shared/guards.js";
 
 const RETIRED_CONTEXT_KEYS = [

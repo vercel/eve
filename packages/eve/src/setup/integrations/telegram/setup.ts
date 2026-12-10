@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { confirm, select, text } from "#setup/ask.js";
 import { appendEnv } from "#setup/append-env.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
-import { deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
+import { connectChannelTemplate, deriveSlackConnectorSlug } from "#setup/scaffold/index.js";
 import { pathExists, WriteFileExistsError, writeTextFile } from "#setup/scaffold/files.js";
 
 import { provisionTelegramConnector } from "./connect.js";
@@ -74,14 +74,13 @@ export default telegramChannel({
 }
 
 function connectTemplate(uid: string, botUsername: string): string {
-  return `import { connectTelegramCredentials } from "@vercel/connect/eve";
-import { telegramChannel } from "eve/channels/telegram";
-
-export default telegramChannel({
-  botUsername: ${JSON.stringify(botUsername)},
-  credentials: connectTelegramCredentials(${JSON.stringify(uid)}),
-});
-`;
+  return connectChannelTemplate({
+    channel: "telegram",
+    channelExport: "telegramChannel",
+    credentialsExport: "connectTelegramCredentials",
+    connectorUid: uid,
+    leadingProperties: [`  botUsername: ${JSON.stringify(botUsername)},`],
+  });
 }
 
 export async function prepareTelegramSetup(

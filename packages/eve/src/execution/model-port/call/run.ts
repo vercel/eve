@@ -1,5 +1,4 @@
 import {
-  type LanguageModel,
   type LanguageModelCallEndEvent,
   type ModelMessage,
   streamText,
@@ -26,9 +25,9 @@ import {
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
-import { coreAttachments, coreHost, type ModelCredentialsPort } from "#context/core-host.js";
-import { agentSettings } from "#execution/effective-agent-config.js";
-import { enforceBudget, humanInputContext, stopForSignIn } from "#execution/hitl/intake.js";
+import { coreAttachments, coreHost } from "#context/core-host.js";
+import { agentSettings } from "#execution/core/effective-agent-config.js";
+import { enforceBudget, humanInputContext } from "#execution/hitl/intake.js";
 import {
   modelIdentity,
   type ModelProfile,
@@ -36,7 +35,7 @@ import {
   resolveModelProfile,
   unreadableCompactionWarning,
 } from "#execution/model-port/model-profile.js";
-import { resolveCallProviderOptions } from "#execution/model-port/provider-safety.js";
+
 import { applyLastToolCacheBreakpoint } from "#execution/model-port/prompt-cache.js";
 import { estimateRequestEnvelope } from "#execution/model-port/request-envelope.js";
 import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
@@ -46,13 +45,12 @@ import { interruptStreamOnFailure } from "#execution/model-port/stream/interrupt
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import {
   failBoundaryEvent,
-  failModelSelection,
   failTurn,
   prepareModelCall,
   stepSourceOf,
   type SessionStore,
   type StepRuntime,
-} from "#execution/step-session.js";
+} from "#execution/core/step-session.js";
 import type { TurnInput } from "#execution/step/intake.js";
 import {
   commitTurnInput,
@@ -89,9 +87,7 @@ import { CALL_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextRunId } from "#protocol/session-projection.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
-import type { ScopedAuthorizationRequiredError } from "#shared/authorization-errors.js";
+
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import type { HarnessCallRequest, HarnessRequest } from "#shared/harness-definition.js";
@@ -108,20 +104,18 @@ import {
   narrowRequestTools,
 } from "./call.js";
 import type { CredentialedModel } from "./credential.js";
+import { handleModelCredentialError, resolveModel } from "./credentialed-model.js";
 import {
   credentialErrorIn,
   EmptyModelResponseError,
   isNoOutputGeneratedError,
-  ModelCredentialFailure,
   ModelStreamStalledError,
-  normalizeModelStreamError,
   rejectsCredential,
 } from "./errors.js";
 import { modelCallErrorInfo, reportCompactionFailure, reportModelCallFailure } from "./failure.js";
 import {
   buildGatewayAttributionHeaders,
   gatewayAgentTag,
-  resolveEffectiveRuntimeModel,
   withGatewayTraceContext,
 } from "./model.js";
 import { resolveMaxOutputTokens } from "./recovery.js";
@@ -140,24 +134,17 @@ import {
   prepareModelTools,
 } from "./tools.js";
 import { withUniqueCallIds } from "./unique-call-ids.js";
-import {
-  extractGatewayCostUsd,
-  extractTokenUsageDelta,
-  gatewayModelId,
-  modelUsageRecorder,
-  runUsageOf,
-  type TokenUsageDelta,
-} from "./usage.js";
+import { extractGatewayCostUsd, modelUsageRecorder, runUsageOf } from "./usage.js";
 
 const environment = readEnv("NODE_ENV") ?? "unknown";
 const log = createLogger("harness.tool-loop");
 const MODEL_OUTPUT_TIMEOUT_MS = 10 * 60_000;
-const COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS = 8_192;
+export const COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS = 8_192;
 
-function streamModelAttempt(
+export function streamModelAttempt(
   override: HarnessCallRequest,
   options: Parameters<typeof streamText<ToolSet>>[0],
-) {
+): ReturnType<typeof streamText<ToolSet>> {
   return streamText({
     ...options,
     maxRetries: 0,
@@ -166,7 +153,7 @@ function streamModelAttempt(
   });
 }
 
-function modelAttempts<TResult>(
+export function modelAttempts<TResult>(
   execute: (override: HarnessCallRequest) => Promise<TResult>,
   options: {
     readonly renew: CredentialedModel["renew"];
@@ -212,7 +199,7 @@ function callFraming(
   };
 }
 
-async function materializeAttempt(
+export async function materializeAttempt(
   override: HarnessCallRequest,
   messages: readonly ModelMessage[],
   profile: ModelProfile,
@@ -869,244 +856,6 @@ export async function runModelStep(
       throw error;
     }
   }
-}
-
-export async function credentialedModelOf(resolved: unknown): Promise<CredentialedModel> {
-  const creds = coreHost().modelCredentials;
-  return creds !== undefined
-    ? await creds.credentialedModel(resolved)
-    : { model: resolved as CredentialedModel["model"] };
-}
-
-export interface DirectModelRequest {
-  readonly messages: readonly ModelMessage[];
-  readonly tools?: ToolSet;
-  readonly system: Parameters<typeof streamText>[0]["system"];
-  readonly providerOptions?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-  readonly promptCache?: "turn" | "none";
-}
-
-function compactionInstructions(system: DirectModelRequest["system"], note?: string) {
-  if (!note) return system;
-  if (typeof system === "string") return `${system}\n\n${note}`;
-  return [
-    ...(system === undefined ? [] : Array.isArray(system) ? system : [system]),
-    { content: note, role: "system" as const },
-  ];
-}
-
-export interface DirectModelResult {
-  readonly finishReason: string;
-  readonly messages: ModelMessage[];
-  readonly text: string;
-  readonly usage: TokenUsageDelta | undefined;
-}
-
-export async function createDirectModelCaller(
-  runtime: StepRuntime,
-  store: SessionStore,
-  input: {
-    readonly runId: string;
-    readonly turnModel: () => Promise<CredentialedModel>;
-    readonly turnReference: RuntimeModelReference;
-    readonly telemetryTurnId?: string;
-    readonly model?: PublicAgentStaticModelDefinition;
-    readonly defaultReference?: RuntimeModelReference;
-  },
-): Promise<{
-  readonly modelId: string;
-  run(prompt: DirectModelRequest): Promise<DirectModelResult>;
-}> {
-  const { config } = runtime;
-  const session = store.session();
-  const { defaultReference, model: which, turnReference } = input;
-  const reference =
-    typeof which === "string"
-      ? defaultReference?.id === which
-        ? defaultReference
-        : { id: which }
-      : which !== undefined
-        ? undefined
-        : turnReference;
-  const { model, renew } =
-    which !== undefined && typeof which !== "string"
-      ? { model: which as LanguageModel, renew: undefined }
-      : reference === turnReference
-        ? await input.turnModel()
-        : await credentialedModelOf(await config.resolveModel(reference!));
-  const profile = resolveModelProfile(model);
-  const stack = await sessionHarness(runtime.ctx);
-  const headers = buildGatewayAttributionHeaders(profile, config.runtimeIdentity);
-  const agentTag = gatewayAgentTag(
-    reference?.gatewayAgentTag ?? turnReference.gatewayAgentTag,
-    headers,
-  );
-  const tracedModel = withGatewayTraceContext(
-    model,
-    profile,
-    runtime.instrumentation?.gatewayTraceContextHeaders,
-  );
-  const run = async (prompt: DirectModelRequest): Promise<DirectModelResult> => {
-    const { promptCache, providerOptions, tools, ...rest } = prompt;
-    const isNative = profile.nativeCompaction?.isTrigger(providerOptions) === true;
-    let attemptIndex = 0;
-    const mergedOpts = resolveCallProviderOptions({
-      agentTag,
-      auth: runtime.ctx.get(AuthKey) ?? null,
-      overrides: providerOptions,
-      profile,
-      promptCache: promptCache === "turn" ? undefined : "none",
-      providerOptions: reference?.providerOptions,
-      session,
-    });
-    const strippedTools =
-      tools === undefined
-        ? undefined
-        : (Object.fromEntries(
-            Object.entries(tools).map(([k, t]) => [k, { ...t, execute: undefined }]),
-          ) as ToolSet);
-    let lastMaxOutputTokens: number | undefined;
-    return runCallStage(
-      stack,
-      {
-        abortSignal: config.abortSignal,
-        attemptedMaxOutputTokens: () => lastMaxOutputTokens,
-        canCompactOverflow: () => false,
-        modelId: reference?.id ?? "",
-        purpose: "compaction",
-        request: { messages: rest.messages },
-        requestOverflowCompaction: () => {},
-        rewriteHistory: () => {},
-        sessionId: session.sessionId,
-        store: runtime.ctx,
-        turnId: store.position().turnId,
-      },
-      modelAttempts(
-        async (override) => {
-          const { extraSystemNote, messages } = await materializeAttempt(
-            override,
-            override.messages ?? rest.messages,
-            profile,
-          );
-          const system = compactionInstructions(rest.system, extraSystemNote);
-          const maxOutputTokens = (lastMaxOutputTokens = resolveMaxOutputTokens(
-            reference?.contextWindowTokens,
-            estimateTokens(system ?? "") + estimateTokens(messages),
-            override.maxOutputTokens,
-            COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
-          ));
-          const runtimeContext = {
-            "eve.compaction.request": isNative ? "native" : "summary",
-            ...(override.retryReason !== undefined && { "eve.retry.reason": override.retryReason }),
-          };
-          const attempt = runtime.instrumentation?.prepareAttempt({
-            attempt: attemptIndex++,
-            runId: input.runId,
-            runtimeContext,
-            turnId: input.telemetryTurnId,
-          });
-          const stream = streamModelAttempt(override, {
-            abortSignal: config.abortSignal,
-            headers,
-            system,
-            maxOutputTokens,
-            model: tracedModel,
-            onError: () => {},
-            onLanguageModelCallEnd: attempt?.onLanguageModelCallEnd,
-            ...prepareNativeCompactionRequest(profile, {
-              messages,
-              providerOptions: mergedOpts as Record<string, JsonObject> | undefined,
-            }),
-            reasoning: isNative ? undefined : "none",
-            runtimeContext,
-            telemetry: attempt?.telemetry,
-            tools:
-              strippedTools === undefined || override.disabledProviderTools === undefined
-                ? strippedTools
-                : Object.fromEntries(
-                    Object.entries(strippedTools).filter(
-                      ([name]) => !override.disabledProviderTools?.has(name),
-                    ),
-                  ),
-          });
-          for await (const part of stream.fullStream) {
-            if (part.type === "error") throw normalizeModelStreamError(part.error);
-          }
-          const [text, finishReason, usage, providerMetadata, response] = await Promise.all([
-            stream.text,
-            stream.finishReason,
-            stream.usage,
-            stream.providerMetadata,
-            stream.response,
-          ]);
-          return {
-            finishReason,
-            messages: response.messages,
-            text,
-            usage: extractTokenUsageDelta({
-              costUsd: extractGatewayCostUsd(providerMetadata),
-              usage,
-            }),
-          };
-        },
-        { renew },
-      ),
-    );
-  };
-  return { modelId: gatewayModelId(model) ?? "unknown", run };
-}
-
-async function resolveModel(
-  runtime: StepRuntime,
-  store: SessionStore,
-): Promise<
-  | (CredentialedModel & { readonly reference: RuntimeModelReference })
-  | { readonly failed: StepResult }
-> {
-  let resolved: Awaited<ReturnType<typeof resolveEffectiveRuntimeModel>>;
-  try {
-    resolved = await resolveEffectiveRuntimeModel(stepSourceOf(runtime, store));
-  } catch (error) {
-    return { failed: await failModelSelection(runtime, store, error) };
-  }
-  try {
-    const loaded = await credentialedModelOf(resolved.model);
-    return { ...loaded, reference: resolved.choice.reference };
-  } catch (error) {
-    const credentialError = credentialErrorIn(error);
-    if (credentialError === undefined) throw error;
-    const creds = coreHost().modelCredentials;
-    if (creds === undefined) throw credentialError;
-    return { failed: await handleModelCredentialError(runtime, store, creds, credentialError) };
-  }
-}
-
-async function handleModelCredentialError(
-  runtime: StepRuntime,
-  store: SessionStore,
-  credentials: ModelCredentialsPort,
-  error: ModelCredentialFailure | ScopedAuthorizationRequiredError,
-  beforePark?: () => Promise<void>,
-): Promise<StepResult> {
-  const fail = (failure: ModelCredentialFailure) =>
-    failTurn(
-      runtime,
-      store,
-      failure.cause,
-      failure.code,
-      credentials.credentialFailureMessage(failure, store.view().projection.view),
-    );
-  if (error instanceof ModelCredentialFailure) return await fail(error);
-
-  let signIn: Awaited<ReturnType<ModelCredentialsPort["prepareModelSignIn"]>>;
-  try {
-    signIn = await credentials.prepareModelSignIn(error);
-  } catch (cause) {
-    if (!(cause instanceof ModelCredentialFailure)) throw cause;
-    return await fail(cause);
-  }
-  await beforePark?.();
-  return await stopForSignIn(runtime, store, signIn);
 }
 
 async function requestRun(

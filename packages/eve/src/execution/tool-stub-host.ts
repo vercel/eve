@@ -1,4 +1,4 @@
-import type { ToolStubPlayback } from "#context/providers/tool-stubs-key.js";
+import type { ToolStubPlayback } from "#execution/session/step-scope/providers/tool-stubs-key.js";
 import type { StubCall, StubResult, StubScope } from "#tool-stubs/types.js";
 
 export interface ToolStubHost {

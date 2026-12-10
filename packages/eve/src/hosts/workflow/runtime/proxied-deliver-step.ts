@@ -6,7 +6,7 @@ import { principalOf } from "#execution/session/delivery-facts.js";
 import { activeTurn, interactionOwner } from "#protocol/session-projection/selectors.js";
 import { waiting } from "#protocol/session-projection/ui-selectors.js";
 import type { ResponseSubmittedData } from "#protocol/session-events/families/response.js";
-import { logicalSessionToken, type SessionInboxAddress } from "#execution/session-inbox/address.js";
+import { logicalSessionToken, type SessionInboxAddress } from "#shared/session-inbox-address.js";
 import { StrandedSessionOwnerError } from "#hosts/workflow/session-inbox/owner.js";
 import { isOwnerDeploymentDeletedError } from "#hosts/workflow/runtime/owner-deployment-deleted.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";

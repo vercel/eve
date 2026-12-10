@@ -10,6 +10,7 @@ import type {
   AgentSourceDescriptor,
   AgentSourceForm,
   AgentSourceLayer,
+  ProgrammaticModuleNamespace,
 } from "#shared/agent-source.js";
 
 export type {
@@ -23,9 +24,8 @@ export type {
   AgentSourceLayer,
   AgentSourceOwner,
   CompiledModuleBinding,
+  ProgrammaticModuleNamespace,
 } from "#shared/agent-source.js";
-
-export type ProgrammaticModuleNamespace = Readonly<Record<string, unknown>>;
 
 export function memoizeModuleNamespaceFactories(
   namespace: ProgrammaticModuleNamespace,

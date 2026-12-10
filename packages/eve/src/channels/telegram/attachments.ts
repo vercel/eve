@@ -1,8 +1,8 @@
 import type { MessageContent, MessageFilePart, MessageTextPart } from "#shared/message-content.js";
 
 import type { FetchFileResult } from "#channel/adapter.js";
-import { EveAttachmentError } from "#internal/attachments/errors.js";
-import { maxBytesOf, readLimitedBytes } from "#internal/attachments/limited-read.js";
+import { EveAttachmentError } from "#attachments/errors.js";
+import { maxBytesOf, readLimitedBytes } from "#attachments/limited-read.js";
 import { createLogger } from "#context/logging.js";
 import {
   downloadTelegramFile,

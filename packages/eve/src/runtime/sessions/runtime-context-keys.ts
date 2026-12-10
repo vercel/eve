@@ -5,6 +5,14 @@ import { CHANNEL_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import { deserializeRuntimeAdapter } from "#runtime/channels/registry.js";
 import { loadCompiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import {
+  type CompiledBundle,
+  compiledBundleOf,
+  readAgentReference,
+  requireCompiledBundle,
+  SessionAgentKey,
+  writeAgentReference,
+} from "#runtime/sessions/session-agent-key.js";
+import {
   resolveHeldSessionAgent,
   type SessionAgent,
   type SessionAgentReference,
@@ -14,15 +22,6 @@ interface SerializedAdapter {
   readonly kind: string;
   readonly state: Record<string, unknown>;
 }
-
-import {
-  type CompiledBundle,
-  compiledBundleOf,
-  readAgentReference,
-  requireCompiledBundle,
-  SessionAgentKey,
-  writeAgentReference,
-} from "#runtime/sessions/session-agent-key.js";
 
 export {
   type CompiledBundle,

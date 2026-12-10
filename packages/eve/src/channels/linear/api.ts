@@ -1,6 +1,7 @@
 import { resolveLinearAccessToken, type LinearChannelCredentials } from "#channels/linear/auth.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
+import { parseResponseBody } from "#channel/http.js";
 
 /** `fetch`-compatible function used for Linear GraphQL requests. */
 export type LinearFetch = typeof fetch;
@@ -407,16 +408,6 @@ function normalizeIssue(value: unknown): LinearAgentSessionRecord["issue"] | und
   if (typeof value.title === "string") issue.title = value.title;
   if (typeof value.url === "string") issue.url = value.url;
   return issue;
-}
-
-async function parseResponseBody(response: Response): Promise<unknown> {
-  const text = await response.text();
-  if (!text) return null;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return text;
-  }
 }
 
 function hasGraphQLErrors(body: unknown): boolean {

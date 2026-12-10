@@ -3,7 +3,7 @@ import type { MessageContent } from "#shared/message-content.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 
 import type { RemoteChildBinding } from "#execution/child-binding.js";
-import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
+import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import type { CancelTurnResult as ProtocolCancelTurnResult } from "#protocol/cancel-turn.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type {
@@ -147,7 +147,11 @@ export type SessionCommand =
   | { readonly kind: "prewarm"; readonly targetDeploymentId?: string }
   | ({ readonly kind: "compact" } & SessionControlIdentity)
   | ({ readonly kind: "clear" } & SessionControlIdentity)
-  | ({ readonly kind: "reset"; readonly reason?: string } & SessionControlIdentity);
+  | ({ readonly kind: "reset"; readonly reason?: string } & SessionControlIdentity)
+  | {
+      readonly kind: "emit-data";
+      readonly data: import("#protocol/session-events/families/data.js").DataEmittedData;
+    };
 
 export interface SessionControlIdentity {
   readonly deliveryId: string;
@@ -184,6 +188,10 @@ export type EndSessionResult =
   | { readonly status: "reset"; readonly previousSessionId: string }
   | { readonly status: "no_active_session" };
 
+export type EmitDataSessionResult =
+  | { readonly status: "accepted"; readonly sessionId: string }
+  | { readonly status: "no_active_session" };
+
 export type SessionCommandResult<TCommand extends SessionCommand = SessionCommand> =
   TCommand extends { readonly kind: "prewarm" }
     ? import("#protocol/prewarm-session.js").PrewarmSessionResult
@@ -195,7 +203,9 @@ export type SessionCommandResult<TCommand extends SessionCommand = SessionComman
           ? CompactSessionResult
           : TCommand extends { readonly kind: "clear" }
             ? ClearSessionResult
-            : EndSessionResult;
+            : TCommand extends { readonly kind: "emit-data" }
+              ? EmitDataSessionResult
+              : EndSessionResult;
 
 export interface DispatchContinuationInput<TCommand extends SessionCommand = SessionCommand> {
   readonly command: TCommand;

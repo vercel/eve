@@ -21,7 +21,7 @@ import { afterEach } from "vitest";
 
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
-import { runPnpmCommand } from "#testing/run-pnpm-command.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
 const SCENARIO_APP_CLEANUP_TIMEOUT_MS = 60_000;
 const require = createRequire(import.meta.url);

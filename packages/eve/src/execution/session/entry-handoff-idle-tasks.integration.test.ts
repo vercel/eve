@@ -4,10 +4,7 @@ import { MockLanguageModelV4 } from "ai/test";
 
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic } from "#definitions/authoring/model.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { TASKS_NOTE_LABEL } from "#execution/tasks/render.js";
 import { getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { createDockerSandboxProvider } from "#sandbox/runtime/bindings/docker.js";
-import { createFakeDockerCli } from "#testing/fake-docker-cli.js";
+import { createFakeDockerCli } from "#testing/sandbox/fake-docker-cli.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import type { SandboxPrepareContext } from "#public/sandbox/provider.js";
 

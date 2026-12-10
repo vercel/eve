@@ -38,8 +38,8 @@ import type { EveEvalContext } from "eve/evals";
 const ALIAS_ENV = "EVE_E2E_REDEPLOY_ALIAS";
 const PREDEPLOY_INSTRUCTIONS_ENV = "EVE_E2E_REDEPLOY_INSTRUCTIONS_URL";
 const PREDEPLOY_SKILL_ENV = "EVE_E2E_REDEPLOY_SKILL_URL";
-const ALIAS_SETTLE_MATCHES = 5;
-const ALIAS_POLL_INTERVAL_MS = 400;
+const ALIAS_SETTLE_MATCHES = 6;
+const ALIAS_POLL_INTERVAL_MS = 1_000;
 const VERCEL_API_ORIGIN = "https://api.vercel.com";
 const VERCEL_API_TIMEOUT_MS = 15_000;
 
@@ -419,7 +419,10 @@ async function waitForAliasToServe(t: EveEvalContext, marker: string): Promise<v
   let lastMarkerMatch = false;
   while (Date.now() < deadline) {
     try {
-      const response = await t.target.fetch("/eve/v1/info", { cache: "no-store" });
+      const response = await t.target.fetch(`/eve/v1/info?_alias_check=${Date.now()}`, {
+        cache: "no-store",
+        headers: { connection: "close" },
+      });
       lastStatus = String(response.status);
       lastMarkerMatch = response.ok && JSON.stringify(await response.json()).includes(marker);
       if (lastMarkerMatch) {

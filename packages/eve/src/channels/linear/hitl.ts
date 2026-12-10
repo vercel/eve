@@ -1,4 +1,4 @@
-import { renderTextInteraction } from "#channel/resolve-text.js";
+import { renderTextInteraction } from "#shared/resolve-text.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import type { JsonObject } from "#shared/json.js";
 

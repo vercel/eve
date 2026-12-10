@@ -38,7 +38,7 @@ import type {
   SlackEventContext,
   SlackInteractionCardRecord,
   SlackInteractionCardRequest,
-} from "#channels/slack/slackChannel.js";
+} from "#channels/slack/types.js";
 import { normalizeChannelAudience } from "#shared/channel-audience.js";
 
 const log = createLogger("slack.request-cards");

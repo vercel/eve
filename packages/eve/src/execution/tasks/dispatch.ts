@@ -8,7 +8,7 @@ import {
 } from "#execution/tool-port/coordination.js";
 import { requireClearance, type Clearance } from "#harness/clearance.js";
 import type { HarnessSession, HarnessToolLookup } from "#harness/types.js";
-import { admitWorkflowTask } from "#harness/workflow-admission.js";
+import { admitWorkflowTask } from "#execution/tasks/workflow-admission.js";
 import type { RuntimeWorkflowTaskRequest, WorkflowToolCallEntry } from "#shared/action-types.js";
 import type { JsonObject } from "#shared/json.js";
 import type { PromotedTaskCall } from "#tools/task-handoff.js";

@@ -9,10 +9,7 @@ import {
 } from "#connections/errors.js";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
 import { defineDynamic, type DynamicModelContext } from "#dynamic/definition.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult, usage } from "#testing/approval-resume.js";

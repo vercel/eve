@@ -11,6 +11,7 @@ import {
   HookConflictError,
   HookNotFoundError,
   RunExpiredError,
+  StreamError,
   WorkflowRunNotFoundError,
 } from "#compiled/@workflow/errors/index.js";
 
@@ -39,6 +40,7 @@ import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createLogger } from "#context/logging.js";
 import { formatCapabilityError } from "#internal/capability-error.js";
 import {
+  getRun,
   getWorld,
   start,
   type Run,
@@ -49,7 +51,7 @@ import {
 import { assertStartClaims, pinRunId } from "#hosts/workflow/runtime/start-claim.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
-import { normalizeEveAttributes } from "#runtime/attributes/normalize.js";
+import { normalizeEveAttributes } from "#shared/normalize-attributes.js";
 import {
   assertSessionHistoryReadable,
   readSessionEventHistory,
@@ -76,28 +78,34 @@ import {
   sessionCommandHookToken,
   sessionInboxHookToken,
   type SessionInboxAddress,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import {
   endStrandedSession,
   resolveStrandedSessionId,
 } from "#hosts/workflow/session-inbox/end-stranded-session.js";
+import { contextStorage } from "#context/container.js";
+import { SessionIdKey } from "#context/keys.js";
 import {
   SessionHooksReleaseTimeoutError,
   waitForSessionHooksRelease,
 } from "#hosts/workflow/session-inbox/hook-release.js";
-import { isRunInactive } from "#shared/run-errors.js";
+import { projectionFor } from "#harness/session-machine/current.js";
+import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
+import { isRunExpired, isRunInactive } from "#shared/run-errors.js";
 import {
   AcceptedSessionIdentityError,
+  requireSessionId,
   resolveSessionInbox,
   resumeSessionInbox,
 } from "#hosts/workflow/session-inbox/resume.js";
-import { logicalSessionToken } from "#execution/session-inbox/address.js";
+import { logicalSessionToken } from "#shared/session-inbox-address.js";
 import {
   assertRunnableSessionInbox,
   assertRunnableSessionOwner,
   findSessionHookHolder,
   StrandedSessionOwnerError,
+  strandedIfDeploymentDeleted,
 } from "#hosts/workflow/session-inbox/owner.js";
 import { describeStrandedSession, SessionStrandedError } from "#shared/session-stranded-error.js";
 const EVE_PACKAGE_INFO = resolveInstalledPackageInfo();
@@ -354,6 +362,10 @@ async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
         : await prewarmWorkflowSession(token.sessionId, command.targetDeploymentId)
     ) as SessionCommandResult<TCommand>;
   }
+  if (command.kind === "emit-data") {
+    const direct = await emitWorkflowDataDirect(token, command);
+    if (direct !== undefined) return direct as SessionCommandResult<TCommand>;
+  }
   let hook: SessionInboxOwnerRecord;
   let inbox: string | undefined;
   let startAddress: string | undefined;
@@ -460,6 +472,77 @@ export async function dispatchWorkflowSessionCommand<TCommand extends SessionCom
   } catch (error) {
     if (!(error instanceof StrandedSessionOwnerError)) throw error;
     return await settleStrandedCommand(address, command, error);
+  }
+}
+
+type EmitDataCommand = Extract<SessionCommand, { readonly kind: "emit-data" }>;
+
+function defaultSessionStreamName(sessionId: string): string {
+  return `${sessionId.replace("wrun_", "strm_")}_user`;
+}
+
+function streamErrorStatus(error: unknown): number | undefined {
+  for (const candidate of walkCauseChain(error)) {
+    if (StreamError.is(candidate)) return candidate.status;
+  }
+  return undefined;
+}
+
+function isInactiveStreamWriteError(error: unknown): boolean {
+  if (isInactiveCommandTarget(error)) return true;
+  const status = streamErrorStatus(error);
+  return status === 404 || status === 409 || status === 410 || isRunExpired(error);
+}
+
+function isAmbientSessionEnded(sessionId: string): boolean {
+  const active = contextStorage.getStore();
+  return (
+    active !== undefined &&
+    active.get(SessionIdKey) === sessionId &&
+    projectionFor(active, undefined).view.session.status === "ended"
+  );
+}
+
+async function emitWorkflowDataDirect(
+  token: string | SessionInboxAddress,
+  command: EmitDataCommand,
+): Promise<SessionCommandResult<EmitDataCommand> | undefined> {
+  if (typeof token === "string") return undefined;
+  const { sessionId } = token;
+  const holder = await findSessionHookHolder(sessionInboxHookToken(logicalSessionToken(token)));
+  if (holder === undefined) return undefined;
+  await assertRunnableSessionOwner(holder);
+  if (isAmbientSessionEnded(sessionId)) return inactiveCommandResult(command);
+
+  try {
+    requireSessionId(await holder.metadata);
+    const { streams } = await getWorld();
+    if (typeof streams.getInfo !== "function") return undefined;
+    let info: { readonly tailIndex: number; readonly done: boolean };
+    try {
+      info = await streams.getInfo(sessionId, defaultSessionStreamName(sessionId));
+    } catch (error) {
+      if (streamErrorStatus(error) === 404) return undefined;
+      throw error;
+    }
+    if (info.done) return inactiveCommandResult(command);
+    if (info.tailIndex < 0) return undefined;
+
+    const ops: Promise<void>[] = [];
+    const writer = getRun(sessionId).getWritable<Uint8Array>({ ops }).getWriter();
+    try {
+      await writer.write(buildOutOfBandDataLineBytes(command.data));
+    } finally {
+      writer.releaseLock();
+    }
+    await Promise.all(ops);
+    return activeCommandResult(command, sessionId);
+  } catch (error) {
+    if (error instanceof StrandedSessionOwnerError) throw error;
+    const stranded = await strandedIfDeploymentDeleted(error, holder);
+    if (stranded !== error) throw stranded;
+    if (isInactiveStreamWriteError(error)) return inactiveCommandResult(command);
+    throw error;
   }
 }
 

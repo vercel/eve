@@ -21,14 +21,14 @@ import type {
 } from "#sandbox/contracts/docker-sandbox.js";
 import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
 import { SandboxTemplateNotProvisionedError } from "#shared/sandbox-template-error.js";
-import { createDockerSandboxHarness } from "#testing/docker-sandbox-runtime.js";
+import { createDockerSandboxHarness } from "#testing/sandbox/docker-sandbox-runtime.js";
 import {
   createFakeDockerCli,
   fakeDockerContainerIdentity,
   findCall,
   isContainerInspect,
   type FakeResponse,
-} from "#testing/fake-docker-cli.js";
+} from "#testing/sandbox/fake-docker-cli.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { createSandboxProviderIdentity } from "#sandbox/runtime/provider-identity.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";

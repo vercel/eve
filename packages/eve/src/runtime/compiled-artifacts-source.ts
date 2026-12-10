@@ -1,5 +1,5 @@
-import type { CompileMetadata } from "#compiler/artifact-contract.js";
-import type { HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { CompileMetadata } from "#shared/compile-artifact.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";

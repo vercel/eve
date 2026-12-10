@@ -15,10 +15,7 @@ import {
 } from "#execution/eve-workflow-attributes.js";
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { signalSessionTimeoutStep } from "#hosts/workflow/session/timeout-steps.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { readSessionEventStream, streamSessionEvents } from "#execution/session-event-stream.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { encodeLine } from "#protocol/session-events/envelope.js";

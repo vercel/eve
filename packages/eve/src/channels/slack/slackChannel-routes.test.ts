@@ -19,8 +19,11 @@ import {
 } from "#testing/mocks/mock-channel-operations.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
-import { decodeSlackApiBody } from "#testing/slack-api-body.js";
-import { slackRenderingHarness, type SlackTurnStep } from "#testing/slack-rendering-harness.js";
+import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
+import {
+  slackRenderingHarness,
+  type SlackTurnStep,
+} from "#testing/channel-fixtures/slack-rendering-harness.js";
 import { ANSWER_ACTION_PREFIX } from "#channels/slack/hitl.js";
 import { defaultSlackAuth } from "#channels/slack/defaults.js";
 import {
@@ -1119,6 +1122,77 @@ describe("slackChannel thread history", () => {
     );
     expect(fetchMock).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("slackChannel attachments", () => {
+  it("fills a Slack Connect file stub through files.info before sending the turn", async () => {
+    const fileId = "F123ABC456";
+    const fileUrl = `https://files.slack.com/files-pri/T01-${fileId}/screenshot.png`;
+    fetchMock.mockImplementation(async (request: string | URL | Request) => {
+      const url = String(request);
+      if (url.endsWith("files.info")) {
+        return Response.json({
+          file: { id: fileId, mimetype: "image/png", name: "screenshot.png", url_private: fileUrl },
+          ok: true,
+        });
+      }
+      if (url.includes("conversations.info"))
+        return Response.json({ channel: { is_private: false }, ok: true });
+      return Response.json({ ok: true, ts: "1700000001.000001" });
+    });
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onAppMention: () => ({ auth: null }),
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    await firePost(
+      channel,
+      signed(
+        JSON.stringify({
+          api_app_id: "A01",
+          authorizations: [{ is_bot: true, user_id: "U_BOT" }],
+          event: {
+            channel: "C01",
+            event_ts: "1700000000.000001",
+            files: [
+              {
+                created: 0,
+                file_access: "check_file_info",
+                id: fileId,
+                mode: "file_access",
+                timestamp: 0,
+                user: "",
+              },
+            ],
+            text: "what does this screenshot show?",
+            ts: "1700000000.000001",
+            type: "app_mention",
+            user: "U_CURRENT",
+          },
+          event_id: "EvFileStub",
+          team_id: "T01",
+          type: "event_callback",
+        }),
+      ),
+      send,
+      async () => undefined,
+    );
+
+    expect(slackCalls("files.info")).toEqual([{ file: fileId }]);
+    expect(send).toHaveBeenCalledTimes(1);
+    const [, input] = send.mock.calls[0]! as [string, ObservedChannelDelivery<SlackChannelState>];
+    const message = "message" in input ? input.message : [];
+    const filePart = Array.isArray(message)
+      ? message.find((part) => part.type === "file")
+      : undefined;
+    expect(filePart).toMatchObject({
+      filename: "screenshot.png",
+      mediaType: "image/png",
+      type: "file",
+    });
+    if (filePart?.type !== "file") throw new Error("Expected a file part.");
+    expect((filePart.data as URL).href).toBe(fileUrl);
   });
 });
 

@@ -1,11 +1,11 @@
 import { isConnectionAuthorizationRequiredError } from "#connections/errors.js";
-import { connectionToolName } from "#connections/ownership.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { SUBSCRIBE_TOOL } from "#runtime/subscriptions/tools.js";
 import { readEventCatalog } from "#runtime/subscriptions/event-definitions.js";
 import type { ChannelEventDefinition } from "#shared/channel-subscriptions.js";
-import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionToolMetadata } from "#shared/connection-types.js";
 import { serializeInputSchema, toInputSchema, type ToolSchemaSource } from "#tools/schema.js";

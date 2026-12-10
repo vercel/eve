@@ -8,9 +8,9 @@ import type {
 } from "#compiler/agent-graph/spec.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { buildAgentGraph } from "#compiler/build-agent-graph.js";
-import type { HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import type { SessionParent, SessionTurn } from "#context/keys.js";
-import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
 import {
   buildActiveSessionContext,

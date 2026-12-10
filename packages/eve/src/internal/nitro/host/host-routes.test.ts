@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#compiler/host-metadata.js";
+import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#shared/host-metadata.js";
 import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import {
   EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
@@ -9,7 +9,7 @@ import {
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
 import { EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH } from "#schedules/internal/consumer-route.js";
-import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/bundle/flow-route.js";
+import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-build/flow-route.js";
 
 type TableInput = Parameters<typeof createHostRouteTable>[0];
 

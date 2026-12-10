@@ -2,7 +2,7 @@ import type { TaskCancelResult, TaskWaitResult } from "#protocol/task-calls.js";
 import type { WorkflowToolRunCall } from "#execution/tools/workflow/messages.js";
 import type { TaskCancelReason } from "#harness/session-machine/host-transitions.js";
 import type { SessionStateMap } from "#harness/types.js";
-import { readRunningWork, writeRunningWork } from "#execution/running-work.js";
+import { readRunningWork, writeRunningWork } from "#execution/core/running-work.js";
 import { interactionOwner, openInteractions } from "#protocol/session-projection/selectors.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";

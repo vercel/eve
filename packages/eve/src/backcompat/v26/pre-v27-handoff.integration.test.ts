@@ -3,10 +3,7 @@ import { expect, it, vi } from "vitest";
 
 import type { DeliverHookPayload } from "#channel/types.js";
 import { readSessionEventStream, streamSessionEvents } from "#execution/session-event-stream.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { findSessionHookHolder } from "#hosts/workflow/session-inbox/owner.js";
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";

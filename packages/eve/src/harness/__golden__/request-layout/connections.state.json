@@ -206,6 +206,7 @@
               "calls": {},
               "changes": {},
               "children": {},
+              "data": [],
               "deliveries": {
                 "<uuid1>": {
                   "closedAt": "<closedAt>",

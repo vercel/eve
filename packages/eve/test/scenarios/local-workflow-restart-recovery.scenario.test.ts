@@ -6,11 +6,8 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import { Client } from "../../src/client/client.js";
 import { buildApplication } from "../../src/internal/nitro/host.js";
-import {
-  countLocalWorldActiveSteps,
-  readLocalWorldWaits,
-} from "../../src/testing/local-world-database.js";
-import { materializeScenarioApp } from "../../src/testing/scenario-app.js";
+import { countLocalWorldActiveSteps, readLocalWorldWaits } from "#testing/local-world-database.js";
+import { materializeScenarioApp } from "#testing/scenario-app.js";
 import { resolveLocalWorkflowWorldDataDirectory } from "../../src/hosts/workflow/runtime/local-world-data-directory.js";
 import { startPackagedEveStart } from "./eve-start-harness.js";
 

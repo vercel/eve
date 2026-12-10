@@ -1,4 +1,4 @@
-import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
+import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 import {
   getStepMetadata,
   getWorkflowMetadata,

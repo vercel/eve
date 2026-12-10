@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { JsonObject } from "#shared/json.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#channel/principal-identity.js";
+import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#shared/principal-identity.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey, SteeredByKey } from "#context/keys.js";
 import { withModelCall } from "#connections/runtime/identity-hold.js";

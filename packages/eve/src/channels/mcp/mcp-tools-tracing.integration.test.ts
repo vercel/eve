@@ -28,7 +28,7 @@ import {
   attachAgentInfoRouteResponse,
   attachRouteChannelName,
   attachRouteSessionCreator,
-} from "#internal/nitro/routes/channel-route-context.js";
+} from "#channel/route-context.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { mcpChannel } from "#channels/mcp/index.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";

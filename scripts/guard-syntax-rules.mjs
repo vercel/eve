@@ -462,12 +462,12 @@ const SANDBOX_PROVIDER_DIRS = [
   "packages/eve/src/sandbox/providers/",
 ];
 const SANDBOX_CORE_IMPORT_RE =
-  /^#(?:sandbox\/(?:provider|state)|sandbox\/runtime\/(?:active-connections|ensure|prewarm|session|logging-session)|execution\/tool-session\/.+|runtime\/sandbox\/.+|shared\/sandbox-(?:provider|session|write-files))\.js$/;
+  /^#(?:sandbox\/(?:provider|state)|sandbox\/runtime\/(?:active-connections|session|logging-session)|execution\/tool-session\/.+|runtime\/sandbox\/.+|shared\/sandbox-(?:provider|session|write-files))\.js$/;
 const SANDBOX_CORE_IMPORT_EXEMPTIONS = new Map([
   ["packages/eve/src/sandbox/providers/default.ts", new Set(["#sandbox/state.js"])],
 ]);
 
-function checkRule44(file, violations) {
+export function checkRule44(file, violations) {
   if (
     !SANDBOX_PROVIDER_DIRS.some((dir) => file.posix.startsWith(dir)) ||
     file.posix.endsWith(".test.ts")
@@ -555,13 +555,13 @@ function checkRule45(file, allowlist, violations) {
 
 const TASK_TABLE_FILE_RE = /^packages\/eve\/src\/execution\/tasks\/table[\w-]*\.ts$/;
 const TASK_RENDER_FILE = "packages/eve/src/execution/tasks/render.ts";
-const RUNNING_WORK_FILE = "packages/eve/src/execution/running-work.ts";
+const RUNNING_WORK_FILE = "packages/eve/src/execution/core/running-work.ts";
 const CHECKPOINT_MIGRATIONS_FILE =
   "packages/eve/src/backcompat/checkpoints/checkpoint-migrations.ts";
 const RUNNING_WORK_ACCESS_FNS = new Set(["readRunningWork", "writeRunningWork"]);
 const RUNNING_WORK_OWNER_FILES = new Set([
   RUNNING_WORK_FILE,
-  "packages/eve/src/execution/tools/workflow/runs.ts",
+  "packages/eve/src/execution/core/workflow-tool-runs.ts",
 ]);
 const TASK_MODEL_MARKERS = ["<task_result", "[Tasks]", "Started task ", "Sent to task "];
 
@@ -590,7 +590,7 @@ function checkRule46(file, violations) {
           file,
           ast,
           node,
-          "names the session's record of running work outside execution/running-work.ts. Read and write it through its owners' helpers.",
+          "names the session's record of running work outside execution/core/running-work.ts. Read and write it through its owners' helpers.",
         );
       }
       if (checkMarkers) {
@@ -617,7 +617,7 @@ function checkRule46(file, violations) {
         file,
         ast,
         node,
-        "reads or writes the record of running work outside its owners. Use execution/tasks/table.ts for tasks and execution/tools/workflow/runs.ts for the runs a turn waits on.",
+        "reads or writes the record of running work outside its owners. Use execution/tasks/table.ts for tasks and execution/core/workflow-tool-runs.ts for the runs a turn waits on.",
       );
     }
   });
@@ -1188,19 +1188,24 @@ const WORKFLOW_PORT_MODULES = new Set([
   "#hosts/workflow/session-inbox/workflow-transport.js",
 ]);
 
-function checkRule66(file, violations) {
+export function checkRule66(file, violations, rule66State) {
   if (
     file.posix.endsWith(".test.ts") ||
     (!HOST_NEUTRAL_FILES.has(file.posix) && !file.posix.startsWith("packages/eve/src/hosts/local/"))
   )
     return;
-  checkImports(file, violations, 66, (_imp, resolved) =>
-    WORKFLOW_RUNTIME_SPECIFIER_RE.test(resolved) ||
-    resolved === "#hosts/workflow/runtime/workflow-runtime.js" ||
-    WORKFLOW_PORT_MODULES.has(resolved)
+  let workflowStepImports = 0;
+  checkImports(file, violations, 66, (_imp, resolved) => {
+    if (resolved.startsWith("#hosts/workflow/")) workflowStepImports++;
+    return WORKFLOW_RUNTIME_SPECIFIER_RE.test(resolved) ||
+      resolved === "#hosts/workflow/runtime/workflow-runtime.js" ||
+      WORKFLOW_PORT_MODULES.has(resolved)
       ? "imports Workflow into the host-neutral core. Reach Workflow through a host port or the host registry (`execution/hosts.ts`), and implement Workflow's side under `hosts/workflow/host/`."
-      : undefined,
-  );
+      : undefined;
+  });
+  if (rule66State !== undefined && workflowStepImports > 0) {
+    rule66State.current.set(file.posix, workflowStepImports);
+  }
 }
 
 // ---------- Rule 70 & 71: packages/eve/src/kernel/ isolation & synchronicity ----------
@@ -1233,7 +1238,7 @@ export function checkRule71(file, violations) {
   if (!file.posix.startsWith("packages/eve/src/kernel/") || file.posix.endsWith(".test.ts")) return;
   const ast = file.getAst();
   const msg =
-    "`packages/eve/src/kernel/` must remain pure and synchronous (no `async`, `await`, `Promise`, or `PromiseLike`). Return a decision and execute I/O in `execution/kernel-host.ts`.";
+    "`packages/eve/src/kernel/` must remain pure and synchronous (no `async`, `await`, `Promise`, or `PromiseLike`). Return a decision and execute I/O in `execution/core/kernel-host.ts`.";
   walkAst(ast, (node) => {
     if (ts.isAwaitExpression(node)) push(violations, 71, file, ast, node, msg);
     else if (ts.isForOfStatement(node) && node.awaitModifier !== undefined)
@@ -1292,7 +1297,7 @@ export function checkRule73(file, violations) {
   );
 }
 
-// ---------- Rules 74–79: directional domain imports ----------
+// ---------- Rules 74–79, 83–84, 86–89, 92: directional domain imports ----------
 
 const LEAF_IMPORTS = [
   ["computer-use", []],
@@ -1304,6 +1309,42 @@ const EXTENSION_MOUNT_IMPORTS = new Set([
   "#extensions/git/extension/lib/signed-commit.js",
   "#extensions/git/extension/lib/tooling.js",
 ]);
+const EXTENDED_LEAF_IMPORTS = [
+  ["acp", ["cli/"]],
+  ["source-change", ["cli/", "setup/"]],
+  ["setup", ["cli/", "testing/"]],
+  ["memory", ["public/memory/"]],
+  ["framework", ["public/", "compiler/"]],
+];
+const EXTENDED_LEAF_EXEMPTIONS = [
+  (from, target) => from === "public/internal/scaffold.ts" && target.startsWith("#setup/scaffold/"),
+  (from, target) =>
+    from === "internal/application/optional-package-install.ts" &&
+    target === "#setup/primitives/pm/pnpm-build-policy.js",
+  (from, target) =>
+    from === "self-modification/setup.ts" && target === "#setup/primitives/run-vercel.js",
+  (from, target) =>
+    from === "services/dev-client/credential-gate.ts" && target === "#setup/vercel-deployment.js",
+  (from, target) =>
+    (from === "compiler/stack/compiled-agent.ts" || from === "execution/session/turn-step.ts") &&
+    target === "#memory/definition.js",
+  (from, target) =>
+    (from === "internal/authored-definition/memory.ts" || from === "runtime/types.ts") &&
+    target === "#memory/index.js",
+  (from, target) =>
+    (from === "internal/nitro/host/build-application.ts" ||
+      from === "internal/vercel/build-agent-workspace.ts") &&
+    target.startsWith("#framework/adapters/vercel/"),
+];
+const CONTEXT_CORE_VALUE_PREFIXES =
+  /^#(?:context|shared|protocol|approval|kernel|harness|definitions|execution\/core|compiled)\//;
+const CONTEXT_CORE_VALUE_FILES = new Set([
+  "#runtime/sessions/session-agent-key.js",
+  "#runtime/sessions/session-agent.js",
+]);
+const EXECUTION_CORE_FORBIDDEN_VALUE_RE =
+  /^#(?:hosts\/workflow|internal|cli|setup|channels|sandbox|execution\/session)\//;
+const CLIENT_ALLOWED_HASH_RE = /^#(?:client|protocol|shared|compiled|backcompat)\//;
 
 export function checkDomainImports(file, violations) {
   if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
@@ -1339,9 +1380,25 @@ export function checkDomainImports(file, violations) {
           target.startsWith(`#${leaf}/`) &&
           ![`${leaf}/`, ...callers].some((prefix) => from.startsWith(prefix)),
       ) &&
-      !(from === "internal/git.ts" && EXTENSION_MOUNT_IMPORTS.has(target))
+      !(from === "public/internal/git.ts" && EXTENSION_MOUNT_IMPORTS.has(target))
     ) {
       rule = 78;
+    } else if (
+      EXTENDED_LEAF_IMPORTS.some(
+        ([leaf, callers]) =>
+          target.startsWith(`#${leaf}/`) &&
+          ![`${leaf}/`, ...callers].some((prefix) => from.startsWith(prefix)),
+      ) &&
+      !EXTENDED_LEAF_EXEMPTIONS.some((allow) => allow(from, target))
+    ) {
+      rule = 87;
+    } else if (
+      from.startsWith("client/") &&
+      target.startsWith("#") &&
+      !target.startsWith("#testing/") &&
+      !CLIENT_ALLOWED_HASH_RE.test(target)
+    ) {
+      rule = 92;
     }
     if (target.startsWith("#testing/") && !from.startsWith(testSupport)) {
       rule = 79;
@@ -1358,6 +1415,32 @@ export function checkDomainImports(file, violations) {
       (from.startsWith("hosts/fenced/") && /^#(?:hosts\/(?:workflow|local)|embed)\//.test(target))
     ) {
       rule = 84;
+    }
+    if (
+      from.startsWith("context/") &&
+      !imp.isTypeOnly &&
+      target.startsWith("#") &&
+      !CONTEXT_CORE_VALUE_PREFIXES.test(target) &&
+      !CONTEXT_CORE_VALUE_FILES.has(target)
+    ) {
+      rule = 86;
+    }
+    if (
+      (from.startsWith("discover/") || from.startsWith("runtime/")) &&
+      target.startsWith("#compiler/") &&
+      !(
+        from === "runtime/sessions/compiled-session-agent.ts" &&
+        target === "#compiler/stack/compiled-agent.js"
+      )
+    ) {
+      rule = 88;
+    }
+    if (
+      from.startsWith("execution/core/") &&
+      !imp.isTypeOnly &&
+      EXECUTION_CORE_FORBIDDEN_VALUE_RE.test(target)
+    ) {
+      rule = 89;
     }
     if (rule !== undefined) {
       push(
@@ -1433,6 +1516,7 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     ],
     "execution/session/program.ts": [
       "runtime/settle-cancelled-turn-step.js",
+      "session/emit-data-step.js",
       "session/handoff.js",
       "session/idle-sandbox-step.js",
       "session/prewarm-step.js",
@@ -1451,7 +1535,6 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     ],
     "execution/tasks/session.ts": ["tasks/steps.js"],
     "execution/tools/agent-router.ts": ["tools/agent-router-workflow.js"],
-    "execution/tools/workflow/step-execution.ts": ["tools/step-execution.js"],
     "framework/host-inventory.ts": ["flow-route.js"],
     "hosts/local/runs.ts": ["runtime/framework-workflow-bodies.js", "tools/run.js"],
     "hosts/local/runtime.ts": [
@@ -1461,21 +1544,21 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "hosts/local/workflow-shim.ts": ["tools/step-execution.js", "tools/step.js"],
     "channels/a2a/execution.ts": ["invocation/owned-run.js"],
     "channels/mcp/index.ts": ["invocation/workflow-execution.js"],
-    "internal/application/compiled-artifacts.ts": ["build.js", "world-target.js"],
     "internal/application/paths.ts": ["references.js"],
-    "internal/authored-module-loader.ts": ["authored-directives.js", "build.js", "transform.js"],
-    "internal/authored-runtime-modules.ts": ["build.js"],
     "internal/nitro/host/build-deployment-id.ts": ["deployment-id.js"],
-    "internal/nitro/host/create-host-nitro.ts": ["build.js"],
-    "internal/nitro/host/host-plugins.ts": ["build.js", "transform.js"],
-    "internal/nitro/host/host-routes.ts": ["build.js", "flow-route.js", "queue.js"],
+    "internal/nitro/host/compiled-artifacts.ts": ["world-target.js"],
+    "internal/nitro/host/host-routes.ts": ["flow-route.js", "queue.js"],
     "internal/nitro/host/vercel-build-output-config.ts": ["flow-route.js", "queue.js"],
     "internal/nitro/routes/channel-dispatch.ts": ["world.js"],
     "internal/nitro/routes/runtime-stack.ts": ["runtime.js"],
     "internal/nitro/routes/schedule-collection-consumer.ts": ["runtime.js"],
     "internal/nitro/routes/schedule-task.ts": ["runtime.js"],
-    "internal/node-esm-compat-banner.ts": ["source-ast.js"],
+    "internal/workflow-build/builder-support.ts": ["runtime/workflow-registry.js"],
+    "internal/workflow-build/builder.ts": ["runtime/queue-namespace.js"],
+    "internal/workflow-build/workflow-builders.ts": ["runtime/stable-workflow-names.js"],
+    "internal/workflow-build/workflow-transformer.ts": ["runtime/workflow-registry.js"],
     "public/experimental/workflow/index.ts": ["rate-limit.js"],
+    "public/internal/workflow-step-execution.ts": ["tools/step-execution.js"],
     "public/workflow/api.ts": ["public-api.js"],
     "public/workflow/index.ts": ["public-sdk.js"],
     "runtime/channels/registry.ts": ["subagents/adapter.js"],
@@ -1499,9 +1582,10 @@ export function checkWorkflowBoundary(file, violations) {
   )
     return;
   const allowed = WORKFLOW_ENTRY_CALLERS.get(from) ?? [];
+  const allowBuildTimeRawImport = from.startsWith("internal/workflow-build/");
   checkImports(file, violations, 80, (_imp, resolved) => {
     if (
-      RAW_WORKFLOW_IMPORT.test(resolved) ||
+      (!allowBuildTimeRawImport && RAW_WORKFLOW_IMPORT.test(resolved)) ||
       (resolved.startsWith(`#${WORKFLOW_HOST}`) &&
         !allowed.includes(resolved.slice(WORKFLOW_HOST.length + 1)))
     ) {
@@ -1534,7 +1618,7 @@ export function checkWorkflowBoundary(file, violations) {
 const CHANNEL_ADAPTER_IMPORTERS =
   /^(?:channels|public\/channels|public\/experimental\/channels|testing)\//;
 const BUILTIN_CHANNEL_IMPORT = /^(?:#(?:public\/)?channels\/|eve\/channels(?:\/|$))/;
-const CLIENT_FRAMEWORK_ENTRY = /^(react|vue|solid|svelte)\/index\.ts$/;
+const CLIENT_FRAMEWORK_ENTRY = /^public\/(react|vue|solid|svelte)\/index\.ts$/;
 const PUBLIC_CONTRACT_IMPORTERS =
   /^(?:public\/|testing\/|index\.ts$|tools\/provided\/|hosts\/workflow\/tools\/provided\/|hosts\/workflow\/subagents\/workflow\.ts$|sandbox\/providers\/|sandbox\/runtime\/bindings\/)/;
 
@@ -1587,6 +1671,63 @@ export function checkAdapterBoundary(file, violations) {
   }
 }
 
+// ---------- Rules 90–91: shrink-only ratchets for internal/, tui/, and deep workflow imports ----------
+
+export function checkRule90(file, state) {
+  if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
+  const from = file.posix.slice(EVE_SRC.length);
+  const imports = file.getImports().imports;
+  if (!from.startsWith("internal/") && !from.startsWith("testing/")) {
+    let hasInternal = false;
+    for (const imp of imports) {
+      if (aliasOfSpecifier(file.posix, imp.specifier).startsWith("#internal/")) {
+        hasInternal = true;
+        break;
+      }
+    }
+    if (hasInternal) {
+      const domain = from.includes("/") ? `${EVE_SRC}${from.split("/")[0]}` : file.posix;
+      state.internalInboundByDomain.set(
+        domain,
+        (state.internalInboundByDomain.get(domain) ?? 0) + 1,
+      );
+    }
+  }
+  if (from.startsWith("cli/dev/tui/")) {
+    let tuiOutbound = 0;
+    for (const imp of imports) {
+      const target = aliasOfSpecifier(file.posix, imp.specifier);
+      if (target.startsWith("#setup/flows/") || target.startsWith("#internal/")) {
+        tuiOutbound++;
+      }
+    }
+    if (tuiOutbound > 0) {
+      state.tuiOutboundByFile.set(file.posix, tuiOutbound);
+    }
+  }
+}
+
+export function checkRule91(file, state) {
+  if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
+  const from = file.posix.slice(EVE_SRC.length);
+  if (
+    from.startsWith(WORKFLOW_HOST) ||
+    from.startsWith("backcompat/v26/") ||
+    file.posix.startsWith(EVE_TESTING_DIR)
+  )
+    return;
+  let deepImports = 0;
+  for (const imp of file.getImports().imports) {
+    const target = aliasOfSpecifier(file.posix, imp.specifier);
+    if (/^#hosts\/workflow\/[^/]+\//.test(target)) {
+      deepImports++;
+    }
+  }
+  if (deepImports > 0) {
+    state.workflowDeepImportsByFile.set(file.posix, deepImports);
+  }
+}
+
 // ---------- Combined per-file dispatcher ----------
 
 export function runSyntaxRules(file, state, inlineFactTypes) {
@@ -1619,7 +1760,7 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkRule62(file, v);
   checkRule63(file, v);
   checkRule64(file, v);
-  checkRule66(file, v);
+  checkRule66(file, v, state.rule66);
   checkRule70(file, v);
   checkRule71(file, v);
   checkRule72(file, v);
@@ -1627,4 +1768,6 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkDomainImports(file, v);
   checkWorkflowBoundary(file, v);
   checkAdapterBoundary(file, v);
+  checkRule90(file, state.rule90);
+  checkRule91(file, state.rule91);
 }
