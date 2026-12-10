@@ -6,6 +6,7 @@ import {
   stampDevelopmentProxyPeerHeader,
 } from "#internal/nitro/dev-client-address.js";
 import { eveGlobal } from "#shared/eve-global.js";
+import { readEveBaseUrlOrigin } from "#framework/eve-integration.js";
 import {
   resolveSharedEveDevServer,
   startEveProductionServer,
@@ -13,7 +14,6 @@ import {
   type EveProcessHandle,
 } from "#framework/eve-server.js";
 
-const EVE_BASE_URL_ENV = "EVE_BASE_URL";
 export const NEXT_PHASE_PRODUCTION_BUILD = "phase-production-build";
 export const NEXT_PHASE_PRODUCTION_SERVER = "phase-production-server";
 export const EVE_NEXT_HOST: EveFrameworkHost = { label: "Next.js", slug: "next" };
@@ -24,16 +24,6 @@ interface EveNextGlobalState {
 
 function getGlobalState(): EveNextGlobalState {
   return eveGlobal("eve.next.state", () => ({ servers: new Map() }));
-}
-
-function readEveBaseUrlEnvironment(): string | undefined {
-  const configuredUrl = process.env[EVE_BASE_URL_ENV];
-
-  if (configuredUrl === undefined || configuredUrl.trim().length === 0) {
-    return undefined;
-  }
-
-  return new URL(configuredUrl).origin;
 }
 
 export async function ensureEveProductionServer(input: {
@@ -88,7 +78,7 @@ export async function resolveEveDestinationPrefix(input: {
     return input.productionDestinationPrefix;
   }
 
-  const configuredEveBaseUrl = readEveBaseUrlEnvironment();
+  const configuredEveBaseUrl = readEveBaseUrlOrigin();
   if (configuredEveBaseUrl !== undefined) {
     installNextDevelopmentProxyPeerHook();
     return configuredEveBaseUrl;

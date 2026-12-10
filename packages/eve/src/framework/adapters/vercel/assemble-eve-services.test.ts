@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { assertSingleEveVersion } from "#internal/vercel/assemble-eve-services.js";
+import { assertSingleEveVersion } from "#framework/adapters/vercel/assemble-eve-services.js";
 
 const target = { hostOutputDirectory: "/project/.vercel/output", projectRoot: "/project" };
 

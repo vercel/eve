@@ -3,9 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   compileEveVercelService,
   createEveServiceName,
-} from "#internal/vercel/eve-service-contribution.js";
-import { resolveEveServicePrefixByRoot } from "#internal/vercel/vercel-service-config-operations.js";
-import { isValidVercelServiceName } from "#internal/vercel/vercel-service-name.js";
+} from "#framework/adapters/vercel/eve-service-contribution.js";
+import { resolveEveServicePrefixByRoot } from "#framework/adapters/vercel/vercel-service-config-operations.js";
+import { isValidVercelServiceName } from "#framework/adapters/vercel/vercel-service-name.js";
 
 describe("resolveEveServicePrefixByRoot", () => {
   it("resolves stable and legacy services by application root", () => {

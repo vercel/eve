@@ -1,18 +1,18 @@
-import { toVercelRelativePath } from "#internal/vercel/build-command.js";
+import { toVercelRelativePath } from "#framework/adapters/vercel/build-command.js";
 import {
   compileEveVercelService,
   type EveVercelAgentTarget,
   type EveVercelBuildTarget,
-} from "#internal/vercel/eve-service-contribution.js";
+} from "#framework/adapters/vercel/eve-service-contribution.js";
 import {
   findConfiguredEveServiceEntry,
   insertEveServiceRequestPathRoute,
   insertEveServiceRoutes,
-} from "#internal/vercel/vercel-service-config-operations.js";
+} from "#framework/adapters/vercel/vercel-service-config-operations.js";
 import type {
   VercelRouteConfig,
   VercelServiceConfig,
-} from "#internal/vercel/vercel-services-config.js";
+} from "#framework/adapters/vercel/vercel-services-config.js";
 import { resolveInstalledEveVersion } from "#shared/resolve-eve-version.js";
 
 interface EveVercelServiceTarget {

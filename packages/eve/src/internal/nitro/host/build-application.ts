@@ -47,8 +47,8 @@ import type {
 import { findClosestVercelOutputDirectory } from "#shared/vercel-output-directory.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { resolveDiscoveryProject } from "#discover/project.js";
-import { resolveEveServicePrefixByRoot } from "#internal/vercel/vercel-service-config-operations.js";
-import { parseVercelServicesConfig } from "#internal/vercel/vercel-services-config.js";
+import { resolveEveServicePrefixByRoot } from "#framework/adapters/vercel/vercel-service-config-operations.js";
+import { parseVercelServicesConfig } from "#framework/adapters/vercel/vercel-services-config.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { isObject } from "#shared/guards.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";

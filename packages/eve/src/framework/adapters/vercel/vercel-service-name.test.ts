@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   assertValidVercelServiceName,
   isValidVercelServiceName,
-} from "#internal/vercel/vercel-service-name.js";
+} from "#framework/adapters/vercel/vercel-service-name.js";
 
 describe("Vercel service names", () => {
   it("accepts the Vercel Services naming grammar", () => {

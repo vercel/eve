@@ -12,16 +12,19 @@ import {
   EVE_PUBLIC_ROUTE_PREFIX_ENV,
   normalizePublicRoutePrefix,
 } from "#shared/public-route-prefix.js";
-import { quoteVercelShellArgument, toVercelRelativePath } from "#internal/vercel/build-command.js";
+import {
+  quoteVercelShellArgument,
+  toVercelRelativePath,
+} from "#framework/adapters/vercel/build-command.js";
 import {
   assertValidVercelServiceName,
   isValidVercelServiceName,
   MAX_VERCEL_SERVICE_NAME_LENGTH,
-} from "#internal/vercel/vercel-service-name.js";
+} from "#framework/adapters/vercel/vercel-service-name.js";
 import type {
   GeneratedVercelServiceConfig,
   VercelRouteConfig,
-} from "#internal/vercel/vercel-services-config.js";
+} from "#framework/adapters/vercel/vercel-services-config.js";
 
 const EVE_VERCEL_SERVICES_DIRECTORY = ".eve/vercel-services";
 

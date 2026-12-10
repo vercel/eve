@@ -222,6 +222,33 @@ describe("eve/nuxt module", () => {
     });
   });
 
+  it("keeps each workspace member prefix on a configured production origin", async () => {
+    vi.stubEnv("EVE_NUXT_PRODUCTION_ORIGIN", "https://agent.example.com/root");
+    vi.mocked(resolveEveAgents).mockResolvedValueOnce([
+      {
+        appRoot: "/app/agents/alpha",
+        name: "alpha",
+        publicRoutePrefix: "/eve/alpha",
+        workspaceMember: true,
+      },
+      {
+        appRoot: "/app/agents/beta",
+        name: "beta",
+        publicRoutePrefix: "/eve/beta",
+        workspaceMember: true,
+      },
+    ]);
+
+    await setupModule({ dev: false });
+
+    expect(extendRouteRules).toHaveBeenCalledWith("/eve/alpha/v1/**", {
+      proxy: "https://agent.example.com/eve/alpha/v1/**",
+    });
+    expect(extendRouteRules).toHaveBeenCalledWith("/eve/beta/v1/**", {
+      proxy: "https://agent.example.com/eve/beta/v1/**",
+    });
+  });
+
   it("proxies workspace agents with per-agent prefixes and production port offsets", async () => {
     vi.stubEnv("EVE_NUXT_PRODUCTION_PORT", "5100");
     vi.mocked(resolveEveAgents).mockResolvedValueOnce([
