@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createHash } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -6,17 +7,17 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
-import { basename, delimiter, join, resolve } from "node:path";
+import { basename, delimiter, join, relative, resolve } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 
 import { resolveSandboxImage } from "./resolve-sandbox-image.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const templatesDirectory = join(repoRoot, "apps", "templates");
-const temporaryDirectory = mkdtempSync(join(tmpdir(), "eve-template-compatibility-"));
 
 // Each template runs in its own copy under `temporaryDirectory` with its own
 // lockfile-resolved `node_modules`, so the checks share no mutable state: the
@@ -26,6 +27,27 @@ const temporaryDirectory = mkdtempSync(join(tmpdir(), "eve-template-compatibilit
 // once, bounded at one template per two CPUs (at least three) so an
 // install/build-heavy template cannot starve the others.
 const MAX_CONCURRENT_TEMPLATES = Math.max(3, Math.floor(availableParallelism() / 2));
+
+const VALID_MODES = new Set(["all", "lockfile", "tarball"]);
+const VALID_PHASES = new Set(["all", "agent", "web"]);
+
+// Heavyweight templates that each receive their own dedicated CI shard whenever
+// enough shards are configured so they never contend with other templates.
+const SOLO_SHARD_TEMPLATES = ["openinstinct", "personal-agent-template"];
+
+const USAGE = `Usage: node scripts/check-template-compatibility.mjs [options]
+
+Checks every template in apps/templates against its committed lockfile and/or
+the local eve package tarball.
+
+  --mode=<all|lockfile|tarball>  which phase to run (default: all)
+  --phase=<all|agent|web>        tarball sub-phase to run (default: all)
+  --template=<name>              run only the named template
+  --exclude=<a,b,...>            exclude comma-separated templates from selection
+  --shard=<i>/<n>                run only shard i of n (1 <= i <= n)
+  --dry-run                      print the selected templates and exit
+  --help, -h                     show this message
+`;
 
 // These values satisfy build-time validation without granting service access.
 // Runtime requests still require the deployment's real configuration.
@@ -74,9 +96,61 @@ const TEMPLATES_BY_EXPECTED_DURATION = [
   "eve-coding-agent-template", // ~4s
 ];
 
-const parseShard = (argv) => {
+const parseArgs = (argv) => {
+  let dryRun = false;
+  let help = false;
+  let mode = "all";
+  let phase = "all";
   let shard = null;
+  let skipUnchangedWebBuild = false;
+  let template = null;
+  const exclude = new Set();
   for (const arg of argv) {
+    if (arg === "--help" || arg === "-h") {
+      help = true;
+      continue;
+    }
+    if (arg === "--dry-run") {
+      dryRun = true;
+      continue;
+    }
+    if (arg === "--skip-unchanged-web-build") {
+      skipUnchangedWebBuild = true;
+      continue;
+    }
+    if (arg.startsWith("--mode=")) {
+      const value = arg.slice("--mode=".length);
+      if (!VALID_MODES.has(value)) {
+        throw new Error(
+          `Invalid --mode argument: ${arg}. Expected one of: ${[...VALID_MODES].join(", ")}.`,
+        );
+      }
+      mode = value;
+      continue;
+    }
+    if (arg.startsWith("--phase=")) {
+      const value = arg.slice("--phase=".length);
+      if (!VALID_PHASES.has(value)) {
+        throw new Error(
+          `Invalid --phase argument: ${arg}. Expected one of: ${[...VALID_PHASES].join(", ")}.`,
+        );
+      }
+      phase = value;
+      continue;
+    }
+    if (arg.startsWith("--template=")) {
+      const value = arg.slice("--template=".length).trim();
+      if (!value) throw new Error(`Invalid --template argument: ${arg}.`);
+      template = value;
+      continue;
+    }
+    if (arg.startsWith("--exclude=")) {
+      for (const entry of arg.slice("--exclude=".length).split(",")) {
+        const trimmed = entry.trim();
+        if (trimmed) exclude.add(trimmed);
+      }
+      continue;
+    }
     if (arg.startsWith("--shard=")) {
       const match = /^--shard=(\d+)\/(\d+)$/.exec(arg);
       if (!match) throw new Error(`Invalid --shard argument: ${arg}. Expected --shard=i/n.`);
@@ -90,14 +164,102 @@ const parseShard = (argv) => {
     }
     throw new Error(`Unknown argument: ${arg}`);
   }
-  return shard;
+  if (mode === "lockfile" && phase !== "all") {
+    throw new Error("--phase cannot be combined with --mode=lockfile.");
+  }
+  if (template !== null && shard !== null) {
+    throw new Error("--template cannot be combined with --shard.");
+  }
+  return { dryRun, exclude, help, mode, phase, shard, skipUnchangedWebBuild, template };
 };
 
-// Snake-draft (0..n-1, n-1..0, ...) balances heavy and light templates across
-// shards while guaranteeing every template in apps/templates is assigned to
-// exactly one shard.
+const resolveChangedFilesFromMain = () => {
+  const ref = process.env.VERCEL_GIT_COMMIT_REF ?? process.env.GITHUB_REF ?? "";
+  if (ref === "main" || ref === "refs/heads/main") return null;
+  const git = (args) =>
+    execFileSync("git", args, {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  const hasRef = (name) => {
+    try {
+      git(["rev-parse", "--verify", "--quiet", `${name}^{commit}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    let target = ["origin/main", "main"].find(hasRef);
+    if (!target) {
+      git(["fetch", "--no-tags", "--depth=64", "origin", "main"]);
+      if (hasRef("FETCH_HEAD")) target = "FETCH_HEAD";
+    }
+    if (!target) return null;
+    const head = git(["rev-parse", "HEAD"]);
+    const base = git(["merge-base", "HEAD", target]);
+    if (!base || base === head) return null;
+    const committed = git(["diff", "--name-only", base, "HEAD"]).split("\n").filter(Boolean);
+    const working = git(["diff", "--name-only", "HEAD"]).split("\n").filter(Boolean);
+    return [...new Set([...committed, ...working])];
+  } catch {
+    return null;
+  }
+};
+
+const WEB_BUNDLE_SENSITIVE_PREFIXES = [
+  "packages/eve/src/client/",
+  "packages/eve/src/vue/",
+  "packages/eve/src/react/",
+  "packages/eve/src/svelte/",
+  "packages/eve/src/solid/",
+  "packages/eve/src/framework/",
+  "packages/eve/src/public/",
+  "packages/eve/src/protocol/",
+  "packages/eve/src/shared/",
+  "packages/eve/src/backcompat/",
+  "packages/eve/src/tool-stubs/",
+];
+
+const NON_BUNDLE_SMOKE_SCRIPTS_BY_TEMPLATE = {
+  "personal-agent-template": ["test:markdown", "test:regression"],
+};
+
+const shouldSkipUnchangedWebBuild = (template) => {
+  const changed = resolveChangedFilesFromMain();
+  if (changed === null) return false;
+  const templatePrefix = `apps/templates/${template}/`;
+  return !changed.some(
+    (file) =>
+      file.startsWith(templatePrefix) ||
+      WEB_BUNDLE_SENSITIVE_PREFIXES.some((prefix) => file.startsWith(prefix)) ||
+      file === "packages/eve/package.json" ||
+      file === "scripts/check-template-compatibility.mjs",
+  );
+};
+
+// Assigns each solo-shard heavyweight template to its own dedicated shard when
+// enough shards exist, and snake-drafts (0..k-1, k-1..0, ...) the remaining
+// templates across the remaining shards so every template in apps/templates is
+// assigned to exactly one shard.
 const selectShard = (allTemplates, shard) => {
   if (!shard) return allTemplates;
+  const soloTemplates = SOLO_SHARD_TEMPLATES.filter((template) => allTemplates.includes(template));
+  if (shard.total > soloTemplates.length && soloTemplates.length > 0) {
+    if (shard.index <= soloTemplates.length) {
+      return [soloTemplates[shard.index - 1]];
+    }
+    const soloSet = new Set(soloTemplates);
+    const remainingTemplates = allTemplates.filter((template) => !soloSet.has(template));
+    const remainingTotal = shard.total - soloTemplates.length;
+    const remainingIndex = shard.index - soloTemplates.length;
+    return remainingTemplates.filter((_, i) => {
+      const cycle = Math.floor(i / remainingTotal);
+      const slot = cycle % 2 === 0 ? i % remainingTotal : remainingTotal - 1 - (i % remainingTotal);
+      return slot === remainingIndex - 1;
+    });
+  }
   return allTemplates.filter((_, i) => {
     const cycle = Math.floor(i / shard.total);
     const slot = cycle % 2 === 0 ? i % shard.total : shard.total - 1 - (i % shard.total);
@@ -143,6 +305,17 @@ const prefixLines = (template, stream) => {
   };
 };
 
+// Strip outer Turborepo remote-cache env vars so templates that invoke their own
+// nested `turbo` binary (such as openinstinct) do not stall trying to contact
+// the monorepo CI cache.
+const cleanTemplateEnv = (baseEnv = process.env) => {
+  const env = { ...baseEnv };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("TURBO_")) delete env[key];
+  }
+  return env;
+};
+
 const run = (template, command, args, options = {}) =>
   new Promise((resolvePromise, rejectPromise) => {
     process.stdout.write(`[${template}] $ ${command} ${args.join(" ")}\n`);
@@ -152,6 +325,7 @@ const run = (template, command, args, options = {}) =>
       cwd: repoRoot,
       stdio: ["ignore", "pipe", "pipe"],
       ...options,
+      env: cleanTemplateEnv(options.env ?? process.env),
     });
     const stdout = prefixLines(template, process.stdout);
     const stderr = prefixLines(template, process.stderr);
@@ -189,6 +363,98 @@ const runPnpmInstall = async (template, args, options) => {
   }
 };
 
+const newestMtimeMs = (targetPath) => {
+  if (!existsSync(targetPath)) return 0;
+  const stats = statSync(targetPath);
+  if (!stats.isDirectory()) return stats.mtimeMs;
+  let newest = stats.mtimeMs;
+  for (const entry of readdirSync(targetPath, { withFileTypes: true })) {
+    const entryMtime = newestMtimeMs(join(targetPath, entry.name));
+    if (entryMtime > newest) newest = entryMtime;
+  }
+  return newest;
+};
+
+const computeTarballStamp = (packageDirectory) => {
+  const hash = createHash("sha256");
+  const addFile = (relativePath) => {
+    hash.update(relativePath);
+    hash.update("\0");
+    hash.update(readFileSync(join(packageDirectory, relativePath)));
+    hash.update("\0");
+  };
+  addFile("package.json");
+  addFile(".package/package.json");
+  for (const dir of ["bin", "dist"]) {
+    const entries = readdirSync(join(packageDirectory, dir), {
+      recursive: true,
+      withFileTypes: true,
+    })
+      .filter((entry) => entry.isFile())
+      .map((entry) =>
+        relative(packageDirectory, join(entry.parentPath, entry.name)).replaceAll("\\", "/"),
+      )
+      .sort();
+    for (const file of entries) addFile(file);
+  }
+  return hash.digest("hex");
+};
+
+const isPrepackedTarballFresh = (tarballPath, packageDirectory) => {
+  if (!existsSync(tarballPath) || statSync(tarballPath).size === 0) return false;
+  const distDirectory = join(packageDirectory, "dist");
+  if (!existsSync(distDirectory)) return false;
+  const stampPath = join(packageDirectory, ".package", ".eve-tarball-stamp");
+  if (existsSync(stampPath)) {
+    try {
+      return readFileSync(stampPath, "utf8").trim() === computeTarballStamp(packageDirectory);
+    } catch {
+      return false;
+    }
+  }
+  const tarballMtime = statSync(tarballPath).mtimeMs;
+  const latestPackageMtime = Math.max(
+    newestMtimeMs(join(packageDirectory, "package.json")),
+    newestMtimeMs(join(packageDirectory, "bin")),
+    newestMtimeMs(distDirectory),
+  );
+  return latestPackageMtime > 0 && tarballMtime >= latestPackageMtime;
+};
+
+const resolveEveTarball = async (packageDirectory, packedDirectory) => {
+  const prepacked = join(packageDirectory, ".package", "eve.tgz");
+  if (isPrepackedTarballFresh(prepacked, packageDirectory)) {
+    process.stdout.write(`[eve] Reusing pre-packed tarball ${prepacked}\n`);
+    return { tarball: prepacked, tarballName: basename(prepacked) };
+  }
+  await run("eve", "pnpm", [
+    "--dir",
+    packageDirectory,
+    "pack",
+    "--pack-destination",
+    packedDirectory,
+  ]);
+  const tarballs = readdirSync(packedDirectory).filter((file) => file.endsWith(".tgz"));
+  if (tarballs.length !== 1) {
+    throw new Error(
+      `Expected one eve tarball in ${packedDirectory}, found ${tarballs.join(", ") || "none"}`,
+    );
+  }
+  return { tarball: join(packedDirectory, tarballs[0]), tarballName: tarballs[0] };
+};
+
+const scriptRunsEveBuild = (scripts, scriptName, seen = new Set()) => {
+  if (!scripts || seen.has(scriptName)) return false;
+  seen.add(scriptName);
+  const command = scripts[scriptName];
+  if (typeof command !== "string") return false;
+  if (/\beve\s+build\b/.test(command)) return true;
+  for (const match of command.matchAll(/\bpnpm\s+(?:run\s+)?([a-zA-Z0-9:_-]+)/g)) {
+    if (scriptRunsEveBuild(scripts, match[1], seen)) return true;
+  }
+  return false;
+};
+
 /**
  * Deploy with Vercel clones a template from main and installs its committed lockfile, so the
  * template must typecheck with the published eve release that lockfile pins, not only with the
@@ -200,13 +466,14 @@ const checkCommittedLockfile = async (template, destination) => {
 };
 
 /**
- * Builds each authored `vercel.ts` service the way Vercel does: from the service root, where a
- * root-only pnpm install puts no framework binary on PATH. The template's own `pnpm build` runs
- * from the project root and cannot catch a service that only builds there. Returns how many
- * services it built.
+ * Inspects authored `vercel.ts` services and returns independent runners for
+ * Python services and web services so the caller can overlap them with `eve build`
+ * and `typecheck` without racing on `.next` or `.nuxt`.
  */
-const checkVercelServices = async (template, destination) => {
-  if (!existsSync(join(destination, "vercel.ts"))) return 0;
+const loadVercelServiceRunners = (template, destination) => {
+  if (!existsSync(join(destination, "vercel.ts"))) {
+    return { python: [], web: [] };
+  }
   const services = JSON.parse(
     execFileSync(
       process.execPath,
@@ -222,7 +489,8 @@ const checkVercelServices = async (template, destination) => {
     .filter((entry) => !entry.includes("node_modules"))
     .join(delimiter);
 
-  let built = 0;
+  const python = [];
+  const web = [];
   for (const [name, service] of Object.entries(services)) {
     // withEve generates and owns the agent services.
     if (service.framework === "eve") continue;
@@ -240,26 +508,27 @@ const checkVercelServices = async (template, destination) => {
       if (!/^[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*:[a-zA-Z_]\w*$/.test(service.entrypoint)) {
         throw new Error(`${label} must use a Python module:attribute ASGI entrypoint.`);
       }
-      await run(template, "uv", ["sync", "--frozen", "--all-groups"], { cwd: serviceRoot });
-      await run(template, "uv", ["run", "--no-sync", "ruff", "check", "."], { cwd: serviceRoot });
-      await run(template, "uv", ["run", "--no-sync", "ruff", "format", "--check", "."], {
-        cwd: serviceRoot,
+      python.push(async () => {
+        await run(template, "uv", ["sync", "--frozen", "--all-groups"], { cwd: serviceRoot });
+        await run(template, "uv", ["run", "--no-sync", "ruff", "check", "."], { cwd: serviceRoot });
+        await run(template, "uv", ["run", "--no-sync", "ruff", "format", "--check", "."], {
+          cwd: serviceRoot,
+        });
+        await run(template, "uv", ["run", "--no-sync", "pytest"], { cwd: serviceRoot });
+        await run(
+          template,
+          "uv",
+          [
+            "run",
+            "--no-sync",
+            "python",
+            "-c",
+            "import importlib, sys; module, name = sys.argv[1].split(':'); app = getattr(importlib.import_module(module), name); assert callable(app), 'ASGI entrypoint must be callable'",
+            service.entrypoint,
+          ],
+          { cwd: serviceRoot },
+        );
       });
-      await run(template, "uv", ["run", "--no-sync", "pytest"], { cwd: serviceRoot });
-      await run(
-        template,
-        "uv",
-        [
-          "run",
-          "--no-sync",
-          "python",
-          "-c",
-          "import importlib, sys; module, name = sys.argv[1].split(':'); app = getattr(importlib.import_module(module), name); assert callable(app), 'ASGI entrypoint must be callable'",
-          service.entrypoint,
-        ],
-        { cwd: serviceRoot },
-      );
-      built++;
       continue;
     }
     if (!VERCEL_WEB_FRAMEWORKS.has(service.framework)) {
@@ -273,19 +542,18 @@ const checkVercelServices = async (template, destination) => {
         `${label} has no package.json in ${service.root}, so Vercel cannot find the framework binary. Set buildCommand to run it from the root node_modules.`,
       );
     }
-    process.stdout.write(`[${template}] $ (cd ${service.root} && ${service.buildCommand})\n`);
-    await run(template, "sh", ["-c", service.buildCommand], {
-      cwd: serviceRoot,
-      env: { ...process.env, PATH: path },
+    web.push(async () => {
+      process.stdout.write(`[${template}] $ (cd ${service.root} && ${service.buildCommand})\n`);
+      await run(template, "sh", ["-c", service.buildCommand], {
+        cwd: serviceRoot,
+        env: { ...process.env, PATH: path },
+      });
     });
-    built++;
   }
-  return built;
+  return { python, web };
 };
 
-const checkTemplate = async (template, tarball, tarballName) => {
-  const source = join(templatesDirectory, template);
-  const destination = join(temporaryDirectory, template);
+const copyTemplateSource = (source, destination) => {
   cpSync(source, destination, {
     filter: (path) =>
       ![
@@ -302,6 +570,15 @@ const checkTemplate = async (template, tarball, tarballName) => {
       ].includes(basename(path)),
     recursive: true,
   });
+};
+
+const checkTemplate = async (
+  template,
+  destination,
+  { mode, phase, skipUnchangedWebBuild, tarball, tarballName },
+) => {
+  const source = join(templatesDirectory, template);
+  copyTemplateSource(source, destination);
 
   const manifestPath = join(destination, "package.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -309,15 +586,18 @@ const checkTemplate = async (template, tarball, tarballName) => {
     throw new Error(`Template "${template}" does not declare eve in dependencies`);
   }
 
-  process.stdout.write(`\n[${template}] Checking ${template} with its committed lockfile\n`);
-  await checkCommittedLockfile(template, destination);
+  if (mode === "all" || mode === "lockfile") {
+    process.stdout.write(`\n[${template}] Checking ${template} with its committed lockfile\n`);
+    await checkCommittedLockfile(template, destination);
+    if (mode === "lockfile") return;
+  }
 
   manifest.dependencies.eve = `file:${tarball}`;
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
-  process.stdout.write(`\n[${template}] Checking ${template} against ${tarballName}\n`);
-  await runPnpmInstall(template, ["install", "--no-frozen-lockfile"], { cwd: destination });
-  await run(template, "pnpm", ["typecheck"], { cwd: destination });
+  process.stdout.write(
+    `\n[${template}] Checking ${template} against ${tarballName}${phase === "all" ? "" : ` (phase=${phase})`}\n`,
+  );
   // Preparing a Vercel Sandbox snapshot needs Vercel credentials, which this
   // check does not have. Such templates skip the prewarm.
   const agentDirectory = join(destination, "agent");
@@ -330,29 +610,146 @@ const checkTemplate = async (template, tarball, tarballName) => {
     cwd: destination,
     env: { ...process.env, ...BUILD_ENV_BY_TEMPLATE[template] },
   };
-  await run(
-    template,
-    "pnpm",
-    ["exec", "eve", "build", ...(vercelSandbox ? ["--skip-sandbox-prewarm"] : [])],
-    buildOptions,
-  );
-  // A template's `pnpm build` is `eve build` plus, at most, its web app, which
-  // the service builds just produced the way Vercel does. Run it only when
-  // neither covers it, so no template builds its agent or web app twice.
-  const builtServices = await checkVercelServices(template, destination);
   const build = manifest.scripts?.build;
-  if (!vercelSandbox && build && build !== "eve build" && builtServices === 0) {
-    await run(template, "pnpm", ["build"], buildOptions);
+  const hasVercelTs = existsSync(join(destination, "vercel.ts"));
+  const buildCoversEve =
+    !vercelSandbox &&
+    !hasVercelTs &&
+    build &&
+    build !== "eve build" &&
+    scriptRunsEveBuild(manifest.scripts, "build");
+  const eveBuildArgs = [
+    "exec",
+    "eve",
+    "build",
+    ...(vercelSandbox ? ["--skip-sandbox-prewarm"] : []),
+  ];
+
+  if (phase === "agent") {
+    await runPnpmInstall(template, ["install", "--no-frozen-lockfile"], { cwd: destination });
+    await Promise.all([
+      run(template, "pnpm", ["typecheck"], { cwd: destination }),
+      run(template, "pnpm", eveBuildArgs, buildOptions),
+    ]);
+    return;
   }
+
+  if (phase === "web") {
+    await runPnpmInstall(template, ["install", "--no-frozen-lockfile"], { cwd: destination });
+    const skipWebBundle = skipUnchangedWebBuild && shouldSkipUnchangedWebBuild(template);
+    if (skipWebBundle) {
+      process.stdout.write(
+        `[${template}] Skipping web production bundle (template, client/framework SDK, protocol/shared, and public exports unchanged; agent build, typecheck, and non-bundle tests still run)\n`,
+      );
+      if (hasVercelTs) {
+        const services = loadVercelServiceRunners(template, destination);
+        await Promise.all(services.python.map((fn) => fn()));
+      }
+      const nonBundleScripts = NON_BUNDLE_SMOKE_SCRIPTS_BY_TEMPLATE[template];
+      if (nonBundleScripts !== undefined) {
+        for (const scriptName of nonBundleScripts) {
+          if (manifest.scripts?.[scriptName]) {
+            await run(template, "pnpm", ["run", scriptName], { cwd: destination });
+          }
+        }
+      } else if (manifest.scripts?.["test:smoke"]) {
+        await run(template, "pnpm", ["test:smoke"], { cwd: destination });
+      }
+      return;
+    }
+    if (hasVercelTs) {
+      const services = loadVercelServiceRunners(template, destination);
+      await Promise.all([
+        ...services.python.map((fn) => fn()),
+        (async () => {
+          for (const fn of services.web) await fn();
+        })(),
+      ]);
+    } else if (!vercelSandbox && build && build !== "eve build") {
+      await run(template, "pnpm", ["build"], buildOptions);
+    }
+    if (manifest.scripts?.["test:smoke"]) {
+      await run(template, "pnpm", ["test:smoke"], { cwd: destination });
+    }
+    return;
+  }
+
+  if (buildCoversEve) {
+    // Run `typecheck` in a sibling directory concurrently with `pnpm build` +
+    // `test:smoke` so `next typegen`/`tsc` never races with `next build` on `.next`.
+    const typecheckDestination = `${destination}-typecheck`;
+    copyTemplateSource(source, typecheckDestination);
+    writeFileSync(
+      join(typecheckDestination, "package.json"),
+      `${JSON.stringify(manifest, null, 2)}\n`,
+    );
+    await Promise.all([
+      (async () => {
+        await runPnpmInstall(template, ["install", "--no-frozen-lockfile"], {
+          cwd: typecheckDestination,
+        });
+        await run(template, "pnpm", ["typecheck"], { cwd: typecheckDestination });
+      })(),
+      (async () => {
+        await runPnpmInstall(template, ["install", "--no-frozen-lockfile"], { cwd: destination });
+        await run(template, "pnpm", ["build"], buildOptions);
+        if (manifest.scripts?.["test:smoke"]) {
+          await run(template, "pnpm", ["test:smoke"], { cwd: destination });
+        }
+      })(),
+    ]);
+    return;
+  }
+
+  await runPnpmInstall(template, ["install", "--no-frozen-lockfile"], { cwd: destination });
+
+  if (hasVercelTs) {
+    const services = loadVercelServiceRunners(template, destination);
+    const builtServices = services.python.length + services.web.length;
+    // `eve build` (root `.eve`/`.output`) and Python services (`apps/api`) are
+    // disjoint from `typecheck` -> web service builds (`apps/web`).
+    await Promise.all([
+      run(template, "pnpm", eveBuildArgs, buildOptions),
+      ...services.python.map((fn) => fn()),
+      (async () => {
+        await run(template, "pnpm", ["typecheck"], { cwd: destination });
+        for (const fn of services.web) await fn();
+      })(),
+    ]);
+    if (!vercelSandbox && build && build !== "eve build" && builtServices === 0) {
+      await run(template, "pnpm", ["build"], buildOptions);
+    }
+  } else {
+    await Promise.all([
+      run(template, "pnpm", ["typecheck"], { cwd: destination }),
+      run(template, "pnpm", eveBuildArgs, buildOptions),
+    ]);
+    if (!vercelSandbox && build && build !== "eve build") {
+      await run(template, "pnpm", ["build"], buildOptions);
+    }
+  }
+
   if (manifest.scripts?.["test:smoke"]) {
     await run(template, "pnpm", ["test:smoke"], { cwd: destination });
   }
 };
 
-// Templates without Vercel Sandbox build their sandbox template from eve's
-// pinned image, so resolve it first.
+let temporaryDirectory = null;
 try {
-  const shard = parseShard(process.argv.slice(2));
+  const {
+    dryRun,
+    exclude,
+    help,
+    mode,
+    phase,
+    shard,
+    skipUnchangedWebBuild,
+    template: onlyTemplate,
+  } = parseArgs(process.argv.slice(2));
+  if (help) {
+    process.stdout.write(USAGE);
+    process.exit(0);
+  }
   const allTemplates = readdirSync(templatesDirectory, { withFileTypes: true })
     .filter(
       (entry) =>
@@ -361,35 +758,43 @@ try {
     .map((entry) => entry.name)
     .sort(compareByExpectedDuration);
   if (allTemplates.length === 0) throw new Error(`No templates found in ${templatesDirectory}`);
-  const templates = selectShard(allTemplates, shard);
+  if (onlyTemplate !== null && !allTemplates.includes(onlyTemplate)) {
+    throw new Error(`Unknown template "${onlyTemplate}". Available: ${allTemplates.join(", ")}`);
+  }
+  const candidateTemplates =
+    onlyTemplate !== null ? [onlyTemplate] : allTemplates.filter((name) => !exclude.has(name));
+  const templates = selectShard(candidateTemplates, shard);
+  const phaseLabel = phase === "all" ? "" : ` phase=${phase}`;
   if (shard) {
     process.stdout.write(
-      `[templates] shard ${shard.index}/${shard.total} (${templates.length} of ${allTemplates.length}): ${templates.join(", ")}\n`,
+      `[templates] mode=${mode}${phaseLabel} shard ${shard.index}/${shard.total} (${templates.length} of ${candidateTemplates.length}): ${templates.join(", ")}\n`,
     );
+  } else if (onlyTemplate !== null || dryRun) {
+    process.stdout.write(
+      `[templates] mode=${mode}${phaseLabel} (${templates.length} templates): ${templates.join(", ")}\n`,
+    );
+  }
+  if (dryRun) {
+    process.exit(0);
   }
   if (templates.length === 0) {
     process.stdout.write(
       `[templates] shard ${shard.index}/${shard.total} has no templates; done.\n`,
     );
   } else {
-    resolveSandboxImage();
-    const packageDirectory = join(repoRoot, "packages", "eve");
-    const packedDirectory = join(temporaryDirectory, "packed");
-    await run("eve", "pnpm", [
-      "--dir",
-      packageDirectory,
-      "pack",
-      "--pack-destination",
-      packedDirectory,
-    ]);
-
-    const tarballs = readdirSync(packedDirectory).filter((file) => file.endsWith(".tgz"));
-    if (tarballs.length !== 1) {
-      throw new Error(
-        `Expected one eve tarball in ${packedDirectory}, found ${tarballs.join(", ") || "none"}`,
-      );
+    temporaryDirectory = mkdtempSync(join(tmpdir(), "eve-template-compatibility-"));
+    let tarball = null;
+    let tarballName = null;
+    if (mode !== "lockfile") {
+      // Templates without Vercel Sandbox build their sandbox template from eve's
+      // pinned image, so resolve it first unless this run only builds web services.
+      if (phase !== "web") {
+        resolveSandboxImage();
+      }
+      const packageDirectory = join(repoRoot, "packages", "eve");
+      const packedDirectory = join(temporaryDirectory, "packed");
+      ({ tarball, tarballName } = await resolveEveTarball(packageDirectory, packedDirectory));
     }
-    const tarball = join(packedDirectory, tarballs[0]);
 
     // Every template runs even when one fails, so a single run reports every
     // broken template instead of stopping at the first.
@@ -400,7 +805,13 @@ try {
         const template = templates[nextIndex++];
         const startedAt = Date.now();
         try {
-          await checkTemplate(template, tarball, tarballs[0]);
+          await checkTemplate(template, join(temporaryDirectory, template), {
+            mode,
+            phase,
+            skipUnchangedWebBuild,
+            tarball,
+            tarballName,
+          });
           process.stdout.write(
             `\n[${template}] PASSED in ${((Date.now() - startedAt) / 1000).toFixed(1)}s\n`,
           );
@@ -424,5 +835,7 @@ try {
     }
   }
 } finally {
-  rmSync(temporaryDirectory, { force: true, recursive: true });
+  if (temporaryDirectory !== null) {
+    rmSync(temporaryDirectory, { force: true, recursive: true });
+  }
 }

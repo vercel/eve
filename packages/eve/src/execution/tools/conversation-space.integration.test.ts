@@ -5,14 +5,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannelOperations } from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
-import { slackChannel } from "#public/channels/slack/slackChannel.js";
+import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { slackChannel } from "#channels/slack/slackChannel.js";
 import { defineTool } from "#public/tools/index.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
-import type { ConversationContext } from "#shared/conversation-context.js";
+import type { ConversationContext } from "#context/conversation-context.js";
 import type { ToolContext } from "#tools/definition.js";
 
 afterEach(() => {

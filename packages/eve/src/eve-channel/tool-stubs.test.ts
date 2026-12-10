@@ -4,11 +4,11 @@ import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/s
 import { eveChannel } from "#eve-channel/index.js";
 import type { EveChannelConfig } from "#eve-channel/types.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
-import { withAuthChallenges } from "#public/channels/auth.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
-import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
+import { withAuthChallenges } from "#channels/auth.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { attachRouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 const storage = vi.hoisted(() => ({
   exists: vi.fn<() => Promise<boolean>>(),
@@ -16,12 +16,12 @@ const storage = vi.hoisted(() => ({
   matched: vi.fn<() => Promise<readonly string[]>>(),
 }));
 
-vi.mock("#execution/tool-stubs/steps.js", () => ({
+vi.mock("#hosts/workflow/tool-stubs/steps.js", () => ({
   readStubFailure: storage.failure,
   readMatchedStubRules: storage.matched,
 }));
-vi.mock("#internal/workflow/runtime.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#internal/workflow/runtime.js")>()),
+vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#hosts/workflow/runtime/runtime.js")>()),
   getWorld: async () => ({
     runs: {
       get: async (sessionId: string) => {

@@ -1,4 +1,4 @@
-import type { TaskCancelResult, TaskWaitResult } from "#execution/tasks/calls.js";
+import type { TaskCancelResult, TaskWaitResult } from "#protocol/task-calls.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { formatDuration } from "#shared/format-duration.js";

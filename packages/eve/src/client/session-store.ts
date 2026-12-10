@@ -7,7 +7,7 @@ import type {
   SessionStoreSnapshot,
 } from "#client/session-store-state.js";
 import { StreamDelivery, type Delivery } from "#client/delivery.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type {
   SessionEventStream,
   SessionEventStreamOptions,
@@ -25,7 +25,8 @@ import {
   assertExclusiveTurnInput,
   isAbortError,
 } from "#client/session-store-helpers.js";
-import { activeTurn, idle } from "#protocol/session-projection/selectors.js";
+import { activeTurn } from "#protocol/session-projection/selectors.js";
+import { idle } from "#protocol/session-projection/ui-selectors.js";
 import { recordedFailure, SessionFailedError } from "#client/recorded-failure-error.js";
 import type { DeliveryReceipt } from "#protocol/delivery.js";
 import { toError } from "#shared/errors.js";

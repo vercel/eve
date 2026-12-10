@@ -74,7 +74,7 @@ export {
   type SlackConnectorCandidate,
   type SlackConnectorSelection,
 } from "./slackbot.js";
-export { runRemoteAuthFlow } from "../cli/dev/tui/remote-auth.js";
+export { runRemoteAuthFlow } from "#setup/remote-auth/remote-auth.js";
 export {
   inspectVerifiedRemoteAgent,
   type InspectVerifiedRemoteAgentDeps,

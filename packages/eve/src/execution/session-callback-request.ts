@@ -8,7 +8,7 @@ import {
   UnsafeDestinationError,
 } from "#execution/public-destination.js";
 import { isLocalDevelopmentServer } from "#internal/application/dev-environment.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { isObject } from "#shared/guards.js";
 
 const log = createLogger("execution.session-callback");

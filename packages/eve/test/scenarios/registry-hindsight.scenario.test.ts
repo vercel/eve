@@ -4,13 +4,11 @@ import { fileURLToPath } from "node:url";
 
 import { describe, it } from "vitest";
 
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
-import { runPnpmCommand } from "../../src/internal/testing/run-pnpm-command.js";
+import { materializeScenarioApp } from "../../src/testing/scenario-app.js";
+import { runPnpmCommand } from "../../src/testing/run-pnpm-command.js";
 
 const REGISTRY_ROOT = fileURLToPath(new URL("../../../../apps/docs/", import.meta.url));
 const ITEMS = ["memory/hindsight", "memory/memanto", "memory/arcana", "memory/supermemory"];
-
-const scenarioApp = useScenarioApp();
 
 interface RegistryItem {
   readonly name: string;
@@ -26,7 +24,7 @@ function dependencyEntry(specifier: string): [string, string] {
 }
 
 describe("registry memory providers", () => {
-  it.each(ITEMS)(
+  it.concurrent.each(ITEMS)(
     "builds the agent installed by %s",
     async (itemName) => {
       const registry = JSON.parse(await readFile(join(REGISTRY_ROOT, "registry.json"), "utf8")) as {
@@ -44,27 +42,30 @@ describe("registry memory providers", () => {
         files[file.target] = await readFile(join(REGISTRY_ROOT, file.path), "utf8");
       }
 
-      const app = await scenarioApp({
+      const app = await materializeScenarioApp({
         dependencies: Object.fromEntries((item.dependencies ?? []).map(dependencyEntry)),
         files,
         installDependencies: true,
         name: `registry-${itemName.slice("memory/".length)}`,
       });
-
-      await runPnpmCommand({
-        args: ["exec", "eve", "build", "--skip-sandbox-prewarm"],
-        cwd: app.appRoot,
-        env: {
-          ...process.env,
-          HINDSIGHT_API_KEY: "placeholder",
-          HINDSIGHT_API_URL: "http://127.0.0.1:8888",
-          MOORCHEH_API_KEY: "placeholder",
-          MEMANTO_BASE_URL: "http://127.0.0.1:8888",
-          ARCANA_API_KEY: "placeholder",
-          ARCANA_WORKSPACE: "test-workspace",
-          SUPERMEMORY_API_KEY: "placeholder",
-        },
-      });
+      try {
+        await runPnpmCommand({
+          args: ["exec", "eve", "build", "--skip-sandbox-prewarm"],
+          cwd: app.appRoot,
+          env: {
+            ...process.env,
+            HINDSIGHT_API_KEY: "placeholder",
+            HINDSIGHT_API_URL: "http://127.0.0.1:8888",
+            MOORCHEH_API_KEY: "placeholder",
+            MEMANTO_BASE_URL: "http://127.0.0.1:8888",
+            ARCANA_API_KEY: "placeholder",
+            ARCANA_WORKSPACE: "test-workspace",
+            SUPERMEMORY_API_KEY: "placeholder",
+          },
+        });
+      } finally {
+        await app.cleanup();
+      }
     },
     300_000,
   );

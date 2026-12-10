@@ -5,9 +5,9 @@ import {
   normalizeInstructionsDefinition,
 } from "#internal/authored-definition/core.js";
 import { isObject } from "#shared/guards.js";
-import { defineSchedule, type ScheduleDefinition } from "#public/definitions/schedule.js";
-import { defineSkill, type SkillDefinition } from "#public/definitions/skill.js";
-import type { InstructionsDefinition } from "#public/definitions/instructions.js";
+import { defineSchedule, type ScheduleDefinition } from "#definitions/authoring/schedule.js";
+import { defineSkill, type SkillDefinition } from "#definitions/authoring/skill.js";
+import type { InstructionsDefinition } from "#definitions/authoring/instructions.js";
 
 interface ParsedMarkdownDocument {
   hasFrontmatter: boolean;

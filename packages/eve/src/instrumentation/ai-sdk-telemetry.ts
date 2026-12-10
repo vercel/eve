@@ -1,7 +1,7 @@
 import { OpenTelemetry } from "#compiled/@ai-sdk/otel/index.js";
 import { registerTelemetry, type Telemetry } from "ai";
 import type { InstrumentationHooks } from "#instrumentation/lifecycle.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 
 interface ContentCapture {
   readonly recordInputs: boolean;

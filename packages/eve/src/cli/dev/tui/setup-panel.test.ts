@@ -9,7 +9,7 @@ import {
   renderTextQuestion,
 } from "./setup-panel.js";
 import { renderFlowDrawer, renderTransientDrawer } from "./flow-drawer.js";
-import { stripAnsi } from "#cli/ui/terminal-text.js";
+import { stripAnsi } from "#setup/cli/terminal-text.js";
 import { createTheme } from "./theme.js";
 
 const theme = createTheme({ color: false, unicode: true });

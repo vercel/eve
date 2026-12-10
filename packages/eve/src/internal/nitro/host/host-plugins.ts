@@ -15,20 +15,20 @@ import {
 } from "#internal/bundler/extension-mount-plugin.js";
 import { createExtensionScopePlugin } from "#internal/bundler/extension-scope-plugin.js";
 import { createPseudoPackagePlugin } from "#internal/bundler/pseudo-packages.js";
-import type { CompiledExtensionMount } from "#compiler/manifest.js";
+import type { ExtensionMountMetadata } from "#compiler/host-metadata.js";
 import { escapeRegex, exactRegex, pathsRegex } from "#internal/bundler/filters.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
 import { workflowHandlerPath } from "#internal/nitro/host/host-routes.js";
-import type { WorkflowArtifacts } from "#internal/workflow-bundle/builder.js";
+import type { WorkflowArtifacts } from "#hosts/workflow/build.js";
 import type { NitroBuildPlugin } from "nitro/types";
-import { applyWorkflowTransform } from "#internal/workflow-bundle/workflow-builders.js";
+import { applyWorkflowTransform } from "#hosts/workflow/transform.js";
 
 export interface HostPluginsInput {
   readonly appRoot: string;
   readonly authoredPackageRoot: string;
   readonly externals: ExternalsPolicy;
-  readonly extensionMounts: readonly CompiledExtensionMount[];
+  readonly extensionMounts: readonly ExtensionMountMetadata[];
   readonly extensionOverridePaths: ReadonlyMap<string, string>;
   readonly instrumentationEntryPlugin?: NitroBuildPlugin;
   readonly instrumentationSourcePaths?: readonly string[];
@@ -53,7 +53,11 @@ export function createHostPlugins(input: HostPluginsInput): NitroBuildPlugin[] {
     ]),
     input.instrumentationEntryPlugin ?? null,
     createPseudoPackagePlugin(),
-    createHostedGraphPlugin({ appRoot: input.appRoot, externals: input.externals }),
+    createHostedGraphPlugin({
+      appRoot: input.appRoot,
+      authoredPackageRoot: input.authoredPackageRoot,
+      externals: input.externals,
+    }),
     createExtensionMountPlugin(input.extensionMounts, input.extensionOverridePaths, {
       bindHandles: true,
     }),
@@ -248,7 +252,7 @@ function createSideEffectModulesPlugin(
 function createStepTransformPlugin(
   rootDir: string,
   stepTargets: readonly string[],
-  extensionMounts: readonly CompiledExtensionMount[],
+  extensionMounts: readonly ExtensionMountMetadata[],
 ) {
   const { idFilter, match } = createModulePathMatcher(rootDir, stepTargets);
   return {

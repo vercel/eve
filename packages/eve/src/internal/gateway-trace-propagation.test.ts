@@ -18,7 +18,7 @@ import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withGatewayTraceContext } from "#execution/model-port/call/model.js";
 import { resolveModelProfile } from "#execution/model-port/model-profile.js";
-import { createGatewayTraceContextHeaders } from "#tracing/eve/gateway.js";
+import { createGatewayTraceContextHeaders } from "#instrumentation/tracing/eve/gateway.js";
 
 const TRACE_ID = "1".repeat(32);
 

@@ -235,46 +235,23 @@ test("missing/repeated continuations, fake source confidence and provider errors
   assert.equal(sourceCursor({ otel: 10001, workflow: 0 }), undefined);
   assert.equal(sourceCursor({ otel: 0, workflow: 0, otelCursor: "unbound" }), undefined);
 });
-test("the configured app schedule and authenticated owner private sessions authorize a root cycle", async () => {
+test("only a root session calling the cycle tool can start a cycle", async () => {
+  const owner = { authenticator: "basic", principalType: "user", principalId: "owner" };
   const ctx: any = {
     toolName: "self-improvement__cycle",
-    session: {
-      id: "fixture",
-      auth: { current: { authenticator: "app", principalType: "runtime", principalId: "eve:app" } },
-      schedule: { definition: "self-improvement__daily" },
-    },
+    session: { id: "fixture", auth: { current: owner, initiator: owner } },
+    conversation: { space: { type: "direct", visibility: "private" } },
   };
-  assert.deepEqual(await authorizeCycle(ctx), {
-    prefix: "self-improvement__",
-    trigger: "schedule",
-  });
-  await assert.rejects(
-    authorizeCycle({
-      ...ctx,
-      session: {
-        ...ctx.session,
-        auth: {
-          current: {
-            authenticator: "basic",
-            principalType: "user",
-            principalId: "eve:app",
-            attributes: { schedule: true },
-          },
-        },
-      },
-    }),
-  );
-  await assert.rejects(
-    authorizeCycle({
-      ...ctx,
-      session: { ...ctx.session, schedule: { definition: "personal_task" } },
-    }),
-  );
   await assert.rejects(
     authorizeCycle({ ...ctx, session: { ...ctx.session, parent: { rootSessionId: "other" } } }),
+    /a caller the host authorizes/,
+  );
+  await assert.rejects(
+    authorizeCycle({ ...ctx, toolName: "self-improvement__status" }),
+    /a caller the host authorizes/,
   );
 });
-test("without an owner or authorize callback only the app schedule can start a cycle, and windows stay within retention", async () => {
+test("without an owner or authorize callback nobody can start a cycle, and windows stay within retention", async () => {
   const c = config({ owner: undefined });
   const person = { authenticator: "basic", principalId: "owner", principalType: "user" };
   assert.equal(owned(c, person), false);

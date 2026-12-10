@@ -1,5 +1,4 @@
-import { contextStorage } from "#context/container.js";
-import { SteeredByKey } from "#context/keys.js";
+import { isTurnSteered } from "#context/turn-authority.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ToolAuthOptions, ToolAuthProvider } from "#tools/definition.js";
 import type { AuthorizationDefinition, TokenResult } from "#shared/connection-types.js";
@@ -12,9 +11,9 @@ import {
   createAuthorizationExecution,
   resolveScopedToken,
   type ScopedAuthorization,
-} from "#runtime/connections/scoped-authorization.js";
-import { hasPendingAuthorizationResult } from "#harness/authorization.js";
-import { holdCallerIdentity, withModelCall } from "#runtime/connections/identity-hold.js";
+} from "#connections/runtime/scoped-authorization.js";
+import { hasPendingAuthorizationResult } from "#execution/hitl/authorization-attempts.js";
+import { holdCallerIdentity, withModelCall } from "#connections/runtime/identity-hold.js";
 
 export function createAuthorizationContext(input: {
   readonly scope: string;
@@ -68,10 +67,7 @@ export function createPrewarmTokenResolver(input: { readonly scope: string }) {
       scope: input.scope,
     });
     if (hasPendingAuthorizationResult(scoped.scope, scoped.instanceId)) return;
-    if (
-      scoped.authorization.principalType === "user" &&
-      (contextStorage.getStore()?.get(SteeredByKey) ?? []).length > 0
-    ) {
+    if (scoped.authorization.principalType === "user" && isTurnSteered()) {
       return;
     }
     await withModelCall(() => resolveScopedToken(scoped));

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { MockScreen } from "#cli/dev/tui/test/mock-terminal.js";
-import { visibleLength } from "#cli/ui/terminal-text.js";
+import { MockScreen } from "#testing/tui/mock-terminal.js";
+import { visibleLength } from "#setup/cli/terminal-text.js";
 
 import { startCliLiveRow } from "./live-row.js";
 

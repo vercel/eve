@@ -1,0 +1,12 @@
+export { DISCORD_ROUTE_PORTABILITY_DESCRIPTOR } from "#testing/scenario-apps/discord-route-portability.js";
+export { EXTENSION_AGENT_DESCRIPTOR } from "#testing/scenario-apps/extension-agent.js";
+export { GITHUB_ROUTE_PORTABILITY_DESCRIPTOR } from "#testing/scenario-apps/github-route-portability.js";
+export { EVE_ROUTE_PORTABILITY_DESCRIPTOR } from "#testing/scenario-apps/eve-route-portability.js";
+export { SANDBOX_WORKSPACES_DESCRIPTOR } from "#testing/scenario-apps/sandbox-workspaces.js";
+export { SLACK_ROUTE_PORTABILITY_DESCRIPTOR } from "#testing/scenario-apps/slack-route-portability.js";
+export { TEAMS_ROUTE_PORTABILITY_DESCRIPTOR } from "#testing/scenario-apps/teams-route-portability.js";
+export { TELEGRAM_ROUTE_PORTABILITY_DESCRIPTOR } from "#testing/scenario-apps/telegram-route-portability.js";
+export { TOOL_OVERRIDES_DESCRIPTOR } from "#testing/scenario-apps/tool-overrides.js";
+export { TWILIO_ROUTE_PORTABILITY_DESCRIPTOR } from "#testing/scenario-apps/twilio-route-portability.js";
+export { VERBOSE_BUNDLING_DESCRIPTOR } from "#testing/scenario-apps/verbose-bundling.js";
+export { WEATHER_AGENT_DESCRIPTOR } from "#testing/scenario-apps/weather-agent.js";

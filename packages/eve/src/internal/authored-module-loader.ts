@@ -3,9 +3,9 @@ import { join, resolve } from "node:path";
 
 import type { Plugin } from "rolldown";
 
-import { extensionOverridePaths } from "#compiler/extension-mount-bindings.js";
-import type { CompiledAgentManifest } from "#compiler/manifest.js";
-import { createCompiledModuleMapSource } from "#compiler/module-map.js";
+import { createAgentEntrySource } from "#compiler/agent-entry.js";
+import { extensionOverridePaths, type HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import {
   createAuthoredModuleBuildOptions,
   evaluatedBundleSourcemap,
@@ -48,13 +48,13 @@ import { normalizeEsmImportSpecifier } from "#internal/application/import-specif
 import { resolvePackageSourceFilePath } from "#internal/application/package.js";
 import { buildSingleRolldownChunk, buildWithRolldown } from "#internal/bundler/rolldown.js";
 import { createNodeEsmCompatBannerPlugin } from "#internal/node-esm-compat-banner.js";
-import type { AuthoredWorkflowModules } from "#internal/workflow-bundle/builder-support.js";
-import { prepareAuthoredWorkflowDirectives } from "#internal/workflow-bundle/authored-workflow-directives.js";
+import type { AuthoredWorkflowModules } from "#hosts/workflow/build.js";
+import { prepareAuthoredWorkflowDirectives } from "#hosts/workflow/authored-directives.js";
 import {
   applyWorkflowTransform,
   isAuthoredApplicationModule,
   type WorkflowManifest,
-} from "#internal/workflow-bundle/workflow-builders.js";
+} from "#hosts/workflow/transform.js";
 
 export const AUTHORED_BUNDLED_MODULE_EXTENSION = /\.[cm]?[jt]sx?$/;
 export const AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH = join(
@@ -304,52 +304,45 @@ export async function bundleExtensionDistributionGraph(input: {
   }
 }
 
-export interface AuthoredModuleMapBundle {
+export interface AuthoredAgentEntryBundle {
   readonly authoredWorkflowModules: AuthoredWorkflowModules;
   readonly code: string;
 }
 
-export async function bundleAuthoredModuleMapForGeneration(input: {
+export async function bundleAuthoredAgentEntryForGeneration(input: {
+  readonly agentEntryPath: string;
   readonly appRoot: string;
-  readonly manifest: CompiledAgentManifest;
-  readonly moduleMapPath: string;
-  readonly resolveExternalPaths?: boolean;
+  readonly data?: "factory" | "inline";
+  readonly graph: ResolvedAgentGraphBundle;
   readonly hostBundle?: GenerationHostBundle;
-}): Promise<AuthoredModuleMapBundle> {
-  const packageRoot = resolveAuthoredPackageRoot(input.manifest.agentRoot);
+  readonly hostMetadata: HostBuildMetadata;
+  readonly resolveExternalPaths?: boolean;
+}): Promise<AuthoredAgentEntryBundle> {
+  const packageRoot = resolveAuthoredPackageRoot(input.hostMetadata.agentRoot);
   const programmaticLoaderImportSpecifier = resolvePackageSourceFilePath(
     "src/internal/programmatic-source-loader.ts",
   );
-  const externalDependencies = normalizeExternalDependencies([
-    ...(input.manifest.config.build?.externalDependencies ?? []),
-    ...input.manifest.subagents.flatMap((subagent) =>
-      subagent.configResolver === undefined
-        ? (subagent.agent.config.build?.externalDependencies ?? [])
-        : [],
-    ),
-  ]);
-  const moduleMapSource = createCompiledModuleMapSource({
-    manifest: input.manifest,
-    moduleMapPath: input.moduleMapPath,
+  const externalDependencies = normalizeExternalDependencies(
+    input.hostMetadata.externalDependencies,
+  );
+  const agentEntrySource = createAgentEntrySource({
+    agentEntryPath: input.agentEntryPath,
+    data: input.data ?? "inline",
+    graph: input.graph,
+    hostMetadata: input.hostMetadata,
     programmaticLoaderImportSpecifier,
   });
-  const extensionMounts = [
-    input.manifest,
-    ...input.manifest.subagents.map((subagent) => subagent.agent),
-  ].flatMap((node) => node.extensionMounts);
+  const extensionMounts = input.hostMetadata.extensionMounts;
   const extensionScopePlugin = createExtensionScopePlugin(
-    [input.manifest, ...input.manifest.subagents.map((subagent) => subagent.agent)].flatMap(
-      (node) =>
-        node.extensionMounts.map((mount) => ({
-          mountId: mount.mountId,
-          sourceRoot: mount.sourceRoot,
-        })),
-    ),
+    extensionMounts.map((mount) => ({
+      mountId: mount.mountId,
+      sourceRoot: mount.sourceRoot,
+    })),
   );
   const workflowSources = new AuthoredWorkflowSourceRecorder();
 
   try {
-    const chunk = await buildSingleRolldownChunk("authored module map", {
+    const chunk = await buildSingleRolldownChunk("authored agent entry", {
       ...createAuthoredModuleBuildOptions({
         packageBoundaryPlugin: createGenerationPackageBoundaryPlugin({
           externalDependencies,
@@ -360,9 +353,9 @@ export async function bundleAuthoredModuleMapForGeneration(input: {
         }),
         packageRoot,
         plugins: [
-          createVirtualGenerationModuleMapPlugin({
-            id: input.moduleMapPath,
-            source: moduleMapSource,
+          createVirtualGenerationEntryPlugin({
+            id: input.agentEntryPath,
+            source: agentEntrySource,
           }),
           createExternalRuntimeImportPlugin(programmaticLoaderImportSpecifier),
           createAuthoredWorkflowDirectivePlugin({
@@ -370,11 +363,11 @@ export async function bundleAuthoredModuleMapForGeneration(input: {
             extensionMounts,
             recorder: workflowSources,
           }),
-          createExtensionMountPlugin(extensionMounts, extensionOverridePaths(input.manifest)),
+          createExtensionMountPlugin(extensionMounts, extensionOverridePaths(input.hostMetadata)),
           extensionScopePlugin,
         ],
       }),
-      input: input.moduleMapPath,
+      input: input.agentEntryPath,
       output: {
         comments: false,
         format: "esm",
@@ -386,7 +379,7 @@ export async function bundleAuthoredModuleMapForGeneration(input: {
       code: chunk.code,
     };
   } catch (error) {
-    throw createAuthoredModuleBundleError(input.moduleMapPath, error);
+    throw createAuthoredModuleBundleError(input.agentEntryPath, error);
   }
 }
 
@@ -421,12 +414,12 @@ class AuthoredWorkflowSourceRecorder {
   }
 }
 
-function createVirtualGenerationModuleMapPlugin(input: {
+function createVirtualGenerationEntryPlugin(input: {
   readonly id: string;
   readonly source: string;
 }): Plugin {
   return {
-    name: "eve-generation-module-map",
+    name: "eve-generation-agent-entry",
     resolveId(id: string) {
       return id === input.id ? id : undefined;
     },

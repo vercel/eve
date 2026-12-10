@@ -4,7 +4,7 @@ import { createChannelOperations, type ChannelSource } from "#channel/channel-op
 import type { Runtime } from "#channel/types.js";
 import { createSession } from "#channel/session.js";
 import { type Answer, parseAnswers } from "#shared/input.js";
-import { readInputText } from "#internal/input-text.js";
+import { readInputText } from "#shared/input-text.js";
 
 function authoredChannelRespondTypeChecks(source: ChannelSource): void {
   const responseWithMetadata = {

@@ -93,13 +93,19 @@ const container = spawn(
     "--publish",
     "127.0.0.1:5432:5432",
     image,
+    "-c",
+    "fsync=off",
+    "-c",
+    "synchronous_commit=off",
+    "-c",
+    "full_page_writes=off",
   ],
   { stdio: ["ignore", "ignore", "inherit"] },
 );
 container.on("exit", (code) => process.exit(code ?? 1));
 
 let ready = false;
-for (let attempt = 0; attempt < 120 && !ready; attempt++) {
+for (let attempt = 0; attempt < 600 && !ready; attempt++) {
   try {
     docker([
       "exec",
@@ -111,7 +117,7 @@ for (let attempt = 0; attempt < 120 && !ready; attempt++) {
     ]);
     ready = true;
   } catch {
-    await sleep(1_000);
+    await sleep(200);
   }
 }
 if (!ready) {

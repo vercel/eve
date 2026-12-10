@@ -37,16 +37,38 @@ mock.module("../../extension/extension.js", {
     },
   },
 });
+let purgeScope = "observe-fixture";
+let purgeGate: (() => Promise<void>) | undefined;
+const purges: string[] = [];
+const purgeRecords = new Map<string, unknown>();
+async function writeBatch(values: readonly Observation[]) {
+  observeAttempts++;
+  if (observeGate) await observeGate(values[0]!);
+  if (storageFailure) throw storageFailure;
+  const failing = values.find((value) => failIds.has(value.id));
+  if (failing) throw new Error(`transient failure for ${failing.id}`);
+  samples.push(...values);
+}
 mock.module("../../extension/lib/store.js", {
   exports: {
+    storageBackend: () => "postgres",
     store: () => ({
-      async observe(sample: Observation) {
-        observeAttempts++;
-        if (observeGate) await observeGate(sample);
-        if (storageFailure) throw storageFailure;
-        if (failIds.has(sample.id)) throw new Error(`transient failure for ${sample.id}`);
-        samples.push(sample);
+      scope: purgeScope,
+      async get(key: string) {
+        return purgeRecords.get(`${purgeScope}:${key}`) ?? null;
       },
+      async put(key: string, value: unknown) {
+        purgeRecords.set(`${purgeScope}:${key}`, value);
+      },
+      async purge() {
+        if (purgeGate) await purgeGate();
+        purges.push(purgeScope);
+        return 0;
+      },
+      async observe(sample: Observation) {
+        await writeBatch([sample]);
+      },
+      observeMany: writeBatch,
     }),
   },
 });
@@ -240,7 +262,7 @@ test("turn.started preserves buffered observations, >8 observations span batches
   assert.equal(samples.length, 200);
 });
 
-test("observeBatch stops early on full-batch outage, keeps writing on partial failure, and respects AbortSignal", async () => {
+test("observeBatch writes a whole flush in one storage call and reports it as one unit", async () => {
   const { observeBatch } = await import("../../extension/lib/observe.js");
   const batch: Observation[] = Array.from({ length: 16 }, (_, i) => ({
     at: 1000 + i,
@@ -255,28 +277,19 @@ test("observeBatch stops early on full-batch outage, keeps writing on partial fa
 
   samples.length = 0;
   observeAttempts = 0;
-  storageFailure = new Error("outage");
-  try {
-    const result = await observeBatch(c, batch);
-    assert.deepEqual(result, { status: "failed", unwritten: 16 });
-    assert.equal(observeAttempts, 8);
-  } finally {
-    storageFailure = undefined;
-  }
+  assert.deepEqual(await observeBatch(c, batch), { status: "ok", unwritten: 0 });
+  assert.equal(observeAttempts, 1);
+  assert.equal(samples.length, 16);
 
   samples.length = 0;
   observeAttempts = 0;
-  failIds.clear();
-  failIds.add("obs-1");
-  failIds.add("obs-10");
+  storageFailure = new Error("outage");
   try {
-    const result = await observeBatch(c, batch);
-    assert.deepEqual(result, { status: "failed", unwritten: 2 });
-    assert.equal(observeAttempts, 16);
-    assert.equal(samples.length, 14);
-    assert.ok(!samples.some((sample) => sample.id === "obs-1" || sample.id === "obs-10"));
+    assert.deepEqual(await observeBatch(c, batch), { status: "failed", unwritten: 16 });
+    assert.equal(observeAttempts, 1);
+    assert.equal(samples.length, 0);
   } finally {
-    failIds.clear();
+    storageFailure = undefined;
   }
 
   samples.length = 0;
@@ -287,7 +300,6 @@ test("observeBatch stops early on full-batch outage, keeps writing on partial fa
     status: "aborted",
     unwritten: 16,
   });
-  assert.equal(observeAttempts, 0);
   assert.equal(samples.length, 0);
 
   samples.length = 0;
@@ -303,45 +315,10 @@ test("observeBatch stops early on full-batch outage, keeps writing on partial fa
     await Promise.resolve();
     inFlightAbort.abort();
     assert.deepEqual(await flushing, { status: "aborted", unwritten: 2 });
-    assert.equal(observeAttempts, 2);
+    assert.equal(observeAttempts, 1);
   } finally {
     observeGate = undefined;
     releaseHung();
-    await Promise.resolve();
-    await Promise.resolve();
-  }
-
-  samples.length = 0;
-  observeAttempts = 0;
-  const midBatchAbort = new AbortController();
-  const partialBatch = batch.slice(0, 10);
-  let releaseChunk2!: () => void;
-  const chunk2Gate = new Promise<void>((resolve) => {
-    releaseChunk2 = resolve;
-  });
-  let chunk2Started!: () => void;
-  const chunk2Entered = new Promise<void>((resolve) => {
-    chunk2Started = resolve;
-  });
-  observeGate = async () => {
-    if (observeAttempts > 4) {
-      chunk2Started();
-      await chunk2Gate;
-    }
-  };
-  try {
-    const flushing = observeBatch(c, partialBatch, {
-      concurrency: 4,
-      signal: midBatchAbort.signal,
-    });
-    await chunk2Entered;
-    midBatchAbort.abort();
-    const result = await flushing;
-    assert.deepEqual(result, { status: "aborted", unwritten: 6 });
-    assert.equal(samples.length, 4);
-  } finally {
-    observeGate = undefined;
-    releaseChunk2();
     await Promise.resolve();
     await Promise.resolve();
   }
@@ -752,6 +729,75 @@ test("observations that cannot be written leave a gap record with their count", 
   }
   const gaps = samples.filter((s) => s.kind === "gap");
   assert.equal(gaps.length, 1);
-  assert.equal(gaps[0]!.count, 1);
+  assert.equal(gaps[0]!.count, 3, "a failed flush loses the whole batch");
   assert.equal(gaps[0]!.target, "telemetry");
+});
+
+test("observation writes purge expired records at most once per interval across instances", async () => {
+  const { observeBatch } = await import("../../extension/lib/observe.js");
+  const sample: Observation = {
+    at: Date.now(),
+    id: "purge-sample",
+    kind: "tool",
+    outcome: "completed",
+    principal: "p",
+    session: "s",
+    target: "search",
+    turn: "t",
+  };
+  purges.length = 0;
+  purgeScope = "purge-a";
+  await observeBatch(c, [sample]);
+  await observeBatch(c, [sample]);
+  assert.deepEqual(purges, ["purge-a"]);
+  assert.equal(typeof purgeRecords.get("purge-a:purge:last"), "number");
+
+  purgeScope = "purge-b";
+  purgeRecords.set("purge-b:purge:last", Date.now());
+  await observeBatch(c, [sample]);
+  assert.deepEqual(purges, ["purge-a"]);
+
+  purgeScope = "purge-c";
+  purgeRecords.set("purge-c:purge:last", Date.now() - 2 * 3_600_000);
+  await observeBatch(c, [sample]);
+  assert.deepEqual(purges, ["purge-a", "purge-c"]);
+  purgeScope = "observe-fixture";
+});
+
+test("observeBatch stops waiting on a slow purge when the flush signal aborts", async () => {
+  const { observeBatch } = await import("../../extension/lib/observe.js");
+  const sample: Observation = {
+    at: Date.now(),
+    id: "slow-purge-sample",
+    kind: "tool",
+    outcome: "completed",
+    principal: "p",
+    session: "s",
+    target: "search",
+    turn: "t",
+  };
+  let releasePurge!: () => void;
+  const purgeHung = new Promise<void>((resolve) => {
+    releasePurge = resolve;
+  });
+  let purgeStarted!: () => void;
+  const purgeEntered = new Promise<void>((resolve) => {
+    purgeStarted = resolve;
+  });
+  purgeGate = () => {
+    purgeStarted();
+    return purgeHung;
+  };
+  purgeScope = "purge-slow";
+  const abort = new AbortController();
+  try {
+    const flushing = observeBatch(c, [sample], { signal: abort.signal });
+    await purgeEntered;
+    abort.abort();
+    assert.deepEqual(await flushing, { status: "ok", unwritten: 0 });
+  } finally {
+    purgeGate = undefined;
+    releasePurge();
+    purgeScope = "observe-fixture";
+  }
 });

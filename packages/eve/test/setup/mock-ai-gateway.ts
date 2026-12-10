@@ -25,7 +25,7 @@ const modelIdFirstPattern =
 
 const repoModelIds = collectGatewayModelIds([
   resolvePathFromSetup(".."),
-  resolvePathFromSetup("../../src/internal/testing/scenario-apps"),
+  resolvePathFromSetup("../../src/testing/scenario-apps"),
 ]);
 
 const GATEWAY_FETCH = Symbol.for("eve.testing.gateway-fetch");

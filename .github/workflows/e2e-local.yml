@@ -3,10 +3,12 @@ name: E2E Tests (Local)
 on:
   workflow_dispatch:
   pull_request:
+  schedule:
+    - cron: "0 7 * * *"
 
 concurrency:
-  group: e2e-local-${{ github.ref }}
-  cancel-in-progress: true
+  group: e2e-local-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -23,7 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       relevant: ${{ steps.filter.outputs.relevant }}
-      model_matrix: ${{ steps.discover.outputs.model_matrix }}
+      model_shards_required: ${{ steps.discover.outputs.model_shards_required }}
+      model_shards_optional: ${{ steps.discover.outputs.model_shards_optional }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,53 +36,39 @@ jobs:
 
       - name: Discover eval fixtures
         id: discover
-        run: node .github/scripts/discover-e2e-fixtures.mjs
-
-      - name: Check changed paths
-        id: filter
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "relevant=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]; then
+            CHANGED_FILES="$(git diff --name-only HEAD^1 HEAD)"
+            export CHANGED_FILES
           fi
-          # HEAD is the PR merge commit; HEAD^1 is the base branch tip, so
-          # this diff is exactly the PR's changed files.
-          if git diff --name-only HEAD^1 HEAD | grep -qE '^(\.nvmrc$|package\.json$|tsconfig\.json$|turbo\.json$|packages/eve/|packages/eve-catalog/|packages/tracing/|packages/eve-code/extension/|packages/eve-git/extension/|packages/eve-computer-use/extension/|packages/eve-custom-skills/extension/|apps/fixtures/|e2e/|pnpm-workspace\.yaml$|pnpm-lock\.yaml$|scripts/sandbox-image-tag\.mjs$|\.github/actions/sandbox-image/|\.github/workflows/e2e-local\.yml$|\.github/scripts/discover-e2e-fixtures\.mjs$)'; then
-            echo "relevant=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "relevant=false" >> "$GITHUB_OUTPUT"
-          fi
+          node .github/scripts/discover-e2e-fixtures.mjs
+
+      - name: Check changed paths and settle duplicate PR triggers
+        id: filter
+        run: bash .github/scripts/e2e-changes.sh local
 
   # The model suite: each fixture's `real-model` evals run here against the
-  # local world with real matrix models. Model-sensitive fixtures (`"e2e": {
-  # "modelMatrix": "full" }` in package.json) run on every matrix model; the
-  # rest run once on the default model. The default model's job also runs the
-  # fixture's other evals with the mock model, which keeps them on the local
-  # world and its dev routes; a fixture without `real-model` evals gets one
-  # mock-only job. The world suites (e2e-vercel, and e2e:postgres on Vercel CI)
-  # cover the other workflow worlds with deterministic mock models.
+  # local world with real matrix models, packed into balanced shards so runner
+  # setup and `eve` builds are amortized across legs. Optional model legs run
+  # in the separate `e2e-optional` job below so they never block `e2e-required`.
+  # The world suites (e2e-vercel, and e2e:postgres on Vercel CI) cover the other
+  # workflow worlds with deterministic mock models.
   e2e:
-    name: e2e-local (${{ matrix.name }}, ${{ matrix.model_name }})${{ matrix.shard && format(' [{0}]', matrix.shard) || '' }}
+    name: e2e-local (${{ matrix.label }})
     runs-on: ubuntu-latest
     needs: [changes]
     environment:
       name: eve-ci
       deployment: false
-    continue-on-error: ${{ matrix.optional }}
     # No job-level `if`: the stable aggregate check below requires a successful
     # matrix result. Guarding each step lets an irrelevant diff satisfy it in
     # seconds without running setup or evals.
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.changes.outputs.model_matrix) }}
+        include: ${{ fromJSON(needs.changes.outputs.model_shards_required) }}
 
     env:
-      EVE_E2E_MODEL: ${{ matrix.model_id }}
-      EVE_EVAL_IDS_JSON: ${{ toJSON(matrix.eval_ids) }}
-      EVE_MODEL_EVALS: ${{ matrix.model_evals }}
-      EVE_MOCK_EVALS: ${{ matrix.mock_evals }}
-      EVE_MOCK_EVAL_IDS_JSON: ${{ toJSON(matrix.mock_eval_ids) }}
       EVE_EVAL_JUNIT_DIR: ${{ github.workspace }}/.junit
 
     steps:
@@ -108,9 +97,9 @@ jobs:
 
       # The workspace packages a fixture's build and evals read: eve, the
       # shared fixtures, and the workspace packages they depend on (the e2e
-      # config, extensions such as @eve/agent-browser). This workflow never
-      # runs on main, so it restores the store and lockfile verdict that
-      # ci.yml's e2e-store job saves from main for the same package set.
+      # config, extensions such as @eve/agent-browser). This workflow restores
+      # the store and lockfile verdict that ci.yml's e2e-store job saves from
+      # main for the same package set.
       - name: Install dependencies
         if: needs.changes.outputs.relevant == 'true'
         uses: ./.github/actions/pnpm-install
@@ -121,13 +110,77 @@ jobs:
             {./apps/fixtures/*}...
             {./e2e/fixtures/*}...
 
+      - name: Restore compiled eve assets
+        if: needs.changes.outputs.relevant == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            packages/eve/.generated/compiled
+            packages/eve/src/extensions/code/extension
+            packages/eve/src/extensions/git/extension
+            packages/eve/src/extensions/custom-skills/extension
+            packages/eve/src/extensions/computer-use/extension
+            packages/eve/src/computer-use/extension
+          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/package.json', 'packages/eve/scripts/vendor-compiled*', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+
       - name: Build fixture dependencies
         if: needs.changes.outputs.relevant == 'true'
-        # Turbo resolves the selected fixture's workspace build graph. The
-        # dist-extensions task also builds and re-packs its file dependencies.
+        # Non-extension shards only need `eve`'s JS runtime (`build:runtime` when
+        # available, skipping declaration emit and package staging). Shards with
+        # extension-building or typechecking fixtures (`extensions`,
+        # `dist-extensions`, `world-canary-extensions-bundling`,
+        # `agent-self-modification`) run `eve`'s `build:js` for declarations and
+        # build their workspace extension dependencies.
         env:
-          FIXTURE_PACKAGE: ${{ matrix.package }}
-        run: pnpm prepare:e2e --filter="$FIXTURE_PACKAGE"
+          SHARD_PACKAGES_JSON: ${{ toJSON(matrix.packages) }}
+        run: |
+          set -euo pipefail
+          need_types="$(node -e '
+            const pkgs = new Set(JSON.parse(process.env.SHARD_PACKAGES_JSON));
+            const needsTypes = ["extensions", "dist-extensions", "world-canary-extensions-bundling", "agent-self-modification"].some((p) => pkgs.has(p));
+            console.log(needsTypes ? "true" : "false");
+          ')"
+          if [ "$need_types" = "true" ]; then
+            pnpm exec turbo run build:js --filter=eve
+            if node -e 'process.exit(JSON.parse(process.env.SHARD_PACKAGES_JSON).includes("agent-self-modification") ? 0 : 1)'; then
+              rm -rf packages/eve/docs
+              cp -R docs packages/eve/docs
+            fi
+            mapfile -t ext_deps < <(node -e '
+              const pkgs = new Set(JSON.parse(process.env.SHARD_PACKAGES_JSON));
+              const deps = new Set();
+              if (pkgs.has("extensions")) {
+                deps.add("gizmo-extension");
+                deps.add("js-only-extension");
+                deps.add("toolkit-extension");
+              }
+              if (pkgs.has("dist-extensions")) {
+                deps.add("gadget-extension");
+                deps.add("gizmo-extension");
+              }
+              if (pkgs.has("world-canary-extensions-bundling")) {
+                deps.add("toolkit-extension");
+                deps.add("js-only-extension");
+                deps.add("gizmo-extension");
+                deps.add("gadget-extension");
+              }
+              if (pkgs.has("agent-self-modification")) {
+                deps.add("@eve/agent-browser");
+              }
+              for (const dep of deps) console.log(`--filter=${dep}`);
+            ')
+            if [ "${#ext_deps[@]}" -gt 0 ]; then
+              pnpm "${ext_deps[@]}" run build
+            fi
+            if node -e 'process.exit(JSON.parse(process.env.SHARD_PACKAGES_JSON).includes("dist-extensions") ? 0 : 1)'; then
+              pnpm --filter dist-extensions run e2e:dependencies
+            fi
+            if node -e 'process.exit(JSON.parse(process.env.SHARD_PACKAGES_JSON).includes("world-canary-extensions-bundling") ? 0 : 1)'; then
+              pnpm --filter world-canary-extensions-bundling run --if-present e2e:dependencies
+            fi
+          else
+            pnpm exec turbo run build:runtime --filter=eve
+          fi
 
       - name: Stage workspace extension fixtures as dist-only
         if: needs.changes.outputs.relevant == 'true'
@@ -142,44 +195,194 @@ jobs:
         if: needs.changes.outputs.relevant == 'true'
         env:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
-        run: |
-          mkdir -p "$EVE_EVAL_JUNIT_DIR"
-          cd "${{ matrix.dir }}"
-          pnpm run --if-present e2e:prepare
-          ids_of() { node -e 'for (const id of JSON.parse(process.env[process.argv[1]] || "null") || []) process.stdout.write(`${id}\0`)' "$1"; }
-          mapfile -d '' -t eval_ids < <(ids_of EVE_EVAL_IDS_JSON)
-          mapfile -d '' -t mock_eval_ids < <(ids_of EVE_MOCK_EVAL_IDS_JSON)
-          shard_suffix="${{ matrix.shard || '' }}"
-          junit_suffix="${shard_suffix:+-$shard_suffix}"
-          status=0
-          # Real-model evals on the leg's model, then every other eval with the mock model.
-          if [ "$EVE_MODEL_EVALS" != none ]; then
-            tag_args=()
-            if [ "$EVE_MODEL_EVALS" = real-model ]; then tag_args=(--tag real-model); fi
-            pnpm exec eve eval "${eval_ids[@]}" "${tag_args[@]}" --strict --verbose \
-              --junit "$EVE_EVAL_JUNIT_DIR/${{ matrix.name }}-${{ matrix.model_name }}${junit_suffix}.xml" || status=$?
-          fi
-          if [ "$EVE_MOCK_EVALS" = true ]; then
-            EVE_E2E_MODEL=mock pnpm exec eve eval "${mock_eval_ids[@]}" --exclude-tag real-model --strict --verbose \
-              --junit "$EVE_EVAL_JUNIT_DIR/${{ matrix.name }}-mock${junit_suffix}.xml" || status=$?
-          fi
-          exit "$status"
+          SHARD_LEGS_JSON: ${{ toJSON(matrix.legs) }}
+          FAILED_DIRS_FILE: ${{ runner.temp }}/failed-e2e-dirs.json
+        run: node .github/scripts/run-e2e-local-shard.mjs
 
       - name: Capture failed workflow event ordering
         if: failure() && needs.changes.outputs.relevant == 'true'
-        run: node .github/scripts/capture-workflow-events.mjs "${{ matrix.dir }}" .artifacts
+        env:
+          SHARD_LEGS_JSON: ${{ toJSON(matrix.legs) }}
+          FAILED_DIRS_FILE: ${{ runner.temp }}/failed-e2e-dirs.json
+        run: |
+          set -euo pipefail
+          mapfile -t targets < <(node -e '
+            const fs = require("node:fs");
+            const file = process.env.FAILED_DIRS_FILE;
+            const entries = fs.existsSync(file)
+              ? JSON.parse(fs.readFileSync(file, "utf8"))
+              : [...new Map(JSON.parse(process.env.SHARD_LEGS_JSON).map((l) => [l.dir, { name: l.name, dir: l.dir }])).values()];
+            for (const entry of entries) console.log(`${entry.name}\t${entry.dir}`);
+          ')
+          for target in "${targets[@]}"; do
+            IFS=$'\t' read -r fixture_name fixture_dir <<<"$target"
+            node .github/scripts/capture-workflow-events.mjs "$fixture_dir" ".artifacts/$fixture_name"
+          done
 
       - name: Upload eval artifacts
         if: (failure()) && needs.changes.outputs.relevant == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: eval-artifacts-${{ matrix.name }}-${{ matrix.model_name }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
+          name: eval-artifacts-${{ matrix.shard_id }}
           path: |
             .junit
-            .artifacts/workflow-events.json
+            .artifacts
             e2e/fixtures/*/.eve/evals
             apps/fixtures/*/.eve/evals
-            ${{ matrix.dir }}/.eve/traces
+            e2e/fixtures/*/.eve/traces
+            apps/fixtures/*/.eve/traces
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  e2e-optional:
+    name: e2e-local (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    needs: [changes]
+    if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.model_shards_optional != '[]'
+    environment:
+      name: eve-ci
+      deployment: false
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.model_shards_optional) }}
+
+    env:
+      EVE_EVAL_JUNIT_DIR: ${{ github.workspace }}/.junit
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: ./.github/actions/setup-pnpm
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Resolve eve sandbox image
+        uses: ./.github/actions/sandbox-image
+        with:
+          pull: "background"
+
+      - name: Install dependencies
+        uses: ./.github/actions/pnpm-install
+        with:
+          cache-key: e2e
+          filters: |
+            eve...
+            {./apps/fixtures/*}...
+            {./e2e/fixtures/*}...
+
+      - name: Restore compiled eve assets
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            packages/eve/.generated/compiled
+            packages/eve/src/extensions/code/extension
+            packages/eve/src/extensions/git/extension
+            packages/eve/src/extensions/custom-skills/extension
+            packages/eve/src/extensions/computer-use/extension
+            packages/eve/src/computer-use/extension
+          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/package.json', 'packages/eve/scripts/vendor-compiled*', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+
+      - name: Build fixture dependencies
+        env:
+          SHARD_PACKAGES_JSON: ${{ toJSON(matrix.packages) }}
+        run: |
+          set -euo pipefail
+          need_types="$(node -e '
+            const pkgs = new Set(JSON.parse(process.env.SHARD_PACKAGES_JSON));
+            const needsTypes = ["extensions", "dist-extensions", "world-canary-extensions-bundling", "agent-self-modification"].some((p) => pkgs.has(p));
+            console.log(needsTypes ? "true" : "false");
+          ')"
+          if [ "$need_types" = "true" ]; then
+            pnpm exec turbo run build:js --filter=eve
+            if node -e 'process.exit(JSON.parse(process.env.SHARD_PACKAGES_JSON).includes("agent-self-modification") ? 0 : 1)'; then
+              rm -rf packages/eve/docs
+              cp -R docs packages/eve/docs
+            fi
+            mapfile -t ext_deps < <(node -e '
+              const pkgs = new Set(JSON.parse(process.env.SHARD_PACKAGES_JSON));
+              const deps = new Set();
+              if (pkgs.has("extensions")) {
+                deps.add("gizmo-extension");
+                deps.add("js-only-extension");
+                deps.add("toolkit-extension");
+              }
+              if (pkgs.has("dist-extensions")) {
+                deps.add("gadget-extension");
+                deps.add("gizmo-extension");
+              }
+              if (pkgs.has("world-canary-extensions-bundling")) {
+                deps.add("toolkit-extension");
+                deps.add("js-only-extension");
+                deps.add("gizmo-extension");
+                deps.add("gadget-extension");
+              }
+              if (pkgs.has("agent-self-modification")) {
+                deps.add("@eve/agent-browser");
+              }
+              for (const dep of deps) console.log(`--filter=${dep}`);
+            ')
+            if [ "${#ext_deps[@]}" -gt 0 ]; then
+              pnpm "${ext_deps[@]}" run build
+            fi
+            if node -e 'process.exit(JSON.parse(process.env.SHARD_PACKAGES_JSON).includes("dist-extensions") ? 0 : 1)'; then
+              pnpm --filter dist-extensions run e2e:dependencies
+            fi
+            if node -e 'process.exit(JSON.parse(process.env.SHARD_PACKAGES_JSON).includes("world-canary-extensions-bundling") ? 0 : 1)'; then
+              pnpm --filter world-canary-extensions-bundling run --if-present e2e:dependencies
+            fi
+          else
+            pnpm exec turbo run build:runtime --filter=eve
+          fi
+
+      - name: Run fixture evals
+        env:
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          SHARD_LEGS_JSON: ${{ toJSON(matrix.legs) }}
+          FAILED_DIRS_FILE: ${{ runner.temp }}/failed-e2e-dirs.json
+        run: node .github/scripts/run-e2e-local-shard.mjs
+
+      - name: Capture failed workflow event ordering
+        if: failure()
+        env:
+          SHARD_LEGS_JSON: ${{ toJSON(matrix.legs) }}
+          FAILED_DIRS_FILE: ${{ runner.temp }}/failed-e2e-dirs.json
+        run: |
+          set -euo pipefail
+          mapfile -t targets < <(node -e '
+            const fs = require("node:fs");
+            const file = process.env.FAILED_DIRS_FILE;
+            const entries = fs.existsSync(file)
+              ? JSON.parse(fs.readFileSync(file, "utf8"))
+              : [...new Map(JSON.parse(process.env.SHARD_LEGS_JSON).map((l) => [l.dir, { name: l.name, dir: l.dir }])).values()];
+            for (const entry of entries) console.log(`${entry.name}\t${entry.dir}`);
+          ')
+          for target in "${targets[@]}"; do
+            IFS=$'\t' read -r fixture_name fixture_dir <<<"$target"
+            node .github/scripts/capture-workflow-events.mjs "$fixture_dir" ".artifacts/$fixture_name"
+          done
+
+      - name: Upload eval artifacts
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: eval-artifacts-${{ matrix.shard_id }}
+          path: |
+            .junit
+            .artifacts
+            e2e/fixtures/*/.eve/evals
+            apps/fixtures/*/.eve/evals
+            e2e/fixtures/*/.eve/traces
+            apps/fixtures/*/.eve/traces
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7

@@ -4,7 +4,7 @@ import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 
 const admittedFacts = (admission: ReturnType<typeof planAdmission>) =>
   admitDeliveries(admission.deliveries);
-import { attachClientContext } from "#internal/client-context.js";
+import { attachClientContext } from "#shared/client-context.js";
 
 it.each([
   { status: undefined, facts: ["delivery.admitted", "delivery.settled"] },

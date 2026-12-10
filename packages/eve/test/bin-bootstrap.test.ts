@@ -105,6 +105,28 @@ describe("eve CLI bootstrap", () => {
     expect(importModule).not.toHaveBeenCalled();
   });
 
+  it("fails before bootstrapping when Bun runs the CLI", async () => {
+    const exists = vi.fn(async () => true);
+    const importModule = vi.fn(async () => ({
+      runCli: vi.fn(async () => {}),
+    }));
+
+    await expect(
+      runEveCli(["dev"], bootstrapOptions, {
+        bunVersion: "1.4.5",
+        exists,
+        importModule,
+        nodeVersion: "v24.3.0",
+      }),
+    ).rejects.toThrow(
+      "eve requires Node.js >=24. You are running Bun 1.4.5. " +
+        "Run the app without `--bun`, or make sure `node` on PATH is Node.js.",
+    );
+
+    expect(exists).not.toHaveBeenCalled();
+    expect(importModule).not.toHaveBeenCalled();
+  });
+
   it("imports the compiled CLI when build output already exists", async () => {
     const runCli = vi.fn(async () => {});
     const exists = vi.fn(async () => true);

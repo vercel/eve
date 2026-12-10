@@ -64,7 +64,7 @@ Hooks finish first, then model selection, then instructions, connections, subage
 
 Because hooks finish first, [state](/docs/concepts/state) a `turn.started` hook writes is what the turn's dynamic functions read, from its first model call on. See [Hooks](/docs/guides/hooks#execution-order).
 
-A tool with `deferred: true` stays out of the model's tool list. It is found with `eve__search` and called with `eve__tool`, like a [static deferred tool](/docs/tools#keep-a-tool-out-of-the-tool-list).
+A tool with `deferred: true` stays out of the model's tool list. It is found with `eve__search` and called with `eve__tool`, like a [static deferred tool](/docs/tools#keep-a-tool-out-of-the-tool-list). When a resolver adds a deferred entry mid-session, eve appends a short context message with its name only (up to 20 per message, then a count), so the model can search the exact name with `eve__search` without breaking the cached prompt prefix. Entries present on the session's first step, or on the first step after compaction, stay unnamed, and an entry that disappears or returns isn't announced again.
 
 ## Dynamic skills
 

@@ -10,7 +10,11 @@ import {
   type InstallVercelCliResult,
 } from "#setup/flows/install-vercel-cli.js";
 
-import { RegistryFlowFailedError, runRegistryFlow } from "#setup/flows/registry.js";
+import {
+  RegistryFlowFailedError,
+  runRegistryFlow,
+  type RegistryFlowDeps,
+} from "#setup/flows/registry.js";
 import type { Prompter } from "#setup/prompter.js";
 import { WizardCancelledError } from "#setup/step.js";
 
@@ -58,10 +62,14 @@ export interface TuiSetupCommandInput {
   flows?: Partial<TuiSetupFlows>;
 }
 
+type TuiRegistryFlowInput = Omit<Parameters<typeof runRegistryFlow>[0], "deps"> & {
+  deps?: Partial<RegistryFlowDeps>;
+};
+
 export interface TuiSetupFlows {
   runModelLogin?: typeof runModelLogin;
   runInstallVercelCliFlow: typeof runInstallVercelCliFlow;
-  runRegistryFlow: typeof runRegistryFlow;
+  runRegistryFlow: (input: TuiRegistryFlowInput) => ReturnType<typeof runRegistryFlow>;
   runDeployFlow: typeof runDeployFlow;
   runLoginFlow?: typeof runLoginFlow;
 }
@@ -201,6 +209,18 @@ export async function runTuiSetupCommand(
   }
 }
 
+const defaultRunRegistryFlow: TuiSetupFlows["runRegistryFlow"] = (flowInput) =>
+  runRegistryFlow({
+    ...flowInput,
+    deps: {
+      browseRegistryCatalog: async (root) =>
+        (await import("#cli/commands/registry.js")).browseRegistryCatalog(root),
+      installRegistryItem: async (root, item, options) =>
+        (await import("#cli/commands/registry.js")).installRegistryItem(root, item, options),
+      ...flowInput.deps,
+    },
+  });
+
 async function executeSetupCommand(
   input: TuiSetupCommandInput,
   prompter: Prompter,
@@ -212,7 +232,7 @@ async function executeSetupCommand(
   const { command, appRoot } = input;
   const flows: TuiSetupFlows = {
     runInstallVercelCliFlow,
-    runRegistryFlow,
+    runRegistryFlow: defaultRunRegistryFlow,
     runDeployFlow,
     ...input.flows,
   };

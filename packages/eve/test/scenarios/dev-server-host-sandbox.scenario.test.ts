@@ -2,12 +2,13 @@ import { realpath } from "node:fs/promises";
 
 import { describe, expect, it } from "vitest";
 
-import { summarizeTurnEvents } from "#client/session-utils.js";
-import { hasKnownDevServerFailure, startEveDev } from "#internal/testing/dev-server-harness.js";
-import { type ScenarioAppDescriptor, useScenarioApp } from "#internal/testing/scenario-app.js";
-import { sendDevelopmentMessage } from "../dev-client-harness/send-message.js";
-import { createDevelopmentSessionState } from "../dev-client-harness/session.js";
-import { DEV_SERVER_SCENARIO_TIMEOUT_MS } from "./dev-server-descriptors.js";
+import { Client } from "#client/client.js";
+import {
+  DEV_SERVER_SCENARIO_TIMEOUT_MS,
+  hasKnownDevServerFailure,
+  startEveDev,
+} from "#testing/dev-server-harness.js";
+import { type ScenarioAppDescriptor, useScenarioApp } from "#testing/scenario-app.js";
 
 const scenarioApp = useScenarioApp();
 
@@ -75,16 +76,14 @@ describe.skipIf(process.platform === "win32")("eve dev HostSandbox with skills",
       const server = await startEveDev(app.appRoot);
 
       try {
-        const turn = await sendDevelopmentMessage({
+        const client = new Client({ baseUrl: server.url });
+        const { delivery } = await client.sessions.create({
           message: "Use inspect_host_sandbox.",
-          session: createDevelopmentSessionState(),
-          serverUrl: server.url,
         });
+        const result = await delivery.result();
 
-        expect(turn.events.filter((event) => event.type === "turn.settled")).toMatchObject([
-          { data: { outcome: "completed" } },
-        ]);
-        const text = summarizeTurnEvents(turn.events).message ?? "";
+        expect(result.status).toBe("completed");
+        const text = result.reply ?? "";
         const canonicalAppRoot = await realpath(app.appRoot);
         expect(text).toContain(canonicalAppRoot);
         expect(text).toContain("hello-from-host-skill");

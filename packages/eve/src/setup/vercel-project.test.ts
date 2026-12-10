@@ -7,7 +7,7 @@ import { WEB_CHAT_TEAM_REQUIREMENT } from "./integrations/web/auth-options.js";
 
 import { HumanActionRequiredError } from "#setup/human-action.js";
 import type { Prompter, PrompterValue, SingleSelectOptions } from "./prompter.js";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { readProjectLink } from "./project-resolution.js";
 import { configureTraceSampling } from "./vercel-trace-sampling.js";
 import {

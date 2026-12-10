@@ -9,7 +9,7 @@ import {
   EVE_STREAM_VERSION_HEADER,
 } from "#protocol/session-http.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { encodeTestLine } from "#internal/testing/events.js";
+import { encodeTestLine } from "#testing/events.js";
 import { encodeLine } from "#protocol/session-events/envelope.js";
 
 afterEach(() => {

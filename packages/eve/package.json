@@ -587,10 +587,10 @@
       "default": "./dist/src/self-modification/sandbox.js"
     },
     "./internal/legacy-events": {
-      "eve-source": "./src/internal/legacy-events.ts",
-      "types": "./dist/src/internal/legacy-events.d.ts",
-      "import": "./dist/src/internal/legacy-events.js",
-      "default": "./dist/src/internal/legacy-events.js"
+      "eve-source": "./src/backcompat/v26/legacy-events.ts",
+      "types": "./dist/src/backcompat/v26/legacy-events.d.ts",
+      "import": "./dist/src/backcompat/v26/legacy-events.js",
+      "default": "./dist/src/backcompat/v26/legacy-events.js"
     },
     "./internal/scaffold": {
       "eve-source": "./src/internal/scaffold.ts",
@@ -671,27 +671,38 @@
   },
   "scripts": {
     "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
-    "build": "pnpm run check:bin-runtime-dependencies && node ./scripts/build-js.mjs && node ./scripts/copy-docs.mjs && node ./scripts/stamp-version-tokens.mjs && node ../../scripts/copy-package-license.mjs . && node ../../scripts/stage-package.mjs . && node ./scripts/prune-declarations.mjs .package",
+    "build": "node ./scripts/build.mjs",
     "build:compiled": "node ./scripts/vendor-compiled.mjs",
     "build:js": "node ./scripts/build-js.mjs",
+    "build:runtime": "node ./scripts/build-runtime.mjs",
     "build:types": "tsc -p tsconfig.build.json",
     "check:bin-runtime-dependencies": "node ./scripts/check-bin-runtime-dependencies.mjs",
     "dev": "pnpm run build:compiled && node ./scripts/copy-runtime-assets.mjs && tsc -p tsconfig.dev.json --watch --preserveWatchOutput",
+    "pack:tarball": "pnpm pack --config.ignore-scripts=true --out eve.tgz",
     "prepack": "pnpm --workspace-root build:eve && node ../../scripts/stage-package.mjs . && node ./scripts/prune-declarations.mjs .package",
     "test:webchat": "vitest run --config vitest.browser.config.ts",
     "test:build": "vitest run --config vitest.build.config.ts",
-    "test:build:1": "vitest run --config vitest.build.config.ts --shard=1/3",
-    "test:build:2": "vitest run --config vitest.build.config.ts --shard=2/3",
-    "test:build:3": "vitest run --config vitest.build.config.ts --shard=3/3",
+    "test:build:fixtures": "vitest run --config vitest.build.config.ts --project framework-fixtures",
+    "test:build:1": "vitest run --config vitest.build.config.ts --project framework-builds --project production-build --project packaging --shard=1/4",
+    "test:build:2": "vitest run --config vitest.build.config.ts --project framework-builds --project production-build --project packaging --shard=2/4",
+    "test:build:3": "vitest run --config vitest.build.config.ts --project framework-builds --project production-build --project packaging --shard=3/4",
+    "test:build:4": "vitest run --config vitest.build.config.ts --project framework-builds --project production-build --project packaging --shard=4/4",
     "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:integration:wf:1": "vitest run --config vitest.integration.config.ts --project integration-workflow-shared --project integration-workflow-isolated --shard=1/2",
+    "test:integration:wf:2": "vitest run --config vitest.integration.config.ts --project integration-workflow-shared --project integration-workflow-isolated --shard=2/2",
+    "test:integration:1": "vitest run --config vitest.integration.config.ts --project integration-fast-shared --project integration-fast-isolated --shard=1/3",
+    "test:integration:2": "vitest run --config vitest.integration.config.ts --project integration-fast-shared --project integration-fast-isolated --shard=2/3",
+    "test:integration:3": "vitest run --config vitest.integration.config.ts --project integration-fast-shared --project integration-fast-isolated --shard=3/3",
     "test:public-types": "vitest run --config vitest.public-types.config.ts",
     "test:scenario": "vitest run --config vitest.scenario.config.ts",
     "test:unit": "vitest run --config vitest.unit.config.ts",
+    "test:unit:1": "vitest run --config vitest.unit.config.ts --shard=1/2",
+    "test:unit:2": "vitest run --config vitest.unit.config.ts --shard=2/2",
     "test:watch": "vitest --config vitest.unit.config.ts",
     "typecheck": "pnpm run check:web-template && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.channel-packages.json",
     "generate:web-template": "node src/setup/build.ts --write",
     "check:web-template": "node src/setup/build.ts --check",
-    "test:tui": "tsc -p tsconfig.tui.json --noEmit && node test/tui-client/run-all.mjs"
+    "test:tui": "node test/tui-client/run-all.mjs"
   },
   "dependencies": {
     "nitro": "3.0.261103-rc",

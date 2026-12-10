@@ -10,7 +10,7 @@ import type {
   EveMessage,
   EveMessagePart,
 } from "#client/message-types.js";
-import { stripTerminalControls } from "#cli/ui/terminal-text.js";
+import { stripTerminalControls } from "#setup/cli/terminal-text.js";
 import type { Block, ToolStatus } from "./blocks.js";
 import { formatTurnDuration } from "./stream-format.js";
 import { isTerminalToolCallPart } from "./terminal-tool-part.js";

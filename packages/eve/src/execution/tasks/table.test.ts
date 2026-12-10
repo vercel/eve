@@ -1,5 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { createTask, tasksAwaitingPerson } from "#execution/tasks/table.js";
+import {
+  cancelTask,
+  createTask,
+  idleTasks,
+  isTaskAvailable,
+  markTaskRunStarted,
+  recordTaskRun,
+  retireIdleResumableTasks,
+  settleTaskCalls,
+  taskCancelResult,
+  tasksAwaitingPerson,
+  tasksWithResults,
+  type TaskTable,
+} from "#execution/tasks/table.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 
@@ -263,33 +276,6 @@ describe("tasksAwaitingPerson", () => {
     expect(tasksAwaitingPerson(view, workingTable()).map((task) => task.id)).toEqual(["task_b"]);
   });
 
-  it("excludes tasks whose open interaction was introduced at or after introducedBefore", () => {
-    const view = baseView({
-      interactions: {
-        int_older: {
-          interactionId: "int_older",
-          introducedAt: 4,
-          request: { kind: "approval", prompt: "Approve older?" },
-          startedAt: T0,
-          status: "open",
-          subject: { callId: "call_agent_a" },
-        },
-        int_newer: {
-          interactionId: "int_newer",
-          introducedAt: 7,
-          request: { kind: "approval", prompt: "Approve newer?" },
-          startedAt: T0,
-          status: "open",
-          subject: { callId: "call_agent_b" },
-        },
-      },
-    });
-    expect(
-      tasksAwaitingPerson(view, workingTable(), { introducedBefore: 7 }).map((task) => task.id),
-    ).toEqual(["task_a"]);
-    expect(tasksAwaitingPerson(view, workingTable(), { introducedBefore: 4 })).toEqual([]);
-  });
-
   it("selects a multi-approval task when one approval was answered earlier and another remains unanswered, unless answered in the current delivery", () => {
     const view = baseView({
       interactions: {
@@ -322,49 +308,122 @@ describe("tasksAwaitingPerson", () => {
       },
     });
     expect(
-      tasksAwaitingPerson(view, workingTable(), {
-        excludeDeliveryIds: new Set(["d_later"]),
-        introducedBefore: 6,
-      }).map((task) => task.id),
+      tasksAwaitingPerson(view, workingTable(), new Set(["d_later"])).map((task) => task.id),
     ).toEqual(["task_a"]);
-    expect(
-      tasksAwaitingPerson(view, workingTable(), {
-        excludeDeliveryIds: new Set(["d_first"]),
-        introducedBefore: 6,
-      }),
-    ).toEqual([]);
+    expect(tasksAwaitingPerson(view, workingTable(), new Set(["d_first"]))).toEqual([]);
   });
+});
 
-  it("includes a partially superseded agent task whose interaction was withdrawn in the interrupted attempt", () => {
-    const view = baseView({
-      interactions: {
-        int_partial: {
-          closedAt: 10,
-          interactionId: "int_partial",
-          introducedAt: 4,
-          outcome: "withdrawn",
-          reason: "superseded-by-message",
-          request: { kind: "approval", prompt: "Approve?" },
-          startedAt: T0,
-          status: "settled",
-          subject: { callId: "call_agent_a" },
-        },
-        int_older_withdrawn: {
-          closedAt: 8,
-          interactionId: "int_older_withdrawn",
-          introducedAt: 4,
-          outcome: "withdrawn",
-          reason: "superseded-by-message",
-          request: { kind: "approval", prompt: "Older?" },
-          startedAt: T0,
-          status: "settled",
-          subject: { callId: "call_agent_b" },
-        },
-      },
+describe("retireIdleResumableTasks", () => {
+  it("retires idle resumable tasks including unstarted cancelled serve tasks while keeping unread results and working tasks", () => {
+    let table: TaskTable = { tasks: [] };
+
+    const idleAgent = createTask(table, {
+      callId: "call_agent",
+      kind: "agent",
+      name: "researcher",
+      resumable: true,
+      turnId: "turn_0",
     });
-    expect(
-      tasksAwaitingPerson(view, workingTable(), { supersededSince: 9 }).map((task) => task.id),
-    ).toEqual(["task_a"]);
-    expect(tasksAwaitingPerson(view, workingTable())).toEqual([]);
+    table = recordTaskRun(idleAgent.table, idleAgent.taskId, {
+      hookToken: "hook_agent",
+      runId: "run_agent",
+    });
+    table = markTaskRunStarted(table, idleAgent.taskId, "run_agent").table;
+    table = settleTaskCalls(table, {
+      callIds: ["call_agent"],
+      outcome: { output: "unread summary", status: "completed" },
+      taskId: idleAgent.taskId,
+    }).table;
+
+    const unstartedCancelledServe = createTask(table, {
+      callId: "call_serve",
+      kind: "tool",
+      name: "watcher",
+      resumable: true,
+      turnId: "turn_0",
+    });
+    table = recordTaskRun(unstartedCancelledServe.table, unstartedCancelledServe.taskId, {
+      hookToken: "hook_serve",
+      runId: "run_serve",
+    });
+    table = cancelTask(table, unstartedCancelledServe.taskId).table;
+
+    const workingAgent = createTask(table, {
+      callId: "call_working",
+      kind: "agent",
+      name: "worker",
+      resumable: true,
+      turnId: "turn_1",
+    });
+    table = recordTaskRun(workingAgent.table, workingAgent.taskId, {
+      hookToken: "hook_working",
+      runId: "run_working",
+    });
+    table = markTaskRunStarted(table, workingAgent.taskId, "run_working").table;
+
+    const oneShot = createTask(table, {
+      callId: "call_oneshot",
+      kind: "tool",
+      name: "deploy",
+      resumable: false,
+      turnId: "turn_0",
+    });
+    table = recordTaskRun(oneShot.table, oneShot.taskId, {
+      hookToken: "hook_oneshot",
+      runId: "run_oneshot",
+    });
+    table = settleTaskCalls(table, {
+      callIds: ["call_oneshot"],
+      outcome: { output: "deployed", status: "completed" },
+      taskId: oneShot.taskId,
+    }).table;
+
+    const { retired, table: next } = retireIdleResumableTasks(table);
+
+    expect(retired).toEqual([
+      { run: { hookToken: "hook_agent", runId: "run_agent" }, taskId: idleAgent.taskId },
+      {
+        run: { hookToken: "hook_serve", runId: "run_serve" },
+        taskId: unstartedCancelledServe.taskId,
+      },
+    ]);
+    expect(idleTasks(next)).toEqual([]);
+
+    const retiredAgent = next.tasks.find((task) => task.id === idleAgent.taskId)!;
+    expect(retiredAgent.cancelled).toBe(true);
+    expect(retiredAgent.resumable).toBe(false);
+    expect(retiredAgent.held).toBeUndefined();
+    expect(retiredAgent.run?.runId).toBe("run_agent");
+    expect(retiredAgent.results).toEqual([
+      {
+        calls: [{ callId: "call_agent", turnId: "turn_0" }],
+        output: "unread summary",
+        status: "completed",
+      },
+    ]);
+    expect(isTaskAvailable(retiredAgent, "researcher")).toBe(false);
+    expect(taskCancelResult(next, idleAgent.taskId)).toEqual({
+      resumable: false,
+      status: "already_finished",
+      tool: "researcher",
+    });
+    expect(tasksWithResults(next).map((task) => task.id)).toContain(idleAgent.taskId);
+
+    const retiredServe = next.tasks.find((task) => task.id === unstartedCancelledServe.taskId)!;
+    expect(retiredServe.cancelled).toBe(true);
+    expect(retiredServe.resumable).toBe(false);
+    expect(retiredServe.held).toBeUndefined();
+    expect(retiredServe.run?.runId).toBe("run_serve");
+    expect(isTaskAvailable(retiredServe, "watcher")).toBe(false);
+
+    const untouchedWorking = next.tasks.find((task) => task.id === workingAgent.taskId)!;
+    expect(untouchedWorking.cancelled).toBeUndefined();
+    expect(untouchedWorking.resumable).toBe(true);
+    expect(untouchedWorking.calls).toEqual([{ callId: "call_working", turnId: "turn_1" }]);
+
+    const untouchedOneShot = next.tasks.find((task) => task.id === oneShot.taskId)!;
+    expect(untouchedOneShot.cancelled).toBeUndefined();
+    expect(untouchedOneShot.run?.runId).toBe("run_oneshot");
   });
 });

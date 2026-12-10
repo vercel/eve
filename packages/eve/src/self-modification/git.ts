@@ -1,7 +1,7 @@
 import type { SandboxSession } from "eve/sandbox";
 
 import { gitHubGitBrokerNetworkPolicy } from "#shared/git.js";
-import type { VercelSandboxNetworkPolicyOptions } from "#public/sandbox/vercel.js";
+import type { VercelSandboxNetworkPolicyOptions } from "#sandbox/contracts/vercel-sandbox.js";
 import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
 type NetworkPolicySandboxSession = SandboxSession & {
   setNetworkPolicy(

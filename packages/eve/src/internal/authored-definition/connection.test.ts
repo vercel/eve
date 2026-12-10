@@ -42,6 +42,23 @@ describe("normalizeMcpClientConnectionDefinition", () => {
     ).toThrow('"protocolVersionDiscovery" must be a boolean.');
   });
 
+  it.each([undefined, 1, 30_000, 120_000])("preserves listingTimeoutMs %s", (value) => {
+    const result = normalizeMcpClientConnectionDefinition(
+      validInput({ listingTimeoutMs: value }),
+      MSG,
+    );
+    expect(result.listingTimeoutMs).toBe(value);
+  });
+
+  it.each([0, -1, 1.5, 120_001, Number.POSITIVE_INFINITY, Number.NaN, "30000", null])(
+    "rejects an invalid listingTimeoutMs: %j",
+    (value) => {
+      expect(() =>
+        normalizeMcpClientConnectionDefinition(validInput({ listingTimeoutMs: value }), MSG),
+      ).toThrow('"listingTimeoutMs" must be a positive integer of at most 120000.');
+    },
+  );
+
   describe("happy path", () => {
     it("accepts a valid definition with a getToken function", () => {
       const result = normalizeMcpClientConnectionDefinition(validInput(), MSG);

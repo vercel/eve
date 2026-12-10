@@ -6,7 +6,7 @@ import { getBlockingWorkflowToolRuns } from "#execution/tools/workflow/runs.js";
 import { runtimeWait, storedProjection, turnPosition } from "#harness/session-machine/view.js";
 import type { SessionStateMap } from "#harness/types.js";
 import { cancelRoutedRun, resumeRoutedHook, routedRunLive } from "#execution/hosts.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 
 const log = createLogger("execution.stop-runs");
 

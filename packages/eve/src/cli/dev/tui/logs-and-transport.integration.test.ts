@@ -5,10 +5,10 @@ import {
   AUTHORED_ARTIFACTS_UPDATED_LOG_LINE,
   formatChangeDetectedLogLine,
 } from "#internal/nitro/host/dev-watcher-log.js";
-import { startTuiRunner } from "#internal/testing/tui-runner-harness.js";
+import { startTuiRunner } from "#testing/tui-runner-harness.js";
 import type { SessionHandle } from "#shared/session.js";
 
-import { createStubSessionHandle } from "./test/stub-session.js";
+import { createStubSessionHandle } from "#testing/tui/stub-session.js";
 
 async function snapshotForLogMode(
   mode: "all" | "error" | "none",

@@ -6,15 +6,15 @@ import {
   ClientError,
   type AgentInfoResult,
 } from "#client/index.js";
-import { resolveTestVercelTarget } from "#internal/testing/verified-vercel-target.js";
+import { resolveTestVercelTarget } from "#testing/verified-vercel-target.js";
 import {
   createDevelopmentCredentialGate,
   type DevelopmentCredentialGate,
 } from "#services/dev-client/credential-gate.js";
 import type { VercelDeploymentResolution } from "#setup/vercel-deployment.js";
-import { createTestAgentInfoResult } from "#internal/testing/agent-info-fixture.js";
+import { createTestAgentInfoResult } from "#testing/agent-info-fixture.js";
 
-import type { RemoteAuthPreparation } from "./remote-auth-result.js";
+import type { RemoteAuthPreparation } from "#setup/remote-auth/remote-auth-result.js";
 import {
   createRemoteConnectionController,
   type RemoteConnectionControllerOptions,

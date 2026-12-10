@@ -7,7 +7,7 @@ import {
   renderInputWithBlockCursor,
   stripTerminalControls,
   wrapVisibleLine,
-} from "#cli/ui/terminal-text.js";
+} from "#setup/cli/terminal-text.js";
 import { renderOptionRow } from "#setup/cli/option-row.js";
 
 const FREEFORM_ROW_LABEL = "Type your own answer…";

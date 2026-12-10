@@ -1,7 +1,7 @@
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { compileAgentSpec } from "#compiler/normalize-manifest.js";
+import { buildAgentGraph } from "#compiler/build-agent-graph.js";
 import {
   createModelMetadata,
   lookupCatalogModelByProviderModelId,
@@ -26,7 +26,7 @@ describe("agent model catalog diagnostics", () => {
     });
 
     await expect(
-      compileAgentSpec(
+      buildAgentGraph(
         {
           appRoot: "/virtual/catalog-diagnostic",
           root: { model: "openai/gpt-5.4", name: "catalog-diagnostic" },
@@ -69,7 +69,7 @@ describe("agent model catalog diagnostics", () => {
       modelId: "claude-opus-5",
     });
 
-    const { manifest: compiled } = await compileAgentSpec(
+    const compiled = await buildAgentGraph(
       {
         appRoot: "/virtual/vertex-claude",
         root: { model: vertexClaude, name: "vertex-claude" },
@@ -77,13 +77,12 @@ describe("agent model catalog diagnostics", () => {
       { modelCatalog: createInMemoryCatalogLoader(catalog) },
     );
 
-    expect(compiled.config.model).toMatchObject({
-      contextWindowTokens: 1_000_000,
-      id: "anthropic/claude-opus-5",
-      routing: { kind: "external", provider: "googleVertex" },
+    expect(compiled.root.agent.config).toMatchObject({
+      model: { contextWindowTokens: 1_000_000, id: "anthropic/claude-opus-5" },
+      modelRouting: { kind: "external", provider: "googleVertex" },
     });
 
-    const { manifest: withOverride } = await compileAgentSpec(
+    const withOverride = await buildAgentGraph(
       {
         appRoot: "/virtual/vertex-claude-override",
         root: {
@@ -95,10 +94,9 @@ describe("agent model catalog diagnostics", () => {
       { modelCatalog: createInMemoryCatalogLoader(catalog) },
     );
 
-    expect(withOverride.config.model).toMatchObject({
-      contextWindowTokens: 500_000,
-      id: "googleVertex/claude-opus-5",
-      routing: { kind: "external", provider: "googleVertex" },
+    expect(withOverride.root.agent.config).toMatchObject({
+      model: { contextWindowTokens: 500_000, id: "googleVertex/claude-opus-5" },
+      modelRouting: { kind: "external", provider: "googleVertex" },
     });
   });
 });

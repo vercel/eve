@@ -1,5 +1,5 @@
 import { Client, ClientError, type AgentInfoResult, type ClientOptions } from "#client/index.js";
-import { runRemoteAuthFlow, type RemoteAuthFlow } from "#cli/dev/tui/remote-auth.js";
+import { runRemoteAuthFlow, type RemoteAuthFlow } from "#setup/remote-auth/remote-auth.js";
 import type { Prompter } from "#setup/prompter.js";
 import {
   resolveVerifiedRemoteDevelopmentClient,

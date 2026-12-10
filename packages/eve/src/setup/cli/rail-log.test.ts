@@ -2,8 +2,8 @@ import { Writable } from "node:stream";
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { MockScreen } from "#cli/dev/tui/test/mock-terminal.js";
-import { visibleLength } from "#cli/ui/terminal-text.js";
+import { MockScreen } from "#testing/tui/mock-terminal.js";
+import { visibleLength } from "#setup/cli/terminal-text.js";
 
 import { createRailLog, SPINNER_FRAMES } from "./rail-log.js";
 import type { PromptColors } from "./prompt-ui.js";

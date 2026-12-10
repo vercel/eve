@@ -1,5 +1,5 @@
 import { sanitizeForTerminal } from "#cli/ui/output.js";
-import { sliceVisible, visibleLength } from "#cli/ui/terminal-text.js";
+import { sliceVisible, visibleLength } from "#setup/cli/terminal-text.js";
 
 import { PROMPT_COMMANDS, type ArgumentTypeaheadCommand } from "./prompt-commands.js";
 import type { Theme } from "./theme.js";

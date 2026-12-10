@@ -9,7 +9,7 @@ export {
   type ClientErrorCode,
 } from "#client/client-error.js";
 export { SessionFailedError, TurnFailedError } from "#client/recorded-failure-error.js";
-export { SessionNotActiveError } from "#channel/session-not-active-error.js";
+export { SessionNotActiveError } from "#shared/session-not-active-error.js";
 export { conversationOf } from "#client/conversation.js";
 export { agentCallActivity } from "#client/conversation-state.js";
 export {

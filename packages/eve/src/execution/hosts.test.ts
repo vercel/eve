@@ -20,7 +20,7 @@ import {
   readSessionRecordHistory,
   readSessionStreamTailIndex,
 } from "#execution/session-event-stream.js";
-import { resetTestRealm } from "#internal/testing/reset-test-realm.js";
+import { resetTestRealm } from "#testing/reset-test-realm.js";
 import type { DeliverHookPayload } from "#channel/types.js";
 import {
   sessionCommandHookToken,

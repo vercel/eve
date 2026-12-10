@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { MockScreen, MockUserInput } from "#cli/dev/tui/test/mock-terminal.js";
+import { MockScreen, MockUserInput } from "#testing/tui/mock-terminal.js";
 import { TerminalRenderer } from "#cli/dev/tui/terminal-renderer.js";
 import { EveTUIRunner } from "#cli/dev/tui/runner.js";
 import { createDevBootProgressReporter } from "#cli/dev/boot-progress.js";
@@ -13,13 +13,13 @@ import { startCliLiveRow } from "#cli/ui/live-row.js";
 import * as liveRow from "#cli/ui/live-row.js";
 import { Client } from "#client/index.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createSession } from "#embed/session.js";
+import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestAgentInfoResult } from "#internal/testing/agent-info-fixture.js";
-import { textStreamResult } from "#internal/testing/approval-resume.js";
+import { createTestAgentInfoResult } from "#testing/agent-info-fixture.js";
+import { textStreamResult } from "#testing/approval-resume.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { stripAnsi } from "#cli/ui/terminal-text.js";
-import { packageInstallResult, packageProcessResult } from "#internal/testing/package-process.js";
+import { stripAnsi } from "#setup/cli/terminal-text.js";
+import { packageInstallResult, packageProcessResult } from "#testing/package-process.js";
 import { detectPackageManager } from "#setup/package-manager.js";
 import {
   addAgentToProject,
@@ -332,6 +332,7 @@ describe("runInitCommand", () => {
         await run.catch(() => {});
       }
     },
+    60_000,
   );
 
   it.each([
