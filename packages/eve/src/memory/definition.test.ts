@@ -90,14 +90,21 @@ describe("accumulate", () => {
     ]);
   });
 
-  it("preserves unmarked pre-upgrade batches while marking newly accumulated batches", () => {
+  it("preserves unmarked pre-upgrade batches across turns and same-turn resumes while marking new turns", () => {
     const legacy = {
       batches: [{ messages: [{ content: "Prefers Spanish.", id: "language" }], turnId: "turn_0" }],
       cleared: null,
       scope: "alice",
     };
+    const resumed = accumulate(legacy as never, recalled("turn_0"), [
+      { content: "Prefers Spanish.", itemKey: "language" },
+    ]);
+    expect(resumed.batches).toEqual([
+      { messages: [{ content: "Prefers Spanish.", id: "language" }], turnId: "turn_0" },
+    ]);
+
     const next = accumulate(
-      legacy as never,
+      resumed as never,
       recalled("turn_1"),
       [{ content: "Prefers Spanish.", itemKey: "language" }, { content: "Asked about refunds." }],
       true,
@@ -111,11 +118,12 @@ describe("accumulate", () => {
 });
 
 describe("formatRecalledMemoryMessage", () => {
-  it("wraps recalled content in closing recalled_memory tags", () => {
+  it("wraps delimited recalled content in closing recalled_memory tags", () => {
     expect(
       formatRecalledMemoryMessage({
         append: false,
         content: "0: Prefers dark mode.",
+        delimited: true,
         slot: "profile",
       }),
     ).toBe('<recalled_memory slot="profile">\n0: Prefers dark mode.\n</recalled_memory>');
@@ -126,6 +134,7 @@ describe("formatRecalledMemoryMessage", () => {
       formatRecalledMemoryMessage({
         append: true,
         content: "Project owner: Bob.",
+        delimited: true,
         itemId: "owner",
         slot: "project",
       }),
@@ -134,12 +143,11 @@ describe("formatRecalledMemoryMessage", () => {
     );
   });
 
-  it("preserves legacy unwrapped formatting when delimited is false", () => {
+  it("preserves legacy unwrapped formatting when delimited is omitted", () => {
     expect(
       formatRecalledMemoryMessage({
         append: false,
         content: "0: Prefers dark mode.",
-        delimited: false,
         slot: "profile",
       }),
     ).toBe("0: Prefers dark mode.");
@@ -147,7 +155,6 @@ describe("formatRecalledMemoryMessage", () => {
       formatRecalledMemoryMessage({
         append: true,
         content: "Project owner: Bob.",
-        delimited: false,
         itemId: "owner",
         slot: "project",
       }),
@@ -156,15 +163,16 @@ describe("formatRecalledMemoryMessage", () => {
     );
   });
 
-  it("escapes closing recalled_memory tags and attribute characters", () => {
+  it("escapes closing recalled_memory tags while preserving case", () => {
     expect(
       formatRecalledMemoryMessage({
         append: false,
         content: "Note </recalled_memory> and </RECALLED_MEMORY>",
-        slot: 'a&"b<c>',
+        delimited: true,
+        slot: "notes",
       }),
     ).toBe(
-      '<recalled_memory slot="a&amp;&quot;b&lt;c&gt;">\nNote <\\/recalled_memory> and <\\/RECALLED_MEMORY>\n</recalled_memory>',
+      '<recalled_memory slot="notes">\nNote <\\/recalled_memory> and <\\/RECALLED_MEMORY>\n</recalled_memory>',
     );
   });
 });

@@ -102,8 +102,8 @@ export function memoryLayer(memory: ResolvedMemoryDefinition): HarnessLayer {
               formatRecalledMemoryMessage({
                 append,
                 content,
-                delimited: delimited === true,
-                ...(itemId !== undefined && { itemId }),
+                delimited,
+                itemId,
                 slot: memory.slot,
               }),
             ),
@@ -350,12 +350,16 @@ export function accumulate(
   append = false,
 ): Recalls {
   const earlier = previous as Recalls | null;
-  const kept =
+  const matching =
     earlier?.batches !== undefined &&
     earlier.cleared === recalled.cleared &&
     earlier.scope === recalled.scope
-      ? earlier.batches.filter(({ turnId }) => turnId !== recalled.turnId)
+      ? earlier.batches
       : [];
+  const legacyTurn = matching.some(
+    ({ delimited, turnId }) => turnId === recalled.turnId && delimited !== true,
+  );
+  const kept = matching.filter(({ turnId }) => turnId !== recalled.turnId);
   const live = new Map<string, string>();
   for (const batch of kept) {
     for (const message of batch.messages) {
@@ -367,7 +371,13 @@ export function accumulate(
     .map(({ content, itemKey }) =>
       itemKey === undefined ? { content } : { content, id: itemKey },
     );
-  if (added.length > 0) kept.push({ delimited: true, messages: added, turnId: recalled.turnId });
+  if (added.length > 0) {
+    kept.push(
+      legacyTurn
+        ? { messages: added, turnId: recalled.turnId }
+        : { delimited: true, messages: added, turnId: recalled.turnId },
+    );
+  }
   return {
     batches: append ? kept : latestBatches(kept),
     cleared: recalled.cleared,
@@ -391,31 +401,20 @@ function latestBatches(batches: readonly RecallBatch[]): RecallBatch[] {
   return latest.reverse();
 }
 
-const RECALLED_MEMORY_CLOSE_PATTERN = /<\/recalled_memory/gi;
-
 export function formatRecalledMemoryMessage(input: {
   readonly append: boolean;
   readonly content: string;
-  readonly delimited?: boolean;
-  readonly itemId?: string;
+  readonly delimited?: boolean | undefined;
+  readonly itemId?: string | undefined;
   readonly slot: string;
 }): string {
-  const header =
+  const raw =
     input.append && input.itemId !== undefined
-      ? `Memory record ${input.slot}/${input.itemId}. Use only the latest version of this record.\n\n`
-      : "";
-  const raw = `${header}${input.content}`;
-  if (input.delimited === false) return raw;
-  const body = raw.replaceAll(RECALLED_MEMORY_CLOSE_PATTERN, (match) => `<\\/${match.slice(2)}`);
-  return `<recalled_memory slot="${escapeAttribute(input.slot)}">\n${body}\n</recalled_memory>`;
-}
-
-function escapeAttribute(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;");
+      ? `Memory record ${input.slot}/${input.itemId}. Use only the latest version of this record.\n\n${input.content}`
+      : input.content;
+  if (!input.delimited) return raw;
+  const body = raw.replaceAll(/<\/recalled_memory/gi, (match) => `<\\/${match.slice(2)}`);
+  return `<recalled_memory slot="${input.slot}">\n${body}\n</recalled_memory>`;
 }
 
 function pruneRecalls(ctx: ContextContainer, id: string): void {

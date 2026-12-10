@@ -26,7 +26,7 @@ const MEMORY_DOCUMENT_HEADER_PATTERN =
 export interface FileMemoryOptions {
   /** Storage implementation. Defaults by runtime environment. */
   readonly backend?: MemoryDocumentBackend;
-  /** Maximum characters in the recalled memory message. Defaults to 4,000. */
+  /** Maximum characters in the recalled memory content. Defaults to 4,000. */
   readonly maxCharacters?: number;
 }
 
