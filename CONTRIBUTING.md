@@ -248,6 +248,8 @@ on when one exists. Do not create an issue solely to accompany a pull request.
 
 Releases are managed with [Changesets](https://github.com/changesets/changesets) by the maintainers.
 
+When a minor release ships, add its migration steps, notable fixes, and features to [Upgrade within 1.x](./docs/guides/upgrade/within-1x.md).
+
 ### Versioning
 
 eve follows [semantic versioning](https://semver.org/). Pick the changeset bump

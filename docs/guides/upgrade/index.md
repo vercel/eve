@@ -1,8 +1,10 @@
 ---
 title: "Upgrade to 1.0"
 description: "Move an eve project from 0.91 or earlier to 1.0: the upgrade order, which guide pages apply to your project, rollout, verification, and troubleshooting."
-navTitle: "Overview"
+navTitle: "Upgrade to 1.0"
 ---
+
+Already on 1.x? See [Upgrade within 1.x](/docs/guides/upgrade/within-1x) for each minor release's migration steps and notable fixes.
 
 This guide moves a project from eve 0.91 or earlier to 1.0. On eve 0.84 through 0.91, start with [Upgrade from 0.84 through 0.91](#upgrade-from-084-through-091). From 0.83 or earlier, most of the work is mechanical: renamed APIs, moved imports, and stricter definitions that `eve build` and your typechecker point out. Two areas need more care, because mistakes there compile cleanly:
 
