@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [wf, 1/4, 2/4, 3/4, 4/4, packages]
+        shard: [wf, 1/4, 2/4, 3/4, 4/4, packages-1, packages-2]
 
     steps:
       - name: Checkout code
@@ -99,7 +99,7 @@ jobs:
           Add-Content $env:GITHUB_PATH $nodeDir
 
       - name: Install eve dependencies
-        if: matrix.shard != 'packages'
+        if: matrix.shard != 'packages-1' && matrix.shard != 'packages-2'
         uses: ./.github/actions/pnpm-install
         with:
           cache-key: integration-eve
@@ -107,23 +107,46 @@ jobs:
           filters: |
             eve...
 
-      - name: Install package dependencies
-        if: matrix.shard == 'packages'
+      - name: Install package-1 dependencies
+        if: matrix.shard == 'packages-1'
         uses: ./.github/actions/pnpm-install
         with:
-          cache-key: integration-packages
+          cache-key: integration-packages-1
           save-cache: "true"
           filters: |
+            eve...
             @eve/code...
             @eve/git...
             @eve/custom-skills...
-            @eve/agent-browser...
             @eve/board...
+            @vercel/agent-runs...
+            @eve-e2e/config...
+
+      - name: Install package-2 dependencies
+        if: matrix.shard == 'packages-2'
+        uses: ./.github/actions/pnpm-install
+        with:
+          cache-key: integration-packages-2
+          save-cache: "true"
+          filters: |
+            eve...
+            @eve/agent-browser...
             @eve/self-improvement...
             @eve/agent-desktop...
             @eve/video...
-            @vercel/agent-runs...
-            @eve-e2e/config...
+
+      - name: Restore compiled eve assets
+        id: compiled-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            packages/eve/.generated/compiled
+            packages/eve/src/extensions/code/extension
+            packages/eve/src/extensions/git/extension
+            packages/eve/src/extensions/custom-skills/extension
+            packages/eve/src/extensions/computer-use/extension
+            packages/eve/src/computer-use/extension
+          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/package.json', 'packages/eve/scripts/vendor-compiled*', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
 
       - name: Compute shard cache key
         id: shard-key
@@ -145,19 +168,43 @@ jobs:
 
       # eve's Workflow integration tests run on the dedicated `wf` shard so the
       # four fast shards never pay WorkflowBundleBuilder startup; sibling
-      # packages run concurrently in the `packages` shard.
+      # packages split across `packages-1` and `packages-2` and build only
+      # `eve#build:js` (skipping docs/staging/pruning/pack).
       - name: Run integration tests
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
         run: |
-          if [ "$SHARD" = "packages" ]; then
-            pnpm exec turbo run test:integration --filter='!eve' --concurrency=6
+          if [ "$SHARD" = "packages-1" ]; then
+            pnpm exec turbo run build:js --filter=eve
+            pnpm exec turbo run test:integration --only \
+              --filter='!eve' --filter='!@eve/video' --filter='!@eve/agent-browser' \
+              --filter='!@eve/agent-desktop' --filter='!@eve/self-improvement' --concurrency=6
+          elif [ "$SHARD" = "packages-2" ]; then
+            pnpm exec turbo run build:js --filter=eve
+            pnpm exec turbo run build --only \
+              --filter=@eve/video --filter=@eve/agent-browser --filter=@eve/agent-desktop --concurrency=4
+            pnpm exec turbo run test:integration --only \
+              --filter=@eve/video --filter=@eve/agent-browser \
+              --filter=@eve/agent-desktop --filter=@eve/self-improvement --concurrency=4
           elif [ "$SHARD" = "wf" ]; then
             pnpm exec turbo run test:integration --filter=eve -- --project integration-workflow-shared --project integration-workflow-isolated
           else
             pnpm exec turbo run test:integration --filter=eve -- --project integration-fast-shared --project integration-fast-isolated --shard="$SHARD"
           fi
+
+      - name: Save compiled eve assets
+        if: github.ref == 'refs/heads/main' && matrix.shard == 'wf' && steps.compiled-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            packages/eve/.generated/compiled
+            packages/eve/src/extensions/code/extension
+            packages/eve/src/extensions/git/extension
+            packages/eve/src/extensions/custom-skills/extension
+            packages/eve/src/extensions/computer-use/extension
+            packages/eve/src/computer-use/extension
+          key: ${{ steps.compiled-cache.outputs.cache-primary-key }}
 
       - name: Save test file timings
         if: always() && github.ref == 'refs/heads/main'

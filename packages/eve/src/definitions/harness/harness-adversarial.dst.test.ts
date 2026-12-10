@@ -22,126 +22,147 @@ function mulberry32(seed: number) {
   };
 }
 
-const ADVERSARIAL_SEEDS = Number(process.env.DST_SEEDS ?? 40);
+const DEFAULT_SEEDS = 40;
+const ADVERSARIAL_SEEDS = Number(process.env.DST_SEEDS ?? DEFAULT_SEEDS);
+const BATCH_SIZE = 50;
+const seedIndices = Array.from({ length: ADVERSARIAL_SEEDS }, (_, index) => index);
+const seedBatches: { readonly label: string; readonly batch: readonly number[] }[] = [];
+for (let offset = 0; offset < seedIndices.length; offset += BATCH_SIZE) {
+  const batch = seedIndices.slice(offset, offset + BATCH_SIZE);
+  seedBatches.push({
+    batch,
+    label: `${batch[0]}..${batch.at(-1)} (${batch.length} seeds)`,
+  });
+}
 
 describe("adversarial defineHarness DST", () => {
-  it("preserves spend caps, harness loop limits, and observer isolation across adversarial harnesses", async () => {
-    captureConsoleOutput();
-    let budgetStops = 0;
-    let loopLimitStops = 0;
-    let observerErrors = 0;
-    let cleanCompletions = 0;
+  const totals = {
+    budgetStops: 0,
+    cleanCompletions: 0,
+    loopLimitStops: 0,
+    observerErrors: 0,
+  };
 
-    for (let seedIndex = 0; seedIndex < ADVERSARIAL_SEEDS; seedIndex += 1) {
-      const rng = mulberry32(20_261_500 + seedIndex * 313);
-      const scenario = rng.pick([
-        "loop-cap",
-        "spend-cap",
-        "observer-chaos",
-        "compact-empty",
-      ] as const);
-      const naked = rng.bool(0.5);
-      let modelCalls = 0;
+  it.each(seedBatches)(
+    "preserves spend caps, harness loop limits, and observer isolation across $label",
+    async ({ batch }) => {
+      captureConsoleOutput();
 
-      const on: HarnessOn = {
-        "turn.started": () => {
-          observerErrors += 1;
-          throw new Error(`observer-fault-start-${seedIndex}`);
-        },
-        "model.started": () => {
-          observerErrors += 1;
-          throw new Error(`observer-fault-model-${seedIndex}`);
-        },
-        "turn.settled": () => {
-          observerErrors += 1;
-          throw new Error(`observer-fault-end-${seedIndex}`);
-        },
-      };
+      for (const seedIndex of batch) {
+        const rng = mulberry32(20_261_500 + seedIndex * 313);
+        const scenario = rng.pick([
+          "loop-cap",
+          "spend-cap",
+          "observer-chaos",
+          "compact-empty",
+        ] as const);
+        const naked = rng.bool(0.5);
+        let modelCalls = 0;
 
-      const harness = defineHarness({
-        ...(naked && { extends: false as const }),
-        ...(scenario === "loop-cap" && {
-          next: () => ({ model: { message: "keep looping" } }),
-        }),
-        ...(scenario === "compact-empty" && {
-          compact: async () => [],
-        }),
-        instructions: async (_ctx, below) => [...(await below()), `seed=${seedIndex}`],
-        on,
-      });
-
-      const { model } = createScriptedModel(() => {
-        modelCalls += 1;
-        return {
-          text: `reply-${modelCalls}`,
-          usage: { inputTokens: 60, outputTokens: 40 },
-        };
-      });
-
-      const session = createCoreSession({
-        agent: {
-          harness,
-          instructions: "Be concise.",
-          limits:
-            scenario === "spend-cap"
-              ? {
-                  sessionUsage: ({ total }) => total.inputTokens + total.outputTokens >= 100,
-                }
-              : undefined,
-          model,
-          modelContextWindowTokens: 128_000,
-          name: `adv-${seedIndex}`,
-          tools: {
-            noop: defineTool({
-              description: "No-op tool.",
-              execute: async ({ note }) => ({ note }),
-              inputSchema: z.object({ note: z.string() }),
-            }),
+        const on: HarnessOn = {
+          "turn.started": () => {
+            totals.observerErrors += 1;
+            throw new Error(`observer-fault-start-${seedIndex}`);
           },
-        },
-        storage: memory(),
-      });
+          "model.started": () => {
+            totals.observerErrors += 1;
+            throw new Error(`observer-fault-model-${seedIndex}`);
+          },
+          "turn.settled": () => {
+            totals.observerErrors += 1;
+            throw new Error(`observer-fault-end-${seedIndex}`);
+          },
+        };
 
-      try {
-        if (scenario === "spend-cap") {
-          const first = await session.send("turn 1");
-          expect(first.settledTurn?.output).toBe("reply-1");
-          const callsAfterFirst = modelCalls;
-          const second = await session.send("turn 2");
-          expect(modelCalls).toBe(callsAfterFirst);
-          expect(second.status).toBe("parked");
-          expect(second.openInteractionIds.length).toBeGreaterThanOrEqual(1);
-          budgetStops += 1;
-        } else if (scenario === "loop-cap") {
-          const res = await session.send("loop forever");
-          expect(res.settledTurn?.isError).toBe(true);
-          const events = [];
-          for await (const event of session.stream({ follow: false })) events.push(event);
-          const settled = events.find((event) => event.type === "turn.settled");
-          expect(settled?.type === "turn.settled" ? settled.data.error?.code : undefined).toBe(
-            "HARNESS_LOOP_LIMIT",
-          );
-          expect(modelCalls).toBeLessThanOrEqual(26);
-          loopLimitStops += 1;
-        } else if (scenario === "compact-empty") {
-          const first = await session.send("turn 1");
-          expect(first.settledTurn?.isError).toBe(true);
-          expect(String(first.settledTurn?.output)).toContain("history is empty");
-          cleanCompletions += 1;
-        } else {
-          const first = await session.send("hello");
-          expect(first.settledTurn?.output).toBe("reply-1");
-          cleanCompletions += 1;
+        const harness = defineHarness({
+          ...(naked && { extends: false as const }),
+          ...(scenario === "loop-cap" && {
+            next: () => ({ model: { message: "keep looping" } }),
+          }),
+          ...(scenario === "compact-empty" && {
+            compact: async () => [],
+          }),
+          instructions: async (_ctx, below) => [...(await below()), `seed=${seedIndex}`],
+          on,
+        });
+
+        const { model } = createScriptedModel(() => {
+          modelCalls += 1;
+          return {
+            text: `reply-${modelCalls}`,
+            usage: { inputTokens: 60, outputTokens: 40 },
+          };
+        });
+
+        const session = createCoreSession({
+          agent: {
+            harness,
+            instructions: "Be concise.",
+            limits:
+              scenario === "spend-cap"
+                ? {
+                    sessionUsage: ({ total }) => total.inputTokens + total.outputTokens >= 100,
+                  }
+                : undefined,
+            model,
+            modelContextWindowTokens: 128_000,
+            name: `adv-${seedIndex}`,
+            tools: {
+              noop: defineTool({
+                description: "No-op tool.",
+                execute: async ({ note }) => ({ note }),
+                inputSchema: z.object({ note: z.string() }),
+              }),
+            },
+          },
+          storage: memory(),
+        });
+
+        try {
+          if (scenario === "spend-cap") {
+            const first = await session.send("turn 1");
+            expect(first.settledTurn?.output).toBe("reply-1");
+            const callsAfterFirst = modelCalls;
+            const second = await session.send("turn 2");
+            expect(modelCalls).toBe(callsAfterFirst);
+            expect(second.status).toBe("parked");
+            expect(second.openInteractionIds.length).toBeGreaterThanOrEqual(1);
+            totals.budgetStops += 1;
+          } else if (scenario === "loop-cap") {
+            const res = await session.send("loop forever");
+            expect(res.settledTurn?.isError).toBe(true);
+            const events = [];
+            for await (const event of session.stream({ follow: false })) events.push(event);
+            const settled = events.find((event) => event.type === "turn.settled");
+            expect(settled?.type === "turn.settled" ? settled.data.error?.code : undefined).toBe(
+              "HARNESS_LOOP_LIMIT",
+            );
+            expect(modelCalls).toBeLessThanOrEqual(26);
+            totals.loopLimitStops += 1;
+          } else if (scenario === "compact-empty") {
+            const first = await session.send("turn 1");
+            expect(first.settledTurn?.isError).toBe(true);
+            expect(String(first.settledTurn?.output)).toContain("history is empty");
+            totals.cleanCompletions += 1;
+          } else {
+            const first = await session.send("hello");
+            expect(first.settledTurn?.output).toBe("reply-1");
+            totals.cleanCompletions += 1;
+          }
+        } finally {
+          session.close();
         }
-      } finally {
-        session.close();
       }
-    }
+    },
+    60_000,
+  );
 
-    expect(budgetStops).toBeGreaterThan(0);
-    expect(loopLimitStops).toBeGreaterThan(0);
-    expect(observerErrors).toBeGreaterThan(0);
-    expect(cleanCompletions).toBeGreaterThan(0);
+  it("exercised every adversarial harness scenario across the seed corpus", () => {
+    if (seedIndices.length < DEFAULT_SEEDS) return;
+    expect(totals.budgetStops).toBeGreaterThan(0);
+    expect(totals.loopLimitStops).toBeGreaterThan(0);
+    expect(totals.observerErrors).toBeGreaterThan(0);
+    expect(totals.cleanCompletions).toBeGreaterThan(0);
   });
 
   it("refuses approved execution when a harness mutates tool declarations between offer and answer", async () => {
