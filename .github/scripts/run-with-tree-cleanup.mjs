@@ -7,26 +7,42 @@ const SIGNAL_EXIT_CODES = {
   SIGTERM: 143,
 };
 
-export function killProcessTree(
-  pid,
-  { platform = process.platform, spawnSyncImpl = spawnSync, killImpl = process.kill } = {},
-) {
-  if (!pid || pid <= 0) return;
+const TASKKILL_TIMEOUT_MS = 5_000;
 
-  if (platform === "win32") {
-    spawnSyncImpl("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
-    return;
+function quoteCmdToken(token) {
+  if (/[\r\n\0"%]/u.test(token)) {
+    throw new Error(
+      "Command arguments for Windows batch execution must not contain control characters, quotes, or %.",
+    );
+  }
+  const escaped = token.replace(/(\\*)$/u, "$1$1");
+  return `"${escaped}"`;
+}
+
+function buildSpawnSpec(command, commandArgs, platform, env) {
+  if (platform === "win32" && /\.(?:cmd|bat)$/iu.test(command)) {
+    const cmdLine = [command, ...commandArgs].map(quoteCmdToken).join(" ");
+    return {
+      file: env.ComSpec || "cmd.exe",
+      args: ["/d", "/v:off", "/s", "/c", `"${cmdLine}"`],
+      options: {
+        stdio: "inherit",
+        detached: true,
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+      },
+    };
   }
 
-  try {
-    killImpl(-pid, "SIGTERM");
-  } catch {
-    try {
-      killImpl(pid, "SIGTERM");
-    } catch {
-      // Process already exited.
-    }
-  }
+  return {
+    file: command,
+    args: commandArgs,
+    options: {
+      stdio: "inherit",
+      detached: true,
+      ...(platform === "win32" ? { windowsHide: true } : {}),
+    },
+  };
 }
 
 export function runWithTreeCleanup(
@@ -35,46 +51,53 @@ export function runWithTreeCleanup(
     platform = process.platform,
     spawnImpl = spawn,
     spawnSyncImpl = spawnSync,
-    killImpl = process.kill,
     processObj = process,
+    env = process.env,
   } = {},
 ) {
-  const args = argv[0] === "--" ? argv.slice(1) : argv;
-  if (args.length === 0) {
+  if (argv.length === 0) {
     throw new Error("Usage: node .github/scripts/run-with-tree-cleanup.mjs <command> [...args]");
   }
 
-  const [command, ...commandArgs] = args;
-  const useShell = platform === "win32" && /\.(?:cmd|bat)$/iu.test(command);
+  const [command, ...commandArgs] = argv;
+  const spec = buildSpawnSpec(command, commandArgs, platform, env);
 
   return new Promise((resolve, reject) => {
-    const child = spawnImpl(command, commandArgs, {
-      stdio: "inherit",
-      detached: platform !== "win32",
-      shell: useShell,
-    });
-
+    const child = spawnImpl(spec.file, spec.args, spec.options);
     let terminatedBySignal = null;
     const signals =
       platform === "win32" ? ["SIGINT", "SIGBREAK", "SIGTERM"] : ["SIGINT", "SIGTERM"];
-    const handlers = new Map();
+    const listeners = [];
 
     const cleanupListeners = () => {
-      for (const [signal, handler] of handlers) {
+      for (const [signal, handler] of listeners) {
         processObj.off(signal, handler);
       }
-      handlers.clear();
+      listeners.length = 0;
     };
 
     for (const signal of signals) {
       const handler = () => {
         if (terminatedBySignal !== null) return;
         terminatedBySignal = signal;
-        killProcessTree(child.pid, { platform, spawnSyncImpl, killImpl });
+        if (child.pid && child.pid > 0) {
+          if (platform === "win32") {
+            spawnSyncImpl("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+              stdio: "ignore",
+              timeout: TASKKILL_TIMEOUT_MS,
+            });
+          } else {
+            try {
+              process.kill(-child.pid, "SIGTERM");
+            } catch {
+              // Process group already exited.
+            }
+          }
+        }
         cleanupListeners();
         resolve(SIGNAL_EXIT_CODES[signal] ?? 1);
       };
-      handlers.set(signal, handler);
+      listeners.push([signal, handler]);
       processObj.on(signal, handler);
     }
 
@@ -86,11 +109,7 @@ export function runWithTreeCleanup(
     child.on("exit", (code, signal) => {
       if (terminatedBySignal !== null) return;
       cleanupListeners();
-      if (signal) {
-        resolve(SIGNAL_EXIT_CODES[signal] ?? 1);
-        return;
-      }
-      resolve(code ?? 1);
+      resolve(signal ? (SIGNAL_EXIT_CODES[signal] ?? 1) : (code ?? 1));
     });
   });
 }

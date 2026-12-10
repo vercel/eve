@@ -1,4 +1,5 @@
 name: Bundle Analysis
+run-name: ${{ github.event_name == 'pull_request' && (github.event.action == 'labeled' && format('PR #{0} [labeled] {1}', github.event.pull_request.number, github.event.pull_request.title) || format('PR #{0} [base:{1}] {2}', github.event.pull_request.number, github.event.pull_request.base.sha, github.event.pull_request.title)) || format('{0} ({1})', github.workflow, github.ref_name) }}
 
 on:
   workflow_dispatch:
@@ -72,45 +73,17 @@ permissions:
 
 jobs:
   gate:
-    name: gate
-    runs-on: ubuntu-latest
-    concurrency:
-      group: gate-bundle-analysis-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.event.pull_request.base.sha || '' }}
-      cancel-in-progress: false
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled'
+    uses: ./.github/workflows/pr-run-gate.yml
     permissions:
       contents: read
       actions: write
-    outputs:
-      duplicate: ${{ steps.gate.outputs.duplicate }}
-    steps:
-      - name: Checkout gate script
-        if: github.event_name == 'pull_request' && github.event.action != 'labeled'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/scripts
-          sparse-checkout-cone-mode: false
-
-      - name: Check duplicate PR run and cancel superseded runs
-        id: gate
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKFLOW_FILE: bundle-analysis.yml
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
-          GITHUB_EVENT_ACTION: ${{ github.event.action }}
-        run: |
-          if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] || [ "${GITHUB_EVENT_ACTION:-}" = "labeled" ]; then
-            echo "duplicate=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          node .github/scripts/pr-run-gate.mjs
+    with:
+      workflow-file: bundle-analysis.yml
 
   head-bundle:
     needs: [gate]
-    if: ${{ needs.gate.outputs.duplicate != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled')) }}
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled')) }}
     runs-on: ubuntu-latest
     env:
       VERCEL_USE_EXPERIMENTAL_FRAMEWORKS: "1"
@@ -164,7 +137,7 @@ jobs:
 
   head-profile:
     needs: [gate]
-    if: ${{ needs.gate.outputs.duplicate != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled')) }}
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled')) }}
     runs-on: ubuntu-latest
     environment:
       name: eve-ci
@@ -257,7 +230,7 @@ jobs:
 
   base-bundle:
     needs: [gate]
-    if: ${{ needs.gate.outputs.duplicate != 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled' }}
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled' }}
     runs-on: ubuntu-latest
     env:
       VERCEL_USE_EXPERIMENTAL_FRAMEWORKS: "1"
@@ -361,7 +334,7 @@ jobs:
 
   base-profile:
     needs: [gate]
-    if: ${{ needs.gate.outputs.duplicate != 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled' }}
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false && github.event.action != 'labeled' }}
     runs-on: ubuntu-latest
     environment:
       name: eve-ci
@@ -494,7 +467,7 @@ jobs:
 
   analyze:
     needs: [gate, head-bundle, head-profile, base-bundle, base-profile]
-    if: ${{ !cancelled() && needs.gate.outputs.duplicate != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && (github.event.action != 'labeled' || github.event.label.name == 'acknowledge-bundle-warning'))) }}
+    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.fork == false && (github.event.action != 'labeled' || github.event.label.name == 'acknowledge-bundle-warning'))) }}
     permissions:
       contents: read
       issues: write
