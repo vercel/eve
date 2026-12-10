@@ -76,6 +76,7 @@ function createFixedSession(overrides: Partial<Session> = {}): Session {
     compact: vi.fn().mockResolvedValue(receipt),
     clear: vi.fn().mockResolvedValue(receipt),
     end: vi.fn().mockResolvedValue(receipt),
+    emitData: vi.fn().mockResolvedValue(undefined),
     getLineStream: vi.fn().mockResolvedValue(new ReadableStream()),
     getStreamTailIndex: vi.fn().mockResolvedValue(-1),
     hasRunnableOwner: vi.fn().mockResolvedValue(true),

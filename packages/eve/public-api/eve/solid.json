@@ -4,6 +4,7 @@
   "AskedCall",
   "ConversationAgentSession",
   "ConversationState",
+  "EveDataPart",
   "EveInteractionPart",
   "EveMessage",
   "EveMessageMetadata",

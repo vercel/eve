@@ -13,6 +13,7 @@ import type { StoredLine, Usage } from "#protocol/session-events/envelope.js";
 import type { Fact, Progress } from "#protocol/session-events/facts.js";
 import type {
   CallPreview,
+  DataRow,
   PartPreview,
   SessionPreviews,
   SessionView,
@@ -49,6 +50,7 @@ export function emptySessionView(): SessionView {
     calls: dictionary(),
     changes: dictionary(),
     children: dictionary(),
+    data: [],
     deliveries: dictionary(),
     interactions: dictionary(),
     parts: dictionary(),
@@ -123,6 +125,7 @@ export function copyView(view: SessionView): SessionView {
     calls: dictionary(view.calls),
     changes: dictionary(view.changes),
     children: dictionary(view.children),
+    data: [...(view.data ?? [])],
     deliveries: dictionary(view.deliveries),
     interactions: dictionary(view.interactions),
     parts: dictionary(view.parts),
@@ -211,6 +214,37 @@ function foldFact(
         ...child,
         deliveries: [...(child.deliveries ?? []), { callId, deliveryId }],
       };
+      return;
+    }
+    case "data.emitted": {
+      const { id, kind, value } = fact.data;
+      if (typeof kind !== "string" || kind.length === 0) return;
+      const scope = fact.scope;
+      const existingData = view.data ?? [];
+      const index =
+        id === undefined
+          ? -1
+          : existingData.findIndex(
+              (row) => row.kind === kind && row.id === id && row.turnId === scope?.turnId,
+            );
+      const prev = index === -1 ? undefined : existingData[index];
+      const row = {
+        introducedAt: prev?.introducedAt ?? introduced.introducedAt,
+        startedAt: prev?.startedAt ?? introduced.startedAt,
+        ...(id !== undefined && { id }),
+        kind,
+        ...(scope?.turnId !== undefined && { turnId: scope.turnId }),
+        ...(scope?.taskId !== undefined && { taskId: scope.taskId }),
+        ...(scope?.runId !== undefined && { runId: scope.runId }),
+        ...(scope?.changeId !== undefined && { changeId: scope.changeId }),
+        updatedAt: at.position,
+        updatedAtTime: at.at,
+        value,
+      };
+      const next = [...existingData];
+      if (index === -1) next.push(row);
+      else next[index] = row;
+      view.data = next;
       return;
     }
     case "usage.recorded": {
@@ -547,6 +581,31 @@ function prune(view: MutableView, keep: FoldOptions["keep"]): void {
   for (const row of Object.values(view.calls)) {
     if (row.status === "settled" && !pinned.has(`calls:${row.callId}`)) withholdLarge(view, row);
   }
+  const dataRows = view.data ?? [];
+  if (dataRows.length > 0) {
+    const kept = dataRows.filter((row) => {
+      const size =
+        row.kind.length + (row.id?.length ?? 0) + (JSON.stringify(row.value)?.length ?? 0);
+      if (size > MAX_KEPT_VALUE_LENGTH) return false;
+      if (row.turnId !== undefined) return turns.has(row.turnId);
+      return row.id !== undefined;
+    });
+    const sessionRows = kept.filter((row) => row.turnId === undefined);
+    const turnRows = kept.filter((row) => row.turnId !== undefined);
+    const retainLatest = (rows: readonly DataRow[]) =>
+      rows.length <= MAX_KEPT_DATA_ROWS
+        ? new Set(rows)
+        : new Set([...rows].sort((a, b) => a.updatedAt - b.updatedAt).slice(-MAX_KEPT_DATA_ROWS));
+    if (sessionRows.length > MAX_KEPT_DATA_ROWS || turnRows.length > MAX_KEPT_DATA_ROWS) {
+      const retainedSession = retainLatest(sessionRows);
+      const retainedTurn = retainLatest(turnRows);
+      view.data = kept.filter((row) =>
+        row.turnId === undefined ? retainedSession.has(row) : retainedTurn.has(row),
+      );
+    } else {
+      view.data = kept;
+    }
+  }
 }
 
 function liveTurns(view: SessionView): ReadonlySet<string> {
@@ -561,6 +620,7 @@ function liveTurns(view: SessionView): ReadonlySet<string> {
 }
 
 const MAX_KEPT_VALUE_LENGTH = 16_384;
+const MAX_KEPT_DATA_ROWS = 64;
 
 function withholdLarge(view: MutableView, row: SessionView["calls"][string]): void {
   const size = (value: unknown) => (value === undefined ? 0 : (JSON.stringify(value)?.length ?? 0));

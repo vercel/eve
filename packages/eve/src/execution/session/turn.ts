@@ -101,6 +101,9 @@ export interface SessionExecutionInput {
   readonly inbox: SessionInboxReader;
   readonly queue: SessionInputQueue;
   readonly sessionId: string;
+  readonly emitData?: (
+    data: import("#protocol/session-events/families/data.js").DataEmittedData,
+  ) => Promise<void>;
 }
 
 function wakeTaskHold(state: DurableSessionState): DurableSessionState {

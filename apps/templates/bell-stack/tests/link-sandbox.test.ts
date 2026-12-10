@@ -46,6 +46,7 @@ const context = {
     throw new Error("Unexpected auth request");
   }),
   getSandbox: vi.fn(),
+  emitData: vi.fn(),
   to: vi.fn(),
   channel: { kind: "http", metadata: {} },
 } as ToolContext;

@@ -195,6 +195,7 @@ export function coreToolDefinition(
         execute(toolInput, {
           ...buildBaseToolContext({ options, toolName: name }),
           channel: { kind: "unknown", metadata: {} },
+          emitData: deny("custom data emission"),
           getToken: async () => deny("OAuth token")(),
           messages: options.messages,
           requireAuth: deny("OAuth authorization"),

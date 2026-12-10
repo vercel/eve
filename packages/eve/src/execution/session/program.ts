@@ -1,6 +1,8 @@
 import { pendingSessionEnd } from "#definitions/continuation.js";
 import { settleControlDeliveryStep } from "#hosts/workflow/session/settle-control-delivery-step.js";
 import type { ControlSettlement } from "#harness/facts.js";
+import { emitDataStep } from "#hosts/workflow/session/emit-data-step.js";
+import type { DataEmittedData } from "#protocol/session-events/families/data.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 import type { ControlDelivery } from "#harness/types.js";
 import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
@@ -237,9 +239,21 @@ async function runSessionLoop(
   const { cursor, host, inbox, progress } = deps;
   const handoff = host.moves ?? RETAINED;
   const queue = new SessionInputQueue(boot.admittedDeliveryKeys);
+  const unstarted: ControlSettlement[] = [];
+  const unstartedData: DataEmittedData[] = [];
+  const started = () =>
+    storedProjection(cursor.sessionState.snapshot.session.state).view.session.status !== "new";
+  const emitData = async (data: DataEmittedData): Promise<void> => {
+    if (!started()) {
+      unstartedData.push(data);
+      return;
+    }
+    await cursor.advance((state) => emitDataStep({ ...state, data }));
+  };
   const execution = new SessionExecution({
     capabilities: boot.capabilities,
     cursor,
+    emitData,
     host,
     inbox,
     queue,
@@ -251,9 +265,6 @@ async function runSessionLoop(
   let prewarming: Promise<void> = Promise.resolve();
   let prewarmSettled = true;
   let awaitingFirstInput = false;
-  const unstarted: ControlSettlement[] = [];
-  const started = () =>
-    storedProjection(cursor.sessionState.snapshot.session.state).view.session.status !== "new";
   const ignore = async (settlement: ControlSettlement): Promise<void> => {
     if (!started()) {
       unstarted.push(settlement);
@@ -265,6 +276,8 @@ async function runSessionLoop(
     if (!started()) return;
     for (const settlement of unstarted.splice(0))
       await cursor.advance((state) => settleControlDeliveryStep({ ...state, settlement }));
+    for (const data of unstartedData.splice(0))
+      await cursor.advance((state) => emitDataStep({ ...state, data }));
   };
   const expired = (control?: ControlDelivery): SessionTerminalOutcome => ({
     kind: "expired",
@@ -331,6 +344,7 @@ async function runSessionLoop(
       if (timerError !== undefined) throw timerError.error;
       const delivery = nextTurnDelivery({
         cursor,
+        emitData,
         hasWorkingTasks: () => workingTasks(sessionTaskTable(cursor)).length > 0,
         ignore,
         inbox,
@@ -342,6 +356,7 @@ async function runSessionLoop(
       if (next.kind === "prewarm") {
         if (
           prewarmSettled &&
+          unstartedData.length === 0 &&
           progress.caller === undefined &&
           workingTasks(sessionTaskTable(cursor)).length === 0 &&
           queue.pendingCount === 0 &&
@@ -420,7 +435,10 @@ async function runSessionLoop(
   const runDeliveredTurn = async (
     next: Extract<NextTurnInstruction, { kind: "turn" }>,
   ): Promise<SessionActionResult> => {
-    const transfer = await handoff.tryTransfer(next, transferState());
+    const transfer =
+      unstartedData.length > 0
+        ? { kind: "continue" as const }
+        : await handoff.tryTransfer(next, transferState());
     if (transfer.kind === "transferred") return transfer;
     if (next.delivery.caller !== undefined) progress.caller = next.delivery.caller;
     const payload = next.context === undefined ? {} : { context: next.context };

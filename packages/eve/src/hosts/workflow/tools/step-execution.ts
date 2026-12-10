@@ -72,6 +72,11 @@ export function withWorkflowStepAuthorization(execute: (...args: never[]) => unk
         ...base,
         agent: () => unavailableInStep("ctx.agent()", "Call ctx.agent() in the workflow body."),
         ask: () => unavailableInStep("ctx.ask()", "Call ctx.ask() in the workflow body."),
+        emitData: () =>
+          unavailableInStep(
+            "ctx.emitData()",
+            "Call sessions.emitData(ctx.session.id, ...) instead.",
+          ),
         getSandbox: (async (environment?: SandboxEnvironmentIdentity) => {
           const access = await sandbox.open();
           if (environment !== undefined && access.environment?.provider !== environment.provider) {
