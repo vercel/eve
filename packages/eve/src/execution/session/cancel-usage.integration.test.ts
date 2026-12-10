@@ -16,7 +16,7 @@ import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
 import { startTestSession } from "#testing/test-session-hosts.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 
 vi.setConfig({ testTimeout: 60_000 });
 
