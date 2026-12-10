@@ -72,6 +72,11 @@
       "import": "./dist/src/public/sessions/index.js",
       "default": "./dist/src/public/sessions/index.js"
     },
+    "./bundle": {
+      "types": "./dist/src/internal/portable-bundle/index.d.ts",
+      "import": "./dist/src/internal/portable-bundle/index.js",
+      "default": "./dist/src/internal/portable-bundle/index.js"
+    },
     "./react": {
       "types": "./dist/src/public/react/index.d.ts",
       "import": "./dist/src/public/react/index.js",
@@ -343,6 +348,10 @@
       "types": "./dist/src/public/internal/workflow-step-execution.d.ts",
       "import": "./dist/src/public/internal/workflow-step-execution.js",
       "default": "./dist/src/public/internal/workflow-step-execution.js"
+    },
+    "./internal/compiled/*": {
+      "eve-source": "./.generated/compiled/*",
+      "default": "./dist/src/compiled/*"
     },
     "./internal/programmatic-source-loader": {
       "types": "./dist/src/public/internal/programmatic-source-loader.d.ts",

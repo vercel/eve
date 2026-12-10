@@ -1,5 +1,6 @@
 import { posix, win32 } from "node:path";
 
+import { BUNDLE_FORMAT_VERSION } from "#shared/bundle-format.js";
 import {
   bindingMountId,
   type HostBuildMetadata,
@@ -10,6 +11,7 @@ import { normalizeEsmImportSpecifier } from "#internal/application/import-specif
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import { bundledNodeDescriptorOf, type BundledNodeDescriptor } from "#runtime/resolve-resources.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
+import { relativizeAppRootPaths } from "#shared/portable-app-root.js";
 
 interface BoundModule {
   readonly binding: CompiledModuleBinding;
@@ -67,7 +69,7 @@ export function createAgentEntryData(input: {
 
 export function createAgentEntrySource(input: {
   readonly agentEntryPath: string;
-  readonly data: "factory" | "inline";
+  readonly data: "factory" | "inline" | "portable";
   readonly graph: ResolvedAgentGraphBundle;
   readonly hostMetadata: HostBuildMetadata;
   readonly importSpecifierStyle?: "absolute" | "relative";
@@ -175,6 +177,14 @@ export function createAgentEntrySource(input: {
           `export const agentEntry = createAgentEntry(${JSON.stringify(createAgentEntryData(input))});`,
           "",
           "export default agentEntry;",
+        ]
+      : []),
+    ...(input.data === "portable"
+      ? [
+          "",
+          `export const bundleFormatVersion = ${BUNDLE_FORMAT_VERSION};`,
+          "",
+          `export const agentEntryData = ${JSON.stringify(relativizeAppRootPaths(createAgentEntryData(input), input.hostMetadata.appRoot))};`,
         ]
       : []),
     "",

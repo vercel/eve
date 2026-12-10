@@ -82,6 +82,25 @@ describe("createGenerationPackageBoundaryPlugin", () => {
     });
   });
 
+  it("externalizes #compiled imports to the eve/internal/compiled export in a portable build", async () => {
+    const plugin = createGenerationPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: join(PACKAGE_ROOT, "test/consumer-app"),
+      portable: true,
+    });
+    const resolve: PluginContext["resolve"] = async () => {
+      throw new Error("package imports should resolve before delegating");
+    };
+    const importer = join(PACKAGE_ROOT, "dist/src/self-modification/extension/config-schema.js");
+
+    await expect(
+      resolveThrough(plugin, resolve, "#compiled/zod/index.js", importer),
+    ).resolves.toEqual({ external: true, id: "eve/internal/compiled/zod/index.js" });
+    await expect(resolveThrough(plugin, resolve, "#shared/git.js", importer)).rejects.toThrow(
+      /Cannot compile a portable bundle/,
+    );
+  });
+
   it("keeps installed packages external at their resolved path for host bundles", async () => {
     const plugin = createGenerationPackageBoundaryPlugin({
       externalDependencies: [],

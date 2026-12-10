@@ -10,6 +10,7 @@ interface CompileArtifactDigest {
 }
 
 export interface CompileMetadata {
+  bundleFormatVersion?: number;
   compile: {
     agentEntry: CompileArtifactDigest;
   };
