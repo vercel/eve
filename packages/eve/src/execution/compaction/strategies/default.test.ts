@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import {
@@ -9,7 +9,7 @@ import {
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
-import { defaultCompaction } from "./default.js";
+import { defaultCompaction, type DefaultCompactionOptions } from "./default.js";
 
 const user = (text: string): StoredHistoryMessage => ({
   content: text,
@@ -139,6 +139,10 @@ describe("defaultCompaction()", () => {
     expect(stub.keepRecord).toHaveBeenCalledOnce();
     expect(requests).toHaveLength(1);
     expect(JSON.stringify(kept)).toContain("SUMMARY");
+  });
+
+  it("takes no placement option, so its summary always goes first", () => {
+    expectTypeOf<DefaultCompactionOptions>().not.toHaveProperty("placement");
   });
 
   it("rethrows an abort instead of falling back to text", async () => {

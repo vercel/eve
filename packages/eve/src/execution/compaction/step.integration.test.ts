@@ -4,7 +4,7 @@ import { MockLanguageModelV3, MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { SessionIdKey, SessionKey } from "#context/keys.js";
+import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { fromCompiledBundle } from "#definitions/compiled-agent.js";
 import { forgetSessionLive, readDefinitionsState } from "#definitions/cached-slot.js";
 import { evaluateValues } from "#definitions/harness/stack.js";
@@ -1271,6 +1271,32 @@ describe("an authored compaction strategy", () => {
     ]);
     expect(sessionUsage(result.session)).toMatchObject({ inputTokens: 120, outputTokens: 8 });
     expect(issues).toEqual([]);
+  });
+
+  it("hands a strategy the open sandbox without starting one unless it asks to", async () => {
+    const opened = { name: "open-sandbox" } as never;
+    const get = vi.fn(async () => opened);
+    const access = { get, peek: () => null } as never;
+    const seen: unknown[] = [];
+    const strategy: CompactionStrategy = async (ctx) => {
+      seen.push(await ctx.getSandbox?.());
+      expect(get).not.toHaveBeenCalled();
+      seen.push(await ctx.getSandbox?.({ start: true }));
+      return undefined;
+    };
+    const container = new ContextContainer();
+    container.setVirtualContext(SandboxKey, access);
+
+    await contextStorage.run(container, () =>
+      compactWith(
+        new MockLanguageModelV3({ doStream: async () => summaryStream() }),
+        undefined,
+        strategy,
+      ),
+    );
+
+    expect(seen).toEqual([undefined, opened]);
+    expect(get).toHaveBeenCalledOnce();
   });
 
   it("runs eve's default when the author passes defaultCompaction()", async () => {

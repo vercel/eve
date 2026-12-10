@@ -20,7 +20,7 @@ export interface RequestPrefix {
 
 export interface StrategyRun extends Pick<
   CompactionContext,
-  "abortSignal" | "fixedTokens" | "overflow" | "requested"
+  "abortSignal" | "fixedTokens" | "getSandbox" | "overflow" | "requested"
 > {
   readonly defaultOptions?: {
     readonly model?: import("#shared/agent-definition.js").PublicAgentStaticModelDefinition;
@@ -52,6 +52,7 @@ export async function compactionContext(
       estimate: (messages: readonly StoredHistoryMessage[]) =>
         estimateTokens(messages as HarnessModelMessage[]) * run.estimateRatio,
       fixedTokens: run.fixedTokens * run.estimateRatio,
+      ...(run.getSandbox !== undefined && { getSandbox: run.getSandbox }),
       get history() {
         return (history ??= cloneValue(input.history) as StoredHistoryMessage[]);
       },

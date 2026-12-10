@@ -24,9 +24,13 @@ type ContentPart = Exclude<ModelMessage["content"], string>[number];
 
 export type CompactionStage = "summary-only" | "tail" | "text-tail";
 
+/** Where a compaction puts its summary: `"top"` before the messages it keeps, `"bottom"` after them. */
+export type CheckpointPlacement = "top" | "bottom";
+
 export interface CompactionBudget {
   readonly estimate: (messages: readonly ModelMessage[]) => number;
   readonly lastStage?: CompactionStage;
+  readonly placement?: CheckpointPlacement;
   readonly recentWindowSize: number;
   readonly target: number;
   readonly threshold: number;
@@ -56,6 +60,9 @@ export async function compactMessages(
     threshold: number,
   ): ModelMessage[] => (resume ? resumeAfter(kept, replay, threshold, config.estimate) : kept);
 
+  const bottom = config.placement === "bottom";
+  const withCheckpoint = (summary: string, tail: readonly ModelMessage[]): ModelMessage[] =>
+    bottom ? [...tail, ...checkpointHead(summary)] : [...checkpointHead(summary), ...tail];
   const budget = Math.min(KEPT_TAIL_TOKENS, Math.floor(config.threshold / 2));
   const recentConfig = forceSummary ? { ...config, recentWindowSize: 1 } : config;
   const start: CompactionStage =
@@ -89,57 +96,87 @@ export async function compactMessages(
     config.estimate([floorCut]) < config.estimate([noFiles])
       ? floorCut
       : noFiles;
-  const floor = withResumptionGuard(checkpointHead(""), floorRequest, Number.POSITIVE_INFINITY);
+  const floor = withResumptionGuard(withCheckpoint("", []), floorRequest, Number.POSITIVE_INFINITY);
   if (!fits(floor)) {
     throw new CompactionOverLimitError(
       `The agent's system prompt, tools and memory leave only ~${config.threshold} tokens for the conversation, too few to compact it. Shorten the instructions, remove tools or trim memory, or raise \`compaction.threshold\`.`,
     );
   }
 
-  const recent = selectRecentTail(capped, keep);
-  const summaryPrompt = createCompactionPrompt({
-    estimate: config.estimate,
-    messages:
-      fit === undefined
-        ? capped
-        : capped.map((message, index) => (index === currentIndex ? fit.cut : message)),
-    previousCheckpoint,
-    transcriptBudgetTokens: transcriptBudgetTokens ?? config.threshold,
-  });
+  const summarizeMessages = async (messages: readonly ModelMessage[]) => {
+    const summaryPrompt = createCompactionPrompt({
+      estimate: config.estimate,
+      messages,
+      previousCheckpoint,
+      transcriptBudgetTokens: transcriptBudgetTokens ?? config.threshold,
+    });
+    return await summarize({
+      messages: [frameworkMessage("context.compaction", summaryPrompt.prompt)],
+      system: summaryPrompt.system,
+    });
+  };
 
-  const summary = await summarize({
-    messages: [frameworkMessage("context.compaction", summaryPrompt.prompt)],
-    system: summaryPrompt.system,
-  });
+  let everything: readonly ModelMessage[] =
+    fit === undefined
+      ? capped
+      : capped.map((message, index) => (index === currentIndex ? fit.cut : message));
+  let removed: readonly ModelMessage[] | undefined;
+  let recent: ModelMessage[];
+  if (bottom) {
+    const liveAtEnd = currentIndex >= 0 && currentIndex === capped.length - 1;
+    const pool = liveAtEnd ? capped.slice(0, currentIndex) : capped;
+    const cutOfLive = liveAtEnd && fit !== undefined ? [fit.cut] : [];
+    const poolKeep =
+      liveAtEnd && replay !== undefined
+        ? selectRecentWindowSize(
+            pool,
+            recentConfig,
+            Math.max(0, budget - config.estimate([replay])),
+          )
+        : keep;
+    const kept = selectRecentTail(pool, poolKeep);
+    if (liveAtEnd && pool.length + cutOfLive.length > 0) everything = [...pool, ...cutOfLive];
+    const older = [...pool.slice(0, pool.length - kept.length), ...cutOfLive];
+    const nothingRemoved = older.length === 0 && previousCheckpoint === undefined;
+    removed = nothingRemoved ? undefined : older;
+    recent = nothingRemoved ? [] : kept;
+  } else {
+    recent = selectRecentTail(capped, keep);
+  }
+  let whole: Promise<string> | undefined;
+  const stageSummary = async (stage: CompactionStage): Promise<string> => {
+    if (removed !== undefined && stage === "tail") return await summarizeMessages(removed);
+    return await (whole ??= summarizeMessages(everything));
+  };
 
   if (start === "tail") {
-    const verbatim = withResumptionGuard(
-      [...checkpointHead(summary), ...recent],
-      replay,
-      config.threshold,
-    );
+    const summary = await stageSummary("tail");
+    const verbatim = withResumptionGuard(withCheckpoint(summary, recent), replay, config.threshold);
     if (reachesTarget(verbatim)) return { messages: verbatim, stage: "tail" };
   }
 
   if (start !== "summary-only") {
+    const summary = await stageSummary("text-tail");
     const stripped = withResumptionGuard(
-      [...checkpointHead(summary), ...keepNonToolResultMessages(recent)],
+      withCheckpoint(summary, keepNonToolResultMessages(recent)),
       replay,
       config.threshold,
     );
     if (reachesTarget(stripped)) return { messages: stripped, stage: "text-tail" };
   }
 
-  const noTail = withResumptionGuard(checkpointHead(summary), replay, config.threshold);
+  const summary = await stageSummary("summary-only");
+  const noTail = withResumptionGuard(withCheckpoint(summary, []), replay, config.threshold);
   if (fits(noTail)) return { messages: noTail, stage: "summary-only" };
 
   const withClippedSummary = (request: ModelMessage | undefined): ModelMessage[] | undefined => {
     const build = (chars: number) =>
       withResumptionGuard(
-        checkpointHead(
+        withCheckpoint(
           chars < MIN_CLIP_CHARS
             ? sliceUtf16Safe(summary, chars)
             : clipMiddleUtf16Safe(summary, chars),
+          [],
         ),
         request,
         config.threshold,
@@ -160,7 +197,7 @@ export async function compactMessages(
 
   const requestBudget =
     config.threshold -
-    config.estimate(withResumptionGuard(checkpointHead(""), undefined, config.threshold));
+    config.estimate(withResumptionGuard(withCheckpoint("", []), undefined, config.threshold));
   const request =
     noFiles === undefined
       ? undefined
@@ -204,9 +241,7 @@ function resumeAfter(
   estimate: (messages: readonly ModelMessage[]) => number,
 ): ModelMessage[] {
   const lastRole = messages.at(-1)?.role;
-  const alreadyKept =
-    replay !== undefined &&
-    messages.some((message) => message.role === "user" && message.content === replay.content);
+  const alreadyKept = replay !== undefined && messages.includes(replay);
   if (lastRole !== undefined && lastRole !== "assistant") {
     return lastRole === "tool" &&
       replay !== undefined &&
@@ -331,21 +366,30 @@ function findLastRealUserIndex(conversation: readonly ModelMessage[]): number {
   return -1;
 }
 
+export function findCheckpoint(messages: readonly ModelMessage[]): number | undefined {
+  for (let index = messages.length - 2; index >= 0; index -= 1) {
+    const marker = messages[index];
+    if (
+      marker?.role === "user" &&
+      (marker as { readonly kind?: string }).kind === "context.compaction" &&
+      marker.content === COMPACTION_CHECKPOINT_MARKER &&
+      messages[index + 1]?.role === "assistant"
+    ) {
+      return index;
+    }
+  }
+  return undefined;
+}
+
 export function extractPreviousCheckpoint(messages: readonly ModelMessage[]): {
   readonly conversation: ModelMessage[];
   readonly previousCheckpoint: string | undefined;
 } {
-  const [marker, checkpoint] = messages;
-  if (
-    marker?.role !== "user" ||
-    marker.content !== COMPACTION_CHECKPOINT_MARKER ||
-    checkpoint?.role !== "assistant"
-  ) {
-    return { conversation: [...messages], previousCheckpoint: undefined };
-  }
+  const index = findCheckpoint(messages);
+  if (index === undefined) return { conversation: [...messages], previousCheckpoint: undefined };
   return {
-    conversation: messages.slice(2),
-    previousCheckpoint: assistantMessageText(checkpoint),
+    conversation: [...messages.slice(0, index), ...messages.slice(index + 2)],
+    previousCheckpoint: assistantMessageText(messages[index + 1]!),
   };
 }
 
