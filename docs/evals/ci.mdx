@@ -212,4 +212,4 @@ The job still needs `permissions: id-token: write` so `getIDToken()` can mint to
 
 ## Reporters in CI
 
-Reporters declared in `evals.config.ts` run in CI too. The [Braintrust reporter](./reporters#braintrust) needs `BRAINTRUST_API_KEY`, and the [Datadog reporter](./reporters#datadog) needs `DD_API_KEY`, `DD_APP_KEY`, and `DD_SITE` as appropriate; pass them as secrets on the eval step. To run a job without shipping results, add `--skip-report`.
+Reporters declared in `evals.config.ts` run in CI too. The [Braintrust reporter](./reporters#braintrust) needs `BRAINTRUST_API_KEY`, and the [Datadog reporter](./reporters#datadog) needs `DD_API_KEY`, `DD_APP_KEY`, and `DD_SITE` as appropriate; pass them as secrets on the eval step. Without Datadog credentials, the Datadog reporter skips reporting. To run a job without shipping results, add `--skip-report`.
