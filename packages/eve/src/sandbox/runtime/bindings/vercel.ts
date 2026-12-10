@@ -859,6 +859,15 @@ function createVercelConnection(
         throw error;
       }
     },
+    async writeCanonicalFiles(options: SandboxWriteFilesOptions) {
+      if (options.files.length === 0) return;
+      await runTracked(async () => {
+        await sandbox.writeFiles(
+          options.files.map((file) => ({ content: file.content, path: file.path })),
+          { signal: options.signal },
+        );
+      }, options.signal);
+    },
   });
   return withSandboxConnectionDisposal(
     connection,
