@@ -61,7 +61,8 @@ vi.mock("#hosts/workflow/runtime/workflow-references.js", () => ({
 }));
 vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   getHookByToken: mocks.getHookByToken,
-  resumeHook: mocks.resumeHook,
+  resumeHook: (target: string | { token: string }, message: unknown) =>
+    mocks.resumeHook(typeof target === "string" ? target : target.token, message),
 }));
 vi.mock("./published-outcome.js", () => ({ readFirstPublished: mocks.readFirstPublished }));
 vi.mock("#compiled/@workflow/core/index.js", () => ({
@@ -81,12 +82,15 @@ const {
   dispatchSubscriptionStep,
   fanOutEventStep,
   forwardJoinStep,
+  indexKeyStep,
   joinKeyStep,
   leaveKeyStep,
   retireOwnersStep,
   retireSessionSubscriptionsStep,
   startSubscriptionDeliveryStep,
+  unindexKeyStep,
 } = await import("./steps.js");
+const { setSubscriptionKeyIndex } = await import("./key-index.js");
 
 const subscriberAuth: SessionAuthContext = {
   attributes: {},
@@ -144,7 +148,7 @@ beforeEach(() => {
   mocks.getHookByToken.mockReset();
   mocks.getHookByToken.mockImplementation(async (token: string) => {
     if (!mocks.hooks.has(token)) throw notFound();
-    return { runId: "run-holding" };
+    return { token, runId: "run-holding" };
   });
   mocks.resumeHook.mockReset();
   mocks.resumeHook.mockImplementation(async (token: string) => {
@@ -489,7 +493,7 @@ it("forwards a join to the winning run and publishes where it went", async () =>
 
 it("publishes the run that took the forwarded join, not the run that lost the claim", async () => {
   mocks.hooks.add(keyToken);
-  mocks.getHookByToken.mockResolvedValue({ runId: "run-third" });
+  mocks.getHookByToken.mockResolvedValue({ token: keyToken, runId: "run-third" });
 
   await forwardJoinStep({
     source,
@@ -512,4 +516,49 @@ it("publishes nothing when the winning run is already gone, so the owner joins a
   });
 
   expect(mocks.writes).toEqual([]);
+});
+
+it("adds a key to the subscription key index, and fails the step when the index refuses it", async () => {
+  const add = vi.fn(async (_token: string) => {});
+  setSubscriptionKeyIndex({
+    isReady: async () => true,
+    add,
+    remove: async () => {},
+    filterActive: async (tokens) => tokens,
+  });
+  try {
+    await indexKeyStep("token-1");
+    expect(add).toHaveBeenCalledExactlyOnceWith("token-1");
+
+    add.mockRejectedValueOnce(new Error("redis down"));
+    await expect(indexKeyStep("token-2")).rejects.toThrow("redis down");
+  } finally {
+    setSubscriptionKeyIndex(undefined);
+  }
+});
+
+it("removes a key from the subscription key index without failing when the index refuses", async () => {
+  const logging = vi.spyOn(console, "error").mockImplementation(() => {});
+  const remove = vi.fn(async (_token: string) => {});
+  setSubscriptionKeyIndex({
+    isReady: async () => true,
+    add: async () => {},
+    remove,
+    filterActive: async (tokens) => tokens,
+  });
+  try {
+    await unindexKeyStep("token-1");
+    expect(remove).toHaveBeenCalledExactlyOnceWith("token-1");
+
+    remove.mockRejectedValueOnce(new Error("redis down"));
+    await expect(unindexKeyStep("token-2")).resolves.toBeUndefined();
+  } finally {
+    setSubscriptionKeyIndex(undefined);
+    logging.mockRestore();
+  }
+});
+
+it("does nothing for the key index steps when no index is installed", async () => {
+  await expect(indexKeyStep("token-1")).resolves.toBeUndefined();
+  await expect(unindexKeyStep("token-1")).resolves.toBeUndefined();
 });
