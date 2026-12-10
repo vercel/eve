@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { emptySessionView } from "#protocol/session-projection/public-view.js";
-import { defaultEvents } from "#public/channels/slack/defaults.js";
-import type { SlackChannelState, SlackEventContext } from "#public/channels/slack/slackChannel.js";
+import { defaultEvents } from "#channels/slack/defaults.js";
+import type { SlackChannelState, SlackEventContext } from "#channels/slack/types.js";
 import {
   clearStatus,
   hideStatus,
@@ -10,8 +10,8 @@ import {
   showStatus,
   showStatusBehindTurn,
   statusWritesSettled,
-} from "#public/channels/slack/thread-status.js";
-import type { ChannelEventContext } from "#public/definitions/channel.js";
+} from "#channels/slack/thread-status.js";
+import type { ChannelEventContext } from "#definitions/authoring/channel.js";
 
 function createDeferred() {
   let resolve!: () => void;
