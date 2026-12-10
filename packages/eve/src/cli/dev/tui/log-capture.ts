@@ -9,27 +9,38 @@ import { stripAnsi } from "#shared/terminal-text.js";
 
 import { setConsoleRecordSubscriber, type ConsoleRecord } from "../console-records.js";
 import type { DevDiagnostics } from "../diagnostics.js";
-import type { Block } from "./blocks.js";
+import type { Block } from "./block-types.js";
 import { formatDevRebuildStatus, summarizeChangedFiles } from "./dev-rebuild-status.js";
 import { formatStoredDiagnostic, presentDiagnostic } from "./diagnostic-presentation.js";
-import { isLogVisible } from "./log-display-mode.js";
+import { isLogVisible, nextLogDisplayMode } from "./log-display-mode.js";
 import type { DevBuildStatus } from "./status-line.js";
 import type { LogDisplayMode } from "./types.js";
 
-const devBuildProgressDelayMs = 250;
-const devBuildLoadedStatusMs = 4_000;
+const LOG_LEVEL_HINT_MS = 5_000;
+const DEV_BUILD_PROGRESS_DELAY_MS = 250;
+const DEV_BUILD_LOADED_STATUS_MS = 4_000;
 
-export interface DevRebuildLogCapturePort {
+export interface LogCaptureOptions {
   readonly captureForeignOutput: boolean;
+  readonly initialLogs: LogDisplayMode;
   readonly diagnostics?: DevDiagnostics;
-  readonly getLogMode: () => LogDisplayMode;
-  readonly getBlockById: (id: string) => Block | undefined;
   readonly pushBlock: (block: Block) => void;
-  readonly paint: () => void;
+  readonly getBlock: (id: string) => Block | undefined;
+  readonly onPaint: () => void;
+  readonly onModeChanged: () => void;
 }
 
-export class DevRebuildLogCapture {
-  readonly #port: DevRebuildLogCapturePort;
+export class LogCapture {
+  readonly #captureForeignOutput: boolean;
+  readonly #diagnostics?: DevDiagnostics;
+  readonly #pushBlock: (block: Block) => void;
+  readonly #getBlock: (id: string) => Block | undefined;
+  readonly #onPaint: () => void;
+  readonly #onModeChanged: () => void;
+
+  #logs: LogDisplayMode;
+  #logLevelHintTimer?: ReturnType<typeof setTimeout>;
+  #logLevelHintActive = false;
   #restoreLogCapture?: () => void;
   #stdoutLogBuffer = "";
   #stderrLogBuffer = "";
@@ -40,16 +51,90 @@ export class DevRebuildLogCapture {
   #devBuildStatusTimer?: ReturnType<typeof setTimeout>;
   #devRebuildSequence = 0;
 
-  constructor(port: DevRebuildLogCapturePort) {
-    this.#port = port;
+  constructor(options: LogCaptureOptions) {
+    this.#captureForeignOutput = options.captureForeignOutput;
+    this.#logs = options.initialLogs;
+    this.#diagnostics = options.diagnostics;
+    this.#pushBlock = options.pushBlock;
+    this.#getBlock = options.getBlock;
+    this.#onPaint = options.onPaint;
+    this.#onModeChanged = options.onModeChanged;
   }
 
-  get visibleStatus(): DevBuildStatus | undefined {
+  get mode(): LogDisplayMode {
+    return this.#logs;
+  }
+
+  get logLevelHintActive(): boolean {
+    return this.#logLevelHintActive;
+  }
+
+  get visibleDevBuildStatus(): DevBuildStatus | undefined {
     return this.#devBuildStatusVisible ? this.#devBuildStatus : undefined;
   }
 
+  get activeRebuildId(): string | undefined {
+    return this.#devRebuild?.id;
+  }
+
+  setMode(mode: LogDisplayMode): void {
+    if (mode === this.#logs) return;
+    this.#logs = mode;
+    if (mode === "all") this.flushDelayedDevBuildErrors();
+    this.#onModeChanged();
+  }
+
+  cycleMode(): void {
+    this.#logLevelHintActive = true;
+    if (this.#logLevelHintTimer !== undefined) clearTimeout(this.#logLevelHintTimer);
+    this.#logLevelHintTimer = setTimeout(() => {
+      this.#logLevelHintActive = false;
+      this.#logLevelHintTimer = undefined;
+      this.#onPaint();
+    }, LOG_LEVEL_HINT_MS);
+    this.setMode(nextLogDisplayMode(this.#logs));
+    this.#onPaint();
+  }
+
+  flushDelayedDevBuildErrors(): void {
+    const body = this.#delayedDevBuildError;
+    if (body === undefined) return;
+    this.#delayedDevBuildError = undefined;
+    this.#pushBlock({ kind: "log", title: "stderr", logLevel: "error", body, live: false });
+    this.#onPaint();
+  }
+
+  settleDevRebuild(): void {
+    const active = this.#devRebuild;
+    if (active === undefined) return;
+    this.#devRebuild = undefined;
+    const block = this.#getBlock(active.id);
+    if (block !== undefined) block.live = false;
+  }
+
+  resetRebuild(): void {
+    this.#devRebuild = undefined;
+  }
+
+  clearTimers(): void {
+    if (this.#logLevelHintTimer !== undefined) {
+      clearTimeout(this.#logLevelHintTimer);
+      this.#logLevelHintTimer = undefined;
+    }
+    this.#logLevelHintActive = false;
+    this.#clearDevBuildStatus();
+  }
+
+  isHiddenLog(block: Block): boolean {
+    if (block.kind === "sandbox") return !isLogVisible(this.#logs, block.logLevel);
+    if (block.kind !== "log") return false;
+    if (block.logVisibility === "summary" && this.#logs === "all") return true;
+    if (block.logVisibility === "all-only") return this.#logs !== "all";
+    return !isLogVisible(this.#logs, block.logLevel);
+  }
+
   install(): void {
-    if (this.#restoreLogCapture !== undefined || !this.#port.captureForeignOutput) return;
+    if (this.#restoreLogCapture !== undefined || !this.#captureForeignOutput) return;
 
     this.#stdoutLogBuffer = "";
     this.#stderrLogBuffer = "";
@@ -84,9 +169,9 @@ export class DevRebuildLogCapture {
     setConsoleRecordSubscriber((record) => this.#displayConsoleRecord(record));
     const restoreStdout = capture(process.stdout, "stdout");
     const restoreStderr = capture(process.stderr, "stderr");
-    this.#port.diagnostics?.subscribeLogRecords((record) => this.#displayLogRecord(record));
+    this.#diagnostics?.subscribeLogRecords((record) => this.#displayLogRecord(record));
     this.#restoreLogCapture = () => {
-      this.#port.diagnostics?.unsubscribeLogRecords();
+      this.#diagnostics?.unsubscribeLogRecords();
       setConsoleRecordSubscriber(undefined);
       for (const [method, original] of originals) console[method] = original;
       restoreStdout();
@@ -101,43 +186,15 @@ export class DevRebuildLogCapture {
     restore();
 
     if (this.#stdoutLogBuffer.length > 0) {
-      this.#port.diagnostics?.append({ source: "stdout", detail: this.#stdoutLogBuffer });
-      if (this.#shouldRenderLog()) process.stdout.write(`${this.#stdoutLogBuffer}\n`);
+      this.#diagnostics?.append({ source: "stdout", detail: this.#stdoutLogBuffer });
+      if (isLogVisible(this.#logs)) process.stdout.write(`${this.#stdoutLogBuffer}\n`);
       this.#stdoutLogBuffer = "";
     }
     if (this.#stderrLogBuffer.length > 0) {
-      this.#port.diagnostics?.append({ source: "stderr", detail: this.#stderrLogBuffer });
-      if (this.#shouldRenderLog()) process.stderr.write(`${this.#stderrLogBuffer}\n`);
+      this.#diagnostics?.append({ source: "stderr", detail: this.#stderrLogBuffer });
+      if (isLogVisible(this.#logs)) process.stderr.write(`${this.#stderrLogBuffer}\n`);
       this.#stderrLogBuffer = "";
     }
-  }
-
-  clearStatus(): void {
-    if (this.#devBuildStatusTimer !== undefined) clearTimeout(this.#devBuildStatusTimer);
-    this.#devBuildStatus = undefined;
-    this.#devBuildStatusVisible = false;
-    this.#devBuildStatusTimer = undefined;
-  }
-
-  settle(incomingBlockId?: string): void {
-    const active = this.#devRebuild;
-    if (active === undefined) return;
-    if (incomingBlockId !== undefined && incomingBlockId === active.id) return;
-    this.#devRebuild = undefined;
-    const block = this.#port.getBlockById(active.id);
-    if (block !== undefined) block.live = false;
-  }
-
-  resetActiveRebuild(): void {
-    this.#devRebuild = undefined;
-  }
-
-  flushDelayedErrors(): void {
-    const body = this.#delayedDevBuildError;
-    if (body === undefined) return;
-    this.#delayedDevBuildError = undefined;
-    this.#port.pushBlock({ kind: "log", title: "stderr", logLevel: "error", body, live: false });
-    this.#port.paint();
   }
 
   #displayLogRecord(record: LogRecord): void {
@@ -146,44 +203,40 @@ export class DevRebuildLogCapture {
       `[eve:${record.namespace}] ${record.message}${fieldsText}`,
       record.level,
     );
-    this.#port.paint();
+    this.#onPaint();
   }
 
   #displayConsoleRecord(record: ConsoleRecord): void {
     const source = record.level === "error" || record.level === "warn" ? "stderr" : "stdout";
-    this.#port.diagnostics?.append({ source, level: record.level, detail: record.text });
+    this.#diagnostics?.append({ source, level: record.level, detail: record.text });
     if (source === "stderr") this.#handleCapturedStderr(stripAnsi(record.text), record.level);
     else this.#handleCapturedStdout(stripAnsi(record.text), record.level);
-    this.#port.paint();
+    this.#onPaint();
   }
 
   #handleForeignOutput(source: "stdout" | "stderr", text: string): void {
     const combined = (source === "stdout" ? this.#stdoutLogBuffer : this.#stderrLogBuffer) + text;
     if (source === "stdout" && parseDevRebuildLogLine(combined.trimEnd()) !== undefined) {
       this.#stdoutLogBuffer = "";
-      this.#port.diagnostics?.append({ source, detail: combined.trimEnd() });
+      this.#diagnostics?.append({ source, detail: combined.trimEnd() });
       this.#handleCapturedStdout(combined.trimEnd());
-      this.#port.paint();
+      this.#onPaint();
       return;
     }
     const lastNewline = combined.lastIndexOf("\n");
     const remainder = lastNewline === -1 ? combined : combined.slice(lastNewline + 1);
 
-    if (source === "stdout") {
-      this.#stdoutLogBuffer = remainder;
-    } else {
-      this.#stderrLogBuffer = remainder;
-    }
-
+    if (source === "stdout") this.#stdoutLogBuffer = remainder;
+    else this.#stderrLogBuffer = remainder;
     if (lastNewline === -1) return;
 
     const content = stripAnsi(combined.slice(0, lastNewline)).replace(/\s+$/u, "");
     if (content.trim().length === 0) return;
 
-    this.#port.diagnostics?.append({ source, detail: content });
+    this.#diagnostics?.append({ source, detail: content });
     if (source === "stdout") this.#handleCapturedStdout(content);
     else this.#handleCapturedStderr(content);
-    this.#port.paint();
+    this.#onPaint();
   }
 
   #handleCapturedStdout(content: string, logLevel?: LogLevel): void {
@@ -193,14 +246,14 @@ export class DevRebuildLogCapture {
       const body = pending.join("\n");
       pending = [];
       if (body.trim().length === 0) return;
-      this.#port.pushBlock({ kind: "log", title: "stdout", logLevel, body, live: false });
+      this.#pushBlock({ kind: "log", title: "stdout", logLevel, body, live: false });
     };
 
     for (const line of content.split("\n")) {
       const sandboxMessage = parseSandboxLogLine(line.trimEnd());
       if (sandboxMessage !== undefined) {
         flushPending();
-        this.#port.pushBlock({ kind: "sandbox", logLevel, body: sandboxMessage, live: false });
+        this.#pushBlock({ kind: "sandbox", logLevel, body: sandboxMessage, live: false });
         continue;
       }
 
@@ -217,23 +270,17 @@ export class DevRebuildLogCapture {
 
   #handleCapturedStderr(content: string, logLevel?: LogLevel): void {
     const lines = content.split("\n");
-    const failedIndex = lines.findIndex((line) => {
-      return parseDevRebuildLogLine(line.trimEnd())?.kind === "failed";
-    });
+    const failedIndex = lines.findIndex(
+      (line) => parseDevRebuildLogLine(line.trimEnd())?.kind === "failed",
+    );
     if (failedIndex === -1) {
-      if (this.#port.diagnostics === undefined) {
-        this.#port.pushBlock({
-          kind: "log",
-          title: "stderr",
-          logLevel,
-          body: content,
-          live: false,
-        });
+      if (this.#diagnostics === undefined) {
+        this.#pushBlock({ kind: "log", title: "stderr", logLevel, body: content, live: false });
         return;
       }
-      const presentation = presentDiagnostic(content, this.#port.diagnostics.displayPath);
+      const presentation = presentDiagnostic(content, this.#diagnostics.displayPath);
       if (presentation.kind === "inline") {
-        this.#port.pushBlock({
+        this.#pushBlock({
           kind: "log",
           title: "stderr",
           logLevel,
@@ -242,7 +289,7 @@ export class DevRebuildLogCapture {
         });
         return;
       }
-      this.#port.pushBlock({
+      this.#pushBlock({
         kind: "log",
         title: "stderr",
         body: formatStoredDiagnostic(presentation),
@@ -250,7 +297,7 @@ export class DevRebuildLogCapture {
         logLevel,
         live: false,
       });
-      this.#port.pushBlock({
+      this.#pushBlock({
         kind: "log",
         title: "stderr",
         body: content,
@@ -263,17 +310,16 @@ export class DevRebuildLogCapture {
 
     const previous = lines.slice(0, failedIndex).join("\n");
     if (previous.trim().length > 0) {
-      this.#port.pushBlock({ kind: "log", title: "stderr", logLevel, body: previous, live: false });
+      this.#pushBlock({ kind: "log", title: "stderr", logLevel, body: previous, live: false });
     }
-    const failedBody = lines.slice(failedIndex).join("\n");
-    this.#handleDevRebuildFailure(failedBody);
+    this.#handleDevRebuildFailure(lines.slice(failedIndex).join("\n"));
   }
 
   #handleDevRebuildFailure(body: string): void {
-    this.clearStatus();
-    if (this.#port.getLogMode() === "all") {
+    this.#clearDevBuildStatus();
+    if (this.#logs === "all") {
       if (body.trim().length === 0) return;
-      this.#port.pushBlock({ kind: "log", title: "stderr", logLevel: "error", body, live: false });
+      this.#pushBlock({ kind: "log", title: "stderr", logLevel: "error", body, live: false });
       return;
     }
     this.#delayedDevBuildError = body;
@@ -281,7 +327,6 @@ export class DevRebuildLogCapture {
 
   #applyDevRebuildUpdate(update: DevRebuildLogUpdate, line: string): void {
     const cycle = this.#activeDevRebuildCycle();
-
     if (update.kind === "failed") {
       this.#handleDevRebuildFailure(line);
       return;
@@ -298,7 +343,7 @@ export class DevRebuildLogCapture {
       const id = `dev-rebuild:${this.#devRebuildSequence}`;
       this.#devRebuildSequence += 1;
       this.#devRebuild = { id, summary };
-      this.#port.pushBlock({
+      this.#pushBlock({
         kind: "log",
         id,
         title: "stdout",
@@ -316,7 +361,7 @@ export class DevRebuildLogCapture {
       return;
     }
     if (update.kind === "rebuilt") this.#delayedDevBuildError = undefined;
-    this.#port.pushBlock({ kind: "log", title: "stdout", body: line, live: false });
+    this.#pushBlock({ kind: "log", title: "stdout", body: line, live: false });
   }
 
   #setDevBuildStatus(status: DevBuildStatus): void {
@@ -329,24 +374,27 @@ export class DevRebuildLogCapture {
           this.#devBuildStatusVisible = true;
           this.#devBuildStatusTimer = undefined;
         } else {
-          this.clearStatus();
+          this.#clearDevBuildStatus();
         }
-        this.#port.paint();
+        this.#onPaint();
       },
-      status.phase === "building" ? devBuildProgressDelayMs : devBuildLoadedStatusMs,
+      status.phase === "building" ? DEV_BUILD_PROGRESS_DELAY_MS : DEV_BUILD_LOADED_STATUS_MS,
     );
+  }
+
+  #clearDevBuildStatus(): void {
+    if (this.#devBuildStatusTimer !== undefined) clearTimeout(this.#devBuildStatusTimer);
+    this.#devBuildStatus = undefined;
+    this.#devBuildStatusVisible = false;
+    this.#devBuildStatusTimer = undefined;
   }
 
   #activeDevRebuildCycle(): { state: { id: string; summary: string }; block: Block } | undefined {
     const state = this.#devRebuild;
     if (state === undefined) return undefined;
-    const block = this.#port.getBlockById(state.id);
+    const block = this.#getBlock(state.id);
     if (block === undefined || block.live !== true) return undefined;
     return { state, block };
-  }
-
-  #shouldRenderLog(level?: LogLevel): boolean {
-    return isLogVisible(this.#port.getLogMode(), level);
   }
 }
 
@@ -356,10 +404,7 @@ function chunkToString(chunk: string | Uint8Array, encoding?: BufferEncoding): s
 
 function parseSandboxLogLine(line: string): string | undefined {
   const trimmed = line.trim();
-  if (!trimmed.startsWith("eve: ")) {
-    return undefined;
-  }
-
+  if (!trimmed.startsWith("eve: ")) return undefined;
   const message = trimmed.slice("eve: ".length);
   return /\bsandbox\b/i.test(message) && !isLowValueSandboxLogLine(message) ? message : undefined;
 }

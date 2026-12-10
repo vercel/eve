@@ -68,7 +68,7 @@
   },
   "rule90_tuiOutboundByFile": {
     "packages/eve/src/cli/dev/tui/agent-header.ts": 1,
-    "packages/eve/src/cli/dev/tui/dev-rebuild-log.ts": 1,
+    "packages/eve/src/cli/dev/tui/log-capture.ts": 1,
     "packages/eve/src/cli/dev/tui/dev-rebuild-status.ts": 1,
     "packages/eve/src/cli/dev/tui/prompt-command-handler.ts": 4,
     "packages/eve/src/cli/dev/tui/registry-result-message.ts": 1,
