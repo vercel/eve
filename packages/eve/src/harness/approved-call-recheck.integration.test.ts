@@ -7,14 +7,14 @@ import type { ApprovalContext } from "#approval/definition.js";
 import { contextStorage } from "#context/container.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { runtimeWait } from "#harness/session-machine/view.js";
-import { createTestKernel, type TestKernelConfig } from "#internal/testing/kernel.js";
+import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import type { HarnessSession } from "#harness/types.js";
 import {
   createApprovalContext,
   textStreamResult,
   toolCallsStreamResult,
-} from "#internal/testing/approval-resume.js";
-import { createProjectionRecorder } from "#internal/testing/session-projection-recorder.js";
+} from "#testing/approval-resume.js";
+import { createProjectionRecorder } from "#testing/session-projection-recorder.js";
 import { eventsOf } from "#harness/publication.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { always, once } from "#tools/approval/policies.js";

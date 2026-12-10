@@ -44,6 +44,10 @@ export default defineConfig({
 
 The plugin accepts three options: `eveRoot`, `eveBuildCommand`, and `devServerTimeoutMs`, the maximum time to wait for the eve development server to start (default `180000`).
 
+### Select a named agent
+
+Use [`useEveAgent({ agent: "support" })`](./use-eve-agent-svelte) to call a workspace member mounted at `/eve/support/v1/*`. The `agent` option selects an existing route; it does not mount one. Unlike [`eve/next`](./nextjs#use-multiple-agents), the SvelteKit plugin has no explicit `agents` map or `servicePrefix` option.
+
 ## Call the binding
 
 With the plugin registered, components call [`useEveAgent`](./use-eve-agent-svelte) from `eve/svelte` and don't pass `baseUrl`:
@@ -121,7 +125,7 @@ The browser still needs a production authentication policy. See [Authenticate br
 
   You don't need the hook on Vercel: service routing sends each agent's transport requests to its eve service before SvelteKit. The hook has no Vercel-specific bypass; any matching request that reaches it is forwarded.
 
-  When the eve service instead runs on a public origin the browser calls directly, pass `baseUrl` to `useEveAgent` and handle CORS and authentication yourself:
+  When the browser calls the eve service on another origin directly, use `baseUrl` instead of `agent`. Allow the frontend origin in the agent's [CORS policy](../../channels/eve#cors), use `auth` or `headers` accepted by its route policy, and pass its absolute URL:
 
   ```ts
   const agent = useEveAgent({

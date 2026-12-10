@@ -11,7 +11,7 @@ import type {
 import type { HarnessSession } from "#harness/types.js";
 import type { RuntimeSubagentDispatchRequest } from "#shared/action-types.js";
 import { mintSubagentContinuationToken } from "#execution/session.js";
-import type { ConversationContext } from "#shared/conversation-context.js";
+import type { ConversationContext } from "#context/conversation-context.js";
 
 export type SubagentInputSource =
   | {

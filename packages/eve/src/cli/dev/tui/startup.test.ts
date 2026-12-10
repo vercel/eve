@@ -72,7 +72,7 @@ describe("the eve dev startup prompt's module graph", () => {
       [...schemaGraph].filter((id) => id === "ai" || id === "zod" || id.includes("/zod/")),
     ).toEqual([]);
 
-    const authGraph = staticGraph("runtime/connections/scoped-authorization.ts");
+    const authGraph = staticGraph("connections/runtime/scoped-authorization.ts");
     expect([...authGraph].filter((id) => id.startsWith("harness/"))).toEqual([]);
   });
 });

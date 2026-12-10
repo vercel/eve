@@ -2,8 +2,8 @@ import {
   ensureSandboxAccess,
   sandboxIdleTimeoutMs,
   type EnsuredSandboxAccess,
-} from "#execution/sandbox/ensure.js";
-import { sandboxConnectionPool } from "#execution/sandbox/connection-pool.js";
+} from "#sandbox/runtime/ensure.js";
+import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import type { SandboxAccess, SandboxState } from "#sandbox/state.js";
 import type { ContextContainer } from "#context/container.js";
@@ -19,7 +19,7 @@ import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-k
 import { runtimeNodeId, type SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { FrameworkContextProvider } from "#context/provider.js";
 import type { SessionPrewarmer } from "#context/prewarm.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 
 const log = createLogger("context.sandbox");
 

@@ -14,10 +14,10 @@ import {
   prepareSessionHistory,
   serializeFilePartsInMessage,
 } from "#channel/send-input.js";
-import { attachInputText, readInputText } from "#internal/input-text.js";
+import { attachInputText, readInputText } from "#shared/input-text.js";
 import { createSession, sessionCallbackToTurnCaller, type Session } from "#channel/session.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
-import { describeStrandedSession, SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
+import { describeStrandedSession, SessionStrandedError } from "#shared/session-stranded-error.js";
 import type {
   RunInput,
   Runtime,

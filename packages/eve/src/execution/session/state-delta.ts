@@ -1,6 +1,6 @@
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import { applyValueDelta, type ValueDelta } from "#shared/value-delta.js";
+import { applyValueDelta, type ValueDelta } from "#execution/session/value-delta.js";
 
 export interface SessionStateValues {
   readonly serializedContext: Record<string, unknown>;

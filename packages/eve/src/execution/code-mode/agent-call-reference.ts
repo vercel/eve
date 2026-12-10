@@ -1,4 +1,4 @@
-import { EVE_PACKAGE_NAME } from "#internal/package-name.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 
 export const PROGRAM_AGENT_CALL_WORKFLOW_NAME = "programAgentCallWorkflow";
 

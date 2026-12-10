@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { BootstrapGenerateResult } from "#runtime/agent/bootstrap-model-utils.js";
 import {
   createMockAuthoredRuntimeModel,
   shouldMockAuthoredRuntimeModels,
@@ -18,15 +17,15 @@ async function generateWithPrompt(
   const model = createMockAuthoredRuntimeModel({
     id: "mock-model-adapter-test",
   } as never);
-  const generate = model as unknown as {
-    doGenerate(input: { prompt: unknown; tools: readonly unknown[] }): Promise<unknown>;
-  };
+  if (typeof model === "string") {
+    throw new Error("Expected mock authored runtime model object.");
+  }
 
-  return (await generate.doGenerate({
+  return await model.doGenerate({
     prompt,
     tools,
     ...options,
-  })) as BootstrapGenerateResult;
+  } as never);
 }
 
 describe("createMockAuthoredRuntimeModel", () => {

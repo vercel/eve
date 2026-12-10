@@ -1,6 +1,6 @@
 import { defineTool } from "eve/tools";
 
-import { analyzeLocalTrace } from "#tracing/local/trace-analysis.js";
+import { analyzeLocalTrace } from "#instrumentation/tracing/local/trace-analysis.js";
 
 import { defineLocalOnlyDynamic } from "../../../local-only.js";
 import {

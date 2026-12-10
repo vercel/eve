@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
-import { useTemporaryDirectories } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 const run = promisify(execFile);

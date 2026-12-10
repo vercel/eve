@@ -1,14 +1,14 @@
 import pc from "#compiled/picocolors/index.js";
 
-import { sliceVisible, visibleLength } from "#cli/ui/terminal-text.js";
-import { LiveRegion } from "#cli/ui/live-region.js";
+import { sliceVisible, visibleLength } from "#setup/cli/terminal-text.js";
+import { LiveRegion } from "#setup/cli/live-region.js";
 import { sanitizeForTerminal } from "#cli/ui/output.js";
 import {
   PROGRESS_PULSE_DURATION_MS,
   PROGRESS_PULSE_GLYPH,
   PROGRESS_PULSE_SEQUENCE,
 } from "#cli/ui/progress-pulse.js";
-import { isLogLevelEnabled } from "#internal/logging.js";
+import { isLogLevelEnabled } from "#context/logging.js";
 
 interface CliLiveRow {
   update(message: string, detail?: string): void;

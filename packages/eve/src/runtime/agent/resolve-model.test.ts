@@ -1,14 +1,16 @@
 import type { LanguageModel } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
-import type { CompiledModuleMap } from "#compiler/module-map.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
+import { readAgentToolModels } from "#tools/agent-models.js";
 import { defineDynamic, dynamicEvaluate } from "#dynamic/definition.js";
 import { createModelMetadata, type ModelMetadata } from "#internal/model-catalog.js";
+import { markMockModel } from "#internal/mock-model-identity.js";
 import { agent } from "#public/tools/agent.js";
 import {
   InvalidRuntimeModelSelectionError,
   loadDynamicRuntimeModelDefinition,
+  registerLiveRuntimeModel,
   resolveRuntimeModelReference,
   resolveRuntimeModelSelection,
 } from "#runtime/agent/resolve-model.js";
@@ -171,22 +173,53 @@ describe("dynamic runtime model resolution", () => {
     });
   });
 
-  it("loads resolver-only definitions and normalizes explicit metadata", async () => {
-    const moduleMap = createModuleMap({
-      default: {
-        model: defineDynamic((ctx) => ({
-          model: ctx.channel.kind === "channel:slack" ? "openai/gpt-5.5-mini" : "openai/gpt-5.5",
-          modelContextWindowTokens: 128_000,
-          modelOptions: {
-            providerOptions: { gateway: { order: ["openai"] } },
-          },
-        })),
-      },
+  it("mocks a live provider instance model under the mock seam", async () => {
+    const live = createLanguageModel("openai.responses", "gpt-5.4") as Exclude<
+      LanguageModel,
+      string
+    >;
+    const reference = { id: "openai/gpt-5.4", liveModelId: registerLiveRuntimeModel(live) };
+
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("EVE_MOCK_AUTHORED_MODELS", "1");
+    expect(await resolveRuntimeModelReference(reference)).toMatchObject({
+      modelId: "openai/gpt-5.4",
+      provider: "eve-runtime-mock",
     });
 
+    vi.stubEnv("EVE_MOCK_AUTHORED_MODELS", "");
+    expect(await resolveRuntimeModelReference(reference)).toMatchObject({
+      modelId: "gpt-5.4",
+      provider: "openai.responses",
+    });
+  });
+
+  it("keeps a live model the test marked as its own mock", async () => {
+    const live = markMockModel(
+      createLanguageModel("openai.responses", "gpt-5.4") as Exclude<LanguageModel, string>,
+    );
+    vi.stubEnv("EVE_MOCK_AUTHORED_MODELS", "1");
+
+    expect(
+      await resolveRuntimeModelReference({
+        id: "openai/gpt-5.4",
+        liveModelId: registerLiveRuntimeModel(live),
+      }),
+    ).toMatchObject({ modelId: "gpt-5.4", provider: "openai.responses" });
+  });
+
+  it("loads resolver-only definitions and normalizes explicit metadata", async () => {
+    const dynamicModel = defineDynamic((ctx) => ({
+      model: ctx.channel.kind === "channel:slack" ? "openai/gpt-5.5-mini" : "openai/gpt-5.5",
+      modelContextWindowTokens: 128_000,
+      modelOptions: {
+        providerOptions: { gateway: { order: ["openai"] } },
+      },
+    }));
+
     const definition = await loadDynamicRuntimeModelDefinition({
-      dynamicModel: DYNAMIC_MODEL_SOURCE,
-      scope: { moduleMap, nodeId: undefined },
+      dynamicModel: { ...DYNAMIC_MODEL_SOURCE, definition: dynamicModel as never },
+      scope: { nodeId: undefined },
     });
     const result = await dynamicEvaluate(definition)({
       channel: { kind: "channel:slack", metadata: {} },
@@ -347,11 +380,23 @@ describe("agent({ models }) option references", () => {
     sourceKind: "module" as const,
   };
   const haiku = createLanguageModel("anthropic.messages", "claude-haiku-5");
-  const moduleMap = createModuleMap({
-    default: agent({
+  const agentToolModels = readAgentToolModels(
+    agent({
       models: { haiku: { description: "Cheap lookups", model: haiku } },
     }),
-  });
+  );
+  const graph = {
+    nodesByNodeId: new Map([
+      [
+        ROOT_COMPILED_AGENT_NODE_ID,
+        {
+          agent: {
+            tools: [{ agentToolModels, sourceId: TOOL_SOURCE.sourceId }],
+          },
+        },
+      ],
+    ]),
+  };
 
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -361,7 +406,7 @@ describe("agent({ models }) option references", () => {
     vi.stubEnv("NODE_ENV", "production");
     const model = await resolveRuntimeModelReference(
       { id: "anthropic/claude-haiku-5", source: TOOL_SOURCE, sourceModelOption: "haiku" },
-      { moduleMap, nodeId: undefined },
+      { graph, nodeId: undefined },
     );
 
     expect(model).toBe(haiku);
@@ -372,28 +417,46 @@ describe("agent({ models }) option references", () => {
     await expect(
       resolveRuntimeModelReference(
         { id: "anthropic/claude-haiku-5", source: TOOL_SOURCE, sourceModelOption: "sonnet" },
-        { moduleMap, nodeId: undefined },
+        { graph, nodeId: undefined },
       ),
     ).rejects.toThrow(
       'The model option "sonnet" this session chose is no longer one of the agent({ models }) options in "tools/agent.ts".',
     );
   });
+
+  it("does not load mock-model-adapter in production until mock models are requested", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("EVE_MOCK_AUTHORED_MODELS", "");
+    vi.resetModules();
+    let adapterLoaded = false;
+    vi.doMock("./mock-model-adapter.js", async (importOriginal) => {
+      adapterLoaded = true;
+      return await importOriginal();
+    });
+    try {
+      const fresh = await import("#runtime/agent/resolve-model.js");
+      expect(adapterLoaded).toBe(false);
+
+      const prodModel = await fresh.resolveRuntimeModelReference({ id: "openai/gpt-5.4" });
+      expect(prodModel).toBe("openai/gpt-5.4");
+      expect(adapterLoaded).toBe(false);
+
+      vi.stubEnv("EVE_MOCK_AUTHORED_MODELS", "1");
+      const mock = await fresh.resolveRuntimeModelReference({ id: "eve-mock/lazy-check" });
+      expect(adapterLoaded).toBe(true);
+      expect(mock).toMatchObject({
+        modelId: "eve-mock/lazy-check",
+        provider: "eve-runtime-mock",
+      });
+    } finally {
+      vi.doUnmock("./mock-model-adapter.js");
+      vi.resetModules();
+    }
+  });
 });
 
 function metadataSource(metadata: ModelMetadata = BUILD_METADATA) {
   return vi.fn(async () => metadata);
-}
-
-function createModuleMap(moduleNamespace: Record<string, unknown>): CompiledModuleMap {
-  return {
-    nodes: {
-      [ROOT_COMPILED_AGENT_NODE_ID]: {
-        modules: {
-          [DYNAMIC_MODEL_SOURCE.sourceId]: moduleNamespace,
-        },
-      },
-    },
-  };
 }
 
 function createLanguageModel(provider: string, modelId: string): LanguageModel {

@@ -1,5 +1,5 @@
 import { NonRetryableError } from "#shared/run-errors.js";
-import { SessionStrandedError } from "#channel/session-stranded-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import type { SessionCommand, SessionCommandResult } from "#channel/types.js";
 import {
   cancelRemoteSessionTurn,
@@ -19,8 +19,8 @@ import {
 } from "#execution/agent-sessions/start.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { RunAgentSessions } from "#execution/run-host.js";
-import { createLogger, logError } from "#internal/logging.js";
-import { agentDelegation } from "#tracing/eve/delegation.js";
+import { createLogger, logError } from "#context/logging.js";
+import { agentDelegation } from "#instrumentation/tracing/eve/delegation.js";
 
 const log = createLogger("execution.agent-sessions");
 

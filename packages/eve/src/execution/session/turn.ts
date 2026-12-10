@@ -1,17 +1,19 @@
 import { pendingSessionEnd } from "#definitions/continuation.js";
 import { EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { readSerializedSessionSchedule, turnCapabilities } from "#context/session-schedule.js";
 import { formatEarlierRemoteCallerInputError } from "#protocol/remote-agent-protocol.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 
 import type { SessionCapabilities, TurnCaller } from "#channel/types.js";
-import { publishDispatchedCallsStep } from "#execution/coordination-dispatch-step.js";
+import type { DurableSessionState } from "#execution/durable-session-store.js";
+import { publishDispatchedCallsStep } from "#hosts/workflow/runtime/coordination-dispatch-step.js";
 import type {
   CoordinationDispatchInput,
   CoordinationDispatchResult,
 } from "#execution/coordination-dispatch-shared.js";
 import type { WithSessionStateDelta } from "#execution/session/state-delta.js";
 import type { SessionInputQueue } from "#execution/session/input-queue.js";
-import { taskToolResult, type TaskToolCall } from "#execution/tasks/calls.js";
+import { taskToolResult, type TaskToolCall } from "#protocol/task-calls.js";
 import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { resolveTurnPrincipal } from "#execution/session/principal.js";
 import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
@@ -37,8 +39,8 @@ import type {
   AppliedRunMessage,
   ApplyRunMessagesInput,
   ApplyRunMessagesResult,
-} from "#execution/tools/workflow/apply-run-messages.js";
-import { interruptWorkflowToolRun } from "#execution/tools/workflow/interrupt.js";
+} from "#hosts/workflow/tools/apply-run-messages.js";
+import { interruptWorkflowToolRun } from "#hosts/workflow/tools/interrupt.js";
 import {
   isAgentSessionMessage,
   type WorkflowToolRunMessage,
@@ -59,10 +61,11 @@ import {
   findBlockingWorkflowToolRun,
   isInboxToolResultFromRecordedWorkflowToolRun,
 } from "#execution/tools/workflow/runs.js";
+import { nextTaskHold } from "#kernel/session-state.js";
 import { resolveRuntimeActionResultsForCallIds } from "#runtime/actions/results.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
-import { startTaskToolCallsStep } from "#execution/session/task-tool-tracing-step.js";
+import { startTaskToolCallsStep } from "#hosts/workflow/session/task-tool-tracing-step.js";
 
 export function hasDelegatedCallerContext(serializedContext: Record<string, unknown>): boolean {
   if (earlierRemoteCaller(serializedContext) !== undefined) return false;
@@ -99,6 +102,20 @@ export interface SessionExecutionInput {
   readonly queue: SessionInputQueue;
   readonly sessionId: string;
 }
+
+function wakeTaskHold(state: DurableSessionState): DurableSessionState {
+  const { session } = state.snapshot;
+  const hold = nextTaskHold.read(session.state);
+  if (hold === undefined) return state;
+  return {
+    ...state,
+    snapshot: {
+      session: { ...session, state: nextTaskHold.write(session.state, { ...hold, woke: true }) },
+    },
+  };
+}
+
+type TaskWake = { readonly taskWake: true; readonly input: TurnStepPayload | undefined };
 
 export class SessionExecution {
   private readonly input: SessionExecutionInput;
@@ -181,7 +198,7 @@ export class SessionExecution {
     turn: ActiveTurn,
     delivery: TurnStepPayload | undefined,
   ): Promise<TurnOutcome> {
-    let nextStepInput: TurnStepPayload | undefined = delivery;
+    let nextStepInput: TurnStepPayload | TaskWake | undefined = delivery;
     let bindCaller = turn.caller;
 
     while (true) {
@@ -191,6 +208,8 @@ export class SessionExecution {
       const observation = this.input.inbox.handoverObservation;
       const handover =
         observation?.attemptKey === this.observedHandoverAttemptKey ? undefined : observation;
+      const stepInput = nextStepInput;
+      const taskWake = stepInput !== undefined && "taskWake" in stepInput;
       const result = await cursor.advanceWithHistory((state) => {
         const run = (recover?: TurnStepInput["recover"]) =>
           this.input.host.runTurnStep({
@@ -198,7 +217,8 @@ export class SessionExecution {
             handover,
             abortSignal: turn.signal,
             caller,
-            input: nextStepInput,
+            input: taskWake ? stepInput.input : stepInput,
+            sessionState: taskWake ? wakeTaskHold(state.sessionState) : state.sessionState,
             recover,
             steeringSignal: turn.steeringSignal,
           });
@@ -256,17 +276,17 @@ export class SessionExecution {
           continue;
         }
         case "continue":
-          nextStepInput = await this.withSteering(turn, {});
+          nextStepInput = this.withSteering(turn, {});
           continue;
       }
     }
   }
 
-  private async withSteering(
+  private withSteering(
     turn: ActiveTurn,
-    input: Omit<TurnStepPayload, "delivery" | "supersedeWaitingTasksBefore">,
-  ): Promise<TurnStepPayload | undefined> {
-    const steering = await turn.takeSteering();
+    input: Omit<TurnStepPayload, "context" | "delivery">,
+  ): TurnStepPayload | undefined {
+    const steering = turn.takeSteering();
     if (steering === undefined && input.runtimeResults === undefined) return undefined;
     return { ...input, ...steering };
   }
@@ -275,7 +295,7 @@ export class SessionExecution {
     turn: ActiveTurn,
     paused: TurnPause,
     heldSince: number,
-  ): Promise<TurnStepPayload | undefined | "cancelled"> {
+  ): Promise<TurnStepPayload | TaskWake | undefined | "cancelled"> {
     const earlierCaller = earlierRemoteCaller(this.input.cursor.serializedContext);
     if (paused.on === "interaction" && earlierCaller !== undefined) {
       throw new Error(formatEarlierRemoteCallerInputError(earlierCaller));
@@ -283,7 +303,10 @@ export class SessionExecution {
     if (
       paused.on === "interaction" &&
       paused.requestIds.length > 0 &&
-      this.input.capabilities?.requestInput !== true &&
+      turnCapabilities(
+        this.input.capabilities,
+        readSerializedSessionSchedule(this.input.cursor.serializedContext),
+      )?.requestInput !== true &&
       !hasDelegatedCallerContext(this.input.cursor.serializedContext)
     ) {
       throw new Error(NO_INPUT_CAPABILITY_ERROR_MESSAGE);
@@ -307,18 +330,21 @@ export class SessionExecution {
         if (callbacks !== undefined) return { delivery: { kind: "deliver", payloads: callbacks } };
         const answer = await turn.takeAnswers(pendingInteraction.requestIds);
         if (answer !== undefined) return answer;
-        const steering = await turn.takeSteering({ heldSince });
+        const steering = turn.takeSteering({ heldSince });
         if (steering !== undefined) return steering;
       }
-      if (
-        paused.on === "tasks" &&
-        taskWaitResult(sessionTaskTable(this.input.cursor), { interrupted, timedOut: false }) !==
-          undefined
-      ) {
-        return await this.withSteering(turn, {});
+      if (paused.on === "tasks") {
+        const ready = taskWaitResult(sessionTaskTable(this.input.cursor), {
+          interrupted,
+          timedOut: false,
+        });
+        if (ready !== undefined) {
+          const input = this.withSteering(turn, {});
+          return ready.status === "settled" ? { taskWake: true, input } : input;
+        }
       }
       const runtimeResults = await calls?.ready(interrupted);
-      if (runtimeResults !== undefined) return await this.withSteering(turn, { runtimeResults });
+      if (runtimeResults !== undefined) return this.withSteering(turn, { runtimeResults });
 
       const next = await turn.nextRuntimeEvent(calls?.timers() ?? []);
       if (next === "cancelled") return next;

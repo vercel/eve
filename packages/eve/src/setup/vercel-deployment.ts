@@ -1,12 +1,12 @@
-import { captureVercel, type VercelCaptureFailure } from "#setup/primitives/index.js";
+import {
+  captureVercel,
+  type VercelCaptureFailure,
+  type VercelCaptureResult,
+} from "#setup/primitives/index.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
 import { z } from "#compiled/zod/index.js";
 
-import {
-  isForbiddenApiFailure,
-  isNotFoundApiFailure,
-  normalizeVercelApiResult,
-} from "./vercel-api-failure.js";
+import { classifyVercelApiFailure, normalizeVercelApiResult } from "./vercel-api-failure.js";
 
 const VercelDeploymentSchema = z.object({
   ownerId: z.string().min(1),
@@ -70,6 +70,22 @@ type VercelDeploymentLookupScope =
 
 const defaultDeps: VercelDeploymentResolutionDeps = { captureVercel };
 const DEPLOYMENT_LOOKUP_TIMEOUT_MS = 10_000;
+const DEPLOYMENT_LOOKUP_RETRY_DELAYS_MS = [500, 1_500] as const;
+
+function waitForRetry(delayMs: number, signal: AbortSignal | undefined): Promise<boolean> {
+  if (signal?.aborted === true) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, delayMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 function environmentForDeployment(deployment: z.infer<typeof VercelDeploymentSchema>): string {
   if (deployment.customEnvironment !== null && deployment.customEnvironment !== undefined) {
@@ -89,30 +105,35 @@ export async function resolveVercelDeployment(
   const deps = { ...defaultDeps, ...input.deps };
   const source = input.source;
   const scope = input.scope ?? source?.orgId;
+  const args = [
+    "api",
+    `/v13/deployments/${encodeURIComponent(input.host)}`,
+    ...(scope !== undefined ? ["--scope", scope] : []),
+    "--raw",
+  ];
 
-  const result = normalizeVercelApiResult(
-    await deps.captureVercel(
-      [
-        "api",
-        `/v13/deployments/${encodeURIComponent(input.host)}`,
-        ...(scope !== undefined ? ["--scope", scope] : []),
-        "--raw",
-      ],
-      {
+  let result: VercelCaptureResult;
+  for (let attempt = 0; ; attempt++) {
+    result = normalizeVercelApiResult(
+      await deps.captureVercel(args, {
         cwd: input.workspaceRoot,
         nonInteractive: true,
         signal: input.signal,
         timeoutMs: DEPLOYMENT_LOOKUP_TIMEOUT_MS,
-      },
-    ),
-  );
-  if (!result.ok) {
-    if (input.signal?.aborted === true || result.failure.errno === "ABORT_ERR") {
+      }),
+    );
+    if (result.ok) break;
+    const { failure } = result;
+    if (input.signal?.aborted === true || failure.errno === "ABORT_ERR") {
       return { kind: "cancelled" };
     }
-    if (isNotFoundApiFailure(result.failure)) return { kind: "not-found" };
-    if (isForbiddenApiFailure(result.failure)) return { kind: "forbidden" };
-    return { kind: "failed", failure: { cause: "vercel", failure: result.failure } };
+    const kind = classifyVercelApiFailure(failure);
+    if (kind === "not-found" || kind === "forbidden") return { kind };
+    const delayMs = DEPLOYMENT_LOOKUP_RETRY_DELAYS_MS[attempt];
+    if (kind !== "retryable" || delayMs === undefined) {
+      return { kind: "failed", failure: { cause: "vercel", failure } };
+    }
+    if (!(await waitForRetry(delayMs, input.signal))) return { kind: "cancelled" };
   }
 
   let payload: unknown;

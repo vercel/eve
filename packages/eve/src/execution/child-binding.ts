@@ -1,5 +1,5 @@
 import { readInProcessRemoteBinding } from "#execution/hosts.js";
-import { getRun } from "#internal/workflow/runtime.js";
+import { getRun } from "#hosts/workflow/world.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 

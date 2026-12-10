@@ -1,19 +1,19 @@
 // @linux-only: idle window across compaction handoff
 import { afterEach, expect, it, vi } from "vitest";
 import { hydrateStepReturnValue, hydrateWorkflowArguments } from "@workflow/core/serialization";
-import { workflowEntry } from "#execution/session/entry.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, handoffFollowUp } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import { captureConsoleOutput, workflowSdkNotice } from "#internal/testing/log-records.js";
-import { waitForParkedTurnStep } from "#internal/testing/session-test-helpers.js";
-import { startSessionOwner, waitForHookOwner } from "#internal/testing/workflow-test-helpers.js";
-import { getWorld } from "#internal/workflow/runtime.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { captureConsoleOutput, workflowSdkNotice } from "#testing/log-records.js";
+import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
+import { startSessionOwner, waitForHookOwner } from "#testing/workflow-test-helpers.js";
+import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
 afterEach(() => vi.restoreAllMocks());

@@ -1,16 +1,14 @@
 // @linux-only: built-in extension mount; virtual paths, compiled from memory
 import { describe, expect, it } from "vitest";
-import { compiledOf } from "#compiler/manifest.js";
 
+import { createAgentEntrySource } from "#compiler/agent-entry.js";
+import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
 import {
   defaultDevelopmentExtensions,
   prepareDevelopmentExtensions,
 } from "#compiler/development-extensions.js";
-import { createCompiledModuleMapSource } from "#compiler/module-map.js";
-import { compileAgentManifestWithModuleGraph } from "#compiler/normalize-manifest.js";
-import { validateCompiledModuleMap } from "#compiler/validate-artifact.js";
 import { createAgentSourceManifest } from "#discover/manifest.js";
-import { loadCompiledModuleMapFromAuthoredSource } from "#internal/authored-module-map-loader.js";
+import { declared } from "#runtime/types.js";
 
 function manifest(appRoot = "/virtual/source-test") {
   return createAgentSourceManifest({
@@ -22,24 +20,14 @@ function manifest(appRoot = "/virtual/source-test") {
 
 describe("development extensions", () => {
   it("mounts the built-in self-modification extension at the root", async () => {
-    const { manifest: compiled, moduleGraph } = await compileAgentManifestWithModuleGraph(
-      manifest(process.cwd()),
-      {
-        developmentExtensions: defaultDevelopmentExtensions(),
-      },
-    );
-    const moduleMap = await loadCompiledModuleMapFromAuthoredSource({
-      authoredAppRoot: compiled.appRoot,
-      manifest: compiled,
-      moduleGraph,
-      runtimeAppRoot: compiled.appRoot,
+    const { graph, hostMetadata } = await buildAgentGraphFromSource(manifest(process.cwd()), {
+      developmentExtensions: defaultDevelopmentExtensions(),
     });
-    expect(() => validateCompiledModuleMap(compiled, moduleMap)).not.toThrow();
-    expect(compiled.subagents).toHaveLength(1);
-    const subagent = compiled.subagents[0]!;
+    expect(hostMetadata.subagents).toHaveLength(1);
+    const subagent = hostMetadata.subagents[0]!;
     expect(subagent.name).toBe("self__modify");
 
-    expect(compiled.extensionMounts).toMatchObject([
+    expect(hostMetadata.extensionMounts).toMatchObject([
       {
         mountLogicalPath: "extensions/self.ts",
         mountId: "extensions/self",
@@ -48,16 +36,19 @@ describe("development extensions", () => {
       },
     ]);
     expect(subagent.owner).toMatchObject({ mountId: "extensions/self" });
-    expect(subagent.agent.tools.map((tool) => tool.name)).toEqual(
+    const subNode = graph.nodesByNodeId.get(subagent.nodeId)!;
+    expect(subNode.agent.tools.map((tool) => tool.name)).toEqual(
       expect.arrayContaining(["edit_file", "search_models", "search_registry"]),
     );
-    expect(compiledOf(subagent.agent, "tool").map((tool) => tool.slug)).toContain("registry_add");
-    expect(compiledOf(subagent.agent, "tool").map((tool) => tool.slug)).not.toContain("publish");
-    expect(compiledOf(subagent.agent, "instructions")).toHaveLength(1);
+    expect(declared(subNode.agent, "tool").map((tool) => tool.slug)).toContain("registry_add");
+    expect(declared(subNode.agent, "tool").map((tool) => tool.slug)).not.toContain("publish");
+    expect(declared(subNode.agent, "instructions")).toHaveLength(1);
 
-    const generated = createCompiledModuleMapSource({
-      manifest: compiled,
-      moduleMapPath: "/virtual/source-test/.eve/compile/module-map.mjs",
+    const generated = createAgentEntrySource({
+      agentEntryPath: "/virtual/source-test/.eve/compile/agent-entry.mjs",
+      data: "inline",
+      graph,
+      hostMetadata,
     });
     expect(generated).toContain(
       "eve/extensions/self-modification/local?eve-mount=extensions%2Fself",

@@ -4,7 +4,7 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { parseOptionalJsonRequest, rejectUnknownFields } from "#eve-channel/request.js";
 import { getEveChannelAuth } from "#eve-channel/support.js";
 import type { EveAuthResult } from "#eve-channel/types.js";
-import { createLogger, logError } from "#internal/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import {
   readVercelRequestId,
   resolveAcceptedDeploymentId,
@@ -14,13 +14,13 @@ import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifa
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import { EVE_SESSION_ID_HEADER } from "#protocol/session-http.js";
-import { localDev, routeAuth } from "#public/channels/auth.js";
-import { checkJsonBounds } from "#shared/json.js";
+import { localDev, routeAuth } from "#channel/auth/definitions.js";
+import { checkJsonBounds } from "#shared/json-bounds.js";
 import {
   InvalidSessionHistoryError,
   type SessionHistoryMessage,
   validateSessionHistory,
-} from "#shared/session-history.js";
+} from "#internal/session-history.js";
 import { parseToolStubs } from "#tool-stubs/rules.js";
 import type { ToolStub } from "#tool-stubs/types.js";
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";

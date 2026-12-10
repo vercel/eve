@@ -125,10 +125,11 @@ test("add_note always asks for approval", async () => {
     ).run({ context: session }, () => policy(request));
     expect(requiresApproval(decision)).toBe(true);
   }
-  const manifest = readJson(eveInfo().artifacts.compiledManifest);
-  // oxlint-disable-next-line typescript/no-explicit-any -- the manifest is eve-internal.
-  const compiled = manifest.tools.find((candidate: any) => candidate.name === mounted("add_note"));
-  expect(compiled?.requiresApproval).toBe(true);
+  const mod = await import(pathToFileURL(resolve(eveInfo().artifacts.agentEntry)).href);
+  const graph = await (mod.agentEntry ?? mod.default).buildGraph();
+  // oxlint-disable-next-line typescript/no-explicit-any -- the compiled graph is eve-internal.
+  const compiled = graph.root.agent.tools.find((tool: any) => tool.name === mounted("add_note"));
+  expect(compiled?.approval).toBeDefined();
 });
 
 test("honors a configured key and base URL", async () => {

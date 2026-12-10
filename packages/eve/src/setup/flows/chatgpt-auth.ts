@@ -9,18 +9,18 @@ import {
   ChatGptInvalidStoredSessionError,
   getDefaultChatGptCredentialStore,
   type ChatGptCredentialStore,
-} from "#public/models/openai/chatgpt/credential-store.js";
+} from "#models/openai/chatgpt/credential-store.js";
 import {
   CHATGPT_CLIENT_ID,
   CHATGPT_ISSUER,
   requestChatGptTokens,
   readChatGptAuthResponse,
   type ChatGptCredentials,
-} from "#public/models/openai/chatgpt/oauth.js";
+} from "#models/openai/chatgpt/oauth.js";
 import {
   getDefaultCodexTokenBroker,
   type CodexTokenBroker,
-} from "#public/models/openai/chatgpt/token-broker.js";
+} from "#models/openai/chatgpt/token-broker.js";
 import { isErrnoCode, isObject } from "#shared/guards.js";
 import { openUrl } from "#setup/primitives/open-url.js";
 import { WizardCancelledError } from "#setup/step.js";

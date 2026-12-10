@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { stripAnsi, visibleLength } from "#cli/ui/terminal-text.js";
+import { stripAnsi, visibleLength } from "#setup/cli/terminal-text.js";
 
 import { createTheme } from "../theme.js";
 import { formatAttributeContent } from "./trace-content.js";

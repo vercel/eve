@@ -587,10 +587,10 @@
       "default": "./dist/src/self-modification/sandbox.js"
     },
     "./internal/legacy-events": {
-      "eve-source": "./src/internal/legacy-events.ts",
-      "types": "./dist/src/internal/legacy-events.d.ts",
-      "import": "./dist/src/internal/legacy-events.js",
-      "default": "./dist/src/internal/legacy-events.js"
+      "eve-source": "./src/backcompat/v26/legacy-events.ts",
+      "types": "./dist/src/backcompat/v26/legacy-events.d.ts",
+      "import": "./dist/src/backcompat/v26/legacy-events.js",
+      "default": "./dist/src/backcompat/v26/legacy-events.js"
     },
     "./internal/scaffold": {
       "eve-source": "./src/internal/scaffold.ts",

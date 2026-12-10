@@ -8,9 +8,9 @@ import {
   sessionMembersAttribute,
 } from "#execution/session-members.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { parkedAnchorWorkflow } from "#internal/testing/session-inbox-workflow.js";
-import { waitForHook } from "#internal/testing/workflow-test-helpers.js";
-import { resumeHook, start } from "#internal/workflow/runtime.js";
+import { parkedAnchorWorkflow } from "#testing/session-inbox-workflow.js";
+import { waitForHook } from "#testing/workflow-test-helpers.js";
+import { resumeHook, start } from "#hosts/workflow/runtime/runtime.js";
 
 function user(name: string): SessionAuthContext {
   return {

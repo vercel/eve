@@ -3,7 +3,7 @@
  * CI lint that fails if a `packages/eve/test/fixtures/` tree appears.
  * Committed fixture trees are not allowed: scenario-tier app content is
  * defined as inline `ScenarioAppDescriptor` objects under
- * `packages/eve/src/internal/testing/scenario-apps/`. Contributors who
+ * `packages/eve/src/testing/scenario-apps/`. Contributors who
  * try to add a fixture tree get a loud failure pointing at the
  * descriptor pattern instead.
  */
@@ -29,8 +29,8 @@ async function main() {
       "",
       "Committed fixture trees are not allowed in this repo.",
       "Add new scenario-tier app content as a `ScenarioAppDescriptor` under",
-      "`packages/eve/src/internal/testing/scenario-apps/` and materialize it with",
-      "`materializeScenarioApp()` / `useScenarioApp()` from `src/internal/testing/scenario-app.ts`.",
+      "`packages/eve/src/testing/scenario-apps/` and materialize it with",
+      "`materializeScenarioApp()` / `useScenarioApp()` from `src/testing/scenario-app.ts`.",
       "",
     ].join("\n"),
   );

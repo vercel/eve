@@ -3,7 +3,7 @@ import type { MessageContent } from "#shared/message-content.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 
 import type { DurableDynamicSubagentSelection } from "#context/keys.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import type { DynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";

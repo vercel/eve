@@ -2,6 +2,36 @@ name: Bundle Analysis
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/actions/sandbox-image/**"
+      - ".github/workflows/bundle-analysis.yml"
+      - ".nvmrc"
+      - "apps/docs/lib/evals/eve-benchmark.json"
+      - "apps/docs/lib/evals/eve-format.ts"
+      - "apps/fixtures/weather-agent/**"
+      - "docs/**"
+      - "e2e/fixtures/agent-tools-sandbox/**"
+      - "e2e/fixtures/e2e-config/**"
+      - "package.json"
+      - "packages/eve/**"
+      - "packages/eve-catalog/**"
+      - "packages/eve-code/extension/**"
+      - "packages/eve-computer-use/extension/**"
+      - "packages/eve-git/extension/**"
+      - "packages/tracing/**"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - "tsconfig.json"
+      - "turbo.json"
+      - "scripts/init-install-report.mjs"
+      - "scripts/build-profile-report.mjs"
+      - "scripts/nitro-bundle-report-compare.mjs"
+      - "scripts/nitro-bundle-report-budget.mjs"
+      - "scripts/nitro-bundle-report.mjs"
+      - "scripts/package-publish-report.mjs"
+      - "scripts/sandbox-image-tag.mjs"
   pull_request:
     types:
       - opened
@@ -38,8 +68,8 @@ on:
       - "scripts/sandbox-image-tag.mjs"
 
 concurrency:
-  group: weather-agent-bundle-analysis-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: weather-agent-bundle-analysis-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
@@ -125,7 +155,7 @@ jobs:
 
       - name: Install Vercel CLI
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
-        run: pnpm add --global vercel@latest && vercel --version
+        uses: ./.github/actions/setup-vercel-cli
 
       - name: Resolve eve sandbox image
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
@@ -135,31 +165,43 @@ jobs:
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
         run: pnpm install --frozen-lockfile
 
+      - name: Restore pull request base analysis cache
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' }}
+        id: baseline_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bundle-analysis-base
+          key: bundle-analysis-base-${{ runner.os }}-${{ github.event.pull_request.base.sha }}
+
       - name: Prepare pull request base worktree
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' }}
         id: baseline
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CACHE_HIT: ${{ steps.baseline_cache.outputs.cache-hit }}
         run: |
-          BASELINE_ROOT="$RUNNER_TEMP/eve-pr-base"
-          rm -rf "$BASELINE_ROOT"
-          git worktree add --detach "$BASELINE_ROOT" "$BASE_SHA"
-          echo "root=$BASELINE_ROOT" >> "$GITHUB_OUTPUT"
+          mkdir -p "${{ runner.temp }}/bundle-analysis-base"
           echo "label=${BASE_REF} (${BASE_SHA:0:7})" >> "$GITHUB_OUTPUT"
+          if [ "$CACHE_HIT" != "true" ]; then
+            BASELINE_ROOT="$RUNNER_TEMP/eve-pr-base"
+            rm -rf "$BASELINE_ROOT"
+            git worktree add --detach "$BASELINE_ROOT" "$BASE_SHA"
+            echo "root=$BASELINE_ROOT" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install pull request base dependencies
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' }}
         working-directory: ${{ steps.baseline.outputs.root }}
         run: pnpm install --frozen-lockfile
 
       - name: Build eve package on pull request base
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' }}
         working-directory: ${{ steps.baseline.outputs.root }}
         run: pnpm --filter eve build
 
       - name: Resolve weather app on pull request base
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' }}
         id: baseline_weather_app
         working-directory: ${{ steps.baseline.outputs.root }}
         run: |
@@ -178,7 +220,7 @@ jobs:
           fi
 
       - name: Build weather app on pull request base for size analysis
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' }}
         id: baseline_build
         continue-on-error: true
         working-directory: ${{ steps.baseline.outputs.root }}
@@ -189,14 +231,14 @@ jobs:
             exec eve build --skip-sandbox-prewarm
 
       - name: Note skipped pull request base size analysis
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_build.outcome != 'success' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' && steps.baseline_build.outcome != 'success' }}
         run: |
           echo "Pull request base build failed; bundle analysis will run without a baseline comparison." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate pull request base bundle report
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_build.outcome == 'success' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' && steps.baseline_build.outcome == 'success' }}
         env:
-          BASELINE_REPORT_JSON: ${{ runner.temp }}/weather-agent-bundle-report-base.json
+          BASELINE_REPORT_JSON: ${{ runner.temp }}/bundle-analysis-base/weather-agent-bundle-report-base.json
           STEPS_BASELINE_WEATHER_APP_OUTPUTS_PATH: ${{ steps.baseline_weather_app.outputs.path }}
         working-directory: ${{ steps.baseline.outputs.root }}
         run: |
@@ -208,12 +250,12 @@ jobs:
             --output-json "$BASELINE_REPORT_JSON"
 
       - name: Build sandbox benchmark on pull request base in Vercel mode
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' }}
         id: baseline_sandbox_build
         continue-on-error: true
         working-directory: ${{ steps.baseline.outputs.root }}
         env:
-          BASELINE_SANDBOX_BUILD_PROFILE: ${{ runner.temp }}/sandbox-build-profile-base.json
+          BASELINE_SANDBOX_BUILD_PROFILE: ${{ runner.temp }}/bundle-analysis-base/sandbox-build-profile-base.json
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
@@ -248,21 +290,29 @@ jobs:
             pnpm --filter agent-tools-sandbox exec eve build "${profile_args[@]}"
 
       - name: Note skipped sandbox benchmark base
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_sandbox_build.outcome != 'success' }}
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' && steps.baseline_sandbox_build.outcome != 'success' }}
         run: |
           echo "Pull request base sandbox benchmark failed; build timing will run without a baseline comparison." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build weather-agent for size analysis
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
-        run: VERCEL=1 pnpm build:weather-analysis
+      - name: Save pull request base analysis cache
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && steps.baseline_cache.outputs.cache-hit != 'true' && steps.baseline_build.outcome == 'success' && steps.baseline_sandbox_build.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bundle-analysis-base
+          key: ${{ steps.baseline_cache.outputs.cache-primary-key }}
 
-      - name: Build sandbox benchmark in Vercel mode
+      - name: Build eve package via Turbo
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
+        run: VERCEL=1 pnpm exec turbo run build --filter=eve
+
+      - name: Build weather-agent and link sandbox benchmark
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
         env:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: |
+          set -euo pipefail
           token_args=()
           if [ -n "${VERCEL_TOKEN:-}" ]; then
             token_args=(--token "$VERCEL_TOKEN")
@@ -272,11 +322,29 @@ jobs:
             team_args=(--team "$VERCEL_ORG_ID")
           fi
 
-          pnpm --filter agent-tools-sandbox exec vercel link --yes \
-            --project "$VERCEL_PROJECT_ID" "${team_args[@]}" "${token_args[@]}"
-          pnpm --filter agent-tools-sandbox exec vercel env pull --yes --environment=preview \
-            "${token_args[@]}"
+          (
+            VERCEL=1 pnpm build:weather-analysis
+          ) &
+          weather_pid=$!
 
+          (
+            pnpm --filter agent-tools-sandbox exec vercel link --yes \
+              --project "$VERCEL_PROJECT_ID" "${team_args[@]}" "${token_args[@]}"
+            pnpm --filter agent-tools-sandbox exec vercel env pull --yes --environment=preview \
+              "${token_args[@]}"
+          ) &
+          link_pid=$!
+
+          status=0
+          wait "$weather_pid" || status=$?
+          wait "$link_pid" || status=$?
+          exit "$status"
+
+      - name: Build sandbox benchmark for timing profile
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
+        env:
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
           # Sandbox templates key on VERCEL_PROJECT_ID at build and runtime.
           # Do not add VERCEL_TEAM_ID: runtime does not receive it.
           VERCEL=1 \
@@ -288,15 +356,14 @@ jobs:
       - name: Generate bundle report
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
         env:
-          BASELINE_REPORT_JSON: ${{ runner.temp }}/weather-agent-bundle-report-base.json
+          BASELINE_REPORT_JSON: ${{ runner.temp }}/bundle-analysis-base/weather-agent-bundle-report-base.json
           BASELINE_REPORT_LABEL: ${{ steps.baseline.outputs.label }}
-          HAS_BASELINE_REPORT: ${{ github.event_name == 'pull_request' && steps.baseline_build.outcome == 'success' }}
           BUNDLE_REPORT_JSON: ${{ runner.temp }}/weather-agent-bundle-report.json
           BUNDLE_REPORT_MARKDOWN: ${{ runner.temp }}/weather-agent-bundle-report.md
           BUNDLE_WARNING_ACKNOWLEDGED: ${{ steps.mode.outputs.acknowledged }}
         run: |
           report_args=()
-          if [ "$HAS_BASELINE_REPORT" = "true" ]; then
+          if [ -f "$BASELINE_REPORT_JSON" ]; then
             report_args=(
               --baseline-json "$BASELINE_REPORT_JSON"
               --baseline-label "$BASELINE_REPORT_LABEL"
@@ -318,15 +385,14 @@ jobs:
       - name: Generate build timing report
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}
         env:
-          BASELINE_BUILD_PROFILE: ${{ runner.temp }}/sandbox-build-profile-base.json
+          BASELINE_BUILD_PROFILE: ${{ runner.temp }}/bundle-analysis-base/sandbox-build-profile-base.json
           BASELINE_BUILD_PROFILE_LABEL: ${{ steps.baseline.outputs.label }}
           BUILD_PROFILE: ${{ github.workspace }}/e2e/fixtures/agent-tools-sandbox/.eve/bundle-analysis-profile.json
           BUILD_PROFILE_REPORT_JSON: ${{ runner.temp }}/sandbox-build-profile-report.json
           BUILD_PROFILE_REPORT_MARKDOWN: ${{ runner.temp }}/sandbox-build-profile-report.md
-          HAS_BASELINE_BUILD_PROFILE: ${{ github.event_name == 'pull_request' && steps.baseline_sandbox_build.outcome == 'success' }}
         run: |
           report_args=()
-          if [ "$HAS_BASELINE_BUILD_PROFILE" = "true" ] && [ -f "$BASELINE_BUILD_PROFILE" ]; then
+          if [ -f "$BASELINE_BUILD_PROFILE" ]; then
             report_args=(
               --baseline-profile "$BASELINE_BUILD_PROFILE"
               --baseline-label "$BASELINE_BUILD_PROFILE_LABEL"
@@ -341,6 +407,24 @@ jobs:
             "${report_args[@]}" \
             --output-json "$BUILD_PROFILE_REPORT_JSON" \
             --output-markdown "$BUILD_PROFILE_REPORT_MARKDOWN"
+
+      - name: Stage main baseline cache files
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          mkdir -p "${{ runner.temp }}/bundle-analysis-base"
+          cp "${{ runner.temp }}/weather-agent-bundle-report.json" \
+            "${{ runner.temp }}/bundle-analysis-base/weather-agent-bundle-report-base.json"
+          if [ -f "${{ github.workspace }}/e2e/fixtures/agent-tools-sandbox/.eve/bundle-analysis-profile.json" ]; then
+            cp "${{ github.workspace }}/e2e/fixtures/agent-tools-sandbox/.eve/bundle-analysis-profile.json" \
+              "${{ runner.temp }}/bundle-analysis-base/sandbox-build-profile-base.json"
+          fi
+
+      - name: Save main baseline analysis cache
+        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bundle-analysis-base
+          key: bundle-analysis-base-${{ runner.os }}-${{ github.sha }}
 
       - name: Combine bundle and timing reports
         if: ${{ steps.mode.outputs.acknowledge_only != 'true' }}

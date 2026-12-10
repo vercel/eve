@@ -12,10 +12,11 @@ export const SCENARIO_ALIASES: AliasOptions = [
   },
 ];
 
+export const SCENARIO_TARBALL_GLOBAL_SETUP = ["./test/setup/pack-scenario-tarball.ts"];
+
 export const SCENARIO_TEST_OPTIONS = {
   environment: "node",
   exclude: ["**/node_modules/**"],
-  globalSetup: ["./test/setup/pack-scenario-tarball.ts"],
   server: {
     deps: {
       external: [/[\\/]\.output[\\/]/u, /[\\/]\.vercel[\\/]output[\\/]/u],
@@ -65,7 +66,7 @@ export const PRODUCTION_BUILD_SCENARIO_FILES = [
   "src/internal/nitro/host/start-production-server.scenario.test.ts",
   "src/internal/nitro/host/vercel-schedules-output.scenario.test.ts",
   "src/internal/nitro/host/vercel-service-output.scenario.test.ts",
-  "src/internal/workflow-bundle/builder.scenario.test.ts",
+  "src/hosts/workflow/bundle/builder.scenario.test.ts",
   "test/scenarios/app-external-dependencies.scenario.test.ts",
   "test/scenarios/app-runtime-dependencies.scenario.test.ts",
   "test/scenarios/bin-build-output.scenario.test.ts",

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { scheduleDisplayName } from "#runtime/schedules/record.js";
+import { scheduleDisplayName } from "#schedules/runtime/record.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { SCHEDULE_APP_AUTH } from "#channel/schedule-auth.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
@@ -18,24 +18,24 @@ import type {
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, OccurrenceIdKey, ScheduleIdKey, ScheduleInstanceKey } from "#context/keys.js";
 import { expectFunction } from "#internal/authored-module.js";
-import { createLogger, logError } from "#internal/logging.js";
-import { PermanentScheduleMessageError } from "#internal/schedules/verify-delivery.js";
+import { createLogger, logError } from "#context/logging.js";
+import { PermanentScheduleMessageError } from "#schedules/internal/verify-delivery.js";
 import type {
   ScheduleDefinition,
   ScheduleHandlerArgs,
   ScheduleRunHandler,
-} from "#public/definitions/schedule.js";
+} from "#definitions/authoring/schedule.js";
 import type {
   DynamicSchedulesDefinition,
   DynamicSchedulesRunArgs,
   ScheduleOccurrenceIdentity,
   SchedulePrincipalReference,
-} from "#public/schedules/subscription.js";
+} from "#schedules/subscription.js";
 import {
   parseSchedulePayload,
   validateSchedulePayload,
   type ScheduleCollectionPayload,
-} from "#runtime/schedules/payload.js";
+} from "#schedules/runtime/payload.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 
 export { SCHEDULE_APP_AUTH } from "#channel/schedule-auth.js";
@@ -144,7 +144,6 @@ export class ScheduleDispatcher {
       ...run,
       auth,
       initiatorAuth: auth,
-      capabilities: { requestInput: false },
       continuationToken: scheduledToken(run),
       continuationConflictCommand:
         run.idempotencyKey === undefined ? undefined : run.continuationConflictCommand,

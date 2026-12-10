@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { canonicalJson } from "#definitions/state.js";
+import { canonicalJson } from "#definitions/memo-version.js";
 import type { JsonObject } from "#shared/json.js";
 
 function digest(value: Parameters<typeof canonicalJson>[0]): string {

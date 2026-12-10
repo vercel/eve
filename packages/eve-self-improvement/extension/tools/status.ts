@@ -32,8 +32,6 @@ export default defineTool({
     });
     return {
       mode: c.policy.mode,
-      cronUtc: c.cron,
-      timezone: c.timezone ?? "UTC",
       active: active?.experiment ? concise(active.experiment) : null,
       recent: (await db.list<Experiment>("experiment:", 30)).map(concise),
     };

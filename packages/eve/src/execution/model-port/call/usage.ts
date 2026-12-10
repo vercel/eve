@@ -1,6 +1,7 @@
-import type { LanguageModel, ProviderMetadata } from "ai";
+import type { LanguageModel, LanguageModelUsage, ProviderMetadata } from "ai";
 
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
+import { usageOf } from "#harness/facts.js";
 import {
   activeTurnId,
   type SessionView,
@@ -14,6 +15,7 @@ import { addTokenUsage, sameTokenUsage } from "#shared/token-usage-math.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
 export type TokenUsageDelta = Partial<TokenUsage>;
+
 export function gatewayModelId(model: LanguageModel): string | undefined {
   try {
     return formatLanguageModelGatewayId(model);
@@ -26,11 +28,8 @@ export function extractTokenUsageDelta(input: {
   readonly costUsd: number | undefined;
   readonly usage: HarnessStepResult["usage"] | undefined;
 }): TokenUsageDelta | undefined {
-  const usage = input.usage;
-  if (usage === undefined && input.costUsd === undefined) {
-    return undefined;
-  }
-
+  const { usage } = input;
+  if (usage === undefined && input.costUsd === undefined) return undefined;
   return {
     cacheReadTokens: usage?.inputTokenDetails?.cacheReadTokens,
     cacheWriteTokens: usage?.inputTokenDetails?.cacheWriteTokens,
@@ -40,19 +39,38 @@ export function extractTokenUsageDelta(input: {
   };
 }
 
+export function runUsageOf(input: {
+  readonly costUsd: number | undefined;
+  readonly usage: LanguageModelUsage | undefined;
+}): Usage | undefined {
+  const { usage } = input;
+  if (usage === undefined && input.costUsd === undefined) return undefined;
+  return usageOf({
+    cacheReadTokens: usage?.inputTokenDetails?.cacheReadTokens,
+    cacheWriteTokens: usage?.inputTokenDetails?.cacheWriteTokens,
+    costUsd: input.costUsd,
+    inputTokens: usage?.inputTokens,
+    outputTokens: usage?.outputTokens,
+  });
+}
+
 export function extractGatewayCostUsd(
   providerMetadata: ProviderMetadata | undefined,
 ): number | undefined {
-  const gateway = readGatewayMetadata(providerMetadata);
-  const cost = gateway?.cost;
-  if (typeof cost === "number" && Number.isFinite(cost)) {
-    return cost;
-  }
+  const cost = readGatewayMetadata(providerMetadata)?.cost;
+  if (typeof cost === "number" && Number.isFinite(cost)) return cost;
   if (typeof cost === "string") {
     const parsed = Number(cost);
     return Number.isFinite(parsed) ? parsed : undefined;
   }
   return undefined;
+}
+
+export function readGatewayGenerationId(
+  providerMetadata: ProviderMetadata | undefined,
+): string | undefined {
+  const generationId = readGatewayMetadata(providerMetadata)?.generationId;
+  return typeof generationId === "string" && generationId.length > 0 ? generationId : undefined;
 }
 
 function readGatewayMetadata(

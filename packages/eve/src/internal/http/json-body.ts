@@ -4,7 +4,10 @@ export type JsonBodyRead =
   | { readonly kind: "too-large" }
   | { readonly kind: "invalid-json" };
 
-export async function readJsonBody(request: Request, maxBytes: number): Promise<JsonBodyRead> {
+export async function readJsonBody(
+  request: Pick<Request, "body" | "headers">,
+  maxBytes: number,
+): Promise<JsonBodyRead> {
   const body = request.body;
   if (body === null) return { kind: "empty" };
 

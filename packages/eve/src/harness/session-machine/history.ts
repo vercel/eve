@@ -3,10 +3,19 @@ import type { ModelMessage } from "ai";
 import { contextStorage } from "#context/container.js";
 import { HistoryStateKey } from "#context/keys.js";
 import { keptAnnouncements } from "#harness/announcements.js";
-import { withoutPromptMeasurement } from "#execution/compaction/engine.js";
 import { validateHarnessModelMessages } from "#harness/messages.js";
-import type { HarnessSession } from "#harness/types.js";
+import type { CompactionState, HarnessSession } from "#harness/types.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
+
+export function withoutPromptMeasurement(config: CompactionState): CompactionState {
+  const {
+    lastKnownInputTokens: _input,
+    lastKnownPromptMessageCount: _count,
+    measurementsByModel: _byModel,
+    ...rest
+  } = config;
+  return rest;
+}
 
 export type HistoryChange =
   | { readonly append: readonly ModelMessage[] }

@@ -17,7 +17,7 @@ import {
 } from "#context/keys.js";
 import { setChannelContext } from "#execution/channel-context.js";
 import { buildRunContext } from "#execution/runtime-context.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 
 function createTestSession(
   input: { readonly auth?: SessionAuthContext | null; readonly parent?: Session["parent"] } = {},

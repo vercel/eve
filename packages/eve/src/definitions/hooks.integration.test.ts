@@ -7,15 +7,15 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import type { Runtime } from "#channel/types.js";
 import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult } from "#internal/testing/approval-resume.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents, type CapturedTurnStream } from "#internal/testing/events.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult } from "#testing/approval-resume.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents, type CapturedTurnStream } from "#testing/events.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineHook, type HookContext, type HookDefinition } from "#public/definitions/hook.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHook, type HookContext, type HookDefinition } from "#definitions/authoring/hook.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 
 const ALICE = {
   attributes: {},
@@ -93,7 +93,7 @@ async function runSession(input: {
   });
   const continuationToken = `http:${input.name}`;
   await runtime.run(async () => {
-    const run = await startTestSession("in-process", {
+    const run = await startInProcessTestSession({
       kind: "initial",
       ownerDeploymentId: "dpl_inline",
       input: { message: "Alice asks for the report." },

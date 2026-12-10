@@ -2,10 +2,11 @@ import { readFile } from "node:fs/promises";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { resolveTestVercelTarget } from "#internal/testing/verified-vercel-target.js";
+import { resolveTestVercelTarget } from "#testing/verified-vercel-target.js";
 import type { DevelopmentOidcTokenResolution } from "#services/dev-client/request-headers.js";
 import {
   resolveVercelDeployment,
+  type VercelDeploymentResolution,
   type VercelDeploymentResolutionDeps,
 } from "#setup/vercel-deployment.js";
 
@@ -461,4 +462,64 @@ describe("remote eval project verification", () => {
     expect(captureVercel).not.toHaveBeenCalled();
     expect(resolveDevelopmentOidcToken).not.toHaveBeenCalled();
   });
+
+  it.each<{ resolution: VercelDeploymentResolution; warning: string | undefined }>([
+    {
+      resolution: {
+        kind: "failed",
+        failure: {
+          cause: "vercel",
+          failure: {
+            code: 1,
+            stdout: "",
+            stderr: "HTTP 429 Too Many Requests",
+            message: "provider-secret",
+          },
+        },
+      },
+      warning: "Could not verify",
+    },
+    { resolution: { kind: "forbidden" }, warning: "was forbidden" },
+    { resolution: { kind: "not-found" }, warning: undefined },
+    {
+      resolution: {
+        kind: "failed",
+        failure: {
+          cause: "vercel",
+          failure: {
+            errno: "ENOENT",
+            stdout: "",
+            stderr: "",
+            message: "Vercel CLI not found.",
+          },
+        },
+      },
+      warning: undefined,
+    },
+  ])(
+    "reports verification failures without exposing secrets ($resolution.kind, $warning)",
+    async ({ resolution, warning }) => {
+      const onWarning = vi.fn<(message: string) => void>();
+      const url = "https://user:password@preview.vercel.app/private?token=query-secret#fragment";
+
+      await createEvalClient(
+        { kind: "remote", url },
+        {
+          workspaceRoot: "/workspace",
+          onWarning,
+          deps: { resolveVercelDeployment: async () => resolution, resolveDevelopmentOidcToken },
+        },
+      );
+
+      if (warning === undefined) {
+        expect(onWarning).not.toHaveBeenCalled();
+      } else {
+        expect(onWarning).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(warning));
+        const message = onWarning.mock.calls[0]?.[0];
+        expect(message).toContain("https://preview.vercel.app");
+        expect(message).toContain("EVE_EVAL_OIDC_TOKEN");
+        expect(message).not.toMatch(/password|private|query-secret|fragment|provider-secret/);
+      }
+    },
+  );
 });

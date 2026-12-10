@@ -1,10 +1,11 @@
+import { SESSION_STATE_KEYS } from "#kernel/session-state.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { SessionStateMap } from "#harness/types.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { addTokenUsage, usageSince } from "#shared/token-usage-math.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
-const REPORTED_SESSION_USAGE_STATE_KEY = "eve.harness.reportedSessionUsage";
+const REPORTED_SESSION_USAGE_STATE_KEY = SESSION_STATE_KEYS.reportedSessionUsage;
 
 export const NO_USAGE: TokenUsage = {
   cacheReadTokens: 0,

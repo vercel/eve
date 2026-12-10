@@ -23,7 +23,7 @@
       "inputs": [
         "packages/eve/Dockerfile",
         "packages/eve/Dockerfile.git",
-        "packages/eve/src/execution/sandbox/bindings/eve-image.ts",
+        "packages/eve/src/sandbox/runtime/bindings/eve-image.ts",
         "scripts/sandbox-image-tag.mjs"
       ],
       "tags": ["ci"]
@@ -231,11 +231,26 @@
       "cache": false,
       "tags": ["ci"]
     },
+    "//#guard:eve-core": {
+      "dependsOn": ["eve#build:compiled"],
+      "inputs": ["packages/eve/src/**", "packages/eve/package.json", "scripts/guard-eve-core.mjs"],
+      "tags": ["ci"]
+    },
     "//#guard:fixtures": {
       "inputs": ["packages/eve/test/fixtures/**", "scripts/guard-test-fixtures.mjs"],
       "tags": ["ci"]
     },
     "//#guard:invariants": {
+      "tags": ["ci"]
+    },
+    "//#guard:safety-mutations": {
+      "dependsOn": ["eve#build:compiled"],
+      "inputs": [
+        "packages/eve/src/**",
+        "scripts/guard-safety-mutations.mjs",
+        "scripts/safety-mutations.vitest.config.mjs",
+        "scripts/safety-mutations.d/**"
+      ],
       "tags": ["ci"]
     },
     "//#lint": {

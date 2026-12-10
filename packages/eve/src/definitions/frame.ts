@@ -1,27 +1,30 @@
-import { getAdapterKind } from "#channel/adapter.js";
-import type { ContextReader } from "#context/key.js";
+import { resolveKey, type ContextKey, type ContextReader } from "#context/key.js";
+import { CHANNEL_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import {
-  AuthKey,
   ChannelInstrumentationKey,
   ContinuationTokenKey,
-  InitiatorAuthKey,
   ParentSessionKey,
+  SessionIdKey,
   SessionPredecessorKey,
-  SteeredByKey,
 } from "#context/keys.js";
+import { sessionAuthSummary } from "#context/turn-authority.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
-import type { SessionFrame } from "#dynamic/definition.js";
+import type { SessionFrame } from "#dynamic/session-frame.js";
 import { currentView } from "#harness/session-machine/current.js";
 import { snapshotOf } from "#protocol/session-projection/session-view.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
+import { isNonEmptyString } from "#shared/guards.js";
 import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
-import { readDefinitionsState, sessionIdOf } from "./state.js";
 import { latestTurn } from "./turn.js";
 
+const getAdapterKind = (adapter: { readonly kind?: string }): string => adapter.kind ?? "unknown";
+
 export function channelOf(ctx: ContextReader): SessionFrame["channel"] {
-  const adapter = ctx.get(ChannelKey);
+  const channelKey = resolveKey(CHANNEL_CONTEXT_KEY_NAME) as
+    | ContextKey<{ readonly kind?: string }>
+    | undefined;
+  const adapter = channelKey === undefined ? undefined : ctx.get(channelKey);
   const instrumentation = ctx.get(ChannelInstrumentationKey);
   return {
     continuationToken: ctx.get(ContinuationTokenKey),
@@ -36,22 +39,25 @@ export function sessionFrameOf(
   ctx: ContextReader,
   input: { readonly view?: SessionView; readonly at?: string } = {},
 ): SessionFrame {
+  const id = ctx.get(SessionIdKey);
+  if (!isNonEmptyString(id)) throw new Error("Reaction state requires a session ID.");
   const conversation = ctx.get(ConversationContextKey);
   const parent = ctx.get(ParentSessionKey);
-  const steeredBy = ctx.get(SteeredByKey);
   const view = input.view ?? currentView(ctx);
-  const at = input.at ?? readDefinitionsState(ctx).at ?? view.session.startedAt;
+  const reactionsKey = resolveKey("eve.reactions") as
+    | ContextKey<{ readonly at?: string }>
+    | undefined;
+  const at =
+    input.at ??
+    (reactionsKey === undefined ? undefined : ctx.get(reactionsKey)?.at) ??
+    view.session.startedAt;
   return {
     channel: channelOf(ctx),
     ...(conversation !== undefined && { conversation }),
     now: new Date(at ?? 0),
     session: {
-      auth: {
-        current: ctx.get(AuthKey) ?? null,
-        initiator: ctx.get(InitiatorAuthKey) ?? null,
-        ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
-      },
-      id: sessionIdOf(ctx),
+      auth: sessionAuthSummary(ctx),
+      id,
       ...(parent !== undefined && { parent }),
       predecessor: ctx.get(SessionPredecessorKey),
       schedule: readSessionSchedule(ctx),

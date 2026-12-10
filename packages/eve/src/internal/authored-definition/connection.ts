@@ -1,10 +1,10 @@
 import { normalizeApproval } from "#internal/authored-definition/approval.js";
-import type { McpClientConnectionDefinition } from "#public/definitions/connections/mcp.js";
-import type { OpenAPIConnectionDefinition } from "#public/definitions/connections/openapi.js";
+import type { McpClientConnectionDefinition } from "#definitions/authoring/connections/mcp.js";
+import type { OpenAPIConnectionDefinition } from "#definitions/authoring/connections/openapi.js";
 import type {
   ConnectionToolCallDefinition,
   ProvidedArgumentsDefinition,
-} from "#public/definitions/connections/tool-call.js";
+} from "#definitions/authoring/connections/tool-call.js";
 import type {
   ConnectionAuthDefinition,
   HeadersDefinition,
@@ -22,6 +22,7 @@ const KNOWN_TOP_LEVEL_KEYS = [
   "experimental",
   "headers",
   "instanceKey",
+  "listingTimeoutMs",
   "protocolVersionDiscovery",
   "toolCall",
   "tools",
@@ -49,6 +50,7 @@ const KNOWN_AUTHORIZATION_KEYS = [
   "vercelConnect",
 ] as const;
 const KNOWN_TOOL_CALL_KEYS = ["providedArguments", "toModelOutput"] as const;
+const MAX_LISTING_TIMEOUT_MS = 120_000;
 
 export function normalizeMcpClientConnectionDefinition(
   value: unknown,
@@ -135,6 +137,10 @@ export function normalizeMcpClientConnectionDefinition(
     result.forwardPrincipal = record.forwardPrincipal;
   }
 
+  if (record.listingTimeoutMs !== undefined) {
+    result.listingTimeoutMs = normalizeListingTimeoutMs(record.listingTimeoutMs, message);
+  }
+
   if (record.instanceKey !== undefined) {
     result.instanceKey = record.instanceKey as string;
   }
@@ -157,6 +163,20 @@ export function normalizeMcpClientConnectionDefinition(
   }
 
   return result;
+}
+
+function normalizeListingTimeoutMs(value: unknown, message: string): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value <= 0 ||
+    value > MAX_LISTING_TIMEOUT_MS
+  ) {
+    throw new Error(
+      `${message} "listingTimeoutMs" must be a positive integer of at most ${MAX_LISTING_TIMEOUT_MS}.`,
+    );
+  }
+  return value;
 }
 
 function normalizeConnectionToolCall(

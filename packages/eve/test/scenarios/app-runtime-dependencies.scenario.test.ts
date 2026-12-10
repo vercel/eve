@@ -11,7 +11,7 @@ import {
   resolvePackageRoot,
 } from "../../src/internal/application/package.js";
 import { buildApplication } from "../../src/internal/nitro/host.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
 
 vi.mock("../../src/internal/nitro/host/vercel-build-prewarm.js", () => ({
   runVercelBuildPrewarm: async () => true,
@@ -321,7 +321,7 @@ describe("hosted Vercel output", () => {
     const functionEntries = await readdir(join(outputDir, "functions"), { recursive: true });
     const serverSource = await readJavaScriptSource(join(outputDir, "functions", "__server.func"));
 
-    expect(serverSource).not.toContain("../execution/sandbox/bash.js");
+    expect(serverSource).not.toContain("../sandbox/runtime/bash.js");
     expect(serverSource).not.toContain("../execution/skills/activate.js");
     expect(serverSource).not.toContain("../execution/web-fetch/execute.js");
     for (const bundler of ["esbuild", "rolldown"]) {

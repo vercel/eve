@@ -9,9 +9,9 @@ import { buildApplication } from "../../src/internal/nitro/host.js";
 import {
   countLocalWorldActiveSteps,
   readLocalWorldWaits,
-} from "../../src/internal/testing/local-world-database.js";
-import { materializeScenarioApp } from "../../src/internal/testing/scenario-app.js";
-import { resolveLocalWorkflowWorldDataDirectory } from "../../src/internal/workflow/local-world-data-directory.js";
+} from "../../src/testing/local-world-database.js";
+import { materializeScenarioApp } from "../../src/testing/scenario-app.js";
+import { resolveLocalWorkflowWorldDataDirectory } from "../../src/hosts/workflow/runtime/local-world-data-directory.js";
 import { startPackagedEveStart } from "./eve-start-harness.js";
 
 const AUTH = { basic: { username: "alice", password: "fixture" } };

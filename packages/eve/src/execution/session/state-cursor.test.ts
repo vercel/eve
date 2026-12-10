@@ -1,4 +1,4 @@
-import { createTestSessionState } from "#internal/testing/session-state.js";
+import { createTestSessionState } from "#testing/session-state.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { freeze } from "#compiled/immer/index.js";
@@ -7,8 +7,6 @@ import type { DurableSessionState } from "#execution/durable-session-store.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-
-const stableToken = "eve:session:session-1:inbox";
 
 describe("SessionStateCursor", () => {
   it("claims every new continuation address recorded during a step", async () => {
@@ -37,9 +35,7 @@ describe("SessionStateCursor", () => {
       })),
     );
 
-    expect(claimSessionHooks.mock.calls).toEqual([
-      [[stableToken, "channel:initial", "channel:second", "channel:third"]],
-    ]);
+    expect(claimSessionHooks.mock.calls).toEqual([[["channel:second", "channel:third"]]]);
     expect(cursor.sessionState).toEqual(nextState);
   });
 
@@ -59,7 +55,26 @@ describe("SessionStateCursor", () => {
       withSessionStateDelta(input, async () => ({ sessionState: state("channel:current") })),
     );
 
-    expect(claimSessionHooks).toHaveBeenCalledWith([stableToken, "channel:current"]);
+    expect(claimSessionHooks).toHaveBeenCalledWith(["channel:current"]);
+  });
+
+  it("does not re-claim existing continuation addresses when a step adds none", async () => {
+    const claimSessionHooks = vi.fn(async () => {});
+    const cursor = new SessionStateCursor({
+      history: [],
+      inbox: { claimSessionHooks },
+      sessionWritable: new WritableStream<Uint8Array>(),
+      serializedContext: {
+        [ContinuationHookTokensKey.name]: ["channel:initial"],
+      },
+      sessionState: state("channel:initial"),
+    });
+
+    await cursor.advance((input) =>
+      withSessionStateDelta(input, async () => ({ sessionState: state("channel:initial") })),
+    );
+
+    expect(claimSessionHooks).not.toHaveBeenCalled();
   });
 
   it("adopts exactly the values a step returned, including edits it made to its input in place", async () => {

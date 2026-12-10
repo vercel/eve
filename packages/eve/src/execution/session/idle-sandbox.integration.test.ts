@@ -9,34 +9,32 @@ import { z } from "zod";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { createDurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { stopIdleSessionSandboxStep } from "#execution/session/idle-sandbox-step.js";
+import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
 import type { HarnessSession } from "#harness/types.js";
-import { applyValueDelta } from "#shared/value-delta.js";
+import { applyValueDelta } from "#execution/session/value-delta.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,
 } from "#execution/session-inbox/address.js";
-import type { StepFaults } from "#execution/in-process/step-attempts.js";
+import type { StepFaults } from "#testing/workflow-emulator/step-faults.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallsStreamResult } from "#internal/testing/approval-resume.js";
-import { sandboxPrepareWorkflow } from "#internal/testing/workflow-tool-fixtures.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
+import { sandboxPrepareWorkflow } from "#testing/workflow-tool-fixtures.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#internal/testing/events.js";
-import {
-  startTestSession,
-  type TestSessionHostKind,
-} from "#internal/testing/test-session-hosts.js";
-import { getWorld } from "#internal/workflow/runtime.js";
-import { defineHook, type HookDefinition } from "#public/definitions/hook.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
+import { captureTurnEvents } from "#testing/events.js";
+import { startTestSession, type TestSessionHostKind } from "#testing/test-session-hosts.js";
+import { getWorld } from "#hosts/workflow/runtime/runtime.js";
+import { defineHook, type HookDefinition } from "#definitions/authoring/hook.js";
 
 const stopStep = vi.hoisted(() => ({ calls: 0, rejects: false }));
 
-vi.mock("#execution/session/idle-sandbox-step.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("#execution/session/idle-sandbox-step.js")>();
+vi.mock("#hosts/workflow/session/idle-sandbox-step.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("#hosts/workflow/session/idle-sandbox-step.js")>();
   return {
     ...actual,
     stopIdleSessionSandboxStep: async (

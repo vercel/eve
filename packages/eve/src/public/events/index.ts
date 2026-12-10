@@ -36,7 +36,7 @@ export {
 
 export { isTerminal, isCompleted } from "#protocol/session-events/guards.js";
 
-export { createStreamChecker } from "./stream-checker.js";
+export { createStreamChecker } from "#protocol/stream-checker.js";
 
 export type { StreamChecker, Violation, ViolationRule } from "#protocol/session-events/checker.js";
 
@@ -253,7 +253,7 @@ export {
   type ContentPreviewObservation,
 } from "#protocol/session-projection/public-view.js";
 
-export { signInEnding, type Interaction } from "#protocol/session-projection/reader.js";
+export { signInEnding, type Interaction } from "#protocol/session-projection/ui-selectors.js";
 
 export { APPROVE_OPTION_ID, DENY_OPTION_ID } from "#protocol/interaction-options.js";
 

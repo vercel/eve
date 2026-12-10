@@ -8,7 +8,7 @@ import { ContextContainer } from "#context/container.js";
 import { ChannelInstrumentationKey } from "#context/keys.js";
 import { bindInstrumentationRuntime } from "#instrumentation/runtime.js";
 import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 
 import {
   createInstrumentationHooks as createUnboundInstrumentationHooks,

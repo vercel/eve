@@ -98,6 +98,7 @@ test("ships the expected tools and defers the advanced ones", () => {
     "mouse_click",
     "scroll",
     "clipboard_get",
+    "focus_window",
     "resize_window",
     "status",
   ]) {
@@ -171,8 +172,29 @@ test("free text goes after -- so leading dashes are not read as flags", async ()
     "--",
     "--none--",
   ]);
+  resetConfig({ headed: true });
   await tools.clipboard_set.execute({ text: "-1" }, ctx(sandbox));
-  assert.deepEqual(lastArgv(sandbox), ["agent-desktop", "clipboard-set", "--", "-1"]);
+  assert.deepEqual(lastArgv(sandbox), ["agent-desktop", "--headed", "clipboard-set", "--", "-1"]);
+  resetConfig();
+});
+
+test("launch activates only when headed unless the call says otherwise", async () => {
+  resetConfig();
+  const sandbox = fakeSandbox();
+  await tools.launch.execute({ app: "gnome-calculator" }, ctx(sandbox));
+  assert.deepEqual(lastArgv(sandbox), ["agent-desktop", "launch", "gnome-calculator"]);
+  resetConfig({ headed: true });
+  await tools.launch.execute({ app: "gnome-calculator" }, ctx(sandbox));
+  assert.deepEqual(lastArgv(sandbox), [
+    "agent-desktop",
+    "--headed",
+    "launch",
+    "gnome-calculator",
+    "--activate",
+  ]);
+  await tools.launch.execute({ app: "gnome-calculator", activate: false }, ctx(sandbox));
+  assert.deepEqual(lastArgv(sandbox), ["agent-desktop", "--headed", "launch", "gnome-calculator"]);
+  resetConfig();
 });
 
 test("negative coordinates use = so clap does not read them as flags", async () => {
@@ -232,7 +254,7 @@ test("a wait with invalid input fails before any sandbox work", async () => {
   assert.deepEqual(sandbox.commands, []);
 });
 
-test("physical-input tools refuse before any sandbox work when headless", async () => {
+test("physical-input, focus, and clipboard-write tools refuse before any sandbox work when headless", async () => {
   resetConfig();
   const sandbox = fakeSandbox();
   for (const [name, input] of [
@@ -240,8 +262,15 @@ test("physical-input tools refuse before any sandbox work when headless", async 
     ["hover", { target: "@s1:e2" }],
     ["mouse_wheel", { xy: "10,20" }],
     ["double_click", { ref: "@s1:e2" }],
+    ["focus_window", { app: "gnome-calculator" }],
+    ["clipboard_set", { text: "x" }],
+    ["clipboard_clear", {}],
   ]) {
-    await assert.rejects(() => tools[name].execute(input, ctx(sandbox)), /headed: true/, name);
+    await assert.rejects(
+      () => tools[name].execute(input, ctx(sandbox)),
+      /headed: true.*Tell the user/i,
+      name,
+    );
   }
   assert.deepEqual(sandbox.commands, []);
 });

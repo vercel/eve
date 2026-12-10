@@ -1,6 +1,6 @@
 import type { PromptCommandSpec } from "./prompt-commands.js";
 import { PROMPT_COMMANDS } from "./prompt-commands.js";
-import { sliceVisible, visibleLength } from "#cli/ui/terminal-text.js";
+import { sliceVisible, visibleLength } from "#setup/cli/terminal-text.js";
 import type { Theme } from "./theme.js";
 import { renderCursorRow } from "#setup/cli/option-row.js";
 

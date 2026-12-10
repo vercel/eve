@@ -74,7 +74,7 @@ export default desktop({
 });
 ```
 
-Headless is the default, matching agent-desktop: ref actions use semantic accessibility calls and never move the pointer. Turn on `headed` only when the agent may use physical input; the pointer tools (and `scroll`, which sends wheel input on Linux) refuse without it, before doing any sandbox work.
+Headless is the default, matching agent-desktop: ref actions use semantic accessibility calls and never move the pointer. Turn on `headed` only when the agent may use physical input; the pointer tools (and `scroll`, which sends wheel input on Linux), `focus_window`, `clipboard_set`, and `clipboard_clear` refuse without it, before doing any sandbox work. Headless, `press` needs `app` or `windowId`, and `launch` returns once the app's process runs instead of bringing it forward (`activate` defaults to `headed`).
 
 The default display is `:100` so the extension can be mounted beside `eve/extensions/computer-use`, which runs its own desktop on `:99`.
 
@@ -82,9 +82,9 @@ With `inlineScreenshots` on, a capture's file is deleted once its pixels are in 
 
 ## Tools
 
-Listed every turn: `snapshot`, `find`, `get`, `is`, `screenshot`, `click`, `right_click`, `type`, `set_value`, `clear`, `select`, `toggle`, `check`, `uncheck`, `expand`, `collapse`, `scroll_to`, `press`, `launch`, `close_app`, `list_apps`, `list_windows`, `focus_window`, `wait`.
+Listed every turn: `snapshot`, `find`, `get`, `is`, `screenshot`, `click`, `right_click`, `type`, `set_value`, `clear`, `select`, `toggle`, `check`, `uncheck`, `expand`, `collapse`, `scroll_to`, `press`, `launch`, `close_app`, `list_apps`, `list_windows`, `wait`.
 
-Deferred (found with `eve__search`): `scroll`, `focus`, `double_click`, `triple_click`, `hover`, `drag`, `mouse_click`, `mouse_move`, `mouse_wheel`, `resize_window`, `move_window`, `minimize`, `maximize`, `restore`, `list_surfaces`, `list_displays`, `clipboard_get`, `clipboard_set`, `clipboard_clear`, `status`.
+Deferred (found with `eve__search`): `scroll`, `focus`, `double_click`, `triple_click`, `hover`, `drag`, `mouse_click`, `mouse_move`, `mouse_wheel`, `focus_window`, `resize_window`, `move_window`, `minimize`, `maximize`, `restore`, `list_surfaces`, `list_displays`, `clipboard_get`, `clipboard_set`, `clipboard_clear`, `status`.
 
 Every coordinate input is one `"x,y"` string.
 

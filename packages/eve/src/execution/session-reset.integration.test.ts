@@ -4,12 +4,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
-import { ensureSandboxAccess } from "#execution/sandbox/ensure.js";
-import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
-import { sessionCommandInboxWorkflow } from "#internal/testing/session-inbox-workflow.js";
-import { waitForHook, startSessionOwner } from "#internal/testing/workflow-test-helpers.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
+import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
+import { sessionCommandInboxWorkflow } from "#testing/session-inbox-workflow.js";
+import { waitForHook, startSessionOwner } from "#testing/workflow-test-helpers.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
@@ -19,7 +19,7 @@ vi.mock("#runtime/sandbox/prepared-artifacts.js", () => ({
   loadSandboxPreparedArtifact: vi.fn(async () => null),
 }));
 import type { ResolvedSandboxDefinition } from "#runtime/types.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 
 describe("session reset integration", () => {
   it("releases a parked continuation token and initializes a fresh sandbox", async () => {

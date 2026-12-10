@@ -1,18 +1,23 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
-import { createPrewarmedAgentGraph } from "#agent-graph/build.js";
-import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
-import type { CompiledModuleMap } from "#compiler/module-map.js";
-import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import { collectRuntimeModuleBindingsForNode } from "#compiler/agent-entry.js";
+import { createPrewarmedAgentGraph } from "#compiler/build-agent-graph.js";
 import {
-  computeExtensionModuleMapFingerprint,
-  loadCompiledModuleMapFromAuthoredSource,
-} from "#internal/authored-module-map-loader.js";
+  requiresExtensionIsolation,
+  type DevelopmentExtensionSelection,
+} from "#compiler/development-extensions.js";
+import type { BundledAgentEntry, HostBuildMetadata } from "#compiler/host-metadata.js";
+import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import { bundleAuthoredAgentEntryForGeneration } from "#internal/authored-module-loader.js";
+import { importInMemoryEsm, supportsInMemoryEsm } from "#internal/in-memory-esm.js";
 import { runWithInProcessCompile } from "#internal/in-process-compile-scope.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import { createMemoryRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { resolveRuntimeAgentGraph } from "#runtime/resolve-agent-graph.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 
 export interface LoadAgentOptions {
@@ -22,9 +27,9 @@ export interface LoadAgentOptions {
   readonly cacheBust?: string;
 }
 
-const loadedModuleState = new WeakMap<
+const loadedExtensionState = new WeakMap<
   SessionAgent,
-  { readonly fingerprint: string; readonly moduleMap: CompiledModuleMap }
+  { readonly fingerprint: string; readonly graph: ResolvedAgentGraphBundle }
 >();
 
 const EMPTY_MODEL_METADATA: ModelMetadata = {
@@ -48,14 +53,7 @@ export async function loadAgent(
   const snapshotRoot = join(appRoot, ".eve", "in-process", generationKey);
   const artifactRoot = join(snapshotRoot, ".eve");
 
-  const {
-    compileResult,
-    compiledArtifactsSource,
-    fingerprint,
-    modelMetadata,
-    moduleGraph,
-    moduleMap,
-  } = await runWithInProcessCompile(async () => {
+  const loaded = await runWithInProcessCompile(async () => {
     const { compileAgentInWorkspace } = await import("#compiler/compile-agent.js");
     const compiled = await compileAgentInWorkspace({
       artifactLocations: { publishedRoot: artifactRoot, writeRoot: artifactRoot },
@@ -63,55 +61,112 @@ export async function loadAgent(
       startPath: agentRoot,
       writeToDisk: false,
     });
-    const { manifest, metadata } = compiled.compileResult;
-    const resolvedModelMetadata = compiled.compileResult.modelMetadata ?? EMPTY_MODEL_METADATA;
-    const nextFingerprint = computeExtensionModuleMapFingerprint(manifest, appRoot);
-    const prev =
-      options.previous === undefined ? undefined : loadedModuleState.get(options.previous);
-    const loadedModuleMap =
-      prev !== undefined && prev.fingerprint === nextFingerprint
-        ? prev.moduleMap
-        : await loadCompiledModuleMapFromAuthoredSource({
-            authoredAppRoot: appRoot,
-            manifest,
-            moduleGraph: compiled.moduleGraph,
-            runtimeAppRoot: snapshotRoot,
-          });
+    const { graph, hostMetadata, metadata } = compiled.compileResult;
+    const modelMetadata = compiled.compileResult.modelMetadata ?? EMPTY_MODEL_METADATA;
+    let resolvedGraph = graph;
+    let fingerprint: string | undefined;
+
+    if (requiresExtensionIsolation(hostMetadata)) {
+      fingerprint = computeExtensionFingerprint(
+        hostMetadata,
+        appRoot,
+        metadata.compile.agentEntry.sha256,
+      );
+      const prev =
+        options.previous === undefined ? undefined : loadedExtensionState.get(options.previous);
+      resolvedGraph =
+        prev?.fingerprint === fingerprint
+          ? prev.graph
+          : await loadExtensionIsolatedGraph(appRoot, snapshotRoot, graph, hostMetadata);
+    }
+
     return {
-      compileResult: compiled.compileResult,
       compiledArtifactsSource: createMemoryRuntimeCompiledArtifactsSource({
         appRoot: snapshotRoot,
+        graph: resolvedGraph,
+        hostMetadata,
         id: generationKey,
-        manifest,
         metadata,
-        modelMetadata: resolvedModelMetadata,
-        moduleMap: loadedModuleMap,
+        modelMetadata,
         sandboxAppRoot: appRoot,
       }),
-      fingerprint: nextFingerprint,
-      modelMetadata: resolvedModelMetadata,
+      fingerprint,
+      hostMetadata,
+      modelMetadata,
       moduleGraph: compiled.moduleGraph,
-      moduleMap: loadedModuleMap,
+      resolvedGraph,
     };
   });
 
-  const resolvedGraph = await resolveRuntimeAgentGraph({
-    manifest: compileResult.manifest,
-    moduleMap,
-  });
   const agent = fromAgentGraph(
     createPrewarmedAgentGraph({
       appRoot,
-      channelRoutes: compileResult.manifest.channelRoutes,
-      compiledArtifactsSource,
+      compiledArtifactsSource: loaded.compiledArtifactsSource,
+      hostMetadata: loaded.hostMetadata,
       id: `load-agent:${generationKey}`,
-      modelMetadata,
-      moduleGraph,
-      moduleMap,
-      resolvedGraph,
+      modelMetadata: loaded.modelMetadata,
+      moduleGraph: loaded.moduleGraph,
+      resolvedGraph: loaded.resolvedGraph,
     }),
     { runtimeReferenceId: `in-process:${modeKey}` },
   );
-  loadedModuleState.set(agent, { fingerprint, moduleMap });
+  if (loaded.fingerprint !== undefined) {
+    loadedExtensionState.set(agent, {
+      fingerprint: loaded.fingerprint,
+      graph: loaded.resolvedGraph,
+    });
+  }
   return agent;
+}
+
+async function loadExtensionIsolatedGraph(
+  authoredAppRoot: string,
+  runtimeAppRoot: string,
+  graph: ResolvedAgentGraphBundle,
+  hostMetadata: HostBuildMetadata,
+): Promise<ResolvedAgentGraphBundle> {
+  const compileDir = join(runtimeAppRoot, ".eve", "compile");
+  const { code } = await bundleAuthoredAgentEntryForGeneration({
+    agentEntryPath: join(compileDir, "authored-agent-entry.mjs"),
+    appRoot: authoredAppRoot,
+    graph,
+    hostMetadata,
+    resolveExternalPaths: true,
+  });
+  let mod: { readonly agentEntry?: BundledAgentEntry; readonly default?: BundledAgentEntry };
+  if (supportsInMemoryEsm()) {
+    mod = (await importInMemoryEsm({
+      code,
+      parentPath: join(authoredAppRoot, "package.json"),
+    })) as typeof mod;
+  } else {
+    await mkdir(compileDir, { recursive: true });
+    const out = join(compileDir, `authored-agent-entry-${randomUUID()}.mjs`);
+    await writeFile(out, code);
+    mod = (await import(pathToFileURL(out).href)) as typeof mod;
+  }
+  const entry = mod.agentEntry ?? mod.default;
+  if (entry === undefined)
+    throw new Error("Bundled extension agent entry did not export an agentEntry.");
+  return await entry.buildGraph();
+}
+
+function computeExtensionFingerprint(
+  hostMetadata: HostBuildMetadata,
+  appRoot: string,
+  agentEntryHash: string,
+): string {
+  const hash = createHash("sha256").update(`${agentEntryHash}\0${appRoot}\0`);
+  for (const node of Object.values(hostMetadata.nodes)) {
+    for (const { binding } of collectRuntimeModuleBindingsForNode(node)) {
+      if (binding.backing.kind !== "filesystem") continue;
+      let stamp = "missing";
+      try {
+        const s = statSync(binding.backing.sourcePath);
+        stamp = `${s.mtimeMs}:${s.size}`;
+      } catch {}
+      hash.update(`${stamp}\0`);
+    }
+  }
+  return hash.digest("hex").slice(0, 24);
 }

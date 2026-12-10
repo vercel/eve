@@ -10,8 +10,8 @@ import { runCli } from "../../src/cli/run.js";
 import {
   shutdownActiveSandboxConnections,
   trackActiveSandboxConnection,
-} from "../../src/execution/sandbox/active-connections.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+} from "../../src/sandbox/runtime/active-connections.js";
+import { useTemporaryDirectories } from "../../src/testing/use-temporary-app-roots.js";
 
 const mockedEvalDependencies = vi.hoisted(() => ({
   createDevelopmentServer: vi.fn(),

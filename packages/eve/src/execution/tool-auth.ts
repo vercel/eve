@@ -15,7 +15,6 @@ import {
   createAuthorizationContext,
   createPrewarmTokenResolver,
 } from "#runtime/authorization-context.js";
-import { handleAuthorizationError } from "#runtime/connections/scoped-authorization.js";
 
 const TOOL_PREWARM = Symbol.for("eve.tool-prewarm");
 
@@ -110,8 +109,4 @@ function namespaceApprovalAuthOptions(
   return options?.authKey === undefined
     ? options
     : { ...options, authKey: `${scope}:${options.authKey}` };
-}
-
-export async function handleApprovalResponsePolicyError(error: unknown): Promise<unknown> {
-  return await handleAuthorizationError(error);
 }
