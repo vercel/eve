@@ -14,8 +14,6 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createNitroBundleReportComparison } from "./nitro-bundle-report-compare.mjs";
-import { collectInitInstallReportFromTarball } from "./init-install-report.mjs";
-import { collectPublishedPackageReportFromPack, runPack } from "./package-publish-report.mjs";
 
 function normalizePath(path) {
   return path.replaceAll("\\", "/");
@@ -1524,6 +1522,14 @@ async function collectPackageReports(options) {
       publishedPackage: null,
     };
   }
+
+  const [
+    { collectInitInstallReportFromTarball },
+    { collectPublishedPackageReportFromPack, runPack },
+  ] = await Promise.all([
+    import("./init-install-report.mjs"),
+    import("./package-publish-report.mjs"),
+  ]);
 
   const packageRoot = resolve(options.packageRoot);
   const packDirectory = await mkdtemp(join(tmpdir(), "eve-package-pack-"));
