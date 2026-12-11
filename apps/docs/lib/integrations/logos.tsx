@@ -1446,8 +1446,6 @@ const langfuseLogo = (props: LogoProps) => (
   </svg>
 );
 
-const langsmithLogo = (props: LogoProps) => <SiLangchain {...props} />;
-
 const laminarLogo = (props: LogoProps) => (
   <svg fill="none" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" {...props}>
     <path
@@ -1573,7 +1571,7 @@ export const logos = {
   "agent-browser": agentBrowserLogo,
   nimble: nimbleLogo,
   langfuse: langfuseLogo,
-  langsmith: langsmithLogo,
+  langsmith: SiLangchain,
   laminar: laminarLogo,
 } as const;
 

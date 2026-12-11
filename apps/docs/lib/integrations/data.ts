@@ -3753,7 +3753,7 @@ export default otelIntegration({
   }),
 });
 \`\`\``,
-    configure: `Create an API key pair in your Langfuse project settings and set \`LANGFUSE_SECRET_KEY\` and \`LANGFUSE_PROJECT_ID\`. The template defaults to the EU Cloud region (\`https://cloud.langfuse.com\`); set \`LANGFUSE_BASE_URL\` to \`https://us.cloud.langfuse.com\` for US Cloud or your self-hosted Langfuse URL. The \`x-langfuse-ingestion-version: 4\` header enables real-time ingestion on Langfuse v4, and the registry template redacts inputs and outputs before export. See [Langfuse's OpenTelemetry docs](https://langfuse.com/docs/opentelemetry/get-started) and the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
+    configure: `Create an API key in your Langfuse project settings and set \`LANGFUSE_SECRET_KEY\` and \`LANGFUSE_PROJECT_ID\`. The template targets Langfuse Cloud and self-hosted Langfuse v4 (older v3 deployments use HTTP Basic authentication with public and secret keys). It defaults to the EU Cloud region (\`https://cloud.langfuse.com\`); set \`LANGFUSE_BASE_URL\` to \`https://us.cloud.langfuse.com\` for US Cloud or your self-hosted v4 URL. The \`x-langfuse-ingestion-version: 4\` header enables real-time ingestion on Langfuse v4, and the registry template redacts inputs and outputs before export. See [Langfuse's OpenTelemetry docs](https://langfuse.com/docs/opentelemetry/get-started) and the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
   },
   langsmith: {
     logo: "langsmith",
