@@ -359,3 +359,86 @@ it("opens a fresh ctx.ask() question when a later turn reuses the same tool call
   expect(JSON.stringify(model.calls[3]?.prompt)).toContain('{"said":"second"}');
   expect(JSON.stringify(model.calls[3]?.prompt)).not.toContain('{"said":"stale"}');
 });
+
+it("steers a parked default ask_question by withdrawing it and completing with interrupted output", async () => {
+  const model = createScriptedModel([
+    {
+      toolCall: {
+        id: "ask-1",
+        input: { question: "What kind of snack?" },
+        name: "ask_question",
+      },
+    },
+    {
+      toolCall: {
+        id: "ask-2",
+        input: {
+          options: [{ label: "Apple" }, { label: "Pretzels" }],
+          question: "Pick a snack:",
+        },
+        name: "ask_question",
+      },
+    },
+    "Great choice: Apple.",
+  ]);
+  const session = createCoreSession({
+    agent: {
+      model: model.model,
+      modelContextWindowTokens: 128_000,
+    },
+    sessionId: "steer-ask-1",
+  });
+
+  const parked1 = await session.send("Ask me about snacks");
+  expect(parked1.status).toBe("parked");
+  expect((await session.pending()).map((q) => q.request.prompt)).toEqual(["What kind of snack?"]);
+
+  const parked2 = await session.send("make it multiple choice instead");
+  expect(parked2.status).toBe("parked");
+  const pending2 = await session.pending();
+  expect(pending2).toHaveLength(1);
+  expect(pending2[0]!.request.prompt).toBe("Pick a snack:");
+  expect(pending2[0]!.request.options?.map((o) => o.label)).toEqual(["Apple", "Pretzels"]);
+
+  const secondPrompt = JSON.stringify(model.calls[1]?.prompt ?? []);
+  expect(secondPrompt).toContain(
+    "Interrupted: the user sent a new message. Respond to that message instead.",
+  );
+  expect(secondPrompt).toContain("make it multiple choice instead");
+
+  const settled = await session.answer(pending2[0]!.interactionId, {
+    optionId: pending2[0]!.request.options![0]!.id,
+  });
+  expect(settled.status).toBe("idle");
+  expect(settled.settledTurn?.output).toBe("Great choice: Apple.");
+});
+
+it("steers a parked default sleep by interrupting it and responding to the new message", async () => {
+  let clock = 1_000;
+  const model = createScriptedModel([
+    { toolCall: { id: "sleep-1", input: { seconds: 60 }, name: "sleep" } },
+    "Woke up early on your message.",
+  ]);
+  const session = createCoreSession({
+    agent: {
+      model: model.model,
+      modelContextWindowTokens: 128_000,
+    },
+    now: () => clock,
+    sessionId: "steer-sleep-1",
+  });
+
+  const parked = await session.send("Sleep for a minute");
+  expect(parked.status).toBe("parked");
+  expect(parked.wakeAt).toBe(61_000);
+
+  clock = 2_000;
+  const done = await session.send("Actually wake up now");
+  expect(done.status).toBe("idle");
+  expect(done.settledTurn?.output).toBe("Woke up early on your message.");
+  const prompt = JSON.stringify(model.calls[1]?.prompt ?? []);
+  expect(prompt).toContain(
+    "Interrupted: the user sent a new message. Respond to that message instead.",
+  );
+  expect(prompt).toContain("Actually wake up now");
+});

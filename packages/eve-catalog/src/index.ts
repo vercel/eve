@@ -552,6 +552,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "attio",
+    name: "Attio",
+    kind: "connection",
+    tagline: "Search and update CRM records, lists, notes, and tasks through Attio's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Attio CRM: search and update people, companies, deals, lists, notes, tasks, meetings, and call recordings.",
+      mcp: { url: "https://mcp.attio.com/mcp" },
+    },
+  },
+  {
     slug: "bitly",
     name: "Bitly",
     kind: "connection",

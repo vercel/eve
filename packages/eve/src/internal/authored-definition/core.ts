@@ -46,6 +46,23 @@ export function normalizeAgentDefinition(
     );
   }
   const record = expectObjectRecord(value, message);
+  const inlineFields = (
+    [
+      "instructions",
+      "tools",
+      "subagents",
+      "sandbox",
+      "memory",
+      "skills",
+      "hooks",
+      "connections",
+    ] as const
+  ).filter((field) => record[field] !== undefined);
+  if (inlineFields.length > 0) {
+    throw new Error(
+      `${message} Filesystem agent.ts cannot declare inline ${inlineFields.map((f) => `"${f}"`).join(", ")}; author them on disk under agent/ instead.`,
+    );
+  }
   expectOnlyKnownKeys(
     record,
     [

@@ -13,7 +13,7 @@ export interface SessionStorage {
   delete(key: string): Promise<void>;
   deletePrefix?(prefix: string): Promise<void>;
   list(prefix: string): Promise<readonly string[]>;
-  close?(): void;
+  close?(): Promise<void> | void;
 }
 
 export function createMemoryStorage(): SessionStorage {

@@ -1,5 +1,6 @@
 import { ContextKey } from "#context/key.js";
 import { type AlsContext, loadContext } from "#context/container.js";
+import { isInReadOnlyState } from "#context/read-only-state.js";
 import { isInWorkflowStep } from "#context/workflow-step.js";
 import { snapshotValue } from "#shared/value-delta.js";
 
@@ -70,10 +71,19 @@ function createStateHandle<T>(name: string, initial: () => T): StateHandle<T> {
 
   return {
     get(): T {
-      return editableState(loadStateContext(), key, initial);
+      const ctx = loadStateContext();
+      if (isInReadOnlyState()) {
+        return ctx.has(key) ? snapshotValue(ctx.require(key)) : initial();
+      }
+      return editableState(ctx, key, initial);
     },
 
     update(fn: (current: T) => T): void {
+      if (isInReadOnlyState()) {
+        throw new Error(
+          "defineState() update() is unavailable inside defineHarness({ on }) event handlers. Event handlers are read-only observers; update state inside tools or harness hooks instead.",
+        );
+      }
       const ctx = loadStateContext();
       const current = editableState(ctx, key, initial);
       ctx.set(key, fn(current));

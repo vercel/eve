@@ -1542,6 +1542,7 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
       "tools/apply-run-messages.js",
     ],
     "hosts/local/workflow-shim.ts": ["tools/step-execution.js", "tools/step.js"],
+    "hosts/runtime/world-strategy.ts": ["default-world.js"],
     "channels/a2a/execution.ts": ["invocation/owned-run.js"],
     "channels/mcp/index.ts": ["invocation/workflow-execution.js"],
     "internal/application/paths.ts": ["references.js"],

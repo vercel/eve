@@ -84,10 +84,14 @@ export const APPROVED_CALL_INTERRUPTED_MESSAGE =
 
 type CallApproval = "recheck" | "evaluate";
 
-const TOOL_START_CHECKPOINT = Symbol("eve.tool-start-checkpoint");
+const TOOL_START_CHECKPOINT = Symbol.for("eve.tool-start-checkpoint");
 
 export function withToolStartCheckpoint<T>(checkpoint: () => Promise<void>, run: () => T): T {
   return withContextScopeValue(TOOL_START_CHECKPOINT, checkpoint, run);
+}
+
+export function runningStepCheckpoint(): (() => Promise<void>) | undefined {
+  return contextScopeValue<() => Promise<void>>(TOOL_START_CHECKPOINT);
 }
 
 async function checkpointToolStart(): Promise<void> {

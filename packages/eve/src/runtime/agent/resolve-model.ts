@@ -70,7 +70,11 @@ export interface RuntimeModelResolutionScope {
   readonly nodeId: string | undefined;
 }
 
-export type { RuntimeModel } from "#internal/runtime-model.js";
+export {
+  isRuntimeLanguageModel,
+  toAiSdkLanguageModel,
+  type RuntimeModel,
+} from "#internal/runtime-model.js";
 
 const liveRuntimeModels = eveGlobal(
   "eve.runtime.live-models",
