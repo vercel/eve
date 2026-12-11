@@ -1,6 +1,6 @@
 // @linux-only: compaction model calls
 import { APICallError, jsonSchema } from "ai";
-import { MockLanguageModelV3, MockLanguageModelV4 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -43,9 +43,9 @@ import type { PublicAgentDynamicModelDefinition } from "#shared/agent-definition
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 import { defineTool } from "#tools/definition.js";
 
-type StreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;
+type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
 type StreamPart = StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
-type Prompt = Parameters<MockLanguageModelV3["doStream"]>[0]["prompt"];
+type Prompt = Parameters<MockLanguageModelV4["doStream"]>[0]["prompt"];
 
 const SUMMARIZER_SYSTEM = "CONTEXT CHECKPOINT COMPACTION. You write handoff summaries.";
 
@@ -157,7 +157,7 @@ function userTexts(prompt: Prompt): string[] {
 }
 
 async function compactWith(
-  model: MockLanguageModelV3,
+  model: MockLanguageModelV4,
   handleEvent: (events: readonly SessionEvent[]) => Promise<void> = async () => {},
   compactionStrategy?: CompactionStrategy,
   measurement: HarnessSession["compaction"] = {},
@@ -184,7 +184,7 @@ async function compactWith(
 describe("compaction summary call", () => {
   it("fails the compaction it opened when its summary model doesn't resolve", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const turnModel = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const turnModel = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const events: SessionEvent[] = [];
     const result = await createTestKernel({
       agent: {
@@ -230,7 +230,7 @@ describe("compaction summary call", () => {
   });
 
   it("doesn't resolve compaction.model when the strategy keeps the history", async () => {
-    const turnModel = new MockLanguageModelV3({ doStream: async () => answer() });
+    const turnModel = new MockLanguageModelV4({ doStream: async () => answer() });
     const resolved: string[] = [];
     const events: SessionEvent[] = [];
     await createTestKernel({
@@ -282,7 +282,7 @@ describe("compaction summary call", () => {
     const result = await createTestKernel({
       agent: { model: { contextWindowTokens: 2_000, id: "summary-model" }, thresholdPercent: 1 },
       handleEvent: async (publication) => void events.push(...eventsOf(publication)),
-      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
       setAttributes,
       tools: new Map(),
     })(
@@ -319,7 +319,7 @@ describe("compaction summary call", () => {
 
   it("disables prompt caching and cache routing on standalone compaction calls", async () => {
     const gatewayCalls: Array<Record<string, unknown> | undefined> = [];
-    const gatewayModel = new MockLanguageModelV3({
+    const gatewayModel = new MockLanguageModelV4({
       doStream: async ({ providerOptions }) => {
         gatewayCalls.push(providerOptions as Record<string, unknown> | undefined);
         return summaryStream();
@@ -367,7 +367,7 @@ describe("compaction summary call", () => {
     { compactionModel: { id: "compaction-model" }, label: "compaction model" },
   ])("turns reasoning off on a summary call to the $label", async ({ compactionModel }) => {
     const reasoning: unknown[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async (options) => {
         reasoning.push((options as { reasoning?: unknown }).reasoning);
         return summaryStream();
@@ -400,7 +400,7 @@ describe("compaction summary call", () => {
     "preserves the agent tag alongside strategy Gateway tags $tags",
     async ({ tags }) => {
       const sentTags: unknown[] = [];
-      const summaryModel = new MockLanguageModelV3({
+      const summaryModel = new MockLanguageModelV4({
         doStream: async ({ providerOptions }) => {
           sentTags.push(providerOptions?.gateway?.tags);
           return summaryStream();
@@ -448,7 +448,7 @@ describe("compaction summary call", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const summaries = vi.fn(async () => summaryStream());
     const turnPrompts: Prompt[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return await summaries();
@@ -503,7 +503,7 @@ describe("compaction summary call", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const summaries = vi.fn(async () => summaryStream());
     let turnCalls = 0;
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return await summaries();
@@ -559,7 +559,7 @@ describe("compaction summary call", () => {
   it("retries compaction summary with a lowered maxOutputTokens cap when rejected", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const summaryCaps: (number | undefined)[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ maxOutputTokens, prompt }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         if (system.includes("CONTEXT CHECKPOINT COMPACTION")) {
@@ -615,7 +615,7 @@ describe("compaction summary call", () => {
     const result = await createTestKernel({
       agent: { model: { contextWindowTokens: 2_000, id: "summary-model" }, thresholdPercent: 0.5 },
       handleEvent: async (publication) => void events.push(...eventsOf(publication)),
-      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
       tools: new Map([
         [
           "policy_lookup",
@@ -654,7 +654,7 @@ describe("compaction summary call", () => {
 
   it("settles a failed manual compaction and its summary run exactly once", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async () =>
         streamOf([
           { type: "stream-start", warnings: [] },
@@ -684,7 +684,7 @@ describe("compaction summary call", () => {
     const doGenerate = vi.fn(async () => {
       throw new Error("Stream must be set to true");
     });
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doGenerate,
       doStream: async () => summaryStream(),
     });
@@ -755,7 +755,7 @@ describe("compaction summary call", () => {
       );
       return answer();
     });
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         return system.includes("CONTEXT CHECKPOINT COMPACTION") ? summaryStream() : turnCalls();
@@ -785,7 +785,7 @@ describe("compaction summary call", () => {
   });
 
   it("reserves the selected model's envelope when manually compacting after a model switch", async () => {
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     let measurement = withPromptMeasurement(
       {},
       {
@@ -817,7 +817,7 @@ describe("compaction summary call", () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
+      .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(
         streamOf([
           { type: "stream-start", warnings: [] },
@@ -826,7 +826,7 @@ describe("compaction summary call", () => {
       )
       .mockImplementation(async () => summaryStream());
 
-    const result = await compactWith(new MockLanguageModelV3({ doStream }));
+    const result = await compactWith(new MockLanguageModelV4({ doStream }));
 
     expect(doStream).toHaveBeenCalledTimes(2);
     expect(result.session.history).toContainEqual({
@@ -837,7 +837,7 @@ describe("compaction summary call", () => {
 
   it("keeps the history but counts the call when the model returns a blank summary", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async () =>
         streamOf([
           { type: "stream-start", warnings: [] },
@@ -864,7 +864,7 @@ describe("announcements after a compaction during a turn", () => {
   it("announces the catalog again before the turn's question, not after it", async () => {
     const question = "Which sources back the second claim?";
     const requests: string[][] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return summaryStream();
@@ -905,7 +905,7 @@ describe("announcements after a compaction during a turn", () => {
 
   it("announces the catalog again on the next turn when a strategy dropped it", async () => {
     const requests: string[][] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return summaryStream();
@@ -1011,7 +1011,7 @@ describe("between-turn compaction with dynamic models", () => {
   it("evaluates a dynamic model with no persisted slot and leaves unrelated dynamic definitions unevaluated", async () => {
     const modelEvaluations: number[] = [];
     const dynamicTool = vi.fn(() => null);
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const events: SessionEvent[] = [];
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, "dynamic-compact-fresh");
@@ -1126,12 +1126,12 @@ describe("between-turn compaction with dynamic models", () => {
   it("uses compaction.model for summarization while still resolving the dynamic turn model", async () => {
     const turnStream = vi.fn(async () => summaryStream());
     const compactionStream = vi.fn(async () => summaryStream());
-    const turnModel = new MockLanguageModelV3({
+    const turnModel = new MockLanguageModelV4({
       doStream: turnStream,
       modelId: "turn-model",
       provider: "openai",
     });
-    const compactionModel = new MockLanguageModelV3({
+    const compactionModel = new MockLanguageModelV4({
       doStream: compactionStream,
       modelId: "compaction-model",
       provider: "anthropic",
@@ -1200,7 +1200,7 @@ describe("between-turn compaction with dynamic models", () => {
         compactOnly: true,
         handleEvent: foldingHandler(async (event) => void events.push(event)),
         resolveModel: async () =>
-          new MockLanguageModelV3({ doStream: async () => summaryStream() }),
+          new MockLanguageModelV4({ doStream: async () => summaryStream() }),
         tools: new Map(),
       })(
         {
@@ -1239,7 +1239,7 @@ describe("an authored compaction strategy", () => {
 
   it("rewrites the history with its own summary when a client calls session.compact(), billed to the change's summary run", async () => {
     const prompts: string[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         prompts.push(prompt[0]?.role === "system" ? prompt[0].content : "");
         return summaryStream();
@@ -1274,7 +1274,7 @@ describe("an authored compaction strategy", () => {
   });
 
   it("runs eve's default when the author passes defaultCompaction()", async () => {
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
 
     const result = await compactWith(model, async () => {}, defaultCompaction());
 
@@ -1286,7 +1286,7 @@ describe("an authored compaction strategy", () => {
 
   it("leaves the agent's provider options off a model the strategy names for a call", async () => {
     const seen: unknown[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ providerOptions }) => {
         seen.push(providerOptions);
         return summaryStream();
@@ -1329,7 +1329,7 @@ describe("an authored compaction strategy", () => {
   it("retries a compaction call without inline images when the provider rejects one", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const prompts: string[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         prompts.push(JSON.stringify(prompt));
         if (prompts.length === 1) {
@@ -1388,7 +1388,7 @@ describe("an authored compaction strategy", () => {
   });
 
   it("reads a stored session that still carries lastStage as one with no recent rewrite", async () => {
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const recompacting: boolean[] = [];
     const strategy: CompactionStrategy = (ctx) => {
       const { history } = ctx;
@@ -1412,7 +1412,7 @@ describe("an authored compaction strategy", () => {
     "judges the kept tail against the target at the session's estimate ratio (%s)",
     async (_name, estimateRatio, keepsToolExchange) => {
       const turnPrompts: Prompt[] = [];
-      const model = new MockLanguageModelV3({
+      const model = new MockLanguageModelV4({
         doStream: async ({ prompt }) => {
           const system = prompt[0]?.role === "system" ? prompt[0].content : "";
           if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return summaryStream();
@@ -1484,7 +1484,7 @@ describe("an authored compaction strategy", () => {
   );
 
   it("marks every rewrite as recent and tells the next strategy call it is recompacting", async () => {
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const recompacting: boolean[] = [];
     const strategy: CompactionStrategy = (ctx) => {
       const { history } = ctx;
@@ -1503,7 +1503,7 @@ describe("an authored compaction strategy", () => {
 
   it("fails the change and keeps the history when the result drops a call's result", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const strategy: CompactionStrategy = () => [
       {
         content: [{ input: {}, toolCallId: "lookup-1", toolName: "lookup", type: "tool-call" }],
@@ -1528,7 +1528,7 @@ describe("an authored compaction strategy", () => {
 
   it("fails the change when the strategy rewrites what it returned once asked again", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const strategy: CompactionStrategy = (ctx) => [
       { content: "Alice asked for the report.", kind: "context.compaction", role: "user" },
       ...ctx.history,
@@ -1586,7 +1586,7 @@ describe("an authored compaction strategy", () => {
             await fold(publication, messages);
           },
           resolveModel: async () =>
-            new MockLanguageModelV3({ doStream: async () => summaryStream() }),
+            new MockLanguageModelV4({ doStream: async () => summaryStream() }),
           tools: new Map(),
         })(session, {});
         return { events, session: stepped.session };
@@ -1628,7 +1628,7 @@ describe("an authored compaction strategy", () => {
 
   it("gives below() the history eve passed, whatever the strategy did to its copy", async () => {
     const summarized: string[][] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         summarized.push(userTexts(prompt));
         return summaryStream();
@@ -1646,7 +1646,7 @@ describe("an authored compaction strategy", () => {
 
   it("fails the change and the turn when an automatic result doesn't fit the window", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) =>
         prompt.some((message) => message.role === "tool")
           ? answer()
@@ -1698,8 +1698,8 @@ describe("an authored compaction strategy", () => {
     modelReference: RuntimeModelReference = { contextWindowTokens: 4_000, id: "step-model" },
     system = "You help Alice.",
   ) {
-    const requests: Parameters<MockLanguageModelV3["doStream"]>[0][] = [];
-    const model = new MockLanguageModelV3({
+    const requests: Parameters<MockLanguageModelV4["doStream"]>[0][] = [];
+    const model = new MockLanguageModelV4({
       doStream: async (options) => {
         requests.push(options);
         return respond(options.prompt);
@@ -1928,7 +1928,7 @@ describe("a request over the model's context window", () => {
     readonly summaryCall?: () => Promise<StreamResult>;
     readonly compactionStrategy?: CompactionStrategy;
   }) {
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         return system.includes("You help Alice.")
@@ -2120,12 +2120,12 @@ describe("a compaction strategy and the built-in compaction below it", () => {
     compaction: CompactionStrategy | undefined,
     options: {
       readonly abortSignal?: AbortSignal;
-      readonly model?: MockLanguageModelV3;
+      readonly model?: MockLanguageModelV4;
       readonly events?: SessionEvent[];
     } = {},
   ) => {
     const model =
-      options.model ?? new MockLanguageModelV3({ doStream: async () => summaryStream() });
+      options.model ?? new MockLanguageModelV4({ doStream: async () => summaryStream() });
     return contextStorage.run(new ContextContainer(), () =>
       createTestKernel({
         abortSignal: options.abortSignal,
@@ -2147,8 +2147,8 @@ describe("a compaction strategy and the built-in compaction below it", () => {
   };
 
   it("compacts like an agent with no strategy when the strategy returns what below() returns", async () => {
-    const plainModel = new MockLanguageModelV3({ doStream: async () => summaryStream() });
-    const strategyModel = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const plainModel = new MockLanguageModelV4({ doStream: async () => summaryStream() });
+    const strategyModel = new MockLanguageModelV4({ doStream: async () => summaryStream() });
 
     const plain = await compactOn(undefined, { model: plainModel });
     const delegated = await compactOn(async (_ctx, below) => await below(), {
@@ -2161,11 +2161,11 @@ describe("a compaction strategy and the built-in compaction below it", () => {
   });
 
   it("sends ctx.call() to the turn model and below() to compaction.model when both are set", async () => {
-    const turnModel = new MockLanguageModelV3({
+    const turnModel = new MockLanguageModelV4({
       doStream: async () => summaryStream(),
       modelId: "turn-model",
     });
-    const compactionModel = new MockLanguageModelV3({
+    const compactionModel = new MockLanguageModelV4({
       doStream: async () => summaryStream(),
       modelId: "compaction-model",
     });
@@ -2198,7 +2198,7 @@ describe("a compaction strategy and the built-in compaction below it", () => {
   });
 
   it("runs the built-in summary once however many times the strategy calls below()", async () => {
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const strategy: CompactionStrategy = async (_ctx, below) => {
       const first = await below();
       const second = await below();
@@ -2213,7 +2213,7 @@ describe("a compaction strategy and the built-in compaction below it", () => {
   });
 
   it("runs no summary when the strategy never calls below()", async () => {
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const strategy: CompactionStrategy = (ctx) => [
       { content: "Kept by the strategy.", role: "assistant" },
       ...ctx.history.slice(-1),
@@ -2230,7 +2230,7 @@ describe("a compaction strategy and the built-in compaction below it", () => {
 
   it("fails the change and keeps the history when the strategy throws", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const events: SessionEvent[] = [];
 
     const result = await compactOn(
@@ -2269,7 +2269,7 @@ describe("a compaction strategy and the built-in compaction below it", () => {
   it("keeps the history when a strategy hides a dead session stream behind another error", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const events: SessionEvent[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async () => {
         throw new SessionStreamWriteError(new Error("HTTP 503"));
       },
@@ -2319,7 +2319,7 @@ describe("mid-turn compaction with dynamic definitions", () => {
   }) {
     let compactions = 0;
     const events: SessionEvent[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt, tools }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return summaryStream();

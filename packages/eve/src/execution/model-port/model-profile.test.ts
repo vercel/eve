@@ -1,6 +1,6 @@
 import "#runtime/register-eve-host.js";
 import { createGateway, type LanguageModel } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { openaiNativeCompaction } from "#execution/compaction/openai.js";
@@ -8,7 +8,7 @@ import { type ModelProfile, resolveModelProfile } from "#execution/model-port/mo
 import type { AgentPromptCacheDefinition } from "#shared/agent-definition.js";
 
 function model(provider: string, modelId = "test-model"): LanguageModel {
-  return new MockLanguageModelV3({ modelId, provider });
+  return new MockLanguageModelV4({ modelId, provider });
 }
 
 const direct = {

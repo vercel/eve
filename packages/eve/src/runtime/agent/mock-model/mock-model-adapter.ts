@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import type { LanguageModel } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { z } from "#compiled/zod/index.js";
 
 import {
@@ -41,7 +41,7 @@ import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 const MOCK_RUNTIME_MODEL_PROVIDER = "eve-runtime-mock";
 const SKILL_LOAD_CALL_ID = "call_execute_skill";
 const MOCK_AUTHORED_MODELS_ENV = "EVE_MOCK_AUTHORED_MODELS";
-type BootstrapGenerateOptions = Parameters<MockLanguageModelV3["doGenerate"]>[0];
+type BootstrapGenerateOptions = Parameters<MockLanguageModelV4["doGenerate"]>[0];
 
 interface BootstrapToolResult {
   readonly isError: boolean;
@@ -71,7 +71,7 @@ export function createMockAuthoredRuntimeModel(reference: RuntimeModelReference)
     return existingModel;
   }
 
-  const model = new MockLanguageModelV3({
+  const model = new MockLanguageModelV4({
     modelId: reference.id,
     provider: MOCK_RUNTIME_MODEL_PROVIDER,
     doGenerate: async (options) => createMockModelResult(options, reference.id),

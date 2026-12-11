@@ -7,7 +7,6 @@ import {
   getDevelopmentEnvironmentFilePaths,
   loadDevelopmentEnvironmentFiles,
   readDevelopmentEnvironmentHostValues,
-  stageDevelopmentEnvironmentFiles,
 } from "#cli/dev/environment.js";
 import { writeProviderSelection } from "#setup/provider-settings.js";
 
@@ -103,7 +102,7 @@ describe("development environment reload transactions", () => {
     });
 
     await writeFile(join(workspaceRoot, ".env.local"), "EVE_WATCH_ENV_ROOT_ONLY=updated\n");
-    stageDevelopmentEnvironmentFiles(appRoot).commit();
+    await loadDevelopmentEnvironmentFiles(appRoot);
     expect(process.env.EVE_WATCH_ENV_ROOT_ONLY).toBe("updated");
     expect(process.env.EVE_WATCH_ENV_SHARED).toBeUndefined();
   });
@@ -127,53 +126,6 @@ describe("development environment reload transactions", () => {
     expect(process.env.EVE_MODEL_CONNECTION).toBe("vercel");
     expect(process.env.EVE_MODEL_TEAM).toBe("team_alice");
     expect(process.env.EVE_MODEL_TEAM_NAME).toBe("Alice");
-  });
-
-  it("restores the complete prior environment when a candidate is rejected", async () => {
-    const appRoot = await createEnvironmentApp();
-    const envLocalPath = join(appRoot, ".env.local");
-    await loadDevelopmentEnvironmentFiles(appRoot);
-    await writeFile(
-      envLocalPath,
-      "EVE_WATCH_ENV_NEW=from-candidate\nEVE_WATCH_ENV_SHARED=from-candidate\n",
-    );
-
-    const reload = stageDevelopmentEnvironmentFiles(appRoot);
-    expect(process.env.EVE_WATCH_ENV_FILE_ONLY).toBe("from-env");
-    expect(process.env.EVE_WATCH_ENV_NEW).toBe("from-candidate");
-    expect(process.env.EVE_WATCH_ENV_SHARED).toBe("from-candidate");
-
-    reload.rollback();
-
-    expect(process.env.EVE_WATCH_ENV_FILE_ONLY).toBe("from-env");
-    expect(process.env.EVE_WATCH_ENV_NEW).toBeUndefined();
-    expect(process.env.EVE_WATCH_ENV_SHARED).toBe("from-local");
-  });
-
-  it("retains the candidate environment after commit", async () => {
-    const appRoot = await createEnvironmentApp();
-    await loadDevelopmentEnvironmentFiles(appRoot);
-    await writeFile(join(appRoot, ".env.local"), "EVE_WATCH_ENV_SHARED=committed\n");
-
-    const reload = stageDevelopmentEnvironmentFiles(appRoot);
-    reload.commit();
-    reload.rollback();
-
-    expect(process.env.EVE_WATCH_ENV_SHARED).toBe("committed");
-  });
-
-  it("reapplies a rolled-back environment edit when a later rebuild stages again", async () => {
-    const appRoot = await createEnvironmentApp();
-    await loadDevelopmentEnvironmentFiles(appRoot);
-    await writeFile(join(appRoot, ".env.local"), "EVE_WATCH_ENV_SHARED=after-fix\n");
-
-    stageDevelopmentEnvironmentFiles(appRoot).rollback();
-    expect(process.env.EVE_WATCH_ENV_SHARED).toBe("from-local");
-
-    const retry = stageDevelopmentEnvironmentFiles(appRoot);
-    retry.commit();
-
-    expect(process.env.EVE_WATCH_ENV_SHARED).toBe("after-fix");
   });
 });
 

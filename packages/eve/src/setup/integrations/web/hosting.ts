@@ -93,6 +93,10 @@ export async function resolveWebChatProject(
 
 type FileOwnership = "absent" | "installer" | "authored";
 
+export function normalizeLineEndings(value: string): string {
+  return value.replaceAll("\r\n", "\n");
+}
+
 async function readFileOwnership(
   path: string,
   allowed: readonly string[],
@@ -100,7 +104,10 @@ async function readFileOwnership(
 ): Promise<FileOwnership> {
   if (!(await deps.pathExists(path))) return "absent";
   try {
-    return allowed.includes(await deps.readTextFile(path)) ? "installer" : "authored";
+    const content = normalizeLineEndings(await deps.readTextFile(path));
+    return allowed.some((candidate) => normalizeLineEndings(candidate) === content)
+      ? "installer"
+      : "authored";
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent";
     throw error;

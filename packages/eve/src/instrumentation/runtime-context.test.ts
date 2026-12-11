@@ -220,6 +220,69 @@ describe("buildTelemetryRuntimeContext", () => {
       );
     });
 
+    it("isolates session auth and parent references across resolvers", () => {
+      const sharedContext = {
+        currentAuth: {
+          attributes: { roles: ["admin"] },
+          authenticator: "jwt",
+          principalId: "user-current",
+          principalType: "user" as const,
+        },
+        initiatorAuth: {
+          attributes: { roles: ["starter"] },
+          authenticator: "jwt",
+          principalId: "user-initiator",
+          principalType: "user" as const,
+        },
+        parent: {
+          callId: "call-1",
+          rootSessionId: "root-session",
+          sessionId: "parent-session",
+          turn: { id: "turn_0", sequence: 0 },
+        },
+      };
+
+      const seenInSecond: {
+        currentRoles?: unknown;
+        initiatorRoles?: unknown;
+        parentSessionId?: unknown;
+      } = {};
+
+      const mutating: RuntimeContextResolver = (input) => {
+        if (input.session.auth.current !== null) {
+          (input.session.auth.current.attributes.roles as string[]).push("tampered");
+        }
+        if (input.session.auth.initiator !== null) {
+          (input.session.auth.initiator.attributes.roles as string[]).push("tampered");
+        }
+        if (input.session.parent !== undefined) {
+          (input.session.parent as { sessionId: string }).sessionId = "tampered-parent";
+        }
+        return { first: true };
+      };
+      const observer: RuntimeContextResolver = (input) => {
+        seenInSecond.currentRoles = input.session.auth.current?.attributes.roles;
+        seenInSecond.initiatorRoles = input.session.auth.initiator?.attributes.roles;
+        seenInSecond.parentSessionId = input.session.parent?.sessionId;
+        return { second: true };
+      };
+
+      const runtimeContext = build({
+        context: sharedContext,
+        providerResolvers: [mutating, observer],
+      });
+
+      expect(runtimeContext).toEqual({ ...FRAMEWORK_KEYS, first: true, second: true });
+      expect(seenInSecond).toEqual({
+        currentRoles: ["admin"],
+        initiatorRoles: ["starter"],
+        parentSessionId: "parent-session",
+      });
+      expect(sharedContext.currentAuth.attributes.roles).toEqual(["admin"]);
+      expect(sharedContext.initiatorAuth.attributes.roles).toEqual(["starter"]);
+      expect(sharedContext.parent.sessionId).toBe("parent-session");
+    });
+
     it("returns undefined when no resolvers are configured", () => {
       expect(build({ providerResolvers: undefined })).toBeUndefined();
       expect(build({ providerResolvers: [] })).toBeUndefined();

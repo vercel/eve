@@ -9,15 +9,16 @@ import { assertValidPublicAgentName } from "#internal/agent-name.js";
 import { findEveProjectContext, MissingAgentFilesError } from "#internal/project-context.js";
 import { resolveInitAgentSettings } from "#shared/default-agent-model.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
-import { formatNodeEngineOverrideWarning } from "#setup/node-engine.js";
-import type { WorkspaceRootMutation } from "#setup/scaffold/workspace-root.js";
 import { validateModelSlug } from "#setup/flows/model-source-change.js";
 import { pathExists } from "#setup/path-exists.js";
 import { createPrompter } from "#setup/prompter.js";
 import { agentTemplateFiles } from "#setup/scaffold/create/project.js";
 import { writeTextFile } from "#setup/scaffold/files.js";
 
+import { formatWorkspaceRootMutationWarning } from "./init-shared.js";
 import { InitTargetError } from "./init-telemetry.js";
+
+export { formatWorkspaceRootMutationWarning };
 
 export interface InitCommandOptions {
   agents?: readonly string[];
@@ -30,15 +31,6 @@ export interface InitCommandOptions {
 export interface InitCliLogger {
   error(message: string): void;
   log(message: string): void;
-}
-
-export function formatWorkspaceRootMutationWarning(mutation: WorkspaceRootMutation): string {
-  const target = mutation.kind === "package-json" ? "package.json" : "configuration";
-  const suffix =
-    mutation.nodeEngineOverride === undefined
-      ? ""
-      : ` (${formatNodeEngineOverrideWarning(mutation.nodeEngineOverride)})`;
-  return `Updated workspace root ${target} at ${mutation.path}${suffix}`;
 }
 
 function validateAgentNames(names: readonly string[]): void {

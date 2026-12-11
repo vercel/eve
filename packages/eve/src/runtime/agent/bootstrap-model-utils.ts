@@ -1,11 +1,11 @@
-import type { MockLanguageModelV3 } from "ai/test";
+import type { MockLanguageModelV4 } from "ai/test";
 
 import { TASK_RESULT_TAG, TASKS_NOTE_LABEL } from "#execution/tasks/render.js";
 
-export type BootstrapGenerateOptions = Parameters<MockLanguageModelV3["doGenerate"]>[0];
+export type BootstrapGenerateOptions = Parameters<MockLanguageModelV4["doGenerate"]>[0];
 export type BootstrapPrompt = BootstrapGenerateOptions["prompt"];
-export type BootstrapGenerateResult = Awaited<ReturnType<MockLanguageModelV3["doGenerate"]>>;
-type BootstrapStreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;
+export type BootstrapGenerateResult = Awaited<ReturnType<MockLanguageModelV4["doGenerate"]>>;
+type BootstrapStreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
 type BootstrapStreamPart =
   BootstrapStreamResult["stream"] extends ReadableStream<infer TPart> ? TPart : never;
 

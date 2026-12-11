@@ -51,7 +51,14 @@ import {
   withUndeliveredReplyNote,
 } from "#channel/undelivered-reply.js";
 import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
-import { isNotImplemented } from "#channels/chat-sdk/notImplemented.js";
+import {
+  applyStreamDelta,
+  editChatSdkMessage,
+  finalizeStream,
+  ignoreNotImplemented,
+  resetStream,
+  type ChatSdkStreamState,
+} from "#channels/chat-sdk/stream.js";
 import {
   defineChannel,
   GET,
@@ -80,25 +87,10 @@ const ActiveWebhookKey = new ContextKey<ActiveWebhookContext>("chat-sdk.active-w
 
 /** Durable Chat SDK thread state. */
 export interface ChatSdkChannelState
-  extends Record<string, unknown>, PromptQueueState, UndeliveredReplyState {
+  extends Record<string, unknown>, ChatSdkStreamState, PromptQueueState, UndeliveredReplyState {
   thread: SerializedThread | null;
   /** @internal The session started from a thread ID whose DM status is unknown, so it reports no space. */
   spaceUnknown?: boolean;
-  /** @internal Message id of the in-flight streamed assistant post (edit fallback). */
-  anchorMessageId?: string | null;
-  /** @internal Text streamed for the anchor so far, including deltas no throttled edit has shown yet. */
-  streamText?: string | null;
-  /** @internal Text the anchor showed after its last successful post or edit. */
-  shownText?: string | null;
-  /**
-   * Whether `adapter.editMessage` works for this session. Set to `false` once
-   * an edit throws {@link isNotImplemented}, which disables streaming edits for
-   * the rest of the session.
-   * @internal
-   */
-  editSupported?: boolean;
-  /** @internal Epoch ms of the last streaming edit, used to throttle edits. */
-  lastEditAtMs?: number | null;
   /** @internal Buffered first line of a tool-call message, surfaced as typing status. */
   pendingToolCallMessage?: string | null;
   /** @internal Authorization status messages, keyed by connection name. */
@@ -112,8 +104,6 @@ export interface ChatSdkChannelState
   namesByPrincipal?: Record<string, string>;
   /** @internal Posted input request cards, keyed by message id, until eve resolves every request on them. */
   pendingInputCards?: Record<string, ChatSdkPendingInputCard>;
-  /** @internal Id of the content part streaming into the anchor. */
-  streamPartId?: string | null;
   /** Id of the latest message someone other than the bot sent in the thread. */
   latestMessageId?: string;
 }
@@ -476,25 +466,20 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
       )
         ? rest
         : { ...rest, [messageId]: { requests: card.requests, resolved } };
-      if (channel.state.editSupported === false) continue;
-      try {
-        await thread.adapter.editMessage(
-          thread.id,
-          messageId,
-          renderInteractions(
-            card.requests,
-            inputActionPrefix,
-            resolved,
-            channel.state.namesByPrincipal,
-          ),
-        );
-      } catch (error) {
-        if (!isNotImplemented(error)) {
+      await editChatSdkMessage({
+        message: renderInteractions(
+          card.requests,
+          inputActionPrefix,
+          resolved,
+          channel.state.namesByPrincipal,
+        ),
+        messageId,
+        onError: (error) => {
           log.warn("answered input card edit failed", { error, messageId });
-          continue;
-        }
-        channel.state.editSupported = false;
-      }
+        },
+        state: channel.state,
+        thread,
+      });
     }
   }
 
@@ -502,7 +487,7 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
   return {
     async "turn.started"(event, { channel, view }) {
       channel.state.pendingToolCallMessage = null;
-      clearStream(channel.state);
+      resetStream(channel.state);
       if (startsReplyTurn(event, view)) return;
       await safeStartTyping(channel.thread, "Working...");
     },
@@ -519,32 +504,7 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
       await safeStartTyping(channel.thread, truncate(`${label}...`));
     },
     async "content.delta"({ data }, { channel }) {
-      if (!channel.thread || !canStream(channel)) return;
-      const streaming = channel.state.streamPartId === data.partId;
-      if (data.kind === undefined ? !streaming : data.kind !== "text") return;
-      const currentText = streaming ? channel.state.streamText : null;
-      const message = (currentText ?? "") + data.delta;
-      if (!message) return;
-      channel.state.streamText = message;
-      const anchor = channel.state.anchorMessageId;
-      if (!anchor || !streaming) {
-        const sent = await channel.thread.post({ markdown: message });
-        channel.state.shownText = message;
-        channel.state.anchorMessageId = sent.id;
-        channel.state.streamPartId = data.partId;
-        channel.state.lastEditAtMs = Date.now();
-        return;
-      }
-      const lastEdit = channel.state.lastEditAtMs ?? 0;
-      if (Date.now() - lastEdit < channel.streamingEditIntervalMs) return;
-      try {
-        await editMessage(channel.thread, anchor, message);
-        channel.state.shownText = message;
-        channel.state.lastEditAtMs = Date.now();
-      } catch (error) {
-        if (!isNotImplemented(error)) throw error;
-        channel.state.editSupported = false;
-      }
+      await applyStreamDelta(channel, data);
     },
     async "interaction.opened"(event, ctx) {
       const { data } = event;
@@ -569,23 +529,19 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
       if (contentPhase(data.phase) === "narration") {
         channel.state.pendingToolCallMessage = text ? (firstNonEmptyLine(text) ?? null) : null;
         if (text) {
-          try {
-            await finalizeStreamedMessage(channel, text, false);
-          } catch (error) {
-            if (!isNotImplemented(error)) throw error;
-          }
+          await ignoreNotImplemented(() => finalizeStream(channel, text, false));
         } else {
-          clearStream(channel.state);
+          resetStream(channel.state);
         }
         return;
       }
       channel.state.pendingToolCallMessage = null;
       if (!text) {
-        clearStream(channel.state);
+        resetStream(channel.state);
         return;
       }
       try {
-        await finalizeStreamedMessage(channel, text, true);
+        await finalizeStream(channel, text, true);
       } catch (error) {
         await reportUndeliveredReply(
           {
@@ -612,15 +568,7 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
 
 async function safeStartTyping(thread: Thread | null, status?: string): Promise<void> {
   if (!thread) return;
-  try {
-    await thread.startTyping(status);
-  } catch (error) {
-    if (!isNotImplemented(error)) throw error;
-  }
-}
-
-async function editMessage(thread: Thread, messageId: string, markdown: string): Promise<void> {
-  await thread.adapter.editMessage(thread.id, messageId, { markdown });
+  await ignoreNotImplemented(() => thread.startTyping(status));
 }
 
 async function retireInputCard(
@@ -628,45 +576,9 @@ async function retireInputCard(
   messageId: string,
   label: string,
 ): Promise<void> {
-  try {
-    await thread.adapter.editMessage(thread.id, messageId, renderRetiredInputRequest(label));
-  } catch (error) {
-    if (!isNotImplemented(error)) throw error;
-  }
-}
-
-async function finalizeStreamedMessage(
-  channel: ChatSdkChannelContext,
-  message: string,
-  postWhenNoAnchor: boolean,
-): Promise<void> {
-  const { anchorMessageId: anchor, shownText } = channel.state;
-  clearStream(channel.state);
-  const thread = channel.thread;
-  if (!thread) return;
-  if (!anchor) {
-    if (postWhenNoAnchor) await thread.post({ markdown: message });
-    return;
-  }
-  if (shownText === message) return;
-  try {
-    await editMessage(thread, anchor, message);
-  } catch (error) {
-    if (isNotImplemented(error)) channel.state.editSupported = false;
-    throw error;
-  }
-}
-
-function canStream(channel: ChatSdkChannelContext): boolean {
-  return channel.streaming && channel.state.editSupported !== false;
-}
-
-function clearStream(state: ChatSdkChannelState): void {
-  state.anchorMessageId = null;
-  state.lastEditAtMs = null;
-  state.streamPartId = null;
-  state.streamText = null;
-  state.shownText = null;
+  await ignoreNotImplemented(() =>
+    thread.adapter.editMessage(thread.id, messageId, renderRetiredInputRequest(label)),
+  );
 }
 
 function firstNonEmptyLine(text: string): string | undefined {

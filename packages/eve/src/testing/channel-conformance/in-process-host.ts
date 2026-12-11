@@ -1,13 +1,12 @@
 import type { Runtime } from "#channel/types.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { TestHostKind } from "#testing/test-host-kind.js";
 import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 
 import { questionWorkflowBodies } from "./question-workflows.js";
 
-export type ConformanceHostKind = "workflow" | "in-process";
-
 export interface ConformanceHost {
-  readonly kind: ConformanceHostKind;
+  readonly kind: TestHostKind;
   readonly runtime: Runtime;
   addressClaimed(continuationToken: string): Promise<boolean>;
   runningSteps(sessionId: string): Promise<string[]>;
