@@ -33,6 +33,7 @@ export function mergeProviderSafetyIdentifier(
 export function resolveCallProviderOptions(input: {
   readonly agentTag?: string;
   readonly auth: SessionAuthContext | null;
+  readonly conversationId?: string;
   readonly overrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   readonly profile: ModelProfile;
   readonly promptCache?: "none";
@@ -46,7 +47,7 @@ export function resolveCallProviderOptions(input: {
   const withSession = profile.gateway
     ? mergeGatewaySessionId(
         providerOptions,
-        resolveConversationId(session.rootSessionId ?? session.sessionId),
+        input.conversationId ?? resolveConversationId(session.rootSessionId ?? session.sessionId),
         noCache,
       )
     : !noCache && PROMPT_CACHE_KEY_PROVIDERS.has(profile.provider)

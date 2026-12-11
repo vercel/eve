@@ -1,3 +1,33 @@
+import { hasNativeAsyncContext, withoutActiveContextScope } from "#context/container.js";
+
+export function suspendAcrossStreamReads<T>(stream: AsyncIterable<T>): AsyncIterable<T> {
+  if (hasNativeAsyncContext) return stream;
+  return suspendStream(stream);
+}
+
+async function* suspendStream<T>(stream: AsyncIterable<T>): AsyncIterable<T> {
+  const iterator = stream[Symbol.asyncIterator]();
+  let completed = false;
+
+  try {
+    while (true) {
+      const result = await withoutActiveContextScope(() => iterator.next());
+      if (result.done) {
+        completed = true;
+        return;
+      }
+      yield result.value;
+    }
+  } finally {
+    if (!completed && iterator.return !== undefined) {
+      try {
+        const closing = iterator.return();
+        void Promise.resolve(closing).catch(() => {});
+      } catch {}
+    }
+  }
+}
+
 export async function* interruptStreamOnFailure<T>(
   stream: AsyncIterable<T>,
   failureSignal: AbortSignal,

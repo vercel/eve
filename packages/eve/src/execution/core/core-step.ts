@@ -1,6 +1,7 @@
 import {
   ContextContainer,
   contextStorage,
+  isActiveContext,
   runWithIsolatedAsyncContext,
 } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
@@ -230,7 +231,14 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
     };
     const snapshot = (session: HarnessSession): CoreSnapshot => ({
       react: (facts) =>
-        reactTo(ctx, input.agent, facts, session.history, !inExecute, input.priority),
+        reactTo(
+          ctx,
+          input.agent,
+          facts,
+          session.history,
+          !inExecute || !isActiveContext(ctx),
+          input.priority,
+        ),
       serializedContext: serializeCoreContext(ctx),
       session: dropClosedRecords(saveSessionProjection(session, ctx), currentProjection(ctx)),
     });

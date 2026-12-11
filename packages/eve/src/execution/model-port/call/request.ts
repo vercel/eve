@@ -27,6 +27,7 @@ export interface RequestMessages {
 export function prepareStepRequest(input: {
   readonly agentTag?: string;
   readonly auth?: SessionAuthContext | null;
+  readonly conversationId?: string;
   readonly messages: readonly ModelMessage[];
   readonly profile: ModelProfile;
   readonly providerOptions?: Record<string, JsonObject>;
@@ -42,6 +43,7 @@ export function prepareStepRequest(input: {
   const providerOptions = resolveCallProviderOptions({
     agentTag: input.agentTag,
     auth: input.auth ?? null,
+    conversationId: input.conversationId,
     profile,
     providerOptions: input.providerOptions,
     session: input.session,

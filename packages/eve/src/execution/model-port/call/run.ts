@@ -6,8 +6,15 @@ import {
   type TypedToolCall,
 } from "ai";
 
+import { hasNativeAsyncContext, withoutActiveContextScope } from "#context/container.js";
+import { readConversationId } from "#context/conversation-identity.js";
 import type { ContextAccessor } from "#context/key.js";
-import { AgentSessionRuntimeOverridesKey, AuthKey, HistoryStateKey } from "#context/keys.js";
+import {
+  AgentSessionRuntimeOverridesKey,
+  AuthKey,
+  ConversationIdKey,
+  HistoryStateKey,
+} from "#context/keys.js";
 import { harnessContext, partsOf, sectionsOf } from "#definitions/harness/context.js";
 import {
   DefinitionFailedError,
@@ -42,7 +49,10 @@ import { estimateRequestEnvelope } from "#execution/model-port/request-envelope.
 import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { emitStreamContent } from "#execution/model-port/stream/emission.js";
-import { interruptStreamOnFailure } from "#execution/model-port/stream/interruptible-stream.js";
+import {
+  interruptStreamOnFailure,
+  suspendAcrossStreamReads,
+} from "#execution/model-port/stream/interruptible-stream.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import {
   failBoundaryEvent,
@@ -714,6 +724,16 @@ export async function runModelStep(
 
     const auth = runtime.ctx.get(AuthKey) ?? null;
     const session = store.session();
+    const conversationId =
+      readConversationId(runtime.ctx.get(ConversationIdKey)) ??
+      session.rootSessionId ??
+      session.sessionId;
+    const deferredStreamErrors: unknown[] = [];
+    const logStreamError = (error: unknown) => {
+      if (generation.interrupted) return;
+      if (summarizeKnownError(error)?.tags.includes("config") === true) return;
+      logError(log, "tool-loop stream error", error);
+    };
     try {
       const streamResult = streamModelAttempt(override, {
         abortSignal: generation.signal,
@@ -733,9 +753,8 @@ export async function runModelStep(
           ],
         ),
         onError(event: { error: unknown }) {
-          if (generation.interrupted) return;
-          if (summarizeKnownError(event.error)?.tags.includes("config") === true) return;
-          logError(log, "tool-loop stream error", event.error);
+          if (hasNativeAsyncContext) logStreamError(event.error);
+          else deferredStreamErrors.push(event.error);
         },
         onLanguageModelCallEnd: (event: LanguageModelCallEndEvent) => {
           attemptInstrumentation?.onLanguageModelCallEnd(event);
@@ -749,6 +768,7 @@ export async function runModelStep(
           prepareStepRequest({
             agentTag: gatewayAgentTag(reference.gatewayAgentTag, attributionHeaders),
             auth,
+            conversationId,
             messages,
             profile,
             providerOptions: requestProviderOptions ?? providerOptions,
@@ -767,29 +787,45 @@ export async function runModelStep(
         acceptedOutput = true;
         await store.publish(publication, published);
       };
-      const { invalidInputToolCallIds, trailingInlineToolResultParts } = await emitStreamContent(
-        publish,
-        store.position(),
-        toEntryStream(
-          interruptStreamOnFailure(streamResult.fullStream, generation.signal),
-          attemptCatalog.resolve,
-          createToolPrewarmer(attemptCatalog, runtime, generation.signal),
-        ),
-        {
-          excludedActionToolNames: new Set([REPLY_TOOL_NAME]),
-          finalReplyOnly: runtime.finalReplyOnly,
-          held:
-            runtime.finalReplyOnly &&
-            (coreHost().backgroundTasks?.workingTaskIds(store.session()).length ?? 0) > 0,
-          interruptSignal: generation.signal,
-          sessionCall: (callId) => store.view().projection.view.calls[callId],
-          tools: attemptCatalog,
-        },
-      );
+      let invalidInputToolCallIds: ReadonlySet<string>;
+      let trailingInlineToolResultParts: Awaited<
+        ReturnType<typeof emitStreamContent>
+      >["trailingInlineToolResultParts"];
+      try {
+        ({ invalidInputToolCallIds, trailingInlineToolResultParts } = await emitStreamContent(
+          publish,
+          store.position(),
+          toEntryStream(
+            suspendAcrossStreamReads(
+              interruptStreamOnFailure(streamResult.fullStream, generation.signal),
+            ),
+            attemptCatalog.resolve,
+            createToolPrewarmer(attemptCatalog, runtime, generation.signal),
+          ),
+          {
+            excludedActionToolNames: new Set([REPLY_TOOL_NAME]),
+            finalReplyOnly: runtime.finalReplyOnly,
+            held:
+              runtime.finalReplyOnly &&
+              (coreHost().backgroundTasks?.workingTaskIds(store.session()).length ?? 0) > 0,
+            interruptSignal: generation.signal,
+            sessionCall: (callId) => store.view().projection.view.calls[callId],
+            tools: attemptCatalog,
+          },
+        ));
+      } finally {
+        for (const streamError of deferredStreamErrors) logStreamError(streamError);
+      }
       throwIfTurnAborted(runtime.config.abortSignal);
       generation.check();
+      const [rawFinalStep, rawResponseMessages] = hasNativeAsyncContext
+        ? await Promise.all([streamResult.finalStep, streamResult.responseMessages])
+        : await withoutActiveContextScope(() =>
+            Promise.all([streamResult.finalStep, streamResult.responseMessages]),
+          );
       const [stepResult, responseMessages] = toEntryStep(
-        ...(await Promise.all([streamResult.finalStep, streamResult.responseMessages])),
+        rawFinalStep,
+        rawResponseMessages,
         attemptCatalog.resolve,
       );
       assertUsableResponse(stepResult, responseMessages, {

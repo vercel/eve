@@ -1,5 +1,6 @@
 import type { ModelMessage } from "ai";
 
+import { hasNativeAsyncContext } from "#context/container.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import type { CoreControl, CoreStop } from "#execution/core/core-step.js";
 import { sessionView } from "#harness/session-machine/commit.js";
@@ -502,13 +503,15 @@ export function createOpeningCheckpointScheduler(
       clearTimeout(opening);
       opening = undefined;
     },
-    openSoon(open: (() => Promise<void>) | undefined) {
-      if (open === undefined || opening !== undefined) return;
+    openSoon(open: (() => Promise<void>) | undefined): Promise<void> | undefined {
+      if (open === undefined || opening !== undefined) return undefined;
+      if (!hasNativeAsyncContext) return open().catch(onError);
       opening = setTimeout(() => {
         opening = undefined;
         if (!hasPendingLive()) return;
         open().catch(onError);
       }, 0);
+      return undefined;
     },
   };
 }

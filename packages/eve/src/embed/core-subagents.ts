@@ -876,7 +876,8 @@ export function createSubagentDriver(
               });
             }
           };
-          const work = withoutActiveContextScope(() => child.deliver(childSessionId, promptInput()))
+          const work = child
+            .deliver(childSessionId, promptInput())
             .catch(recordFailure)
             .finally(() => running.delete(childSessionId));
           running.set(childSessionId, work);

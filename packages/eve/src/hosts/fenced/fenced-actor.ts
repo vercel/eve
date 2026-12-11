@@ -740,7 +740,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             if (config.lines !== undefined && (buffered.length > 0 || pendingCommits > 0)) {
               buffered.push([publication, messages, true]);
               if (buffered.some((entry) => entry[2] !== true)) {
-                opening.openSoon(runningStepCheckpoint());
+                return opening.openSoon(runningStepCheckpoint());
               }
               return;
             }
