@@ -1,5 +1,3 @@
-import { decodeJwt } from "#compiled/jose/index.js";
-
 import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#shared/principal-identity.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import {
@@ -15,9 +13,6 @@ import {
   authenticateHttpBasicStrategy,
   isHttpBasicStrategyConfigured,
 } from "#channel/auth/http-basic.js";
-import { authenticateJwtEcdsaStrategy } from "#channel/auth/jwt-ecdsa.js";
-import { authenticateJwtHmacStrategy } from "#channel/auth/jwt-hmac.js";
-import { authenticateOidcStrategy } from "#channel/auth/oidc.js";
 import { resolveVercelOidcCurrentProject } from "#channel/auth/vercel-oidc-project.js";
 import {
   createRuntimeSessionAuthContext,
@@ -141,6 +136,7 @@ export async function verifyJwtHmac(
     subjects: config.subjects,
   };
 
+  const { authenticateJwtHmacStrategy } = await import("#channel/auth/jwt-hmac.js");
   const result = await authenticateJwtHmacStrategy({ strategy, token });
   if (result.kind !== "authenticated") {
     return { ok: false };
@@ -205,6 +201,7 @@ export async function verifyJwtEcdsa(
     subjects: config.subjects,
   };
 
+  const { authenticateJwtEcdsaStrategy } = await import("#channel/auth/jwt-ecdsa.js");
   const result = await authenticateJwtEcdsaStrategy({ strategy, token });
   if (result.kind !== "authenticated") {
     return { ok: false };
@@ -293,6 +290,7 @@ async function runOidcVerification(
       ? baseStrategy
       : { ...baseStrategy, currentVercelProject: config.currentVercelProject };
 
+  const { authenticateOidcStrategy } = await import("#channel/auth/oidc.js");
   return await authenticateOidcStrategy({ strategy, token });
 }
 
@@ -1176,9 +1174,17 @@ export function oidc(config: VerifyOidcConfig): AuthFn<Request> {
 function decodeUnverifiedJwtClaims(
   token: string,
 ): { readonly issuer: string; readonly audiences: readonly string[] } | null {
-  let payload: ReturnType<typeof decodeJwt>;
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts[1] === undefined || parts[1].length === 0) {
+    return null;
+  }
+  let payload: Record<string, unknown>;
   try {
-    payload = decodeJwt(token);
+    const parsed: unknown = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return null;
+    }
+    payload = parsed as Record<string, unknown>;
   } catch {
     return null;
   }

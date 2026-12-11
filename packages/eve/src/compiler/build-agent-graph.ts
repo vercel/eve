@@ -210,7 +210,7 @@ export function createPrewarmedAgentGraph(input: {
   readonly compiledArtifactsSource: RuntimeMemoryCompiledArtifactsSource;
   readonly hostMetadata?: HostBuildMetadata;
   readonly id: string;
-  readonly modelMetadata: ModelMetadata;
+  readonly modelMetadata: ModelMetadata | (() => Promise<ModelMetadata>);
   readonly moduleGraph?: AuthoredModuleGraph;
   readonly resolvedGraph: ResolvedAgentGraphBundle;
 }): AgentGraph {
@@ -231,7 +231,8 @@ export function createPrewarmedAgentGraph(input: {
       hostMetadata,
     }),
     id: input.id,
-    modelMetadata: async () => input.modelMetadata,
+    modelMetadata: async () =>
+      typeof input.modelMetadata === "function" ? await input.modelMetadata() : input.modelMetadata,
     nodesByNodeId: input.resolvedGraph.nodesByNodeId,
     prepareSandboxes: () => {
       prewarmPromise ??= import("#runtime/sandbox/prewarm.js")

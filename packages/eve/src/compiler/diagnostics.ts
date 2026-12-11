@@ -1,38 +1,21 @@
-import { z } from "#compiled/zod/index.js";
-
 import type { DiscoverDiagnostic, DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
 import type { AgentSourceDescriptor } from "#compiler/source-graph.js";
 
-const compilerDiagnosticSeveritySchema = z.enum(["error", "warning"]);
+type CompilerDiagnosticSeverity = "error" | "warning";
 
-const compilerDiagnosticSourceSchema = z
-  .object({
-    logicalPath: z.string().optional(),
-    nodeId: z.string().min(1),
-    sourceId: z.string().optional(),
-    sourcePath: z.string().optional(),
-  })
-  .strict()
-  .refine(
-    (source) =>
-      source.logicalPath !== undefined ||
-      source.sourceId !== undefined ||
-      source.sourcePath !== undefined,
-    "Compiler diagnostic source must identify a logical, compiled, or physical source.",
-  );
+interface CompilerDiagnosticSource {
+  logicalPath?: string;
+  nodeId: string;
+  sourceId?: string;
+  sourcePath?: string;
+}
 
-type CompilerDiagnosticSource = z.infer<typeof compilerDiagnosticSourceSchema>;
-
-export const compilerDiagnosticSchema = z
-  .object({
-    code: z.string().min(1),
-    message: z.string().min(1),
-    severity: compilerDiagnosticSeveritySchema,
-    sources: z.array(compilerDiagnosticSourceSchema).min(1).readonly(),
-  })
-  .strict();
-
-export type CompilerDiagnostic = z.infer<typeof compilerDiagnosticSchema>;
+export interface CompilerDiagnostic {
+  code: string;
+  message: string;
+  severity: CompilerDiagnosticSeverity;
+  sources: readonly CompilerDiagnosticSource[];
+}
 
 export function projectDiscoverDiagnostic(
   diagnostic: DiscoverDiagnostic,

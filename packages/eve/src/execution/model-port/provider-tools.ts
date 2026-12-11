@@ -1,4 +1,4 @@
-import { jsonSchema, type JSONSchema7, type ToolSet } from "ai";
+import type { JSONSchema7, jsonSchema as JsonSchemaFn, ToolSet } from "ai";
 
 import { builtinProviderTools } from "#execution/model-port/builtin-provider-tools.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
@@ -86,20 +86,22 @@ export async function resolveWebSearchProviderTool(
       return gateway.tools.takoSearch();
     }
     case "exa": {
-      const { gateway } = await import("ai");
+      const { gateway, jsonSchema } = await import("ai");
       return attachWebSearchOutputSchema(
         gateway.tools.exaSearch({
           contents: { highlights: { maxCharacters: 1_000 } },
           numResults: 10,
         }) as ToolSet[string],
         backend,
+        jsonSchema,
       );
     }
     case "parallel": {
-      const { gateway } = await import("ai");
+      const { gateway, jsonSchema } = await import("ai");
       return attachWebSearchOutputSchema(
         gateway.tools.parallelSearch() as ToolSet[string],
         backend,
+        jsonSchema,
       );
     }
     case "openai":
@@ -112,6 +114,7 @@ export async function resolveWebSearchProviderTool(
 function attachWebSearchOutputSchema(
   tool: ToolSet[string],
   backend: Exclude<WebSearchBackend, GatewaySchemaBackend>,
+  jsonSchema: typeof JsonSchemaFn,
 ): ToolSet[string] {
   return {
     ...tool,

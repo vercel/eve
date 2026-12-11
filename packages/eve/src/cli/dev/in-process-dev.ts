@@ -110,16 +110,23 @@ function patchEnv(updates: Readonly<Record<string, string>>): () => void {
 export async function startInProcessDev(
   options: StartInProcessDevOptions,
 ): Promise<InProcessDevHandle> {
+  const agentRoot = options.agentRoot ?? join(options.appRoot, "agent");
   const [
     { installWorkflowSandboxLoader },
     { watchAgent },
     { installInProcessLocalDevCapability },
     { defaultDevelopmentExtensions },
+    ,
+    authoredInstrumentationEntries,
   ] = await Promise.all([
     import("#shared/workflow-sandbox.js"),
     import("#embed/watch-agent.js"),
     import("#runtime/local-dev-capability.js"),
     import("#compiler/development-extensions.js"),
+    loadDevelopmentEnvironmentFiles(options.appRoot),
+    options.instrumentation === true
+      ? listAuthoredInstrumentationFiles(agentRoot)
+      : Promise.resolve<readonly string[]>([]),
   ]);
   if (options.isClosed?.() === true) {
     throw new Error("In-process development server was closed during startup.");
@@ -127,8 +134,6 @@ export async function startInProcessDev(
   const restoreWorkflowSandbox = installWorkflowSandboxLoader(
     () => import("#compiled/run/index.js"),
   );
-  await loadDevelopmentEnvironmentFiles(options.appRoot);
-  const agentRoot = options.agentRoot ?? join(options.appRoot, "agent");
   const restoreEnv = patchEnv({
     EVE_DEV: "1",
     [DEVELOPMENT_WORKER_APP_ROOT_ENV]: options.appRoot,
@@ -140,12 +145,13 @@ export async function startInProcessDev(
 
   let watched: WatchedAgent;
   let instrumentationPromise: Promise<void> | undefined;
-  const ensureInstrumentation = (): Promise<void> => {
+  const ensureInstrumentation = (prelistedEntries?: readonly string[]): Promise<void> => {
     if (options.instrumentation !== true) return Promise.resolve();
     instrumentationPromise ??= loadInProcessInstrumentation(
       options.appRoot,
       agentRoot,
       basename(options.appRoot),
+      prelistedEntries,
     ).catch((error) => {
       instrumentationPromise = undefined;
       throw error;
@@ -159,8 +165,8 @@ export async function startInProcessDev(
     await shutdownInstrumentationProviders().catch(() => undefined);
   };
   try {
-    if (options.instrumentation === true && (await hasAuthoredInstrumentationFiles(agentRoot))) {
-      await ensureInstrumentation();
+    if (options.instrumentation === true && authoredInstrumentationEntries.length > 0) {
+      await ensureInstrumentation(authoredInstrumentationEntries);
     }
     if (options.isClosed?.() === true) {
       throw new Error("In-process development server was closed during startup.");
@@ -792,12 +798,13 @@ export function createInProcessDevelopmentServer(
 
 const INSTRUMENTATION_EXT = /\.(ts|mts|cts|js|mjs|cjs)$/;
 
-async function hasAuthoredInstrumentationFiles(agentRoot: string): Promise<boolean> {
+async function listAuthoredInstrumentationFiles(agentRoot: string): Promise<readonly string[]> {
   try {
-    const entries = await readdir(join(agentRoot, "instrumentation"));
-    return entries.some((name) => INSTRUMENTATION_EXT.test(name));
+    return (await readdir(join(agentRoot, "instrumentation")))
+      .filter((name) => INSTRUMENTATION_EXT.test(name))
+      .sort();
   } catch {
-    return false;
+    return [];
   }
 }
 
@@ -805,34 +812,62 @@ async function loadInProcessInstrumentation(
   appRoot: string,
   agentRoot: string,
   agentName: string,
+  prelistedEntries?: readonly string[],
 ): Promise<void> {
+  const providersPromise = import("#instrumentation/providers.js");
+  const dir = join(agentRoot, "instrumentation");
+  const entries = prelistedEntries ?? (await listAuthoredInstrumentationFiles(agentRoot));
+  const nativeAttempts = await Promise.all(
+    entries.map(async (name) => {
+      const entryPath = join(dir, name);
+      const slot = name.replace(INSTRUMENTATION_EXT, "");
+      try {
+        const mod = (await import(pathToFileURL(entryPath).href)) as Record<string, unknown>;
+        return { entryPath, mod, slot };
+      } catch (error) {
+        const code = (error as { code?: unknown })?.code;
+        if (code !== "ERR_MODULE_NOT_FOUND" && code !== "ERR_UNKNOWN_FILE_EXTENSION") throw error;
+        return { entryPath, mod: undefined, slot };
+      }
+    }),
+  );
+  const fallbackEntries = nativeAttempts.filter((entry) => entry.mod === undefined);
+  const loadedFallbackByPath = new Map<string, Record<string, unknown>>();
+  if (fallbackEntries.length > 0) {
+    const [{ loadAuthoredModuleNamespace }, { createAuthoredModuleGraph }] = await Promise.all([
+      import("#internal/authored-module-loader.js"),
+      import("#internal/authored-module-graph.js"),
+    ]);
+    const graph =
+      fallbackEntries.length > 1
+        ? createAuthoredModuleGraph(
+            fallbackEntries.map((entry) => entry.entryPath),
+            { appRoot },
+          )
+        : undefined;
+    const loaded = await Promise.all(
+      fallbackEntries.map(async (entry) => ({
+        entryPath: entry.entryPath,
+        mod: (await loadAuthoredModuleNamespace(entry.entryPath, {
+          appRoot,
+          ...(graph !== undefined && { graph }),
+        })) as Record<string, unknown>,
+      })),
+    );
+    for (const item of loaded) {
+      loadedFallbackByPath.set(item.entryPath, item.mod);
+    }
+  }
   const {
     finalizeInstrumentationProviders,
     registerInstrumentationProvider,
     seedInstrumentationProviders,
-  } = await import("#instrumentation/providers.js");
+  } = await providersPromise;
   seedInstrumentationProviders();
-  const dir = join(agentRoot, "instrumentation");
-  let entries: string[] = [];
-  try {
-    entries = (await readdir(dir)).filter((name) => INSTRUMENTATION_EXT.test(name)).sort();
-  } catch {
-    entries = [];
-  }
-  for (const name of entries) {
-    const entryPath = join(dir, name);
-    const slot = name.replace(INSTRUMENTATION_EXT, "");
-    let mod: Record<string, unknown>;
-    try {
-      mod = (await import(pathToFileURL(entryPath).href)) as Record<string, unknown>;
-    } catch (error) {
-      const code = (error as { code?: unknown })?.code;
-      if (code !== "ERR_MODULE_NOT_FOUND" && code !== "ERR_UNKNOWN_FILE_EXTENSION") throw error;
-      const { loadAuthoredModuleNamespace } = await import("#internal/authored-module-loader.js");
-      mod = (await loadAuthoredModuleNamespace(entryPath, { appRoot })) as Record<string, unknown>;
-    }
-    if (mod.default !== undefined) {
-      await registerInstrumentationProvider({ agentName, slot, value: mod.default });
+  for (const entry of nativeAttempts) {
+    const mod = entry.mod ?? loadedFallbackByPath.get(entry.entryPath);
+    if (mod?.default !== undefined) {
+      await registerInstrumentationProvider({ agentName, slot: entry.slot, value: mod.default });
     }
   }
   finalizeInstrumentationProviders({ serviceName: agentName });

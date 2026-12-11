@@ -1,9 +1,14 @@
 import * as aiSdk from "ai";
-import type { DecisionModel, DecisionOptions, DecisionQuestion } from "#ai/decision-types.js";
+import {
+  DEFAULT_DECISION_MODEL,
+  type DecisionModel,
+  type DecisionOptions,
+  type DecisionQuestion,
+} from "#ai/decision-types.js";
 import { ensureAiSdkWarningLogger } from "#instrumentation/ai-sdk-warnings.js";
 import { localGatewayDecisionModel } from "#models/auth/transport.js";
 
-export const DEFAULT_DECISION_MODEL = "typesafe-ai/jev";
+export { DEFAULT_DECISION_MODEL };
 
 type AiSdkDecide = typeof aiSdk.experimental_decide;
 type AiSdkDecideOptions = Parameters<AiSdkDecide>[0];

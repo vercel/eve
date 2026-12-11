@@ -1,4 +1,4 @@
-import type { DecisionModel } from "#ai/decision-types.js";
+import { DEFAULT_DECISION_MODEL, type DecisionModel } from "#ai/decision-types.js";
 import type { HistoryMessage as ModelMessage } from "#shared/history-message.js";
 
 import {
@@ -23,9 +23,6 @@ import type {
   AgentModelOptionsDefinition,
   PublicAgentDynamicModelResult,
 } from "#shared/agent-definition.js";
-
-import { decideFor } from "#ai/decide.js";
-import { DEFAULT_DECISION_MODEL } from "#ai/decision-adapter.js";
 
 type AutoModelSelection = ModelOptionSelection;
 
@@ -149,6 +146,7 @@ export function auto<const T extends ModelOptions>(
       throw new Error("auto requires user text to select a model.");
     }
     try {
+      const { decideFor } = await import("#ai/decide.js");
       const result = await decideFor("model-selection", {
         model: decisionModel,
         state,

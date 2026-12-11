@@ -3,7 +3,6 @@ import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workfl
 import { readInProcessRun } from "#execution/hosts.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { invocationOwnerKey } from "#execution/invocation/metadata.js";
-import { readWorldRun } from "#hosts/workflow/invocation/owned-run.js";
 
 export const SESSION_MEMBERS_ATTRIBUTE = "$eve.session_readers";
 
@@ -39,6 +38,7 @@ export async function readSessionMembers(sessionId: string): Promise<SessionMemb
     const attribute = inProcess.attributes[SESSION_MEMBERS_ATTRIBUTE];
     return attribute === undefined ? { kind: "denied" } : sessionMembers(attribute);
   }
+  const { readWorldRun } = await import("#hosts/workflow/invocation/owned-run.js");
   const run = await readWorldRun(sessionId, { resolveData: "none" });
   if (run === undefined) return { kind: "denied" };
   const attribute = run.attributes?.[SESSION_MEMBERS_ATTRIBUTE];

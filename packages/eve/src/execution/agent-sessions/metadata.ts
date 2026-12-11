@@ -1,5 +1,5 @@
-import { ParentSessionKey } from "#context/keys.js";
-import { readDynamicSubagentSelections } from "#compiler/stack/subagents.js";
+import { ParentSessionKey, type DurableDynamicSubagentSelection } from "#context/keys.js";
+import { readDefinitionsState } from "#definitions/definitions-state.js";
 import type { ContextReader } from "#context/key.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
@@ -22,7 +22,10 @@ export function compiledDelegates(
     if (description !== undefined) agents.set(name, { description });
   }
 
-  for (const selection of Object.values(readDynamicSubagentSelections(ctx))) {
+  for (const [id, slot] of Object.entries(readDefinitionsState(ctx).slots)) {
+    if (!id.startsWith("subagent:")) continue;
+    const selection = slot.value as DurableDynamicSubagentSelection;
+    if (selection === null || selection === undefined) continue;
     agents.set(selection.prepared.name, {
       description:
         selection.kind === "subagent"

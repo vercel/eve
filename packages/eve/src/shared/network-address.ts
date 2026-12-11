@@ -1,8 +1,16 @@
 import { BlockList, isIP } from "node:net";
 
-import { z } from "#compiled/zod/index.js";
-
-export const httpServerUrlSchema = z.url({ protocol: /^https?$/ });
+export function parseHttpServerUrl(value: unknown): URL | undefined {
+  if (typeof value !== "string" || value.length === 0) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const reservedRanges = new BlockList();
 reservedRanges.addSubnet("0.0.0.0", 8, "ipv4");
@@ -62,8 +70,8 @@ export function isLoopbackHostname(hostname: string): boolean {
 }
 
 export function isLoopbackServerUrl(urlText: string): boolean {
-  const parsed = httpServerUrlSchema.safeParse(urlText);
-  return parsed.success && isLoopbackHostname(new URL(parsed.data).hostname);
+  const parsed = parseHttpServerUrl(urlText);
+  return parsed !== undefined && isLoopbackHostname(parsed.hostname);
 }
 
 export function isReservedIpAddress(host: string): boolean {

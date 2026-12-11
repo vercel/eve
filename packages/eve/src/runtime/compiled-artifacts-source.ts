@@ -9,6 +9,8 @@ export type RuntimeCompiledArtifactsSource =
   | RuntimeDiskCompiledArtifactsSource
   | RuntimeMemoryCompiledArtifactsSource;
 
+export type MemoryModelMetadataSource = ModelMetadata | (() => Promise<ModelMetadata>);
+
 export interface RuntimeMemoryCompiledArtifactsSource {
   readonly appRoot: string;
   readonly graph: ResolvedAgentGraphBundle;
@@ -16,7 +18,7 @@ export interface RuntimeMemoryCompiledArtifactsSource {
   readonly id: string;
   readonly kind: "memory";
   readonly metadata: CompileMetadata | null;
-  readonly modelMetadata: ModelMetadata;
+  readonly modelMetadata: MemoryModelMetadataSource;
   readonly sandboxAppRoot?: string;
   sandboxPreparedArtifacts?: SandboxPreparedArtifactsManifest;
   readonly sandboxScope?: string;
@@ -64,7 +66,7 @@ export function createMemoryRuntimeCompiledArtifactsSource(input: {
   readonly hostMetadata: HostBuildMetadata;
   readonly id: string;
   readonly metadata: CompileMetadata | null;
-  readonly modelMetadata: ModelMetadata;
+  readonly modelMetadata: MemoryModelMetadataSource;
   readonly sandboxAppRoot?: string;
   readonly sandboxScope?: string;
 }): RuntimeMemoryCompiledArtifactsSource {

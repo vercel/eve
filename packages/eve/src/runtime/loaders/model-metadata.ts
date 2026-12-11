@@ -9,7 +9,9 @@ export async function loadModelMetadata(
   source: RuntimeCompiledArtifactsSource,
 ): Promise<ModelMetadata> {
   if (source.kind === "memory") {
-    return source.modelMetadata;
+    return typeof source.modelMetadata === "function"
+      ? await source.modelMetadata()
+      : source.modelMetadata;
   }
   if (source.kind === "bundled") {
     const metadata = readBundledCompiledArtifacts()?.modelMetadata;

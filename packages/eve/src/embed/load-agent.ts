@@ -62,7 +62,10 @@ export async function loadAgent(
       writeToDisk: false,
     });
     const { graph, hostMetadata, metadata } = compiled.compileResult;
-    const modelMetadata = compiled.compileResult.modelMetadata ?? EMPTY_MODEL_METADATA;
+    const modelMetadata =
+      compiled.compileResult.modelMetadata ??
+      compiled.compileResult.loadModelMetadata ??
+      EMPTY_MODEL_METADATA;
     let resolvedGraph = graph;
     let fingerprint: string | undefined;
 

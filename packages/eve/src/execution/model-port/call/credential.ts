@@ -1,6 +1,6 @@
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
-import { type LanguageModel, wrapLanguageModel } from "ai";
+import type { LanguageModel, wrapLanguageModel as WrapLanguageModelFn } from "ai";
 
 import { isDefinedModel, type ModelDefinition, modelSignInName } from "#models/definition.js";
 import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
@@ -22,9 +22,11 @@ export interface CredentialedModel {
 
 export async function credentialedModel(model: RuntimeModel): Promise<CredentialedModel> {
   if (!isDefinedModel(model)) return { model };
+  const { wrapLanguageModel } = await import("ai");
   const execution = createAuthorizationExecution();
   const scoped = scopedAuthorization(model);
-  const create = async () => createdModel(model, await credentialFor(execution, scoped), scoped);
+  const create = async () =>
+    createdModel(model, await credentialFor(execution, scoped), scoped, wrapLanguageModel);
   let current = await create();
   let renewed = false;
   return {
@@ -69,6 +71,7 @@ function createdModel(
   definition: ModelDefinition,
   credential: TokenResult,
   scoped: ScopedAuthorization,
+  wrapLanguageModel: typeof WrapLanguageModelFn,
 ): LanguageModelV4 {
   try {
     const created: unknown = definition.create(credential);

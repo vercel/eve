@@ -2,6 +2,8 @@
 import type { HistoryMessage } from "#shared/history-message.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 
+export const DEFAULT_DECISION_MODEL = "typesafe-ai/jev";
+
 /** A model ID or an installed provider's decision model instance.
  * AI SDK 7 decision models implement specification `v4`; the installed AI SDK
  * validates the full model contract at runtime. An identity object without a

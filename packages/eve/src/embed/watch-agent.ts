@@ -33,18 +33,16 @@ export async function watchAgent(
 ): Promise<WatchedAgent> {
   const chokidarPromise = import("#compiled/chokidar/index.js");
   let generation = 0;
-  let current = await loadAgent(agentRoot, {
-    appRoot: options.appRoot,
-    developmentExtensions: options.developmentExtensions,
-  });
-  let releaseCurrent = holdSessionAgent(current);
   let closed = false;
   let paused = false;
+  let initialized = false;
   let pendingReloadPath: string | undefined;
   let pendingTimerPath: string | undefined;
   let pendingNonMarkdown = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let inflight: Promise<SessionAgent> = Promise.resolve(current);
+  let current!: SessionAgent;
+  let releaseCurrent: () => void = () => {};
+  let inflight: Promise<SessionAgent> = Promise.resolve(undefined as never);
 
   const reload = async (changedPath?: string, forceFull?: boolean): Promise<SessionAgent> => {
     const run = async (): Promise<SessionAgent> => {
@@ -90,7 +88,7 @@ export async function watchAgent(
     if (!/\.(md|mdx)$/i.test(changedPath)) {
       pendingNonMarkdown = true;
     }
-    if (paused) {
+    if (paused || !initialized) {
       pendingReloadPath = changedPath;
       return;
     }
@@ -132,7 +130,27 @@ export async function watchAgent(
     .catch((error) => {
       options.onError?.(error);
     });
+
+  try {
+    current = await loadAgent(agentRoot, {
+      appRoot: options.appRoot,
+      developmentExtensions: options.developmentExtensions,
+    });
+  } catch (error) {
+    closed = true;
+    await watcherReady;
+    await watcher?.close();
+    throw error;
+  }
+  releaseCurrent = holdSessionAgent(current);
+  inflight = Promise.resolve(current);
+  initialized = true;
   await watcherReady;
+  if (pendingReloadPath !== undefined && !paused && !closed) {
+    const path = pendingReloadPath;
+    pendingReloadPath = undefined;
+    scheduleReload(path);
+  }
 
   return {
     get agent() {

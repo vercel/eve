@@ -102,8 +102,9 @@ export async function writeCompilerArtifacts(input: {
   };
   graph: ResolvedAgentGraphBundle;
   hostMetadata: HostBuildMetadata;
+  loadModelMetadata: () => Promise<ModelMetadata>;
   metadata: CompileMetadata;
-  modelMetadata: ModelMetadata;
+  modelMetadata?: ModelMetadata;
   moduleGraph: AuthoredModuleGraph;
   paths: CompilerArtifactPaths;
 }> {
@@ -116,23 +117,40 @@ export async function writeCompilerArtifacts(input: {
     projectDiscoverDiagnostic(d, ROOT_COMPILED_AGENT_NODE_ID),
   );
   const modelCatalog = createCompiledRuntimeModelCatalogLoader(input.manifest.appRoot);
-  if ((await modelCatalog.loadModelMetadata()).fetchedAt === null) {
-    diagnostics.push({
-      code: "compile/model-metadata-unavailable",
-      message:
-        "The AI Gateway model catalog was unavailable, so this build has no model metadata. " +
-        "Runtime model selections that omit modelContextWindowTokens, such as dynamic models and " +
-        "ctx.agent() model overrides, fail until you rebuild with network access to " +
-        "ai-gateway.vercel.sh or set modelContextWindowTokens on each selection.",
-      severity: "warning",
-      sources: [{ nodeId: ROOT_COMPILED_AGENT_NODE_ID, sourcePath: paths.modelMetadataPath }],
-    });
+  let modelMetadataPromise: Promise<ModelMetadata> | undefined;
+  const loadModelMetadata = (): Promise<ModelMetadata> =>
+    (modelMetadataPromise ??= modelCatalog.loadModelMetadata());
+  if (input.writeToDisk !== false) {
+    void loadModelMetadata();
   }
   const built = await buildAgentGraphFromSource(input.manifest, {
     developmentExtensions: input.developmentExtensions,
     diagnostics,
     modelCatalog,
   });
+  let modelMetadata: ModelMetadata | undefined;
+  if (input.writeToDisk !== false) {
+    modelMetadata = await loadModelMetadata();
+    if (modelMetadata.fetchedAt === null) {
+      diagnostics.push({
+        code: "compile/model-metadata-unavailable",
+        message:
+          "The AI Gateway model catalog was unavailable, so this build has no model metadata. " +
+          "Runtime model selections that omit modelContextWindowTokens, such as dynamic models and " +
+          "ctx.agent() model overrides, fail until you rebuild with network access to " +
+          "ai-gateway.vercel.sh or set modelContextWindowTokens on each selection.",
+        severity: "warning",
+        sources: [{ nodeId: ROOT_COMPILED_AGENT_NODE_ID, sourcePath: paths.modelMetadataPath }],
+      });
+      const updatedSummary = summarizeCompilerDiagnostics(diagnostics);
+      for (const node of built.graph.nodesByNodeId.values()) {
+        (node.agent.metadata as { diagnosticsSummary: typeof updatedSummary }).diagnosticsSummary =
+          { ...updatedSummary };
+      }
+      (built.hostMetadata as { diagnosticsSummary: typeof updatedSummary }).diagnosticsSummary =
+        updatedSummary;
+    }
+  }
   const nodes = [...built.graph.nodesByNodeId.values()];
   const shouldMaterialize =
     input.writeToDisk !== false ||
@@ -148,7 +166,6 @@ export async function writeCompilerArtifacts(input: {
         hostMetadata: built.hostMetadata,
       })
     : built.hostMetadata;
-  const modelMetadata = await modelCatalog.loadModelMetadata();
   const diagnosticsArtifact = {
     diagnostics: [...diagnostics],
     kind: COMPILER_DIAGNOSTICS_ARTIFACT_KIND as typeof COMPILER_DIAGNOSTICS_ARTIFACT_KIND,
@@ -194,6 +211,7 @@ export async function writeCompilerArtifacts(input: {
     diagnosticsArtifact,
     graph: built.graph,
     hostMetadata,
+    loadModelMetadata,
     metadata,
     modelMetadata,
     moduleGraph: built.moduleGraph,

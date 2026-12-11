@@ -30,13 +30,7 @@ import {
   turnStatsBody,
   type StartupPhase,
 } from "./session/footer.js";
-import {
-  runCommandPickerModal,
-  runInfoPanelModal,
-  runInputQuestionModal,
-  runToolApprovalModal,
-  type ModalContext,
-} from "./modals/hitl-modals.js";
+import type { ModalContext } from "./modals/hitl-modals.js";
 import {
   BACKGROUND_COLOR_QUERY,
   stripPromptControlCharacters,
@@ -69,10 +63,10 @@ import { SetupFlowHost } from "./setup/setup-flow-host.js";
 import { renderTaskPanelRows } from "./transcript/task-activity.js";
 import { TerminalHost } from "./terminal/terminal-host.js";
 import { createTheme, detectUnicode, type Theme } from "./terminal/theme.js";
-import {
+import type {
+  TraceViewerOpenOptions,
+  TraceViewerRenderer,
   TraceViewerSession,
-  type TraceViewerOpenOptions,
-  type TraceViewerRenderer,
 } from "./traces/trace-viewer-session.js";
 import { turnActivity, type TranscriptOptions } from "./transcript/transcript.js";
 import { TurnClock } from "./session/turn-clock.js";
@@ -577,6 +571,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     options?: AgentTUISessionOptions,
   ): Promise<AgentTUIToolApprovalResponse> {
     this.#start(options);
+    const { runToolApprovalModal } = await import("./modals/hitl-modals.js");
     return await runToolApprovalModal(this.#modalContext(), request);
   }
 
@@ -586,16 +581,19 @@ export class TerminalRenderer implements AgentTUIRenderer {
   ): Promise<AgentTUIInputQuestionResponse | undefined> {
     this.#start(options);
     this.#promptPlaceholderActive = false;
+    const { runInputQuestionModal } = await import("./modals/hitl-modals.js");
     return await runInputQuestionModal(this.#modalContext(), question);
   }
 
   async choosePromptCommand(commands: readonly PromptCommandSpec[]): Promise<string | undefined> {
     this.#start();
+    const { runCommandPickerModal } = await import("./modals/hitl-modals.js");
     return await runCommandPickerModal(this.#modalContext(), commands);
   }
 
   async showInfoPanel(text: string): Promise<void> {
     this.#start();
+    const { runInfoPanelModal } = await import("./modals/hitl-modals.js");
     await runInfoPanelModal(this.#modalContext(), text);
   }
 
@@ -944,6 +942,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   async #openTraceViewer(options: TraceViewerOpenOptions): Promise<void> {
+    if (this.#traceView !== undefined || !this.#host.isInteractive) return;
+    const { TraceViewerSession } = await import("./traces/trace-viewer-session.js");
     if (this.#traceView !== undefined || !this.#host.isInteractive) return;
     const session = new TraceViewerSession({
       ...options,
