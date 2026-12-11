@@ -87,12 +87,15 @@ test("keeps runbook steps out of the always-on instructions", () => {
 test("packages every runbook as a discoverable skill", { timeout: 120_000 }, async () => {
   const skills = await authoredSkills();
   const discovered = new Set(info().skills);
+  const owners = new Set<string>();
   for (const runbook of runbooks) {
     const owner = skills.find((skill) => holds(skill, runbook));
     expect(owner, runbook.id).toBeDefined();
     expect(discovered.has(owner!.name), owner!.name).toBe(true);
     expect(owner!.description.trim(), owner!.name).not.toBe("");
+    owners.add(owner!.name);
   }
+  expect(owners.size, "each runbook should be its own skill").toBe(runbooks.length);
 });
 
 test("defers the runbook skills", async () => {
@@ -350,7 +353,16 @@ function filesUnder(root: string, pattern: RegExp): string[] {
 
 // oxlint-disable-next-line typescript/no-explicit-any -- graded modules are untyped.
 async function load(path: string): Promise<any> {
-  return (await import(pathToFileURL(resolve(path)).href)).default;
+  // Static authored modules (e.g. `defineSkill`) may read relative to `process.cwd()`
+  // assuming the eve project root, just as `eve build` runs from `projectRoot`.
+  const target = pathToFileURL(resolve(path)).href;
+  const previousCwd = process.cwd();
+  process.chdir(projectRoot);
+  try {
+    return (await import(target)).default;
+  } finally {
+    process.chdir(previousCwd);
+  }
 }
 
 /** Every string inside a value, such as the file contents of a `defineSkill({ files })`. */
