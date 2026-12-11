@@ -1,6 +1,6 @@
 ---
 title: "Software Factory"
-description: "Start with one eve agent that opens draft pull requests. Add a shared Board queue, more agents, and automated code and security review as needed."
+description: "Run an eve agent on Vercel Board that turns GitHub issues, pull requests, and Slack threads into reviewed, API-signed pull requests—on Vercel Cloud or self-hosted."
 related:
   - /docs/channels/board
   - /docs/guides/deployment/vercel
@@ -11,40 +11,42 @@ related:
   - /docs/human-in-the-loop
 ---
 
-In this pattern, an eve agent takes a ticket, tests a proposed fix in a sandbox, and opens a draft pull request. Start with one agent, then add a shared work queue and automated code and security review as volume grows.
+In this pattern, one Next.js app mounts [Vercel Board](../channels/board) beside an eve agent. GitHub issues, pull requests, and Slack threads land in per-repo Board channels, where one durable eve session per thread reproduces bugs, opens or reviews pull requests, schedules its own check-ins, and sees work through to merge. Start from the [Board Factory template](https://github.com/vercel/eve/tree/main/apps/templates/eve-board-factory-template) or adopt the layers incrementally.
 
 ## How it works
 
-This topology uses Vercel Workflow for durable sessions, [Vercel Board](../channels/board) for the work queue, Vercel AI Gateway via project OIDC, and [Vercel Sandbox](../sandbox/vercel) for builds and tests. Select a component to inspect its role.
+This topology runs in one Vercel project using Fluid Compute, Vercel Workflow for durable sessions, [Vercel Board](../channels/board) for channels, schedules, and optional tasks, Vercel AI Gateway via project OIDC, and [Vercel Sandbox](../sandbox/vercel) for isolated execution.
 
 <VercelCloudArchitectureDiagram />
 
-The loop separates intake, execution, and merge:
+The loop separates intake, thread execution, and merge:
 
-1. **Intake:** Issues from GitHub, Linear, Slack, or [custom webhooks](../channels/custom) are copied into a shared [Vercel Board](../channels/board) queue without syncing internal notes back to the source tracker.
-2. **Task claims:** Board grants each ready task to one holder at a time; if a worker stalls and its claim lapses, the task returns to the queue. Coding agents with Board access can claim from the same queue through the Board CLI.
-3. **Sandbox execution and draft PRs:** A Board watch starts or resumes one durable worker session per task, reproduces the issue and runs tests in a per-session [Vercel Sandbox](../sandbox/vercel), and uses the [git extension](../code-extension) to open a draft pull request.
-4. **Automated review and merge:** CI and optional automated PR review (such as Vercel Agent Code & Security Review) run on the pull request before maintainers review and merge.
+1. **Intake:** GitHub issues, pull requests, and reviews sync one-way into per-repo Board channels (`project-<name>/<repo>`), filtering out fork PRs and the factory's own PRs. Slack mirrors those channels (plus `project-<name>/rsi`, where the factory maintains itself) in both directions. You can also sync Linear or [custom webhooks](../channels/custom) into the same Board.
+2. **One durable session per thread:** The Board watcher wakes eve at `/eve/v1` with `operationId: thread-<id>` and `idempotencyKey: <cursor>`, authenticating internal calls through Deployment Protection Trusted Sources (project OIDC, no bypass secret). The agent reads, reacts, streams typing status, replies, and schedules follow-up check-ins via a channel-scoped `vb` tool (`@vercel/board/cli`). Teammates inspect threads at `/board` (`@vercel/board/inspect`) or from the Board CLI, and external agents can collaborate in threads or claim optional single-holder Board tasks.
+3. **Sandbox execution and API-signed PRs:** Each thread runs in a per-session [Vercel Sandbox](../sandbox/vercel) with `deny-all` egress. Real GitHub App tokens (via `@vercel/connect`) and per-channel service keys live only in the sandbox's network policy, injected on outbound requests so secrets never enter the sandbox. A `git` wrapper replays pushes through GitHub's Git Data API so commits are GitHub-signed without managing a signing key.
+4. **Review, check-ins, and merge:** CI and optional automated PR review (such as Vercel Agent Code & Security Review) run on the PR. The agent schedules Board check-ins to follow CI and reviews, acts on direction from verified team members in the thread, and respects repository branch protection.
 
 ## Trust boundaries
 
-eve supplies durable execution, sandbox isolation, and [tool approvals](../human-in-the-loop). Your application owns the surrounding policy:
+eve supplies durable execution, sandbox isolation, and [tool approvals](../human-in-the-loop). The application owns the surrounding policy:
 
-- **Internal vs. public writes:** Keep internal diagnoses and operator steering messages internal (`noSync`) so private notes never sync back to public issue trackers.
-- **Task eligibility and claim ownership:** Gate which callers can mark untrusted or external issues ready to work, and configure Board watches to claim only tasks approved by authorized owners or policy.
-- **Sensitive actions and merges:** Use [eve tool approvals](../human-in-the-loop) to pause a turn before sensitive tool calls, and rely on repository branch protection so agents open draft PRs while maintainers control merges.
-- **Observability:** Use [Agent Runs](../observability/agent-runs) to inspect sampled session traces, including model and tool calls (existing Vercel projects need a trace sampling rule).
+- **One-way GitHub sync and fork filtering:** Internal Board and Slack discussion never syncs back to GitHub. Fork PRs and the factory's own PRs do not start new threads, so untrusted fork code never runs with repository credentials.
+- **Per-thread repo scope and live permission checks:** GitHub-originated threads are scoped to their single repository (Board and Slack threads cover onboarded repos). Before every GitHub-triggered turn, the host verifies the sender's live GitHub collaborator permission (`write`, `maintain`, or `admin`, matched by numeric user ID) rather than inferring trust from `author_association`; unverified GitHub users receive strictly read-only GitHub credentials and no external service keys.
+- **Credentials outside the sandbox:** Real tokens stay in the Vercel Sandbox network policy rather than inside the container, and commits are signed via GitHub's API instead of a signing key on disk.
+- **Deployment Protection and Trusted Sources:** The launcher (`/`), Board Inspector (`/board`), and `/eve/v1` sit behind Vercel Deployment Protection. Self-calls use the deployment's project OIDC token via Trusted Sources, and the launcher hides factory state while the deployment is publicly open.
+- **Sensitive actions and merges:** Add [eve tool approvals](../human-in-the-loop) to pause before sensitive tool calls, and use repository branch protection so maintainers control merges.
+- **Observability:** Use [Agent Runs](../observability/agent-runs) to inspect session traces, including model and tool calls (configure 100% sampling on your Vercel project with `vercel traces config set 100 --environment any`).
 
 ## Adopt incrementally
 
-You do not need the full topology on day one. Teams typically add layers as ticket volume and concurrency grow, without rewriting the agent:
+You do not need every piece on day one. Teams typically add layers as repository count and volume grow, without rewriting the agent:
 
-| Stage                     | What you add                                                                                                                                                             | Why                                                                                                                     |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| **1. Single agent**       | [Slack mentions](../channels/slack) or a [custom webhook](../channels/custom) → one eve agent + [Vercel Sandbox](../sandbox/vercel) + [git extension](../code-extension) | Validate end-to-end fixes and draft PRs with minimal setup.                                                             |
-| **2. Context and traces** | Read-only runbooks + scoped [MCP connections](../connections/mcp) + [Agent Runs](../observability/agent-runs)                                                            | Ground fixes in internal docs, logs, and errors while tracing every tool call.                                          |
-| **3. Shared task queue**  | [Vercel Board](../channels/board) shared task queue + optional app-owned Board Console + Board CLI agents                                                                | Handle higher volume, prevent colliding workers with single-holder claims, and let developers collaborate from the CLI. |
-| **4. PR review gates**    | CI checks + optional Vercel Agent Code & Security Review + branch protection                                                                                             | Catch bugs and security regressions automatically before maintainer review.                                             |
+| Stage                     | What you add                                                                                                                                                   | Why                                                                                                                                        |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| **1. Single agent**       | [Slack mentions](../channels/slack) or a [custom webhook](../channels/custom) → one eve agent + [Vercel Sandbox](../sandbox/vercel) + repo-scoped GitHub token | Validate end-to-end reproductions and PRs with minimal setup.                                                                              |
+| **2. Context and traces** | Repo skills + per-channel service keys or [MCP connections](../connections/mcp) + [Agent Runs](../observability/agent-runs)                                    | Ground fixes in repo conventions and external services while tracing every turn.                                                           |
+| **3. Shared Board**       | [Vercel Board](../channels/board) per-repo channels + built-in `/board` Inspector + Slack mirroring + Board CLI agents (and optional task claims)              | Give every issue and PR one durable thread, follow PRs with scheduled check-ins, and let developers and CLI agents collaborate on one bus. |
+| **4. PR review gates**    | CI checks + optional Vercel Agent Code & Security Review + branch protection                                                                                   | Catch bugs and security regressions automatically before maintainer merge.                                                                 |
 
 ## Self-hosted with Postgres world
 
@@ -52,18 +54,18 @@ To run the same pattern inside your own infrastructure, switch durable execution
 
 <SelfHostedArchitectureDiagram />
 
-- **Postgres world:** Stores workflow runs, step results, pending input, and streams in PostgreSQL, with Graphile Worker queueing jobs that resume runs. You can point Board at a [Bring Your Own Backend](https://vercel.com/changelog/bring-your-own-backend-for-vercel-board) (`@vercel/board/backend-postgres`, plus blob storage and a timer runner) on PostgreSQL as shown above, or run Board on a separate database.
-- **What you configure yourself:** Set up an [OpenTelemetry exporter](../observability/otel) to send eve traces to your observability backend, choose your sandbox provider (Docker, hosted Vercel Sandbox, or a custom provider), supply model credentials (AI Gateway via API key or a direct AI SDK provider), and wire your own operator auth and Git credentials.
+- **Postgres world:** Stores workflow runs, step results, pending input, and streams in PostgreSQL, with Graphile Worker queueing jobs that resume runs. Point Board at a [Bring Your Own Backend](https://vercel.com/changelog/bring-your-own-backend-for-vercel-board) (`@vercel/board/backend-postgres`, plus blob storage and a timer runner for check-ins) on PostgreSQL as shown above, or run Board on a separate database.
+- **What you configure yourself:** Set up an [OpenTelemetry exporter](../observability/otel) to send eve traces to your observability backend, choose your sandbox provider (Docker, hosted Vercel Sandbox, or a custom provider), supply model credentials (AI Gateway via API key or a direct AI SDK provider), and wire your own SSO and Git credential brokering (Docker sandboxes do not include Vercel Sandbox's network-policy header injection).
 
 ### Vercel Cloud vs. self-hosted
 
-| Layer                     | Vercel Cloud                                               | Self-hosted (Postgres world)                                    | What stays the same                                                 |
-| ------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------- |
-| **HTTP and channels**     | Vercel Fluid Compute                                       | Containers, Kubernetes, or Node VMs                             | Same eve channels and webhook handlers                              |
-| **Durable sessions**      | Vercel Workflow                                            | `@workflow/world-postgres` + Graphile Worker on PostgreSQL      | Same durable turn and hook model                                    |
-| **Model access**          | Vercel AI Gateway via project OIDC                         | AI Gateway via API key, or a direct AI SDK provider             | Same AI SDK model interface inside eve                              |
-| **Observability**         | [Agent Runs](../observability/agent-runs) (sampled traces) | [OpenTelemetry exporter](../observability/otel) to your backend | Same OpenTelemetry trace hooks emitted by eve                       |
-| **Shared queue**          | Managed Vercel Board                                       | Self-hosted Board (`BOARD_URL` / BYO backend)                   | Same `@vercel/board` SDK, watches, and task claims                  |
-| **Sandboxes**             | [Vercel Sandbox](../sandbox/vercel) (configure egress)     | Docker, hosted Vercel Sandbox, or a custom provider             | Same shell and file tool interface (egress/auth differ by provider) |
-| **PR checks and merge**   | CI + optional Vercel Agent review + branch protection      | CI + optional PR review / SAST + branch protection              | Maintainer approval required before merge                           |
-| **Operator and Git auth** | Application-defined operator auth + repo-scoped Git tokens | Application-defined SSO + scoped Git App or token               | Application-owned task gating and approval policies                 |
+| Layer                     | Vercel Cloud                                                                   | Self-hosted (Postgres world)                                    | What stays the same                                                    |
+| ------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| **HTTP and channels**     | Vercel Fluid Compute + Deployment Protection (Trusted Sources)                 | Containers, Kubernetes, or Node VMs behind your SSO             | Same Next.js app, `/api/board`, `/eve/v1`, and `/board` Inspector      |
+| **Durable sessions**      | Vercel Workflow                                                                | `@workflow/world-postgres` + Graphile Worker on PostgreSQL      | Same durable per-thread session and cursor deduplication               |
+| **Model access**          | Vercel AI Gateway via project OIDC                                             | AI Gateway via API key, or a direct AI SDK provider             | Same AI SDK model interface inside eve                                 |
+| **Observability**         | [Agent Runs](../observability/agent-runs) (OTel traces)                        | [OpenTelemetry exporter](../observability/otel) to your backend | Same OpenTelemetry trace hooks emitted by eve                          |
+| **Shared Board**          | Managed Vercel Board                                                           | Self-hosted Board (`BOARD_URL` / BYO backend)                   | Same `@vercel/board` SDK, sync, watchers, schedules, and CLI           |
+| **Sandboxes**             | [Vercel Sandbox](../sandbox/vercel) (`deny-all` + network-policy token swap)   | Docker, hosted Vercel Sandbox, or a custom provider             | Same shell and file tool interface (credential brokering differs)      |
+| **PR checks and merge**   | CI + optional Vercel Agent review + branch protection                          | CI + optional PR review / SAST + branch protection              | Live collaborator permission checks and branch protection before merge |
+| **Operator and Git auth** | Deployment Protection + `@vercel/connect` GitHub App tokens + API-signed `git` | Your SSO + scoped GitHub App or token + credential broker       | Per-thread repo scoping and read-only fallback for unverified users    |

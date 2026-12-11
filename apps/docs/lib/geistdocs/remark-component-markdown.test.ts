@@ -1,4 +1,4 @@
-import { createProcessor } from "@mdx-js/mdx";
+import { compile, createProcessor } from "@mdx-js/mdx";
 import { toMarkdown, type Options } from "mdast-util-to-markdown";
 import { describe, expect, it } from "vitest";
 import config from "../../source.config";
@@ -106,12 +106,16 @@ describe("component Markdown export", () => {
       extensions: (processor.data() as { toMarkdownExtensions?: Options[] }).toMarkdownExtensions,
     });
 
+    expect(markdown).toContain("**Vercel Board**");
+    expect(markdown).toContain("**GitHub Issue #412**");
+    expect(markdown).toContain("**Slack thread**");
     expect(markdown).toContain("**AI Gateway**");
     expect(markdown).toContain("**Agent Runs**");
     expect(markdown).toContain("**Board (BYO Backend)**");
     expect(markdown).toContain("**Postgres World**");
     expect(markdown).not.toContain("<VercelCloudArchitectureDiagram");
     expect(markdown).not.toContain("<SelfHostedArchitectureDiagram");
+    await expect(compile(markdown)).resolves.toBeDefined();
   });
 
   it("renders use case cards as Markdown lists with their titles and links", async () => {
