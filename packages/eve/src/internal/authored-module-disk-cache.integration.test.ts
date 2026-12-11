@@ -1,8 +1,9 @@
-import { rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
 
+import { computeAuthoredModuleCacheKey } from "#internal/authored-module-disk-cache.js";
 import { createAuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import { loadAuthoredModuleNamespace } from "#internal/authored-module-loader.js";
 import * as rolldownModule from "#internal/bundler/rolldown.js";
@@ -74,5 +75,79 @@ describe("authored-module disk cache", () => {
     const third = await loadAuthoredModuleNamespace(modFile, { appRoot: app.appRoot });
     expect(third.default).toBe("beta");
     expect(buildSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("invalidates when an inherited tsconfig or imported workspace package manifest changes", async () => {
+    const app = await createAppRoot("eve-disk-cache-config-", {
+      files: {
+        "tsconfig.base.json": JSON.stringify({
+          compilerOptions: {
+            baseUrl: ".",
+            paths: { "@alias/*": ["./agent/v1/*"] },
+          },
+        }),
+        "tsconfig.json": JSON.stringify({ extends: "./tsconfig.base.json" }),
+        "agent/v1/target.ts": 'export const version = "v1";\n',
+        "agent/v2/target.ts": 'export const version = "v2";\n',
+        "agent/entry.ts":
+          'import { version } from "@alias/target";\nimport { pkgVal } from "local-ws-pkg";\nexport default `${version}:${pkgVal}`;\n',
+      },
+    });
+    const wsPkgDir = join(app.appRoot, "workspace-pkg");
+    await mkdir(wsPkgDir, { recursive: true });
+    await writeFile(
+      join(wsPkgDir, "package.json"),
+      JSON.stringify({ name: "local-ws-pkg", type: "module", exports: { ".": "./a.ts" } }),
+    );
+    await writeFile(join(wsPkgDir, "a.ts"), 'export const pkgVal = "A";\n');
+    await writeFile(join(wsPkgDir, "b.ts"), 'export const pkgVal = "B";\n');
+    await mkdir(join(app.appRoot, "node_modules"), { recursive: true });
+    await symlink(wsPkgDir, join(app.appRoot, "node_modules", "local-ws-pkg"), "dir");
+
+    const entryFile = join(app.appRoot, "agent", "entry.ts");
+    const first = await loadAuthoredModuleNamespace(entryFile, {
+      appRoot: app.appRoot,
+      graph: createAuthoredModuleGraph([entryFile], { appRoot: app.appRoot }),
+    });
+    expect(first.default).toBe("v1:A");
+
+    await writeFile(
+      join(app.appRoot, "tsconfig.base.json"),
+      JSON.stringify({
+        compilerOptions: {
+          baseUrl: ".",
+          paths: { "@alias/*": ["./agent/v2/*"] },
+        },
+      }),
+    );
+    const second = await loadAuthoredModuleNamespace(entryFile, {
+      appRoot: app.appRoot,
+      graph: createAuthoredModuleGraph([entryFile], { appRoot: app.appRoot }),
+    });
+    expect(second.default).toBe("v2:A");
+
+    await writeFile(
+      join(wsPkgDir, "package.json"),
+      JSON.stringify({ name: "local-ws-pkg", type: "module", exports: { ".": "./b.ts" } }),
+    );
+    const third = await loadAuthoredModuleNamespace(entryFile, {
+      appRoot: app.appRoot,
+      graph: createAuthoredModuleGraph([entryFile], { appRoot: app.appRoot }),
+    });
+    expect(third.default).toBe("v2:B");
+  });
+
+  it("includes Node resolution conditions in the disk cache key", () => {
+    const base = {
+      appRoot: "/app",
+      entries: [["entry-0", "/app/agent/agent.ts"]] as const,
+      externalDependencies: [],
+      kind: "graph" as const,
+      packageRoot: "/app",
+      sourcemap: false as const,
+    };
+    expect(computeAuthoredModuleCacheKey({ ...base, conditions: ["node", "import"] })).not.toBe(
+      computeAuthoredModuleCacheKey({ ...base, conditions: ["custom", "node", "import"] }),
+    );
   });
 });

@@ -1,21 +1,26 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { Plugin } from "rolldown";
 
+import type { ParseError } from "#compiled/jsonc-parser/index.js";
 import { resolveInstalledPackageInfo, resolvePackageRoot } from "#internal/application/package.js";
 import {
   overwriteAuthoredModuleCacheFile,
   touchAuthoredModuleCacheFile,
 } from "#internal/authored-module-cache.js";
+import { authoredModuleConditions } from "#internal/authored-module-conditions.js";
 import { resolveAuthoredTsConfigPath } from "#internal/bundler/authored-plugins.js";
 import type { RolldownOutputChunk } from "#internal/bundler/rolldown.js";
 import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 
 const CACHE_MANIFEST_VERSION = 1;
 const CACHE_MANIFEST_SUFFIX = ".graph.json";
+const MAX_TSCONFIG_EXTENDS_DEPTH = 16;
 
 interface CachedInputDigest {
   readonly path: string;
@@ -35,6 +40,7 @@ interface AuthoredModuleDiskCacheManifest {
 
 export interface AuthoredModuleDiskCacheKeyInput {
   readonly appRoot: string;
+  readonly conditions?: readonly string[];
   readonly entries: readonly (readonly [string, string])[];
   readonly externalDependencies: readonly string[];
   readonly kind: "graph" | "single";
@@ -58,6 +64,8 @@ export function computeAuthoredModuleCacheKey(input: AuthoredModuleDiskCacheKeyI
   hash.update(`${isInProcessCompile() ? "in-process" : "build"}\0`);
   hash.update(`${String(input.sourcemap)}\0`);
   hash.update(`${process.env.NODE_ENV ?? ""}\0`);
+  const conditions = input.conditions ?? authoredModuleConditions();
+  hash.update(`cond:${conditions.join(",")}\0`);
   for (const dep of input.externalDependencies) {
     hash.update(`ext:${dep}\0`);
   }
@@ -169,7 +177,11 @@ export async function writeAuthoredModuleDiskCache(input: {
       inputPaths.add(resolve(moduleId));
     }
     for (const specifier of [...chunk.imports, ...chunk.dynamicImports]) {
-      if (isAbsolute(specifier)) {
+      if (specifier.startsWith("file://")) {
+        try {
+          externalFiles.add(fileURLToPath(specifier));
+        } catch {}
+      } else if (isAbsolute(specifier)) {
         externalFiles.add(specifier);
       }
     }
@@ -180,10 +192,16 @@ export async function writeAuthoredModuleDiskCache(input: {
   if (packageJsonPresent) {
     inputPaths.add(packageJsonPath);
   }
+  collectEnclosingPackageManifests([...inputPaths, ...externalFiles], inputPaths);
+
   const resolvedTsConfig = resolveAuthoredTsConfigPath(input.packageRoot);
   const tsconfigPath = resolvedTsConfig === false ? null : resolvedTsConfig;
   if (tsconfigPath !== null) {
-    inputPaths.add(tsconfigPath);
+    const chain = await collectTsConfigExtendsChain(tsconfigPath);
+    if (chain === undefined) return;
+    for (const configPath of chain) {
+      inputPaths.add(configPath);
+    }
   }
 
   let inputs: CachedInputDigest[];
@@ -215,6 +233,117 @@ export async function writeAuthoredModuleDiskCache(input: {
       JSON.stringify(manifest),
     );
   } catch {}
+}
+
+function collectEnclosingPackageManifests(filePaths: readonly string[], target: Set<string>): void {
+  const nearestByDir = new Map<string, string | null>();
+  for (const filePath of filePaths) {
+    let dir = dirname(filePath);
+    const visited: string[] = [];
+    let found: string | null = null;
+    while (true) {
+      const cached = nearestByDir.get(dir);
+      if (cached !== undefined) {
+        found = cached;
+        break;
+      }
+      visited.push(dir);
+      const candidate = join(dir, "package.json");
+      if (existsSync(candidate)) {
+        found = candidate;
+        break;
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    for (const entry of visited) {
+      nearestByDir.set(entry, found);
+    }
+    if (found !== null) {
+      target.add(found);
+    }
+  }
+}
+
+async function collectTsConfigExtendsChain(
+  rootConfigPath: string,
+): Promise<readonly string[] | undefined> {
+  const visited = new Set<string>();
+  const queue: Array<{ readonly path: string; readonly depth: number }> = [
+    { path: resolve(rootConfigPath), depth: 0 },
+  ];
+  let parseJsonc:
+    | ((text: string, errors?: ParseError[], options?: { allowTrailingComma?: boolean }) => unknown)
+    | undefined;
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (visited.has(current.path)) continue;
+    if (current.depth > MAX_TSCONFIG_EXTENDS_DEPTH) return undefined;
+    visited.add(current.path);
+
+    let source: string;
+    try {
+      source = await readFile(current.path, "utf8");
+    } catch {
+      return undefined;
+    }
+    if (!source.includes("extends")) continue;
+
+    if (parseJsonc === undefined) {
+      ({ parse: parseJsonc } = await import("#compiled/jsonc-parser/index.js"));
+    }
+    const errors: ParseError[] = [];
+    const parsed = parseJsonc(source, errors, { allowTrailingComma: true });
+    if (
+      errors.length > 0 ||
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      return undefined;
+    }
+    const extendsField = (parsed as Record<string, unknown>).extends;
+    if (extendsField === undefined) continue;
+    const specifiers =
+      typeof extendsField === "string"
+        ? [extendsField]
+        : Array.isArray(extendsField) && extendsField.every((item) => typeof item === "string")
+          ? extendsField
+          : undefined;
+    if (specifiers === undefined) return undefined;
+
+    for (const specifier of specifiers) {
+      const nextPath = resolveExtendedTsConfigPath(current.path, specifier);
+      if (nextPath === undefined) return undefined;
+      queue.push({ path: nextPath, depth: current.depth + 1 });
+    }
+  }
+
+  return [...visited];
+}
+
+function resolveExtendedTsConfigPath(
+  fromConfigPath: string,
+  specifier: string,
+): string | undefined {
+  if (specifier.startsWith(".") || isAbsolute(specifier)) {
+    const base = resolve(dirname(fromConfigPath), specifier);
+    for (const candidate of [base, `${base}.json`, join(base, "tsconfig.json")]) {
+      if (existsSync(candidate)) return candidate;
+    }
+    return undefined;
+  }
+  try {
+    const req = createRequire(fromConfigPath);
+    for (const candidate of [specifier, `${specifier}.json`, `${specifier}/tsconfig.json`]) {
+      try {
+        return req.resolve(candidate);
+      } catch {}
+    }
+  } catch {}
+  return undefined;
 }
 
 function sha256Buffer(buffer: Buffer): string {
