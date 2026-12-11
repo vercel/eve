@@ -8,7 +8,7 @@ import { connectChannelTemplate, deriveSlackConnectorSlug } from "#setup/scaffol
 import { pathExists, WriteFileExistsError, writeTextFile } from "#setup/scaffold/files.js";
 
 import { provisionResendConnector } from "./connect.js";
-import { listResendDomains } from "./management.js";
+import { listResendDomains, type ResendDomain } from "./management.js";
 import {
   defineSetupIntegration,
   type SetupApplyContext,
@@ -38,6 +38,15 @@ const defaultDeps: ResendSetupDeps = {
 
 const CHANNEL_FILE = "agent/channels/resend.ts";
 const EMAIL_PATTERN = /^[^\s@<>]+@([^\s@<>]+\.[^\s@<>]+)$/;
+const ALLOW_FROM_DOMAIN_PATTERN = /^@[^\s@<>]+\.[^\s@<>]+$/;
+
+function validateAllowFrom(value: string): string | null {
+  const trimmed = value.trim();
+  if (trimmed === "*" || EMAIL_PATTERN.test(trimmed) || ALLOW_FROM_DOMAIN_PATTERN.test(trimmed)) {
+    return null;
+  }
+  return 'Enter an email address, a @domain (such as @acme.com), or "*".';
+}
 
 interface ResendAddresses {
   fromAddress: string;
@@ -190,18 +199,65 @@ async function askApiKey(context: SetupPrepareContext): Promise<string> {
   ).trim();
 }
 
+function isVerifiedDomain(domain: ResendDomain): boolean {
+  return domain.status === "verified" || domain.status === "partially_verified";
+}
+
+function describeUnreadyDomain(domain: ResendDomain): string {
+  const reasons: string[] = [];
+  if (!isVerifiedDomain(domain)) reasons.push(`status: ${domain.status ?? "unknown"}`);
+  if (!domain.sending) reasons.push("sending disabled");
+  if (!domain.receiving) reasons.push("receiving disabled");
+  return `${domain.name} (${reasons.join(", ")})`;
+}
+
 async function askAddresses(
   context: SetupPrepareContext,
   apiKey: string,
   deps: ResendSetupDeps,
 ): Promise<ResendAddresses> {
   const domains = await deps.listDomains(apiKey, context.signal);
+  const customDomains = domains.filter((domain) => !domain.name.endsWith(".resend.app"));
+  if (customDomains.length === 0) {
+    throw new Error(
+      "This Resend account has no custom domains yet. Add and verify a domain with sending and receiving enabled at https://resend.com/domains (or buy one at https://vercel.com/domains), then retry Resend setup.",
+    );
+  }
+  const readyDomains = customDomains
+    .filter((domain) => isVerifiedDomain(domain) && domain.sending && domain.receiving)
+    .sort((a, b) => Number(b.status === "verified") - Number(a.status === "verified"));
+  if (readyDomains.length === 0) {
+    const summary = customDomains.slice(0, 3).map(describeUnreadyDomain).join(", ");
+    const suffix = customDomains.length > 3 ? `, and ${customDomains.length - 3} more` : "";
+    throw new Error(
+      `No Resend domain is verified with both sending and receiving enabled (found: ${summary}${suffix}). Verify a domain and enable receiving at https://resend.com/domains, then retry Resend setup.`,
+    );
+  }
+  const selectedDomain =
+    readyDomains.length === 1
+      ? readyDomains[0]!.name
+      : await context.asker.ask(
+          select({
+            key: "resend-domain",
+            message: "Resend domain for the agent",
+            search: true,
+            placeholder: "type to filter domains",
+            options: readyDomains.map((domain) => ({
+              id: domain.name,
+              value: domain.name,
+              label: domain.name,
+              hint: domain.status === "partially_verified" ? "partially verified" : undefined,
+            })),
+            recommended: readyDomains[0]!.name,
+            required: true,
+          }),
+        );
   const fromAddress = (
     await context.asker.ask(
       text({
         key: "resend-from-address",
         message: "Address the agent sends from and receives at",
-        placeholder: domains[0] === undefined ? "agent@example.com" : `agent@${domains[0]}`,
+        recommended: `agent@${selectedDomain}`,
         required: true,
         validate: (value) => (EMAIL_PATTERN.test(value.trim()) ? null : "Enter an email address."),
       }),
@@ -209,11 +265,22 @@ async function askAddresses(
   )
     .trim()
     .toLowerCase();
-  const domain = EMAIL_PATTERN.exec(fromAddress)?.[1];
-  if (domain === undefined) throw new Error(`"${fromAddress}" is not an email address.`);
-  if (!domains.includes(domain)) {
+  const domainName = EMAIL_PATTERN.exec(fromAddress)?.[1];
+  if (domainName === undefined) throw new Error(`"${fromAddress}" is not an email address.`);
+  const matched = domains.find((candidate) => candidate.name === domainName);
+  if (matched === undefined) {
     throw new Error(
-      `${domain} is not a domain in this Resend account. Add and verify it, with receiving enabled, at https://resend.com/domains, then retry Resend setup.`,
+      `${domainName} is not a domain in this Resend account. Add and verify it, with receiving enabled, at https://resend.com/domains, then retry Resend setup.`,
+    );
+  }
+  if (!isVerifiedDomain(matched)) {
+    throw new Error(
+      `${domainName} is not verified in Resend (status: ${matched.status ?? "unknown"}). Verify its DNS records at https://resend.com/domains, then retry Resend setup.`,
+    );
+  }
+  if (!matched.receiving || !matched.sending) {
+    throw new Error(
+      `${domainName} must have both sending and receiving enabled in Resend. Enable both at https://resend.com/domains, then retry Resend setup.`,
     );
   }
   const allowFrom = (
@@ -221,11 +288,14 @@ async function askAddresses(
       text({
         key: "resend-allow-from",
         message: 'Who can email the agent? An address, an @domain, or "*" for anyone',
-        recommended: `@${domain}`,
+        recommended: "*",
         required: true,
+        validate: validateAllowFrom,
       }),
     )
   ).trim();
+  const allowFromError = validateAllowFrom(allowFrom);
+  if (allowFromError !== null) throw new Error(allowFromError);
   return { allowFrom, fromAddress };
 }
 

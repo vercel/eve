@@ -92,7 +92,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
-    slug: "resend",
+    slug: "resend-channel",
     name: "Resend",
     kind: "channel",
     tagline: "Give your agent an email address, with threaded replies and guided Connect setup.",

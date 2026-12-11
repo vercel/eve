@@ -19,7 +19,9 @@ import {
 } from "#channels/resend/api.js";
 import { defaultEvents, defaultOnEmail } from "#channels/resend/defaults.js";
 import {
+  capReferences,
   formatResendContextBlock,
+  isAutomatedEmail,
   parseEmailAddress,
   parseResendReceivedEvent,
   replySubject,
@@ -162,8 +164,10 @@ export function resendChannel(config: ResendChannelConfig): ResendChannel {
   if (config?.allowFrom === undefined) {
     throw new Error('resendChannel requires allowFrom. Use allowFrom: "*" to allow every sender.');
   }
+  const fromAddress = normalizeFromAddress(config.fromAddress);
   if (config.fromName !== undefined) quoteDisplayName(config.fromName);
-  const onEmail = config.onEmail ?? defaultOnEmail;
+  const normalizedConfig: ResendChannelConfig = { ...config, fromAddress };
+  const onEmail = normalizedConfig.onEmail ?? defaultOnEmail;
 
   return defineChannel<
     ResendChannelState,
@@ -171,20 +175,38 @@ export function resendChannel(config: ResendChannelConfig): ResendChannel {
     undefined,
     ResendInstrumentationMetadata
   >({
-    turnPolicy: config.turnPolicy,
+    turnPolicy: normalizedConfig.turnPolicy,
     state: { address: null, references: [], subject: null },
     metadata(state): ResendInstrumentationMetadata {
       return { address: state.address, lastMessageId: state.references.at(-1) ?? null };
     },
     audience: () => "private",
     context(state) {
-      return { resend: buildResendHandle(config, state), state };
+      return { resend: buildResendHandle(normalizedConfig, state), state };
+    },
+    deliver(payload, channel) {
+      applyDeliveredResendState(channel.state, payload.state);
     },
     routes: [
-      POST<ResendChannelState>(config.route ?? "/eve/v1/resend", handleWebhook(config, onEmail)),
+      POST<ResendChannelState>(
+        normalizedConfig.route ?? "/eve/v1/resend",
+        handleWebhook(normalizedConfig, onEmail),
+      ),
     ],
-    events: { ...defaultEvents, ...config.events },
+    events: { ...defaultEvents, ...normalizedConfig.events },
   });
+}
+
+function applyDeliveredResendState(
+  state: ResendChannelState,
+  delivered: Partial<ResendChannelState> | undefined,
+): void {
+  if (delivered === undefined) return;
+  if (typeof delivered.address === "string") state.address = delivered.address;
+  if (typeof delivered.subject === "string") state.subject = delivered.subject;
+  if (Array.isArray(delivered.references) && delivered.references.length > 0) {
+    state.references = capReferences(delivered.references);
+  }
 }
 
 function handleWebhook(
@@ -197,7 +219,12 @@ function handleWebhook(
 
     const event = parseResendReceivedEvent(body);
     if (event === null) return new Response(null, { status: 204 });
+    if (event.address === config.fromAddress) {
+      log.debug("ignoring email sent by agent address", { emailId: event.emailId });
+      return new Response(null, { status: 204 });
+    }
     if (!(await isAllowed(event.address, config.allowFrom))) {
+      log.debug("ignoring email from disallowed sender", { emailId: event.emailId });
       return new Response(null, { status: 204 });
     }
 
@@ -209,12 +236,26 @@ function handleWebhook(
             apiKey: config.credentials?.apiKey,
             emailId: event.emailId,
           });
+          if (isAutomatedEmail(payload.headers)) {
+            log.debug("ignoring automated email", { emailId: event.emailId });
+            return;
+          }
           const email = toResendEmail(payload);
-          if (email === null || !isAddressedTo(email, config.fromAddress)) return;
+          if (email === null || email.address === config.fromAddress) return;
+          if (!isAddressedTo(email, config.fromAddress)) {
+            log.debug("ignoring email not addressed to fromAddress", { emailId: email.id });
+            return;
+          }
           if (!(await isAllowed(email.address, config.allowFrom))) return;
           const state = stateFor(email);
           const result = await onEmail({ resend: buildResendHandle(config, state) }, email);
-          if (result === null || result === undefined) return;
+          if (result === null || result === undefined) {
+            log.info("dropped inbound email in onEmail", {
+              dmarc: email.authentication?.dmarc ?? null,
+              emailId: email.id,
+            });
+            return;
+          }
           if (email.body.length === 0 && email.attachments.length === 0) return;
 
           await from(
@@ -241,7 +282,7 @@ function handleWebhook(
 function stateFor(email: ResendEmail): ResendChannelState {
   return {
     address: email.address,
-    references: [...email.references, email.messageId],
+    references: capReferences([...email.references, email.messageId]),
     subject: email.subject,
   };
 }
@@ -266,9 +307,10 @@ function buildResendHandle(config: ResendChannelConfig, state: ResendChannelStat
       }
       const inReplyTo = state.references.at(-1);
       return sendEmail({
-        headers: inReplyTo
-          ? { "In-Reply-To": inReplyTo, References: state.references.join(" ") }
-          : undefined,
+        headers: {
+          "Auto-Submitted": "auto-replied",
+          ...(inReplyTo && { "In-Reply-To": inReplyTo, References: state.references.join(" ") }),
+        },
         subject: replySubject(state.subject ?? ""),
         text,
         to: [state.address],
@@ -278,8 +320,22 @@ function buildResendHandle(config: ResendChannelConfig, state: ResendChannelStat
   };
 }
 
+function normalizeFromAddress(value: string): string {
+  if (typeof value !== "string" || /[\r\n<>]/.test(value)) {
+    throw new Error(
+      "resendChannel: fromAddress must be a bare email address without angle brackets or line breaks.",
+    );
+  }
+  const trimmed = value.trim().toLowerCase();
+  if (!/^[^\s@<>]+@[^\s@<>]+$/.test(trimmed)) {
+    throw new Error(`resendChannel: invalid fromAddress "${value}".`);
+  }
+  return trimmed;
+}
+
 function isAddressedTo(email: ResendEmail, address: string): boolean {
   const agent = parseEmailAddress(address);
+  if (agent === null) return false;
   return [...email.to, ...email.cc].some((recipient) => parseEmailAddress(recipient) === agent);
 }
 

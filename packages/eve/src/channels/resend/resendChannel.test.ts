@@ -154,6 +154,7 @@ describe("resendChannel", () => {
     expect(JSON.parse(init.body as string)).toEqual({
       from: '"Agent" <agent@acme.com>',
       headers: {
+        "Auto-Submitted": "auto-replied",
         "In-Reply-To": "<reply@example.com>",
         References: "<root@example.com> <reply@example.com>",
       },
@@ -206,6 +207,73 @@ describe("resendChannel", () => {
 
   it("rejects a display name with a line break", () => {
     expect(() => setup({ fromName: "Agent\r\nBcc: x@evil.test" })).toThrow(/line breaks/);
+  });
+
+  it("rejects an invalid or bracketed fromAddress", () => {
+    expect(() => setup({ fromAddress: "Agent <agent@acme.com>" })).toThrow(/bare email address/);
+    expect(() => setup({ fromAddress: "agent@acme.com\r\nBcc: x@evil.test" })).toThrow(
+      /bare email address/,
+    );
+    expect(() => setup({ fromAddress: "not-an-email" })).toThrow(/invalid fromAddress/);
+  });
+
+  it("ignores emails sent from fromAddress to prevent self-reply loops", async () => {
+    const { channel, fetch } = setup({ allowFrom: "@acme.com" });
+    const { response, send } = await post(channel, webhook("agent@acme.com"));
+
+    expect(response.status).toBe(204);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("ignores automated emails with Auto-Submitted or bulk Precedence headers", async () => {
+    const auto = setup(
+      {},
+      receivedEmail({
+        headers: { "auto-submitted": "auto-replied", references: "<root@example.com>" },
+      }),
+    );
+    expect((await post(auto.channel, webhook("alice@example.com"))).send).not.toHaveBeenCalled();
+
+    const bulk = setup(
+      {},
+      receivedEmail({
+        headers: { precedence: "bulk", references: "<root@example.com>" },
+      }),
+    );
+    expect((await post(bulk.channel, webhook("alice@example.com"))).send).not.toHaveBeenCalled();
+  });
+
+  it("refreshes references and subject on follow-up deliveries without clobbering prompt state", async () => {
+    const { channel } = setup();
+    if (!isCompiledChannel(channel)) throw new Error("Expected a compiled channel.");
+    const adapterCtx = {
+      state: {
+        address: "alice@example.com",
+        references: ["<root@example.com>"],
+        shownPromptId: "req_1",
+        subject: "Invoice",
+      },
+    } as never;
+
+    await channel.adapter.deliver?.(
+      {
+        message: "Follow-up",
+        state: {
+          address: "alice@example.com",
+          references: ["<root@example.com>", "<agent-1@resend.dev>", "<reply-2@example.com>"],
+          subject: "Re: Invoice",
+        },
+      },
+      adapterCtx,
+    );
+
+    expect((adapterCtx as { state: unknown }).state).toEqual({
+      address: "alice@example.com",
+      references: ["<root@example.com>", "<agent-1@resend.dev>", "<reply-2@example.com>"],
+      shownPromptId: "req_1",
+      subject: "Re: Invoice",
+    });
   });
 
   it("rejects an oversized body without a Content-Length before verifying it", async () => {

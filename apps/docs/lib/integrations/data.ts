@@ -296,7 +296,7 @@ export default telegramChannel({
 \`\`\``,
     configure: `Create a bot by sending \`/newbot\` to [@BotFather](https://t.me/BotFather). Connect-backed setup stores the bot token in a Telegram connector, registers the bot's webhook, and routes verified updates to \`/eve/v1/telegram\`. With portable credentials, deploy first, then call \`setWebhook\` for that route with your secret token. See the [Telegram channel docs](/docs/channels/telegram) for group privacy and command setup.`,
   },
-  resend: {
+  "resend-channel": {
     logo: "resend",
     docsHref: "/docs/channels/resend",
     keywords: ["email", "inbound email", "threads", "mail"],
@@ -3674,7 +3674,7 @@ vercel env pull
 
 The MCP method signs each user in to their own Resend account with OAuth. For a single-account setup without Vercel Connect, replace \`auth: connect("resend")\` with the commented \`headers\` line and set \`RESEND_API_KEY\` to a key from [Resend API keys](https://resend.com/api-keys).
 
-Sending requires a verified domain. Keep the fail-closed approval policy unless you have reviewed a tool's effects. To receive email as a channel instead of calling tools, use [\`channel/chat-sdk-resend\`](/integrations/chat-sdk-resend). See the [Resend MCP docs](https://resend.com/docs/mcp-server) and [Connections docs](/docs/connections).`,
+Sending requires a verified domain. Keep the fail-closed approval policy unless you have reviewed a tool's effects. To receive email as a channel instead of calling tools, use [\`channel/resend\`](/integrations/resend-channel). See the [Resend MCP docs](https://resend.com/docs/mcp-server) and [Connections docs](/docs/connections).`,
   },
   sanity: {
     logo: "sanity",

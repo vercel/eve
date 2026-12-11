@@ -108,9 +108,26 @@ export function parseEmailAddress(value: string): string | null {
 }
 
 export function replySubject(subject: string): string {
-  const trimmed = subject.trim();
+  const trimmed = subject.replace(/[\r\n]+/g, " ").trim();
   if (trimmed.length === 0) return "Re: your email";
   return /^re:/i.test(trimmed) ? trimmed : `Re: ${trimmed}`;
+}
+
+const MAX_REFERENCES = 20;
+
+export function capReferences(references: readonly string[]): string[] {
+  if (references.length <= MAX_REFERENCES) return [...references];
+  return [references[0]!, ...references.slice(-(MAX_REFERENCES - 1))];
+}
+
+const AUTOMATED_PRECEDENCE = new Set(["auto_reply", "bulk", "junk", "list"]);
+
+export function isAutomatedEmail(headers: unknown): boolean {
+  if (!isObject(headers)) return false;
+  const autoSubmitted = headerValue(headers, "auto-submitted").trim().toLowerCase();
+  if (autoSubmitted !== "" && autoSubmitted !== "no") return true;
+  const precedence = headerValue(headers, "precedence").trim().toLowerCase();
+  return AUTOMATED_PRECEDENCE.has(precedence);
 }
 
 const RESEND_EMAIL_RESPONSE_INSTRUCTIONS =
