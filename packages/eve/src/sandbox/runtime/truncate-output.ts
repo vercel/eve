@@ -14,8 +14,11 @@ interface OutputTruncation {
 }
 
 export function truncateOutputWithMetadata(text: string, maxBytes: number): OutputTruncation {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    throw new RangeError("maxBytes must be a non-negative safe integer");
+  }
   const originalBytes = Buffer.byteLength(text, "utf8");
-  if (originalBytes <= maxBytes || originalBytes === 0) {
+  if (originalBytes <= maxBytes) {
     return { output: text, truncated: false, originalBytes, keptBytes: originalBytes };
   }
 

@@ -10,6 +10,10 @@ import {
 } from "#sandbox/runtime/truncate-output.js";
 
 describe("truncateOutputWithMetadata", () => {
+  it.each([-1, 1.5, NaN, Infinity])("rejects invalid byte budgets (%s)", (maxBytes) => {
+    expect(() => truncateOutputWithMetadata("abc", maxBytes)).toThrow(RangeError);
+  });
+
   it.each([
     { text: "", maxBytes: 0, output: "", originalBytes: 0, keptBytes: 0, truncated: false },
     { text: "a", maxBytes: 0, output: "", originalBytes: 1, keptBytes: 0, truncated: true },
