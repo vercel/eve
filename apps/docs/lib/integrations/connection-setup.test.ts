@@ -10,8 +10,8 @@ import {
 import { getIntegration } from "./data";
 import { integrationMarkdown } from "./discovery";
 import inkboxConnection from "../../registry/connections/inkbox";
-import resendConnection from "../../registry/connections/resend";
 import sentConnection from "../../registry/connections/sent";
+import resendConnection from "../../registry/connections/resend";
 import tinyfish from "../../registry/connections/tinyfish";
 
 // Connect's runtime pulls in channel auth; these tests exercise only the authored approval policy.
