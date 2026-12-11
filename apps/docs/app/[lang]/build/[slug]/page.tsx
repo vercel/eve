@@ -245,7 +245,7 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
         </div>
       </header>
 
-      <div className="-mx-4 flex snap-x snap-mandatory gap-6 overflow-x-auto px-4 pb-2 sm:mx-0 sm:justify-between sm:gap-0 sm:overflow-visible sm:px-0">
+      <div className="-mx-4 flex snap-x snap-mandatory gap-6 overflow-x-auto px-4 pb-2 sm:-mx-6 sm:px-6 md:mx-0 md:justify-between md:gap-0 md:overflow-visible md:px-0">
         {page.hero.map((item) => (
           <figure
             className="flex shrink-0 snap-center flex-col items-center gap-3"
