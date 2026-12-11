@@ -1,0 +1,15 @@
+{
+  "tool": "Search Music Tracks",
+  "arguments": {
+    "keyword": "workout energy",
+    "count": 10
+  },
+  "optionalArguments": {
+    "offset": 10,
+    "proxy": "",
+    "search_id": ""
+  },
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["count", "keyword", "offset", "proxy", "search_id"]
+}

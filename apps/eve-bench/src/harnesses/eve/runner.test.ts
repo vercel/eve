@@ -340,7 +340,7 @@ test("runner posts each follow-up from turns.json after the previous turn settle
 test("a mem2act-unichat reply that is the bare tool call scores 1 through the runner's answer.json", async () => {
   const root = fileURLToPath(new URL("../../../datasets/mem2act-unichat/", import.meta.url));
   const tasks = (await readdir(root)).filter((name) => name.startsWith("mem2act-"));
-  assert.equal(tasks.length, 5);
+  assert.equal(tasks.length, 30);
   for (const task of tasks) {
     const tests = join(root, task, "tests");
     const expected = JSON.parse(await readFile(join(tests, "expected.json"), "utf8"));

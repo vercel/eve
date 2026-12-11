@@ -10,16 +10,24 @@ agent tasks that need context management (compaction).
 
 ## What was adapted
 
-| Task here                        | LOCA-bench task                 | MCP servers (sidecars)                               |
-| -------------------------------- | ------------------------------- | ---------------------------------------------------- |
-| `loca-set-conf-cr-ddl`           | `set_conf_cr_ddl_s2l`           | `email`, `calendar`                                  |
-| `loca-academic-warning`          | `academic_warning_s2l`          | `google-cloud`                                       |
-| `loca-nhl-b2b-analysis`          | `nhl_b2b_analysis_s2l`          | `google-sheet`                                       |
-| `loca-woocommerce-stock-alert`   | `woocommerce_stock_alert_s2l`   | `woocommerce`, `google-sheet`, `email` (one sidecar) |
-| `loca-payable-invoice-checker`   | `payable_invoice_checker_s2l`   | `snowflake`, `email` (one sidecar)                   |
-| `loca-update-material-inventory` | `update_material_inventory_s2l` | `google-sheet`, `woocommerce` (one sidecar)          |
+| Task here                          | LOCA-bench task                   | MCP servers (sidecars)                               |
+| ---------------------------------- | --------------------------------- | ---------------------------------------------------- |
+| `loca-set-conf-cr-ddl`             | `set_conf_cr_ddl_s2l`             | `email`, `calendar`                                  |
+| `loca-academic-warning`            | `academic_warning_s2l`            | `google-cloud`                                       |
+| `loca-nhl-b2b-analysis`            | `nhl_b2b_analysis_s2l`            | `google-sheet`                                       |
+| `loca-woocommerce-stock-alert`     | `woocommerce_stock_alert_s2l`     | `woocommerce`, `google-sheet`, `email` (one sidecar) |
+| `loca-payable-invoice-checker`     | `payable_invoice_checker_s2l`     | `snowflake`, `email` (one sidecar)                   |
+| `loca-update-material-inventory`   | `update_material_inventory_s2l`   | `google-sheet`, `woocommerce` (one sidecar)          |
+| `loca-canvas-arrange-exam`         | `canvas_arrange_exam_s2l`         | `canvas`, `email` (one sidecar)                      |
+| `loca-canvas-list-test`            | `canvas_list_test_s2l`            | `canvas`                                             |
+| `loca-course-assistant`            | `course_assistant_s2l`            | `email`                                              |
+| `loca-machine-operating`           | `machine_operating_s2l`           | `google-cloud`                                       |
+| `loca-apply-phd-email`             | `apply_phd_email_s2l`             | `email`                                              |
+| `loca-excel-market-research`       | `excel_market_research_s2l`       | none (local checker)                                 |
+| `loca-filter-low-selling-products` | `filter_low_selling_products_s2l` | `woocommerce`, `email` (one sidecar)                 |
+| `loca-woocommerce-new-welcome`     | `woocommerce_new_welcome_s2l`     | `woocommerce`, `google-cloud`, `email` (one sidecar) |
 
-All six use the 64K setting from LOCA-bench's `task-configs/final_64k_set_config.json` with seed 42.
+All fourteen use the 64K setting from LOCA-bench's `task-configs/final_64k_set_config.json` with seed 42.
 
 - Task prompts are LOCA-bench's `TASK_INSTRUCTION` text, with one added line naming the workspace path.
 - No LOCA-bench data is committed here except each task's starting workspace files (`loca-nhl-b2b-analysis` and
@@ -37,4 +45,11 @@ The agent container can reach the sidecar's `/evaluate` endpoint, which LOCA-ben
 
 ## Scope
 
-This is a starter slice: 6 LOCA tasks, dispatched manually. The 64K-token LOCA set is larger.
+The 64K set has 15 environments. This dataset has 14 of them, each at seed 42. `ab_testing_s2l` is left out because it cannot be solved from the files and tables the agent gets: the generator writes 118 scenario rows but 117 files (three scenario names collide), and its expected pooled overall row comes from the in-memory data, so a correct agent misses the evaluator's 0.05% tolerance.
+
+Some tasks differ from the build-time pattern of the first six:
+
+- `loca-woocommerce-new-welcome` generates its store, mailbox and BigQuery data when the sidecar starts, because every order date is relative to the generation time and the task asks about the past 7 days.
+- `loca-canvas-list-test` has deadlines relative to the build date, so it has no committed expected output. The evaluator computes it.
+- `loca-excel-market-research` reads about 7.5K characters and `loca-machine-operating` about 20K to 25K tokens, so neither reliably fills a 32K window. They stay for completeness of the 64K set.
+- LOCA-bench's memory server is replaced by a `memory/memory.json` file in the workspace where a task used it.

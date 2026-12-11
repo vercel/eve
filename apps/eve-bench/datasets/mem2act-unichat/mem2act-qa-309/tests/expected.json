@@ -1,0 +1,13 @@
+{
+  "tool": "fun-fact",
+  "arguments": {
+    "topic": "alcohol",
+    "category": "symptoms"
+  },
+  "optionalArguments": {
+    "difficulty": ""
+  },
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["category", "difficulty", "topic"]
+}

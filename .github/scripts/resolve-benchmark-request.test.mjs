@@ -509,6 +509,38 @@ test("the daily schedule publishes authoring for Claude Code on Haiku with the c
   });
 });
 
+test("the Wednesday schedules run each compaction strategy on the compaction datasets", async () => {
+  const runs = Object.entries(SCHEDULES).filter(([cron]) => cron.endsWith(" * * 3"));
+  assert.deepEqual(
+    runs.map(([, run]) => [run.dataset, run.compaction.compaction, run.compaction.contextWindow]),
+    [
+      ["loca-compaction", "default", "32000"],
+      ["loca-compaction", "text", "32000"],
+      ["loca-compaction", "native", "32000"],
+      ["mem2act-unichat", "default", "8000"],
+      ["mem2act-unichat", "text", "8000"],
+      ["mem2act-unichat", "native", "8000"],
+    ],
+  );
+  const input = fixture({ eventName: "schedule" });
+  input.context.payload.schedule = "23 8 * * 3";
+  assert.deepEqual(await resolve(input), {
+    harness: "eve",
+    slug: "eve+native+w32000",
+    agentSource: true,
+    eve: "",
+    dataset: "loca-compaction",
+    reasoning: "high",
+    attempts: "3",
+    compaction: "native",
+    contextWindow: "32000",
+    compactionThreshold: "",
+    models: [anthropic, openai],
+    sha: input.context.sha,
+    pr: "",
+  });
+});
+
 test("every workflow cron has a configured scheduled run, and an unknown one fails", async () => {
   const crons = [...(await workflow()).matchAll(/^ {4}- cron: "(.+)"$/gmu)].map(
     (match) => match[1],

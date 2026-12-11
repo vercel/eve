@@ -1,0 +1,13 @@
+{
+  "tool": "Search News",
+  "arguments": {
+    "keyword": "Bitcoin"
+  },
+  "optionalArguments": {
+    "pageIndex": 1,
+    "pageSize": 10
+  },
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["keyword", "pageIndex", "pageSize"]
+}

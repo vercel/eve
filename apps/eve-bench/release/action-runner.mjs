@@ -756,6 +756,7 @@ async function resolveStore(config, dataset, capabilities, env, modelVersion) {
         harness,
         candidateRevision: config.agentRef,
         ...(modelVersion ? { modelVersion } : {}),
+        ...(config.compaction ? { compaction: config.compaction } : {}),
       });
       store.baselines[harness] = resolution.baseline;
       store.baselinePools[harness] =

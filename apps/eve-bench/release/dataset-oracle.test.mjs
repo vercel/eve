@@ -74,8 +74,8 @@ test("the CLI plans one named dataset from the checked-in locks", () => {
 
 test("the compaction datasets ship reference solutions, so every task is planned", () => {
   for (const [dataset, count] of [
-    ["loca-compaction", 6],
-    ["mem2act-unichat", 5],
+    ["loca-compaction", 14],
+    ["mem2act-unichat", 30],
   ]) {
     const output = execFileSync(
       process.execPath,

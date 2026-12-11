@@ -1,0 +1,10 @@
+{
+  "tool": "MatchH2HDuel",
+  "arguments": {
+    "id": 1455
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["id"]
+}

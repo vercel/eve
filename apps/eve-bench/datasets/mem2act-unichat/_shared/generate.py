@@ -14,7 +14,11 @@ import shutil
 from pathlib import Path
 
 COMMIT = "c935c65"
-QA_IDS = ["qa_296", "qa_155", "qa_089", "qa_014", "qa_313"]
+QA_IDS = [
+    "qa_296", "qa_155", "qa_089", "qa_014", "qa_313", "qa_007", "qa_032", "qa_051", "qa_058", "qa_063",
+    "qa_085", "qa_092", "qa_100", "qa_106", "qa_112", "qa_125", "qa_150", "qa_173", "qa_199", "qa_213",
+    "qa_227", "qa_241", "qa_247", "qa_254", "qa_295", "qa_309", "qa_338", "qa_360", "qa_365", "qa_382",
+]
 CASE_INSENSITIVE = {"qa_296": ["states"]}
 ACCEPTED_VALUES = {"qa_089": {"location": ["San Ramon, CA"]}}
 WRAPPER_HEAD = re.compile(r"\A\s*Role definition:.*?Historical dialog data is as follows:\s*", re.S)

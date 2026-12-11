@@ -18,8 +18,8 @@ export const DEFAULT_HARNESSES = ["eve", "opencode", "pi", "fx"];
  * (35 non-saturated tasks, 105 trials/harness) use three attempts per task.
  * deepswe-lean resolves almost nothing at low reasoning. eve-bench compares only
  * whole-dataset results with matching attempts, so changing either count needs fresh
- * baselines for every harness. loca-compaction (6 long-horizon tasks) runs at high
- * reasoning; mem2act-unichat (5 multi-turn tool-calling tasks) at low, like swe-lean.
+ * baselines for every harness. loca-compaction (14 long-horizon tasks) runs at high
+ * reasoning; mem2act-unichat (30 multi-turn tool-calling tasks) at low, like swe-lean.
  */
 export const BENCHMARK_DATASETS = {
   "swe-lean": { reasoning: "low", attempts: "3" },
@@ -42,11 +42,26 @@ export const COMPACTION_STRATEGIES = ["default", "text", "text-bottom", "referen
 export const DEFAULT_DATASET = "swe-lean";
 
 /**
- * Each cron in the workflow's `schedule` trigger and the run it starts on main. The weekly
+ * A weekly run of one compaction strategy on a compaction dataset, eve alone. The window is
+ * small enough that the dataset's tasks reach the compaction threshold. Each run has its own
+ * cron, hours from the others, because Vercel Sandbox limits how fast vCPUs can be allocated.
+ */
+function compactionRun(dataset, compaction, contextWindow) {
+  return {
+    dataset,
+    harnesses: ["eve"],
+    families: ["anthropic", "openai"],
+    compaction: { compaction, contextWindow, compactionThreshold: "" },
+  };
+}
+
+/**
+ * Each cron in the workflow's `schedule` trigger and the run it starts on main. The Monday
  * run refreshes the default harnesses' deepswe-lean baselines on every model family. The
  * daily run benchmarks how well a coding agent authors eve projects on the commit:
  * Claude Code on the low-tier Anthropic model, as the nightly run of the retired
- * authoring-benchmark.yml did.
+ * authoring-benchmark.yml did. The Wednesday runs compare eve's compaction strategies on
+ * loca-compaction (a 32K window) and mem2act-unichat (an 8K window), on Anthropic and OpenAI.
  */
 export const SCHEDULES = {
   "0 6 * * 1": { dataset: "deepswe-lean", harnesses: DEFAULT_HARNESSES },
@@ -55,6 +70,12 @@ export const SCHEDULES = {
     harnesses: ["claude-code"],
     families: ["anthropic-low"],
   },
+  "23 0 * * 3": compactionRun("loca-compaction", "default", "32000"),
+  "23 4 * * 3": compactionRun("loca-compaction", "text", "32000"),
+  "23 8 * * 3": compactionRun("loca-compaction", "native", "32000"),
+  "23 15 * * 3": compactionRun("mem2act-unichat", "default", "8000"),
+  "23 17 * * 3": compactionRun("mem2act-unichat", "text", "8000"),
+  "23 19 * * 3": compactionRun("mem2act-unichat", "native", "8000"),
 };
 
 /**

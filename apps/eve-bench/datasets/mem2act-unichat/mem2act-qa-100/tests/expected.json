@@ -1,0 +1,12 @@
+{
+  "tool": "Get Unicode Block Information",
+  "arguments": {
+    "block": "Basic Latin"
+  },
+  "optionalArguments": {
+    "callback": ""
+  },
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["block", "callback"]
+}

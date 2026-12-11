@@ -1,0 +1,10 @@
+{
+  "tool": "getSocialSupport",
+  "arguments": {
+    "location": "city councils"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["location"]
+}

@@ -1,0 +1,25 @@
+# eve-bench supplies the main service image, command, volumes, and resource limits.
+services:
+  main:
+    depends_on:
+      loca:
+        condition: service_healthy
+
+  loca:
+    build:
+      context: .
+      dockerfile: loca/Dockerfile
+    expose:
+      - "8001"
+      - "8002"
+      - "8003"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; [urllib.request.urlopen(f'http://127.0.0.1:{p}/healthz', timeout=3) for p in (8001, 8002, 8003)]"
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s

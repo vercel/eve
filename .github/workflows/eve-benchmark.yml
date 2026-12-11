@@ -20,10 +20,17 @@ on:
   # .github/scripts/resolve-benchmark-request.mjs: weekly deepswe-lean baselines
   # on every model family, and daily authoring with Claude Code on Haiku. The
   # daily run starts hours after the weekly one so they rarely share Vercel
-  # Sandbox's vCPU allocation limit.
+  # Sandbox's vCPU allocation limit. The Wednesday crons run the compaction
+  # datasets once per strategy, hours apart for the same reason.
   schedule:
     - cron: "0 6 * * 1"
     - cron: "41 12 * * *"
+    - cron: "23 0 * * 3"
+    - cron: "23 4 * * 3"
+    - cron: "23 8 * * 3"
+    - cron: "23 15 * * 3"
+    - cron: "23 17 * * 3"
+    - cron: "23 19 * * 3"
   issue_comment:
     types: [created]
   workflow_dispatch:
