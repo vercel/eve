@@ -1,4 +1,5 @@
 import { cacheLife } from "next/cache";
+import Link from "next/link";
 import type { JSX } from "react";
 import { InstallSwitcher } from "./install-switcher";
 import { SessionTimeline } from "./session-timeline";
@@ -18,20 +19,23 @@ async function latestVersion(): Promise<string | null> {
   }
 }
 
-/** The line under the install command: the current release and the license. */
+/** The line under the install command: the current release, a link to its notes, and the license. */
 async function ReleaseLabels(): Promise<JSX.Element> {
   const version = await latestVersion();
   return (
     // Inset like the tabs above the command, clear of its rounded end.
     <div className="flex items-center gap-2 pl-3 text-copy-13 text-gray-900">
-      {version ? (
-        <>
-          <span className="tabular-nums">v{version}</span>
-          <span aria-hidden className="text-gray-700">
-            ·
-          </span>
-        </>
-      ) : null}
+      {version ? <span className="tabular-nums">v{version}</span> : null}
+      <Link
+        className="text-gray-1000 underline-offset-4 transition-colors hover:underline"
+        href="/changelog"
+        prefetch={true}
+      >
+        See what’s new
+      </Link>
+      <span aria-hidden className="text-gray-700">
+        ·
+      </span>
       <span>Apache-2.0</span>
     </div>
   );
