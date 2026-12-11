@@ -36,6 +36,7 @@ import {
   type SandboxRef,
 } from "#shared/attachments/sandbox-refs.js";
 import type { SandboxSession } from "#definitions/authoring/sandbox.js";
+import { readSandboxFileBounded } from "#sandbox/runtime/bounded-read.js";
 import type { SandboxAccess } from "#sandbox/state.js";
 
 const ATTACHMENTS_ROOT = ".eve/attachments";
@@ -386,8 +387,8 @@ async function readSandboxRefBytes(
   sandbox: SandboxSession | null,
 ): Promise<Uint8Array | null> {
   if (sandbox === null) return null;
-  const bytes = await sandbox.readBinaryFile({ path: ref.path });
-  if (bytes === null) {
+  const read = await readSandboxFileBounded(sandbox, ref.path, ref.size);
+  if (read === null) {
     log.warn("sandbox-ref attachment bytes missing on hydration — degrading to text reference", {
       mediaType: ref.mediaType,
       path: ref.path,
@@ -395,7 +396,12 @@ async function readSandboxRefBytes(
     });
     return null;
   }
-  if (bytes.byteLength !== ref.size || sha256Prefix(bytes) !== basename(dirname(ref.path))) {
+  const { bytes } = read;
+  if (
+    read.overflowed ||
+    bytes.byteLength !== ref.size ||
+    sha256Prefix(bytes) !== basename(dirname(ref.path))
+  ) {
     log.warn("sandbox-ref attachment bytes changed since staging — degrading to text reference", {
       mediaType: ref.mediaType,
       path: ref.path,

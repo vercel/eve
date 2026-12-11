@@ -54,6 +54,7 @@ const API_KEY_CONNECTIONS: Readonly<Record<string, readonly string[]>> = {
 const CONNECT_SERVICES: Readonly<Record<string, string>> = {
   agentcard: "mcp.agentcard.sh/mcp",
   vercel: "vercel",
+  jira: "mcp.atlassian.com/v2/mcp",
   linear: "mcp.linear.app",
   sent: "mcp.sent.dm",
   notion: "mcp.notion.com",
@@ -71,6 +72,7 @@ const CONNECT_METHODS: Readonly<Record<string, "mcp" | "oauth">> = {
   agentcard: "mcp",
   exa: "mcp",
   inkbox: "mcp",
+  resend: "mcp",
   sanity: "mcp",
   tavily: "mcp",
   vercel: "mcp",

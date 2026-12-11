@@ -13,6 +13,7 @@ import {
   SiResend,
   SiHuggingface,
   SiJaeger,
+  SiJira,
   SiLangchain,
   SiMake,
   SiMessenger,
@@ -633,6 +634,7 @@ export const sentryLogo = (props: LogoProps) => <SiSentry {...props} />;
 const similarwebLogo = (props: LogoProps) => <SiSimilarweb {...props} />;
 
 const stripeLogo = (props: LogoProps) => <SiStripe color="default" {...props} />;
+const jiraLogo = (props: LogoProps) => <SiJira color="default" {...props} />;
 
 export const linkLogo = (props: LogoProps) => (
   <svg fill="none" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" {...props}>
@@ -1512,6 +1514,7 @@ export const logos = {
   firecrawl: firecrawlLogo,
   "hugging-face": huggingFaceLogo,
   inkbox: inkboxLogo,
+  jira: jiraLogo,
   "local-falcon": localFalconLogo,
   make: makeLogo,
   manufact: manufactLogo,
