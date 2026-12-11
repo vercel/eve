@@ -6,6 +6,16 @@ export const MAX_LINE_LENGTH = 2000;
 
 const LINE_TRUNCATION_SUFFIX = " [truncated]";
 
+export interface TruncationMetadata {
+  readonly truncated: boolean;
+  readonly originalBytes: number;
+  readonly keptBytes: number;
+}
+
+export interface TruncatedText extends TruncationMetadata {
+  readonly text: string;
+}
+
 interface TruncationResult {
   readonly output: string;
   readonly truncated: boolean;
@@ -82,9 +92,57 @@ function truncateByDirection(text: string, direction: "head" | "tail"): Truncati
   };
 }
 
+export function truncateUtf8Bytes(
+  text: string,
+  maxBytes: number,
+  direction: "head" | "tail" = "head",
+): TruncatedText {
+  if (Number.isNaN(maxBytes) || maxBytes < 0) {
+    throw new RangeError(
+      `Expected maxBytes to be a non-negative number, received ${String(maxBytes)}.`,
+    );
+  }
+  const bytes = Buffer.from(text, "utf8");
+  const originalBytes = bytes.byteLength;
+  const budget = Math.floor(maxBytes);
+  if (originalBytes <= budget) {
+    return { text, truncated: false, originalBytes, keptBytes: originalBytes };
+  }
+  const kept =
+    direction === "head"
+      ? bytes.subarray(0, backToCodePointStart(bytes, budget))
+      : bytes.subarray(forwardToCodePointStart(bytes, originalBytes - budget));
+  return {
+    text: kept.toString("utf8"),
+    truncated: true,
+    originalBytes,
+    keptBytes: kept.byteLength,
+  };
+}
+
+const isUtf8ContinuationByte = (byte: number | undefined): boolean =>
+  byte !== undefined && (byte & 0xc0) === 0x80;
+
+function backToCodePointStart(bytes: Uint8Array, index: number): number {
+  let cut = index;
+  while (cut > 0 && isUtf8ContinuationByte(bytes[cut])) cut--;
+  return cut;
+}
+
+function forwardToCodePointStart(bytes: Uint8Array, index: number): number {
+  let cut = index;
+  while (cut < bytes.byteLength && isUtf8ContinuationByte(bytes[cut])) cut++;
+  return cut;
+}
+
+const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
+
 export function capLineLength(line: string): string {
   if (line.length <= MAX_LINE_LENGTH) {
     return line;
   }
-  return line.slice(0, MAX_LINE_LENGTH) + LINE_TRUNCATION_SUFFIX;
+  const end = isHighSurrogate(line.charCodeAt(MAX_LINE_LENGTH - 1))
+    ? MAX_LINE_LENGTH - 1
+    : MAX_LINE_LENGTH;
+  return line.slice(0, end) + LINE_TRUNCATION_SUFFIX;
 }
