@@ -150,7 +150,6 @@
     "packages/eve/src/harness/session-machine/history.ts": 1,
     "packages/eve/src/harness/usage-sink.ts": 5,
     "packages/eve/src/hosts/local/workflow-shim.ts": 3,
-    "packages/eve/src/hosts/runtime/attachments.ts": 2,
     "packages/eve/src/hosts/workflow/runtime/builtins.ts": 1,
     "packages/eve/src/hosts/workflow/runtime/workflow-runtime.ts": 1,
     "packages/eve/src/hosts/workflow/sandbox/bash-job-steps.ts": 1,
