@@ -20,6 +20,8 @@ Looking for a channel-agnostic starter or the iMessage & SMS version? See [`eve-
 
 ### Run locally
 
+Requires Node.js 26, pnpm, and the [Vercel CLI](https://vercel.com/docs/cli) (59.16.0 or newer).
+
 ```sh
 pnpm install
 pnpm dev

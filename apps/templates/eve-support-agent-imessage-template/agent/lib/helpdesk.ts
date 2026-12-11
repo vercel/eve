@@ -66,50 +66,57 @@ export async function upsertTicket(input: {
   summary: string;
   priority: "normal" | "high";
   sessionId: string;
-}): Promise<{ ticket: EscalationTicket; created: boolean }> {
+}): Promise<{ ticket: EscalationTicket; created: boolean; sameOwner: boolean }> {
   const normalizedOrderId = input.orderId ? normalizeOrderId(input.orderId) : null;
   const customer = input.customerId ? await findCustomerById(input.customerId) : undefined;
   const hasCaller = Boolean(input.caller && Object.keys(input.caller).length > 0);
 
-  return updateDemoStore<{ ticket: EscalationTicket; created: boolean }>((snapshot) => {
-    const key = normalizedOrderId ?? `general:${input.sessionId}`;
-    const existing = snapshot.tickets[key];
-    if (existing && existing.status !== "resolved") {
-      if (existing.sessionId !== input.sessionId && isSameCaller(existing.caller, input.caller)) {
-        const updated: EscalationTicket = {
-          ...existing,
-          sessionId: input.sessionId,
+  return updateDemoStore<{ ticket: EscalationTicket; created: boolean; sameOwner: boolean }>(
+    (snapshot) => {
+      const key = normalizedOrderId ?? `general:${input.sessionId}`;
+      const existing = snapshot.tickets[key];
+      if (existing && existing.status !== "resolved") {
+        const sameSession = existing.sessionId === input.sessionId;
+        const sameCaller = isSameCaller(existing.caller, input.caller);
+        if (!sameSession && sameCaller) {
+          const updated: EscalationTicket = {
+            ...existing,
+            sessionId: input.sessionId,
+          };
+          if (hasCaller && input.caller) updated.caller = input.caller;
+          snapshot.tickets[key] = updated;
+          return { result: { ticket: updated, created: false, sameOwner: true }, dirty: true };
+        }
+        return {
+          result: { ticket: existing, created: false, sameOwner: sameSession || sameCaller },
+          dirty: false,
         };
-        if (hasCaller && input.caller) updated.caller = input.caller;
-        snapshot.tickets[key] = updated;
-        return { result: { ticket: updated, created: false }, dirty: true };
       }
-      return { result: { ticket: existing, created: false }, dirty: false };
-    }
 
-    const suffix = normalizedOrderId
-      ? normalizedOrderId.replace(/^FM-/, "")
-      : randomUUID().slice(0, 8).toUpperCase();
+      const suffix = normalizedOrderId
+        ? normalizedOrderId.replace(/^FM-/, "")
+        : randomUUID().slice(0, 8).toUpperCase();
 
-    const ticket: EscalationTicket = {
-      ticketId: `SUP-${suffix}`,
-      orderId: normalizedOrderId,
-      customerId: input.customerId,
-      customerName: customer?.name ?? input.caller?.email ?? input.caller?.phone ?? null,
-      reason: input.reason,
-      summary: input.summary,
-      priority: input.priority,
-      status: "open",
-      sessionId: input.sessionId,
-      createdAt: new Date().toISOString(),
-      humanTakeover: false,
-      replies: [],
-    };
-    if (hasCaller && input.caller) ticket.caller = input.caller;
+      const ticket: EscalationTicket = {
+        ticketId: `SUP-${suffix}`,
+        orderId: normalizedOrderId,
+        customerId: input.customerId,
+        customerName: customer?.name ?? input.caller?.email ?? input.caller?.phone ?? null,
+        reason: input.reason,
+        summary: input.summary,
+        priority: input.priority,
+        status: "open",
+        sessionId: input.sessionId,
+        createdAt: new Date().toISOString(),
+        humanTakeover: false,
+        replies: [],
+      };
+      if (hasCaller && input.caller) ticket.caller = input.caller;
 
-    snapshot.tickets[key] = ticket;
-    return { result: { ticket, created: true } };
-  });
+      snapshot.tickets[key] = ticket;
+      return { result: { ticket, created: true, sameOwner: true } };
+    },
+  );
 }
 
 export async function addSpecialistReply(
