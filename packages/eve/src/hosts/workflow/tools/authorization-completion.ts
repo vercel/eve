@@ -28,7 +28,7 @@ export async function completeWorkflowStepAuthorization(
 
   const namespace =
     result.attemptId === undefined
-      ? `eve.authorization.${getStepMetadata().stepId}`
+      ? `eve.authorization.${getStepMetadata().stepId}.${scoped.instanceId ?? scoped.scope}`
       : `eve.authorization.${result.attemptId}`;
   const stream = getRun(getWorkflowMetadata().workflowRunId).getReadable({ namespace });
   try {

@@ -155,49 +155,62 @@ async function activeRunIds(world: LocalWorld): Promise<string[]> {
   return ids;
 }
 
+const WARNED_ONCE = [
+  "@workflow/core//crossDeploymentProbeMissWarning",
+  "@workflow/core//envWarnings",
+  "@workflow/core//eventLimitWarnings",
+  "@workflow/core//latestNoOpWarning",
+  "@workflow/core//repeatedStepWarnings",
+  "@workflow/core//retryExhaustionWarnings",
+  "@workflow/core//traceModeWarnings",
+  "@workflow/core//undeclaredQueueAuthModeWarning",
+  "@workflow/world//warnedEnvValues",
+  "@workflow/world-local//buildTargetWarnings",
+] as const;
+
+function workflowSingleton(name: string, version: number): Record<string, unknown> | undefined {
+  return (globalThis as Record<symbol, unknown>)[Symbol.for(`${name}/v${version}`)] as
+    | Record<string, unknown>
+    | undefined;
+}
+
+function clearCollections(value: unknown): void {
+  if (value instanceof Map || value instanceof Set) {
+    value.clear();
+    return;
+  }
+  if (value === null || typeof value !== "object") return;
+  for (const nested of Object.values(value)) {
+    if (nested instanceof Map || nested instanceof Set) nested.clear();
+  }
+}
+
+export function resetWorkflowProcessCaches(): void {
+  const port = workflowSingleton("@workflow/core//devServerPort", 1);
+  if (port !== undefined) {
+    port.cachedPort = undefined;
+    port.inFlight = undefined;
+  }
+  clearCollections(workflowSingleton("@workflow/core//stepSingleFlight", 2));
+  clearCollections(workflowSingleton("@workflow/core//sentNearDueTimerKeys", 1));
+  clearCollections(workflowSingleton("@workflow/core//startHookHolderWakes", 1));
+  clearCollections(
+    (globalThis as Record<symbol, unknown>)[Symbol.for("@workflow/core//localAbortDelivery")],
+  );
+  for (const name of WARNED_ONCE) {
+    const warned = workflowSingleton(name, 1);
+    if (warned === undefined) continue;
+    clearCollections(warned);
+    for (const [field, value] of Object.entries(warned)) {
+      if (typeof value === "boolean") warned[field] = false;
+    }
+  }
+}
+
 function newRealm(): void {
-  const store = globalThis as Record<symbol, unknown>;
-  const boot = store[Symbol.for("@workflow/world-local//realmBoot/v1")] as
-    | { bootedAt: number }
-    | undefined;
+  const boot = workflowSingleton("@workflow/world-local//realmBoot", 1);
   if (boot !== undefined) boot.bootedAt = Date.now();
-  const singleFlight = store[Symbol.for("@workflow/core//stepSingleFlight/v2")] as
-    | { inFlight: Map<string, unknown> }
-    | undefined;
-  singleFlight?.inFlight.clear();
-  const localAbort = store[Symbol.for("@workflow/core//localAbortDelivery")] as
-    | { listeners?: Map<unknown, unknown>; published?: Map<unknown, unknown> }
-    | undefined;
-  localAbort?.listeners?.clear();
-  localAbort?.published?.clear();
-  const repeatedStepWarnings = store[Symbol.for("@workflow/core//repeatedStepWarnings/v1")] as
-    | {
-        warnedKeys?: Set<unknown>;
-        trackers?: Map<unknown, unknown>;
-        invalidEnvValues?: Set<unknown>;
-      }
-    | undefined;
-  repeatedStepWarnings?.warnedKeys?.clear();
-  repeatedStepWarnings?.trackers?.clear();
-  repeatedStepWarnings?.invalidEnvValues?.clear();
-  const retryExhaustionWarnings = store[
-    Symbol.for("@workflow/core//retryExhaustionWarnings/v1")
-  ] as
-    | {
-        warnedKeys?: Set<unknown>;
-        invalidEnvValues?: Set<unknown>;
-      }
-    | undefined;
-  retryExhaustionWarnings?.warnedKeys?.clear();
-  retryExhaustionWarnings?.invalidEnvValues?.clear();
-  const sentNearDueTimerKeys = store[Symbol.for("@workflow/core//sentNearDueTimerKeys/v1")] as
-    | { keys?: Set<unknown> }
-    | undefined;
-  sentNearDueTimerKeys?.keys?.clear();
-  const startHookHolderWakes = store[Symbol.for("@workflow/core//startHookHolderWakes/v1")] as
-    | { byRunId?: Map<unknown, unknown> }
-    | undefined;
-  startHookHolderWakes?.byRunId?.clear();
+  resetWorkflowProcessCaches();
 }
 
 export interface QueueCheckpoint {
