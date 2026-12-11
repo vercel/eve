@@ -1418,7 +1418,7 @@ const dataforseoLogo = (props: LogoProps) => (
 );
 
 const langfuseLogo = (props: LogoProps) => (
-  <svg fill="none" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg" {...props}>
+  <svg fill="none" viewBox="48 100 416 312" xmlns="http://www.w3.org/2000/svg" {...props}>
     <path
       d="M254.75 302.25L285.25 326.75C285.25 326.75 308.587 309.418 325.75 306.875C343.75 304.208 362.954 314.244 380.75 326.208C407.629 344.279 430.25 367.208 430.25 367.208L456.75 341.208C456.75 341.208 383.686 262.047 325.75 269.208C287.75 273.905 254.75 302.25 254.75 302.25Z"
       fill="#FF5D5F"
