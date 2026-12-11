@@ -64,6 +64,7 @@ function compactionInstructions(system: DirectModelRequest["system"], note?: str
 export interface DirectModelResult {
   readonly finishReason: string;
   readonly messages: ModelMessage[];
+  readonly rawFinishReason: string | undefined;
   readonly text: string;
   readonly usage: TokenUsageDelta | undefined;
 }
@@ -213,16 +214,19 @@ export async function createDirectModelCaller(
         for await (const part of stream.fullStream) {
           if (part.type === "error") throw normalizeModelStreamError(part.error);
         }
-        const [text, finishReason, usage, providerMetadata, response] = await Promise.all([
-          stream.text,
-          stream.finishReason,
-          stream.usage,
-          stream.providerMetadata,
-          stream.response,
-        ]);
+        const [text, finishReason, usage, providerMetadata, response, rawFinishReason] =
+          await Promise.all([
+            stream.text,
+            stream.finishReason,
+            stream.usage,
+            stream.providerMetadata,
+            stream.response,
+            stream.rawFinishReason,
+          ]);
         return {
           finishReason,
           messages: response.messages,
+          rawFinishReason,
           text,
           usage: extractTokenUsageDelta({
             costUsd: extractGatewayCostUsd(providerMetadata),

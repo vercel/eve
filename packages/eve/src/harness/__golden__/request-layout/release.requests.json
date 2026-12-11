@@ -532,20 +532,11 @@
       {
         "content": [
           {
-            "text": "Summary of our conversation so far:",
+            "text": "Summary of our conversation so far:\n\nSummary of the conversation so far.",
             "type": "text"
           }
         ],
         "role": "user"
-      },
-      {
-        "content": [
-          {
-            "text": "Summary of the conversation so far.",
-            "type": "text"
-          }
-        ],
-        "role": "assistant"
       },
       {
         "content": [

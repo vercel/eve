@@ -324,7 +324,7 @@ describe("compaction summary call", () => {
         gatewayCalls.push(providerOptions as Record<string, unknown> | undefined);
         return summaryStream();
       },
-      modelId: "anthropic/claude-sonnet-5",
+      modelId: "anthropic/claude-sonnet-4-5",
       provider: "gateway",
     });
     const gatewayOptions = {
@@ -343,7 +343,7 @@ describe("compaction summary call", () => {
     };
 
     await createTestKernel({
-      agent: { model: { id: "anthropic/claude-sonnet-5", providerOptions: gatewayOptions } },
+      agent: { model: { id: "anthropic/claude-sonnet-4-5", providerOptions: gatewayOptions } },
       compactOnly: true,
       resolveModel: async () => gatewayModel,
       tools: new Map(),

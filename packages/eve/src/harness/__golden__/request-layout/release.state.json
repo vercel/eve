@@ -1,13 +1,10 @@
 {
   "history": [
     {
-      "content": "Summary of our conversation so far:",
+      "content": "Summary of our conversation so far:\n\nSummary of the conversation so far.",
       "kind": "context.compaction",
-      "role": "user"
-    },
-    {
-      "content": "Summary of the conversation so far.",
-      "role": "assistant"
+      "role": "user",
+      "summary": true
     },
     {
       "content": [
@@ -193,18 +190,18 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.0005299417064122947,
+          "estimateRatio": 0.0005310674455655868,
           "lastKnownInputTokens": 1,
-          "lastKnownPromptMessageCount": 6,
+          "lastKnownPromptMessageCount": 5,
           "measurementsByModel": {
             "eve-test/layout": {
               "inputTokens": 1,
-              "promptMessageCount": 6,
-              "requestEnvelopeTokens": 1763
+              "promptMessageCount": 5,
+              "requestEnvelopeTokens": 1762
             }
           },
           "recentRewrite": true,
-          "requestEnvelopeTokens": 1763
+          "requestEnvelopeTokens": 1762
         },
         "continuationToken": "http:layout-release",
         "sandboxState": {

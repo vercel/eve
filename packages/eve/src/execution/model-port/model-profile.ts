@@ -1,6 +1,12 @@
 import type { LanguageModel, ModelMessage } from "ai";
 
 import {
+  anthropicNativeCompaction,
+  anthropicUnreadableWarning,
+  supportsAnthropicCompaction,
+  withoutAnthropicCompaction,
+} from "#execution/compaction/anthropic.js";
+import {
   openaiNativeCompaction,
   openaiUnreadableWarning,
   supportsOpenAICompaction,
@@ -80,6 +86,29 @@ export function resolveModelProfile(
   };
 }
 
+interface ForeignCompaction {
+  readonly strip: <Message extends ModelMessage>(messages: readonly Message[]) => Message[];
+  readonly warn: (
+    messages: readonly ModelMessage[],
+    model: { readonly provider: string; readonly modelId: string },
+  ) => string | undefined;
+}
+
+function foreignCompaction(profile: ModelProfile): ForeignCompaction {
+  if (profile.nativeCompaction === anthropicNativeCompaction) {
+    return { strip: withoutOpenAICompaction, warn: openaiUnreadableWarning };
+  }
+  if (profile.nativeCompaction === openaiNativeCompaction) {
+    return { strip: withoutAnthropicCompaction, warn: anthropicUnreadableWarning };
+  }
+  return {
+    strip: <Message extends ModelMessage>(messages: readonly Message[]) =>
+      withoutAnthropicCompaction(withoutOpenAICompaction(messages)),
+    warn: (messages, model) =>
+      openaiUnreadableWarning(messages, model) ?? anthropicUnreadableWarning(messages, model),
+  };
+}
+
 export function prepareNativeCompactionRequest(
   profile: ModelProfile,
   request: {
@@ -87,13 +116,14 @@ export function prepareNativeCompactionRequest(
     readonly providerOptions: ProviderOptions;
   },
 ): { readonly messages: ModelMessage[]; readonly providerOptions: ProviderOptions } {
-  if (profile.nativeCompaction === undefined) {
-    return {
-      messages: withoutOpenAICompaction(request.messages),
-      providerOptions: request.providerOptions,
-    };
-  }
-  return profile.nativeCompaction.prepare({ ...request, gateway: profile.gateway });
+  const messages = foreignCompaction(profile).strip(request.messages);
+  if (profile.nativeCompaction === undefined)
+    return { messages, providerOptions: request.providerOptions };
+  return profile.nativeCompaction.prepare({
+    gateway: profile.gateway,
+    messages,
+    providerOptions: request.providerOptions,
+  });
 }
 
 export function unreadableCompactionWarning(
@@ -101,16 +131,15 @@ export function unreadableCompactionWarning(
   messages: readonly ModelMessage[],
   model: { readonly provider: string; readonly modelId: string },
 ): string | undefined {
-  return profile.nativeCompaction === undefined
-    ? openaiUnreadableWarning(messages, model)
-    : undefined;
+  return foreignCompaction(profile).warn(messages, model);
 }
 
 export function nativeCompactionFor(model: {
   readonly provider: string;
   readonly modelId: string;
 }): NativeCompactionProfile | undefined {
-  return supportsOpenAICompaction(model) ? openaiNativeCompaction : undefined;
+  if (supportsOpenAICompaction(model)) return openaiNativeCompaction;
+  return supportsAnthropicCompaction(model) ? anthropicNativeCompaction : undefined;
 }
 
 const PRE_GEMINI_3_MODEL =

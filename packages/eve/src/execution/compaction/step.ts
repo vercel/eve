@@ -270,6 +270,7 @@ export async function decideHistory(
     return {
       finishReason: called.finishReason,
       messages: fromAiSdkMessages(validateHarnessModelMessages(called.messages)),
+      rawFinishReason: called.rawFinishReason,
       text: called.text,
     };
   };
