@@ -63,7 +63,7 @@ export function createPostgresStorage(
       }
       if (!/^\d+$/.test(expectedVersion)) return { ok: false };
       const updated = await run(
-        `UPDATE ${table} SET value = $1, version = version + 1 WHERE key = $2 AND version = $3 RETURNING version`,
+        `UPDATE ${table} SET value = $1, version = version + 1 WHERE key = $2 AND version = $3::bigint RETURNING version`,
         [value, key, expectedVersion],
       );
       return updated.rows.length === 1

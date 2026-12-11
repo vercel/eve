@@ -7,6 +7,11 @@ import { sha256Hex } from "./blobs.js";
 import { encryptedBlobStore } from "./encryption.js";
 import { createPostgresPubSub, type PostgresListenClient } from "./postgres-pubsub.js";
 import { assertValidSqlTableName, createPostgresStorage } from "./postgres-storage.js";
+import {
+  createSupabaseStorage,
+  type SupabaseClientLike,
+  type SupabaseQueryBuilderLike,
+} from "./supabase-storage.js";
 
 function createMemoryBlobStore(): {
   readonly raw: Map<string, Uint8Array>;
@@ -59,6 +64,88 @@ describe("storage hardening", () => {
     await expect(
       encrypted.get(ref, { context: "kv-spill", sessionId: "sess-a" }),
     ).rejects.toThrow();
+  });
+
+  it("prevents PostgREST * wildcard injection on supabase deletePrefix() and list()", async () => {
+    const rows = new Map<string, { value: string; version: number }>([
+      ["a*b:1", { value: "target", version: 1 }],
+      ["aXb:1", { value: "keep-x", version: 1 }],
+      ["a999b:1", { value: "keep-999", version: 1 }],
+      ["other:1", { value: "keep-other", version: 1 }],
+    ]);
+
+    const makeWildcardLikeMock = (withRangeOps: boolean): SupabaseClientLike => ({
+      from() {
+        let mode: "select" | "delete" = "select";
+        const filters: Array<(k: string) => boolean> = [];
+        const THEN = "then" as const;
+        const builder: ReturnType<SupabaseClientLike["from"]> & SupabaseQueryBuilderLike = {
+          delete() {
+            mode = "delete";
+            return builder;
+          },
+          eq(col, val) {
+            if (col === "key") filters.push((k) => k === String(val));
+            return builder;
+          },
+          ...(withRangeOps && {
+            gte(col, val) {
+              if (col === "key") filters.push((k) => k >= String(val));
+              return builder;
+            },
+            lt(col, val) {
+              if (col === "key") filters.push((k) => k < String(val));
+              return builder;
+            },
+          }),
+          insert() {
+            return builder;
+          },
+          like(col, pattern) {
+            if (col === "key") {
+              const regex = new RegExp(
+                `^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/[*%]/g, ".*")}$`,
+              );
+              filters.push((k) => regex.test(k));
+            }
+            return builder;
+          },
+          order() {
+            return builder;
+          },
+          select() {
+            mode = "select";
+            return builder;
+          },
+          [THEN](onfulfilled, onrejected) {
+            const matched = [...rows.keys()].filter((k) => filters.every((fn) => fn(k)));
+            if (mode === "delete") {
+              for (const k of matched) rows.delete(k);
+              return Promise.resolve({ data: null, error: null }).then(onfulfilled, onrejected);
+            }
+            return Promise.resolve({
+              data: matched.map((key) => ({ key, ...rows.get(key)! })),
+              error: null,
+            }).then(onfulfilled, onrejected);
+          },
+          update() {
+            return builder;
+          },
+        };
+        return builder;
+      },
+    });
+
+    const storageWithRange = createSupabaseStorage(makeWildcardLikeMock(true));
+    expect(await storageWithRange.list("a*b:")).toEqual(["a*b:1"]);
+    await storageWithRange.deletePrefix!("a*b:");
+    expect([...rows.keys()].sort()).toEqual(["a999b:1", "aXb:1", "other:1"]);
+
+    rows.set("a*b:2", { value: "target2", version: 1 });
+    const storageLikeFallback = createSupabaseStorage(makeWildcardLikeMock(false));
+    expect(await storageLikeFallback.list("a*b:")).toEqual(["a*b:2"]);
+    await storageLikeFallback.deletePrefix!("a*b:");
+    expect([...rows.keys()].sort()).toEqual(["a999b:1", "aXb:1", "other:1"]);
   });
 
   it("releases client on LISTEN failure and survives connection error events without crashing", async () => {
