@@ -141,6 +141,16 @@ describe("truncateUtf8Bytes", () => {
     expect(over.originalBytes).toBe(MAX_OUTPUT_BYTES + 1);
   });
 
+  it("keeps the last MAX_OUTPUT_BYTES by default when truncating the tail", () => {
+    const result = truncateUtf8Bytes(`head${"a".repeat(MAX_OUTPUT_BYTES)}`, { direction: "tail" });
+    expect(result).toEqual({
+      output: "a".repeat(MAX_OUTPUT_BYTES),
+      truncated: true,
+      originalBytes: MAX_OUTPUT_BYTES + 4,
+      keptBytes: MAX_OUTPUT_BYTES,
+    });
+  });
+
   it("handles empty input with any budget", () => {
     for (const maxBytes of [0, 1, MAX_OUTPUT_BYTES]) {
       expect(truncateUtf8Bytes("", { maxBytes })).toEqual({
