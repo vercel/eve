@@ -16,11 +16,7 @@ import type { UserPart } from "#protocol/session-events/envelope.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import {
-  pendingContinuationDelivery,
-  pendingSessionEnd,
-  type PendingContinuationDelivery,
-} from "#shared/continuation.js";
+import type { PendingContinuationDelivery } from "#shared/continuation.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { ActorDeliverResult } from "./fenced-actor.js";
@@ -29,6 +25,10 @@ import {
   deliveryIdOf,
   deriveSessionStatus,
   hasTurnPayload,
+  toPendingDelivery,
+  type PendingDelivery,
+  type SessionAuthRecord,
+  type SessionContextSlice,
   type SessionRecord,
 } from "./session-record.js";
 
@@ -80,7 +80,7 @@ export interface ActorDriveState<
   readonly settledOf: Map<string, ActorOutcome>;
   record: TRecord;
   knownInputs: ReadonlySet<string | undefined>;
-  taken?: HarnessStepInput;
+  taken?: PendingDelivery;
   activeControl?: ActorControlRequest<TResult>;
 }
 
@@ -106,8 +106,8 @@ export const textPartsOf = (message: HarnessStepInput["message"]): UserPart[] =>
 
 function continuationToStepInput(
   continuation: PendingContinuationDelivery,
-  serializedContext: Readonly<Record<string, unknown>>,
-): HarnessStepInput | undefined {
+  recordAuth: SessionAuthRecord | undefined,
+): PendingDelivery | undefined {
   if (continuation.payloads.length === 0) return undefined;
   const rawMessages = continuation.payloads
     .map((payload) => payload.message)
@@ -129,13 +129,13 @@ function continuationToStepInput(
     continuation.idempotencyKey ??
     continuation.deliveryMetadata?.[0]?.deliveryId ??
     `continue_${crypto.randomUUID()}`;
-  const persistedAuth = serializedContext["eve.auth"] as SessionAuthContext | null | undefined;
   const auth: SessionAuthContext | null =
-    continuation.auth !== undefined ? continuation.auth : (persistedAuth ?? null);
+    continuation.auth !== undefined ? continuation.auth : (recordAuth?.current ?? null);
   return {
     auth,
     ...(contexts.length > 0 && { context: contexts }),
     deliveries: [{ deliveryId, parts: textPartsOf(message) }],
+    deliveryId,
     ...(message !== undefined && { message }),
     ...(continuation.principalPolicy !== undefined && {
       principalPolicy: continuation.principalPolicy,
@@ -147,10 +147,11 @@ function continuationToStepInput(
 
 export function addressDeliveryInput(input: HarnessStepInput) {
   const deliveryId = deliveryIdOf(input) ?? `d_${crypto.randomUUID()}`;
-  const addressed: HarnessStepInput =
-    deliveryIdOf(input) === undefined
-      ? { ...input, deliveries: [{ deliveryId, parts: textPartsOf(input.message) }] }
-      : input;
+  const base = toPendingDelivery(input);
+  const addressed: PendingDelivery =
+    base.deliveries !== undefined && base.deliveries.length > 0
+      ? { ...base, deliveryId }
+      : { ...base, deliveries: [{ deliveryId, parts: textPartsOf(input.message) }], deliveryId };
   return { addressed, deliveryId };
 }
 
@@ -274,7 +275,7 @@ export function registerDeliveryWaiter<TResult extends ActorDeliverResult>(
 
 export function observeMailboxForSlice(
   state: Pick<ActorDriveState<SessionRecord, any, any>, "fence" | "knownInputs" | "local">,
-  latest: Pick<SessionRecord, "cancelRequested" | "pendingInputs" | "serializedContext" | "state">,
+  latest: Pick<SessionRecord, "auth" | "cancelRequested" | "pendingInputs" | "state">,
 ): void {
   if (state.local.fence !== state.fence || state.local.slice === undefined) return;
   if (latest.cancelRequested === true) {
@@ -285,12 +286,7 @@ export function observeMailboxForSlice(
       (input) =>
         hasTurnPayload(input) &&
         !state.knownInputs.has(deliveryIdOf(input)) &&
-        canAdmitDuringActiveTurn(
-          latest.state,
-          input,
-          state.local.activeTurnAuth,
-          latest.serializedContext,
-        ),
+        canAdmitDuringActiveTurn(latest.state, input, state.local.activeTurnAuth, latest.auth),
     )
   ) {
     state.local.steering?.abort();
@@ -306,10 +302,8 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
   const { local, record } = state;
   state.activeControl = local.controls.shift();
   const hookEnd =
-    state.activeControl === undefined &&
-    !isSessionEnded(record) &&
-    record.serializedContext !== undefined
-      ? pendingSessionEnd(record.serializedContext)
+    state.activeControl === undefined && !isSessionEnded(record)
+      ? record.reactions?.sessionEnd
       : undefined;
   const control: CoreControl | undefined =
     state.activeControl?.control ??
@@ -338,23 +332,13 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
       ? turnId === undefined
         ? record.pendingInputs[0]
         : record.pendingInputs.find((entry) =>
-            canAdmitDuringActiveTurn(
-              record.state,
-              entry,
-              local.activeTurnAuth,
-              record.serializedContext,
-            ),
+            canAdmitDuringActiveTurn(record.state, entry, local.activeTurnAuth, record.auth),
           )
       : undefined;
   if (turnId === undefined) {
     local.activeTurnAuth = state.taken?.auth;
-  } else {
-    const persistedAuth = (record.serializedContext?.["eve.auth"] ??
-      (record.state?.context as Record<string, unknown> | undefined)?.["eve.auth"]) as
-      | PrincipalAuth
-      | null
-      | undefined;
-    if (persistedAuth !== undefined) local.activeTurnAuth = persistedAuth;
+  } else if (record.auth !== undefined) {
+    local.activeTurnAuth = record.auth.current;
   }
   const takenId = deliveryIdOf(state.taken);
   if (takenId !== undefined) state.takenIds.add(takenId);
@@ -386,9 +370,9 @@ export function collectSliceAbortSignal(
 export function computeCommitTransition(
   latest: Pick<
     SessionRecord,
-    "cancelRequested" | "deliveredIds" | "pendingInputs" | "serializedContext" | "state"
+    "auth" | "cancelRequested" | "deliveredIds" | "pendingInputs" | "reactions" | "state"
   >,
-  taken: HarnessStepInput | undefined,
+  taken: PendingDelivery | HarnessStepInput | undefined,
   projection: ReturnType<typeof storedProjection>,
   runnable: boolean,
   ended: boolean,
@@ -396,10 +380,10 @@ export function computeCommitTransition(
   localControlsLength: number,
   forceRelease = false,
   nextState?: SessionRecord["state"],
-  nextSerializedContext?: SessionRecord["serializedContext"],
+  nextContext?: SessionContextSlice,
 ) {
   const id = deliveryIdOf(taken);
-  let pendingInputs = ended
+  let pendingInputs: readonly PendingDelivery[] = ended
     ? []
     : taken === undefined
       ? latest.pendingInputs
@@ -416,21 +400,20 @@ export function computeCommitTransition(
       ? latest.deliveredIds
       : [...(latest.deliveredIds ?? []), id].slice(-DELIVERED_ID_LIMIT);
   const activeTurn = activeTurnIdOf(projection);
-  const ctxForHooks = nextSerializedContext ?? latest.serializedContext;
-  const hookEnd = !ended && ctxForHooks !== undefined ? pendingSessionEnd(ctxForHooks) : undefined;
-  if (
-    !ended &&
-    hookEnd === undefined &&
-    activeTurn === undefined &&
-    pendingInputs.length === 0 &&
-    ctxForHooks !== undefined
-  ) {
-    const continuation = pendingContinuationDelivery(ctxForHooks, latestTurnIdOf(projection));
+  const authForHooks = nextContext !== undefined ? nextContext.auth : latest.auth;
+  const reactionsForHooks = nextContext !== undefined ? nextContext.reactions : latest.reactions;
+  const hookEnd = !ended ? reactionsForHooks?.sessionEnd : undefined;
+  if (!ended && hookEnd === undefined && activeTurn === undefined && pendingInputs.length === 0) {
+    const latestTurnId = latestTurnIdOf(projection);
+    const continuation =
+      latestTurnId !== undefined && reactionsForHooks?.continuation?.turnId === latestTurnId
+        ? reactionsForHooks.continuation.delivery
+        : undefined;
     if (continuation !== undefined) {
       const key = continuation.idempotencyKey;
       const alreadyDelivered = key !== undefined && (deliveredIds ?? []).includes(key);
       if (!alreadyDelivered) {
-        const nextInput = continuationToStepInput(continuation, ctxForHooks);
+        const nextInput = continuationToStepInput(continuation, authForHooks);
         if (nextInput !== undefined) {
           pendingInputs = [...pendingInputs, nextInput];
         }
@@ -442,7 +425,7 @@ export function computeCommitTransition(
     activeTurn === undefined
       ? pendingInputs.length > 0
       : pendingInputs.some((entry) =>
-          canAdmitDuringActiveTurn(stateForAdmission, entry, undefined, ctxForHooks),
+          canAdmitDuringActiveTurn(stateForAdmission, entry, undefined, authForHooks),
         );
   const cancelRequested: true | undefined =
     !ended &&

@@ -17,6 +17,7 @@ import {
   UploadPolicyKey,
 } from "#context/keys.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
 
 export const AnswerRespondersKey = new ContextKey<
   Readonly<Record<string, SessionAuthContext | null>>
@@ -124,6 +125,7 @@ export interface CoreStepInput {
   readonly checkpoint?: (snapshot: CoreSnapshot) => Promise<void>;
   readonly control?: CoreControl;
   readonly stop?: CoreStop;
+  readonly uploadPolicy?: UploadPolicy;
   readonly now?: () => number;
   readonly maxSteps?: number;
   readonly priority?: "foreground" | "background";
@@ -363,8 +365,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         },
         sessionId: input.session.sessionId,
       } as never);
-      if (effectiveInput?.uploadPolicy !== undefined) {
-        ctx.set(UploadPolicyKey, effectiveInput.uploadPolicy);
+      const effectiveUploadPolicy = input.uploadPolicy ?? effectiveInput?.uploadPolicy;
+      if (effectiveUploadPolicy !== undefined) {
+        ctx.setVirtualContext(UploadPolicyKey, effectiveUploadPolicy);
       }
       if (hasAnswers && effectiveInput?.answers !== undefined) {
         const explicitResponder = effectiveInput.auth;
@@ -707,10 +710,14 @@ async function reactTo(
   }
 }
 
+const STATE_LAYOUT_CONTEXT_KEY = "eve.stateLayout";
+
 function serializeCoreContext(ctx: ContextContainer): Record<string, unknown> {
   const serialized = serializeContext(ctx);
   delete serialized[SESSION_AGENT_CONTEXT_KEY_NAME];
   delete serialized[BUNDLE_CONTEXT_KEY_NAME];
+  delete serialized[STATE_LAYOUT_CONTEXT_KEY];
+  delete serialized[UploadPolicyKey.name];
   return serialized;
 }
 
@@ -721,5 +728,12 @@ async function hydrateCoreContext(
   const rest = { ...serializedContext };
   delete rest[SESSION_AGENT_CONTEXT_KEY_NAME];
   delete rest[BUNDLE_CONTEXT_KEY_NAME];
+  delete rest[UploadPolicyKey.name];
+  if (
+    rest[STATE_LAYOUT_CONTEXT_KEY] === undefined &&
+    Object.keys(rest).some((name) => rest[name] !== undefined && name.startsWith("eve:mount."))
+  ) {
+    rest[STATE_LAYOUT_CONTEXT_KEY] = 1;
+  }
   return await deserializeContext(rest);
 }

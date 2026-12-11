@@ -120,12 +120,15 @@ export function turnInputOnly(input: ResolvedStepInput | undefined): HarnessStep
     context?: HarnessStepInput["context"];
     history?: HarnessStepInput["history"];
     message?: HarnessStepInput["message"];
+    uploadPolicy?: HarnessStepInput["uploadPolicy"];
   } = {};
   if ((input.context?.length ?? 0) > 0) result.context = input.context;
   if ((input.history?.length ?? 0) > 0) result.history = input.history;
   if (input.message !== undefined && input.messageConsumed !== true) result.message = input.message;
   const turnInput = preserveClientContext(result, input);
-  return isEmptyInput(turnInput) ? undefined : turnInput;
+  if (isEmptyInput(turnInput)) return undefined;
+  if (input.uploadPolicy !== undefined) result.uploadPolicy = input.uploadPolicy;
+  return turnInput;
 }
 
 export function withoutTurnInput(input: ResolvedStepInput | undefined): ResolvedStepInput {
@@ -150,6 +153,7 @@ export function compactInput(input: ResolvedStepInput | undefined): ResolvedStep
     messageConsumed?: boolean;
     outputSchema?: HarnessStepInput["outputSchema"];
     deliveries?: HarnessStepInput["deliveries"];
+    uploadPolicy?: HarnessStepInput["uploadPolicy"];
   } = {};
   if ((input.deliveries?.length ?? 0) > 0) result.deliveries = input.deliveries;
   if ((input.context?.length ?? 0) > 0) result.context = input.context;
@@ -158,5 +162,6 @@ export function compactInput(input: ResolvedStepInput | undefined): ResolvedStep
   if (input.message !== undefined) result.message = input.message;
   if (input.messageConsumed === true) result.messageConsumed = true;
   if (input.outputSchema !== undefined) result.outputSchema = input.outputSchema;
+  if (input.uploadPolicy !== undefined) result.uploadPolicy = input.uploadPolicy;
   return preserveClientContext(result, input);
 }

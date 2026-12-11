@@ -59,13 +59,18 @@ import {
   canAdmitDuringActiveTurn,
   createInitialSessionRecord,
   deliveryIdOf,
+  fromPendingDelivery,
   hasAdmittablePendingInput,
   hasTurnPayload,
   HISTORY_CHUNK_SIZE,
   hydrateHarnessSession,
   isSessionDue,
   isSessionLeaseActive,
+  joinSessionContext,
   saveHistoryChunks,
+  splitSessionContext,
+  type PendingDelivery,
+  type SessionAuthRecord,
 } from "#hosts/fenced/session-record.js";
 import {
   absorb,
@@ -170,9 +175,9 @@ export interface WorldActorRuntime extends FencedActorRuntime {
 }
 
 interface LocalSession extends BaseLocalSession<WorldDeliverResult> {
+  auth?: SessionAuthRecord;
   nextLineSeq?: number;
   limits?: WorldDriveLimits;
-  serializedContext?: WorldSessionRecord["serializedContext"];
   state?: WorldSessionRecord["state"];
   readonly inbox: MailboxEntry[];
 }
@@ -423,7 +428,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
 
   async function acquireOrEnqueue(
     sessionId: string,
-    input?: HarnessStepInput,
+    input?: PendingDelivery,
     cancel?: true,
     alreadyPosted = false,
     onlyIfDue = false,
@@ -893,6 +898,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           previous.historyChunkIds,
         );
         const latest = absorb(run.record, local.inbox.splice(0));
+        const nextContext = splitSessionContext(snapshot.serializedContext);
         const { cancelRequested, deliveredIds, leased, pendingInputs } = computeCommitTransition(
           latest,
           run.taken,
@@ -903,9 +909,9 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           local.controls.length,
           false,
           snapshot.session.state,
-          snapshot.serializedContext,
+          nextContext,
         );
-        local.serializedContext = snapshot.serializedContext;
+        local.auth = nextContext.auth;
         local.state = snapshot.session.state;
         if (!leased) await run.writer!.flush();
         const confirmed = run.writer!.confirmed();
@@ -915,6 +921,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         ];
         const next: WorldSessionRecord = {
           ...(latest.agentKey !== undefined && { agentKey: latest.agentKey }),
+          ...(nextContext.auth !== undefined && { auth: nextContext.auth }),
           cancelRequested,
           compaction: snapshot.session.compaction,
           consecutiveCutoffs: sliceEnd ? undefined : latest.consecutiveCutoffs,
@@ -924,6 +931,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           }),
           deliveredIds,
           fence,
+          ...(nextContext.harnessState !== undefined && { harnessState: nextContext.harnessState }),
           hasRunnableWork: !ended && runnable ? true : undefined,
           historyChunkIds,
           historyTail: sealed < history.length ? history.slice(sealed) : undefined,
@@ -932,14 +940,15 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           nextLineSeq: run.nextSeq,
           ownerId: leased ? ownerId : undefined,
           pendingInputs,
+          ...(nextContext.reactions !== undefined && { reactions: nextContext.reactions }),
           ...(latest.rootSessionId !== undefined && { rootSessionId: latest.rootSessionId }),
           schemaVersion: latest.schemaVersion,
-          serializedContext: snapshot.serializedContext,
           sessionId,
           stagedLines: stagedLines.length > 0 ? stagedLines : undefined,
           state: snapshot.session.state,
           turnSteps: ended ? undefined : turnSteps,
           updatedAt: ts,
+          ...(nextContext.userState !== undefined && { userState: nextContext.userState }),
           wakeAt: ended ? undefined : wakeAt,
         };
         const unchanged = staged.length === 0 && sameDurableState(latest, next);
@@ -992,7 +1001,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     stream: SliceStream,
     plan: ActorSlicePlan,
     session: HarnessSession,
-    serializedContext: WorldSessionRecord["serializedContext"],
+    serializedContext: Record<string, unknown> | undefined,
   ): Promise<"cut" | SliceResult> {
     const { local } = run;
     local.slice = new AbortController();
@@ -1011,7 +1020,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       control: plan.control,
       externalUsage: config.externalUsage,
       hostPorts: config.hostPorts,
-      input: run.taken,
+      input: fromPendingDelivery(run.taken),
       maxSteps: maxStepsPerSlice,
       now,
       onEvent: stream.onEvent(() => sliceOpen),
@@ -1147,7 +1156,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       run.nextSeq = opened.allocated;
       let session = await hydrate(handle, run.record);
       assertContinuationDrivers(sessionId, session.state, config.continuations);
-      let { serializedContext } = run.record;
+      let serializedContext = joinSessionContext(run.record);
       let settledTurn: SettledTurn | undefined;
 
       while (true) {
@@ -1164,7 +1173,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         if (slice === "cut") return await scheduler.handOver({ kind: "continue" }, "cutoff");
         const { ended, turn } = await commitSlice(run, stream, plan, slice);
         session = slice.session;
-        serializedContext = run.record.serializedContext;
+        serializedContext = joinSessionContext(run.record);
         settledTurn = turn ?? settledTurn;
         if (!ended && run.record.ownerId !== ownerId && local.inbox.length > 0) {
           run.committing = run.committing.then(async () => {
@@ -1411,12 +1420,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         local.inbox.push({ input: addressed, kind: "input" });
         if (
           hasTurnPayload(addressed) &&
-          canAdmitDuringActiveTurn(
-            local.state,
-            addressed,
-            local.activeTurnAuth,
-            local.serializedContext,
-          )
+          canAdmitDuringActiveTurn(local.state, addressed, local.activeTurnAuth, local.auth)
         ) {
           local.steering?.abort();
         }
