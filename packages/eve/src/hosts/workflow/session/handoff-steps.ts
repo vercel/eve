@@ -1,11 +1,8 @@
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import type { SessionHandoverPayload } from "#execution/session-inbox/inbox.js";
 import { findSessionHookHolder } from "#hosts/workflow/session-inbox/owner.js";
-import { mapWithConcurrency } from "#shared/map-with-concurrency.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { mapConcurrent } from "#shared/map-concurrent.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { deserializeContext, IncompatibleStateLayoutError } from "#context/serialize.js";
 import type { SessionCheckpointMigration } from "#backcompat/checkpoints/checkpoint-migrations.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
@@ -105,6 +102,7 @@ export async function startSuccessorStep(input: SuccessorStartInput): Promise<Su
   );
   return { kind: "started", runId: run.runId };
 }
+startSuccessorStep.maxRetries = 0;
 
 export async function hasRunEndedStep(input: { readonly runId: string }): Promise<boolean> {
   "use step";
@@ -190,8 +188,10 @@ async function holdsEveryAddress(source: {
   readonly runId: string;
   readonly hookTokens: readonly string[];
 }): Promise<boolean> {
-  const holders = await mapWithConcurrency(source.hookTokens, 16, (token) =>
-    findSessionHookHolder(sessionInboxHookToken(token)),
+  const holders = await mapConcurrent(
+    source.hookTokens,
+    (token) => findSessionHookHolder(sessionInboxHookToken(token)),
+    16,
   );
   return holders.every((holder) => holder?.runId === source.runId);
 }

@@ -10,8 +10,8 @@ import {
   requiresExtensionIsolation,
   type DevelopmentExtensionSelection,
 } from "#compiler/development-extensions.js";
-import type { BundledAgentEntry, HostBuildMetadata } from "#compiler/host-metadata.js";
-import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import type { BundledAgentEntry, HostBuildMetadata } from "#shared/host-metadata.js";
+import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import { bundleAuthoredAgentEntryForGeneration } from "#internal/authored-module-loader.js";
 import { importInMemoryEsm, supportsInMemoryEsm } from "#internal/in-memory-esm.js";
 import { runWithInProcessCompile } from "#internal/in-process-compile-scope.js";

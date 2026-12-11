@@ -20,7 +20,7 @@ import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
-import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
+import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
@@ -336,6 +336,45 @@ describe("workflow step authorization", () => {
     ).rejects.toMatchObject({ fatal: true, reason: "token_rejected_after_authorization" });
     expect(complete).toHaveBeenCalledOnce();
   });
+  it("does not exchange a consumed code again when attempt 1 finds a prior completion on the stream even under a new stepId", async () => {
+    const complete = vi.fn(async () => {
+      throw new ConnectionAuthorizationFailedError("devbox", {
+        message: "code already used",
+        retryable: false,
+      });
+    });
+    const getToken = vi.fn(async () => ({ token: "provider-stored-secret" }));
+    const provider: AuthorizationDefinition = {
+      principalType: "user",
+      getToken,
+      completeAuthorization: complete,
+      startAuthorization: async () => ({ challenge: { url: "https://idp.example" } }),
+    };
+    const input: WorkflowStepContext = {
+      ...context(),
+      authorizationResults: [
+        {
+          name: "devbox__inline_auth",
+          attemptId: "auth-1",
+          hookUrl: "https://agent.example/callback",
+          callback: { method: "GET", params: { code: "single-use" } },
+        },
+      ],
+    };
+    durable.attempt = 1;
+    durable.stepId = "step-2";
+    durable.entries.set("eve.authorization.auth-1", [true]);
+
+    await expect(
+      runStep(async (ctx) => (await ctx.getToken(provider)).token, input),
+    ).resolves.toMatchObject({
+      output: "provider-stored-secret",
+      authorized: ["auth-1"],
+    });
+    expect(complete).not.toHaveBeenCalled();
+    expect(getToken).toHaveBeenCalledOnce();
+  });
+
   it("uses the captured requester instead of another ambient user and caches only within a step", async () => {
     const principals: string[] = [];
     const provider: AuthorizationDefinition = {

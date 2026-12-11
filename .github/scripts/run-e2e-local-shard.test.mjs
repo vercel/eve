@@ -176,7 +176,7 @@ test("runShardLegs runs every leg even when one fails, skips evals after prepare
   );
   assert.equal(
     calls.filter((c) => c.cwd === "e2e/fixtures/mixed-fail" && c.args.includes("eval")).length,
-    3,
+    5,
   );
   assert.equal(
     calls.some((c) => c.cwd === "e2e/fixtures/passing" && c.args.includes("eval")),
@@ -237,4 +237,83 @@ test("runShardLegs runs distinct fixture dirs concurrently while serializing leg
   assert.deepEqual(result.failedLegs, []);
   assert.equal(sameDirOverlap, false);
   assert.equal(maxInFlight, 2);
+});
+
+test("parseShardConcurrency defaults to 5 and rejects invalid values", () => {
+  assert.equal(parseShardConcurrency(undefined), 5);
+  assert.equal(parseShardConcurrency(""), 5);
+  assert.equal(parseShardConcurrency("2"), 2);
+  for (const invalid of ["0", "-1", "1.5", "abc"]) {
+    assert.throws(
+      () => parseShardConcurrency(invalid),
+      /EVE_E2E_SHARD_CONCURRENCY must be a positive integer/u,
+    );
+  }
+});
+
+test("runShardLegs runs up to 5 distinct fixture dirs concurrently by default", async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const legs = ["a", "b", "c", "d", "e", "f"].map((name) => ({
+    name,
+    dir: `e2e/fixtures/${name}`,
+    model_name: "mock",
+    model_id: "mock",
+    model_evals: "none",
+    mock_evals: true,
+  }));
+
+  const result = await runShardLegs(legs, {
+    junitDir: "/tmp/junit",
+    log: () => {},
+    runCommand: async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      inFlight -= 1;
+      return { status: 0, output: "ok\n" };
+    },
+  });
+
+  assert.deepEqual(result.failedLegs, []);
+  assert.equal(maxInFlight, 5);
+});
+
+test("runShardLegs retries a failing live-model eval once and never retries mock evals", async () => {
+  const attempts = new Map();
+  const legs = [
+    {
+      name: "live-flake",
+      dir: "e2e/fixtures/live-flake",
+      model_name: "openai-sol",
+      model_id: "openai/gpt-6.1-sol",
+      model_evals: "real-model",
+      mock_evals: false,
+    },
+    {
+      name: "mock-fail",
+      dir: "e2e/fixtures/mock-fail",
+      model_name: "mock",
+      model_id: "mock",
+      model_evals: "none",
+      mock_evals: true,
+    },
+  ];
+
+  const result = await runShardLegs(legs, {
+    junitDir: "/tmp/junit",
+    log: () => {},
+    runCommand: async (_cmd, args, opts) => {
+      if (args.includes("e2e:prepare")) return { status: 0, output: "" };
+      const key = `${opts.cwd}:${opts.env.EVE_E2E_MODEL}`;
+      const count = (attempts.get(key) ?? 0) + 1;
+      attempts.set(key, count);
+      if (opts.env.EVE_E2E_MODEL === "mock") return { status: 1, output: "mock failed\n" };
+      return { status: count === 1 ? 1 : 0, output: `attempt ${count}\n` };
+    },
+  });
+
+  assert.equal(attempts.get("e2e/fixtures/live-flake:openai/gpt-6.1-sol"), 2);
+  assert.equal(attempts.get("e2e/fixtures/mock-fail:mock"), 1);
+  assert.deepEqual(result.failedLegs, ["mock-fail, mock"]);
 });

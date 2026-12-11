@@ -242,7 +242,7 @@ The guard's numbers show how far the stack moved:
 | Node built-ins               |                  6 |      0 (`node=[]`) |
 | Type-only edges to host code |            63 / 63 |              0 / 0 |
 
-The bundle grew by about 42 KB because it now carries the JSON Schema validator, durable subagents, the full session handle, and pure-JavaScript replacements for Node built-ins. The budget is 360 KB minified.
+The bundle grew by about 42 KB because it now carries the JSON Schema validator, durable subagents, the full session handle, and pure-JavaScript replacements for Node built-ins. The budget is 385 KB minified.
 
 <details>
 <summary>How the type-edge and Node built-in counts reached zero</summary>

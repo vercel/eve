@@ -1,7 +1,9 @@
+import { resolveHostProductionOrigin } from "#framework/eve-server.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { joinEveRoutePath, normalizePublicEveRoutePath } from "#shared/eve-route-path.js";
 
-import { resolveProductionOrigin } from "./production-origin.js";
+const EVE_SVELTEKIT_PRODUCTION_ORIGIN_ENV = "EVE_SVELTEKIT_PRODUCTION_ORIGIN";
+const EVE_SVELTEKIT_PRODUCTION_PORT_ENV = "EVE_SVELTEKIT_PRODUCTION_PORT";
 
 /**
  * Subset of a SvelteKit `RequestEvent` the eve hook reads. Kept structural so
@@ -52,7 +54,14 @@ function resolveTarget(pathname: string, options: EveSvelteKitHandleOptions): UR
     return undefined;
   }
   if (matchesPrefix(normalizePublicEveRoutePath(pathname), EVE_ROUTE_PREFIX)) {
-    return new URL(pathname, options.origin ?? resolveProductionOrigin());
+    return new URL(
+      pathname,
+      options.origin ??
+        resolveHostProductionOrigin({
+          originEnv: EVE_SVELTEKIT_PRODUCTION_ORIGIN_ENV,
+          portEnv: EVE_SVELTEKIT_PRODUCTION_PORT_ENV,
+        }).origin,
+    );
   }
   return undefined;
 }

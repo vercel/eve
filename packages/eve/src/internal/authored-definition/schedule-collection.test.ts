@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
-import { scheduleCollectionTools } from "#context/schedule-collection-tools.js";
+import { scheduleCollectionTools } from "#schedules/tools/collection.js";
 import { normalizeScheduleCollectionDefinition } from "#internal/authored-definition/schedule-collection.js";
 import { callableJsonSchema } from "#testing/callable-schema.js";
 import { defineDynamicSchedules } from "#schedules/subscription.js";

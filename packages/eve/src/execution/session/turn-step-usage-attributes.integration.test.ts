@@ -11,7 +11,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
-import type { EveAttributeValue } from "#runtime/attributes/normalize.js";
+import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import { defineTool } from "#tools/definition.js";
 
 const routes = [POST("/messages", async () => new Response(null, { status: 204 }))];

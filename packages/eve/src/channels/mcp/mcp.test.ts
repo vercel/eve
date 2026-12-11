@@ -11,7 +11,7 @@ import {
   attachRouteChannelName,
   attachRouteSessionCreator,
   attachSkillFileSource,
-} from "#internal/nitro/routes/channel-route-context.js";
+} from "#channel/route-context.js";
 import { MCP_PROTOCOL_VERSION } from "#channels/mcp/streamable-http-server.js";
 import { ForbiddenError, none, oauthResource, withAuthChallenges } from "#channels/auth.js";
 import { mcpChannel, type McpChannelConfig } from "#channels/mcp/index.js";

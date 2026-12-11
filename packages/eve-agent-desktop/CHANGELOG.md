@@ -1,5 +1,13 @@
 # @eve/agent-desktop
 
+## 0.3.0
+
+Released 2026-12-10 · [Compare with 0.2.1](https://github.com/vercel/eve/compare/%40eve%2Fagent-desktop%400.2.1...%40eve%2Fagent-desktop%400.3.0)
+
+### Dependencies
+
+- Updated eve to 1.11.0.
+
 ## 0.2.1
 
 Released 2026-11-18 · [Compare with 0.2.0](https://github.com/vercel/eve/compare/%40eve%2Fagent-desktop%400.2.0...%40eve%2Fagent-desktop%400.2.1)

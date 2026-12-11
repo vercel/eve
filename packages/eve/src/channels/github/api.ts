@@ -6,6 +6,7 @@ import {
   type GitHubChannelCredentials,
 } from "#channels/github/auth.js";
 import { isObject } from "#shared/guards.js";
+import { parseResponseBody } from "#channel/http.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 
 /** JSON object accepted by GitHub helper calls. */
@@ -447,16 +448,6 @@ function readDefaultBranch(raw: unknown): string | undefined {
   const ref = isObject(raw) ? raw : {};
   const repo = isObject(ref.repo) ? ref.repo : {};
   return typeof repo.default_branch === "string" ? repo.default_branch : undefined;
-}
-
-async function parseResponseBody(response: Response): Promise<unknown> {
-  const text = await response.text();
-  if (!text) return null;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return text;
-  }
 }
 
 function encodePath(segment: string): string {

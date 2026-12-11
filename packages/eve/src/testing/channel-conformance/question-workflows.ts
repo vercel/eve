@@ -1,5 +1,8 @@
 import type { ToolAnswer, WorkflowToolContext } from "#public/tools/index.js";
-import { ensureTestWorkflowId, stampedWorkflowBody } from "#testing/stamped-workflow-body.js";
+import {
+  ensureTestWorkflowId,
+  stampedWorkflowBody,
+} from "#testing/workflow-fixtures/stamped-workflow-body.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
 
 export const DAY_PROMPT = "Which day works for the review?";

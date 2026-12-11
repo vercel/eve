@@ -1,4 +1,4 @@
-import { activeInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
+import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 import { getStepMetadata } from "#compiled/@workflow/core/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import {
@@ -11,7 +11,7 @@ import {
 } from "#context/keys.js";
 import { runInWorkflowStep } from "#context/workflow-step.js";
 import type { SessionContext } from "#context/session-context.js";
-import { ensureSandboxAccess, type EnsuredSandboxAccess } from "#sandbox/runtime/ensure.js";
+import { ensureSandboxAccess, type EnsuredSandboxAccess } from "#runtime/sandbox/ensure.js";
 import { createLogger, logError } from "#context/logging.js";
 import { ownerReference } from "#execution/agent-sessions/owner.js";
 import { resolveSessionAgent } from "#runtime/sessions/runtime-context-keys.js";
@@ -72,6 +72,11 @@ export function withWorkflowStepAuthorization(execute: (...args: never[]) => unk
         ...base,
         agent: () => unavailableInStep("ctx.agent()", "Call ctx.agent() in the workflow body."),
         ask: () => unavailableInStep("ctx.ask()", "Call ctx.ask() in the workflow body."),
+        emitData: () =>
+          unavailableInStep(
+            "ctx.emitData()",
+            "Call sessions.emitData(ctx.session.id, ...) instead.",
+          ),
         getSandbox: (async (environment?: SandboxEnvironmentIdentity) => {
           const access = await sandbox.open();
           if (environment !== undefined && access.environment?.provider !== environment.provider) {

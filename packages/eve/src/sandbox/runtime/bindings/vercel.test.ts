@@ -1,9 +1,18 @@
-import { runInternalCommand, spawnBoundedCommand } from "#sandbox/runtime/internal-shell.js";
+import { cacheRefBytes, readCachedRefBytes } from "#attachments/sandbox-ref-cache.js";
+import { createConnectionSession } from "#sandbox/runtime/session.js";
+import { executeWriteFileOnSandbox } from "#sandbox/runtime/write-file.js";
+import { bindSandboxAbortSignal } from "#sandbox/runtime/abort-bound-session.js";
+import {
+  runInternalCommand,
+  spawnBoundedCommand,
+  writeCanonicalFiles,
+  writeCanonicalTextFile,
+} from "#sandbox/runtime/internal-shell.js";
 import {
   sandboxConnectionDisposal,
   sandboxConnectionPooling,
 } from "#sandbox/runtime/connection-disposal.js";
-import { ensureSandboxAccess } from "#sandbox/runtime/ensure.js";
+import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { Readable } from "node:stream";
@@ -21,7 +30,7 @@ import {
   type VercelSandboxPreparedArtifact,
   type VercelSandboxSessionState,
 } from "#sandbox/runtime/bindings/vercel.js";
-import { createSandboxEnvironmentHarness } from "#testing/sandbox-provider-harness.js";
+import { createSandboxEnvironmentHarness } from "#testing/sandbox/sandbox-provider-harness.js";
 import { RetryableError } from "#public/workflow/index.js";
 import { defineSandboxProvider } from "#public/sandbox/provider.js";
 import type { VercelSandboxSession } from "#public/sandbox/vercel.js";
@@ -638,6 +647,181 @@ describe("createVercelSandbox", () => {
       ],
       { signal: undefined },
     );
+  });
+
+  it("skips realpath when writing already-canonical paths via writeCanonicalTextFile and writeCanonicalFiles", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    vi.mocked(sessionSandbox.runCommand).mockClear();
+
+    const controller = new AbortController();
+    const bound = bindSandboxAbortSignal(handle.sandbox, controller.signal);
+
+    await writeCanonicalTextFile(bound, {
+      content: "hello\n",
+      path: "/workspace/src/app.ts",
+    });
+
+    expect(sessionSandbox.runCommand).not.toHaveBeenCalled();
+    expect(sessionSandbox.writeFiles).toHaveBeenLastCalledWith(
+      [{ content: Buffer.from("hello\n"), path: "/workspace/src/app.ts" }],
+      { signal: expect.any(AbortSignal) },
+    );
+
+    await writeCanonicalTextFile(bound, {
+      content: "café",
+      encoding: "latin1",
+      path: "/workspace/src/latin1.txt",
+    });
+
+    expect(sessionSandbox.runCommand).not.toHaveBeenCalled();
+    expect(sessionSandbox.writeFiles).toHaveBeenLastCalledWith(
+      [{ content: Buffer.from("café", "latin1"), path: "/workspace/src/latin1.txt" }],
+      { signal: expect.any(AbortSignal) },
+    );
+
+    await writeCanonicalFiles(bound, {
+      files: [{ content: Buffer.from("fallback"), path: "/workspace/../etc/escape" }],
+    });
+
+    expect(sessionSandbox.runCommand).toHaveBeenCalledOnce();
+    expect(sessionSandbox.runCommand).toHaveBeenCalledWith({
+      args: ["-m", "-z", "--", "/etc/escape"],
+      cmd: "realpath",
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it("folds write_file existence and realpath checks into one probe on Vercel sandboxes", async () => {
+    const { handle, sessionSandbox } = await createTestVercelSession();
+    vi.mocked(sessionSandbox.runCommand).mockClear();
+
+    vi.mocked(sessionSandbox.runCommand).mockResolvedValueOnce({
+      ...createMockCommandResult(),
+      stdout: vi.fn().mockResolvedValue("1\0/workspace/repository/agent/instructions.md\0"),
+    });
+    const written = await executeWriteFileOnSandbox(handle.sandbox, {
+      content: "hello\n",
+      filePath: "/source/instructions.md",
+    });
+
+    expect(written).toEqual({ existed: true, path: "/source/instructions.md" });
+    expect(sessionSandbox.runCommand).toHaveBeenCalledOnce();
+    expect(sessionSandbox.writeFiles).toHaveBeenLastCalledWith(
+      [
+        {
+          content: Buffer.from("hello\n"),
+          path: "/workspace/repository/agent/instructions.md",
+        },
+      ],
+      { signal: undefined },
+    );
+
+    vi.mocked(sessionSandbox.runCommand).mockClear();
+    vi.mocked(sessionSandbox.runCommand).mockResolvedValueOnce({
+      ...createMockCommandResult(),
+      stdout: vi.fn().mockResolvedValue("0\0"),
+    });
+    const fallback = await executeWriteFileOnSandbox(handle.sandbox, {
+      content: "new\n",
+      filePath: "new.txt",
+    });
+
+    expect(fallback).toEqual({ existed: false, path: "/workspace/new.txt" });
+    expect(sessionSandbox.runCommand).toHaveBeenCalledTimes(2);
+    expect(sessionSandbox.runCommand).toHaveBeenLastCalledWith({
+      args: ["-m", "-z", "--", "/workspace/new.txt"],
+      cmd: "realpath",
+      signal: undefined,
+    });
+  });
+
+  it("evicts cached refs for both the symlink path and the canonical path on write_file", async () => {
+    const scope = "canonical-symlink-eviction-scope";
+    const symlinkRef = {
+      mediaType: "text/plain",
+      path: "/source/instructions.md",
+      size: 5,
+    };
+    const canonicalRef = {
+      mediaType: "text/plain",
+      path: "/workspace/repository/agent/instructions.md",
+      size: 5,
+    };
+    cacheRefBytes(scope, undefined, symlinkRef, Buffer.from("stale"));
+    cacheRefBytes(scope, undefined, canonicalRef, Buffer.from("stale"));
+
+    const connection = {
+      readFile: vi.fn().mockResolvedValue(null),
+      removePath: vi.fn().mockResolvedValue(undefined),
+      spawn: vi.fn(),
+      stop: vi.fn().mockResolvedValue(undefined),
+      writeFiles: vi.fn().mockResolvedValue(undefined),
+    };
+    const { withConnectionFastPaths } = await import("#sandbox/runtime/internal-shell.js");
+    const writeCanonical = vi.fn().mockResolvedValue(undefined);
+    withConnectionFastPaths(connection, {
+      runFast: vi.fn().mockResolvedValue({
+        exitCode: 0,
+        stderr: "",
+        stdout: "1\0/workspace/repository/agent/instructions.md\0",
+      }),
+      writeCanonicalFiles: writeCanonical,
+    });
+    const session = createConnectionSession(connection, scope);
+
+    await executeWriteFileOnSandbox(session, {
+      content: "fresh",
+      filePath: "/source/instructions.md",
+    });
+
+    expect(writeCanonical).toHaveBeenCalledOnce();
+    expect(readCachedRefBytes(scope, undefined, symlinkRef)).toBeUndefined();
+    expect(readCachedRefBytes(scope, undefined, canonicalRef)).toBeUndefined();
+  });
+
+  it("keeps plain test -e probe, requested-path write, and alias cache eviction without a canonical writer", async () => {
+    const scope = "sbx_plain_fallback";
+    const requestedRef = {
+      kind: "sandbox" as const,
+      mediaType: "text/markdown",
+      path: "/source/new.md",
+      size: 1,
+    };
+    cacheRefBytes(scope, undefined, requestedRef, new Uint8Array([1]));
+
+    const runFast = vi.fn().mockResolvedValue({
+      exitCode: 1,
+      stderr: "",
+      stdout: "",
+    });
+    const writeFiles = vi.fn().mockResolvedValue(undefined);
+    const connection = {
+      delete: vi.fn().mockResolvedValue(undefined),
+      readFile: vi.fn().mockResolvedValue(null),
+      removePath: vi.fn().mockResolvedValue(undefined),
+      spawn: vi.fn(),
+      stop: vi.fn().mockResolvedValue(undefined),
+      writeFiles,
+    };
+    const { withConnectionFastPaths } = await import("#sandbox/runtime/internal-shell.js");
+    withConnectionFastPaths(connection, { runFast });
+    const session = createConnectionSession(connection, scope);
+
+    const result = await executeWriteFileOnSandbox(session, {
+      content: "fresh",
+      filePath: "/source/new.md",
+    });
+
+    expect(result).toEqual({ existed: false, path: "/source/new.md" });
+    expect(runFast).toHaveBeenCalledWith(
+      expect.objectContaining({ command: "test -e '/source/new.md'" }),
+    );
+    expect(writeFiles).toHaveBeenCalledWith(
+      expect.objectContaining({
+        files: [{ content: Buffer.from("fresh", "utf-8"), path: "/source/new.md" }],
+      }),
+    );
+    expect(readCachedRefBytes(scope, undefined, requestedRef)).toBeUndefined();
   });
 
   it("splits the realpath arguments of a large batch across calls and still uploads once", async () => {
@@ -2808,6 +2992,88 @@ describe("createVercelSandbox", () => {
         expect(error).not.toBeInstanceOf(RetryableError);
         expect((error as Error).cause).toBe(failure);
       }
+    });
+
+    it("retries short Vercel vCPU ramp 429 hints inline and succeeds when capacity frees up", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-04-20T12:00:00.000Z"));
+      const sandbox = createMockSandbox({ name: "session-key" });
+      const vcpuRampError = Object.assign(
+        new Error(
+          "Status code 429 is not ok: Sandbox vCPU allocation limit exceeded; Requested: 2 vCPUs; Available now: 1 vCPU; Retry: wait about 1 second before retrying this same request",
+        ),
+        { response: new Response(null, { status: 429 }) },
+      );
+      const create = vi.fn().mockRejectedValueOnce(vcpuRampError).mockResolvedValueOnce(sandbox);
+      const get = vi.fn().mockResolvedValue(null);
+      const provider = providerWith({ create, get });
+
+      const pending = provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        prepared: { snapshotId: "prepared-snapshot" },
+        sandboxName: "session-key",
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(pending).resolves.toBeDefined();
+      expect(create).toHaveBeenCalledTimes(2);
+    });
+
+    it("escalates short 429 hints to RetryableError once inline retries are exhausted", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-04-20T12:00:00.000Z"));
+      const vcpuRampError = Object.assign(
+        new Error(
+          "Status code 429 is not ok: Sandbox vCPU allocation limit exceeded; Retry: wait about 1 second before retrying this same request",
+        ),
+        { response: new Response(null, { status: 429 }) },
+      );
+      const create = vi.fn().mockRejectedValue(vcpuRampError);
+      const get = vi.fn().mockResolvedValue(null);
+      const provider = providerWith({ create, get });
+
+      const caughtPromise = provider
+        .openSession({
+          appRoot: "/tmp/test-app-root",
+          prepared: { snapshotId: "prepared-snapshot" },
+          sandboxName: "session-key",
+        })
+        .catch((caught: unknown) => caught);
+      await vi.advanceTimersByTimeAsync(20_000);
+      const error = await caughtPromise;
+
+      expect(create).toHaveBeenCalledTimes(4);
+      expect(error).toBeInstanceOf(RetryableError);
+      expect((error as RetryableError).retryAfter).toBeInstanceOf(Date);
+    });
+
+    it("aborts inline 429 retry immediately when the caller signal aborts", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-04-20T12:00:00.000Z"));
+      const vcpuRampError = Object.assign(
+        new Error(
+          "Status code 429 is not ok: Sandbox vCPU allocation limit exceeded; Retry: wait about 2 seconds before retrying this same request",
+        ),
+        { response: new Response(null, { status: 429 }) },
+      );
+      const get = vi.fn().mockRejectedValue(vcpuRampError);
+      const provider = providerWith({ get });
+      const controller = new AbortController();
+
+      const caughtPromise = provider
+        .idleSession({
+          appRoot: "/tmp/test-app-root",
+          sandboxName: "session-key",
+          signal: controller.signal,
+          state: { sandboxName: "session-key", version: 3 },
+        })
+        .catch((caught: unknown) => caught);
+      await vi.advanceTimersByTimeAsync(100);
+      controller.abort(new Error("caller cancelled"));
+      const error = await caughtPromise;
+
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe("caller cancelled");
     });
   });
 });

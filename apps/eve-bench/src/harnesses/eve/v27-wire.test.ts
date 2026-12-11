@@ -324,6 +324,7 @@ test("compaction metrics sum the first 5 turn-owned steps after each completed c
       cachedTokens: 10 + 20 + 30 + 40 + 50 + 100 + 200,
     },
     overflowErrors: 0,
+    malformedEvents: 0,
   });
 });
 
@@ -347,6 +348,7 @@ test("a window stops at the next compaction, and only completed steps with usage
     latencyMs: [],
     postCompaction: { steps: 2, inputTokens: 30, cachedTokens: 3 },
     overflowErrors: 0,
+    malformedEvents: 0,
   });
 });
 
@@ -364,6 +366,7 @@ test("failed compactions are counted apart and open no window", () => {
     latencyMs: [],
     postCompaction: { steps: 0, inputTokens: 0, cachedTokens: 0 },
     overflowErrors: 0,
+    malformedEvents: 0,
   });
 });
 
@@ -496,14 +499,33 @@ test("compaction metrics are zero without a compaction and absent without a sess
     latencyMs: [],
     postCompaction: { steps: 0, inputTokens: 0, cachedTokens: 0 },
     overflowErrors: 0,
+    malformedEvents: 0,
   });
   strictEqual(v27Compaction([]), undefined);
-  strictEqual(
-    v27Compaction([sessionStart, { type: "context.started", data: { kind: "compaction" } }]),
-    undefined,
-  );
-  strictEqual(
-    v27Compaction([sessionStart, { type: "model.requested", data: { owner: { turnId: "t0" } } }]),
-    undefined,
-  );
+});
+
+test("a malformed event is skipped and counted while the valid events still produce counters", () => {
+  const events = [
+    sessionStart,
+    { type: "context.started", data: { kind: "compaction" } },
+    { type: "context.settled", data: { outcome: "completed" } },
+    { type: "model.requested", data: { owner: { turnId: "t0" } } },
+    { type: "model.started", data: {} },
+    { type: "model.settled", data: { outcome: "completed" } },
+    {
+      type: "usage.recorded",
+      data: {
+        kind: "model",
+        owner: { runId: "bad" },
+        usage: { inputTokens: -1, cacheReadTokens: 0 },
+      },
+    },
+    compactionStart("c0", 100, 1),
+    compactionSettle("c0", "completed", 3),
+  ];
+  const metrics = v27Compaction(events);
+  strictEqual(metrics?.count, 1);
+  deepStrictEqual(metrics?.triggerTokens, [100]);
+  deepStrictEqual(metrics?.latencyMs, [2000]);
+  strictEqual(metrics?.malformedEvents, 6);
 });

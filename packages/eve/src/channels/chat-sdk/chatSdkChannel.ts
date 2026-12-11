@@ -20,8 +20,8 @@ import {
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
-import { EveAttachmentError } from "#internal/attachments/errors.js";
-import { assertWithinLimit } from "#internal/attachments/limited-read.js";
+import { EveAttachmentError } from "#attachments/errors.js";
+import { assertWithinLimit } from "#attachments/limited-read.js";
 import { createLogger } from "#context/logging.js";
 import type { RequestSettlement } from "#channel/interaction-prompts.js";
 import type { FetchFileResult } from "#shared/channel-definition.js";
@@ -39,7 +39,7 @@ import { Chat, Message, ThreadImpl } from "#compiled/chat/index.js";
 import { chatSdkSignIns } from "#channels/chat-sdk/authorization.js";
 import { requestSettlementOf } from "#channel/interaction-prompts.js";
 import { settleSignIn, showSignIn } from "#channel/sign-in.js";
-import { parseChatSdkFileRef } from "#internal/attachments/chat-sdk-file-ref.js";
+import { parseChatSdkFileRef } from "#attachments/chat-sdk-file-ref.js";
 import {
   decodeInputAction,
   renderInteractions,
@@ -49,7 +49,7 @@ import {
   reportUndeliveredReply,
   type UndeliveredReplyState,
   withUndeliveredReplyNote,
-} from "#channels/undelivered-reply.js";
+} from "#channel/undelivered-reply.js";
 import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
 import { isNotImplemented } from "#channels/chat-sdk/notImplemented.js";
 import {

@@ -1,6 +1,6 @@
 import { stringifyEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import { resolvePackageSourceFilePath } from "#internal/application/package.js";
-import type { GeneratedCompiledArtifactsFiles } from "#internal/application/compiled-artifacts.js";
+import type { GeneratedCompiledArtifactsFiles } from "#internal/nitro/host/compiled-artifacts.js";
 
 export const EVE_RUNTIME_PLUGIN_ID = "#eve/runtime";
 

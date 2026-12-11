@@ -127,15 +127,24 @@ function parseOverhead(value: unknown): OverheadMetrics | undefined {
 
 const MAX_COMPACTION_ENTRIES = 10_000;
 
-/** All fields are required: a partly valid object would mislead a comparison, so it is dropped whole. */
+/** All fields but `malformedEvents` are required: a partly valid object would mislead a comparison, so it is dropped whole. */
 function parseCompaction(value: unknown): CompactionMetrics | undefined {
   if (!isRecord(value) || !isRecord(value.postCompaction)) return undefined;
-  const { count, failed, triggerTokens, latencyMs, postCompaction, overflowErrors } = value;
+  const {
+    count,
+    failed,
+    triggerTokens,
+    latencyMs,
+    postCompaction,
+    overflowErrors,
+    malformedEvents,
+  } = value;
   const { steps, inputTokens, cachedTokens } = postCompaction;
   if (
     !isInteger(count) ||
     !isInteger(failed) ||
     !isInteger(overflowErrors) ||
+    (malformedEvents !== undefined && !isInteger(malformedEvents)) ||
     !isInteger(steps) ||
     !isInteger(inputTokens) ||
     !isInteger(cachedTokens) ||
@@ -155,6 +164,7 @@ function parseCompaction(value: unknown): CompactionMetrics | undefined {
     latencyMs: [...latencyMs],
     postCompaction: { steps, inputTokens, cachedTokens },
     overflowErrors,
+    ...(malformedEvents === undefined ? {} : { malformedEvents }),
   };
 }
 

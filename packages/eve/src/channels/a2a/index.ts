@@ -16,7 +16,7 @@ import {
   validateHttpEndpointRequest,
   validateHttpMetadataRequest,
 } from "#internal/http/request-guards.js";
-import { readRouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
+import { readRouteSessionCreator } from "#channel/route-context.js";
 import { routeAuth, type AuthFn } from "#channels/auth.js";
 import {
   mergeUploadPolicy,

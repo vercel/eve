@@ -4,7 +4,7 @@ import { sandboxOf } from "#context/build-callback-context.js";
 import type { AlsContext, ContextContainer } from "#context/container.js";
 import { ContextKey, type ContextReader } from "#context/key.js";
 import { HistoryStateKey, SessionIdKey } from "#context/keys.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import type { CatalogSkill } from "#execution/catalog/skills.js";
 import type { WrittenEvent } from "#execution/publish-session-events.js";
@@ -37,9 +37,9 @@ import {
   type ToolEntry,
   type ToolTable,
 } from "./harness/stack.js";
-import { bindOpeningCancel, settleHookCommands } from "./hooks.js";
-import { staticUserInstructions } from "./instructions.js";
-import { reportEffectFailure } from "./intents.js";
+import { bindOpeningCancel, settleHookCommands } from "#compiler/stack/hooks.js";
+import { staticUserInstructions } from "#compiler/stack/instructions.js";
+import { reportEffectFailure } from "#compiler/stack/intents.js";
 import { digestOf, MEMOS_CAP, memoBytes } from "./memo-version.js";
 import { openMemos } from "./memos.js";
 

@@ -1,4 +1,4 @@
-import type { ContinuationDriver } from "#execution/continuation-driver.js";
+import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { codeModeContinuationDriver } from "#execution/code-mode/continuation-driver.js";
 import { workflowToolContinuationDriver } from "#hosts/workflow/tools/continuation-driver.js";
 

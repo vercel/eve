@@ -9,7 +9,7 @@ import type {
   AgentToolSpec,
 } from "#compiler/agent-graph/spec.js";
 import { buildAgentGraph } from "#compiler/build-agent-graph.js";
-import type { HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { AgentDefinition } from "#definitions/authoring/agent.js";

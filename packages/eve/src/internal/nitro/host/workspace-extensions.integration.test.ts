@@ -9,7 +9,7 @@ import {
   EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
   EXTENSION_COMPATIBILITY_MANIFEST_KIND,
   writeExtensionCompatibilityManifest,
-} from "#compiler/extension-compatibility.js";
+} from "#shared/extension-compatibility.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { resolveExtensionBuildLockPath } from "#internal/nitro/host/extension-build-lock.js";
 

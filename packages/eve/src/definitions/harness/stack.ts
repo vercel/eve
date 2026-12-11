@@ -25,7 +25,7 @@ import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { digestOf } from "#definitions/memo-version.js";
 import type {

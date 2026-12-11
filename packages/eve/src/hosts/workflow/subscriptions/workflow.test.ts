@@ -103,6 +103,11 @@ const world = vi.hoisted(() => {
     forward: vi.fn(async (_input: unknown) => {}),
     fanOut: vi.fn(async (_input: unknown): Promise<string[]> => []),
     retireOwners: vi.fn(async (_input: unknown) => {}),
+    index: vi.fn(async (_token: string) => {}),
+    heldAtUnindex: [] as boolean[],
+    unindex: vi.fn(async (token: string) => {
+      world.heldAtUnindex.push(owners.has(token));
+    }),
   };
 });
 
@@ -119,6 +124,8 @@ vi.mock("#hosts/workflow/subscriptions/steps.js", () => ({
   dispatchSubscriptionStep: world.dispatch,
   fanOutEventStep: world.fanOut,
   forwardJoinStep: world.forward,
+  indexKeyStep: world.index,
+  unindexKeyStep: world.unindex,
   joinKeyStep: async (input: unknown) => {
     world.calls.push("join");
     await world.join(input);
@@ -182,6 +189,7 @@ beforeEach(() => {
   world.owners.clear();
   world.hooks.length = 0;
   world.calls.length = 0;
+  world.heldAtUnindex.length = 0;
   world.sleeps.length = 0;
   world.backoffs.length = 0;
   world.publishedOwners.length = 0;
@@ -198,6 +206,8 @@ beforeEach(() => {
     world.forward,
     world.fanOut,
     world.retireOwners,
+    world.index,
+    world.unindex,
   ])
     fn.mockClear();
   world.close.mockReset().mockResolvedValue("done");
@@ -511,6 +521,49 @@ it("acknowledges its first subscription and fans each event out to every member"
   world.resume(keyToken, { kind: "leave", bindingId: "a" });
   world.resume(keyToken, { kind: "leave", bindingId: "b" });
   await run;
+});
+
+it("indexes its key before acknowledging the first join, and drops it while the hook is still held when the last member leaves", async () => {
+  const run = keyRun("a", "ack-a");
+  await watching(keyToken);
+  await vi.waitFor(() => expect(world.acknowledge).toHaveBeenCalledWith("ack-a"));
+  expect(world.index).toHaveBeenCalledExactlyOnceWith(keyToken);
+  expect(world.index.mock.invocationCallOrder[0]).toBeLessThan(
+    world.acknowledge.mock.invocationCallOrder[0]!,
+  );
+  expect(world.unindex).not.toHaveBeenCalled();
+
+  world.resume(keyToken, { kind: "leave", bindingId: "a" });
+  await run;
+  expect(world.unindex).toHaveBeenCalledExactlyOnceWith(keyToken);
+  expect(world.heldAtUnindex).toEqual([true]);
+  expect(world.owners.has(keyToken)).toBe(false);
+});
+
+it("drops its key from the index when it fails while holding it", async () => {
+  world.fanOut.mockRejectedValueOnce(new Error("fan-out broke"));
+  const run = keyRun("a", "ack-a");
+  const failed = expect(run).rejects.toThrow("fan-out broke");
+  await watching(keyToken);
+  await vi.waitFor(() => expect(world.acknowledge).toHaveBeenCalledWith("ack-a"));
+
+  world.resume(keyToken, { kind: "emit", event: event("e1") });
+  await failed;
+
+  expect(world.unindex).toHaveBeenCalledExactlyOnceWith(keyToken);
+});
+
+it("does not index the key of a join it forwards to the run that holds it", async () => {
+  const first = keyRun("a", "ack-a");
+  await watching(keyToken);
+  await vi.waitFor(() => expect(world.acknowledge).toHaveBeenCalledWith("ack-a"));
+  world.index.mockClear();
+
+  await keyRun("b", "ack-b");
+  expect(world.index).not.toHaveBeenCalled();
+
+  world.resume(keyToken, { kind: "leave", bindingId: "a" });
+  await first;
 });
 
 it("sends later events to a member that joined after the first", async () => {

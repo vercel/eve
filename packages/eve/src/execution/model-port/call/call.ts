@@ -7,7 +7,7 @@ import {
   EmptyModelResponseError,
 } from "#execution/model-port/call/errors.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
-import type { StepRuntime } from "#execution/step-session.js";
+import type { StepRuntime } from "#execution/core/step-session.js";
 import { isInvalidToolCall } from "#execution/tool-port/tool-call-input-errors.js";
 import { createRuntimeToolResultFromMessagePart } from "#harness/action-result-helpers.js";
 import { toJsonValue } from "#harness/call-facts.js";

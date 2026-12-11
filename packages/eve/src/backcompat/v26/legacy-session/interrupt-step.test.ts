@@ -3,7 +3,7 @@ import { EntityConflictError } from "#compiled/@workflow/errors/index.js";
 import { interruptLegacySessionStep } from "./interrupt-step.js";
 import { importConversation } from "./snapshot.js";
 import type { PreparedLegacySession } from "./prepare-step.js";
-import { isInboxToolResultFromRecordedWorkflowToolRun } from "#execution/tools/workflow/runs.js";
+import { isInboxToolResultFromRecordedWorkflowToolRun } from "#execution/core/workflow-tool-runs.js";
 const mocks = vi.hoisted(() => ({ cancel: vi.fn(), children: vi.fn(), settle: vi.fn() }));
 vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   cancelRun: mocks.cancel,

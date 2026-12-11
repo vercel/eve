@@ -15,7 +15,7 @@ import {
   runVercelCaptureStdout,
   type VercelCaptureResult,
 } from "#setup/primitives/run-vercel.js";
-import type { VercelProjectReference } from "#setup/project-resolution.js";
+import type { VercelProjectLink } from "#internal/vercel/project-link.js";
 
 import { renderLocalSelfModificationExtension } from "./scaffold.js";
 
@@ -54,10 +54,10 @@ export interface DetectedGitRepository {
   readonly remoteKind: "github" | "missing" | "other";
 }
 export interface SelfModificationSetupOperations {
-  attachConnector(connector: string, project: VercelProjectReference): Promise<void>;
+  attachConnector(connector: string, project: VercelProjectLink): Promise<void>;
   detectChannelNames(): Promise<readonly string[]>;
   detectGitRepository(): Promise<DetectedGitRepository>;
-  findOrCreateConnector(name: string, project: VercelProjectReference): Promise<string>;
+  findOrCreateConnector(name: string, project: VercelProjectLink): Promise<string>;
   readConfig(): Promise<string | undefined>;
   readLocalConfig(): Promise<string | undefined>;
   writeConfig(source: string): Promise<void>;
@@ -304,7 +304,7 @@ function parseConnectorListPage(
 
 async function listGitHubConnectors(
   appRoot: string,
-  project: VercelProjectReference,
+  project: VercelProjectLink,
   capture: typeof captureVercel,
 ): Promise<{ type: string; uid: string }[]> {
   const connectors: { type: string; uid: string }[] = [];

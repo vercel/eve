@@ -1,4 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "ignoreCommand": "node ../../scripts/docs-deploy-ignore.mjs",
   "buildCommand": "tmp=\"$(mktemp -d)\" && pnpm --filter ../../packages/eve pack --pack-destination \"$tmp\" && mkdir -p public && cp \"$tmp\"/eve-*.tgz public/eve.tgz && pnpm --filter @eve/recall build && pnpm build"
 }

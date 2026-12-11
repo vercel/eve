@@ -1,0 +1,9 @@
+{
+  "id": "38-docker-sandbox-network-policy-guard",
+  "invariant": "DockerSandbox rejects unsupported domain allow-list network policies before starting a container.",
+  "file": "packages/eve/src/sandbox/runtime/bindings/docker.ts",
+  "find": "      if (openOptions?.networkPolicy !== undefined) {\n        assertDockerNetworkPolicy(openOptions.networkPolicy);\n      }",
+  "replace": "      if (false && openOptions?.networkPolicy !== undefined) {\n        assertDockerNetworkPolicy(openOptions.networkPolicy);\n      }",
+  "test": "src/sandbox/runtime/bindings/docker.test.ts",
+  "filter": "rejects a domain allow-list at open before creating a container"
+}

@@ -7,7 +7,7 @@ import {
   type ChannelResolveSession,
 } from "#channel/channel-operations.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import type { SlackChannelState } from "#channels/slack/slackChannel.js";
+import type { SlackChannelState } from "#channels/slack/types.js";
 
 /** Options for a message send already bound to one Slack thread. */
 export type SlackSendOptions = BoundChannelSendOptions<SlackChannelState>;

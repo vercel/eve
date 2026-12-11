@@ -80,7 +80,7 @@ function createWorkflowMetadataTransformPlugin() {
     name: "eve:workflow-metadata-transform",
     async transform(code, id) {
       if (!code.includes("use workflow")) return null;
-      transformPromise ??= import("../src/hosts/workflow/bundle/workflow-builders.ts").then(
+      transformPromise ??= import("../src/internal/workflow-build/workflow-builders.ts").then(
         (mod) => mod.applyWorkflowTransform,
       );
       const transformFn = await transformPromise;
@@ -99,8 +99,8 @@ const EXCLUDED_FILE_PATTERNS = [
   /\.integration\.test\.ts$/,
   /\.scenario\.test\.ts$/,
   /\.e2e\.test\.ts$/,
+  /\.fixtures\.ts$/,
   /\/setup\/build\.ts$/,
-  /\/hosts\/workflow\/host\/step-boundary\.ts$/,
 ];
 
 const EXCLUDED_DIRECTORIES = new Set(["testing"]);
@@ -304,7 +304,7 @@ function isFrameworkBindingBuildExternal(source) {
 }
 
 for (const binding of ["vue", "svelte", "solid"]) {
-  const bindingSourceFiles = await collectSourceFiles(join(SRC_ROOT, binding));
+  const bindingSourceFiles = await collectSourceFiles(join(SRC_ROOT, "public", binding));
 
   if (bindingSourceFiles.length === 0) {
     continue;

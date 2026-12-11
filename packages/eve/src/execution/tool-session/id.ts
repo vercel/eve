@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { TOOL_SESSION_KEY_MAX_LENGTH } from "#channel/invoke-tool.js";
-import { principalIdentity } from "#channel/principal-identity.js";
+import { principalIdentity } from "#shared/principal-identity.js";
 import type { SessionAuthContext } from "#channel/types.js";
 
 export const TOOL_SESSION_ID_PREFIX = "tool_session_";

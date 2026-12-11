@@ -17,4 +17,4 @@ export {
   type IMessageTapbackResult,
   type IMessageTapbackToolInput,
   type IMessageTapbackType,
-} from "#channels/imessage-tapbacks.js";
+} from "#channels/imessage/tapbacks.js";

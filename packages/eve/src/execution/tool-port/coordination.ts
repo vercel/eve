@@ -11,7 +11,7 @@ import { readHitlState } from "#harness/hitl/index.js";
 import {
   findBlockingWorkflowToolRun,
   removeBlockingWorkflowToolRuns,
-} from "#execution/tools/workflow/runs.js";
+} from "#execution/core/workflow-tool-runs.js";
 import {
   normalizeToolModelOutput,
   toolModelOutputContext,

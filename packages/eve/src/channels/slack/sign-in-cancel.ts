@@ -2,7 +2,7 @@ import type { ChannelFrom } from "#channel/channel-operations.js";
 import { sendSlackResponseUrl } from "#compiled/@chat-adapter/slack/api.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { createLogger } from "#context/logging.js";
-import type { SlackChannelState, SlackSessionTarget } from "#channels/slack/slackChannel.js";
+import type { SlackChannelState, SlackSessionTarget } from "#channels/slack/types.js";
 import { slackSessionToken } from "#channels/slack/api.js";
 
 const log = createLogger("slack.interactions");

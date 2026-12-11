@@ -215,6 +215,27 @@ describe("followStreamLines", () => {
     expect(starts).toEqual([0, 1]);
   });
 
+  it("retries when fetch rejects with Chromium's TypeError: network error", async () => {
+    vi.useFakeTimers();
+    let attempts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new TypeError("network error");
+      return new Response(
+        `${JSON.stringify(line("a"))}\n${JSON.stringify({ $eve: "stream.ended" })}\n`,
+        {
+          headers: { [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION },
+        },
+      );
+    });
+    const reading = read({ startIndex: 0 });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(reading).resolves.toEqual([0]);
+    expect(attempts).toBe(2);
+  });
+
   it("jumps its cursor forward at a position marker", async () => {
     const starts = serve([
       [line("a"), { $eve: "position", next: 5 }, line("f"), { $eve: "stream.ended" }],

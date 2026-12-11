@@ -10,7 +10,7 @@ import type { ChannelAdapter } from "#channel/adapter.js";
 import { SCHEDULE_ADAPTER_KIND, ScheduleDispatcher } from "#channel/schedule.js";
 import type { RunHandle, Runtime } from "#channel/types.js";
 import { ContextContainer } from "#context/container.js";
-import { fromAgentGraph } from "#definitions/compiled-agent.js";
+import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { buildMemoryAgentProject } from "#testing/memory-agent-source.js";
 import { createMemoryRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";

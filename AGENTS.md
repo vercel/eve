@@ -92,7 +92,7 @@ integration or scenario runs.
 2. **Lean, pure core.** `packages/eve/src/kernel/` holds pure, synchronous
    decision functions (`decideNext`, `decideAfterModel`, `sessionWait`,
    `parksBeforeTurn`, `work-phase`, `session-state`) called by the
-   straight-line `driveKernel` in `execution/kernel-host.ts`. Never add I/O,
+   straight-line `driveKernel` in `execution/core/kernel-host.ts`. Never add I/O,
    vendor/provider logic, `#context` reads, or `async` code to `src/kernel/`—
    return a decision and perform its I/O in `src/execution/`. Enforced at zero
    baseline by `pnpm guard:invariants` (Rules 50–51, 60–63, 70–71).

@@ -202,7 +202,9 @@ const POST_COMPACTION_STEPS = 5;
 // tokens that triggered each and how long each took, the first steps after each completed
 // compaction, and requests the provider refused for exceeding the context window. A turn step is
 // requested before the compaction it waits on and only starts on the compacted prompt, so a step
-// joins a window when it starts after the window opens. A retried step keeps its last usage.
+// joins a window when it starts after the window opens. A retried step keeps its last usage. An
+// event missing a field the reader needs is skipped and counted in `malformedEvents`, so one bad
+// event never discards the counters the valid ones produced.
 export function v27Compaction(events) {
   if (!events.some((e) => e.type === "session.started")) return undefined;
   const valid = (id) => typeof id === "string" && id.length > 0;
@@ -222,10 +224,14 @@ export function v27Compaction(events) {
   const latencyMs = [];
   let count = 0;
   let failed = 0;
+  let malformedEvents = 0;
   for (const event of events) {
     const data = event.data;
     if (event.type === "context.started" && data?.kind === "compaction") {
-      if (!valid(data.changeId)) return undefined;
+      if (!valid(data.changeId)) {
+        malformedEvents++;
+        continue;
+      }
       compactions.set(data.changeId, {
         at: Date.parse(event.at),
         trigger: data.trigger?.inputTokens,
@@ -233,7 +239,10 @@ export function v27Compaction(events) {
       open = undefined;
     }
     if (event.type === "context.settled") {
-      if (!valid(data?.changeId)) return undefined;
+      if (!valid(data?.changeId)) {
+        malformedEvents++;
+        continue;
+      }
       if (data.outcome === "failed") refuse(event);
       const started = compactions.get(data.changeId);
       if (started && data.outcome === "completed") {
@@ -248,11 +257,17 @@ export function v27Compaction(events) {
       if (started && data.outcome === "failed") failed++;
     }
     if (event.type === "model.requested") {
-      if (!valid(data?.runId)) return undefined;
+      if (!valid(data?.runId)) {
+        malformedEvents++;
+        continue;
+      }
       if (valid(data.owner?.turnId)) turnRuns.add(data.runId);
     }
     if (event.type === "model.started") {
-      if (!valid(data?.runId)) return undefined;
+      if (!valid(data?.runId)) {
+        malformedEvents++;
+        continue;
+      }
       if (open && turnRuns.has(data.runId) && windowOf.get(data.runId) !== open) {
         const earlier = windowOf.get(data.runId);
         if (earlier) earlier.splice(earlier.indexOf(data.runId), 1);
@@ -262,7 +277,10 @@ export function v27Compaction(events) {
     }
     if (event.type === "model.retried") refuse(event);
     if (event.type === "model.settled") {
-      if (!valid(data?.runId)) return undefined;
+      if (!valid(data?.runId)) {
+        malformedEvents++;
+        continue;
+      }
       if (data.outcome === "completed") completedRuns.add(data.runId);
       if (
         data.outcome === "failed" &&
@@ -273,9 +291,9 @@ export function v27Compaction(events) {
     }
     if (event.type === "usage.recorded" && data?.kind === "model" && valid(data.owner?.runId)) {
       const u = data.usage;
-      if (![u?.inputTokens, u?.cacheReadTokens].every((n) => Number.isSafeInteger(n) && n >= 0))
-        return undefined;
-      usageByRun.set(data.owner.runId, u);
+      if ([u?.inputTokens, u?.cacheReadTokens].every((n) => Number.isSafeInteger(n) && n >= 0))
+        usageByRun.set(data.owner.runId, u);
+      else malformedEvents++;
     }
   }
   const postCompaction = { steps: 0, inputTokens: 0, cachedTokens: 0 };
@@ -296,5 +314,6 @@ export function v27Compaction(events) {
     latencyMs,
     postCompaction,
     overflowErrors,
+    malformedEvents,
   };
 }

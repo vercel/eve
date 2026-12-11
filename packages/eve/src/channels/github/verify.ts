@@ -1,9 +1,7 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
 
-import { createLogger } from "#context/logging.js";
 import { resolveGitHubWebhookSecret, type GitHubWebhookSecret } from "#channels/github/auth.js";
-
-const log = createLogger("github.verify");
+import { constantTimeCompare, readVerifiedWebhookBody } from "#channel/webhook-verify.js";
 
 /**
  * Caller-supplied inbound webhook verifier. Use it as an alternative to HMAC
@@ -33,15 +31,12 @@ export async function verifyGitHubRequest(
   request: Request,
   options: GitHubVerifyOptions,
 ): Promise<string> {
-  const body = await request.text();
-
-  if (options.webhookVerifier !== undefined) {
-    const result = await options.webhookVerifier(request, body);
-    if (!result) {
-      throw new Error("githubChannel: inbound webhook verifier rejected the request.");
-    }
-    return typeof result === "string" ? result : body;
-  }
+  const { body, verified } = await readVerifiedWebhookBody(
+    request,
+    options.webhookVerifier,
+    "githubChannel: inbound webhook verifier rejected the request.",
+  );
+  if (verified) return body;
 
   const secret = await resolveGitHubWebhookSecret(options.webhookSecret);
   const signatureHeader = request.headers.get("x-hub-signature-256") ?? "";
@@ -57,14 +52,4 @@ export async function verifyGitHubRequest(
 
 export function signGitHubWebhookBody(body: string, secret: string): string {
   return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
-}
-
-function constantTimeCompare(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  try {
-    return timingSafeEqual(Buffer.from(a), Buffer.from(b));
-  } catch (error) {
-    log.debug("timingSafeEqual threw", { error });
-    return false;
-  }
 }

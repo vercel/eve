@@ -43,10 +43,13 @@ jobs:
       - name: Build compiled vendor artifacts
         run: pnpm build:compiled
 
-      - name: Run FencedActor and Core Subagent DST
+      - name: Run DST suites
         env:
           DST_SEEDS: ${{ inputs.seeds || '2000' }}
         run: |
           pnpm --filter eve exec vitest run --config vitest.unit.config.ts \
             src/hosts/fenced/fenced-actor.dst.test.ts \
-            src/hosts/fenced/core-subagents.dst.test.ts
+            src/hosts/fenced/core-subagents.dst.test.ts \
+            src/hosts/local/local-actor.dst.test.ts \
+            src/definitions/harness/harness-adversarial.dst.test.ts \
+            src/execution/core-host.dst.test.ts

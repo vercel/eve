@@ -1,7 +1,7 @@
 // @linux-only: pending history
 import { describe, expect, it } from "vitest";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";

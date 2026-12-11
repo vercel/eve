@@ -1,4 +1,9 @@
-import type { BashInput } from "#sandbox/runtime/bash.js";
+import {
+  BASH_MAX_YIELD_SECONDS,
+  BASH_YIELD_SECONDS,
+  resolveBashYieldSeconds,
+  type BashInput,
+} from "#sandbox/runtime/bash.js";
 import { frameworkTool, promotesToTask } from "./framework-tool.js";
 import { toolOutput } from "#tools/model-output-builders.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
@@ -6,15 +11,7 @@ import { toolLabel } from "#tools/tool-label.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
-export const BASH_YIELD_SECONDS = 120;
-export const BASH_MAX_YIELD_SECONDS = 120;
-
-export function resolveBashYieldSeconds(yieldSeconds: number | undefined): number {
-  if (yieldSeconds === undefined || !Number.isFinite(yieldSeconds)) {
-    return BASH_YIELD_SECONDS;
-  }
-  return Math.min(Math.max(yieldSeconds, 1), BASH_MAX_YIELD_SECONDS);
-}
+export { BASH_MAX_YIELD_SECONDS, BASH_YIELD_SECONDS, resolveBashYieldSeconds };
 
 /** Input to the provided `bash` tool: the command to run and how long to wait for it. */
 export interface BashToolInput {

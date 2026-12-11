@@ -178,6 +178,21 @@ describe("withEve", () => {
     });
   });
 
+  it("rejects an invalid or non-http(s) EVE_BASE_URL in development", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("EVE_BASE_URL", "localhost:2000");
+
+    const config = await resolveConfig(withEve<TestConfig>({}));
+    await expect(config.rewrites?.()).rejects.toThrow(
+      /EVE_BASE_URL must be an absolute http\(s\) URL/,
+    );
+
+    vi.stubEnv("EVE_BASE_URL", "ftp://127.0.0.1:2000");
+    await expect(config.rewrites?.()).rejects.toThrow(
+      /EVE_BASE_URL must be an absolute http\(s\) URL/,
+    );
+  });
+
   it("ignores Vercel deployment URL by leaving routing to Build Output config", async () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("VERCEL", "1");

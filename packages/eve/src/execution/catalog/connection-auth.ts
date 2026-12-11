@@ -4,7 +4,7 @@ import {
 } from "#connections/errors.js";
 import { getAuthorizationResults } from "#harness/authorization.js";
 import { createLogger } from "#context/logging.js";
-import type { ConnectionRegistry } from "#connections/runtime/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import { passesToolFilter } from "#connections/runtime/tool-filter.js";
 import { resolveConnectionAuthorization } from "#connections/runtime/resolve-authorization.js";
 import {

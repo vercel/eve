@@ -1,15 +1,19 @@
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import type { DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
+import type { ResolvedAgentGraphBundle } from "#runtime/graph-types.js";
 import type { ChannelRouteMethod } from "#shared/channel-route-method.js";
 import type { WorkspaceResourceRoot } from "#runtime/types.js";
 import type {
+  AgentModuleBinding,
   AgentSourceComposition,
   AgentSourceDescriptor,
   AgentSourceOwner,
   CompiledModuleBinding,
 } from "#shared/agent-source.js";
 import type { AgentWorkflowWorldDefinition, ModelRouting } from "#shared/agent-definition.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import type { JsonObject } from "#shared/json.js";
+import { stripLogicalPathExtension } from "#shared/logical-path.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 
@@ -116,4 +120,53 @@ export interface HostBuildMetadata {
   readonly nodes: Readonly<Record<string, HostNodeMetadata>>;
   readonly subagents: readonly HostSubagentMetadata[];
   readonly workflowWorld?: AgentWorkflowWorldDefinition;
+}
+
+export interface BundledAgentEntry {
+  readonly agentName: string;
+  readonly buildGraph: () => Promise<ResolvedAgentGraphBundle>;
+  readonly extensionMounts: readonly ExtensionMountMetadata[];
+  readonly hostMetadata: HostBuildMetadata;
+}
+
+export function bindingMountId(binding: AgentModuleBinding): string | undefined {
+  return binding.backing.mountId;
+}
+
+export function extensionOverridePaths(
+  hostMetadata: Pick<HostBuildMetadata, "nodes">,
+): ReadonlyMap<string, string> {
+  return new Map(
+    Object.values(hostMetadata.nodes).flatMap((node) =>
+      [
+        ...Object.values(node.bindings),
+        ...node.remoteAgents.map((remote) => remote.binding),
+      ].flatMap((binding) =>
+        binding.backing.kind === "filesystem" &&
+        binding.owner.kind === "application" &&
+        bindingMountId(binding) !== undefined
+          ? [[binding.backing.sourcePath, bindingMountId(binding)!] as const]
+          : [],
+      ),
+    ),
+  );
+}
+
+export const deriveResourceRootEntries = (
+  sandboxWorkspaces: readonly SandboxWorkspaceSource[],
+): readonly string[] =>
+  [...new Set(sandboxWorkspaces.flatMap((w) => w.rootEntries))].sort((a, b) => a.localeCompare(b));
+
+export const createCompiledSubagentNodeId = (parentNodeId: string, sourceId: string): string =>
+  parentNodeId === ROOT_COMPILED_AGENT_NODE_ID ? sourceId : `${parentNodeId}::${sourceId}`;
+
+export function disabledToolNames(sourceComposition: AgentSourceComposition): readonly string[] {
+  return sourceComposition.entries.flatMap((entry) => {
+    if (entry.kind !== "disabled" || !entry.source.logicalPath.startsWith("tools/")) return [];
+    return [
+      stripLogicalPathExtension(entry.source.logicalPath)
+        .replace(/^tools\//, "")
+        .replaceAll("/", "-"),
+    ];
+  });
 }

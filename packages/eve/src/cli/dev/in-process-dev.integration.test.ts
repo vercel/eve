@@ -49,6 +49,12 @@ describe("in-process eve dev + SessionHandle TUI", () => {
       files: {
         "agent/agent.ts": AGENT_TS,
         "agent/instructions.md": "Initial dev instructions.\n",
+        "agent/sandbox.ts": `import { defineSandbox } from "eve/sandbox";
+import { HostSandbox } from "eve/sandbox/host";
+
+export const environment = HostSandbox.environment();
+export default defineSandbox(() => environment.open());
+`,
       },
     });
 
@@ -119,7 +125,7 @@ describe("in-process eve dev + SessionHandle TUI", () => {
     } finally {
       await dev.close();
     }
-  });
+  }, 60_000);
 
   it("lets an agent add a new tool mid-session and call it immediately on the next turn", async () => {
     const app = await createAppRoot("eve-in-process-self-mod-", {
@@ -471,7 +477,9 @@ export default defineTool({
           source,
         ),
       ).resolves.toBe(false);
-      await expect(subscriptions!.emit("slack", "key-1", occurrence, source)).resolves.toBe(false);
+      await expect(subscriptions!.emit("slack", ["key-1"], occurrence, source)).resolves.toBe(
+        false,
+      );
       await expect(subscriptions!.retire("missing")).resolves.toBe(false);
     } finally {
       await server.close();

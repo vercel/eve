@@ -1,0 +1,135 @@
+import { jsonSchema } from "ai";
+import { describe, expect, it } from "vitest";
+
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { withCoreHost } from "#context/core-host.js";
+import { SessionKey } from "#context/keys.js";
+import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { weighResponders } from "#harness/hitl/responders.js";
+import type { SessionView } from "#harness/session-machine/view.js";
+import { initialSessionProjection } from "#protocol/session-projection.js";
+import { emptySessionView } from "#protocol/session-projection/fold.js";
+import type { ToolAuthProvider } from "#tools/auth.js";
+
+const RESPONDER = Object.freeze({
+  attributes: Object.freeze({}),
+  authenticator: "test",
+  principalId: "bob",
+  principalType: "user" as const,
+});
+
+const PROVIDER: ToolAuthProvider = {
+  getToken: async () => ({ token: "unused" }),
+};
+
+function pendingApprovalView(): SessionView {
+  const tables = emptySessionView();
+  (tables.responses as Record<string, unknown>)["resp-1"] = {
+    interactionId: "ask-1",
+    introducedAt: 1,
+    responseId: "resp-1",
+    status: "submitted",
+    value: { optionId: "approve" },
+  };
+  return {
+    projection: { ...initialSessionProjection(), view: tables },
+    relayedRequestIds: new Set(),
+    responders: { "resp-1": { expiresAt: 10_000, responder: RESPONDER } },
+    signIns: [],
+    turn: {
+      batches: [
+        {
+          assistant: [],
+          key: { sequence: 0, stepIndex: 0, turnId: "turn-0" },
+          work: {
+            "call-1": {
+              call: { input: {}, toolName: "deploy" },
+              phase: {
+                approval: {
+                  interactionId: "ask-1",
+                  request: { kind: "approval", prompt: "Approve deploy?" },
+                  responseAuth: true,
+                },
+                kind: "awaiting_approval",
+              },
+            },
+          },
+        },
+      ],
+      remembered: {},
+    },
+  };
+}
+
+function sessionContext(): ContextContainer {
+  const ctx = new ContextContainer();
+  ctx.set(SessionKey, {
+    auth: { current: RESPONDER, initiator: RESPONDER },
+    sessionId: "session-1",
+    turn: { id: "turn-0", sequence: 0 },
+  });
+  return ctx;
+}
+
+describe("weighResponders standalone response auth", () => {
+  it.each([
+    [
+      "getToken",
+      async (auth: { getToken: (provider: ToolAuthProvider) => Promise<unknown> }) => {
+        await auth.getToken(PROVIDER);
+        return { status: "allowed" as const };
+      },
+    ],
+    [
+      "requireAuth",
+      (auth: { requireAuth: (provider: ToolAuthProvider) => never }) => {
+        auth.requireAuth(PROVIDER);
+        return { status: "allowed" as const };
+      },
+    ],
+  ])(
+    "fails closed when a response policy calls %s on a standalone host",
+    async (_method, policy) => {
+      const errors: unknown[] = [];
+      const definition = {
+        approval: {
+          request: () => "user-approval",
+          response: async ({ auth }) => {
+            try {
+              return await policy(auth);
+            } catch (error) {
+              errors.push(error);
+              throw error;
+            }
+          },
+        },
+        description: "deploy",
+        execute: async () => "done",
+        inputSchema: jsonSchema({ type: "object" }),
+        name: "deploy",
+      } as HarnessToolDefinition;
+
+      const weighed = await withCoreHost({}, () =>
+        contextStorage.run(sessionContext(), () =>
+          weighResponders(pendingApprovalView(), {
+            now: 100,
+            tools: async () => new Map([["deploy", definition]]),
+          }),
+        ),
+      );
+
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toBeInstanceOf(Error);
+      expect((errors[0] as Error).message).toMatch(/full eve host/u);
+      expect(weighed.events).toEqual([
+        expect.objectContaining({
+          data: expect.objectContaining({
+            outcome: "failed",
+            responseId: "resp-1",
+          }),
+          type: "response.settled",
+        }),
+      ]);
+    },
+  );
+});
