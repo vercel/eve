@@ -182,16 +182,12 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
 
   function persistence(key: string, entry: () => LiveTurn | undefined) {
     let queue = Promise.resolve();
-    let pendingFlush: Promise<void> | undefined;
     return () => {
       const turn = entry();
       if (checkpointer === undefined || turn === undefined || turn.retired) return queue;
-      if (pendingFlush !== undefined) return pendingFlush;
       turn.writes++;
-      const flush = queue.then(async () => {
-        pendingFlush = undefined;
+      queue = queue.then(async () => {
         try {
-          if (turn.retired) return;
           if (turn.root.settled) {
             live.delete(key);
             await checkpointer.delete(key);
@@ -207,9 +203,7 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
           turn.writes--;
         }
       });
-      pendingFlush = flush;
-      queue = flush;
-      return flush;
+      return queue;
     };
   }
 
