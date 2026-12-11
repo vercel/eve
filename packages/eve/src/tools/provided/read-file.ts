@@ -5,6 +5,7 @@ import { basename } from "node:path";
 
 import { readSandboxFileBounded } from "#sandbox/runtime/bounded-read.js";
 import { resolveAbsoluteFilePath } from "#sandbox/runtime/require-sandbox.js";
+import { getCallSandbox } from "#tools/model-output.js";
 import { toolOutput, toolOutputPart } from "#tools/model-output-builders.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
@@ -115,7 +116,7 @@ export const readFile: ToolDefinition<ReadFileToolInput, ReadFileToolOutput> = f
         return typeof output === "string" ? toolOutput.text(output) : toolOutput.json(output);
       }
       if (output.file === undefined) return toolOutput.text(formatReadFileModelOutput(output));
-      const sandbox = await context.getSandbox();
+      const sandbox = await getCallSandbox(context);
       const read =
         sandbox === undefined
           ? null
