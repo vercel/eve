@@ -667,11 +667,19 @@ test("the Vercel matrix keeps stress standalone, weights redeploys, emits has_re
     ...["a", "b", "c", "d", "x", "y"].map((name) => ({ name, dir: `fixtures/${name}` })),
   ]);
   const shards = JSON.parse(result.lines.match(/^world_shards_vercel=(.*)$/m)[1]);
+  const requiredShards = JSON.parse(result.lines.match(/^world_shards_required_vercel=(.*)$/m)[1]);
+  const stressShards = JSON.parse(result.lines.match(/^world_shards_stress_vercel=(.*)$/m)[1]);
   const stressShard = shards.find((shard) => shard.is_stress);
   assert.deepEqual(
     stressShard?.fixtures.map((fixture) => fixture.name),
     ["agent-workflow-stress"],
   );
+  assert.deepEqual(stressShards, [stressShard]);
+  assert.deepEqual(
+    requiredShards,
+    shards.filter((shard) => !shard.is_stress),
+  );
+  assert.ok(requiredShards.every((shard) => !shard.is_stress));
   assert.ok(shards.some((shard) => shard.shard_id === "shard-01" && shard.fixtures.length > 1));
   const redeployShard = shards.find((shard) => shard.label === "shard-01");
   assert.deepEqual(
