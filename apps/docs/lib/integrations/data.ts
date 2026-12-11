@@ -3191,6 +3191,117 @@ For a single-identity agent without Vercel Connect, replace \`auth: connect("ink
     keywords: ["mcp", "payments", "settlements", "oauth", "connect"],
     authModes: ["user"],
   },
+  resend: {
+    logo: "resend",
+    docsHref: "https://resend.com/docs/mcp-server",
+    keywords: [
+      "mcp",
+      "email",
+      "transactional email",
+      "broadcasts",
+      "contacts",
+      "inbox",
+      "domains",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { uid: "resend/resend", service: "resend", name: "resend" } },
+    quickStart: `Create \`agent/connections/resend.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/resend.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "get-automation",
+  "get-automation-runs",
+  "get-broadcast",
+  "get-contact",
+  "get-contact-import",
+  "get-contact-property",
+  "get-domain",
+  "get-domain-claim",
+  "get-email",
+  "get-email-metrics",
+  "get-inbox",
+  "get-inbox-agent",
+  "get-inbox-draft",
+  "get-inbox-thread",
+  "get-inbox-thread-email",
+  "get-log",
+  "get-received-email",
+  "get-received-email-attachment",
+  "get-segment",
+  "get-sent-email-attachment",
+  "get-suppression",
+  "get-template",
+  "get-tiptap-json-content",
+  "get-topic",
+  "get-usage",
+  "get-webhook",
+  "get-webhook-event",
+  "list-api-keys",
+  "list-broadcast-clicked-links",
+  "list-broadcast-recipients",
+  "list-broadcasts",
+  "list-contact-imports",
+  "list-contact-properties",
+  "list-contact-segments",
+  "list-contact-topics",
+  "list-contacts",
+  "list-domains",
+  "list-emails",
+  "list-inbox-drafts",
+  "list-inbox-labels",
+  "list-inbox-thread-emails",
+  "list-inbox-threads",
+  "list-inboxes",
+  "list-logs",
+  "list-oauth-grants",
+  "list-received-email-attachments",
+  "list-received-emails",
+  "list-segments",
+  "list-sent-email-attachments",
+  "list-suppressions",
+  "list-templates",
+  "list-topics",
+  "list-webhook-event-attempts",
+  "list-webhook-events",
+  "list-webhooks",
+  "search-inbox-threads",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://mcp.resend.com/mcp",
+  description:
+    "Resend: send and read email, and manage domains, contacts, broadcasts, templates, inboxes, and webhooks.",
+  auth: connect("resend"),
+
+  // For a single-account Resend API key, replace the auth line above with:
+  // headers: () => ({ Authorization: \`Bearer \${process.env.RESEND_API_KEY}\` }),
+
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Reads, lists, and inbox thread searches run without an approval prompt. Sending email or broadcasts, replying to or forwarding inbox email, and creating, updating, verifying, or removing domains, contacts, templates, webhooks, and API keys require user approval, and so does any tool Resend adds later.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create resend --name resend --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Resend account with OAuth. For a single-account setup without Vercel Connect, replace \`auth: connect("resend")\` with the commented \`headers\` line and set \`RESEND_API_KEY\` to a key from [Resend API keys](https://resend.com/api-keys).
+
+Sending requires a verified domain. Keep the fail-closed approval policy unless you have reviewed a tool's effects. To receive email as a channel instead of calling tools, use [\`channel/chat-sdk-resend\`](/integrations/chat-sdk-resend). See the [Resend MCP docs](https://resend.com/docs/mcp-server) and [Connections docs](/docs/connections).`,
+  },
   sanity: {
     logo: "sanity",
     docsHref: "https://www.sanity.io/docs/ai/mcp-server",

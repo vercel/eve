@@ -875,6 +875,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "resend",
+    name: "Resend",
+    kind: "connection",
+    tagline:
+      "Send email and manage domains, contacts, broadcasts, and inboxes through Resend's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Resend: send and read email, and manage domains, contacts, broadcasts, templates, inboxes, and webhooks.",
+      mcp: { url: "https://mcp.resend.com/mcp" },
+    },
+  },
+  {
     slug: "sanity",
     name: "Sanity",
     kind: "connection",
