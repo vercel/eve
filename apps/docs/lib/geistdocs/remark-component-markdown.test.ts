@@ -106,6 +106,8 @@ describe("component Markdown export", () => {
       extensions: (processor.data() as { toMarkdownExtensions?: Options[] }).toMarkdownExtensions,
     });
 
+    expect(markdown).toContain("**Board Channels**");
+    expect(markdown).toContain("**Thread Sessions**");
     expect(markdown).toContain("**AI Gateway**");
     expect(markdown).toContain("**Agent Runs**");
     expect(markdown).toContain("**Board (BYO Backend)**");
