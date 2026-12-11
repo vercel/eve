@@ -14,7 +14,7 @@ import type {
   ChannelEvents,
 } from "#definitions/authoring/channel.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
-import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 
 export type { ForwardedAssertion, TrustedForwarders } from "#channel/forwarded-principal.js";
 

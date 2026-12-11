@@ -18,7 +18,7 @@ import type {
 import type { ResponseOutcome } from "#protocol/session-events/families/response.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import type { JsonObject } from "#shared/json.js";
-import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { ConversationContext } from "#context/conversation-context.js";
 import type { StubScope } from "#tool-stubs/types.js";
 
