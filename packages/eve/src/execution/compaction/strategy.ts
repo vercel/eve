@@ -22,17 +22,18 @@ export interface StrategyRun extends Pick<
   CompactionContext,
   "abortSignal" | "fixedTokens" | "overflow" | "requested"
 > {
-  readonly defaultOptions?: {
-    readonly model?: import("#shared/agent-definition.js").PublicAgentStaticModelDefinition;
-    readonly threshold?: number;
-  };
   readonly estimateRatio: number;
   readonly summaryRatio: number;
   readonly model: Pick<CompactionContext["model"], "contextWindowTokens" | "maxOutputTokens">;
   readonly recompacting: boolean;
   readonly sessionId: string;
   call(request: CompactionCallRequest): Promise<CompactionCallResult>;
-  identity(): Promise<Pick<CompactionContext["model"], "provider" | "modelId">>;
+  identity(): Promise<
+    Pick<CompactionContext["model"], "provider" | "modelId"> & {
+      readonly allowNative?: boolean;
+      readonly isNativeEnabled?: () => Promise<boolean>;
+    }
+  >;
 }
 
 export async function compactionContext(
@@ -42,8 +43,12 @@ export async function compactionContext(
   if (run.requested && run.overflow) {
     throw new Error("A compaction is either requested or an overflow retry, never both.");
   }
-  const identity = await run.identity();
-  const nativeCompaction = nativeCompactionFor(identity);
+  const { allowNative, isNativeEnabled, ...identity } = await run.identity();
+  const baseNative = allowNative === false ? undefined : nativeCompactionFor(identity);
+  const nativeCompaction =
+    baseNative === undefined || isNativeEnabled === undefined
+      ? baseNative
+      : { ...baseNative, isEnabled: isNativeEnabled };
   let history: StoredHistoryMessage[] | undefined;
   return withCompactionInternals(
     {
@@ -62,7 +67,6 @@ export async function compactionContext(
       tokens: input.tokens,
     },
     {
-      ...(run.defaultOptions !== undefined && { defaultOptions: run.defaultOptions }),
       estimateRatio: run.estimateRatio,
       ...(nativeCompaction !== undefined && { nativeCompaction }),
       recompacting: run.recompacting,

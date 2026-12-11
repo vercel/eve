@@ -1,7 +1,7 @@
 import { type LanguageModel, type ModelMessage, streamText, type ToolSet } from "ai";
 
 import { AuthKey } from "#context/keys.js";
-import { runCallStage, sessionHarness } from "#definitions/harness/stack.js";
+import { type ModelChoice, runCallStage, sessionHarness } from "#definitions/harness/stack.js";
 import {
   prepareNativeCompactionRequest,
   resolveModelProfile,
@@ -64,33 +64,43 @@ export async function createDirectModelCaller(
   store: SessionStore,
   input: {
     readonly runId: string;
+    readonly turnLiveModel?: LanguageModel;
     readonly turnModel: () => Promise<CredentialedModel>;
     readonly turnReference: RuntimeModelReference;
     readonly telemetryTurnId?: string;
     readonly model?: PublicAgentStaticModelDefinition;
-    readonly defaultReference?: RuntimeModelReference;
+    readonly defaultChoice?: ModelChoice;
   },
 ): Promise<{
+  readonly model: LanguageModel;
   readonly modelId: string;
   run(prompt: DirectModelRequest): Promise<DirectModelResult>;
 }> {
   const { config } = runtime;
   const session = store.session();
-  const { defaultReference, model: which, turnReference } = input;
+  const { defaultChoice, model: which, turnLiveModel, turnReference } = input;
   const reference =
     typeof which === "string"
-      ? defaultReference?.id === which
-        ? defaultReference
+      ? defaultChoice?.reference.id === which
+        ? defaultChoice.reference
         : { id: which }
       : which !== undefined
         ? undefined
-        : turnReference;
+        : (defaultChoice?.reference ?? turnReference);
+  const reusesTurnModel =
+    which === undefined &&
+    (reference === turnReference ||
+      (reference?.id === turnReference.id &&
+        reference.sourceField !== "compaction.model" &&
+        (defaultChoice?.model === undefined || defaultChoice.model === turnLiveModel)));
   const { model, renew } =
     which !== undefined && typeof which !== "string"
       ? { model: which as LanguageModel, renew: undefined }
-      : reference === turnReference
+      : reusesTurnModel
         ? await input.turnModel()
-        : await credentialedModelOf(await config.resolveModel(reference!));
+        : which === undefined && defaultChoice?.model !== undefined
+          ? await credentialedModelOf(defaultChoice.model)
+          : await credentialedModelOf(await config.resolveModel(reference!));
   const profile = resolveModelProfile(model);
   const stack = await sessionHarness(runtime.ctx);
   const headers = buildGatewayAttributionHeaders(profile, config.runtimeIdentity);
@@ -210,5 +220,5 @@ export async function createDirectModelCaller(
       ),
     );
   };
-  return { modelId: gatewayModelId(model) ?? "unknown", run };
+  return { model, modelId: gatewayModelId(model) ?? "unknown", run };
 }

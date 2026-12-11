@@ -1,6 +1,7 @@
 import type { LanguageModel } from "ai";
 
 import { z } from "#compiled/zod/index.js";
+import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
 import {
@@ -15,6 +16,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessToolMap, KernelConfig } from "#harness/types.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import type { SessionAgent, SessionAgentSettings } from "#runtime/sessions/session-agent.js";
 import type { AgentReasoningDefinition, SessionUsageLimit } from "#shared/agent-definition.js";
 import type { Harness } from "#shared/harness-definition.js";
@@ -180,10 +182,17 @@ export function createCoreAgent(input: CoreAgentInput): {
     {
       id: "core.model",
       label: "core#model",
-      resolveModel: () =>
-        typeof input.model === "string"
+      resolveModel: (run, below) => {
+        if (run.where.model?.purpose === "compaction") {
+          const reference =
+            run.container.get(DynamicSubagentAgentConfigKey)?.compaction?.model ??
+            run.container.get(SessionAgentKey)?.settings.compaction?.model;
+          return reference !== undefined ? { reference } : below();
+        }
+        return typeof input.model === "string"
           ? { reference: modelReference }
-          : { model: input.model, reference: modelReference },
+          : { model: input.model, reference: modelReference };
+      },
     },
   ];
 

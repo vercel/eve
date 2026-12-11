@@ -16,8 +16,9 @@ import { agent } from "#public/tools/agent.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
 import { forgetSessionLive } from "./cached-slot.js";
-import { parentModelLayer } from "#compiler/stack/compiled-stack.js";
-import { chooseModel, currentModel } from "./harness/stack.js";
+import { compactionModelLayer, parentModelLayer } from "#compiler/stack/compiled-stack.js";
+import { chooseModel, currentModel, stackOf } from "./harness/stack.js";
+import { defineHarness } from "#shared/harness-definition.js";
 
 it("records the chosen model through a writable context without requiring class identity", async () => {
   const storage = new ContextContainer();
@@ -305,6 +306,158 @@ describe("parentModelLayer with sourceModelResolver", () => {
       id: "anthropic/claude-opus-5.5",
       reasoning: "high",
       sourceModelResolver: true,
+    });
+  });
+});
+
+describe("chooseModel with purpose: compaction", () => {
+  it("composes user defineHarness({ model }) over compactionModelLayer without overwriting ChosenModelKey", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "s-compaction-model");
+    enterSessionProjection(ctx, undefined);
+    const seen: {
+      readonly below: unknown;
+      readonly purpose: string;
+      readonly turnModelId?: string;
+    }[] = [];
+
+    const userHarness = stackOf([
+      {
+        harness: defineHarness({
+          model: async (modelCtx, below) => {
+            const lower = await below();
+            seen.push({
+              below: lower,
+              purpose: modelCtx.purpose,
+              turnModelId: modelCtx.turnModel?.id,
+            });
+            return modelCtx.purpose === "compaction" ? "openai/gpt-5-mini" : lower;
+          },
+        }),
+        label: "user",
+      },
+    ]);
+    const stack = {
+      layers: [
+        parentModelLayer,
+        ...userHarness.layers,
+        compactionModelLayer({ id: "anthropic/claude-haiku-4.5" })!,
+        {
+          id: "eve.model",
+          label: "agent.ts#model",
+          resolveModel: (
+            run: { readonly where: { readonly model?: { readonly purpose: string } } },
+            below: () => Promise<unknown>,
+          ) =>
+            run.where.model?.purpose === "compaction"
+              ? (below() as never)
+              : { reference: { id: "anthropic/claude-sonnet-4.6" } },
+        },
+      ],
+      naked: false,
+    };
+
+    const turnChoice = await chooseModel(stack, ctx, {
+      container: ctx,
+      mode: "evaluate",
+      where: { history: [] },
+    });
+    expect(turnChoice?.reference.id).toBe("anthropic/claude-sonnet-4.6");
+    expect(currentModel(ctx)?.id).toBe("anthropic/claude-sonnet-4.6");
+
+    const compactionChoice = await chooseModel(stack, ctx, {
+      container: ctx,
+      mode: "evaluate",
+      where: {
+        history: [],
+        model: { purpose: "compaction", turnModel: turnChoice!.reference },
+      },
+    });
+    expect(compactionChoice?.reference.id).toBe("openai/gpt-5-mini");
+    expect(currentModel(ctx)?.id).toBe("anthropic/claude-sonnet-4.6");
+    expect(seen).toEqual([
+      { below: "anthropic/claude-sonnet-4.6", purpose: "turn", turnModelId: undefined },
+      {
+        below: "anthropic/claude-haiku-4.5",
+        purpose: "compaction",
+        turnModelId: "anthropic/claude-sonnet-4.6",
+      },
+    ]);
+  });
+
+  it("exposes turnModel through below() and returns undefined when user model delegates unchanged", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "s-compaction-fallback");
+    enterSessionProjection(ctx, undefined);
+    let belowSeen: unknown;
+
+    const stack = stackOf([
+      {
+        harness: defineHarness({
+          model: async (_modelCtx, below) => {
+            belowSeen = await below();
+            return belowSeen as never;
+          },
+        }),
+        label: "user",
+      },
+    ]);
+
+    const choice = await chooseModel(stack, ctx, {
+      container: ctx,
+      mode: "evaluate",
+      where: {
+        history: [],
+        model: { purpose: "compaction", turnModel: { id: "openai/gpt-5.4" } },
+      },
+    });
+    expect(belowSeen).toBe("openai/gpt-5.4");
+    expect(choice).toBeUndefined();
+  });
+
+  it("preserves the live turn LanguageModel when compaction model middleware adds options to below()", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "s-compaction-live-options");
+    enterSessionProjection(ctx, undefined);
+    const liveTurnModel = {
+      doGenerate: async () => ({}),
+      doStream: async () => ({}),
+      modelId: "custom-live-turn",
+      provider: "custom.provider",
+      specificationVersion: "v3",
+    } as never;
+
+    const stack = stackOf([
+      {
+        harness: defineHarness({
+          model: async (_modelCtx, below) => {
+            const base = await below();
+            return {
+              model: base as never,
+              modelOptions: { providerOptions: { custom: { compacted: true } } },
+            };
+          },
+        }),
+        label: "user",
+      },
+    ]);
+
+    const choice = await chooseModel(stack, ctx, {
+      container: ctx,
+      mode: "evaluate",
+      where: {
+        history: [],
+        model: {
+          purpose: "compaction",
+          turnLiveModel: liveTurnModel,
+          turnModel: { id: "custom-live-turn" },
+        },
+      },
+    });
+    expect(choice?.model).toBe(liveTurnModel);
+    expect(choice?.reference).toMatchObject({
+      id: "custom-live-turn",
+      providerOptions: { custom: { compacted: true } },
     });
   });
 });

@@ -136,13 +136,22 @@ export interface HarnessIntakeResult {
   readonly typedMessage?: HarnessStepInput["message"];
 }
 
+export interface HarnessModelContext extends Omit<HarnessContext, "harness"> {
+  readonly purpose: "turn" | "compaction";
+  readonly turnModel?: {
+    readonly id: string;
+    readonly contextWindowTokens?: number;
+    readonly reasoning?: AgentReasoningDefinition;
+  };
+}
+
 export interface HarnessDefinition {
   readonly name?: string;
   readonly disable?: readonly string[];
   readonly use?: readonly Harness[];
   readonly extends?: false;
   readonly model?: (
-    ctx: Omit<HarnessContext, "harness">,
+    ctx: HarnessModelContext,
     below: Below<PublicAgentDynamicModelResult | undefined>,
   ) => Maybe<PublicAgentDynamicModelResult | undefined>;
   readonly tools?:
