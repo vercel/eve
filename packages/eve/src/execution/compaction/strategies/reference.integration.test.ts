@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
-import { createSandboxEnvironmentHarness } from "#testing/sandbox-provider-harness.js";
+import { createSandboxEnvironmentHarness } from "#testing/sandbox/sandbox-provider-harness.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { type CompactionContext, withCompactionInternals } from "#shared/compaction-strategy.js";
