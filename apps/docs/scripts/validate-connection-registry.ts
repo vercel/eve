@@ -70,6 +70,7 @@ const CONNECT_CREATION_TYPES: Readonly<Record<string, string>> = {
 };
 const CONNECT_METHODS: Readonly<Record<string, "mcp" | "oauth">> = {
   agentcard: "mcp",
+  attio: "mcp",
   exa: "mcp",
   inkbox: "mcp",
   resend: "mcp",

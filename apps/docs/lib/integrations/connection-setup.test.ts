@@ -9,6 +9,7 @@ import {
 } from "./connection-setup";
 import { getIntegration } from "./data";
 import { integrationMarkdown } from "./discovery";
+import attioConnection from "../../registry/connections/attio";
 import inkboxConnection from "../../registry/connections/inkbox";
 import jiraConnection from "../../registry/connections/jira";
 import sentConnection from "../../registry/connections/sent";
@@ -134,6 +135,51 @@ describe("TinyFish connection setup", () => {
       "top_up_wallet",
       "cancel_monitor",
       "tinyfish__future_tool",
+    ]) {
+      expect(approvalFor(toolName)).toBe("user-approval");
+    }
+  });
+});
+
+describe("Attio connection setup", () => {
+  it("pins the MCP Connect method, matches the installed file, and gates CRM writes", () => {
+    const integration = getIntegration("attio")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/attio.ts", import.meta.url),
+      "utf8",
+    );
+    const policy = attioConnection.approval;
+
+    expect(markdown).toContain("eve add connection/attio");
+    expect(markdown).toContain("vercel connect create attio --name attio --connection-method mcp");
+    expect(markdown).toContain(source.trim());
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function") throw new Error("Attio must define an approval policy.");
+    const approvalFor = (toolName: string) => policy({ toolName } as Parameters<typeof policy>[0]);
+
+    for (const toolName of [
+      "search-records",
+      "list-records",
+      "get-records-by-ids",
+      "semantic-search-notes",
+      "run-basic-report",
+      "query-particle-sql",
+      "attio__whoami",
+    ]) {
+      expect(approvalFor(toolName)).toBe("not-applicable");
+    }
+    for (const toolName of [
+      "create-record",
+      "upsert-record",
+      "update-record",
+      "merge-records",
+      "add-record-to-list",
+      "delete-view",
+      "create-note",
+      "delete-task",
+      "attio__future-tool",
     ]) {
       expect(approvalFor(toolName)).toBe("user-approval");
     }

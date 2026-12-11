@@ -2788,6 +2788,86 @@ The allowlist limits the connection to the reviewed Sent tools. eve requires use
     keywords: ["mcp", "bases", "tables", "records", "no-code", "oauth", "connect"],
     authModes: ["user"],
   },
+  attio: {
+    logo: "attio",
+    docsHref: "https://docs.attio.com/mcp/overview",
+    keywords: [
+      "mcp",
+      "crm",
+      "sales",
+      "contacts",
+      "companies",
+      "deals",
+      "pipeline",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { uid: "attio/attio", service: "attio", name: "attio" } },
+    quickStart: `Create \`agent/connections/attio.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/attio.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "get-call-recording",
+  "get-email-content",
+  "get-note-body",
+  "get-records-by-ids",
+  "get-view",
+  "list-activities",
+  "list-activity-attribute-definitions",
+  "list-activity-records",
+  "list-attribute-definitions",
+  "list-comment-replies",
+  "list-comments",
+  "list-list-attribute-definitions",
+  "list-lists",
+  "list-objects",
+  "list-records",
+  "list-records-in-list",
+  "list-tasks",
+  "list-views",
+  "list-workspace-members",
+  "list-workspace-teams",
+  "query-particle-sql",
+  "run-basic-report",
+  "search-call-recordings-by-metadata",
+  "search-emails-by-metadata",
+  "search-meetings",
+  "search-notes-by-metadata",
+  "search-records",
+  "semantic-search-call-recordings",
+  "semantic-search-emails",
+  "semantic-search-notes",
+  "whoami",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://mcp.attio.com/mcp",
+  description:
+    "Attio CRM: search and update people, companies, deals, lists, notes, tasks, meetings, and call recordings.",
+  auth: connect("attio"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Searches, reads, reports, and read-only SQL run without an approval prompt. Creating, updating, upserting, merging, or deleting records, list entries, views, comments, notes, and tasks requires user approval, and so does any tool Attio adds later.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create attio --name attio --connection-method mcp
+vercel env pull
+\`\`\`
+
+Each user signs in with their own Attio account, and every call runs with that user's workspace permissions. Users can revoke access from their Attio account settings. \`query-particle-sql\` is not available on every Attio plan. See the [Attio MCP docs](https://docs.attio.com/mcp/overview) for tool details and rate limits, and the [Connections docs](/docs/connections).`,
+  },
   bitly: {
     logo: "bitly",
     docsHref: "/docs/connections/mcp",
