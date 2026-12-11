@@ -43,12 +43,15 @@ function headGuard(allow: readonly string[] | undefined): {
 export function renderChannelHandler(input: {
   readonly allow?: readonly string[];
   readonly builtInHealth?: boolean;
+  readonly channelName?: string;
   readonly cors?: NormalizedChannelCorsOptions;
   readonly routeKey: string;
   readonly websocketRouteKey?: string;
 }): string {
   const guard = headGuard(input.allow);
   if (input.builtInHealth === true && input.websocketRouteKey === undefined) {
+    const channelName = input.channelName ?? "eve";
+    const channelKind = `channel:${channelName}`;
     const body = [
       ...(input.cors === undefined
         ? []
@@ -58,7 +61,7 @@ export function renderChannelHandler(input: {
           ]),
       ...guard.statements,
       `  return await traceChannelRequest({ request: event.req, routeKey: ${JSON.stringify(input.routeKey)} }, async (span) => {`,
-      `    span?.channel({ channelName: "eve", channelKind: "eve" });`,
+      `    span?.channel({ channelName: ${JSON.stringify(channelName)}, channelKind: ${JSON.stringify(channelKind)} });`,
       `    return Response.json({ ok: true, status: "ready", workflowId: workflowEntryReference.workflowId });`,
       `  });`,
     ];

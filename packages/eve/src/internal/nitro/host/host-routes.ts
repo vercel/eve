@@ -47,6 +47,7 @@ type HostRoute =
       readonly method: ChannelRouteMethod;
       readonly path: string;
       readonly builtInHealth?: boolean;
+      readonly channelName?: string;
       readonly cors?: NormalizedChannelCorsOptions;
       readonly allow?: readonly string[];
     }
@@ -113,8 +114,9 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
   const routes: HostRoute[] = [
     ...channelRoutes.effective.map((route): HostRoute => {
       const routeKey = `${route.method} ${route.urlPath}`;
+      const builtInHealth = builtInHealthKeys.has(routeKey);
       return {
-        ...(builtInHealthKeys.has(routeKey) && { builtInHealth: true }),
+        ...(builtInHealth && { builtInHealth: true, channelName: route.name }),
         cors: route.cors,
         kind: "channel",
         method: route.method,
@@ -304,7 +306,10 @@ export async function renderHostRoutes(
           name,
           renderChannelHandler({
             allow: route.allow,
-            ...(route.builtInHealth === true && { builtInHealth: true }),
+            ...(route.builtInHealth === true && {
+              builtInHealth: true,
+              ...(route.channelName !== undefined && { channelName: route.channelName }),
+            }),
             cors: route.cors,
             routeKey,
             ...(websocketRouteKey !== undefined && { websocketRouteKey }),

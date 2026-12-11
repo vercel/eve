@@ -4,7 +4,7 @@ import { defineChannel, GET, POST } from "#definitions/authoring/channel.js";
 import { resolveBundledRootChannels } from "#internal/authored-definition/resolve-channel.js";
 
 describe("resolveBundledRootChannels", () => {
-  it("resolves effective routes while ignoring disabled, shadowed, and route-less channel resources omitted from modules", async () => {
+  it("resolves effective routes from the bundled channel modules without loading disabled, shadowed, or route-less channels", async () => {
     const active = defineChannel({
       routes: [
         GET("/alpha", async () => new Response("ok")),
@@ -36,40 +36,6 @@ describe("resolveBundledRootChannels", () => {
       modules: {
         "channels/alpha.ts": { default: active },
       },
-      resources: [
-        {
-          kind: "channel",
-          source: {
-            logicalPath: "channels/alpha.ts",
-            sourceId: "channels/alpha.ts",
-            sourceKind: "module",
-          },
-        },
-        {
-          kind: "channel",
-          source: {
-            logicalPath: "channels/disabled.ts",
-            sourceId: "channels/disabled.ts",
-            sourceKind: "module",
-          },
-        },
-        {
-          kind: "channel",
-          source: {
-            logicalPath: "channels/shadowed.ts",
-            sourceId: "channels/shadowed.ts",
-            sourceKind: "module",
-          },
-        },
-        {
-          kind: "channel",
-          source: {
-            logicalPath: "channels/receive-only.ts",
-            sourceId: "channels/receive-only.ts",
-            sourceKind: "module",
-          },
-        },
-      ],
     });
 
     expect(channels.map((channel) => `${channel.method} ${channel.urlPath}`)).toEqual([
@@ -78,7 +44,7 @@ describe("resolveBundledRootChannels", () => {
     ]);
   });
 
-  it("resolves effective routes when resources is omitted", async () => {
+  it("stamps channel name and instrumentation kind on resolved routes", async () => {
     const active = defineChannel({
       routes: [POST("/hook", async () => new Response("ok"))],
     });
