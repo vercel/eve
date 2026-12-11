@@ -1,6 +1,13 @@
 import type { MessageContent } from "#shared/message-content.js";
 import type { Delivery } from "#shared/delivery.js";
 import { commandDelivery } from "#channel/delivery.js";
+import {
+  knownContinuationSession,
+  markFreshSession,
+  observedStreamIndex,
+  observeStreamEvent,
+  rememberContinuationSession,
+} from "#channel/stream-cursor.js";
 
 import { type ChannelAdapter, seedChannelState } from "#channel/adapter.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
@@ -109,10 +116,49 @@ export function createChannelAddress<TState = undefined>(input: {
     throw new Error(`Channel address "${namespacedToken}" uses eve's reserved session namespace.`);
   }
 
+  const continuationDelivery = (
+    result: Parameters<typeof commandDelivery>[1],
+    deliveryId: string,
+    knownSessionId: string | undefined,
+    preDispatchIndex: number,
+    canSkipPrefix: boolean,
+    extra: { readonly follow?: boolean } = {},
+  ): Delivery => {
+    const sessionId =
+      result.status === "accepted"
+        ? result.sessionId
+        : result.status === "reset"
+          ? result.previousSessionId
+          : undefined;
+    if (sessionId !== undefined && result.status === "accepted") {
+      rememberContinuationSession(input.runtime, namespacedToken, sessionId);
+    }
+    return commandDelivery(input.runtime, result, deliveryId, {
+      ...extra,
+      ...(sessionId !== undefined && {
+        onEvent: (event) => observeStreamEvent(input.runtime, sessionId, event),
+      }),
+      ...(canSkipPrefix &&
+        sessionId !== undefined &&
+        sessionId === knownSessionId &&
+        preDispatchIndex > 0 && { startIndex: preDispatchIndex }),
+    });
+  };
+
+  const preDispatch = () => {
+    const sessionId = knownContinuationSession(input.runtime, namespacedToken);
+    return {
+      index: sessionId === undefined ? 0 : (observedStreamIndex(input.runtime, sessionId) ?? 0),
+      sessionId,
+    };
+  };
+
   return {
     continuationToken: input.continuationToken,
     async deliver(sendInput, options) {
       validateDeliveryIdempotencyKey(options.idempotencyKey);
+      const canSkipPrefix = options.idempotencyKey === undefined;
+      const before = canSkipPrefix ? preDispatch() : { index: 0, sessionId: undefined };
       const delivery = createChannelDeliveryMetadata({
         channelKind: `channel:${input.channelName}`,
         channelName: input.channelName,
@@ -177,22 +223,40 @@ export function createChannelAddress<TState = undefined>(input: {
               continuationToken: namespacedToken,
               successor: runInput,
             });
-      if (result?.status === "accepted")
-        return commandDelivery(input.runtime, result, delivery.deliveryId);
+      if (result?.status === "accepted") {
+        return continuationDelivery(
+          result,
+          delivery.deliveryId,
+          before.sessionId,
+          before.index,
+          canSkipPrefix,
+        );
+      }
       if (answering) {
         throw new SessionNotActiveError();
       }
       const started = await input.runtime.createSession(runInput);
-      return commandDelivery(
-        input.runtime,
+      if (started.claimedContinuation !== false) {
+        markFreshSession(input.runtime, started.sessionId);
+      }
+      return continuationDelivery(
         { status: "accepted", sessionId: started.sessionId },
         delivery.deliveryId,
+        undefined,
+        0,
+        false,
       );
     },
     async create(options) {
       const history = prepareSessionHistory(options.history);
-      const toSession = (sessionId: string) =>
-        createSession(sessionId, input.runtime, { ...metadata, turnPolicy: input.turnPolicy });
+      const toSession = (sessionId: string, created: boolean) => {
+        rememberContinuationSession(input.runtime, namespacedToken, sessionId);
+        if (created) markFreshSession(input.runtime, sessionId);
+        return createSession(sessionId, input.runtime, {
+          ...metadata,
+          turnPolicy: input.turnPolicy,
+        });
+      };
       let owner: { readonly sessionId: string } | undefined;
       try {
         owner = await input.runtime.resolveContinuation(namespacedToken, { runnable: true });
@@ -206,7 +270,8 @@ export function createChannelAddress<TState = undefined>(input: {
           ),
         );
       }
-      if (owner !== undefined) return { created: false, session: toSession(owner.sessionId) };
+      if (owner !== undefined)
+        return { created: false, session: toSession(owner.sessionId, false) };
       const state = (options as { readonly state?: TState }).state;
       const started = await input.runtime.createSession({
         adapter: {
@@ -225,9 +290,10 @@ export function createChannelAddress<TState = undefined>(input: {
         requestId: metadata.requestId,
         title: options.title,
       });
+      const created = started.claimedContinuation !== false;
       return {
-        created: started.claimedContinuation !== false,
-        session: toSession(started.sessionId),
+        created,
+        session: toSession(started.sessionId, created),
       };
     },
     async send(message, options) {
@@ -240,45 +306,56 @@ export function createChannelAddress<TState = undefined>(input: {
       return await this.deliver({ answers }, options);
     },
     async cancel(options) {
+      const before = preDispatch();
       const command = controlCommand({ kind: "cancel" as const, turnId: options?.turnId }, options);
       const result = await input.runtime.dispatchContinuation({
         command,
         continuationToken: namespacedToken,
       });
-      return commandDelivery(input.runtime, result, command.deliveryId);
+      return continuationDelivery(result, command.deliveryId, before.sessionId, before.index, true);
     },
     async compact(options) {
+      const before = preDispatch();
       const command = controlCommand({ kind: "compact" as const }, options);
       const result = await input.runtime.dispatchContinuation({
         command,
         continuationToken: namespacedToken,
       });
-      return commandDelivery(input.runtime, result, command.deliveryId);
+      return continuationDelivery(result, command.deliveryId, before.sessionId, before.index, true);
     },
     async clear(options) {
+      const before = preDispatch();
       const command = controlCommand({ kind: "clear" as const }, options);
       const result = await input.runtime.dispatchContinuation({
         command,
         continuationToken: namespacedToken,
       });
-      return commandDelivery(input.runtime, result, command.deliveryId);
+      return continuationDelivery(result, command.deliveryId, before.sessionId, before.index, true);
     },
     async end(options) {
+      const before = preDispatch();
       const command = controlCommand({ kind: "reset" as const, reason: options?.reason }, options);
       const result = await input.runtime.dispatchContinuation({
         command,
         continuationToken: namespacedToken,
       });
-      return commandDelivery(input.runtime, result, command.deliveryId, { follow: false });
+      return continuationDelivery(
+        result,
+        command.deliveryId,
+        before.sessionId,
+        before.index,
+        true,
+        { follow: false },
+      );
     },
     async resolveSession() {
       const owner = await input.runtime.resolveContinuation(namespacedToken);
-      return owner === undefined
-        ? undefined
-        : createSession(owner.sessionId, input.runtime, {
-            ...metadata,
-            turnPolicy: input.turnPolicy,
-          });
+      if (owner === undefined) return undefined;
+      rememberContinuationSession(input.runtime, namespacedToken, owner.sessionId);
+      return createSession(owner.sessionId, input.runtime, {
+        ...metadata,
+        turnPolicy: input.turnPolicy,
+      });
     },
   };
 }

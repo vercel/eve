@@ -6,6 +6,7 @@ import {
   createSession,
   type Session,
 } from "#channel/session.js";
+import { markReceiptOnly } from "#channel/stream-cursor.js";
 import type { Runtime } from "#channel/types.js";
 import { ContextContainer } from "#context/container.js";
 import {
@@ -412,6 +413,111 @@ describe("createSession stream cursor advancement", () => {
     });
     expect(runtime.getEventStream).toHaveBeenNthCalledWith(3, "sess_cursor", {
       signal: undefined,
+    });
+  });
+
+  it("shares observed stream cursors across stateless attachSession handles on the same runtime", async () => {
+    const runtime = createRuntime();
+    let lastDeliveryId = "";
+    let line = 4;
+    vi.mocked(runtime.dispatchSession).mockImplementation(async ({ command, sessionId }) => {
+      if (command.kind === "send" && command.delivery !== undefined) {
+        lastDeliveryId = command.delivery.deliveryId;
+      }
+      return { sessionId, status: "accepted" } as never;
+    });
+    vi.mocked(runtime.getEventStream).mockImplementation(async () => {
+      const id = lastDeliveryId;
+      const startLine = line;
+      line += 2;
+      return ReadableStream.from([
+        {
+          data: { deliveryId: id },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: startLine },
+          },
+          type: "delivery.admitted",
+        },
+        {
+          data: { deliveryId: id, outcome: "handled" },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: startLine + 1 },
+          },
+          type: "delivery.settled",
+        },
+      ]) as ReadableStream<never>;
+    });
+
+    const attach = createAttachSessionFn(runtime);
+    await (await attach("sess_stateless").send("first", { auth: null })).result();
+    await (await attach("sess_stateless").send("second", { auth: null })).result();
+
+    expect(runtime.getStreamTailIndex).toHaveBeenCalledTimes(1);
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(2, "sess_stateless", {
+      signal: undefined,
+      startIndex: 6,
+    });
+  });
+
+  it("probes stream tail before dispatch on cold stateless handles and skips probing for receipt-only sends", async () => {
+    const runtime = createRuntime();
+    const order: string[] = [];
+    let lastDeliveryId = "";
+    vi.mocked(runtime.getStreamTailIndex).mockImplementation(async () => {
+      order.push("tail");
+      return 41;
+    });
+    vi.mocked(runtime.dispatchSession).mockImplementation(async ({ command, sessionId }) => {
+      order.push("dispatch");
+      if (command.kind === "send" && command.delivery !== undefined) {
+        lastDeliveryId = command.delivery.deliveryId;
+      }
+      return { sessionId, status: "accepted" } as never;
+    });
+    vi.mocked(runtime.getEventStream).mockImplementation(async () => {
+      const id = lastDeliveryId;
+      return ReadableStream.from([
+        {
+          data: { deliveryId: id },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: 42 },
+          },
+          type: "delivery.admitted",
+        },
+        {
+          data: { deliveryId: id, outcome: "handled" },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: 43 },
+          },
+          type: "delivery.settled",
+        },
+      ]) as ReadableStream<never>;
+    });
+
+    await createSession("sess_receipt_only", runtime).send(
+      "fire and forget",
+      markReceiptOnly({ auth: null }),
+    );
+    expect(runtime.getStreamTailIndex).not.toHaveBeenCalled();
+
+    order.length = 0;
+    const delivery = await createSession("sess_cold", runtime).send("cold follow-up", {
+      auth: null,
+    });
+    await delivery.result();
+
+    expect(order).toEqual(["tail", "dispatch"]);
+    expect(runtime.getEventStream).toHaveBeenCalledWith("sess_cold", {
+      signal: undefined,
+      startIndex: 42,
     });
   });
 });

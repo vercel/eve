@@ -2,7 +2,10 @@ import type { Runtime } from "#channel/types.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
 import { resolveRemoteAgentStreamHeaders } from "#execution/agent-sessions/remote.js";
 import type { RemoteAgentStreamHeadersResolver } from "#channel/route-context.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import {
+  getCompiledRuntimeAgentBundle,
+  type CompiledRuntimeAgentBundle,
+} from "#runtime/sessions/compiled-agent-cache.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import {
   type NitroArtifactsConfig,
@@ -15,6 +18,8 @@ interface NitroChannelRuntimeBundle {
   readonly resolveRemoteAgentStreamHeaders?: RemoteAgentStreamHeadersResolver;
   readonly runtime: Runtime;
 }
+
+const workflowRuntimesByBundle = new WeakMap<CompiledRuntimeAgentBundle, Runtime>();
 
 export async function resolveNitroChannelRuntimeBundle(
   config: NitroArtifactsConfig,
@@ -37,7 +42,11 @@ export async function resolveNitroChannelRuntimeBundle(
   const bundle = await getCompiledRuntimeAgentBundle({
     compiledArtifactsSource,
   });
-  const runtime = createWorkflowRuntime({ compiledArtifactsSource });
+  let runtime = workflowRuntimesByBundle.get(bundle);
+  if (runtime === undefined) {
+    runtime = createWorkflowRuntime({ compiledArtifactsSource });
+    workflowRuntimesByBundle.set(bundle, runtime);
+  }
   return {
     agentName: bundle.resolvedAgent.config?.name ?? "eve",
     channels: bundle.graph.root.channels,

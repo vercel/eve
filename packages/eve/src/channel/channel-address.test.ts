@@ -313,4 +313,95 @@ describe("createChannelAddress", () => {
     expect(owned).toMatchObject({ created: false, sessionId: "sess_owner" });
     expect(owned.runtime.createSession).not.toHaveBeenCalled();
   });
+
+  it("skips previously observed lines across stateless address sends and resets when the owner changes", async () => {
+    const runtime = createRuntime();
+    let ownerSessionId = "sess_a";
+    let lastDeliveryId = "";
+    let line = 10;
+    vi.mocked(runtime.dispatchContinuation).mockImplementation(async ({ command }) => {
+      if (command.kind === "send" && command.delivery !== undefined) {
+        lastDeliveryId = command.delivery.deliveryId;
+      } else if ("deliveryId" in command) {
+        lastDeliveryId = command.deliveryId;
+      }
+      return { sessionId: ownerSessionId, status: "accepted" } as never;
+    });
+    vi.mocked(runtime.getEventStream).mockImplementation(async () => {
+      const id = lastDeliveryId;
+      const startLine = line;
+      line += 2;
+      return ReadableStream.from([
+        {
+          data: { deliveryId: id },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: startLine },
+          },
+          type: "delivery.admitted",
+        },
+        {
+          data: { deliveryId: id, outcome: "handled" },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: startLine + 1 },
+          },
+          type: "delivery.settled",
+        },
+      ]) as ReadableStream<never>;
+    });
+
+    const address = () =>
+      createChannelAddress({
+        adapter: { kind: "http" },
+        channelName: "webhook",
+        continuationToken: "thread-1",
+        runtime,
+      });
+
+    await (await address().send("turn 1", { auth: null })).result();
+    await (await address().send("turn 2", { auth: null })).result();
+    await (await address().cancel({ auth: null })).result();
+    await (await address().send("deduped", { auth: null, idempotencyKey: "k1" })).result();
+
+    ownerSessionId = "sess_b";
+    await (await address().send("new owner", { auth: null })).result();
+
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(1, "sess_a", { signal: undefined });
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(2, "sess_a", {
+      signal: undefined,
+      startIndex: 12,
+    });
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(3, "sess_a", {
+      signal: undefined,
+      startIndex: 14,
+    });
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(4, "sess_a", { signal: undefined });
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(5, "sess_b", { signal: undefined });
+  });
+
+  it("does not probe stream tail on the first send of a freshly created session", async () => {
+    const runtime = createRuntime();
+    vi.mocked(runtime.resolveContinuation).mockResolvedValue(undefined);
+    vi.mocked(runtime.createSession).mockResolvedValue({
+      claimedContinuation: true,
+      events: new ReadableStream(),
+      sessionId: "sess_fresh",
+    });
+
+    const address = createChannelAddress({
+      adapter: { kind: "http" },
+      channelName: "app",
+      continuationToken: "fresh-thread",
+      runtime,
+    });
+    const { created, session } = await address.create({ auth: null });
+    expect(created).toBe(true);
+
+    await session.send("first turn", { auth: null });
+
+    expect(runtime.getStreamTailIndex).not.toHaveBeenCalled();
+  });
 });

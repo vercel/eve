@@ -8,6 +8,7 @@ import { handleExpiredLegacyAuthorization } from "#backcompat/v26/legacy-session
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { SessionAuthContext, SessionParent, SessionTraceSeed } from "#channel/types.js";
 import { internalSession, type Session } from "#channel/session.js";
+import { markReceiptOnly } from "#channel/stream-cursor.js";
 import { resolveForwardedPrincipal } from "#channel/forwarded-principal.js";
 import { createRemoteAgentRouteUrl } from "#subagents/remote-route-url.js";
 import { createLogger, logError } from "#context/logging.js";
@@ -595,22 +596,25 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         let result: Awaited<ReturnType<Session["send"]>>;
         try {
           const session = attachSession(sessionId);
-          const options = attachClientContext(
-            {
-              auth: dispatchAuth,
-              inbox: body.inbox,
-              callback: body.callback,
-              context,
-              history,
-              outputSchema: body.outputSchema,
-              turnPolicy: hookTurnPolicy ?? turnPolicyForRequest(body.turnPolicy, input.turnPolicy),
-              title,
-              ...(body.idempotencyKey !== undefined && {
-                deliveryId: await deliveryIdForIdempotencyKey(body.idempotencyKey),
-                idempotencyKey: body.idempotencyKey,
-              }),
-            },
-            clientContext,
+          const options = markReceiptOnly(
+            attachClientContext(
+              {
+                auth: dispatchAuth,
+                inbox: body.inbox,
+                callback: body.callback,
+                context,
+                history,
+                outputSchema: body.outputSchema,
+                turnPolicy:
+                  hookTurnPolicy ?? turnPolicyForRequest(body.turnPolicy, input.turnPolicy),
+                title,
+                ...(body.idempotencyKey !== undefined && {
+                  deliveryId: await deliveryIdForIdempotencyKey(body.idempotencyKey),
+                  idempotencyKey: body.idempotencyKey,
+                }),
+              },
+              clientContext,
+            ),
           );
           result =
             body.answers === undefined
@@ -636,10 +640,12 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         if (body instanceof Response) return body;
         let result: Awaited<ReturnType<Session["cancel"]>>;
         try {
-          result = await attachSession(sessionId).cancel({
-            auth: sessionAuthFromResult(authResult),
-            turnId: body.turnId,
-          });
+          result = await attachSession(sessionId).cancel(
+            markReceiptOnly({
+              auth: sessionAuthFromResult(authResult),
+              turnId: body.turnId,
+            }),
+          );
         } catch (error) {
           const commandError = sessionCommandErrorResponse(error);
           if (commandError !== undefined) return commandError;
@@ -660,9 +666,11 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         if (body instanceof Response) return body;
         let result: Awaited<ReturnType<Session["compact"]>>;
         try {
-          result = await attachSession(sessionId).compact({
-            auth: sessionAuthFromResult(authResult),
-          });
+          result = await attachSession(sessionId).compact(
+            markReceiptOnly({
+              auth: sessionAuthFromResult(authResult),
+            }),
+          );
         } catch (error) {
           const commandError = sessionCommandErrorResponse(error);
           if (commandError !== undefined) return commandError;
@@ -683,9 +691,11 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         if (body instanceof Response) return body;
         let result: Awaited<ReturnType<Session["clear"]>>;
         try {
-          result = await attachSession(sessionId).clear({
-            auth: sessionAuthFromResult(authResult),
-          });
+          result = await attachSession(sessionId).clear(
+            markReceiptOnly({
+              auth: sessionAuthFromResult(authResult),
+            }),
+          );
         } catch (error) {
           const stranded = sessionCommandErrorResponse(error);
           if (stranded !== undefined) return stranded;
@@ -707,10 +717,12 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           if (body instanceof Response) return body;
           let result: Awaited<ReturnType<Session["end"]>>;
           try {
-            result = await attachSession(sessionId).end({
-              auth: sessionAuthFromResult(authResult),
-              reason: body.reason,
-            });
+            result = await attachSession(sessionId).end(
+              markReceiptOnly({
+                auth: sessionAuthFromResult(authResult),
+                reason: body.reason,
+              }),
+            );
           } catch (error) {
             const commandError = sessionCommandErrorResponse(error);
             if (commandError !== undefined) return commandError;

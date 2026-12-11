@@ -3,6 +3,13 @@ import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import type { SessionReader } from "#shared/session.js";
 import type { Delivery } from "#shared/delivery.js";
 import { commandDelivery } from "#channel/delivery.js";
+import {
+  advanceObservedStreamIndex,
+  isReceiptOnly,
+  observedStreamIndex,
+  observeStreamEvent,
+  probeStreamStartIndex,
+} from "#channel/stream-cursor.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
 import {
@@ -10,7 +17,6 @@ import {
   type EmitDataOptions,
 } from "#protocol/session-events/families/data.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { isProgressType } from "#protocol/session-events/catalog.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { ContextAccessor } from "#context/key.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
@@ -173,24 +179,31 @@ export function createSession(
     readonly turnPolicy?: TurnPolicy;
   } = {},
 ): InternalSession {
-  let observedStreamIndex = 0;
   const observeEvent = (event: SessionStreamEvent): void => {
-    if (event.meta?.endOfLine !== true || isProgressType(event.type)) return;
-    const nextIndex = event.meta.position.line + 1;
-    if (nextIndex > observedStreamIndex) observedStreamIndex = nextIndex;
+    observeStreamEvent(runtime, id, event);
   };
-  const deliveryOptions = (
+  const deliveryOptions = async (
     canSkipPrefix: boolean,
+    receiptOnly: boolean,
     extra: { readonly follow?: boolean } = {},
-  ): {
+  ): Promise<{
     readonly follow?: boolean;
     readonly onEvent: (event: SessionStreamEvent) => void;
     readonly startIndex?: number;
-  } => ({
-    ...extra,
-    onEvent: observeEvent,
-    ...(canSkipPrefix && observedStreamIndex > 0 && { startIndex: observedStreamIndex }),
-  });
+  }> => {
+    if (!canSkipPrefix) return { ...extra, onEvent: observeEvent };
+    const cached = observedStreamIndex(runtime, id);
+    if (cached !== undefined) {
+      return { ...extra, onEvent: observeEvent, ...(cached > 0 && { startIndex: cached }) };
+    }
+    if (receiptOnly) return { ...extra, onEvent: observeEvent };
+    const probed = await probeStreamStartIndex(runtime, id);
+    return {
+      ...extra,
+      onEvent: observeEvent,
+      ...(probed !== undefined && { startIndex: probed }),
+    };
+  };
 
   return {
     id,
@@ -199,7 +212,7 @@ export function createSession(
       const internalOptions = options as InternalSessionDeliveryOptions;
       const canSkipPrefix =
         options.idempotencyKey === undefined && internalOptions.deliveryId === undefined;
-      const startOptions = deliveryOptions(canSkipPrefix);
+      const startOptions = await deliveryOptions(canSkipPrefix, isReceiptOnly(options));
       const delivery = createDelivery(metadata, internalOptions.deliveryId);
       const caller = sessionCallbackToTurnCaller(internalOptions.callback);
       const history = prepareSessionHistory(options.history);
@@ -234,7 +247,10 @@ export function createSession(
       if (typeof text !== "string" || text.trim().length === 0) {
         throw new Error("reply() requires nonempty text.");
       }
-      const startOptions = deliveryOptions(options.idempotencyKey === undefined);
+      const startOptions = await deliveryOptions(
+        options.idempotencyKey === undefined,
+        isReceiptOnly(options),
+      );
       const delivery = createDelivery(metadata);
       const result = await runtime.dispatchSession({
         command: {
@@ -260,7 +276,7 @@ export function createSession(
       const internalOptions = options as InternalSessionDeliveryOptions;
       const canSkipPrefix =
         options.idempotencyKey === undefined && internalOptions.deliveryId === undefined;
-      const startOptions = deliveryOptions(canSkipPrefix);
+      const startOptions = await deliveryOptions(canSkipPrefix, isReceiptOnly(options));
       const caller = sessionCallbackToTurnCaller(internalOptions.callback);
       const delivery = createDelivery(metadata, internalOptions.deliveryId);
       const payload = attachClientContext<{
@@ -286,7 +302,7 @@ export function createSession(
       return commandDelivery(runtime, result, delivery.deliveryId, startOptions);
     },
     async cancel(options) {
-      const startOptions = deliveryOptions(true);
+      const startOptions = await deliveryOptions(true, isReceiptOnly(options));
       const command = controlCommand({ kind: "cancel" as const, turnId: options?.turnId }, options);
       const result = await runtime.dispatchSession({ command, sessionId: id });
       return commandDelivery(runtime, result, command.deliveryId, startOptions);
@@ -298,19 +314,19 @@ export function createSession(
       });
     },
     async compact(options) {
-      const startOptions = deliveryOptions(true);
+      const startOptions = await deliveryOptions(true, isReceiptOnly(options));
       const command = controlCommand({ kind: "compact" as const }, options);
       const result = await runtime.dispatchSession({ command, sessionId: id });
       return commandDelivery(runtime, result, command.deliveryId, startOptions);
     },
     async clear(options) {
-      const startOptions = deliveryOptions(true);
+      const startOptions = await deliveryOptions(true, isReceiptOnly(options));
       const command = controlCommand({ kind: "clear" as const }, options);
       const result = await runtime.dispatchSession({ command, sessionId: id });
       return commandDelivery(runtime, result, command.deliveryId, startOptions);
     },
     async end(options) {
-      const startOptions = deliveryOptions(true, { follow: false });
+      const startOptions = await deliveryOptions(true, isReceiptOnly(options), { follow: false });
       const command = controlCommand({ kind: "reset" as const, reason: options?.reason }, options);
       const result = await runtime.dispatchSession({ command, sessionId: id });
       return commandDelivery(runtime, result, command.deliveryId, startOptions);
@@ -342,10 +358,20 @@ export function createSession(
       return runtime.getLineStream(id, options);
     },
     async getStreamTailIndex() {
-      return runtime.getStreamTailIndex(id);
+      const tailIndex = await runtime.getStreamTailIndex(id);
+      if (typeof tailIndex === "number" && tailIndex >= 0) {
+        advanceObservedStreamIndex(runtime, id, tailIndex + 1);
+      }
+      return tailIndex;
     },
     ...(runtime.getStreamTailInfo !== undefined && {
-      getStreamTailInfo: () => runtime.getStreamTailInfo!(id),
+      getStreamTailInfo: async () => {
+        const info = await runtime.getStreamTailInfo!(id);
+        if (typeof info.tailIndex === "number" && info.tailIndex >= 0) {
+          advanceObservedStreamIndex(runtime, id, info.tailIndex + 1);
+        }
+        return info;
+      },
     }),
     async getStreamVersion() {
       return await runtime.getStreamVersion?.(id);
