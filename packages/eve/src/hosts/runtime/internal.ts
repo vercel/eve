@@ -13,6 +13,7 @@ import type { MessageContent } from "#shared/message-content.js";
 import type { SessionCapabilities } from "#shared/session-types.js";
 import type { SessionStreamOptions } from "#shared/session.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
+import type { RuntimeBlobBackend } from "./attachments.js";
 import type {
   EveRuntime,
   LoadedAgent,
@@ -72,6 +73,7 @@ export interface RuntimeSessionOpenOptions {
 }
 
 export interface RuntimeBackend {
+  readonly blobs?: RuntimeBlobBackend;
   session(sessionId: string, options?: RuntimeSessionOpenOptions): RuntimeSessionHandle;
   wakeDueSessions(): Promise<readonly string[]>;
   close(): Promise<void>;

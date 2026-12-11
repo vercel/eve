@@ -1,3 +1,6 @@
+import type { SessionAuthContext } from "#shared/session-types.js";
+import type { AuthorizedCaller } from "./fetch-handler.js";
+
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();
 const INTERNAL_URI_SCHEMES = new Set([
@@ -92,6 +95,19 @@ export async function readLimitedJsonObject(
   } catch {
     return { error: "Invalid JSON request body.", ok: false, status: 400 };
   }
+}
+
+export function callerToSessionAuth(caller: AuthorizedCaller): SessionAuthContext {
+  return {
+    attributes: {
+      ...(caller.metadata !== undefined && caller.metadata),
+      ...(caller.name !== undefined && { name: caller.name }),
+    },
+    authenticator: "runtime",
+    principalId: caller.id,
+    principalType: "user",
+    subject: caller.id,
+  };
 }
 
 export async function constantTimeEqual(a: string, b: string): Promise<boolean> {

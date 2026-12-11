@@ -1,6 +1,7 @@
 import { composeModelResolver } from "#embed/core-agent.js";
 import { SUBAGENT_SESSION_MARKER, withSubagentTasks } from "#embed/core-subagents.js";
-import type { WorldEncryption } from "#hosts/storage/encryption.js";
+import { wrapWorldCipherBlobs, type WorldEncryption } from "#hosts/storage/encryption.js";
+import { worldStreamBlobs, type BlobRef, type PlatformBlobStore } from "#hosts/storage/blobs.js";
 import { acquireDefaultWorld } from "#hosts/workflow/default-world.js";
 import {
   createWorldActorRuntime,
@@ -25,7 +26,9 @@ import {
 } from "#hosts/world/world-subagents.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { SessionStreamOptions } from "#shared/session.js";
+import type { RuntimeBlobBackend, StoredBlobRecord } from "./attachments.js";
 import { toCoreAgentInput } from "./blueprint.js";
+import { sanitizeMediaType } from "./http-security.js";
 import {
   getLoadedAgentInternals,
   registerSessionStrategy,
@@ -60,6 +63,7 @@ export interface WorldLike {
 }
 
 export interface VercelStrategyOptions {
+  readonly blobs?: PlatformBlobStore;
   readonly world?: WorldLike;
   readonly dataDir?: string;
   readonly encryption?: "auto" | "required" | "off" | EncryptionConfig;
@@ -287,7 +291,67 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           track: inflight.track,
         });
 
+      const blobBackend: RuntimeBlobBackend = {
+        async get({ blobId, ref, sessionId }) {
+          const { io, world: resolvedWorld } = await ensureWorld();
+          const handle = await io.open(sessionId, false);
+          if (handle === undefined) return undefined;
+          const metaEntry = await handle.chunks.get(`blobmeta:${blobId}`).catch(() => undefined);
+          if (metaEntry === undefined) return undefined;
+          const record = JSON.parse(metaEntry.value) as StoredBlobRecord;
+          if (ref !== undefined && (ref.sha256 !== record.sha256 || ref.bytes !== record.bytes)) {
+            return undefined;
+          }
+          const verifiedRef: BlobRef = {
+            bytes: record.bytes,
+            id: record.blobId,
+            sha256: record.sha256,
+          };
+          const store =
+            options.blobs !== undefined
+              ? wrapWorldCipherBlobs(options.blobs, handle.cipher)
+              : worldStreamBlobs(resolvedWorld, handle.cipher);
+          try {
+            const bytes = await store.get(verifiedRef, {
+              context: "attachment",
+              runId: handle.runId,
+              sessionId,
+            });
+            return { bytes, record };
+          } catch {
+            return undefined;
+          }
+        },
+        async put({ bytes, filename, mediaType, sessionId }) {
+          const safeMediaType = sanitizeMediaType(mediaType);
+          const { io, world: resolvedWorld } = await ensureWorld();
+          const handle = await io.open(sessionId, true);
+          if (handle === undefined) {
+            throw new Error(`Could not open World run for session "${sessionId}".`);
+          }
+          const store =
+            options.blobs !== undefined
+              ? wrapWorldCipherBlobs(options.blobs, handle.cipher)
+              : worldStreamBlobs(resolvedWorld, handle.cipher);
+          const ref = await store.put(bytes, {
+            context: "attachment",
+            runId: handle.runId,
+            sessionId,
+          });
+          const record: StoredBlobRecord = {
+            blobId: ref.id,
+            bytes: ref.bytes,
+            ...(filename !== undefined && filename.length > 0 && { filename }),
+            mediaType: safeMediaType,
+            sha256: ref.sha256,
+          };
+          await handle.chunks.cas(`blobmeta:${ref.id}`, null, JSON.stringify(record));
+          return record;
+        },
+      };
+
       return {
+        blobs: blobBackend,
         async close() {
           closeAbort.abort();
           await inflight.allSettled();

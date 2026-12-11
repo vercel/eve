@@ -2,6 +2,13 @@ import { EventEmitter } from "node:events";
 
 import { describe, expect, it } from "vitest";
 
+import {
+  constantTimeEqual,
+  hasForbiddenInternalUriScheme,
+  PayloadTooLargeError,
+  readLimitedBytes,
+  sanitizeMediaType,
+} from "#hosts/runtime/http-security.js";
 import type { BlobRef, PlatformBlobStore } from "./blobs.js";
 import { sha256Hex } from "./blobs.js";
 import { encryptedBlobStore } from "./encryption.js";
@@ -42,7 +49,7 @@ function createMemoryBlobStore(): {
   };
 }
 
-describe("storage hardening", () => {
+describe("storage and http-security hardening", () => {
   it("encrypts custom PlatformBlobStore payloads with session/context AAD", async () => {
     const { raw, store } = createMemoryBlobStore();
     const key = crypto.getRandomValues(new Uint8Array(32));
@@ -257,5 +264,36 @@ describe("storage hardening", () => {
     expect(() =>
       createPostgresStorage({ query: async () => ({ rows: [] }) }, { table: 'bad"table' }),
     ).toThrow();
+  });
+
+  it("enforces streaming byte caps, constant-time compare, internal URI blocking, and mediaType sanitization", async () => {
+    let chunksPulled = 0;
+    const oversizedStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled += 1;
+        controller.enqueue(new Uint8Array(40));
+      },
+    });
+    const req = new Request("https://eve.test/upload", {
+      body: oversizedStream,
+      duplex: "half",
+      method: "POST",
+    } as RequestInit);
+    await expect(readLimitedBytes(req, 100)).rejects.toBeInstanceOf(PayloadTooLargeError);
+    expect(chunksPulled).toBeLessThanOrEqual(4);
+
+    expect(await constantTimeEqual("secret-token", "secret-token")).toBe(true);
+    expect(await constantTimeEqual("secret-token", "secret-tokeN")).toBe(false);
+    expect(await constantTimeEqual("short", "much-longer-token")).toBe(false);
+
+    expect(hasForbiddenInternalUriScheme("eve-blob://attachment/s/eve-blob-1")).toBe(true);
+    expect(hasForbiddenInternalUriScheme("  EVE-URL:https://internal")).toBe(true);
+    expect(hasForbiddenInternalUriScheme("eve-sandbox://file.txt")).toBe(true);
+    expect(hasForbiddenInternalUriScheme("eve-chat-sdk-file://123")).toBe(true);
+    expect(hasForbiddenInternalUriScheme("https://example.com/a.png")).toBe(false);
+
+    expect(sanitizeMediaType("image/png; charset=utf-8")).toBe("image/png");
+    expect(sanitizeMediaType("text/html\r\nX-Evil: 1")).toBe("application/octet-stream");
+    expect(sanitizeMediaType("not a mime")).toBe("application/octet-stream");
   });
 });

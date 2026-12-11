@@ -2,8 +2,8 @@ import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 
 import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
-import { getRuntimeBackend } from "#hosts/runtime/internal.js";
 import { supabase } from "#hosts/runtime/node-strategies.js";
+import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
 import { createRuntime } from "#hosts/runtime/server-runtime.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import {
@@ -447,7 +447,7 @@ describe("supabase() storage driver and session strategy", () => {
         expect(row.value.startsWith("enc1:")).toBe(true);
       }
 
-      const queue = (req: Request) => getRuntimeBackend(rt).handleQueueRequest!(req);
+      const queue = createQueueHandler(rt);
       expect(
         (
           await queue(
