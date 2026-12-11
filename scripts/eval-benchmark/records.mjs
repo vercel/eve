@@ -42,6 +42,7 @@ import {
   deriveAttemptMetrics,
   listEvalArtifacts,
 } from "../eval-metrics/standard.mjs";
+import { writeCpuProfileSummary } from "./cpu-profile-summary.mjs";
 
 export const RECORD_SCHEMA_VERSION = 1;
 export const LEG_ARTIFACT_PREFIX = "benchmark-leg-";
@@ -210,6 +211,17 @@ function ranOnModel(artifact, modelId) {
   return models.length === 0 || models.includes(modelId);
 }
 
+/** Derive `probes/cpu-top-frames.json` for every uploaded leg that captured a CPU profile. */
+export function writeCpuProfileSummaries(plan, legs) {
+  let written = 0;
+  for (const { leg, dir } of legs) {
+    if (dir === undefined) continue;
+    const summary = writeCpuProfileSummary(join(dir, "probes"), { leg, sha: plan.sha });
+    if (summary !== undefined) written += 1;
+  }
+  return written;
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [planPath, legsDir, outPath] = process.argv.slice(2);
   if (outPath === undefined) {
@@ -223,15 +235,20 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (githubRunId === undefined)
     throw new Error("GITHUB_RUN_ID is required to key benchmark records.");
   const plan = JSON.parse(readFileSync(planPath, "utf8"));
+  const legs = readLegs(plan, legsDir);
   const { records, excluded } = buildRecords({
     plan,
-    legs: readLegs(plan, legsDir),
+    legs,
     githubRunId,
     runAttempt,
   });
   writeFileSync(outPath, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
+  const summaries = writeCpuProfileSummaries(plan, legs);
   const missing = records.filter((record) => record.missing !== null).length;
-  console.error(`Wrote ${records.length} records (${missing} missing) to ${outPath}.`);
+  console.error(
+    `Wrote ${records.length} records (${missing} missing) to ${outPath}` +
+      (summaries > 0 ? ` and ${summaries} CPU top-frames summaries.` : "."),
+  );
   if (excluded.length > 0) {
     console.error(
       `Excluded ${excluded.length} live-leg evals whose model steps never used the leg's model:`,

@@ -1,13 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildFrameworkRecords } from "./framework-records.mjs";
 import { publishRun } from "./publish.mjs";
 import { listRuns, rederiveRun } from "./rederive-runs.mjs";
 import { METRICS_VERSION, STANDARD_METRICS } from "../eval-metrics/standard.mjs";
-import { buildRecords, readLegs } from "./records.mjs";
+import { CPU_PROFILE_FILE, CPU_PROFILE_META_FILE } from "./cpu-profile-preload.mjs";
+import { CPU_TOP_FRAMES_FILE } from "./cpu-profile-summary.mjs";
+import { buildRecords, readLegs, writeCpuProfileSummaries } from "./records.mjs";
 
 const SHA = "a".repeat(40);
 const plan = {
@@ -758,4 +760,99 @@ test("a re-derivation that changes which attempts a run holds writes nothing", a
     /name different attempts than the published run/,
   );
   assert.equal(store.writes.length, writes);
+});
+
+test("derives and publishes leg-level probes/cpu-top-frames.json alongside server.cpuprofile", async (t) => {
+  const legsDir = legsDirectory(t);
+  const legPath = join(legsDir, "benchmark-leg-live__agent-tools__alpha__local__1");
+  const probesDir = join(legPath, "probes");
+  mkdirSync(probesDir, { recursive: true });
+  writeFileSync(
+    join(probesDir, CPU_PROFILE_FILE),
+    JSON.stringify({
+      nodes: [
+        {
+          id: 1,
+          callFrame: {
+            functionName: "(root)",
+            scriptId: "0",
+            url: "",
+            lineNumber: -1,
+            columnNumber: -1,
+          },
+        },
+        {
+          id: 2,
+          callFrame: {
+            functionName: "(idle)",
+            scriptId: "0",
+            url: "",
+            lineNumber: -1,
+            columnNumber: -1,
+          },
+        },
+        {
+          id: 3,
+          callFrame: {
+            functionName: "runTurnStep",
+            scriptId: "1",
+            url: "/workspace/.output/server/_chunks/runtime.mjs",
+            lineNumber: 12,
+            columnNumber: 3,
+          },
+        },
+      ],
+      startTime: 100_000,
+      endTime: 105_000,
+      samples: [3, 3, 2],
+      timeDeltas: [1000, 2000, 2000],
+    }),
+  );
+  writeFileSync(
+    join(probesDir, CPU_PROFILE_META_FILE),
+    JSON.stringify({
+      schemaVersion: 1,
+      profileFile: CPU_PROFILE_FILE,
+      samplingIntervalUs: 1000,
+      pid: 99,
+      startTimeUs: 100_000,
+      endTimeUs: 105_000,
+      startWallMs: 1_700_000_000_000,
+      endWallMs: 1_700_000_000_005,
+      sampleCount: 3,
+    }),
+  );
+
+  const legs = readLegs(plan, legsDir);
+  assert.equal(writeCpuProfileSummaries(plan, legs), 1);
+
+  const written = JSON.parse(readFileSync(join(probesDir, CPU_TOP_FRAMES_FILE), "utf8"));
+  assert.equal(written.schema_version, 1);
+  assert.equal(written.leg_id, "live__agent-tools__alpha__local__1");
+  assert.equal(written.total_cpu_ms, 3);
+  assert.equal(written.total_idle_ms, 2);
+  assert.equal(written.top_frames[0].function_name, "runTurnStep");
+  assert.equal(written.top_frames[0].url, ".output/server/_chunks/runtime.mjs");
+
+  const store = memoryStore();
+  const recordsJsonl = build(legsDir)
+    .map((record) => `${JSON.stringify(record)}\n`)
+    .join("");
+  await publishRun({
+    plan,
+    legs,
+    recordsJsonl,
+    frameworkRecordsJsonl: "",
+    githubRunId: "123",
+    runAttempt: 1,
+    eveVersion: "0.71.2",
+    store,
+  });
+  const basePrefix = "runs/123/1/raw/agent-tools/alpha/local/1/probes";
+  assert.equal(store.contentTypes.get(`${basePrefix}/${CPU_PROFILE_FILE}`), "application/json");
+  assert.equal(store.contentTypes.get(`${basePrefix}/${CPU_TOP_FRAMES_FILE}`), "application/json");
+  assert.deepEqual(
+    JSON.parse(store.objects.get(`${basePrefix}/${CPU_TOP_FRAMES_FILE}`).toString("utf8")),
+    written,
+  );
 });
