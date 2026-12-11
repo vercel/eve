@@ -11,7 +11,7 @@ export interface ScopedAuthorization {
   readonly scope: string;
   readonly authorization: Readonly<AuthorizationDefinition>;
   readonly connection: ConnectionAuthorizationContext;
-  readonly tokenCacheIdentity?: object;
+  readonly providerIdentity?: object;
 }
 
 export class ScopedAuthorizationRequiredError extends Error {

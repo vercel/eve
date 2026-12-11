@@ -71,17 +71,18 @@ function inFlightTokenKey(cacheScope: string, key: string): string {
   return `${cacheScope}\0${key}`;
 }
 
-const tokenCacheIdentities = new WeakMap<object, string>();
+const providerKeys = new WeakMap<object, string>();
 
-function tokenCacheScope(input: ScopedAuthorization): string {
+function authorizationKey(input: ScopedAuthorization): string {
   const base = input.instanceId ?? input.scope;
-  if (input.tokenCacheIdentity === undefined) return base;
-  let identity = tokenCacheIdentities.get(input.tokenCacheIdentity);
-  if (identity === undefined) {
-    identity = randomUUID();
-    tokenCacheIdentities.set(input.tokenCacheIdentity, identity);
+  const provider = input.providerIdentity;
+  if (provider === undefined) return base;
+  let key = providerKeys.get(provider);
+  if (key === undefined) {
+    key = randomUUID();
+    providerKeys.set(provider, key);
   }
-  return `${base}\0${identity}`;
+  return `${base}\0${key}`;
 }
 
 const scopedCompletions = new WeakMap<object, Map<string, Promise<void>>>();
@@ -97,7 +98,7 @@ export function createAuthorizationExecution(
     scoped: ScopedAuthorization,
     completeOptions?: { readonly afterComplete?: () => Promise<void> },
   ): Promise<void> {
-    const key = scoped.instanceId ?? scoped.scope;
+    const key = authorizationKey(scoped);
     if (
       !justAuthorized.has(key) &&
       (await (options.completeAuthorization ?? completeScopedAuthorization)(
@@ -112,7 +113,7 @@ export function createAuthorizationExecution(
   function requireAuth(scoped: ScopedAuthorization, cause?: unknown): never {
     throw new ScopedAuthorizationRequiredError(
       scoped,
-      justAuthorized.has(scoped.instanceId ?? scoped.scope),
+      justAuthorized.has(authorizationKey(scoped)),
       cause,
     );
   }
@@ -120,7 +121,7 @@ export function createAuthorizationExecution(
   return {
     complete,
     isJustAuthorized(scoped: ScopedAuthorization): boolean {
-      return justAuthorized.has(scoped.instanceId ?? scoped.scope);
+      return justAuthorized.has(authorizationKey(scoped));
     },
     async getToken(scoped: ScopedAuthorization): Promise<TokenResult> {
       await complete(scoped);
@@ -153,7 +154,7 @@ export function createAuthorizationExecution(
         return await handleAuthorizationError(
           new ScopedAuthorizationRequiredError(
             scoped,
-            justAuthorized.has(scoped.instanceId ?? scoped.scope),
+            justAuthorized.has(authorizationKey(scoped)),
             error,
           ),
           { evictToken: false },
@@ -265,7 +266,7 @@ async function* handleIterable(output: AsyncIterable<unknown>): AsyncIterable<un
 
 export async function resolveScopedToken(input: ScopedAuthorization): Promise<TokenResult> {
   const { authorization, connection } = input;
-  const cacheScope = tokenCacheScope(input);
+  const cacheScope = authorizationKey(input);
 
   const ctx = contextStorage.getStore();
   const principal = resolveScopedPrincipal(input, ctx);
@@ -311,7 +312,7 @@ export async function resolveScopedToken(input: ScopedAuthorization): Promise<To
 
 export async function evictScopedToken(input: ScopedAuthorization): Promise<void> {
   const { authorization, connection } = input;
-  const cacheScope = tokenCacheScope(input);
+  const cacheScope = authorizationKey(input);
   const ctx = contextStorage.getStore();
   if (ctx === undefined) return;
   let principal;
@@ -374,7 +375,7 @@ export async function completeScopedAuthorization(
         resume: result.resume,
         callback: result.callback,
       });
-      const cacheScope = tokenCacheScope(input);
+      const cacheScope = authorizationKey(input);
       const cacheKey = principalKey(principal);
       ctx
         .get(ConnectionAuthorizationInFlightTokensKey)
@@ -429,7 +430,7 @@ function tryCompletionKey(
       return undefined;
     }
   }
-  return JSON.stringify([input.scope, input.instanceId ?? null, principalKey(principal)]);
+  return JSON.stringify([authorizationKey(input), principalKey(principal)]);
 }
 
 async function startScopedAuthorization(

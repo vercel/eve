@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import { isTurnSteered } from "#context/turn-authority.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ToolAuthOptions, ToolAuthProvider } from "#tools/definition.js";
@@ -84,27 +82,21 @@ function buildInlineScopedAuthorization(input: {
   readonly inlineAuthState: InlineAuthState;
 }): ScopedAuthorization {
   const authorization = normalizeInlineProvider(input.provider, input.options);
-  const connection = input.options?.connection ?? { url: "" };
-  const scope =
-    input.options?.authKey === undefined
-      ? deriveInlineScope({
-          authorization,
-          inlineAuthState: input.inlineAuthState,
-          provider: input.provider,
-          scope: input.scope,
-        })
-      : assertAuthKey(input.options.authKey, 'ctx.getToken: The "options.authKey" field');
   return {
     authorization,
     boundResponder: input.boundResponder,
-    connection,
-    scope: connection.url === "" ? scope : `${scope}__${resourceDigest(connection.url)}`,
-    ...(authorization.vercelConnect !== undefined && { tokenCacheIdentity: input.provider }),
+    connection: input.options?.connection ?? { url: "" },
+    ...(authorization.vercelConnect !== undefined && { providerIdentity: input.provider }),
+    scope:
+      input.options?.authKey === undefined
+        ? deriveInlineScope({
+            authorization,
+            inlineAuthState: input.inlineAuthState,
+            provider: input.provider,
+            scope: input.scope,
+          })
+        : assertAuthKey(input.options.authKey, 'ctx.getToken: The "options.authKey" field'),
   };
-}
-
-function resourceDigest(url: string): string {
-  return createHash("sha256").update(url).digest("hex").slice(0, 16);
 }
 
 function normalizeInlineProvider(

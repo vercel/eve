@@ -2,4 +2,4 @@
 "eve": patch
 ---
 
-Inline `ctx.getToken()` and `ctx.requireAuth()` calls no longer reuse a token issued for one resource server for another: tokens are cached per `options.connection.url` and per Vercel Connect provider.
+Inline `ctx.getToken()` and `ctx.requireAuth()` calls no longer reuse one Vercel Connect provider's token or sign-in for a different provider that shares its connector.
