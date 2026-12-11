@@ -66,6 +66,35 @@ describe("build pages", () => {
         "pnpm dev",
       ].join("\n"),
     );
+    expect(getBuildPage("support-agent-imessage")?.quickstart).toBe(
+      [
+        "npx degit vercel/eve/apps/templates/eve-support-agent-imessage-template support-agent",
+        "cd support-agent && pnpm install",
+        "pnpm dev",
+      ].join("\n"),
+    );
+    expect(getBuildPage("support-agent-web-chat")?.quickstart).toBe(
+      [
+        "npx degit vercel/eve/apps/templates/eve-support-agent-web-template support-agent",
+        "cd support-agent && pnpm install",
+        "pnpm dev",
+      ].join("\n"),
+    );
+  });
+
+  it("wires one-click Deploy with Vercel URLs matching each variant template README", () => {
+    for (const slug of ["support-agent-imessage", "support-agent-web-chat"]) {
+      const page = getBuildPage(slug);
+      expect(page?.deployUrl).toMatch(/^https:\/\/vercel\.com\/new\/clone\?/);
+      const readme = readFileSync(
+        path.join(repositoryRoot, page!.template.path, "README.md"),
+        "utf8",
+      );
+      expect(readme).toContain(page!.deployUrl);
+      expect(page?.steps.map(({ title }) => title)).not.toContainEqual(
+        expect.stringMatching(/^Add the /),
+      );
+    }
   });
 
   it("fills every channel placeholder", () => {

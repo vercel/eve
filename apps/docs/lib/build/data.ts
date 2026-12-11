@@ -50,6 +50,13 @@ const conversationSchema = z.strictObject({
     .min(1),
 }) satisfies z.ZodType<ChatConversation>;
 
+const templateSchema = z.strictObject({
+  name: z.string().min(1),
+  path: z.string().regex(/^apps\/templates\/[a-z0-9-]+$/),
+});
+
+const deployUrlSchema = z.string().url().startsWith("https://vercel.com/new/clone?");
+
 const useCasesSchema = z.strictObject({
   useCases: z
     .array(
@@ -59,10 +66,7 @@ const useCasesSchema = z.strictObject({
         title: z.string().includes("{channel}"),
         description: z.string().min(1),
         intro: z.string().min(1),
-        template: z.strictObject({
-          name: z.string().min(1),
-          path: z.string().regex(/^apps\/templates\/[a-z0-9-]+$/),
-        }),
+        template: templateSchema,
         brand: slugSchema,
         conversations: z.record(z.string(), conversationSchema),
         hero: z
@@ -104,6 +108,8 @@ const useCasesSchema = z.strictObject({
               platform: z.enum(chatPlatforms as [string, ...string[]]),
               why: z.string().min(1),
               alternatives: z.array(z.string().min(1)),
+              template: templateSchema.optional(),
+              deployUrl: deployUrlSchema.optional(),
             }),
           )
           .min(1),
@@ -192,6 +198,8 @@ export interface BuildPage {
   /** The few commands that copy the template and add the page's channels. */
   quickstart: string;
   template: BuildTemplate;
+  /** One-click Vercel deploy URL when this page has a pre-wired channel template variant. */
+  deployUrl?: string;
   /** Key of the demo business's logo in `lib/build/brand-logos.ts`. */
   brand: string;
   hero: Array<{ caption: string; mockup: BuildMockup }>;
@@ -274,7 +282,7 @@ export const buildPages: BuildPage[] = useCasesSchema
   .parse(useCasesJson)
   .useCases.flatMap((useCase) => {
     const titleFor = (label: string) => useCase.title.replaceAll("{channel}", label);
-    const template = templateOf(useCase.template);
+    const baseTemplate = templateOf(useCase.template);
 
     /** Each page: one channel, or a combination of several. */
     const targets = [
@@ -283,17 +291,23 @@ export const buildPages: BuildPage[] = useCasesSchema
         label: channel.label,
         why: channel.why,
         channels: [channel.slug],
+        template: channel.template ? templateOf(channel.template) : baseTemplate,
+        hasChannelVariant: channel.template !== undefined,
+        deployUrl: channel.deployUrl,
       })),
       ...useCase.combinations.map((combination) => ({
         slug: `${useCase.slug}-${combination.channels.join("-and-")}`,
         label: combination.label,
         why: combination.why,
         channels: combination.channels,
+        template: baseTemplate,
+        hasChannelVariant: false,
+        deployUrl: undefined,
       })),
     ];
 
     return targets.map((target): BuildPage => {
-      const { slug } = target;
+      const { slug, template, hasChannelVariant, deployUrl } = target;
       const channels = target.channels.map((channelSlug): BuildChannel => {
         const channel = useCase.channels.find((candidate) => candidate.slug === channelSlug);
         if (!channel) {
@@ -310,7 +324,8 @@ export const buildPages: BuildPage[] = useCasesSchema
         };
       });
       const [primary] = channels as [BuildChannel, ...BuildChannel[]];
-      const fill = (text: string, label = target.label) => text.replaceAll("{channel}", label);
+      const fill = (text: string, label = target.label) =>
+        text.replaceAll("{channel}", label).replaceAll("{template}", template.degitSource);
       const conversation = (id: string): ChatConversation => {
         const found = useCase.conversations[id];
         if (!found)
@@ -361,12 +376,20 @@ export const buildPages: BuildPage[] = useCasesSchema
           run.push(all[next] as SetupStep);
         }
         return channels.flatMap((channel) =>
-          run.map((setup) => ({
-            title: fill(setup.title, channel.label),
-            markdown: setup.fromIntegration
-              .map((section) => integrationSection(channel.integration, section, slug))
-              .join("\n\n"),
-          })),
+          run
+            .filter(
+              (setup) =>
+                !hasChannelVariant ||
+                !setup.fromIntegration.every(
+                  (section) => section === "install" || section === "quickStart",
+                ),
+            )
+            .map((setup) => ({
+              title: fill(setup.title, channel.label),
+              markdown: setup.fromIntegration
+                .map((section) => integrationSection(channel.integration, section, slug))
+                .join("\n\n"),
+            })),
         );
       });
 
@@ -387,10 +410,13 @@ export const buildPages: BuildPage[] = useCasesSchema
         quickstart: [
           `npx degit ${template.degitSource} ${useCase.slug}`,
           `cd ${useCase.slug} && pnpm install`,
-          ...channels.map((channel) => `pnpm dlx eve add ${channel.registryItem}`),
+          ...(hasChannelVariant
+            ? []
+            : channels.map((channel) => `pnpm dlx eve add ${channel.registryItem}`)),
           "pnpm dev",
         ].join("\n"),
         template,
+        ...(deployUrl ? { deployUrl } : {}),
         brand: useCase.brand,
         hero,
         demo,
