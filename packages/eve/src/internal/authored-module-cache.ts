@@ -23,6 +23,36 @@ const leases = new Map<string, { readonly path: string; readonly lease: CacheLea
 let heartbeat: NodeJS.Timeout | undefined;
 let pruning: Promise<void> | undefined;
 
+export function overwriteAuthoredModuleCacheFile(
+  directoryPath: string,
+  fileName: string,
+  code: string,
+): string {
+  registerLease(directoryPath);
+  const filePath = join(directoryPath, fileName);
+  try {
+    writeFileAtomically(filePath, code, true);
+  } catch (writeError) {
+    if ((writeError as NodeJS.ErrnoException).code !== "ENOENT") throw writeError;
+    leases.delete(directoryPath);
+    registerLease(directoryPath);
+    writeFileAtomically(filePath, code, true);
+  }
+  return filePath;
+}
+
+export function touchAuthoredModuleCacheFile(directoryPath: string, fileName: string): boolean {
+  registerLease(directoryPath);
+  const filePath = join(directoryPath, fileName);
+  try {
+    const now = new Date();
+    utimesSync(filePath, now, now);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function writeAuthoredModuleCacheFile(
   directoryPath: string,
   fileName: string,
@@ -99,7 +129,7 @@ function releaseLeases(): void {
   }
 }
 
-function writeFileAtomically(filePath: string, code: string): void {
+function writeFileAtomically(filePath: string, code: string, overwrite = false): void {
   const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
   const expectedBytes = Buffer.byteLength(code);
   let renamed = false;
@@ -112,11 +142,11 @@ function writeFileAtomically(filePath: string, code: string): void {
         return;
       } catch (error) {
         if (!RENAME_COLLISION_CODES.has((error as NodeJS.ErrnoException).code)) throw error;
-        if (hasCompleteFile(filePath, expectedBytes)) return;
+        if (!overwrite && hasCompleteFile(filePath, expectedBytes)) return;
         const delayMs = RENAME_COLLISION_RETRY_DELAYS_MS[attempt];
         if (delayMs === undefined) throw error;
         Atomics.wait(SYNC_WAIT_BUFFER, 0, 0, delayMs);
-        if (hasCompleteFile(filePath, expectedBytes)) return;
+        if (!overwrite && hasCompleteFile(filePath, expectedBytes)) return;
       }
     }
   } finally {
@@ -157,7 +187,13 @@ async function pruneDirectory(
   );
   const cutoff = oldestLease - MTIME_PRECISION_MARGIN_MS;
   for (const fileName of await readdir(directoryPath)) {
-    if (!fileName.endsWith(".mjs") && !fileName.endsWith(".tmp")) continue;
+    if (
+      !fileName.endsWith(".mjs") &&
+      !fileName.endsWith(".tmp") &&
+      !fileName.endsWith(".graph.json")
+    ) {
+      continue;
+    }
     const filePath = join(directoryPath, fileName);
     try {
       if (statSync(filePath).mtimeMs < cutoff) unlinkSync(filePath);

@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { Plugin } from "rolldown";
 
-import { type ParseError, parse as parseJsonc } from "#compiled/jsonc-parser/index.js";
+import type { ParseError } from "#compiled/jsonc-parser/index.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
 import { isNodeModulesPath } from "#internal/authored-package-boundary.js";
 import {
@@ -133,6 +133,7 @@ async function readPackageTsConfigPaths(
     return undefined;
   }
 
+  const { parse: parseJsonc } = await import("#compiled/jsonc-parser/index.js");
   const errors: ParseError[] = [];
   const parsed = parseJsonc(configFile.source, errors, {
     allowTrailingComma: true,

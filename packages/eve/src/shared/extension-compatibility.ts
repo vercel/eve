@@ -2,8 +2,6 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import semver from "#compiled/semver/index.js";
-import { z } from "#compiled/zod/index.js";
-import { formatValidationError } from "#shared/validation.js";
 
 export const EXTENSION_COMPATIBILITY_MANIFEST_KIND = "eve-extension";
 export const EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION = 3;
@@ -43,20 +41,77 @@ export function checkExtensionVersionCompatibility(
   return undefined;
 }
 
-const extensionCompatibilityManifestSchema: z.ZodType<ExtensionCompatibilityManifest> = z
-  .object({
-    kind: z.literal(EXTENSION_COMPATIBILITY_MANIFEST_KIND),
-    formatVersion: z.literal(EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION),
-    builtWithEve: z
-      .string()
-      .refine((version) => semver.valid(version) !== null, "Invalid eve version"),
-    contractMajor: z.number().int().nonnegative(),
-    build: z
-      .object({ externalDependencies: z.array(z.string().min(1)).readonly() })
-      .strict()
-      .optional(),
-  })
-  .strict();
+const ALLOWED_MANIFEST_KEYS = new Set([
+  "kind",
+  "formatVersion",
+  "builtWithEve",
+  "contractMajor",
+  "build",
+]);
+
+function validateExtensionCompatibilityManifest(
+  value: unknown,
+):
+  | { readonly ok: true; readonly data: ExtensionCompatibilityManifest }
+  | { readonly ok: false; readonly message: string } {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return { ok: false, message: "Expected a JSON object." };
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!ALLOWED_MANIFEST_KEYS.has(key)) {
+      return { ok: false, message: `Unrecognized key "${key}".` };
+    }
+  }
+  if (record.kind !== EXTENSION_COMPATIBILITY_MANIFEST_KIND) {
+    return { ok: false, message: `Expected kind "${EXTENSION_COMPATIBILITY_MANIFEST_KIND}".` };
+  }
+  if (record.formatVersion !== EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION) {
+    return {
+      ok: false,
+      message: `Expected formatVersion ${EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION}.`,
+    };
+  }
+  if (typeof record.builtWithEve !== "string" || semver.valid(record.builtWithEve) === null) {
+    return { ok: false, message: "Invalid eve version in builtWithEve." };
+  }
+  if (
+    typeof record.contractMajor !== "number" ||
+    !Number.isInteger(record.contractMajor) ||
+    record.contractMajor < 0
+  ) {
+    return { ok: false, message: "Expected contractMajor to be a non-negative integer." };
+  }
+  let build: { readonly externalDependencies: readonly string[] } | undefined;
+  if (record.build !== undefined) {
+    if (typeof record.build !== "object" || record.build === null || Array.isArray(record.build)) {
+      return { ok: false, message: "Expected build to be an object." };
+    }
+    const buildRecord = record.build as Record<string, unknown>;
+    const buildKeys = Object.keys(buildRecord);
+    if (buildKeys.length !== 1 || buildKeys[0] !== "externalDependencies") {
+      return { ok: false, message: "Expected build to contain only externalDependencies." };
+    }
+    const deps = buildRecord.externalDependencies;
+    if (!Array.isArray(deps) || !deps.every((dep) => typeof dep === "string" && dep.length > 0)) {
+      return {
+        ok: false,
+        message: "Expected build.externalDependencies to be an array of non-empty strings.",
+      };
+    }
+    build = { externalDependencies: deps };
+  }
+  return {
+    ok: true,
+    data: {
+      kind: EXTENSION_COMPATIBILITY_MANIFEST_KIND,
+      formatVersion: EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
+      builtWithEve: record.builtWithEve,
+      contractMajor: record.contractMajor,
+      ...(build !== undefined && { build }),
+    },
+  };
+}
 
 export function serializeExtensionCompatibilityManifest(
   manifest: ExtensionCompatibilityManifest,
@@ -90,10 +145,10 @@ export function parseExtensionCompatibilityManifest(
     );
   }
 
-  const parsed = extensionCompatibilityManifestSchema.safeParse(value);
-  if (!parsed.success) {
+  const parsed = validateExtensionCompatibilityManifest(value);
+  if (!parsed.ok) {
     throw new Error(
-      `Extension compatibility manifest "${manifestPath}" is invalid. ${formatValidationError(parsed.error)}`,
+      `Extension compatibility manifest "${manifestPath}" is invalid. ${parsed.message}`,
     );
   }
   return parsed.data;

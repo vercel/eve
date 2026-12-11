@@ -11,6 +11,13 @@ import {
   evaluatedBundleSourcemap,
 } from "#internal/authored-module-build-options.js";
 import { writeAuthoredModuleCacheFile } from "#internal/authored-module-cache.js";
+import {
+  computeAuthoredModuleCacheKey,
+  createAuthoredModuleInputTracker,
+  readAuthoredModuleDiskCache,
+  writeAuthoredModuleDiskCache,
+  type AuthoredModuleInputTracker,
+} from "#internal/authored-module-disk-cache.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import {
   canonicalizePath,
@@ -46,7 +53,11 @@ import {
 import { expectObjectRecord, interopAuthoredModuleNamespace } from "#internal/authored-module.js";
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import { resolvePackageSourceFilePath } from "#internal/application/package.js";
-import { buildSingleRolldownChunk, buildWithRolldown } from "#internal/bundler/rolldown.js";
+import {
+  buildSingleRolldownChunk,
+  buildWithRolldown,
+  type RolldownOutputChunk,
+} from "#internal/bundler/rolldown.js";
 import { createNodeEsmCompatBannerPlugin } from "#internal/node-esm-compat-banner.js";
 import type { AuthoredWorkflowModules } from "#internal/workflow-build/builder-support.js";
 import { prepareAuthoredWorkflowDirectives } from "#internal/workflow-build/authored-workflow-directives.js";
@@ -143,6 +154,14 @@ export async function bundleAuthoredModuleCode(
   modulePath: string,
   options: AuthoredModuleLoadOptions = {},
 ): Promise<string> {
+  return (await bundleAuthoredModuleChunk(modulePath, options)).code;
+}
+
+async function bundleAuthoredModuleChunk(
+  modulePath: string,
+  options: AuthoredModuleLoadOptions = {},
+  tracker?: AuthoredModuleInputTracker,
+): Promise<RolldownOutputChunk> {
   const packageRoot = resolveAuthoredPackageRoot(modulePath);
   const mount = options.extension?.entry;
   const mountId = options.extension?.mountId;
@@ -154,7 +173,7 @@ export async function bundleAuthoredModuleCode(
     mount === undefined && mountId !== undefined && options.extension?.sourceRoot !== undefined
       ? { mountId, sourceRoot: options.extension.sourceRoot }
       : undefined;
-  return await buildAuthoredModuleBundle(modulePath, options, {
+  return await buildAuthoredModuleChunk(modulePath, options, {
     packageBoundaryPlugin: createRuntimeLoaderPackageBoundaryPlugin({
       externalDependencies: normalizeExternalDependencies(options.externalDependencies),
       packageRoot,
@@ -211,6 +230,7 @@ export async function bundleAuthoredModuleCode(
         fixedExtensionMount,
       }),
       ...(mount === undefined ? [] : [createExtensionMountPlugin(mountChain)!]),
+      ...(tracker === undefined ? [] : [tracker.plugin]),
     ],
     sourcemap: evaluatedBundleSourcemap(),
   });
@@ -220,15 +240,17 @@ export async function bundleAuthoredModuleForGeneration(
   modulePath: string,
   options: AuthoredModuleLoadOptions & { readonly hostBundle?: GenerationHostBundle } = {},
 ): Promise<string> {
-  return await buildAuthoredModuleBundle(modulePath, options, {
-    packageBoundaryPlugin: createGenerationPackageBoundaryPlugin({
-      externalDependencies: normalizeExternalDependencies(options.externalDependencies),
-      packageRoot: resolveAuthoredPackageRoot(modulePath),
-      hostBundle: options.hostBundle,
-    }),
-    plugins: [createAuthoredDirectiveGuardPlugin()],
-    sourcemap: false,
-  });
+  return (
+    await buildAuthoredModuleChunk(modulePath, options, {
+      packageBoundaryPlugin: createGenerationPackageBoundaryPlugin({
+        externalDependencies: normalizeExternalDependencies(options.externalDependencies),
+        packageRoot: resolveAuthoredPackageRoot(modulePath),
+        hostBundle: options.hostBundle,
+      }),
+      plugins: [createAuthoredDirectiveGuardPlugin()],
+      sourcemap: false,
+    })
+  ).code;
 }
 
 export interface ExtensionDistributionGraphEntry {
@@ -429,7 +451,7 @@ function createVirtualGenerationEntryPlugin(input: {
   };
 }
 
-async function buildAuthoredModuleBundle(
+async function buildAuthoredModuleChunk(
   modulePath: string,
   options: AuthoredModuleLoadOptions,
   configuration: {
@@ -437,10 +459,10 @@ async function buildAuthoredModuleBundle(
     readonly plugins: readonly Plugin[];
     readonly sourcemap: false | "inline";
   },
-): Promise<string> {
+): Promise<RolldownOutputChunk> {
   const packageRoot = resolveAuthoredPackageRoot(modulePath);
   try {
-    const chunk = await buildSingleRolldownChunk(`authored module for "${modulePath}"`, {
+    return await buildSingleRolldownChunk(`authored module for "${modulePath}"`, {
       ...createAuthoredModuleBuildOptions({
         packageBoundaryPlugin: configuration.packageBoundaryPlugin,
         packageRoot,
@@ -458,7 +480,6 @@ async function buildAuthoredModuleBundle(
         sourcemap: configuration.sourcemap,
       },
     });
-    return chunk.code;
   } catch (error) {
     throw createAuthoredModuleBundleError(modulePath, error);
   }
@@ -564,8 +585,38 @@ async function writeAuthoredModuleBundle(
   modulePath: string,
   options: AuthoredModuleLoadOptions,
 ): Promise<string> {
-  const code = await bundleAuthoredModuleCode(modulePath, options);
   const externalDependencies = normalizeExternalDependencies(options.externalDependencies);
+  const packageRoot = resolveAuthoredPackageRoot(modulePath);
+  const bundleDirectoryPath = join(packageRoot, AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH);
+  const instance = options.extension?.evaluationId ?? "";
+  const resolvedModulePath = resolve(modulePath);
+  const singleCacheKey =
+    options.extension === undefined
+      ? computeAuthoredModuleCacheKey({
+          appRoot: options.appRoot ?? packageRoot,
+          entries: [["entry-0", resolvedModulePath]],
+          externalDependencies,
+          kind: "single",
+          packageRoot,
+          sourcemap: evaluatedBundleSourcemap(),
+        })
+      : undefined;
+
+  if (singleCacheKey !== undefined) {
+    const cached = await readAuthoredModuleDiskCache({
+      cacheKey: singleCacheKey,
+      directoryPath: bundleDirectoryPath,
+      packageRoot,
+    });
+    const cachedPath = cached?.entryPaths.get(resolvedModulePath);
+    if (cachedPath !== undefined && cached?.metadata !== undefined) {
+      return `${createFileImportSpecifier(cachedPath)}?v=${cached.metadata}&instance=${encodeURIComponent(instance)}`;
+    }
+  }
+
+  const tracker = singleCacheKey === undefined ? undefined : createAuthoredModuleInputTracker();
+  const chunk = await bundleAuthoredModuleChunk(modulePath, options, tracker);
+  const code = chunk.code;
 
   const bundleHash = createHash("sha1")
     .update(modulePath)
@@ -576,12 +627,20 @@ async function writeAuthoredModuleBundle(
     .update("\0")
     .update(code)
     .digest("hex");
-  const bundleDirectoryPath = join(
-    resolveAuthoredPackageRoot(modulePath),
-    AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH,
-  );
-  const bundlePath = writeAuthoredModuleCacheFile(bundleDirectoryPath, `${bundleHash}.mjs`, code);
-  const instance = options.extension?.evaluationId ?? "";
+  const fileName = `${bundleHash}.mjs`;
+  const bundlePath = writeAuthoredModuleCacheFile(bundleDirectoryPath, fileName, code);
+  if (singleCacheKey !== undefined && tracker !== undefined) {
+    await writeAuthoredModuleDiskCache({
+      cacheKey: singleCacheKey,
+      chunks: [chunk],
+      directoryPath: bundleDirectoryPath,
+      entries: [[resolvedModulePath, fileName]],
+      metadata: bundleHash,
+      outputFiles: [fileName],
+      packageRoot,
+      tracker,
+    });
+  }
   return `${createFileImportSpecifier(bundlePath)}?v=${bundleHash}&instance=${encodeURIComponent(instance)}`;
 }
 

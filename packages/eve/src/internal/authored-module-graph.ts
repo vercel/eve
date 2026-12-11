@@ -2,6 +2,12 @@ import { join, resolve } from "node:path";
 
 import { writeAuthoredModuleCacheFile } from "#internal/authored-module-cache.js";
 import {
+  computeAuthoredModuleCacheKey,
+  createAuthoredModuleInputTracker,
+  readAuthoredModuleDiskCache,
+  writeAuthoredModuleDiskCache,
+} from "#internal/authored-module-disk-cache.js";
+import {
   createAuthoredModuleBuildOptions,
   evaluatedBundleSourcemap,
 } from "#internal/authored-module-build-options.js";
@@ -15,7 +21,7 @@ import {
   normalizeExternalDependencies,
   resolveAuthoredPackageRoot,
 } from "#internal/authored-package-boundary.js";
-import { buildWithRolldown } from "#internal/bundler/rolldown.js";
+import { buildWithRolldown, type RolldownOutputChunk } from "#internal/bundler/rolldown.js";
 import { toErrorMessage } from "#shared/errors.js";
 
 export interface AuthoredModuleGraph {
@@ -82,7 +88,27 @@ async function writeAuthoredModuleGraph(
       .map((modulePath, index) => [`entry-${index}`, modulePath]),
   );
   const sourcemap = evaluatedBundleSourcemap();
+  const directoryPath = join(packageRoot, AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH);
+  const inputEntries = [...inputs.entries()];
+  const cacheKey = computeAuthoredModuleCacheKey({
+    appRoot: appRoot ?? packageRoot,
+    entries: inputEntries,
+    externalDependencies,
+    kind: "graph",
+    packageRoot,
+    sourcemap,
+  });
+  const cached = await readAuthoredModuleDiskCache({
+    cacheKey,
+    directoryPath,
+    packageRoot,
+  });
+  if (cached !== undefined) {
+    return cached.entryPaths;
+  }
+
   const fileName = sourcemap === false ? "[name]-[hash].mjs" : "[name]-[hash]-mapped.mjs";
+  const tracker = createAuthoredModuleInputTracker();
   const result = await buildWithRolldown({
     ...createAuthoredModuleBuildOptions({
       packageBoundaryPlugin: createRuntimeLoaderPackageBoundaryPlugin({
@@ -90,7 +116,10 @@ async function writeAuthoredModuleGraph(
         packageRoot,
       }),
       packageRoot,
-      plugins: [createAuthoredWorkflowDirectivePlugin({ appRoot: appRoot ?? packageRoot })],
+      plugins: [
+        createAuthoredWorkflowDirectivePlugin({ appRoot: appRoot ?? packageRoot }),
+        tracker.plugin,
+      ],
     }),
     input: Object.fromEntries(inputs),
     preserveEntrySignatures: "strict",
@@ -105,12 +134,28 @@ async function writeAuthoredModuleGraph(
       strictExecutionOrder: true,
     },
   });
-  const directoryPath = join(packageRoot, AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH);
+  const chunks: RolldownOutputChunk[] = [];
+  const outputFiles: string[] = [];
+  const cachedEntries: [string, string][] = [];
   for (const item of result.output) {
     if (item.type !== "chunk") continue;
+    chunks.push(item);
+    outputFiles.push(item.fileName);
     const filePath = writeAuthoredModuleCacheFile(directoryPath, item.fileName, item.code);
     const modulePath = item.isEntry ? inputs.get(item.name) : undefined;
-    if (modulePath !== undefined) entryPaths.set(modulePath, filePath);
+    if (modulePath !== undefined) {
+      entryPaths.set(modulePath, filePath);
+      cachedEntries.push([modulePath, item.fileName]);
+    }
   }
+  await writeAuthoredModuleDiskCache({
+    cacheKey,
+    chunks,
+    directoryPath,
+    entries: cachedEntries,
+    outputFiles,
+    packageRoot,
+    tracker,
+  });
   return entryPaths;
 }
