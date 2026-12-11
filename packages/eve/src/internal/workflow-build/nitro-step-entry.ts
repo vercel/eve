@@ -1,17 +1,18 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { compareFrameworkWorkflowFilenames } from "#internal/workflow-build/workflow-file-identity.js";
+import {
+  compareFrameworkWorkflowFilenames,
+  workflowTransformFilename,
+} from "#internal/workflow-build/workflow-file-identity.js";
 
+import { resolvePackageRoot } from "#internal/application/package.js";
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import {
   parseExtensionMountId,
   resolveExtensionMountForId,
   type WorkflowExtensionMount,
 } from "#internal/bundler/extension-mount-plugin.js";
-import {
-  createManifestRelativeFilepath,
-  mergeWorkflowManifest,
-} from "#internal/workflow-build/builder-support.js";
+import { mergeWorkflowManifest } from "#internal/workflow-build/builder-support.js";
 import {
   applyWorkflowTransform,
   type WorkflowManifest,
@@ -30,7 +31,6 @@ export async function writeNitroStepEntrypoint(input: {
   readonly outfile: string;
   readonly projectRoot: string;
   readonly sideEffectFiles: readonly string[];
-  readonly workingDir: string;
 }): Promise<{ readonly manifest: WorkflowManifest; readonly stepTargets: readonly string[] }> {
   const stepFiles = [...input.discoveredEntries.discoveredSteps].sort(
     compareFrameworkWorkflowFilenames,
@@ -44,7 +44,6 @@ export async function writeNitroStepEntrypoint(input: {
     projectRoot: input.projectRoot,
     stepFiles,
     serdeOnlyFiles,
-    workingDir: input.workingDir,
   });
   const stepTargets = [
     input.builtinsPath,
@@ -70,7 +69,6 @@ async function collectNitroStepManifest(input: {
   readonly projectRoot: string;
   readonly serdeOnlyFiles: readonly string[];
   readonly stepFiles: readonly string[];
-  readonly workingDir: string;
 }): Promise<WorkflowManifest> {
   const manifest: WorkflowManifest = {};
   const files = [...input.stepFiles, ...input.serdeOnlyFiles];
@@ -79,7 +77,11 @@ async function collectNitroStepManifest(input: {
     const { filePath } = parseExtensionMountId(entryId);
     const extensionMount = resolveExtensionMountForId(entryId, input.extensionMounts);
     const source = await readFile(filePath, "utf8");
-    const relativeFilepath = createManifestRelativeFilepath(input.workingDir, filePath);
+    const relativeFilepath = workflowTransformFilename(
+      input.projectRoot,
+      filePath,
+      resolvePackageRoot(),
+    );
     const transformed = await applyWorkflowTransform(
       relativeFilepath,
       source,

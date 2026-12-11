@@ -106,12 +106,11 @@ export async function applyWorkflowTransform(
     });
   }
 
+  const framework = findPackageJson(absoluteFilename)?.name === EVE_PACKAGE_NAME;
   return transformWorkflowDirectives({
     authorizeSteps: isPackageTestFixtureModule(absoluteFilename),
-    filename:
-      findPackageJson(absoluteFilename)?.name === EVE_PACKAGE_NAME
-        ? preserveFrameworkWorkflowFilename(filename)
-        : filename,
+    filename: framework ? preserveFrameworkWorkflowFilename(filename) : filename,
+    framework,
     mode,
     moduleSpecifier,
     source,
