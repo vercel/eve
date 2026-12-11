@@ -64,7 +64,7 @@ export interface WithEveOptions {
   /** Eve workspace root. Defaults to the workspace containing the directory evaluating `vercel.ts`. */
   readonly root?: string;
   /**
-   * Additional Vercel service fields (such as `bindings`, `functions`, `memory`, or `maxDuration`)
+   * Additional Vercel service fields (such as `bindings` or `functions`)
    * merged into each generated eve service. Pass an object to apply to every generated agent
    * service, or a function receiving `{ name, serviceName }` to customize per agent.
    *

@@ -115,7 +115,7 @@ export default await withEve({
 });
 ```
 
-To attach Vercel service settings such as `bindings`, `functions`, `memory`, or `maxDuration` to generated eve services, pass `service` in the second argument. Pass an object to configure every generated agent service, or pass a function receiving `{ name, serviceName }` to configure agents individually. For a standalone root agent, `name` is `undefined` and `serviceName` is `"eve"`:
+To attach Vercel service settings such as `bindings` or `functions` to generated eve services, pass `service` in the second argument. Pass an object to configure every generated agent service, or pass a function receiving `{ name, serviceName }` to configure agents individually. For a standalone root agent, `name` is `undefined` and `serviceName` is `"eve"`:
 
 ```typescript title="vercel.ts"
 import { withEve } from "eve/vercel";
@@ -135,7 +135,7 @@ export default await withEve(
   {
     service: ({ name }) =>
       name === undefined || name === "support"
-        ? { bindings: backendBinding, memory: 2048 }
+        ? { bindings: backendBinding, functions: { "**": { memory: 2048 } } }
         : undefined,
   },
 );
