@@ -280,11 +280,20 @@ function isNodeGlobalReference(node) {
     ts.isStringLiteralLike(node) ||
     (ts.isPropertyAccessExpression(parent) && parent.name === node)
   ) {
-    return (
-      (ts.isElementAccessExpression(parent) || ts.isPropertyAccessExpression(parent)) &&
-      ts.isIdentifier(parent.expression) &&
-      parent.expression.text === "globalThis"
-    );
+    if (!ts.isElementAccessExpression(parent) && !ts.isPropertyAccessExpression(parent)) {
+      return false;
+    }
+    let target = parent.expression;
+    while (
+      ts.isParenthesizedExpression(target) ||
+      ts.isAsExpression(target) ||
+      ts.isSatisfiesExpression(target) ||
+      ts.isNonNullExpression(target) ||
+      ts.isTypeAssertionExpression(target)
+    ) {
+      target = target.expression;
+    }
+    return ts.isIdentifier(target) && target.text === "globalThis";
   }
   if (ts.isQualifiedName(parent)) return parent.right !== node;
   return !(
