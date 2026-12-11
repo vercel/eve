@@ -1,4 +1,5 @@
 import { connectionToolName } from "#shared/connection-ownership.js";
+import type { AlsContext } from "#context/container.js";
 import type { OfferedCatalogTools } from "#context/keys.js";
 import type { ToolEntry } from "#definitions/harness/stack.js";
 import type { Route, RouteMiss } from "./step-catalog.js";
@@ -41,7 +42,11 @@ export function programInputIssue(
     : `${message}\nSignature: ${entrySignature(entry)}`;
 }
 
-export async function programSearch(callable: Callable, input: unknown): Promise<SearchOutput> {
+export async function programSearch(
+  callable: Callable,
+  input: unknown,
+  ctx?: AlsContext,
+): Promise<SearchOutput> {
   const skills = [...callable.skills.values()].filter((skill) => skill.deferred);
   const tool = createSearchTool({
     connections: callable.connections,
@@ -57,7 +62,7 @@ export async function programSearch(callable: Callable, input: unknown): Promise
     skills,
     subscriptions: { channels: [], connections: [] },
   });
-  return (await tool.execute!(input ?? {}, undefined as never)) as SearchOutput;
+  return (await tool.execute!(input ?? {}, { ctx, messages: [], toolCallId: "" })) as SearchOutput;
 }
 
 export function catalogReach(callable: Callable): OfferedCatalogTools {

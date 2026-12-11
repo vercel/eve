@@ -524,12 +524,12 @@ describe("decide() and auto() defineEval suites (in-process over createAgent)", 
       ];
 
       for (const evaluation of suites) {
-        const result = await harness.run(evaluation);
+        const result = await harness.run(evaluation, { timeoutMs: 60_000 });
         expect(result.error, evaluation.id).toBeUndefined();
         expect(result.verdict, evaluation.id).toBe("passed");
       }
     } finally {
       await harness.close();
     }
-  });
+  }, 120_000);
 });

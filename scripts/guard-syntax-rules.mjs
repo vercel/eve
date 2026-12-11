@@ -1729,6 +1729,58 @@ export function checkRule91(file, state) {
   }
 }
 
+// ---------- Rule 94: shrink-only ratchet for ambient ALS context reads/scopes ----------
+
+const RULE94_ALLOWLIST = new Set([
+  "packages/eve/src/context/container.ts",
+  "packages/eve/src/definitions/authoring/state.ts",
+  "packages/eve/src/context/workflow-step.ts",
+]);
+
+const RULE94_AMBIENT_CALLEES = new Set([
+  "loadContext",
+  "withContextScopeValue",
+  "contextScopeValue",
+]);
+
+export function checkRule94(file, state) {
+  if (
+    !file.posix.startsWith(EVE_SRC) ||
+    isTestFile(file.posix) ||
+    file.posix.startsWith(EVE_TESTING_DIR) ||
+    RULE94_ALLOWLIST.has(file.posix)
+  )
+    return;
+  const content = file.content;
+  if (
+    !content.includes("loadContext") &&
+    !content.includes("contextStorage") &&
+    !content.includes("withContextScopeValue") &&
+    !content.includes("contextScopeValue")
+  )
+    return;
+  let count = 0;
+  walkAst(file.getAst(), (node) => {
+    if (!ts.isCallExpression(node)) return;
+    const target = unwrapParens(node.expression);
+    if (ts.isIdentifier(target) && RULE94_AMBIENT_CALLEES.has(target.text)) {
+      count++;
+      return;
+    }
+    if (
+      ts.isPropertyAccessExpression(target) &&
+      target.name.text === "getStore" &&
+      ts.isIdentifier(unwrapParens(target.expression)) &&
+      unwrapParens(target.expression).text === "contextStorage"
+    ) {
+      count++;
+    }
+  });
+  if (count > 0) {
+    state.ambientContextByFile.set(file.posix, count);
+  }
+}
+
 // ---------- Combined per-file dispatcher ----------
 
 export function runSyntaxRules(file, state, inlineFactTypes) {
@@ -1771,4 +1823,5 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkAdapterBoundary(file, v);
   checkRule90(file, state.rule90);
   checkRule91(file, state.rule91);
+  checkRule94(file, state.rule94);
 }

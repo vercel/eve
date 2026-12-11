@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import { Client } from "#client/client.js";
+import { sendFollowedClientSession } from "#client/session.js";
 import type { CreatedClientSession, CreatedIdleClientSession } from "#client/sessions.js";
 import type { SendTurnInput } from "#client/types.js";
 import {
@@ -279,5 +280,48 @@ describe("Client.sessions", () => {
       { reason: "fresh start" },
     ]);
     expect(requests.every((request) => request.signal === signal)).toBe(true);
+  });
+
+  it("does not cancel the locked response body after reading accepted turn JSON", async () => {
+    const lockedCancels: string[] = [];
+    const cancelRejections: unknown[] = [];
+    const cancelPromises: Promise<unknown>[] = [];
+    const originalCancel = ReadableStream.prototype.cancel;
+    vi.spyOn(ReadableStream.prototype, "cancel").mockImplementation(function (
+      this: ReadableStream,
+      reason?: unknown,
+    ) {
+      if (this.locked) lockedCancels.push("locked");
+      const result = originalCancel.call(this, reason);
+      cancelPromises.push(
+        result.catch((error: unknown) => {
+          cancelRejections.push(error);
+        }),
+      );
+      return result;
+    });
+
+    let deliveries = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+      if ((init?.method ?? "GET") === "POST") {
+        deliveries += 1;
+        return Response.json(
+          { ok: true, sessionId: "session_1", deliveryId: `delivery_${deliveries}` },
+          { status: 202 },
+        );
+      }
+      return Response.json({ error: "not ready", ok: false }, { status: 404 });
+    });
+
+    const client = new Client({ baseUrl: "https://eve.test" });
+    const { session } = await client.sessions.create({ message: "first" });
+    await session.send("second");
+    await session.respond([{ interactionId: "i_1", text: "Approved." }]);
+    await sendFollowedClientSession(session, { message: "followed" });
+    await Promise.allSettled(cancelPromises);
+
+    expect(deliveries).toBe(4);
+    expect(lockedCancels).toEqual([]);
+    expect(cancelRejections).toEqual([]);
   });
 });

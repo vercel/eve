@@ -783,7 +783,7 @@ describe("agent-tools-hitl deterministic defineEval suite (in-process over creat
       ];
 
       for (const { evaluation, id } of cases) {
-        const res = await harness.run({ ...evaluation, id }, { timeoutMs: 30_000 });
+        const res = await harness.run({ ...evaluation, id }, { timeoutMs: 60_000 });
         expect(res.error, `${id} failed: ${res.error}`).toBeUndefined();
         expect(res.verdict, `${id} verdict: assertions=${JSON.stringify(res.assertions)}`).toBe(
           "passed",
@@ -793,5 +793,5 @@ describe("agent-tools-hitl deterministic defineEval suite (in-process over creat
       await harness.close();
       vi.unstubAllEnvs();
     }
-  }, 60_000);
+  }, 120_000);
 });

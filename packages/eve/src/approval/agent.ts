@@ -7,8 +7,11 @@ import {
 } from "#approval/definition.js";
 import { requesterOnlyResponse } from "#approval/requester-only.js";
 import { normalizeApprovalStatus } from "#approval/status.js";
-import { isTurnSteered } from "#context/turn-authority.js";
-import { isSteeredApprovalPolicy, markSteeredApprovalPolicy } from "#approval/steered-marker.js";
+import {
+  isSteeredApprovalPolicy,
+  isSteeredResponseContext,
+  markSteeredApprovalPolicy,
+} from "#approval/steered-marker.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 
@@ -38,7 +41,7 @@ function withSteeredResponseGuard<TInput>(
   response: ApprovalResponsePolicy<TInput>,
 ): ApprovalResponsePolicy<TInput> {
   return (ctx) => {
-    if (isTurnSteered()) {
+    if (isSteeredResponseContext(ctx)) {
       const callerOnly = requesterOnlyResponse(ctx);
       if (callerOnly.status === "rejected") return callerOnly;
     }

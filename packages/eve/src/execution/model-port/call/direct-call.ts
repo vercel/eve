@@ -144,6 +144,7 @@ export async function createDirectModelCaller(
             override,
             override.messages ?? rest.messages,
             profile,
+            runtime.ctx,
           );
           const system = compactionInstructions(rest.system, extraSystemNote);
           const maxOutputTokens = (lastMaxOutputTokens = isNative

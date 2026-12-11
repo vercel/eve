@@ -2,6 +2,7 @@ import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { createCoreAgent } from "#embed/core-agent.js";
+import { ContextContainer } from "#context/container.js";
 import {
   CoreHostNotRegisteredError,
   coreHost,
@@ -57,7 +58,7 @@ describe("resolveCoreHost fail-closed defaults", () => {
     const host = resolveCoreHost({});
     expect(host.telemetry.packageUserAgent()).toBe("eve/0.0.0");
     expect(() => host.telemetry.recordErrorOnActiveSpan("ok")).not.toThrow();
-    expect(await host.attachments.stageHistoryAttachments([])).toEqual([]);
+    expect(await host.attachments.stageHistoryAttachments([], new ContextContainer())).toEqual([]);
     expect(host.backgroundTasks.workingTaskIds({} as never)).toEqual([]);
     const session = { sessionId: "s1" } as HarnessSession;
     expect(host.backgroundTasks.clearTaskResults(session)).toBe(session);

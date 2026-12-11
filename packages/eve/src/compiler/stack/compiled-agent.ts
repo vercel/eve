@@ -170,6 +170,7 @@ function compiledSettings(bundle: CompiledBundle): SessionAgentSettings {
   return settingsOf({
     compactionModel: bundle.turnAgent.compactionModel,
     compactionThresholdPercent: config?.compaction?.thresholdPercent,
+    eagerToolExecution: config?.experimental?.eagerToolExecution,
     modelCallsPerStep: config?.experimental?.workflow?.modelCallsPerStep,
     reasoning: bundle.turnAgent.reasoning,
     retention: config?.experimental?.workflow?.retention,
