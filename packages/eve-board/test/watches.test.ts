@@ -9,25 +9,32 @@ import {
   settlementOf,
   type BoardChannelState,
 } from "../extension/lib/board-channel.ts";
+import { tagBoardSettlement, taskSettlementMetaOf } from "../extension/lib/claims.ts";
 import {
   BOARD_TEXT_LIMIT,
   createBoardClient,
   type BoardRegistrationInput,
 } from "../extension/lib/client.ts";
 import {
+  defineBoardBlockTaskTool,
   defineBoardClaimTaskTool,
+  defineBoardCompleteTaskTool,
   defineBoardCreateTaskTool,
+  defineBoardFailTaskTool,
   defineBoardLabelTool,
   defineBoardPostTool,
   defineBoardReadTool,
+  defineBoardReleaseTaskTool,
   defineBoardUnwatchTool,
   defineBoardWatchesTool,
   defineBoardWatchTool,
 } from "../extension/lib/tools.ts";
 import {
+  assertWatchId,
   createWatch,
   DEFAULT_WATCH_CHANNEL,
   findWatchRecord,
+  watchIdOf,
   heldRegistration,
   listWatches,
   registrationWhere,
@@ -540,14 +547,37 @@ test("a reply in a task the agent holds reaches that task's session instead of c
   assert.match(deliveries[2]!.options.idempotencyKey!, /^board:/u);
 });
 
-test("only a settle tool's result settles the claimed task", () => {
-  const output = { result: "Done.", settled: "completed", task: "42" };
+test("only a settle tool's tagged result settles the claimed task regardless of tool name", () => {
+  assert.deepEqual(taskSettlementMetaOf(defineBoardCompleteTaskTool()), {
+    settlement: "completed",
+    settlesWatchClaim: true,
+  });
+  assert.deepEqual(taskSettlementMetaOf(defineBoardFailTaskTool()), {
+    settlement: "failed",
+    settlesWatchClaim: true,
+  });
+  assert.deepEqual(taskSettlementMetaOf(defineBoardBlockTaskTool()), {
+    settlement: "blocked",
+    settlesWatchClaim: true,
+  });
+  assert.equal(taskSettlementMetaOf(defineBoardReleaseTaskTool()), undefined);
+  assert.equal(taskSettlementMetaOf(defineBoardPostTool(settings)), undefined);
+
+  const output = { result: "Done.", settled: "completed" as const, task: "42" };
+  const tagged = tagBoardSettlement(output);
   assert.deepEqual(
-    settlementOf(output, "42", { kind: "tool", name: "board__complete_task" }),
+    settlementOf(tagged, "42", { kind: "tool", name: "board__complete_task" }),
     output,
   );
-  assert.deepEqual(settlementOf(output, "42", { kind: "tool", name: "complete_task" }), output);
-  const released = { settled: "released", task: "42" };
+  assert.deepEqual(
+    settlementOf(tagged, "42", { kind: "tool", name: "ops__renamed_finish_work" }),
+    output,
+  );
+  assert.equal(
+    settlementOf(output, "42", { kind: "tool", name: "board__complete_task" }),
+    undefined,
+  );
+  const released = tagBoardSettlement({ settled: "released", task: "42" });
   assert.equal(
     settlementOf(released, "42", { kind: "tool", name: "board__release_task" }),
     undefined,
@@ -556,9 +586,9 @@ test("only a settle tool's result settles the claimed task", () => {
     settlementOf(output, "42", { kind: "tool", name: "linear__update_issue" }),
     undefined,
   );
-  assert.equal(settlementOf(output, "42", { kind: "skill", name: "complete_task" }), undefined);
+  assert.equal(settlementOf(tagged, "42", { kind: "skill", name: "complete_task" }), undefined);
   assert.equal(
-    settlementOf(output, "7", { kind: "tool", name: "board__complete_task" }),
+    settlementOf(tagged, "7", { kind: "tool", name: "board__complete_task" }),
     undefined,
   );
 });
@@ -773,6 +803,34 @@ test("a match inside the watch channel never starts a turn", async () => {
     deliveries.map((entry) => entry.message),
     ["Shipped."],
   );
+});
+
+test("watch ID validation requires w- prefixed IDs and rejects board-name-shaped strings", () => {
+  const watchTool = defineBoardWatchTool(settings);
+  const unwatchTool = defineBoardUnwatchTool(settings);
+  const validIds = ["w-7k3p2q", "w-first1", "w-a", watchIdOf("sess-1", "call-1")];
+  for (const id of validIds) {
+    assert.doesNotThrow(() => assertWatchId(id));
+    assert.equal(accepts(unwatchTool, { id }), true);
+    assert.equal(accepts(watchTool, { channel: "incidents", id, instructions: "Watch it." }), true);
+  }
+  const invalidIds = [
+    "General",
+    "My-Board",
+    "ops",
+    "W-7k3p2q",
+    "w-",
+    "w-UPPER",
+    "w-aaaaaa|w-bbbbbb",
+  ];
+  for (const id of invalidIds) {
+    assert.throws(() => assertWatchId(id), /isn't a board watch ID/u);
+    assert.equal(accepts(unwatchTool, { id }), false);
+    assert.equal(
+      accepts(watchTool, { channel: "incidents", id, instructions: "Watch it." }),
+      false,
+    );
+  }
 });
 
 test("unwatch takes only a watch ID, and a retired record shows up as a problem", async () => {

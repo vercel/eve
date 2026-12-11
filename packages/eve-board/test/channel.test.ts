@@ -14,9 +14,13 @@ import {
   settleAfterCall,
   type BoardChannelState,
 } from "../extension/lib/board-channel.ts";
-import { createBoardClaimsHook, readSessionClaim } from "../extension/lib/claims.ts";
+import {
+  createBoardClaimsHook,
+  readSessionClaim,
+  tagBoardSettlement,
+} from "../extension/lib/claims.ts";
 import { createBoardClient } from "../extension/lib/client.ts";
-import { defineBoardClaimTaskTool } from "../extension/lib/tools.ts";
+import { defineBoardClaimTaskTool, defineBoardCompleteTaskTool } from "../extension/lib/tools.ts";
 import { createWatch, DEFAULT_WATCH_CHANNEL } from "../extension/lib/watches.ts";
 import { recorder, runTool, startBoard } from "./helpers.ts";
 
@@ -212,24 +216,40 @@ test("receive starts a board thread and sends the message to its session", async
   );
 });
 
-test("only a settle tool's call settles the held task", async () => {
+test("only a settle tool's call settles the held task, independent of tool filename", async () => {
   const { as } = await startBoard();
   const { state, task } = await claimedTask(as);
   const { board, notes } = noteRecorder();
-  const output = { result: "Fixed in #12.", settled: "completed", task: task.id };
+  const untaggedOutput = { result: "Fixed in #12.", settled: "completed", task: task.id };
 
   await settleAfterCall(client(), { board, state }, viewWithCall("c-1", "board__post"), {
     callId: "c-1",
     outcome: "completed",
-    output,
+    output: untaggedOutput,
   });
   assert.notEqual(state.task, null);
   assert.equal((await client().thread(task.id)).message.task?.state, "claimed");
 
-  await settleAfterCall(client(), { board, state }, viewWithCall("c-2", "board__complete_task"), {
+  await settleAfterCall(client(), { board, state }, viewWithCall("c-1b", "board__complete_task"), {
+    callId: "c-1b",
+    outcome: "completed",
+    output: untaggedOutput,
+  });
+  assert.notEqual(state.task, null);
+  assert.equal((await client().thread(task.id)).message.task?.state, "claimed");
+
+  const toolOutput = await runTool(
+    defineBoardCompleteTaskTool(settings),
+    { result: "Fixed in #12." },
+    {
+      callId: "c-2",
+      metadata: { boardTask: { id: task.id, until: state.task!.until } },
+    },
+  );
+  await settleAfterCall(client(), { board, state }, viewWithCall("c-2", "custom__renamed_finish"), {
     callId: "c-2",
     outcome: "completed",
-    output,
+    output: toolOutput,
   });
   assert.equal(state.task, null);
   assert.equal((await client().thread(task.id)).message.task?.state, "completed");
@@ -244,7 +264,7 @@ test("a settlement the board refuses drops the claim and says so in the thread",
   await settleAfterCall(client(), { board, state }, viewWithCall("c-1", "board__complete_task"), {
     callId: "c-1",
     outcome: "completed",
-    output: { result: "x".repeat(1_500), settled: "completed", task: task.id },
+    output: tagBoardSettlement({ result: "x".repeat(1_500), settled: "completed", task: task.id }),
   });
 
   assert.equal(state.task, null);
@@ -272,7 +292,7 @@ function unavailable(path: string, times: number) {
 const completed = (task: string) => ({
   callId: "c-1",
   outcome: "completed",
-  output: { result: "Done.", settled: "completed", task },
+  output: tagBoardSettlement({ result: "Done.", settled: "completed", task }),
 });
 
 test("a settlement retries while the board is briefly unavailable", async () => {
@@ -426,7 +446,7 @@ test("settling the task while another call runs stops renewing its claim", async
     {
       callId: "c-done",
       outcome: "completed",
-      output: { result: "Done.", settled: "completed", task: task.id },
+      output: tagBoardSettlement({ result: "Done.", settled: "completed", task: task.id }),
     },
   );
   await tick();
