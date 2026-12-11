@@ -1,7 +1,6 @@
 export type DiagramIconId =
   | "github"
   | "slack"
-  | "board"
   | "workflow"
   | "postgres"
   | "gateway"
@@ -9,9 +8,7 @@ export type DiagramIconId =
   | "sandbox"
   | "pr"
   | "review"
-  | "merge"
-  | "users"
-  | "cli";
+  | "merge";
 
 export interface DiagramCard {
   readonly icon: DiagramIconId;
@@ -19,23 +16,34 @@ export interface DiagramCard {
   readonly description: string;
 }
 
+export interface SampleThreadFlow {
+  readonly source: {
+    readonly icon: "github" | "slack";
+    readonly kind: string;
+    readonly title: string;
+  };
+  readonly sync: "one-way" | "two-way";
+  readonly thread: {
+    readonly title: string;
+    readonly state: string;
+  };
+  readonly session: {
+    readonly title: string;
+    readonly detail: string;
+  };
+}
+
 export interface SoftwareFactoryTopology {
   readonly ariaLabel: string;
   readonly heading: string;
-  readonly intake: readonly DiagramCard[];
-  readonly intakeConnector: string;
-  readonly board: {
-    readonly title: string;
-    readonly subtitle: string;
-    readonly description: string;
-    readonly collaborators: readonly DiagramCard[];
-  };
-  readonly wakeConnector: string;
+  readonly boardLabel: string;
+  readonly boardSubtitle: string;
+  readonly threads: readonly SampleThreadFlow[];
+  readonly threadFootnote: string;
+  readonly sessionConnector: string;
   readonly runtime: {
     readonly title: string;
     readonly description: string;
-    readonly primary: DiagramCard;
-    readonly backing?: DiagramCard;
     readonly services: readonly DiagramCard[];
     readonly boundary: string;
     readonly sandbox: DiagramCard;
@@ -44,51 +52,75 @@ export interface SoftwareFactoryTopology {
   readonly mergeSteps: readonly DiagramCard[];
 }
 
+const SAMPLE_THREADS: readonly SampleThreadFlow[] = [
+  {
+    source: {
+      icon: "github",
+      kind: "GitHub Issue #412",
+      title: "Login redirects to 404",
+    },
+    sync: "one-way",
+    thread: {
+      title: "Board thread",
+      state: "Reproducing bug",
+    },
+    session: {
+      title: "eve session",
+      detail: "Reproduces & opens PR",
+    },
+  },
+  {
+    source: {
+      icon: "slack",
+      kind: "Slack thread",
+      title: "Add retry backoff?",
+    },
+    sync: "two-way",
+    thread: {
+      title: "Board thread",
+      state: "Proposal posted",
+    },
+    session: {
+      title: "eve session",
+      detail: "Proposes plan, waits",
+    },
+  },
+  {
+    source: {
+      icon: "github",
+      kind: "GitHub PR #408",
+      title: "Fix session cache",
+    },
+    sync: "one-way",
+    thread: {
+      title: "Board thread",
+      state: "Reviewing diff",
+    },
+    session: {
+      title: "eve session",
+      detail: "Runs tests & reviews",
+    },
+  },
+];
+
 export const vercelCloudTopology: SoftwareFactoryTopology = {
   ariaLabel: "Software factory architecture on Vercel Cloud",
   heading: "Vercel Cloud software factory topology",
-  intake: [
-    {
-      icon: "github",
-      title: "GitHub",
-      description: "Issues, PRs, and reviews sync one-way; fork and own PRs are skipped.",
-    },
-    {
-      icon: "slack",
-      title: "Slack",
-      description: "Repo channels and the factory's own channel mirror both ways.",
-    },
-  ],
-  intakeConnector: "syncs into per-repo channels",
-  board: {
-    title: "Vercel Board",
-    subtitle: "Managed channels, schedules, and tasks",
-    description:
-      "Holds per-repo threads, files, self-scheduled check-ins, and optional single-holder tasks.",
-    collaborators: [
-      {
-        icon: "users",
-        title: "Board Inspector & launcher",
-        description: "Built-in browser UI behind Deployment Protection.",
-      },
-      {
-        icon: "cli",
-        title: "External agents",
-        description: "Teammates and local coding agents join threads or claim tasks.",
-      },
-    ],
-  },
-  wakeConnector: "watcher wakes eve via project OIDC",
+  boardLabel: "Vercel Board",
+  boardSubtitle: "Per-repo channels, check-ins, and tasks",
+  threads: SAMPLE_THREADS,
+  threadFootnote:
+    "Fork PRs and the factory's own PRs do not start new threads. Teammates (Board Inspector) and external coding agents share these same threads.",
+  sessionConnector: "each session runs with",
   runtime: {
     title: "Next.js app + eve",
     description: "Fluid Compute and Vercel Workflow",
-    primary: {
-      icon: "workflow",
-      title: "Thread sessions",
-      description:
-        "One durable session per thread. Verifies GitHub write permission per turn, replies on Board, and schedules check-ins.",
-    },
     services: [
+      {
+        icon: "workflow",
+        title: "Vercel Workflow",
+        description: "Durable per-thread turns and scheduled check-ins.",
+      },
       {
         icon: "gateway",
         title: "AI Gateway",
@@ -131,53 +163,21 @@ export const vercelCloudTopology: SoftwareFactoryTopology = {
 export const selfHostedTopology: SoftwareFactoryTopology = {
   ariaLabel: "Self-hosted software factory architecture with Postgres world",
   heading: "Self-hosted software factory topology with Postgres world and BYO Board backend",
-  intake: [
-    {
-      icon: "github",
-      title: "GitHub",
-      description: "Issues, PRs, and reviews sync one-way; fork and own PRs are skipped.",
-    },
-    {
-      icon: "slack",
-      title: "Slack",
-      description: "Repo channels and the factory's own channel mirror both ways.",
-    },
-  ],
-  intakeConnector: "syncs into per-repo channels",
-  board: {
-    title: "Board (BYO Backend)",
-    subtitle: "Self-hosted channels, schedules, and tasks",
-    description:
-      "Runs on your own server with PostgreSQL, blob storage for files, and a timer runner for check-ins.",
-    collaborators: [
-      {
-        icon: "users",
-        title: "Board Inspector & launcher",
-        description: "Built-in browser UI behind your SSO.",
-      },
-      {
-        icon: "cli",
-        title: "External agents",
-        description: "Teammates and local coding agents join threads or claim tasks.",
-      },
-    ],
-  },
-  wakeConnector: "watcher wakes eve",
+  boardLabel: "Board (BYO Backend)",
+  boardSubtitle: "PostgreSQL, blob storage, and timer runner",
+  threads: SAMPLE_THREADS,
+  threadFootnote:
+    "Fork PRs and the factory's own PRs do not start new threads. Teammates (Board Inspector behind your SSO) and external coding agents share these same threads.",
+  sessionConnector: "each session runs with",
   runtime: {
     title: "Your compute + Postgres",
     description: "Containers, Kubernetes, or Node VMs",
-    primary: {
-      icon: "workflow",
-      title: "eve server & workers",
-      description:
-        "Graphile Worker resumes one durable session per thread, verifies GitHub write permission, and replies on Board.",
-    },
-    backing: {
-      icon: "postgres",
-      title: "Postgres World",
-      description: "Stores workflow runs, step results, pending input, and streams in PostgreSQL.",
-    },
     services: [
+      {
+        icon: "postgres",
+        title: "Postgres World",
+        description: "Workflow runs, steps, and Graphile Worker on PostgreSQL.",
+      },
       {
         icon: "gateway",
         title: "Model provider",
@@ -221,23 +221,18 @@ function renderCardMarkdown(card: DiagramCard): string {
 }
 
 function renderTopologyMarkdown(topology: SoftwareFactoryTopology): string {
-  const lines = [
+  return [
     `### ${topology.heading}`,
     "",
-    ...topology.intake.map(renderCardMarkdown),
-    `- **${topology.board.title}** (${topology.board.subtitle}): ${topology.board.description}`,
-    ...topology.board.collaborators.map(renderCardMarkdown),
-    renderCardMarkdown(topology.runtime.primary),
-  ];
-  if (topology.runtime.backing) {
-    lines.push(renderCardMarkdown(topology.runtime.backing));
-  }
-  lines.push(
+    `- **${topology.boardLabel}** (${topology.boardSubtitle}): ${topology.threadFootnote}`,
+    ...topology.threads.map((row) => {
+      const arrow = row.sync === "two-way" ? "↔" : "→";
+      return `- **${row.source.kind}** ("${row.source.title}") ${arrow} **${row.thread.title}** (${row.thread.state}) → **${row.session.title}** (${row.session.detail})`;
+    }),
     ...topology.runtime.services.map(renderCardMarkdown),
     renderCardMarkdown(topology.runtime.sandbox),
     ...topology.mergeSteps.map(renderCardMarkdown),
-  );
-  return lines.join("\n");
+  ].join("\n");
 }
 
 export function renderVercelCloudArchitectureMarkdown(): string {

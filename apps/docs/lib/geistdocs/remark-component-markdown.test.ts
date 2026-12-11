@@ -107,7 +107,8 @@ describe("component Markdown export", () => {
     });
 
     expect(markdown).toContain("**Vercel Board**");
-    expect(markdown).toContain("**Thread sessions**");
+    expect(markdown).toContain("**GitHub Issue #412**");
+    expect(markdown).toContain("**Slack thread**");
     expect(markdown).toContain("**AI Gateway**");
     expect(markdown).toContain("**Agent Runs**");
     expect(markdown).toContain("**Board (BYO Backend)**");
