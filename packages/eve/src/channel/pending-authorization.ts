@@ -1,7 +1,8 @@
 import type { Session } from "#channel/session.js";
 import { signInOf, type SignIn } from "#channel/sign-in.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
-import { interaction, openSignIns, type Interaction } from "#protocol/session-projection/reader.js";
+import { openSignIns } from "#protocol/session-projection/reader.js";
+import { interaction, type Interaction } from "#protocol/session-projection/ui-selectors.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 
 const RECENT_EVENTS_WINDOW = 500;

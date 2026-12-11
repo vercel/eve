@@ -54,6 +54,7 @@ beforeEach(() => {
     if (url.startsWith("https://files.slack.com/upload/")) return new Response("OK");
     if (url.endsWith("files.completeUploadExternal"))
       return Response.json({ ok: true, files: [{ id: "F01" }] });
+    if (url.endsWith("views.open")) return Response.json({ ok: true, view: { id: "V01" } });
     return Response.json({ ok: true, ts: "1700000001.000001" });
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -416,6 +417,101 @@ describe("slackChannel inactive prompt press", () => {
         user: "U_APPROVER",
       }),
     ]);
+  });
+});
+
+describe("slackChannel view full input press", () => {
+  const task = "Report the weekly first-pass CI rate. ".repeat(200);
+  const scope = { runId: "run_0", turnId: "turn_0" };
+  const events = [
+    { data: {}, type: "session.started" },
+    { data: { deliveryId: "d_0" }, type: "delivery.admitted" },
+    {
+      data: { cause: { deliveryId: "d_0" }, follows: null, turnId: "turn_0" },
+      scope: { turnId: "turn_0" },
+      type: "turn.started",
+    },
+    { data: { owner: { turnId: "turn_0" }, runId: "run_0" }, scope, type: "model.requested" },
+    {
+      data: {
+        callId: "call_1",
+        capability: { kind: "tool", name: "workflows_update" },
+        input: { scope: "channel", task },
+        owner: { runId: "run_0" },
+      },
+      scope,
+      type: "call.requested",
+    },
+    { data: { outcome: "completed", runId: "run_0" }, scope, type: "model.settled" },
+    {
+      data: {
+        interactionId: "approval_long",
+        request: { kind: "approval", prompt: "Approve updating workflow?" },
+        subject: { callId: "call_1" },
+      },
+      scope: { turnId: "turn_0" },
+      type: "interaction.opened",
+    },
+  ];
+  const session = {
+    id: "s1",
+    async *stream() {
+      yield* events;
+    },
+  };
+
+  function viewPress(interactionId: string): Request {
+    return interactionRequest({
+      actions: [
+        {
+          action_id: `eve_input_view:tool-approval:${interactionId}:button:0`,
+          text: { text: "View full input", type: "plain_text" },
+          type: "button",
+          value: interactionId,
+        },
+      ],
+      channel: { id: "C01" },
+      message: { blocks: [], thread_ts: "1700000000.000001", ts: "1700000000.000010" },
+      team: { id: "T01" },
+      trigger_id: "trigger-1",
+      type: "block_actions",
+      user: { id: "U01", name: "alice", team_id: "T01", username: "alice" },
+    });
+  }
+
+  it("opens a loading modal, then fills it with the complete input from the session", async () => {
+    const send = vi.fn();
+
+    await firePost(
+      slackChannel({ credentials: { botToken: "xoxb-test" } }),
+      viewPress("approval_long"),
+      send,
+      () => Promise.resolve(session),
+    );
+
+    expect(send).not.toHaveBeenCalled();
+    const [opened] = slackCalls("views.open");
+    expect(opened).toMatchObject({ trigger_id: "trigger-1" });
+    expect(JSON.stringify(opened?.view)).toContain("Loading");
+    const [updated, ...more] = slackCalls("views.update");
+    expect(more).toEqual([]);
+    expect(updated).toMatchObject({ view_id: "V01" });
+    const { blocks } = updated!.view as { blocks: { text?: { type: string; text: string } }[] };
+    const shown = blocks
+      .filter((block) => block.text?.type === "plain_text")
+      .map((block) => block.text!.text);
+    expect(shown.join("")).toBe(`channel${task}`);
+  });
+
+  it("says the request is gone when the session no longer has it", async () => {
+    await firePost(
+      slackChannel({ credentials: { botToken: "xoxb-test" } }),
+      viewPress("approval_missing"),
+      vi.fn(),
+      () => Promise.resolve(session),
+    );
+
+    expect(JSON.stringify(slackCalls("views.update")[0]?.view)).toContain("no longer available");
   });
 });
 
