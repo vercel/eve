@@ -12,8 +12,11 @@ vi.mock("./timeout-steps.js", () => ({
   startSessionTimeoutStep: vi.fn(),
 }));
 
+const sleepMock = vi.fn();
+
 vi.mock("#compiled/@workflow/core/index.js", () => ({
   getWorkflowMetadata: () => ({ workflowRunId: "owner-1" }),
+  sleep: (...args: unknown[]) => sleepMock(...args),
 }));
 
 const BOOT = new Date("2026-02-01T00:00:00.000Z");
@@ -164,5 +167,77 @@ describe("createSessionTimeoutControl", () => {
 
     expect(startSessionTimeoutStep).toHaveBeenCalledOnce();
     expect(cancelSessionTimeoutStep).not.toHaveBeenCalled();
+  });
+
+  it("waits the grace window before arming a long timeout and uses latest activity", async () => {
+    let resolveGrace!: () => void;
+    sleepMock.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        resolveGrace = resolve;
+      }),
+    );
+    vi.mocked(startSessionTimeoutStep).mockResolvedValue({ runId: "timer-run" });
+
+    const longTimeoutMs = 24 * 60 * 60 * 1_000;
+    const control = createSessionTimeoutControl({
+      sessionId: "wrun_1",
+      timeoutMs: longTimeoutMs,
+    })!;
+
+    const startup = control.start();
+    expect(sleepMock).toHaveBeenCalledWith(new Date(BOOT.getTime() + 60_000));
+    expect(startSessionTimeoutStep).not.toHaveBeenCalled();
+
+    vi.setSystemTime(BOOT.getTime() + 10_000);
+    control.recordActivity();
+    resolveGrace();
+    await startup;
+
+    expect(startSessionTimeoutStep).toHaveBeenCalledOnce();
+    expect(startSessionTimeoutStep).toHaveBeenCalledWith({
+      deadline: new Date(BOOT.getTime() + 10_000 + longTimeoutMs),
+      ownerRunId: "owner-1",
+      token: "eve:session:wrun_1:inbox",
+    });
+  });
+
+  it("skips starting or cancelling a long timer when disposed during the grace window", async () => {
+    sleepMock.mockReturnValueOnce(new Promise<void>(() => {}));
+
+    const control = createSessionTimeoutControl({
+      sessionId: "wrun_1",
+      timeoutMs: 24 * 60 * 60 * 1_000,
+    })!;
+
+    const startup = control.start();
+    await control.dispose();
+    await startup;
+
+    expect(startSessionTimeoutStep).not.toHaveBeenCalled();
+    expect(cancelSessionTimeoutStep).not.toHaveBeenCalled();
+  });
+
+  it("arms immediately when extending a long timeout after timer elapsed", async () => {
+    sleepMock.mockResolvedValueOnce(undefined);
+    vi.mocked(startSessionTimeoutStep)
+      .mockResolvedValueOnce({ runId: "timer-1" })
+      .mockResolvedValueOnce({ runId: "timer-2" });
+
+    const longTimeoutMs = 24 * 60 * 60 * 1_000;
+    const control = createSessionTimeoutControl({
+      sessionId: "wrun_1",
+      timeoutMs: longTimeoutMs,
+    })!;
+
+    await control.start();
+    expect(sleepMock).toHaveBeenCalledOnce();
+
+    vi.setSystemTime(BOOT.getTime() + 30_000);
+    control.recordActivity();
+    vi.setSystemTime(BOOT.getTime() + longTimeoutMs);
+
+    await expect(control.handleTimerElapsed()).resolves.toBe("extended");
+    expect(sleepMock).toHaveBeenCalledOnce();
+    expect(startSessionTimeoutStep).toHaveBeenCalledTimes(2);
   });
 });

@@ -28,6 +28,7 @@ vi.mock("#compiled/@workflow/core/index.js", () => ({
     workflowStartedAt: new Date("2026-02-01T00:00:00.000Z"),
   }),
   getWritable: mocks.getWritable,
+  sleep: vi.fn(async () => {}),
 }));
 
 vi.mock("../../../execution/session/program.js", () => ({

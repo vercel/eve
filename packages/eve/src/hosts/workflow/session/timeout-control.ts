@@ -1,4 +1,4 @@
-import { getWorkflowMetadata } from "#compiled/@workflow/core/index.js";
+import { getWorkflowMetadata, sleep } from "#compiled/@workflow/core/index.js";
 
 import {
   cancelSessionTimeoutStep,
@@ -7,6 +7,8 @@ import {
 import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 
 import type { SessionTimeoutControl, SessionTimeoutInput } from "#execution/session/timeout.js";
+
+const SESSION_TIMEOUT_ARM_GRACE_MS = 60_000;
 
 export function createSessionTimeoutControl(
   input: SessionTimeoutInput,
@@ -17,9 +19,24 @@ export function createSessionTimeoutControl(
     input.deadline === undefined ? Date.now() : input.deadline.getTime() - timeoutMs;
   let active: { readonly runId: string } | undefined;
   let startup: Promise<void> | undefined;
+  let disposed = false;
+  let cancelGrace: (() => void) | undefined;
 
-  const arm = async (): Promise<void> => {
+  const arm = async (immediate = false): Promise<void> => {
+    if (disposed) return;
     startup ??= (async () => {
+      const remainingMs = lastActivityAt + timeoutMs - Date.now();
+      if (!immediate && remainingMs > SESSION_TIMEOUT_ARM_GRACE_MS) {
+        const graceCancelled = new Promise<void>((resolve) => {
+          cancelGrace = resolve;
+        });
+        await Promise.race([
+          sleep(new Date(Date.now() + SESSION_TIMEOUT_ARM_GRACE_MS)),
+          graceCancelled,
+        ]);
+        cancelGrace = undefined;
+        if (disposed) return;
+      }
       active = await startSessionTimeoutStep({
         deadline: new Date(lastActivityAt + timeoutMs),
         ownerRunId: getWorkflowMetadata().workflowRunId,
@@ -35,6 +52,9 @@ export function createSessionTimeoutControl(
     },
 
     async dispose(): Promise<void> {
+      disposed = true;
+      cancelGrace?.();
+      cancelGrace = undefined;
       try {
         await startup;
       } catch {}
@@ -48,7 +68,7 @@ export function createSessionTimeoutControl(
       if (Date.now() >= lastActivityAt + timeoutMs) return "expired";
       active = undefined;
       startup = undefined;
-      await arm();
+      await arm(true);
       return "extended";
     },
 
@@ -56,6 +76,6 @@ export function createSessionTimeoutControl(
       lastActivityAt = Date.now();
     },
 
-    start: arm,
+    start: () => arm(false),
   };
 }
