@@ -6,6 +6,10 @@ import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-
 import { deserializeContext, IncompatibleStateLayoutError } from "#context/serialize.js";
 import type { SessionCheckpointMigration } from "#backcompat/checkpoints/checkpoint-migrations.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
+import {
+  unpackSerializedContext,
+  unpackSessionState,
+} from "#execution/session/compact-state-leaves.js";
 import { isSessionStateIdleForHandoff } from "#hosts/workflow/session/handoff-state.js";
 import { type SessionOwnerActivation } from "#hosts/workflow/session/handoff.js";
 import {
@@ -82,10 +86,21 @@ export async function startSuccessorStep(input: SuccessorStartInput): Promise<Su
     return { kind: "unsupported" };
   }
   if (!isSessionStateIdleForHandoff(checkpoint)) return { kind: "not-idle" };
+  const unpackedSerializedContext = unpackSerializedContext(checkpoint.serializedContext);
+  const unpackedSessionState = unpackSessionState(checkpoint.sessionState);
+  const unpackedCheckpoint =
+    unpackedSerializedContext === checkpoint.serializedContext &&
+    unpackedSessionState === checkpoint.sessionState
+      ? checkpoint
+      : {
+          ...checkpoint,
+          serializedContext: unpackedSerializedContext,
+          sessionState: unpackedSessionState,
+        };
   const workflowInput: HandoffWorkflowEntryInput = {
     ...start,
     activationToken,
-    checkpoint,
+    checkpoint: unpackedCheckpoint,
     handoffVersion: SESSION_HANDOFF_VERSION,
     kind: "handoff",
     ownerDeploymentId: targetDeploymentId,
@@ -144,13 +159,13 @@ export async function prepareSuccessorStep(input: {
     return refuse("Session checkpoint contains an invalid timeout duration.");
   let context: Awaited<ReturnType<typeof deserializeContext>>;
   try {
-    context = await deserializeContext(checkpoint.serializedContext);
+    context = await deserializeContext(unpackSerializedContext(checkpoint.serializedContext));
   } catch (error) {
     if (error instanceof IncompatibleStateLayoutError) return unreadable(error.message);
     throw error;
   }
   const agent = sessionAgent(context);
-  const session = readDurableSession(checkpoint.sessionState);
+  const session = readDurableSession(unpackSessionState(checkpoint.sessionState));
   const sandboxState = session.sandboxState?.session;
   if (
     sandboxState !== null &&
