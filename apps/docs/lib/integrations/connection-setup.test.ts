@@ -9,8 +9,8 @@ import {
 } from "./connection-setup";
 import { getIntegration } from "./data";
 import { integrationMarkdown } from "./discovery";
-import cloudflareConnection from "../../registry/connections/cloudflare";
 import attioConnection from "../../registry/connections/attio";
+import cloudflareConnection from "../../registry/connections/cloudflare";
 import firefliesConnection from "../../registry/connections/fireflies";
 import inkboxConnection from "../../registry/connections/inkbox";
 import jiraConnection from "../../registry/connections/jira";
