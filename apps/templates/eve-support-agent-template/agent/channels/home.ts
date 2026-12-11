@@ -12,18 +12,15 @@ import {
   listTickets,
   setTicketHumanTakeover,
   setTicketResolved,
-  SPECIALIST_CHANNEL,
   type TicketReply,
 } from "../lib/helpdesk.js";
-import { findCustomerById, formatMoney, listAllOrders, normalizeOrderId } from "../lib/orders.js";
-import { canCancelOrder, canReturnOrder } from "../lib/policy.js";
 import {
   extractTextFromParts,
-  formatSpecialistRelayPrompt,
   isOrderUpdateSource,
   parseOrderUpdatePrompt,
-  parseSpecialistPrompt,
-} from "../lib/specialist.js";
+} from "../lib/order-updates.js";
+import { findCustomerById, formatMoney, listAllOrders, normalizeOrderId } from "../lib/orders.js";
+import { canCancelOrder, canReturnOrder } from "../lib/policy.js";
 
 const ticketReplySchema = z.object({
   message: z.string().trim().min(1).max(2000),
@@ -54,38 +51,41 @@ async function readTranscriptEvents(
   }>,
 ): Promise<TranscriptEntry[]> {
   const messages: TranscriptEntry[] = [];
-  const sourceChannelByDeliveryId = new Map<string, string | undefined>();
-  const specialistTurnIds = new Set<string>();
-  const mechanicalOrderTurnText = new Map<string, string>();
+  const admittedByDeliveryId = new Map<string, { sourceChannel?: string; reply?: boolean }>();
+  const directReplyRoleByTurnId = new Map<string, "specialist" | "system">();
 
   for await (const event of stream) {
     if (event.type === "delivery.admitted") {
-      const data = event.data as { deliveryId?: string; source?: { channel?: string } };
+      const data = event.data as {
+        deliveryId?: string;
+        reply?: boolean;
+        source?: { channel?: string };
+      };
       if (data.deliveryId) {
-        sourceChannelByDeliveryId.set(data.deliveryId, data.source?.channel);
+        admittedByDeliveryId.set(data.deliveryId, {
+          sourceChannel: data.source?.channel,
+          reply: data.reply === true,
+        });
       }
     } else if (event.type === "delivery.consumed") {
       const data = event.data as { deliveryId?: string; turnId?: string; parts?: unknown };
-      const turnId = data.turnId;
-      const sourceChannel = data.deliveryId
-        ? sourceChannelByDeliveryId.get(data.deliveryId)
-        : undefined;
+      const admitted = data.deliveryId ? admittedByDeliveryId.get(data.deliveryId) : undefined;
+      if (admitted?.reply) {
+        if (data.turnId) {
+          directReplyRoleByTurnId.set(
+            data.turnId,
+            isOrderUpdateSource(admitted.sourceChannel) ? "system" : "specialist",
+          );
+        }
+        continue;
+      }
+
       const text = extractTextFromParts(data.parts);
       if (!text) continue;
 
-      if (sourceChannel === SPECIALIST_CHANNEL) {
-        const specialistMessage = parseSpecialistPrompt(text);
-        if (specialistMessage !== null) {
-          if (turnId) specialistTurnIds.add(turnId);
-          messages.push({ role: "specialist", text: specialistMessage, at: event.meta.at });
-          continue;
-        }
-      }
-
-      if (isOrderUpdateSource(sourceChannel)) {
+      if (isOrderUpdateSource(admitted?.sourceChannel)) {
         const orderUpdate = parseOrderUpdatePrompt(text);
         if (orderUpdate !== null) {
-          if (turnId) mechanicalOrderTurnText.set(turnId, orderUpdate.mechanicalMessage);
           messages.push({ role: "system", text: orderUpdate.systemLine, at: event.meta.at });
           continue;
         }
@@ -96,12 +96,11 @@ async function readTranscriptEvents(
       const data = event.data as { kind?: string; phase?: string; value?: unknown };
       if (data.kind !== "text") continue;
       if (data.phase === "narration") continue;
-      const turnId = event.scope?.turnId;
-      if (turnId && specialistTurnIds.has(turnId)) continue;
       const value = typeof data.value === "string" ? data.value.trim() : "";
       if (!value) continue;
-      if (turnId && mechanicalOrderTurnText.get(turnId) === value) continue;
-      messages.push({ role: "agent", text: value, at: event.meta.at });
+      const turnId = event.scope?.turnId;
+      const directRole = turnId ? directReplyRoleByTurnId.get(turnId) : undefined;
+      messages.push({ role: directRole ?? "agent", text: value, at: event.meta.at });
     }
   }
 
@@ -331,14 +330,10 @@ export default defineChannel({
 
       if (ticket.sessionId) {
         try {
-          await attachSession(ticket.sessionId).send(
-            formatSpecialistRelayPrompt(ticket.ticketId, ticket.orderId, parsed.data.message),
-            {
-              auth: null,
-              turnPolicy: "queue",
-              idempotencyKey: `ticket-reply:${replyKey}`,
-            },
-          );
+          await attachSession(ticket.sessionId).reply(parsed.data.message, {
+            auth: null,
+            idempotencyKey: `ticket-reply:${replyKey}`,
+          });
           deliveredToSession = true;
         } catch (error) {
           deliveryNote =

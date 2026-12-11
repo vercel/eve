@@ -3,8 +3,6 @@ import { randomUUID } from "node:crypto";
 import { loadDemoStore, updateDemoStore } from "./demo-store.js";
 import { findCustomerById, normalizeOrderId, orderExists } from "./orders.js";
 
-export const SPECIALIST_CHANNEL = "channel:home";
-
 export interface TicketReply {
   id: string;
   author: string;
@@ -228,4 +226,27 @@ export async function getOrderSessionId(orderId: string): Promise<string | null>
   const normalized = normalizeOrderId(orderId);
   const snapshot = await loadDemoStore();
   return snapshot.orderSessions[normalized] ?? null;
+}
+
+export async function getOrderTakeoverSessionIds(orderId: string): Promise<string[]> {
+  const normalized = normalizeOrderId(orderId);
+  const snapshot = await loadDemoStore();
+  const activeTakeoverSessions = new Set<string>();
+  for (const ticket of Object.values(snapshot.tickets)) {
+    if (ticket.status !== "resolved" && ticket.humanTakeover) {
+      activeTakeoverSessions.add(ticket.sessionId);
+    }
+  }
+
+  const result = new Set<string>();
+  const linkedSessionId = snapshot.orderSessions[normalized];
+  if (linkedSessionId && activeTakeoverSessions.has(linkedSessionId)) {
+    result.add(linkedSessionId);
+  }
+  for (const ticket of Object.values(snapshot.tickets)) {
+    if (ticket.orderId === normalized && ticket.status !== "resolved" && ticket.humanTakeover) {
+      result.add(ticket.sessionId);
+    }
+  }
+  return [...result];
 }

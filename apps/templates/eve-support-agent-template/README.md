@@ -94,7 +94,7 @@ pnpm eval
 This template ships with a simple mock commerce system and helpdesk/CRM backed by `.eve/support-store.json` locally (or private `@vercel/blob` when `BLOB_READ_WRITE_TOKEN` is set) so you can try every workflow with no external setup. All external state and business rules sit behind four isolated modules, leaving `eve` orchestration (`agent.ts`, `session.ts`, `tools/`, `hooks/`, `channels/orders.ts`) untouched:
 
 - **Commerce:** Replace the functions in `agent/lib/orders.ts` with calls to your commerce backend (Shopify, Stripe, Postgres, etc.).
-- **Helpdesk / CRM:** Replace the functions in `agent/lib/helpdesk.ts` and update `SPECIALIST_CHANNEL` to connect Zendesk, Gorgias, Front, HubSpot, or Linear.
+- **Helpdesk / CRM:** Replace the functions in `agent/lib/helpdesk.ts` and post specialist replies with `attachSession(sessionId).reply(...)` to connect Zendesk, Gorgias, Front, HubSpot, or Linear.
 - **Store policy:** Update the cancel and return eligibility rules in `agent/lib/policy.ts` (supports sync or `async` checks).
 - **Demo UI & backing store:** Delete `agent/channels/home.ts` and `agent/lib/dashboard.ts` to remove `/dashboard`, and delete `agent/lib/demo-store.ts` once your adapters point at real backends.
 
@@ -112,7 +112,7 @@ In production, `/dashboard` and `/dashboard/*` require `DASHBOARD_SECRET` (HTTP 
 
 ```text
 agent/
-├── agent.ts                   # Dynamic model routing (defaultTools: false, verbatim & takeover relays)
+├── agent.ts                   # Agent definition (defaultTools: false, model selection)
 ├── instructions.md            # Support workflow and channel-agnostic reply style
 ├── channels/
 │   ├── orders.ts              # order.updated subscriptions + /eve/v1/orders/events webhook
@@ -124,7 +124,7 @@ agent/
 │   ├── orders.ts              # Async commerce adapter (customers, orders, cancel, return, carrier updates)
 │   ├── helpdesk.ts            # Async CRM/helpdesk adapter (tickets, replies, human takeover)
 │   ├── session.ts             # defineState session verification and ownership helpers
-│   ├── specialist.ts          # Shared specialist relay & order update prompt formatting/parsing
+│   ├── order-updates.ts       # Order update prompt & mechanical notice formatting/parsing
 │   ├── demo-store.ts          # Removable demo Blob/local-JSON store & Fieldmade seed data
 │   └── dashboard.ts           # Removable zero-framework Ops Dashboard HTML/JS
 ├── skills/
