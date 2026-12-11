@@ -134,7 +134,7 @@ describe("anthropicNativeCompaction.isTrigger", () => {
 
 function compact(
   history: readonly StoredHistoryMessage[],
-  reply: CompactionCallResult | Error = { messages: [summary], finishReason: "other" },
+  reply: CompactionCallResult | Error = { messages: [summary], finishReason: "other", text: "" },
 ) {
   const sent: (readonly StoredHistoryMessage[])[] = [];
   const requests: CompactionCallRequest[] = [];

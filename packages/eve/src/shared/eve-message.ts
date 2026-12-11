@@ -32,6 +32,7 @@ export interface EveToolCallPart {
   readonly providerExecuted?: boolean;
 }
 
+/** A tool result part inside a tool or provider-executed assistant message. */
 export interface EveToolResultPart {
   readonly type: "tool-result";
   readonly callId: string;
@@ -56,6 +57,7 @@ export type EvePart =
   | EveToolResultPart
   | EveProviderOpaquePart;
 
+/** Text or structured content parts carried by an `EveMessage`. */
 export type EveMessageContent = string | readonly EvePart[];
 
 export interface EveSystemMessage {
@@ -84,6 +86,7 @@ export interface EveToolMessage {
   readonly summary?: true;
 }
 
+/** Canonical eve conversation message used by harness hooks and compaction helpers. */
 export type EveMessage = EveSystemMessage | EveUserMessage | EveAssistantMessage | EveToolMessage;
 
 export function isEveMessage(value: unknown): value is EveMessage {

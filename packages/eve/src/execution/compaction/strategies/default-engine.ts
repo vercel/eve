@@ -1,4 +1,4 @@
-import type { ModelMessage, ToolResultOutput } from "ai";
+import type { ModelMessage, ToolResultPart } from "ai";
 import {
   extractSummary,
   groupMessageExchanges,
@@ -7,6 +7,8 @@ import {
   markSummaryMessage,
   splitMessages,
 } from "ai";
+
+type ToolResultOutput = ToolResultPart["output"];
 
 import { COMPACTION_CHECKPOINT_MARKER } from "#shared/compaction-checkpoint.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";

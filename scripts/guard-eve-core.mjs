@@ -213,6 +213,7 @@ const SRC_PREFIX = `${SRC}${path.sep}`;
 
 const EXCLUDED_CORE_FILES = new Set([
   "approval/agent.ts",
+  "execution/compaction/eve-message-history.ts",
   "execution/model-port/builtin-provider-tools.ts",
   "execution/model-port/provider-tool-schemas.ts",
   "execution/model-port/provider-tools.ts",
