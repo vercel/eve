@@ -2,6 +2,7 @@ import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import type { Fact, Progress } from "#protocol/session-events/facts.js";
 import type { ConsumedDelivery } from "#harness/session-machine/transitions.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
+import type { AuthorizationCallback } from "#shared/connection-types.js";
 import type { MessageContent } from "#shared/message-content.js";
 
 import type { SessionAuthContext, SessionCapabilities } from "#channel/types.js";
@@ -19,6 +20,8 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { InstrumentationStepScope, SessionInstrumentation } from "#instrumentation/runtime.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { TurnPrincipalPolicy } from "#kernel/principal.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
 
 export type SessionStateMap = Readonly<Record<string, unknown>>;
 
@@ -79,11 +82,24 @@ export interface SubmittedAnswer extends Answer {
   readonly responder?: SessionAuthContext | null;
 }
 
+export interface AuthorizationCallbackInput {
+  readonly attemptId: string;
+  readonly callback: AuthorizationCallback;
+  readonly connectionName: string;
+}
+
 export interface HarnessStepInput extends Omit<StepInput, "answers"> {
   readonly answers?: readonly SubmittedAnswer[];
+  readonly auth?: SessionAuthContext | null;
+  readonly authorizationCallbacks?: readonly AuthorizationCallbackInput[];
+  readonly initiator?: SessionAuthContext | null;
+  readonly steeredBy?: readonly SessionAuthContext[];
   readonly runtimeActionResults?: readonly RuntimeActionResult[];
   readonly delegatedUsage?: Readonly<Record<string, TokenUsage>>;
   readonly deliveries?: readonly ConsumedDelivery[];
+  readonly principalPolicy?: TurnPrincipalPolicy;
+  readonly turnPolicy?: "steer" | "queue";
+  readonly uploadPolicy?: UploadPolicy;
 }
 
 export interface SettledTurn {

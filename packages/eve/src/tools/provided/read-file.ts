@@ -5,6 +5,7 @@ import { basename } from "node:path";
 
 import { contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
+import { readSandboxFileBounded } from "#sandbox/runtime/bounded-read.js";
 import { resolveAbsoluteFilePath } from "#sandbox/runtime/require-sandbox.js";
 import { toolOutput, toolOutputPart } from "#tools/model-output-builders.js";
 import { defineJsonSchema } from "#tools/schema.js";
@@ -117,14 +118,17 @@ export const readFile: ToolDefinition<ReadFileToolInput, ReadFileToolOutput> = f
       }
       if (output.file === undefined) return toolOutput.text(formatReadFileModelOutput(output));
       const sandbox = await contextStorage.getStore()?.get(SandboxKey)?.get();
-      const bytes =
+      const read =
         sandbox === undefined || sandbox === null
           ? null
-          : await sandbox.readBinaryFile({
-              path: await resolveAbsoluteFilePath(sandbox, output.path),
-            });
-      if (bytes === null) return toolOutput.text(`${output.content} The file could not be loaded.`);
-      if (bytes.byteLength !== output.file.size) {
+          : await readSandboxFileBounded(
+              sandbox,
+              await resolveAbsoluteFilePath(sandbox, output.path),
+              output.file.size,
+            );
+      if (read === null) return toolOutput.text(`${output.content} The file could not be loaded.`);
+      const { bytes } = read;
+      if (read.overflowed || bytes.byteLength !== output.file.size) {
         return toolOutput.text(
           `${output.content} The file changed after it was read; read it again.`,
         );

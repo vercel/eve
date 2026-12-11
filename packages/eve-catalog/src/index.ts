@@ -552,6 +552,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "attio",
+    name: "Attio",
+    kind: "connection",
+    tagline: "Search and update CRM records, lists, notes, and tasks through Attio's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Attio CRM: search and update people, companies, deals, lists, notes, tasks, meetings, and call recordings.",
+      mcp: { url: "https://mcp.attio.com/mcp" },
+    },
+  },
+  {
     slug: "bitly",
     name: "Bitly",
     kind: "connection",
@@ -720,6 +732,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "jira",
+    name: "Jira",
+    kind: "connection",
+    tagline:
+      "Search, read, and update Jira work items and Confluence pages through Atlassian's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Jira and Confluence: search, read, create, and update work items and pages through Atlassian's remote MCP server.",
+      mcp: { url: "https://mcp.atlassian.com/v2/mcp" },
+    },
+  },
+  {
     slug: "local-falcon",
     name: "Local Falcon",
     kind: "connection",
@@ -872,6 +897,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     connection: {
       description: "Razorpay: payments, settlements, and dashboard data.",
       mcp: { url: "https://mcp.razorpay.com/mcp" },
+    },
+  },
+  {
+    slug: "resend",
+    name: "Resend",
+    kind: "connection",
+    tagline:
+      "Send email and manage domains, contacts, broadcasts, and inboxes through Resend's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Resend: send and read email, and manage domains, contacts, broadcasts, templates, inboxes, and webhooks.",
+      mcp: { url: "https://mcp.resend.com/mcp" },
     },
   },
   {

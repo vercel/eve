@@ -7,7 +7,7 @@ import type { ChannelAdapterContext, FetchFileResult } from "#channel/adapter.js
 import { getAdapterKind } from "#channel/adapter.js";
 import { buildChannelContext } from "#channel/session.js";
 import { contextStorage, loadContext } from "#context/container.js";
-import { SandboxKey, SessionIdKey } from "#context/keys.js";
+import { SandboxKey, SessionIdKey, UploadPolicyKey } from "#context/keys.js";
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import { isUnresolvedFileData, readFileData } from "#attachments/data.js";
@@ -36,6 +36,7 @@ import {
   type SandboxRef,
 } from "#shared/attachments/sandbox-refs.js";
 import type { SandboxSession } from "#definitions/authoring/sandbox.js";
+import { readSandboxFileBounded } from "#sandbox/runtime/bounded-read.js";
 import type { SandboxAccess } from "#sandbox/state.js";
 
 const ATTACHMENTS_ROOT = ".eve/attachments";
@@ -94,19 +95,50 @@ async function createContentStager(): Promise<
   (content: Exclude<UserContent, string>) => Promise<UserContent>
 > {
   const container = loadContext();
+  const adapter = container.get(ChannelKey);
+  const policy = adapter?.uploadPolicy ?? container.get(UploadPolicyKey);
   const sandbox = await activeSandbox(container.get(SandboxKey));
   if (sandbox === null) {
     return async (content) =>
-      content.map((part) =>
-        part.type === "file" &&
-        !isSandboxRefUrl(part.data) &&
-        readFileData(part.data).kind !== "reference"
+      reconstitueFilePartUrls(content).map((part) => {
+        if (part.type !== "file" || isSandboxRefUrl(part.data)) return part;
+        if (policy === "disabled") {
+          return attachmentNote(
+            part,
+            "was not accepted: file uploads are disabled on this channel.",
+          );
+        }
+        const data = readFileData(part.data);
+        if (policy !== undefined && data.kind === "bytes") {
+          const limit = maxBytesOf(policy);
+          if (data.bytes.byteLength > limit) {
+            return attachmentNote(
+              part,
+              `was not accepted: it is ${data.bytes.byteLength} bytes, over this channel's ${limit}-byte upload limit.`,
+            );
+          }
+          const mediaType = verifyMediaType(data.bytes, part.mediaType ?? DEFAULT_MEDIA_TYPE);
+          if (!isMediaTypeAllowed(mediaType, policy)) {
+            return attachmentNote(
+              part,
+              `was not accepted: this channel doesn't accept ${mediaType} files.`,
+            );
+          }
+        } else if (policy !== undefined && data.kind === "reference") {
+          const declared = part.mediaType ?? DEFAULT_MEDIA_TYPE;
+          if (!isMediaTypeAllowed(declared, policy)) {
+            return attachmentNote(
+              part,
+              `was not accepted: this channel doesn't accept ${declared} files.`,
+            );
+          }
+        }
+        return data.kind !== "reference"
           ? attachmentNote(part, "could not be stored: no sandbox is available.")
-          : part,
-      );
+          : part;
+      });
   }
 
-  const adapter = container.get(ChannelKey);
   const adapterCtx: ChannelAdapterContext = adapter
     ? buildAdapterContext(adapter, container)
     : {
@@ -114,7 +146,6 @@ async function createContentStager(): Promise<
         state: {},
         session: buildChannelContext(container).session,
       };
-  const policy = adapter?.uploadPolicy;
   const downloads = createPublicDownloads(maxBytesOf(policy ?? DEFAULT_UPLOAD_POLICY));
 
   return (content) =>
@@ -386,8 +417,8 @@ async function readSandboxRefBytes(
   sandbox: SandboxSession | null,
 ): Promise<Uint8Array | null> {
   if (sandbox === null) return null;
-  const bytes = await sandbox.readBinaryFile({ path: ref.path });
-  if (bytes === null) {
+  const read = await readSandboxFileBounded(sandbox, ref.path, ref.size);
+  if (read === null) {
     log.warn("sandbox-ref attachment bytes missing on hydration — degrading to text reference", {
       mediaType: ref.mediaType,
       path: ref.path,
@@ -395,7 +426,12 @@ async function readSandboxRefBytes(
     });
     return null;
   }
-  if (bytes.byteLength !== ref.size || sha256Prefix(bytes) !== basename(dirname(ref.path))) {
+  const { bytes } = read;
+  if (
+    read.overflowed ||
+    bytes.byteLength !== ref.size ||
+    sha256Prefix(bytes) !== basename(dirname(ref.path))
+  ) {
     log.warn("sandbox-ref attachment bytes changed since staging — degrading to text reference", {
       mediaType: ref.mediaType,
       path: ref.path,
@@ -467,6 +503,9 @@ async function stageFilePart(
 ): Promise<FilePart | TextPart> {
   if (isSandboxRefUrl(part.data)) {
     return part;
+  }
+  if (policy === "disabled") {
+    return attachmentNote(part, "was not accepted: file uploads are disabled on this channel.");
   }
 
   const data = readFileData(part.data);

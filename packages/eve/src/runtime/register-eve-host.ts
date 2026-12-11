@@ -32,15 +32,23 @@ import { handleAuthorizationError } from "#connections/runtime/scoped-authorizat
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { registerStreamContractChecker } from "#protocol/session-events/checker.js";
 import * as runtimeContextKeys from "#runtime/sessions/runtime-context-keys.js";
+import { eveGlobal } from "#shared/eve-global.js";
 import { eveLoggingTelemetrySink } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
 
-let registered = false;
+const CORE_HOST_REALM = import.meta.url.endsWith(".ts") ? ":src" : "";
+const registration = eveGlobal(`eve.core-host-registered${CORE_HOST_REALM}`, () => ({
+  done: false,
+}));
+let localRegistered = false;
 
 export function ensureEveCoreHostRegistered(): void {
-  if (registered) return;
-  registered = true;
-  registerSemanticErrorRules([...GATEWAY_RULES, ...WORKFLOW_RULES, ...SANDBOX_RULES]);
-  registerStreamContractChecker();
+  if (!localRegistered) {
+    localRegistered = true;
+    registerSemanticErrorRules([...GATEWAY_RULES, ...WORKFLOW_RULES, ...SANDBOX_RULES]);
+    registerStreamContractChecker();
+  }
+  if (registration.done) return;
+  registration.done = true;
   registerCoreHost({
     attachments: {
       bindSandboxAbortSignal,

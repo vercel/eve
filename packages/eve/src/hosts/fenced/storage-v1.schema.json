@@ -1,0 +1,257 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://eve.dev/schemas/fenced-storage-v1.schema.json",
+  "title": "eve Fenced Storage Key Spaces (v1)",
+  "description": "Schema for all four durable key spaces written by FencedActor and StoredLineStore: session:<id>, chunk:<sha256>, lines:<id>/c/<seq>, and alarm:<id>:<fence>.",
+  "$defs": {
+    "SessionAuthContextV1": {
+      "type": "object",
+      "required": ["authenticator", "principalType", "principalId", "attributes"],
+      "properties": {
+        "authenticator": { "type": "string", "minLength": 1 },
+        "principalType": { "type": "string", "minLength": 1 },
+        "principalId": { "type": "string", "minLength": 1 },
+        "attributes": { "type": "object" },
+        "tenantId": { "type": "string" },
+        "displayName": { "type": "string" }
+      }
+    },
+    "SessionAuthRecordV1": {
+      "type": "object",
+      "required": ["current", "initiator"],
+      "additionalProperties": false,
+      "properties": {
+        "current": {
+          "oneOf": [{ "$ref": "#/$defs/SessionAuthContextV1" }, { "type": "null" }]
+        },
+        "initiator": {
+          "oneOf": [{ "$ref": "#/$defs/SessionAuthContextV1" }, { "type": "null" }]
+        },
+        "steeredBy": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SessionAuthContextV1" }
+        }
+      }
+    },
+    "SessionReactionsRecordV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "continuation": {
+          "type": "object",
+          "required": ["turnId", "delivery"],
+          "additionalProperties": false,
+          "properties": {
+            "turnId": { "type": "string", "minLength": 1 },
+            "delivery": {
+              "type": "object",
+              "required": ["payloads"],
+              "properties": {
+                "idempotencyKey": { "type": "string" },
+                "auth": {
+                  "oneOf": [{ "$ref": "#/$defs/SessionAuthContextV1" }, { "type": "null" }]
+                },
+                "payloads": { "type": "array" },
+                "principalPolicy": { "enum": ["match", "retain"] },
+                "turnPolicy": { "enum": ["steer", "queue"] }
+              }
+            }
+          }
+        },
+        "sessionEnd": {
+          "type": "object",
+          "required": ["hook"],
+          "additionalProperties": false,
+          "properties": {
+            "hook": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "UploadPolicyV1": {
+      "oneOf": [
+        { "const": "disabled" },
+        {
+          "type": "object",
+          "required": ["maxBytes", "allowedMediaTypes"],
+          "additionalProperties": false,
+          "properties": {
+            "maxBytes": { "type": "number", "minimum": 0 },
+            "allowedMediaTypes": {
+              "oneOf": [
+                { "const": "*" },
+                { "type": "array", "items": { "type": "string", "minLength": 1 } }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "PendingDeliveryV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deliveryId": { "type": "string", "minLength": 1 },
+        "message": {
+          "oneOf": [{ "type": "string" }, { "type": "array" }]
+        },
+        "inputText": { "type": "string" },
+        "clientContext": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "context": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "history": { "type": "array" },
+        "outputSchema": { "type": "object" },
+        "answers": { "type": "array" },
+        "authorizationCallbacks": { "type": "array" },
+        "runtimeActionResults": { "type": "array" },
+        "delegatedUsage": { "type": "object" },
+        "deliveries": { "type": "array" },
+        "auth": {
+          "oneOf": [{ "$ref": "#/$defs/SessionAuthContextV1" }, { "type": "null" }]
+        },
+        "initiator": {
+          "oneOf": [{ "$ref": "#/$defs/SessionAuthContextV1" }, { "type": "null" }]
+        },
+        "steeredBy": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SessionAuthContextV1" }
+        },
+        "principalPolicy": { "enum": ["match", "retain"] },
+        "turnPolicy": { "enum": ["steer", "queue"] },
+        "uploadPolicy": { "$ref": "#/$defs/UploadPolicyV1" }
+      }
+    },
+    "SessionRecordV1": {
+      "type": "object",
+      "required": [
+        "schemaVersion",
+        "sessionId",
+        "continuationToken",
+        "fence",
+        "compaction",
+        "historyChunkIds",
+        "pendingInputs",
+        "updatedAt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "actorName": { "type": "string", "minLength": 1 },
+        "rootSessionId": { "type": "string", "minLength": 1 },
+        "continuationToken": { "type": "string", "minLength": 1 },
+        "fence": { "type": "integer", "minimum": 0 },
+        "ownerId": { "type": "string", "minLength": 1 },
+        "leaseExpiresAt": { "type": "number" },
+        "wakeAt": { "type": "number" },
+        "hasRunnableWork": { "const": true },
+        "cancelRequested": { "const": true },
+        "compaction": { "type": "object" },
+        "outputSchema": { "type": "object" },
+        "state": { "type": "object" },
+        "auth": { "$ref": "#/$defs/SessionAuthRecordV1" },
+        "reactions": { "$ref": "#/$defs/SessionReactionsRecordV1" },
+        "harnessState": {
+          "type": "object",
+          "not": {
+            "anyOf": [
+              { "required": ["eve.sessionAgent"] },
+              { "required": ["eve.bundle"] },
+              { "required": ["eve.stateLayout"] },
+              { "required": ["eve.uploadPolicy"] }
+            ]
+          }
+        },
+        "userState": { "type": "object" },
+        "historyChunkIds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "retiredChunkIds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "pendingInputs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/PendingDeliveryV1" }
+        },
+        "deliveredIds": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "nextLineSeq": { "type": "integer", "minimum": 0 },
+        "pendingLines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["seq", "encoded"],
+            "additionalProperties": false,
+            "properties": {
+              "seq": { "type": "integer", "minimum": 0 },
+              "encoded": { "type": "string" }
+            }
+          }
+        },
+        "linesClosed": { "type": "boolean" },
+        "turnSteps": {
+          "type": "object",
+          "required": ["turnId", "steps"],
+          "additionalProperties": false,
+          "properties": {
+            "turnId": { "type": "string", "minLength": 1 },
+            "steps": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "updatedAt": { "type": "number" }
+      }
+    },
+    "HistoryChunkV1": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["role", "content"],
+        "properties": {
+          "role": { "enum": ["system", "user", "assistant", "tool"] }
+        }
+      }
+    },
+    "CommittedLineV1": {
+      "type": "object",
+      "description": "UTF-8 JSON CommitLine payload (stored base64-encoded under lines:<id>/c/<seq>).",
+      "required": ["at", "facts"],
+      "additionalProperties": false,
+      "properties": {
+        "at": { "type": "string", "minLength": 1 },
+        "facts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["type", "data"],
+            "properties": {
+              "type": { "type": "string", "minLength": 1 },
+              "data": { "type": "object" },
+              "scope": { "type": "object" }
+            }
+          }
+        },
+        "outOfBand": { "const": true }
+      }
+    },
+    "AlarmIndexEntryV1": {
+      "type": "object",
+      "required": ["wakeAt"],
+      "additionalProperties": false,
+      "properties": {
+        "wakeAt": { "type": "number" },
+        "ownerId": { "type": "string", "minLength": 1 },
+        "intentAt": { "type": "number" }
+      }
+    }
+  }
+}

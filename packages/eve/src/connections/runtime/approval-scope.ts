@@ -5,7 +5,7 @@ import { createAuthorizationContext } from "#runtime/authorization-context.js";
 import type { ConnectionCallbackContext } from "#shared/connection-types.js";
 import type { ApprovedCall } from "#tools/definition.js";
 
-const APPROVAL = Symbol("eve.connectionApproval");
+const APPROVAL = Symbol.for("eve.connectionApproval");
 
 export function withConnectionApproval<T>(
   connectionName: string,

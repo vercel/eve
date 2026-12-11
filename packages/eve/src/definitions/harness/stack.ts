@@ -2,9 +2,12 @@ import type { LanguageModel, ModelMessage } from "ai";
 
 import { ContextContainer } from "#context/container.js";
 import { ContextKey, resolveKey, type ContextAccessor, type ContextReader } from "#context/key.js";
+import { runInReadOnlyState } from "#context/read-only-state.js";
 import {
   AgentSessionRuntimeOverridesKey,
+  AuthKey,
   DynamicSubagentAgentConfigKey,
+  LiveCacheScopeKey,
   SessionIdKey,
   type HistoryState,
   type LiveDynamicModelSelection,
@@ -25,6 +28,7 @@ import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { digestOf } from "#definitions/memo-version.js";
@@ -79,6 +83,7 @@ export type ToolEntry = {
   readonly announcements?: Readonly<Record<string, Announcement>>;
 };
 export type ToolTable = {
+  readonly agentApproval?: ApprovalPolicy;
   readonly catalog?: StepCatalog;
   readonly entries: ReadonlyMap<string, ToolEntry>;
   readonly connections: readonly ResolvedConnectionDefinition[];
@@ -280,6 +285,24 @@ export function invalidateHarnessCaches(
   return true;
 }
 
+export function liveSessionKeyOf(ctx: Pick<ContextReader, "get">, sessionId: string): string {
+  const scope = ctx.get(LiveCacheScopeKey) ?? "";
+  const auth = ctx.get(AuthKey);
+  const principal =
+    auth === undefined || auth === null
+      ? ""
+      : `${auth.authenticator}:${auth.principalType}:${auth.principalId}`;
+  return `${scope}\0${sessionId}\0${principal}`;
+}
+
+export function deleteLiveSessionKeys<T>(entries: Map<string, T>, sessionId: string): void {
+  entries.delete(sessionId);
+  const needle = `\0${sessionId}\0`;
+  for (const key of entries.keys()) {
+    if (key.includes(needle)) entries.delete(key);
+  }
+}
+
 export function touchLiveSession<T>(entries: Map<string, T>, sessionId: string, value: T): void {
   entries.delete(sessionId);
   entries.set(sessionId, value);
@@ -287,7 +310,7 @@ export function touchLiveSession<T>(entries: Map<string, T>, sessionId: string, 
 }
 
 export const forgetHarnessLive = (sessionId: string): void => {
-  liveModels.delete(sessionId);
+  deleteLiveSessionKeys(liveModels, sessionId);
 };
 
 const ctxFor = (
@@ -472,31 +495,33 @@ export async function runHarnessObservers(
   if (events.length === 0) return;
   const stack = await sessionHarness(ctx);
   let observerContext: Omit<HarnessContext, "harness"> | undefined;
-  for (const layer of stack.layers.toReversed()) {
-    const handlers = layer.definition?.on as Readonly<Record<string, unknown>> | undefined;
-    if (handlers === undefined) continue;
-    for (const event of events) {
-      const handler = handlers[event.type];
-      if (typeof handler !== "function") continue;
-      try {
-        if (observerContext === undefined) {
-          const { harness: _harness, ...frame } = harnessContext(ctx, {
-            history,
-            system: async () => [],
-            tools: async () => EMPTY_TOOLS,
+  await runInReadOnlyState(async () => {
+    for (const layer of stack.layers.toReversed()) {
+      const handlers = layer.definition?.on as Readonly<Record<string, unknown>> | undefined;
+      if (handlers === undefined) continue;
+      for (const event of events) {
+        const handler = handlers[event.type];
+        if (typeof handler !== "function") continue;
+        try {
+          if (observerContext === undefined) {
+            const { harness: _harness, ...frame } = harnessContext(ctx, {
+              history,
+              system: async () => [],
+              tools: async () => EMPTY_TOOLS,
+            });
+            observerContext = frame;
+          }
+          await handler(event, observerContext);
+        } catch (error) {
+          log.warn("Harness event observer failed.", {
+            error: toErrorMessage(error),
+            event: event.type,
+            layer: layer.label,
           });
-          observerContext = frame;
         }
-        await handler(event, observerContext);
-      } catch (error) {
-        log.warn("Harness event observer failed.", {
-          error: toErrorMessage(error),
-          event: event.type,
-          layer: layer.label,
-        });
       }
     }
-  }
+  });
 }
 
 export type StageName = keyof Omit<
@@ -1013,15 +1038,16 @@ async function layerModel(
   const loadBelow = once(below);
   const sessionId = run.container.get(SessionIdKey);
   if (sessionId === undefined) return await loadBelow();
+  const liveKey = liveSessionKeyOf(run.container, sessionId);
   const cache = run.container.get(ModelCacheKey) ?? {};
   const existing = cache[id];
   if (run.mode === "read") {
     if (existing?.reference == null) return await loadBelow();
     if (existing.live !== true) return { reference: existing.reference };
-    const entries = liveModels.get(sessionId);
+    const entries = liveModels.get(liveKey);
     const live = entries?.get(id);
     if (entries !== undefined && live !== undefined) {
-      touchLiveSession(liveModels, sessionId, entries);
+      touchLiveSession(liveModels, liveKey, entries);
       return live;
     }
   }
@@ -1051,10 +1077,10 @@ async function layerModel(
         reference: choice?.reference ?? null,
       },
     });
-    if (live === undefined) liveModels.get(sessionId)?.delete(id);
+    if (live === undefined) liveModels.get(liveKey)?.delete(id);
     else {
-      const entries = liveModels.get(sessionId) ?? new Map<string, ModelChoice>();
-      touchLiveSession(liveModels, sessionId, entries);
+      const entries = liveModels.get(liveKey) ?? new Map<string, ModelChoice>();
+      touchLiveSession(liveModels, liveKey, entries);
       entries.set(id, live);
     }
     return choice ?? (await loadBelow());
