@@ -115,9 +115,27 @@ async function main() {
   let specs = positional.slice(1);
   if (specs.length === 0) {
     if (!current) throw new Exit(128, "fatal: You are not currently on a branch.");
+    const pushDefault = config("push.default") || "simple";
+    if (pushDefault === "nothing") {
+      throw new Exit(
+        128,
+        'fatal: You didn\'t specify any refspecs to push, and push.default is "nothing".',
+      );
+    }
     const merge =
       config(`branch.${current}.remote`) === remote ? config(`branch.${current}.merge`) : null;
-    specs = [`${current}:${merge ?? current}`];
+    if (merge && pushDefault !== "current") {
+      const upstream = branchName(merge);
+      if (pushDefault === "simple" && upstream !== current) {
+        throw new Exit(
+          128,
+          `fatal: The upstream branch of your current branch does not match the name of your current branch.\nhint: To push to the upstream branch on the remote, use\n    git push ${remote} HEAD:${upstream}\nhint: To push to the branch of the same name on the remote, use\n    git push ${remote} HEAD`,
+        );
+      }
+      specs = [`${current}:${merge}`];
+    } else {
+      specs = [`${current}:${current}`];
+    }
   }
   const targets = specs.map((spec) => {
     const force = flags.force || spec.startsWith("+");

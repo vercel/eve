@@ -1,7 +1,15 @@
 import { defineState } from "eve/context";
 import type { SandboxNetworkPolicy } from "eve/sandbox";
 import type { ToolContext } from "eve/tools";
-import { githubScope, threadRepos } from "../../lib/github";
+import {
+  githubScope,
+  githubSender,
+  hasRepoWritePermission,
+  latestTrigger,
+  MINIMAL_READ_GITHUB_PERMISSIONS,
+  READ_ONLY_GITHUB_PERMISSIONS,
+  threadRepos,
+} from "../../lib/github";
 import { environment } from "../sandbox";
 import {
   connectors,
@@ -9,7 +17,7 @@ import {
   repoChannels,
   serviceChannels,
 } from "../../app/api/board/[[...path]]/factory.ts";
-import { NAME } from "./identity.ts";
+import { byAgent, NAME, WATCHER } from "./identity.ts";
 import { policy } from "./policy.ts";
 import { threadServices } from "./services.ts";
 import { agentBoard } from "./vb-tool.ts";
@@ -18,33 +26,75 @@ import { stale } from "./tokens";
 const GITHUB_MS = 30 * 60_000;
 const GIT_EMAIL = `${NAME}@users.noreply.github.com`;
 
-/** A thread's first message, or null when it couldn't be read. */
-type Root = Awaited<ReturnType<ReturnType<typeof agentBoard>["thread"]>>["message"] | null;
+type ThreadView = Awaited<ReturnType<ReturnType<typeof agentBoard>["thread"]>>;
+
+async function mintReadOnlyGitHubToken(
+  getToken: typeof import("@vercel/connect").getToken,
+  repos: string[],
+): Promise<string | null> {
+  for (const permissions of [READ_ONLY_GITHUB_PERMISSIONS, MINIMAL_READ_GITHUB_PERMISSIONS]) {
+    const scope = githubScope(repos, permissions);
+    if (!scope) return null;
+    const token = await getToken(connectors.github, {
+      subject: { type: "app" },
+      validityBufferMs: GITHUB_MS,
+      authorizationDetails: scope,
+    }).catch(() => null);
+    if (token) return token;
+  }
+  return null;
+}
 
 /**
- * A GitHub token for this thread's repos only (`threadRepos`), among the ones the board brings in:
- * code run from one repo's PR can't reach the others. Null without a repo.
+ * Resolves a GitHub token for this thread's repos (`threadRepos`) and whether the triggering
+ * message is authorized for write operations and external service keys.
+ *
+ * Messages from the board or Slack come from authenticated team members and receive full
+ * repo-scoped credentials. Messages synced from GitHub must pass a live repository collaborator
+ * permission check (`write`, `maintain`, or `admin`) matched by numeric user ID; any unverified
+ * GitHub sender receives strictly read-only GitHub credentials and no service keys.
  */
-async function githubToken(
+async function resolveGitHubAccess(
   getToken: typeof import("@vercel/connect").getToken,
   thread: string,
-  root: Root,
-) {
-  if (!root) {
+  view: ThreadView | null,
+  principal: string | null,
+): Promise<{ github: string | null; writeAuthorized: boolean }> {
+  if (!view) {
     console.warn(
       `[factory] couldn't read thread ${thread}, so the agent can't reach GitHub this turn`,
     );
-    return null;
+    return { github: null, writeAuthorized: false };
   }
-  const repos = threadRepos(root, Object.keys(repoChannels));
+  const repos = threadRepos(view.message, Object.keys(repoChannels));
   const scope = githubScope(repos);
   if (!scope) {
     console.warn(
       `[factory] no repo to scope a GitHub token to for thread ${thread} (repoChannels in factory.ts), so the agent can't reach GitHub this turn`,
     );
-    return null;
+    return { github: null, writeAuthorized: false };
   }
-  return getToken(connectors.github, {
+
+  const trigger = latestTrigger(
+    view,
+    (message) =>
+      (principal !== null && byAgent(message.by, principal)) ||
+      (principal !== null && message.by.principal === principal && message.by.profile === WATCHER),
+  );
+  const sender = githubSender(trigger);
+
+  if (sender !== null) {
+    const readToken = await mintReadOnlyGitHubToken(getToken, repos);
+    const verifiedWriter =
+      repos.length === 1 &&
+      readToken !== null &&
+      (await hasRepoWritePermission(repos[0]!, sender, readToken));
+    if (!verifiedWriter) {
+      return { github: readToken, writeAuthorized: false };
+    }
+  }
+
+  const github = await getToken(connectors.github, {
     subject: { type: "app" },
     validityBufferMs: GITHUB_MS,
     authorizationDetails: scope,
@@ -55,6 +105,7 @@ async function githubToken(
     );
     return null;
   });
+  return { github, writeAuthorized: true };
 }
 
 const given = defineState("factory.credentials", () => ({ until: 0 }));
@@ -69,13 +120,19 @@ export async function give(
   if (!force && !stale(given.get().until, now)) return;
   const sandbox = await ctx.getSandbox(environment);
   const { getToken } = await import("@vercel/connect");
-  const root: Root = await agentBoard(factory)
-    .thread(thread)
-    .then((view) => view.message)
-    .catch(() => null);
-  const github = await githubToken(getToken, thread, root);
-  // Other services' keys: only in the channels channels.ts gives them.
-  const services = threadServices(root?.channel, serviceChannels);
+  const board = agentBoard(factory);
+  const [view, me] = await Promise.all([
+    board.thread(thread).catch(() => null),
+    board.me().catch(() => null),
+  ]);
+  const { github, writeAuthorized } = await resolveGitHubAccess(
+    getToken,
+    thread,
+    view,
+    me?.principal ?? null,
+  );
+  // Other services' keys: only in the channels channels.ts gives them, and only for authorized turns.
+  const services = writeAuthorized ? threadServices(view?.message.channel, serviceChannels) : [];
   await sandbox.setNetworkPolicy(policy({ github, services }) as SandboxNetworkPolicy);
   const git = await sandbox.run({
     command: `git config --global user.name ${JSON.stringify(NAME)} && git config --global user.email ${GIT_EMAIL}`,

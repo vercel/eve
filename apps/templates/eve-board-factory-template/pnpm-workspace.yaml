@@ -1,6 +1,7 @@
 # This app is its own pnpm root, in its own repo and inside vercel/eve alike.
 # pnpm holds back releases newer than a day; the versions this template pins are let through.
 minimumReleaseAgeExclude:
+  - eve
   - "@vercel/board@0.74.1"
 
 ignoredOptionalDependencies:

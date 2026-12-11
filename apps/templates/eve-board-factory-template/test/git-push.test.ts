@@ -382,6 +382,19 @@ test("--delete removes the branch from GitHub", async () => {
   assert.equal(r.tip("factory/7"), null);
 });
 
+test("bare git push refuses when a branch's upstream has a different name (push.default=simple)", async () => {
+  const r = await setup();
+  const before = r.tip("main");
+  r.local("switch", "-q", "-c", "fix/feature", "origin/main");
+  r.commit("feature work", { "feature.txt": "hello\n" });
+
+  const push = await r.git("push");
+  assert.equal(push.code, 128);
+  assert.match(push.err, /upstream branch of your current branch does not match/);
+  assert.equal(r.tip("main"), before);
+  assert.deepEqual(r.calls, []);
+});
+
 test("tags are refused, and nothing is sent", async () => {
   const r = await setup();
   r.local("tag", "v1");
