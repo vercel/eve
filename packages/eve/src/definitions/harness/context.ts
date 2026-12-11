@@ -9,7 +9,12 @@ import { type HarnessModelMessage, turnAnchorOf } from "#harness/messages.js";
 import { currentView } from "#harness/session-machine/current.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
-import type { HarnessContext, HarnessTool, HarnessTools } from "#shared/harness-definition.js";
+import type {
+  HarnessContext,
+  HarnessModelSnapshot,
+  HarnessObserverContext,
+  HarnessTool,
+} from "#shared/harness-definition.js";
 import type { ToolContext, ToolDefinition } from "#tools/definition.js";
 import { serializeInputSchema, toInputSchema, toOutputSchema } from "#tools/schema.js";
 import { orderedSections, section, type Section, type ToolEntry, type ToolTable } from "./stack.js";
@@ -18,13 +23,21 @@ const TOOL_BRAND = Symbol.for("eve:tool-brand");
 
 export type HarnessWhere = {
   readonly history: readonly ModelMessage[];
+  readonly instructions?: readonly string[];
+  readonly model?: HarnessModelSnapshot;
+  readonly sessionId?: string;
+  readonly tools?: Readonly<Record<string, HarnessTool>>;
   readonly view?: SessionView;
-  readonly tools: () => Promise<ToolTable>;
-  readonly system: () => Promise<readonly Section[]>;
 };
 
-export function harnessContext(container: ContextReader, where: HarnessWhere): HarnessContext {
-  const frame = sessionFrameOf(container, { view: where.view ?? currentView(container) });
+export function harnessObserverContext(
+  container: ContextReader,
+  where: Pick<HarnessWhere, "history" | "sessionId" | "view">,
+): HarnessObserverContext {
+  const frame = sessionFrameOf(container, {
+    ...(where.sessionId !== undefined && { sessionId: where.sessionId }),
+    view: where.view ?? currentView(container),
+  });
   const turnId = frame.turn?.status === "settled" ? undefined : frame.turn?.id;
   const userMsgs =
     turnId === undefined
@@ -51,12 +64,17 @@ export function harnessContext(container: ContextReader, where: HarnessWhere): H
             .join("\n");
   return {
     ...frame,
-    harness: {
-      instructions: async () => partsOf(await where.system()),
-      tools: async () => toPublicTools(await where.tools()),
-    },
     history: where.history,
     input,
+  };
+}
+
+export function harnessContext(container: ContextReader, where: HarnessWhere): HarnessContext {
+  return {
+    ...harnessObserverContext(container, where),
+    instructions: where.instructions ?? [],
+    model: where.model,
+    tools: where.tools ?? {},
   };
 }
 
@@ -75,7 +93,29 @@ export function toPublicTools(table: ToolTable): Record<string, HarnessTool> {
   return tools;
 }
 
-export function fromPublicTools(table: ToolTable, tools: HarnessTools, label: string): ToolTable {
+export function mergeProvidedTools(
+  table: ToolTable,
+  provided: ReadonlyMap<string, ToolEntry>,
+  label: string,
+): ToolTable {
+  const entries = new Map(table.entries);
+  const connections = new Set(table.connections.map((c) => c.connectionName));
+  for (const [name, entry] of provided) {
+    if (entries.has(name) || connections.has(name)) {
+      throw new Error(
+        `"${label}" provided tool "${name}" that collides with a tool from the layers below.`,
+      );
+    }
+    entries.set(name, entry);
+  }
+  return { ...table, entries };
+}
+
+export function fromPublicTools(
+  table: ToolTable,
+  tools: Readonly<Record<string, HarnessTool>>,
+  label: string,
+): ToolTable {
   const entries = new Map<string, ToolEntry>();
   const connections: ResolvedConnectionDefinition[] = [];
   const byConn = new Map(table.connections.map((c) => [c.connectionName, c]));
@@ -83,20 +123,16 @@ export function fromPublicTools(table: ToolTable, tools: HarnessTools, label: st
     if (tool === undefined) continue;
     if (typeof tool !== "object" || tool === null) {
       throw new Error(
-        `"${label}" returned an invalid tool entry for "${name}". Pass a tool from below() or a defineTool() definition.`,
+        `"${label}" returned an invalid tool entry for "${name}". Pass a tool from below().`,
       );
     }
-    if ((tool as Record<symbol, unknown>)[TOOL_BRAND] === true) {
-      if (table.entries.has(name) || byConn.has(name)) {
-        throw new Error(
-          `"${label}" added a tool "${name}" that collides with a tool from the layers below. Rename the new tool or keep the existing entry from below().`,
-        );
-      }
-      entries.set(name, {
-        definition: coreToolDefinition(name, tool as ToolDefinition<any, any>),
-        source: label,
-      });
-      continue;
+    if (
+      Reflect.get(tool, TOOL_BRAND) === true ||
+      typeof (tool as { readonly execute?: unknown }).execute === "function"
+    ) {
+      throw new Error(
+        `"${label}" returned a defineTool() entry for "${name}" from dynamic tools(). Declare executable tools statically in provideTools, and use tools() only to filter, reorder, defer, or re-describe existing tools.`,
+      );
     }
     const existing = tool as HarnessTool;
     const entry = table.entries.get(name);
@@ -133,7 +169,7 @@ export function fromPublicTools(table: ToolTable, tools: HarnessTools, label: st
       continue;
     }
     throw new Error(
-      `"${label}" offered a tool "${existing.name}" the layers below don't have. Pass a defineTool() definition to add a new tool.`,
+      `"${label}" offered a tool "${existing.name}" the layers below don't have. Declare new executable tools statically in provideTools.`,
     );
   }
   return { ...table, connections, entries };

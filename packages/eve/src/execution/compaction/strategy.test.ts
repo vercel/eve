@@ -1,49 +1,114 @@
 import { describe, expect, it } from "vitest";
 
 import { compactionContext, type StrategyRun } from "#execution/compaction/strategy.js";
-import { isRecompacting } from "#shared/compaction-strategy.js";
-import type { HarnessModelMessage } from "#harness/messages.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
+import type { HarnessModelMessage } from "#harness/messages.js";
+import { emptySessionView } from "#protocol/session-projection/public-view.js";
+import { isRecompacting } from "#shared/compaction-strategy.js";
+import { toCompactionContext, type HarnessContext } from "#shared/harness-definition.js";
 
 const history: HarnessModelMessage[] = [{ content: "hello", kind: "user", role: "user" }];
+
+function baseContext(overrides: Partial<HarnessContext> = {}): HarnessContext {
+  return {
+    channel: { kind: "unknown", metadata: {} },
+    history,
+    input: "hello",
+    instructions: ["Be concise."],
+    model: {
+      contextWindowTokens: 200_000,
+      id: "gpt-5",
+      maxOutputTokens: 8_000,
+      reasoning: "medium",
+    },
+    now: new Date("2026-01-01T00:00:00.000Z"),
+    session: { auth: { current: null, initiator: null }, id: "s" },
+    tools: {
+      lookup: { deferred: false, description: "Find sources.", name: "lookup" },
+    },
+    turn: { id: "turn_0", input: [{ kind: "text", text: "hello" }], status: "running" },
+    view: emptySessionView(),
+    ...overrides,
+  };
+}
 
 function run(overrides: Partial<StrategyRun> = {}): StrategyRun {
   return {
     abortSignal: new AbortController().signal,
+    base: async () => baseContext(),
     call: () => Promise.reject(new Error("unused")),
     estimateRatio: 1.3,
     fixedTokens: 500,
     identity: () => Promise.resolve({ modelId: "gpt-5", provider: "openai.responses" }),
-    model: { contextWindowTokens: 200_000, maxOutputTokens: 8_000 },
+    model: { contextWindowTokens: 200_000, maxOutputTokens: 8_000, reasoning: "medium" },
     overflow: false,
     recompacting: false,
     requested: false,
-    sessionId: "s",
     summaryRatio: 1.3,
     ...overrides,
   };
 }
 
 describe("compactionContext", () => {
-  it("builds the context from the run, the measured tokens and the model's identity", async () => {
+  it("builds unified HarnessCompactContext with SessionFrame, snapshots, tokens, and model identity", async () => {
     const ctx = await compactionContext(run(), { history, tokens: 1_234 });
 
     expect(ctx).toMatchObject({
+      channel: { kind: "unknown", metadata: {} },
       fixedTokens: 650,
       history,
+      input: "hello",
+      instructions: ["Be concise."],
       model: {
         contextWindowTokens: 200_000,
+        id: "gpt-5",
         maxOutputTokens: 8_000,
-        modelId: "gpt-5",
         provider: "openai.responses",
+        reasoning: "medium",
       },
       overflow: false,
       requested: false,
-      session: { id: "s" },
+      session: { auth: { current: null, initiator: null }, id: "s" },
       tokens: 1_234,
+      tools: {
+        lookup: { deferred: false, description: "Find sources.", name: "lookup" },
+      },
+      turn: { id: "turn_0", status: "running" },
     });
     expect(Object.keys(ctx)).not.toContain("estimateRatio");
     expect(Object.keys(ctx)).not.toContain("recompacting");
+  });
+
+  it("adapts HarnessCompactContext to public CompactionContext preserving modelId, internals, and lazy history", async () => {
+    let reads = 0;
+    const original = [
+      {
+        get content() {
+          reads += 1;
+          return "hello";
+        },
+        kind: "user",
+        role: "user",
+      },
+    ] as HarnessModelMessage[];
+
+    const unified = await compactionContext(run({ recompacting: true }), {
+      history: original,
+      tokens: 1_234,
+    });
+    const adapted = toCompactionContext(unified);
+
+    expect(reads).toBe(0);
+    expect(isRecompacting(adapted)).toBe(true);
+    expect(adapted.model).toEqual({
+      contextWindowTokens: 200_000,
+      maxOutputTokens: 8_000,
+      modelId: "gpt-5",
+      provider: "openai.responses",
+    });
+    expect(adapted.session).toEqual({ id: "s" });
+    expect(adapted.history).toEqual([{ content: "hello", kind: "user", role: "user" }]);
+    expect(reads).toBe(1);
   });
 
   it("scales eve's estimate by the measured ratio, so it compares with the window", async () => {

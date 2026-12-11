@@ -22,7 +22,7 @@ import { receive } from "#harness/session-machine/transitions.js";
 import type { HarnessSession, HarnessStepInput, SessionPublication } from "#harness/types.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
-import { defineHarness, defineInternalHarness, type Harness } from "#shared/harness-definition.js";
+import { defineHarness, type Harness } from "#shared/harness-definition.js";
 
 const ALICE = {
   attributes: {},
@@ -148,23 +148,25 @@ async function createIntakeHarness(options: {
   };
 }
 
-describe("intake stage and HITL security boundary", () => {
-  it("parses free-text approvals under defaultEveHarness and skips parsing when eve/text-answers is disabled", async () => {
+describe("HITL intake and security boundary below extends: false", () => {
+  it("parses free-text approvals when typedAnswers is enabled (even under extends: false) and skips when typedAnswers is false", async () => {
     const input: HarnessStepInput = {
       deliveries: [{ deliveryId: "d-text", parts: [{ kind: "text", text: "approve" }] }],
       message: "approve",
     };
 
-    const withDefault = await createIntakeHarness({ askApproval: true });
-    const admittedDefault = await withDefault.admit(input);
-    expect(admittedDefault.kind).toBe("run");
-    if (admittedDefault.kind === "run") {
-      expect(admittedDefault.consumedMessage).toBe(true);
+    for (const harness of [undefined, defineHarness({ extends: false })]) {
+      const setup = await createIntakeHarness({ askApproval: true, harness });
+      const admitted = await setup.admit(input);
+      expect(admitted.kind).toBe("run");
+      if (admitted.kind === "run") {
+        expect(admitted.consumedMessage).toBe(true);
+      }
     }
 
     const withDisabled = await createIntakeHarness({
       askApproval: true,
-      harness: defineHarness({ disable: ["eve/text-answers"] }),
+      typedAnswers: false,
     });
     const admittedDisabled = await withDisabled.admit(input);
     expect(admittedDisabled.kind).toBe("run");
@@ -174,7 +176,7 @@ describe("intake stage and HITL security boundary", () => {
     }
   });
 
-  it("converts stale answers under defaultEveHarness and skips conversion when eve/stale-answers is disabled", async () => {
+  it("converts stale answers to user messages below extends: false", async () => {
     const staleInput: HarnessStepInput = {
       answers: [
         {
@@ -187,21 +189,13 @@ describe("intake stage and HITL security boundary", () => {
       deliveries: [{ deliveryId: "d-stale", parts: [] }],
     };
 
-    const withDefault = await createIntakeHarness({ askApproval: false });
-    const defaultResult = await withDefault.admit(staleInput);
-    expect(defaultResult.kind).toBe("run");
-    if (defaultResult.kind === "run") {
-      expect(defaultResult.message).toBeDefined();
-    }
-
-    const withDisabled = await createIntakeHarness({
-      askApproval: false,
-      harness: defineHarness({ disable: ["eve/stale-answers"] }),
-    });
-    const disabledResult = await withDisabled.admit(staleInput);
-    expect(disabledResult.kind).toBe("run");
-    if (disabledResult.kind === "run") {
-      expect(disabledResult.message).toBeUndefined();
+    for (const harness of [undefined, defineHarness({ extends: false })]) {
+      const setup = await createIntakeHarness({ askApproval: false, harness });
+      const result = await setup.admit(staleInput);
+      expect(result.kind).toBe("run");
+      if (result.kind === "run") {
+        expect(result.message).toBeDefined();
+      }
     }
   });
 
@@ -304,14 +298,7 @@ describe("intake stage and HITL security boundary", () => {
       return setup;
     };
 
-    for (const harness of [
-      undefined,
-      defineHarness({ extends: false }),
-      defineInternalHarness({
-        extends: false,
-        intake: async () => ({ budget: { kind: "within" } }) as never,
-      }),
-    ]) {
+    for (const harness of [undefined, defineHarness({ extends: false })]) {
       const setup = await makeWithSpend(harness);
       expect(await enforceBudget(setup.runtime, setup.store, [])).toBeDefined();
     }

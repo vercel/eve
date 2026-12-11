@@ -3,12 +3,16 @@ import type { SystemModelMessage, ToolSet } from "ai";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { nativeCompactionFor } from "#execution/model-port/model-profile.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
-import type {
-  CompactionCallRequest,
-  CompactionCallResult,
-  CompactionContext,
+import {
+  type CompactionCallRequest,
+  type CompactionCallResult,
+  withCompactionInternals,
 } from "#shared/compaction-strategy.js";
-import { withCompactionInternals } from "#shared/compaction-strategy.js";
+import type {
+  HarnessCompactContext,
+  HarnessContext,
+  HarnessModelSnapshot,
+} from "#shared/harness-definition.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
 export type RequestInstructions = string | SystemModelMessage | SystemModelMessage[] | undefined;
@@ -19,39 +23,44 @@ export interface RequestPrefix {
 }
 
 export interface StrategyRun extends Pick<
-  CompactionContext,
+  HarnessCompactContext,
   "abortSignal" | "fixedTokens" | "overflow" | "requested"
 > {
+  readonly base: () => Promise<HarnessContext>;
   readonly estimateRatio: number;
   readonly summaryRatio: number;
-  readonly model: Pick<CompactionContext["model"], "contextWindowTokens" | "maxOutputTokens">;
-  readonly recompacting: boolean;
-  readonly sessionId: string;
-  call(request: CompactionCallRequest): Promise<CompactionCallResult>;
-  identity(): Promise<
-    Pick<CompactionContext["model"], "provider" | "modelId"> & {
-      readonly allowNative?: boolean;
-      readonly isNativeEnabled?: () => Promise<boolean>;
-    }
+  readonly model: Pick<
+    HarnessModelSnapshot,
+    "contextWindowTokens" | "maxOutputTokens" | "reasoning"
   >;
+  readonly recompacting: boolean;
+  call(request: CompactionCallRequest): Promise<CompactionCallResult>;
+  identity(): Promise<{
+    readonly allowNative?: boolean;
+    readonly isNativeEnabled?: () => Promise<boolean>;
+    readonly modelId: string;
+    readonly provider: string;
+  }>;
 }
 
 export async function compactionContext(
   run: StrategyRun,
   input: { readonly history: readonly HarnessModelMessage[]; readonly tokens: number },
-): Promise<CompactionContext> {
+): Promise<HarnessCompactContext> {
   if (run.requested && run.overflow) {
     throw new Error("A compaction is either requested or an overflow retry, never both.");
   }
-  const { allowNative, isNativeEnabled, ...identity } = await run.identity();
-  const baseNative = allowNative === false ? undefined : nativeCompactionFor(identity);
+  const { allowNative, isNativeEnabled, modelId, provider } = await run.identity();
+  const base = await run.base();
+  const baseNative = allowNative === false ? undefined : nativeCompactionFor({ modelId, provider });
   const nativeCompaction =
     baseNative === undefined || isNativeEnabled === undefined
       ? baseNative
       : { ...baseNative, isEnabled: isNativeEnabled };
   let history: StoredHistoryMessage[] | undefined;
-  return withCompactionInternals(
+  return withCompactionInternals<HarnessCompactContext>(
     {
+      ...base,
       abortSignal: run.abortSignal,
       call: (request) => run.call(request),
       estimate: (messages: readonly StoredHistoryMessage[]) =>
@@ -60,10 +69,13 @@ export async function compactionContext(
       get history() {
         return (history ??= cloneValue(input.history) as StoredHistoryMessage[]);
       },
-      model: { ...run.model, ...identity },
+      model: {
+        ...run.model,
+        id: modelId,
+        provider,
+      },
       overflow: run.overflow,
       requested: run.requested,
-      session: { id: run.sessionId },
       tokens: input.tokens,
     },
     {

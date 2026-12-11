@@ -27,7 +27,7 @@ import {
 } from "./compiled-stack.js";
 import { connectionLayer } from "./connections.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
-import { defineHarness } from "#shared/harness-definition.js";
+import { adaptCompactionStrategy, defineHarness } from "#shared/harness-definition.js";
 import { stackOf, type HarnessLayer } from "#definitions/harness/stack.js";
 import { hookLayer } from "./hooks.js";
 import { dynamicInstructionsLayer } from "./instructions.js";
@@ -190,7 +190,7 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
         ? []
         : [
             {
-              harness: defineHarness({ compact: compaction }),
+              harness: defineHarness({ compact: adaptCompactionStrategy(compaction) }),
               label: agent.config?.source?.logicalPath ?? "agent.ts",
             },
           ]),

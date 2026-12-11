@@ -65,18 +65,18 @@ Orthogonally, eve enforces a strict three-tier boundary:
 
 ### The stages
 
-| Stage          | Runs when                                         | Pre-resolved snapshots on `ctx`                              | What `below()` returns at the bottom          |
-| -------------- | ------------------------------------------------- | ------------------------------------------------------------ | --------------------------------------------- |
-| `provideTools` | Once at composition time (`stackOf`)              | None (static `defineTool()` map)                             | Static tool table entries                     |
-| `model`        | Selecting turn or compaction model (`purpose`)    | `purpose`, `turnModel` (when compacting)                     | Configured turn or compaction model           |
-| `tools`        | Each model step (pure JSON shaping only)          | `ctx.model`                                                  | Agent, `provideTools`, and connection entries |
-| `instructions` | Each model step                                   | `ctx.model`, `ctx.tools`                                     | Agent and eve system prompt sections          |
-| `context`      | Once when a turn starts (persisted per turn)      | `ctx.model`, `ctx.tools`, `ctx.instructions`                 | Lower anchored context (e.g. memory recall)   |
-| `compact`      | Before each model call and on `session.compact()` | `CompactionContext` + `ctx.call()`                           | Built-in `defaultCompaction`                  |
-| `request`      | Every model attempt (ephemeral)                   | `ctx.model`, `ctx.tools`, `ctx.instructions`                 | Assembled request for that attempt            |
-| `call`         | Wrapping every model attempt (turn + compaction)  | `ctx.request`, `ctx.hasEmittedOutput`, `ctx.compact()`       | Provider `streamText()` attempt               |
-| `next`         | On turn input, after model/tool calls, on tasks   | `ctx.model`, `ctx.tools`, `ctx.instructions`, `ctx.lastStep` | Kernel's default next action                  |
-| `on`           | After session events commit (observer-only)       | Session frame + history                                      | Nothing; handler errors are logged only       |
+| Stage          | Runs when                                         | Pre-resolved snapshots on `ctx`                                                                  | What `below()` returns at the bottom          |
+| -------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------- |
+| `provideTools` | Once at composition time (`stackOf`)              | None (static `defineTool()` map)                                                                 | Static tool table entries                     |
+| `model`        | Selecting turn or compaction model (`purpose`)    | `purpose`, `turnModel` (when compacting)                                                         | Configured turn or compaction model           |
+| `tools`        | Each model step (pure JSON shaping only)          | `ctx.model`                                                                                      | Agent, `provideTools`, and connection entries |
+| `instructions` | Each model step                                   | `ctx.model`, `ctx.tools`                                                                         | Agent and eve system prompt sections          |
+| `context`      | Once when a turn starts (persisted per turn)      | `ctx.model`, `ctx.tools`, `ctx.instructions`                                                     | Lower anchored context (e.g. memory recall)   |
+| `compact`      | Before each model call and on `session.compact()` | `HarnessCompactContext` (`HarnessContext` + `ctx.call()`, `tokens`, `fixedTokens`, `estimate()`) | Built-in `defaultCompaction`                  |
+| `request`      | Every model attempt (ephemeral)                   | `ctx.model`, `ctx.tools`, `ctx.instructions`                                                     | Assembled request for that attempt            |
+| `call`         | Wrapping every model attempt (turn + compaction)  | `ctx.model`, `ctx.request`, `ctx.hasEmittedOutput`, `ctx.compact()`                              | Provider `streamText()` attempt               |
+| `next`         | On turn input, after model/tool calls, on tasks   | `ctx.model`, `ctx.tools`, `ctx.instructions`, `ctx.lastStep`                                     | Kernel's default next action                  |
+| `on`           | After session events commit (observer-only)       | Session frame + history                                                                          | Nothing; handler errors are logged only       |
 
 ## Why no `policies` config blob or `disable: ["eve/..."]` magic strings
 
@@ -172,7 +172,7 @@ const maxOutputTokensState = defineState<Readonly<Record<string, number | null>>
 
 const maxOutputTokens = defineHarness({
   async call(ctx, below) {
-    const cached = ctx.modelId.length > 0 ? maxOutputTokensState.get()?.[ctx.modelId] : undefined;
+    const cached = ctx.model.id.length > 0 ? maxOutputTokensState.get()?.[ctx.model.id] : undefined;
     let cap = ctx.request.maxOutputTokens !== undefined ? ctx.request.maxOutputTokens : cached;
     for (;;) {
       try {
@@ -183,8 +183,8 @@ const maxOutputTokens = defineHarness({
         const adjustment = nextMaxOutputTokensOverride(error, cap, ctx.attemptedMaxOutputTokens());
         if (adjustment === undefined) throw error;
         cap = adjustment.next;
-        if (ctx.modelId.length > 0) {
-          maxOutputTokensState.update((prev) => ({ ...prev, [ctx.modelId]: adjustment.next }));
+        if (ctx.model.id.length > 0) {
+          maxOutputTokensState.update((prev) => ({ ...prev, [ctx.model.id]: adjustment.next }));
         }
       }
     }
@@ -284,6 +284,7 @@ In v2, `HarnessLayer.resolveModel` and `defineHarness({ model })` take `purpose:
 - **Dynamic `compaction.model: defineDynamic(...)` (#6602)** drops into the exact same slot via `dynamicSlotLayer(..., { modelPurpose: "compaction" })` — zero separate compaction-model engine and zero changes to `compaction/step.ts`.
 - **User `defineHarness({ model })`** sits above both, sees `ctx.purpose` and `ctx.turnModel`, and can override either turn or compaction models in one place.
 - **`compact(ctx, below)`** stays a real async function with `await ctx.call(...)` (no `{ summarize }` config DSL). `ctx.call({ messages, system, model? })` **always** defaults `model` to the compaction model resolved through `resolveModel({ purpose: "compaction", turnModel })` (falling back to `turnModel`) for **both** built-in and user `compact` layers.
+- **Unified `HarnessCompactContext` and `HarnessModelSnapshot`:** Every stage on `defineHarness` (`tools`, `instructions`, `context`, `compact`, `request`, `call`, `next`) shares the same `HarnessModelSnapshot` (`{ id, provider?, contextWindowTokens?, maxOutputTokens?, reasoning? }`), and `HarnessCompactContext` extends `HarnessContext` (full `SessionFrame` + `input` + `model` + `tools` + `instructions`) with `history: readonly StoredHistoryMessage[]`, `requested`, `overflow`, `tokens`, `fixedTokens`, `estimate()`, `call()`, and `abortSignal`. The existing `eve/experimental/compaction` `CompactionContext` (`model.modelId`, `model.provider`) adapts cleanly at the `experimental.compaction` boundary with zero breaking public API change.
 
 <details>
 <summary>Example: dynamic compaction model routing + custom compaction strategy</summary>

@@ -70,7 +70,7 @@ export const workspaceLayer: HarnessLayer = {
     const existing = await below();
     const spec = compiledBundleOf(run.container)?.turnAgent?.workspaceSpec;
     const workspaceText = spec === undefined ? undefined : createWorkspacePromptSection(spec);
-    const tools = await run.tools();
+    const tools = run.tools;
     const hasSandboxTool = [...tools.entries.keys()].some((name) => SANDBOX_TOOL_NAMES.has(name));
     const cwd = hasSandboxTool ? await resolveWorkingDirectory(run) : undefined;
     const parts = [

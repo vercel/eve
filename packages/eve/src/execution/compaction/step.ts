@@ -14,13 +14,18 @@ import {
   type CompactionCallResult,
   CompactionOverflowError,
 } from "#shared/compaction-strategy.js";
+import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
   chooseModel,
+  hasStage,
+  modelSnapshotOf,
   once,
   runOnion,
   sessionHarness,
+  stepDraft,
   takeBlockingFailure,
 } from "#definitions/harness/stack.js";
+import type { HarnessTool } from "#shared/harness-definition.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
@@ -56,6 +61,11 @@ import {
 } from "#harness/session-machine/context-changes.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 
+interface CompactionStageSnapshot {
+  readonly instructions: readonly string[];
+  readonly tools: Readonly<Record<string, HarnessTool>>;
+}
+
 interface HistoryBeforeCallInput {
   readonly messages: readonly HarnessModelMessage[];
   readonly promptMessages: readonly HarnessModelMessage[];
@@ -64,6 +74,7 @@ interface HistoryBeforeCallInput {
   readonly renew?: (rejection: unknown) => Promise<void>;
   readonly requestEnvelopeTokens: number;
   readonly request: RequestPrefix;
+  readonly snapshot?: CompactionStageSnapshot;
   readonly overflow?: true;
 }
 
@@ -109,6 +120,7 @@ async function compactUnder(
     request: input.request,
     requestEnvelopeTokens: input.requestEnvelopeTokens,
     size: tokens,
+    ...(input.snapshot !== undefined && { snapshot: input.snapshot }),
     telemetryTurnId: activeTurnId(store.position()),
   });
 }
@@ -167,6 +179,7 @@ export async function decideHistory(
     readonly requested?: boolean;
     readonly requestEnvelopeTokens: number | undefined;
     readonly size: number;
+    readonly snapshot?: CompactionStageSnapshot;
     readonly telemetryTurnId?: string;
   },
 ): Promise<HarnessModelMessage[] | undefined> {
@@ -176,6 +189,14 @@ export async function decideHistory(
   let runOpen = false;
   const turnModel = once(input.turnModel);
   const stack = await sessionHarness(runtime.ctx);
+  if (!hasStage(stack, "compact")) {
+    if (input.overflow === true) {
+      throw new CompactionOverLimitError(
+        "The model rejected the request as longer than its context window, and the compaction strategy kept the history as it was.",
+      );
+    }
+    return undefined;
+  }
   const compactionChoice = once(() =>
     chooseModel(stack, runtime.ctx, {
       container: runtime.ctx,
@@ -284,8 +305,28 @@ export async function decideHistory(
       provider: "compaction.model",
     };
   });
-  const runAt = (run: DecideRun): StrategyRun => ({
+  const loadSnapshot = once(async (): Promise<CompactionStageSnapshot> => {
+    if (input.snapshot !== undefined) return input.snapshot;
+    const draft = await stepDraft(stepSourceOf(runtime, store));
+    return {
+      instructions: partsOf(await draft.system()),
+      tools: toPublicTools(await draft.tools()),
+    };
+  });
+  const baseFor = (history: readonly HarnessModelMessage[]) => async () => {
+    const { instructions, tools } = await loadSnapshot();
+    return harnessContext(runtime.ctx, {
+      history,
+      instructions,
+      model: modelSnapshotOf(input.turnReference),
+      sessionId: store.session().sessionId,
+      tools,
+      view: store.view().projection.view,
+    });
+  };
+  const runAt = (run: DecideRun, history: readonly HarnessModelMessage[]): StrategyRun => ({
     abortSignal: runtime.config.abortSignal ?? new AbortController().signal,
+    base: baseFor(history),
     call: run.call,
     estimateRatio: estimateScale(compaction),
     fixedTokens,
@@ -300,9 +341,11 @@ export async function decideHistory(
       ...(input.turnReference.maxOutputTokens !== undefined && {
         maxOutputTokens: input.turnReference.maxOutputTokens,
       }),
+      ...(input.turnReference.reasoning !== undefined && {
+        reasoning: input.turnReference.reasoning,
+      }),
     },
     recompacting: compaction.recentRewrite === true,
-    sessionId: store.session().sessionId,
   });
   const compactLayers = stack.layers.flatMap((layer) =>
     typeof layer.definition?.compact === "function" ? [layer.definition.compact] : [],
@@ -316,7 +359,7 @@ export async function decideHistory(
       compactLayers,
       undefined,
       async (compact, _, below) =>
-        compact(await compactionContext(runAt(run), { history, tokens }), () => below()),
+        compact(await compactionContext(runAt(run, history), { history, tokens }), () => below()),
       (): readonly StoredHistoryMessage[] | undefined => undefined,
     );
   const attempt = async (): Promise<HarnessModelMessage[] | undefined> => {

@@ -121,17 +121,17 @@ interface CompactionInternals {
   readonly summaryRatio: number;
 }
 
-const INTERNALS = new WeakMap<CompactionContext, CompactionInternals>();
+const INTERNALS = new WeakMap<object, CompactionInternals>();
 
-export function withCompactionInternals(
-  ctx: CompactionContext,
+export function withCompactionInternals<T extends object>(
+  ctx: T,
   internals: {
     readonly estimateRatio?: number;
     readonly nativeCompaction?: NativeCompaction;
     readonly recompacting: boolean;
     readonly summaryRatio?: number;
   },
-): CompactionContext {
+): T {
   const estimateRatio = internals.estimateRatio ?? 1;
   INTERNALS.set(ctx, {
     estimateRatio,
@@ -142,15 +142,21 @@ export function withCompactionInternals(
   return ctx;
 }
 
-export function nativeCompactionOf(ctx: CompactionContext): NativeCompaction | undefined {
+export function copyCompactionInternals<T extends object>(from: object, to: T): T {
+  const internals = INTERNALS.get(from);
+  if (internals !== undefined) INTERNALS.set(to, internals);
+  return to;
+}
+
+export function nativeCompactionOf(ctx: object): NativeCompaction | undefined {
   return INTERNALS.get(ctx)?.nativeCompaction;
 }
 
-export function isRecompacting(ctx: CompactionContext): boolean {
+export function isRecompacting(ctx: object): boolean {
   return INTERNALS.get(ctx)?.recompacting === true;
 }
 
-export function estimateRatioOf(ctx: CompactionContext): number {
+export function estimateRatioOf(ctx: object): number {
   return INTERNALS.get(ctx)?.estimateRatio ?? 1;
 }
 
@@ -166,6 +172,6 @@ export class CompactionOverflowError extends Error {
   }
 }
 
-export function summaryRatioOf(ctx: CompactionContext): number {
+export function summaryRatioOf(ctx: object): number {
   return INTERNALS.get(ctx)?.summaryRatio ?? 1;
 }

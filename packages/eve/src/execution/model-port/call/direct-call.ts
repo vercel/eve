@@ -1,8 +1,14 @@
 import { type LanguageModel, type ModelMessage, streamText, type ToolSet } from "ai";
 
 import { AuthKey } from "#context/keys.js";
-import { type ModelChoice, runCallStage, sessionHarness } from "#definitions/harness/stack.js";
 import {
+  type ModelChoice,
+  modelSnapshotOf,
+  runCallStage,
+  sessionHarness,
+} from "#definitions/harness/stack.js";
+import {
+  modelIdentity,
   prepareNativeCompactionRequest,
   resolveModelProfile,
 } from "#execution/model-port/model-profile.js";
@@ -18,8 +24,10 @@ import { credentialedModelOf } from "./credentialed-model.js";
 import { normalizeModelStreamError } from "./errors.js";
 import {
   COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
+  extraInstructionSuffix,
   materializeAttempt,
   modelAttempts,
+  resolveAttemptModel,
   streamModelAttempt,
 } from "./run.js";
 import {
@@ -108,11 +116,6 @@ export async function createDirectModelCaller(
     reference?.gatewayAgentTag ?? turnReference.gatewayAgentTag,
     headers,
   );
-  const tracedModel = withGatewayTraceContext(
-    model,
-    profile,
-    runtime.instrumentation?.gatewayTraceContextHeaders,
-  );
   const run = async (prompt: DirectModelRequest): Promise<DirectModelResult> => {
     const { promptCache, providerOptions, tools, ...rest } = prompt;
     const isNative = profile.nativeCompaction?.isTrigger(providerOptions) === true;
@@ -133,91 +136,116 @@ export async function createDirectModelCaller(
             Object.entries(tools).map(([k, t]) => [k, { ...t, execute: undefined }]),
           ) as ToolSet);
     let lastMaxOutputTokens: number | undefined;
+    const initialInstructions =
+      rest.system === undefined
+        ? []
+        : typeof rest.system === "string"
+          ? [rest.system]
+          : Array.isArray(rest.system)
+            ? rest.system.map((entry) => entry.content)
+            : [rest.system.content];
+    const directAttempts = modelAttempts(
+      async (override) => {
+        const active = await resolveAttemptModel(
+          override.model,
+          { model, profile, reference: reference ?? { id: "" } },
+          config.resolveModel,
+        );
+        const messages = await materializeAttempt(
+          override.messages ?? rest.messages,
+          active.profile,
+        );
+        const suffix = extraInstructionSuffix(override.instructions, initialInstructions);
+        const system =
+          suffix === undefined
+            ? rest.system
+            : suffix !== null
+              ? compactionInstructions(rest.system, suffix)
+              : override.instructions!.join("\n\n") || undefined;
+        const maxOutputTokens = (lastMaxOutputTokens = resolveMaxOutputTokens(
+          active.reference.contextWindowTokens,
+          estimateTokens(system ?? "") + estimateTokens(messages),
+          override.maxOutputTokens,
+          COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
+        ));
+        const runtimeContext = {
+          "eve.compaction.request": isNative ? "native" : "summary",
+          ...(override.retryReason !== undefined && { "eve.retry.reason": override.retryReason }),
+        };
+        const attempt = runtime.instrumentation?.prepareAttempt({
+          attempt: attemptIndex++,
+          runId: input.runId,
+          runtimeContext,
+          turnId: input.telemetryTurnId,
+        });
+        const stream = streamModelAttempt(override, {
+          abortSignal: config.abortSignal,
+          headers,
+          system,
+          maxOutputTokens,
+          model: withGatewayTraceContext(
+            active.model,
+            active.profile,
+            runtime.instrumentation?.gatewayTraceContextHeaders,
+          ),
+          onError: () => {},
+          onLanguageModelCallEnd: attempt?.onLanguageModelCallEnd,
+          ...prepareNativeCompactionRequest(active.profile, {
+            messages,
+            providerOptions: mergedOpts as Record<string, JsonObject> | undefined,
+          }),
+          reasoning: isNative ? undefined : "none",
+          runtimeContext,
+          telemetry: attempt?.telemetry,
+          tools:
+            strippedTools === undefined || override.disabledProviderTools === undefined
+              ? strippedTools
+              : Object.fromEntries(
+                  Object.entries(strippedTools).filter(
+                    ([name]) => !override.disabledProviderTools?.has(name),
+                  ),
+                ),
+        });
+        for await (const part of stream.fullStream) {
+          if (part.type === "error") throw normalizeModelStreamError(part.error);
+        }
+        const [text, finishReason, usage, providerMetadata, response] = await Promise.all([
+          stream.text,
+          stream.finishReason,
+          stream.usage,
+          stream.providerMetadata,
+          stream.response,
+        ]);
+        return {
+          finishReason,
+          messages: response.messages,
+          text,
+          usage: extractTokenUsageDelta({
+            costUsd: extractGatewayCostUsd(providerMetadata),
+            usage,
+          }),
+        };
+      },
+      { renew },
+    );
     return runCallStage(
       stack,
       {
         abortSignal: config.abortSignal,
         attemptedMaxOutputTokens: () => lastMaxOutputTokens,
-        canCompactOverflow: () => false,
-        modelId: reference?.id ?? "",
+        compact: async () => false,
+        hasEmittedOutput: false,
+        model: modelSnapshotOf(
+          reference ?? { id: modelIdentity(model).modelId },
+          modelIdentity(model),
+        )!,
         purpose: "compaction",
-        request: { messages: rest.messages },
-        requestOverflowCompaction: () => {},
+        request: { instructions: initialInstructions, messages: rest.messages },
         rewriteHistory: () => {},
         sessionId: session.sessionId,
-        store: runtime.ctx,
         turnId: store.position().turnId,
       },
-      modelAttempts(
-        async (override) => {
-          const { extraSystemNote, messages } = await materializeAttempt(
-            override,
-            override.messages ?? rest.messages,
-            profile,
-          );
-          const system = compactionInstructions(rest.system, extraSystemNote);
-          const maxOutputTokens = (lastMaxOutputTokens = resolveMaxOutputTokens(
-            reference?.contextWindowTokens,
-            estimateTokens(system ?? "") + estimateTokens(messages),
-            override.maxOutputTokens,
-            COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
-          ));
-          const runtimeContext = {
-            "eve.compaction.request": isNative ? "native" : "summary",
-            ...(override.retryReason !== undefined && { "eve.retry.reason": override.retryReason }),
-          };
-          const attempt = runtime.instrumentation?.prepareAttempt({
-            attempt: attemptIndex++,
-            runId: input.runId,
-            runtimeContext,
-            turnId: input.telemetryTurnId,
-          });
-          const stream = streamModelAttempt(override, {
-            abortSignal: config.abortSignal,
-            headers,
-            system,
-            maxOutputTokens,
-            model: tracedModel,
-            onError: () => {},
-            onLanguageModelCallEnd: attempt?.onLanguageModelCallEnd,
-            ...prepareNativeCompactionRequest(profile, {
-              messages,
-              providerOptions: mergedOpts as Record<string, JsonObject> | undefined,
-            }),
-            reasoning: isNative ? undefined : "none",
-            runtimeContext,
-            telemetry: attempt?.telemetry,
-            tools:
-              strippedTools === undefined || override.disabledProviderTools === undefined
-                ? strippedTools
-                : Object.fromEntries(
-                    Object.entries(strippedTools).filter(
-                      ([name]) => !override.disabledProviderTools?.has(name),
-                    ),
-                  ),
-          });
-          for await (const part of stream.fullStream) {
-            if (part.type === "error") throw normalizeModelStreamError(part.error);
-          }
-          const [text, finishReason, usage, providerMetadata, response] = await Promise.all([
-            stream.text,
-            stream.finishReason,
-            stream.usage,
-            stream.providerMetadata,
-            stream.response,
-          ]);
-          return {
-            finishReason,
-            messages: response.messages,
-            text,
-            usage: extractTokenUsageDelta({
-              costUsd: extractGatewayCostUsd(providerMetadata),
-              usage,
-            }),
-          };
-        },
-        { renew },
-      ),
+      directAttempts.run,
     );
   };
   return { model, modelId: gatewayModelId(model) ?? "unknown", run };

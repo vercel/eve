@@ -33,6 +33,7 @@ it("records the chosen model through a writable context without requiring class 
 
   await chooseModel(
     {
+      activeStages: 0,
       layers: [{ id: "model", label: "model", resolveModel: () => ({ reference }) }],
       naked: false,
     },
@@ -65,6 +66,7 @@ describe("the model a session runs", () => {
     return (
       await chooseModel(
         {
+          activeStages: 0,
           layers: [
             parentModelLayer,
             { id: "model:agent", label: "agent#model", resolveModel: () => agentDynamic },
@@ -165,11 +167,15 @@ describe("parentModelLayer with sourceModelResolver", () => {
       },
     });
 
-    const choice = await chooseModel({ layers: [parentModelLayer], naked: false }, ctx, {
-      container: ctx,
-      mode: "evaluate",
-      where: {},
-    });
+    const choice = await chooseModel(
+      { activeStages: 0, layers: [parentModelLayer], naked: false },
+      ctx,
+      {
+        container: ctx,
+        mode: "evaluate",
+        where: {},
+      },
+    );
 
     expect(resolver).toHaveBeenCalledWith(
       {
@@ -221,11 +227,15 @@ describe("parentModelLayer with sourceModelResolver", () => {
       },
     });
 
-    const choice = await chooseModel({ layers: [parentModelLayer], naked: false }, ctx, {
-      container: ctx,
-      mode: "evaluate",
-      where: {},
-    });
+    const choice = await chooseModel(
+      { activeStages: 0, layers: [parentModelLayer], naked: false },
+      ctx,
+      {
+        container: ctx,
+        mode: "evaluate",
+        where: {},
+      },
+    );
     expect(choice?.reference).toMatchObject({
       contextWindowTokens: 1_000_000,
       id: "anthropic/claude-opus-5.5",
@@ -263,7 +273,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
     });
 
     await expect(
-      chooseModel({ layers: [parentModelLayer], naked: false }, removedCtx, {
+      chooseModel({ activeStages: 0, layers: [parentModelLayer], naked: false }, removedCtx, {
         container: removedCtx,
         mode: "evaluate",
         where: {},
@@ -288,6 +298,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
 
     const choice = await chooseModel(
       {
+        activeStages: 0,
         layers: [
           parentModelLayer,
           {
@@ -338,6 +349,7 @@ describe("chooseModel with purpose: compaction", () => {
       },
     ]);
     const stack = {
+      activeStages: userHarness.activeStages,
       layers: [
         parentModelLayer,
         ...userHarness.layers,

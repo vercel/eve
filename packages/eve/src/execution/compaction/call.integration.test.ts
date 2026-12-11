@@ -6,7 +6,11 @@ import { createCoreAgent, defineTool } from "#embed/core-agent.js";
 import { createTestKernel } from "#testing/kernel.js";
 import { foldingHandler } from "#testing/session-machine.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { defineHarness, defineInternalHarness, type Harness } from "#shared/harness-definition.js";
+import {
+  defineHarness,
+  type Harness,
+  type HarnessCompactionStrategy,
+} from "#shared/harness-definition.js";
 import {
   INJECTED,
   type ResponsesBody,
@@ -17,10 +21,14 @@ import {
   turn,
 } from "#testing/openai-responses.js";
 import { withoutInjected } from "#execution/compaction/strategies/injected.js";
-import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
-const SUMMARIZE: CompactionStrategy = async (ctx) => {
+const SUMMARIZE = async (
+  ctx: Pick<
+    Parameters<HarnessCompactionStrategy>[0],
+    "call" | "history" | "overflow" | "requested" | "tokens"
+  >,
+) => {
   if (!ctx.requested && !ctx.overflow && ctx.tokens <= 80) return undefined;
   const { history } = ctx;
   const sendable = withoutInjected(history);
@@ -38,7 +46,7 @@ const SUMMARIZE: CompactionStrategy = async (ctx) => {
 function withHarness(
   model: ReturnType<typeof openaiWithFetch>,
   harness: Harness,
-  compact: CompactionStrategy,
+  compact: HarnessCompactionStrategy,
   compactOnly = false,
 ) {
   const { agent, tools, modelReference } = createCoreAgent({
@@ -110,7 +118,7 @@ describe("a strategy that calls the model with ctx.call()", () => {
   it("rejects a second below() after a successful compaction attempt", async () => {
     const bodies: ResponsesBody[] = [];
     let repeat: PromiseSettledResult<unknown> | undefined;
-    const harness = defineInternalHarness({
+    const harness = defineHarness({
       async call(_ctx, below) {
         const result = await below();
         [repeat] = await Promise.allSettled([below()]);
@@ -125,20 +133,22 @@ describe("a strategy that calls the model with ctx.call()", () => {
     expect(bodies).toHaveLength(1);
   });
 
-  it("applies call middleware notes, reasoning and tool overrides to the compaction request", async () => {
+  it("applies call middleware instructions, messages, reasoning and tool overrides to the compaction request", async () => {
     const bodies: ResponsesBody[] = [];
-    const harness = defineInternalHarness({
-      call: (_ctx, below) =>
+    const harness = defineHarness({
+      call: (ctx, below) =>
         below({
           disabledProviderTools: new Set(["lookup"]),
-          extraSystemNote: "Keep case names.",
+          instructions: [...(ctx.request.instructions ?? []), "Keep case names."],
           maxOutputTokens: 2_000,
-          messages: [{ content: "Review this replacement prompt.", role: "user" }],
+          messages: [
+            { content: "Review this replacement prompt.", role: "user" },
+            { content: "Omit duplicate citations.", role: "user" },
+          ],
           reasoning: "low",
-          trailingUserNote: "Omit duplicate citations.",
         }),
     });
-    const compact: CompactionStrategy = async (ctx) => {
+    const compact: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return;
       await ctx.call({ messages: withoutInjected(ctx.history), tools: "turn" });
     };
@@ -165,10 +175,10 @@ it("sends compacted history on overflow even when call middleware copied the ori
         )
       : textReply("The report is complete."),
   );
-  const harness = defineInternalHarness({
+  const harness = defineHarness({
     call: (ctx, below) => below({ messages: [...(ctx.request.messages ?? [])] }),
   });
-  const compact: CompactionStrategy = (ctx) =>
+  const compact: HarnessCompactionStrategy = (ctx) =>
     ctx.overflow
       ? [
           {
@@ -187,6 +197,39 @@ it("sends compacted history on overflow even when call middleware copied the ori
   expect(retried).toContain("Keep only the relevant contract details.");
   expect(retried).toContain("Is the report done yet?");
   expect(retried).not.toContain("Review Alice's contract.");
+});
+
+it("keeps compacted history and call middleware instruction overrides across a transient retry after proactive compaction", async () => {
+  const bodies: ResponsesBody[] = [];
+  const model = openaiWithFetch(bodies, () =>
+    bodies.length === 1
+      ? Response.json({ error: { message: "Upstream temporarily unavailable" } }, { status: 503 })
+      : textReply("The report is complete."),
+  );
+  const harness = defineHarness({
+    call: (ctx, below) =>
+      below({ instructions: [...(ctx.request.instructions ?? []), "KEEP-CASE-NAMES"] }),
+  });
+  let compactedOnce = false;
+  const compact: HarnessCompactionStrategy = (ctx) => {
+    if (compactedOnce) return undefined;
+    compactedOnce = true;
+    return [
+      { content: "CHECKPOINT-A", kind: "context.compaction", role: "user" },
+      ...ctx.history.slice(-1),
+    ];
+  };
+
+  const session = await withHarness(model, harness, compact)("Is the report done yet?");
+
+  expect(JSON.stringify(session.history.at(-1))).toContain("The report is complete.");
+  expect(bodies).toHaveLength(2);
+  for (const body of bodies) {
+    const serialized = JSON.stringify(body.input);
+    expect(serialized).toContain("CHECKPOINT-A");
+    expect(serialized).toContain("KEEP-CASE-NAMES");
+    expect(serialized).not.toContain("Review Alice's contract.");
+  }
 });
 
 describe("unified model stage with purpose: compaction", () => {

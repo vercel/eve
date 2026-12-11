@@ -2,8 +2,8 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import { CapabilitiesKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
-import { harnessContext } from "#definitions/harness/context.js";
-import { EMPTY_TOOLS } from "#definitions/harness/stack.js";
+import { harnessObserverContext } from "#definitions/harness/context.js";
+import { hasStage } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { withCoreHost, type HostPorts } from "#context/core-host.js";
@@ -367,14 +367,12 @@ async function reactTo(
 ): Promise<Record<string, unknown> | undefined> {
   if (facts.length === 0) return undefined;
   try {
-    const layers = (await agent.harness()).layers.filter((layer) => layer.definition?.on);
+    const stack = await agent.harness();
+    if (!hasStage(stack, "on")) return undefined;
+    const layers = stack.layers.filter((layer) => layer.definition?.on);
     if (layers.length === 0) return undefined;
     await contextStorage.run(ctx, async () => {
-      const { harness: _harness, ...eventCtx } = harnessContext(ctx, {
-        history,
-        system: async () => [],
-        tools: async () => EMPTY_TOOLS,
-      });
+      const eventCtx = harnessObserverContext(ctx, { history });
       for (const layer of layers.toReversed()) {
         const handlers = layer.definition!.on as Readonly<
           Record<string, ((event: SessionEvent, ctx: unknown) => unknown) | undefined>

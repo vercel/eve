@@ -263,6 +263,7 @@ export function buildAgentStack(contents: AgentLayers): HarnessStack {
     files.dynamicSubagents.length > 0 ||
     files.scheduleTools.length > 0;
   return {
+    activeStages: harness.activeStages,
     layers: [
       parentModelLayer,
       catalogLayerFor({ trackDynamicTools }),
