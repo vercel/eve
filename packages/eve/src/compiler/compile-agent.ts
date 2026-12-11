@@ -20,6 +20,7 @@ export interface CompileAgentResult {
   diagnostics: CompilerDiagnostic[];
   graph: ResolvedAgentGraphBundle;
   hostMetadata: HostBuildMetadata;
+  loadModelMetadata?: () => Promise<ModelMetadata>;
   metadata: CompileMetadata;
   modelMetadata?: ModelMetadata;
   paths: CompilerArtifactPaths;
@@ -99,6 +100,7 @@ async function runCompile(
     diagnostics: written.diagnosticsArtifact.diagnostics,
     graph: written.graph,
     hostMetadata: written.hostMetadata,
+    loadModelMetadata: written.loadModelMetadata,
     metadata: written.metadata,
     modelMetadata: written.modelMetadata,
     paths: written.paths,

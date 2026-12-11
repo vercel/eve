@@ -1,8 +1,6 @@
 import type { InstrumentationProviderDefinition } from "#instrumentation/lifecycle.js";
-import {
-  getInstrumentationRuntime,
-  type InstrumentationRuntime,
-} from "#instrumentation/runtime.js";
+import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
+import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { createInstrumentationSetupContext } from "#instrumentation/setup-context.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";

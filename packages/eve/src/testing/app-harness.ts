@@ -203,7 +203,8 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
   if (graph.compiledArtifactsSource.kind !== "memory") {
     throw new Error("Expected in-memory compiled artifacts from buildAgentGraph().");
   }
-  const { hostMetadata, modelMetadata } = graph.compiledArtifactsSource;
+  const { hostMetadata } = graph.compiledArtifactsSource;
+  const modelMetadata = await graph.modelMetadata();
   const agent = fromAgentGraph(graph);
   const session = createRuntimeSession(descriptor.agent?.name ?? DEFAULT_AGENT_NAME);
 

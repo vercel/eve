@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { localGatewayModel } from "#models/auth/transport.js";
 import type { LanguageModel } from "ai";
 import { normalizeAgentPromptCache } from "#internal/authored-definition/core.js";
 import {
@@ -9,11 +8,11 @@ import {
   toAiSdkLanguageModel,
   type RuntimeModel,
 } from "#internal/runtime-model.js";
-import type {
-  RuntimeDynamicModelReference,
-  RuntimeModelReference,
+import {
+  BOOTSTRAP_RUNTIME_MODEL_ID,
+  type RuntimeDynamicModelReference,
+  type RuntimeModelReference,
 } from "#runtime/agent/bootstrap.js";
-import { resolveBootstrapRuntimeModel } from "#runtime/agent/bootstrap-model.js";
 import { type DefinedModel, isDefinedModel } from "#models/definition.js";
 import { isMockModel } from "#internal/mock-model-identity.js";
 import { selectionModel } from "#models/options.js";
@@ -113,10 +112,12 @@ export async function resolveRuntimeModelReference(
     }
   }
 
-  const bootstrapModel = resolveBootstrapRuntimeModel(reference);
-
-  if (bootstrapModel !== null) {
-    return bootstrapModel;
+  if (reference.id === BOOTSTRAP_RUNTIME_MODEL_ID) {
+    const { resolveBootstrapRuntimeModel } = await import("#runtime/agent/bootstrap-model.js");
+    const bootstrapModel = resolveBootstrapRuntimeModel(reference);
+    if (bootstrapModel !== null) {
+      return bootstrapModel;
+    }
   }
 
   if (shouldMockAuthoredRuntimeModels()) {
@@ -138,6 +139,7 @@ export async function resolveRuntimeModelReference(
     );
   }
 
+  const { localGatewayModel } = await import("#models/auth/transport.js");
   return localGatewayModel(reference.id) ?? reference.id;
 }
 

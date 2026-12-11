@@ -1,4 +1,4 @@
-import { asSchema, TypeValidationError } from "ai";
+import type { asSchema as AsSchemaFn, TypeValidationError as TypeValidationErrorClass } from "ai";
 
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 import {
@@ -39,7 +39,8 @@ export async function checkToolCallInput(
   } catch (error) {
     return invalidInput(definition.name, error);
   }
-  let result: Awaited<ReturnType<NonNullable<ReturnType<typeof asSchema>["validate"]>>>;
+  const { asSchema, TypeValidationError } = await import("ai");
+  let result: Awaited<ReturnType<NonNullable<ReturnType<typeof AsSchemaFn>["validate"]>>>;
   try {
     const schema = asSchema(toModelSchema(definition.inputSchema, "input"));
     if (schema.validate === undefined) return { kind: "valid", value };
@@ -49,19 +50,26 @@ export async function checkToolCallInput(
   }
   return result.success
     ? { kind: "valid", value: result.value as JsonObject }
-    : invalidInput(definition.name, result.error);
+    : invalidInput(definition.name, result.error, TypeValidationError);
 }
 
-function invalidInput(toolName: string, error: unknown): ToolCallInputCheck {
+function invalidInput(
+  toolName: string,
+  error: unknown,
+  typeValidationError?: typeof TypeValidationErrorClass,
+): ToolCallInputCheck {
   return {
-    issues: schemaIssues(error),
+    issues: schemaIssues(error, typeValidationError),
     kind: "invalid",
     message: `Invalid input for tool "${toolName}": ${toErrorMessage(error)}`,
   };
 }
 
-function schemaIssues(error: unknown): readonly StandardSchemaV1.Issue[] {
-  const cause = TypeValidationError.isInstance(error) ? error.cause : undefined;
+function schemaIssues(
+  error: unknown,
+  typeValidationError?: typeof TypeValidationErrorClass,
+): readonly StandardSchemaV1.Issue[] {
+  const cause = typeValidationError?.isInstance(error) ? error.cause : undefined;
   return Array.isArray(cause) && cause.every(isIssue)
     ? cause
     : [{ message: toErrorMessage(error) }];

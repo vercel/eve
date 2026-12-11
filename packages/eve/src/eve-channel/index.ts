@@ -1,6 +1,5 @@
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";
 import { readInProcessRun } from "#execution/hosts.js";
-import { getRun } from "#hosts/workflow/world.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
 import { admitToSession } from "#eve-channel/session-access.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
@@ -738,8 +737,11 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         const denied = await admit(req, sessionId, authResult, sessionNotFoundResponse);
         if (denied !== undefined) return denied;
         try {
-          if (readInProcessRun(sessionId) === undefined && !(await getRun(sessionId).exists)) {
-            return sessionNotFoundResponse();
+          if (readInProcessRun(sessionId) === undefined) {
+            const { getRun } = await import("#hosts/workflow/world.js");
+            if (!(await getRun(sessionId).exists)) {
+              return sessionNotFoundResponse();
+            }
           }
           const { readMatchedStubRules, readStubFailure } =
             await import("#hosts/workflow/tool-stub-submission.js");

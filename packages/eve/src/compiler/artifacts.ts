@@ -34,6 +34,11 @@ import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared
 
 const COMPILER_DIAGNOSTICS_ARTIFACT_KIND = "eve-compiler-diagnostics";
 const COMPILER_DIAGNOSTICS_ARTIFACT_VERSION = 2;
+const MODEL_METADATA_UNAVAILABLE_MESSAGE =
+  "The AI Gateway model catalog was unavailable, so this build has no model metadata. " +
+  "Runtime model selections that omit modelContextWindowTokens, such as dynamic models and " +
+  "ctx.agent() model overrides, fail until you rebuild with network access to " +
+  "ai-gateway.vercel.sh or set modelContextWindowTokens on each selection.";
 
 export { resolveCompilerArtifactPaths, type CompilerArtifactPaths };
 
@@ -102,8 +107,9 @@ export async function writeCompilerArtifacts(input: {
   };
   graph: ResolvedAgentGraphBundle;
   hostMetadata: HostBuildMetadata;
+  loadModelMetadata: () => Promise<ModelMetadata>;
   metadata: CompileMetadata;
-  modelMetadata: ModelMetadata;
+  modelMetadata?: ModelMetadata;
   moduleGraph: AuthoredModuleGraph;
   paths: CompilerArtifactPaths;
 }> {
@@ -116,23 +122,41 @@ export async function writeCompilerArtifacts(input: {
     projectDiscoverDiagnostic(d, ROOT_COMPILED_AGENT_NODE_ID),
   );
   const modelCatalog = createCompiledRuntimeModelCatalogLoader(input.manifest.appRoot);
-  if ((await modelCatalog.loadModelMetadata()).fetchedAt === null) {
-    diagnostics.push({
-      code: "compile/model-metadata-unavailable",
-      message:
-        "The AI Gateway model catalog was unavailable, so this build has no model metadata. " +
-        "Runtime model selections that omit modelContextWindowTokens, such as dynamic models and " +
-        "ctx.agent() model overrides, fail until you rebuild with network access to " +
-        "ai-gateway.vercel.sh or set modelContextWindowTokens on each selection.",
-      severity: "warning",
-      sources: [{ nodeId: ROOT_COMPILED_AGENT_NODE_ID, sourcePath: paths.modelMetadataPath }],
-    });
-  }
   const built = await buildAgentGraphFromSource(input.manifest, {
     developmentExtensions: input.developmentExtensions,
     diagnostics,
     modelCatalog,
   });
+  let modelMetadata: ModelMetadata | undefined;
+  if (input.writeToDisk !== false) {
+    modelMetadata = await modelCatalog.loadModelMetadata();
+    if (modelMetadata.fetchedAt === null) {
+      diagnostics.push({
+        code: "compile/model-metadata-unavailable",
+        message: MODEL_METADATA_UNAVAILABLE_MESSAGE,
+        severity: "warning",
+        sources: [{ nodeId: ROOT_COMPILED_AGENT_NODE_ID, sourcePath: paths.modelMetadataPath }],
+      });
+      const updatedSummary = summarizeCompilerDiagnostics(diagnostics);
+      for (const node of built.graph.nodesByNodeId.values()) {
+        (node.agent.metadata as { diagnosticsSummary: typeof updatedSummary }).diagnosticsSummary =
+          { ...updatedSummary };
+      }
+      (built.hostMetadata as { diagnosticsSummary: typeof updatedSummary }).diagnosticsSummary =
+        updatedSummary;
+    }
+  }
+  let memoizedModelMetadata: Promise<ModelMetadata> | undefined =
+    modelMetadata === undefined ? undefined : Promise.resolve(modelMetadata);
+  const loadModelMetadata = (): Promise<ModelMetadata> =>
+    (memoizedModelMetadata ??= modelCatalog.loadModelMetadata().then((resolved) => {
+      if (input.writeToDisk === false && resolved.fetchedAt === null) {
+        console.warn(
+          `Warning [compile/model-metadata-unavailable]: ${MODEL_METADATA_UNAVAILABLE_MESSAGE}\n  source: ${paths.modelMetadataPath}`,
+        );
+      }
+      return resolved;
+    }));
   const nodes = [...built.graph.nodesByNodeId.values()];
   const shouldMaterialize =
     input.writeToDisk !== false ||
@@ -148,7 +172,6 @@ export async function writeCompilerArtifacts(input: {
         hostMetadata: built.hostMetadata,
       })
     : built.hostMetadata;
-  const modelMetadata = await modelCatalog.loadModelMetadata();
   const diagnosticsArtifact = {
     diagnostics: [...diagnostics],
     kind: COMPILER_DIAGNOSTICS_ARTIFACT_KIND as typeof COMPILER_DIAGNOSTICS_ARTIFACT_KIND,
@@ -194,6 +217,7 @@ export async function writeCompilerArtifacts(input: {
     diagnosticsArtifact,
     graph: built.graph,
     hostMetadata,
+    loadModelMetadata,
     metadata,
     modelMetadata,
     moduleGraph: built.moduleGraph,
