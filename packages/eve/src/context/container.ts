@@ -258,16 +258,7 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
       const saved = stack.splice(0, stack.length);
       const priority =
         saved.find((frame) => frame.priority !== undefined)?.priority ?? "foreground";
-      const restoreSync = () => {
-        for (const frame of saved) {
-          if (frame.active) stack.push(frame);
-        }
-        wakeNext();
-      };
-      const restoreAsync = async () => {
-        while (saved.some((frame) => frame.active) && hasPending()) {
-          await enqueueWaiter(priority, undefined);
-        }
+      const restore = () => {
         for (const frame of saved) {
           if (frame.active) stack.push(frame);
         }
@@ -279,18 +270,18 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
         asyncResult = result instanceof Promise;
         if (!asyncResult) return result;
         wakeNext();
-        return (result as Promise<unknown>).then(
-          async (value) => {
-            await restoreAsync();
-            return value;
-          },
-          async (error: unknown) => {
-            await restoreAsync();
-            throw error;
-          },
-        ) as typeof result;
+        return (async () => {
+          try {
+            return await (result as Promise<unknown>);
+          } finally {
+            while (saved.some((frame) => frame.active) && hasPending()) {
+              await enqueueWaiter(priority, undefined);
+            }
+            restore();
+          }
+        })() as typeof result;
       } finally {
-        if (!asyncResult) restoreSync();
+        if (!asyncResult) restore();
       }
     },
   };

@@ -596,4 +596,59 @@ describe("createFallbackScopeStorage", () => {
     expect(after).toBe(ctxC);
     expect(fallback.getStore()).toBeUndefined();
   });
+
+  it("preserves background priority when a suspended background scope re-acquires the exclusive lock", async () => {
+    const fallback = createFallbackScopeStorage<{ readonly context?: ContextContainer }>();
+    const ctxBg = new ContextContainer();
+    const ctxHold = new ContextContainer();
+    const ctxFg = new ContextContainer();
+    const order: string[] = [];
+
+    const bgSuspended = Promise.withResolvers<void>();
+    const resumeBg = Promise.withResolvers<void>();
+    const holderActive = Promise.withResolvers<void>();
+    const releaseHolder = Promise.withResolvers<void>();
+
+    const pBg = fallback.runExclusive!(
+      async () =>
+        fallback.run({ context: ctxBg }, async () => {
+          await fallback.suspend!(async () => {
+            bgSuspended.resolve();
+            await resumeBg.promise;
+          });
+          order.push("bg-resumed");
+          return fallback.getStore()?.context;
+        }),
+      { priority: "background" },
+    );
+
+    await bgSuspended.promise;
+
+    const pHold = fallback.runExclusive!(async () =>
+      fallback.run({ context: ctxHold }, async () => {
+        holderActive.resolve();
+        await releaseHolder.promise;
+        return fallback.getStore()?.context;
+      }),
+    );
+
+    await holderActive.promise;
+    resumeBg.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const pFg = fallback.runExclusive!(
+      async () =>
+        fallback.run({ context: ctxFg }, async () => {
+          order.push("fg-ran");
+          return fallback.getStore()?.context;
+        }),
+      { priority: "foreground" },
+    );
+
+    releaseHolder.resolve();
+    expect(await Promise.all([pBg, pHold, pFg])).toEqual([ctxBg, ctxHold, ctxFg]);
+    expect(order).toEqual(["fg-ran", "bg-resumed"]);
+    expect(fallback.getStore()).toBeUndefined();
+  });
 });

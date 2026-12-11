@@ -79,18 +79,23 @@ interface StreamActionEmissionOptions {
 
 function createCoalescingEmitter(emitFn: HarnessEmitFn) {
   if (!hasNativeAsyncContext) {
-    const failureController = new AbortController();
+    let failed = false;
+    let failure: unknown;
     return {
       async emit(publication: SessionPublication) {
+        if (failed) throw failure;
         try {
           await emitFn(publication);
         } catch (error) {
-          failureController.abort(error);
+          failed = true;
+          failure = error;
           throw error;
         }
       },
-      failureSignal: failureController.signal,
-      async drain() {},
+      failureSignal: undefined,
+      async drain() {
+        if (failed) throw failure;
+      },
     };
   }
   const pending: PendingEmission[] = [];
@@ -389,9 +394,10 @@ export async function emitStreamContent(
 
   try {
     try {
-      const stream = hasNativeAsyncContext
-        ? interruptStreamOnFailure(fullStream, emitter.failureSignal)
-        : fullStream;
+      const stream =
+        emitter.failureSignal !== undefined
+          ? interruptStreamOnFailure(fullStream, emitter.failureSignal)
+          : fullStream;
       for await (const part of stream) {
         if (streamError !== undefined) continue;
         switch (part.type) {

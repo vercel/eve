@@ -1,8 +1,7 @@
 import { type LanguageModel, type ModelMessage, streamText, type ToolSet } from "ai";
 
-import { hasNativeAsyncContext, withoutActiveContextScope } from "#context/container.js";
-import { readConversationId } from "#context/conversation-identity.js";
-import { AuthKey, ConversationIdKey } from "#context/keys.js";
+import { withoutActiveContextScope } from "#context/container.js";
+import { AuthKey } from "#context/keys.js";
 import { runCallStage, sessionHarness } from "#definitions/harness/stack.js";
 import {
   prepareNativeCompactionRequest,
@@ -113,10 +112,7 @@ export async function createDirectModelCaller(
     const mergedOpts = resolveCallProviderOptions({
       agentTag,
       auth: runtime.ctx.get(AuthKey) ?? null,
-      conversationId:
-        readConversationId(runtime.ctx.get(ConversationIdKey)) ??
-        session.rootSessionId ??
-        session.sessionId,
+      ctx: runtime.ctx,
       overrides: providerOptions,
       profile,
       promptCache: promptCache === "turn" ? undefined : "none",
@@ -197,17 +193,16 @@ export async function createDirectModelCaller(
           for await (const part of suspendAcrossStreamReads(stream.fullStream)) {
             if (part.type === "error") throw normalizeModelStreamError(part.error);
           }
-          const resolveFinal = () =>
-            Promise.all([
-              stream.text,
-              stream.finishReason,
-              stream.usage,
-              stream.providerMetadata,
-              stream.response,
-            ]);
-          const [text, finishReason, usage, providerMetadata, response] = hasNativeAsyncContext
-            ? await resolveFinal()
-            : await withoutActiveContextScope(resolveFinal);
+          const [text, finishReason, usage, providerMetadata, response] =
+            await withoutActiveContextScope(() =>
+              Promise.all([
+                stream.text,
+                stream.finishReason,
+                stream.usage,
+                stream.providerMetadata,
+                stream.response,
+              ]),
+            );
           return {
             finishReason,
             messages: response.messages,

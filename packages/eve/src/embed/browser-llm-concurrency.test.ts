@@ -12,28 +12,15 @@ const USAGE = {
 
 function createBarrier(parties: number) {
   let arrived = 0;
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const gate = Promise.withResolvers<void>();
   return {
     async arrive(): Promise<void> {
       arrived += 1;
-      if (arrived >= parties) release();
-      await gate;
+      if (arrived >= parties) gate.resolve();
+      await gate.promise;
     },
     count: () => arrived,
   };
-}
-
-function deferred<T = void>() {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, reject, resolve };
 }
 
 function createStreamingModel(
@@ -70,10 +57,11 @@ function streamFromChunks(chunks: readonly LanguageModelV3StreamPart[]) {
 }
 
 describe("browser fallback overlapping LLM concurrency (!hasNativeAsyncContext)", () => {
-  const originalGetBuiltinModule = process.getBuiltinModule;
-  const originalStorage = (globalThis as Record<symbol, unknown>)[STORAGE_GLOBAL_KEY];
+  let restoreAsyncContext!: () => void;
 
   let containerMod!: typeof import("#context/container.js");
+  let coreHostMod!: typeof import("#context/core-host.js");
+  let emissionMod!: typeof import("#execution/model-port/stream/emission.js");
   let sessionMod!: typeof import("#embed/core-session.js");
   let stateMod!: typeof import("#definitions/authoring/state.js");
   let harnessMod!: typeof import("#shared/harness-definition.js");
@@ -82,141 +70,61 @@ describe("browser fallback overlapping LLM concurrency (!hasNativeAsyncContext)"
   let scriptedMod!: typeof import("#testing/scripted-model.js");
 
   beforeAll(async () => {
-    vi.resetModules();
-    delete (globalThis as Record<symbol, unknown>)[STORAGE_GLOBAL_KEY];
+    const globalRecord = globalThis as Record<PropertyKey, unknown>;
+    const prevStorage = globalRecord[STORAGE_GLOBAL_KEY];
+    const prevAls = Object.getOwnPropertyDescriptor(globalThis, "AsyncLocalStorage");
+    const prevAsyncContext = Object.getOwnPropertyDescriptor(globalThis, "AsyncContext");
+    const originalGetBuiltinModule = process.getBuiltinModule;
+
+    delete globalRecord[STORAGE_GLOBAL_KEY];
+    delete globalRecord.AsyncLocalStorage;
+    delete globalRecord.AsyncContext;
     process.getBuiltinModule = ((id: string) =>
       id === "node:async_hooks"
         ? undefined
-        : originalGetBuiltinModule?.(id)) as typeof process.getBuiltinModule;
+        : originalGetBuiltinModule?.call(process, id)) as typeof process.getBuiltinModule;
+    vi.resetModules();
 
-    [containerMod, sessionMod, stateMod, harnessMod, toolMod, usageMod, scriptedMod] =
-      await Promise.all([
-        import("#context/container.js"),
-        import("#embed/core-session.js"),
-        import("#definitions/authoring/state.js"),
-        import("#shared/harness-definition.js"),
-        import("#tools/definition.js"),
-        import("#harness/usage-sink.js"),
-        import("#testing/scripted-model.js"),
-      ]);
+    restoreAsyncContext = () => {
+      process.getBuiltinModule = originalGetBuiltinModule;
+      if (prevAls === undefined) delete globalRecord.AsyncLocalStorage;
+      else Object.defineProperty(globalThis, "AsyncLocalStorage", prevAls);
+      if (prevAsyncContext === undefined) delete globalRecord.AsyncContext;
+      else Object.defineProperty(globalThis, "AsyncContext", prevAsyncContext);
+      if (prevStorage === undefined) delete globalRecord[STORAGE_GLOBAL_KEY];
+      else globalRecord[STORAGE_GLOBAL_KEY] = prevStorage;
+      vi.resetModules();
+    };
+
+    [
+      containerMod,
+      coreHostMod,
+      emissionMod,
+      sessionMod,
+      stateMod,
+      harnessMod,
+      toolMod,
+      usageMod,
+      scriptedMod,
+    ] = await Promise.all([
+      import("#context/container.js"),
+      import("#context/core-host.js"),
+      import("#execution/model-port/stream/emission.js"),
+      import("#embed/core-session.js"),
+      import("#definitions/authoring/state.js"),
+      import("#shared/harness-definition.js"),
+      import("#tools/definition.js"),
+      import("#harness/usage-sink.js"),
+      import("#testing/scripted-model.js"),
+    ]);
+    expect(containerMod.hasNativeAsyncContext).toBe(false);
   });
 
   afterAll(() => {
-    process.getBuiltinModule = originalGetBuiltinModule;
-    if (originalStorage === undefined) {
-      delete (globalThis as Record<symbol, unknown>)[STORAGE_GLOBAL_KEY];
-    } else {
-      (globalThis as Record<symbol, unknown>)[STORAGE_GLOBAL_KEY] = originalStorage;
-    }
-    vi.resetModules();
-  });
-
-  it("overlaps concurrent sessions across LLM HTTP waits and mid-stream chunks without context conflicts", async () => {
-    expect(containerMod.hasNativeAsyncContext).toBe(false);
-
-    const requestBarrier = createBarrier(2);
-    const chunkBarrier = createBarrier(2);
-    let inFlight = 0;
-    let maxInFlight = 0;
-
-    const makeModel = (label: string) =>
-      createStreamingModel(async () => {
-        inFlight += 1;
-        maxInFlight = Math.max(maxInFlight, inFlight);
-        try {
-          await requestBarrier.arrive();
-        } finally {
-          inFlight -= 1;
-        }
-        return new ReadableStream<LanguageModelV3StreamPart>({
-          async start(controller) {
-            controller.enqueue({ id: `t-${label}`, type: "text-start" });
-            controller.enqueue({ delta: `${label}-1 `, id: `t-${label}`, type: "text-delta" });
-            inFlight += 1;
-            maxInFlight = Math.max(maxInFlight, inFlight);
-            try {
-              await chunkBarrier.arrive();
-            } finally {
-              inFlight -= 1;
-            }
-            controller.enqueue({ delta: `${label}-2`, id: `t-${label}`, type: "text-delta" });
-            controller.enqueue({ id: `t-${label}`, type: "text-end" });
-            controller.enqueue({
-              finishReason: { raw: "stop", unified: "stop" },
-              type: "finish",
-              usage: USAGE,
-            });
-            controller.close();
-          },
-        });
-      });
-
-    const auxUsageBySession: Record<"A" | "B", number[]> = { A: [], B: [] };
-    const seenAgents: Record<"A" | "B", string[]> = { A: [], B: [] };
-    const coreHostMod = await import("#context/core-host.js");
-    const makeSession = (label: "A" | "B", tokens: number) =>
-      sessionMod.createCoreSession({
-        agent: {
-          harness: harnessMod.defineHarness({
-            instructions: async (_ctx, below) => {
-              seenAgents[label]!.push(coreHostMod.resolvedCoreHost().telemetry.packageUserAgent());
-              await usageMod.recordUsage({ inputTokens: tokens, outputTokens: 1 });
-              return await below();
-            },
-          }),
-          instructions: `Session ${label}.`,
-          model: makeModel(label),
-          modelContextWindowTokens: 128_000,
-        },
-        hostPorts: {
-          telemetry: {
-            packageUserAgent: () => `browser-${label}/1.0.0`,
-            recordErrorOnActiveSpan: () => {},
-          },
-        },
-        onEvent(publication) {
-          const list = Array.isArray(publication) ? publication : [publication];
-          for (const event of list) {
-            if (event.type === "usage.recorded" && event.data.kind === "auxiliary") {
-              auxUsageBySession[label]!.push(event.data.usage.inputTokens);
-            }
-          }
-        },
-        sessionId: `overlap-${label}`,
-        storage: sessionMod.memory(),
-      });
-
-    const sessionA = makeSession("A", 11);
-    const sessionB = makeSession("B", 22);
-    try {
-      const [resA, resB] = await Promise.all([
-        sessionA.send("Hello from A"),
-        sessionB.send("Hello from B"),
-      ]);
-      expect(resA.status).toBe("idle");
-      expect(resB.status).toBe("idle");
-      expect(resA.settledTurn?.output).toBe("A-1 A-2");
-      expect(resB.settledTurn?.output).toBe("B-1 B-2");
-      expect(requestBarrier.count()).toBe(2);
-      expect(chunkBarrier.count()).toBe(2);
-      expect(maxInFlight).toBe(2);
-      expect(auxUsageBySession.A.length).toBeGreaterThan(0);
-      expect(auxUsageBySession.B.length).toBeGreaterThan(0);
-      expect(auxUsageBySession.A.every((n) => n === 11)).toBe(true);
-      expect(auxUsageBySession.B.every((n) => n === 22)).toBe(true);
-      expect(seenAgents.A.length).toBeGreaterThan(0);
-      expect(seenAgents.B.length).toBeGreaterThan(0);
-      expect(seenAgents.A.every((ua) => ua === "browser-A/1.0.0")).toBe(true);
-      expect(seenAgents.B.every((ua) => ua === "browser-B/1.0.0")).toBe(true);
-    } finally {
-      sessionA.close();
-      sessionB.close();
-    }
+    restoreAsyncContext();
   });
 
   it("overlaps parallel subagents across their LLM waits on a 2-party barrier", async () => {
-    expect(containerMod.hasNativeAsyncContext).toBe(false);
-
     const subagentBarrier = createBarrier(2);
     let inFlight = 0;
     let maxInFlight = 0;
@@ -295,19 +203,28 @@ describe("browser fallback overlapping LLM concurrency (!hasNativeAsyncContext)"
     }
   });
 
-  it("maintains strict defineState isolation across concurrent sessions in tools and harness hooks", async () => {
-    expect(containerMod.hasNativeAsyncContext).toBe(false);
-
+  it("overlaps concurrent sessions across HTTP waits and mid-stream chunks with strict state, host, and usage isolation", async () => {
     const traceState = stateMod.defineState<string[]>("browser-concurrency.trace", () => []);
     const step1Barrier = createBarrier(2);
     const step2Barrier = createBarrier(2);
+    const chunkBarrier = createBarrier(2);
+    let inFlight = 0;
+    let maxInFlight = 0;
     const observerViolations: string[] = [];
     const observedSnapshots: Record<"A" | "B", string[][]> = { A: [], B: [] };
+    const auxUsageBySession: Record<"A" | "B", number[]> = { A: [], B: [] };
+    const seenAgents: Record<"A" | "B", string[]> = { A: [], B: [] };
 
-    const makeAgent = (label: "A" | "B") => {
+    const makeSession = (label: "A" | "B", tokens: number) => {
       const model = createStreamingModel(async (callIndex) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await (callIndex === 1 ? step1Barrier : step2Barrier).arrive();
+        } finally {
+          inFlight -= 1;
+        }
         if (callIndex === 1) {
-          await step1Barrier.arrive();
           return streamFromChunks([
             {
               input: JSON.stringify({ tag: label }),
@@ -322,88 +239,136 @@ describe("browser fallback overlapping LLM concurrency (!hasNativeAsyncContext)"
             },
           ]);
         }
-        await step2Barrier.arrive();
-        return streamFromChunks(textChunks(`final-${label}`, [`done-${label}`]));
+        return new ReadableStream<LanguageModelV3StreamPart>({
+          async start(controller) {
+            controller.enqueue({ id: `final-${label}`, type: "text-start" });
+            controller.enqueue({
+              delta: `done-${label}-1 `,
+              id: `final-${label}`,
+              type: "text-delta",
+            });
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            try {
+              await chunkBarrier.arrive();
+            } finally {
+              inFlight -= 1;
+            }
+            controller.enqueue({ delta: `${label}-2`, id: `final-${label}`, type: "text-delta" });
+            controller.enqueue({ id: `final-${label}`, type: "text-end" });
+            controller.enqueue({
+              finishReason: { raw: "stop", unified: "stop" },
+              type: "finish",
+              usage: USAGE,
+            });
+            controller.close();
+          },
+        });
       });
 
-      return {
-        harness: harnessMod.defineHarness([
-          harnessMod.defineInternalHarness({
-            call: async (_ctx, below) => {
-              traceState.update((list) => [...list, `${label}:call-before`]);
-              const result = await below();
-              traceState.update((list) => [...list, `${label}:call-after`]);
-              return result;
-            },
-          }),
-          {
-            context: async (_ctx, below) => {
-              traceState.update((list) => [...list, `${label}:context`]);
-              return await below();
-            },
-            instructions: async (_ctx, below) => {
-              traceState.update((list) => [...list, `${label}:instructions`]);
-              return await below();
-            },
-            next: async (_ctx, below) => {
-              traceState.update((list) => [...list, `${label}:next-before`]);
-              const decision = await below();
-              traceState.update((list) => [...list, `${label}:next-after`]);
-              return decision;
-            },
-            on: {
-              "turn.settled"() {
-                const snapshot = [...traceState.get()];
-                observedSnapshots[label]!.push(snapshot);
-                if (snapshot.some((entry) => !entry.startsWith(`${label}:`))) {
-                  observerViolations.push(
-                    `${label} saw foreign trace: ${JSON.stringify(snapshot)}`,
-                  );
-                }
+      return sessionMod.createCoreSession({
+        agent: {
+          harness: harnessMod.defineHarness([
+            harnessMod.defineInternalHarness({
+              call: async (_ctx, below) => {
+                traceState.update((list) => [...list, `${label}:call-before`]);
+                const result = await below();
+                traceState.update((list) => [...list, `${label}:call-after`]);
+                return result;
+              },
+            }),
+            {
+              context: async (_ctx, below) => {
+                traceState.update((list) => [...list, `${label}:context`]);
+                return await below();
+              },
+              instructions: async (_ctx, below) => {
+                seenAgents[label]!.push(
+                  coreHostMod.resolvedCoreHost().telemetry.packageUserAgent(),
+                );
+                await usageMod.recordUsage({ inputTokens: tokens, outputTokens: 1 });
+                traceState.update((list) => [...list, `${label}:instructions`]);
+                return await below();
+              },
+              next: async (_ctx, below) => {
+                traceState.update((list) => [...list, `${label}:next-before`]);
+                const decision = await below();
+                traceState.update((list) => [...list, `${label}:next-after`]);
+                return decision;
+              },
+              on: {
+                "turn.settled"() {
+                  const snapshot = [...traceState.get()];
+                  observedSnapshots[label]!.push(snapshot);
+                  if (snapshot.some((entry) => !entry.startsWith(`${label}:`))) {
+                    observerViolations.push(
+                      `${label} saw foreign trace: ${JSON.stringify(snapshot)}`,
+                    );
+                  }
+                },
+              },
+              request: async (_ctx, below) => {
+                traceState.update((list) => [...list, `${label}:request`]);
+                return await below();
               },
             },
-            request: async (_ctx, below) => {
-              traceState.update((list) => [...list, `${label}:request`]);
-              return await below();
-            },
+          ]),
+          instructions: `Agent ${label}.`,
+          model,
+          modelContextWindowTokens: 128_000,
+          tools: {
+            record_step: toolMod.defineTool({
+              description: "Record a trace step.",
+              execute: async ({ tag }) => {
+                traceState.update((list) => [...list, `${tag}:tool-start`]);
+                await Promise.resolve();
+                traceState.update((list) => [...list, `${tag}:tool-end`]);
+                return { trace: [...traceState.get()] };
+              },
+              inputSchema: z.object({ tag: z.string() }),
+            }),
           },
-        ]),
-        instructions: `Agent ${label}.`,
-        model,
-        modelContextWindowTokens: 128_000,
-        tools: {
-          record_step: toolMod.defineTool({
-            description: "Record a trace step.",
-            execute: async ({ tag }) => {
-              traceState.update((list) => [...list, `${tag}:tool-start`]);
-              await Promise.resolve();
-              traceState.update((list) => [...list, `${tag}:tool-end`]);
-              return { trace: [...traceState.get()] };
-            },
-            inputSchema: z.object({ tag: z.string() }),
-          }),
         },
-      };
+        hostPorts: {
+          telemetry: {
+            packageUserAgent: () => `browser-${label}/1.0.0`,
+            recordErrorOnActiveSpan: () => {},
+          },
+        },
+        onEvent(publication) {
+          const list = Array.isArray(publication) ? publication : [publication];
+          for (const event of list) {
+            if (event.type === "usage.recorded" && event.data.kind === "auxiliary") {
+              auxUsageBySession[label]!.push(event.data.usage.inputTokens);
+            }
+          }
+        },
+        sessionId: `state-iso-${label}`,
+        storage: sessionMod.memory(),
+      });
     };
 
-    const sessionA = sessionMod.createCoreSession({
-      agent: makeAgent("A"),
-      sessionId: "state-iso-A",
-      storage: sessionMod.memory(),
-    });
-    const sessionB = sessionMod.createCoreSession({
-      agent: makeAgent("B"),
-      sessionId: "state-iso-B",
-      storage: sessionMod.memory(),
-    });
+    const sessionA = makeSession("A", 11);
+    const sessionB = makeSession("B", 22);
 
     try {
       const [resA, resB] = await Promise.all([sessionA.send("Run A"), sessionB.send("Run B")]);
-      expect(resA.settledTurn?.output).toBe("done-A");
-      expect(resB.settledTurn?.output).toBe("done-B");
+      expect(resA.settledTurn?.output).toBe("done-A-1 A-2");
+      expect(resB.settledTurn?.output).toBe("done-B-1 B-2");
       expect(step1Barrier.count()).toBe(2);
       expect(step2Barrier.count()).toBe(2);
+      expect(chunkBarrier.count()).toBe(2);
+      expect(maxInFlight).toBe(2);
       expect(observerViolations).toEqual([]);
+
+      expect(auxUsageBySession.A.length).toBeGreaterThan(0);
+      expect(auxUsageBySession.B.length).toBeGreaterThan(0);
+      expect(auxUsageBySession.A.every((n) => n === 11)).toBe(true);
+      expect(auxUsageBySession.B.every((n) => n === 22)).toBe(true);
+      expect(seenAgents.A.length).toBeGreaterThan(0);
+      expect(seenAgents.B.length).toBeGreaterThan(0);
+      expect(seenAgents.A.every((ua) => ua === "browser-A/1.0.0")).toBe(true);
+      expect(seenAgents.B.every((ua) => ua === "browser-B/1.0.0")).toBe(true);
 
       const recordA = await sessionA.runtime.getRecord("state-iso-A");
       const recordB = await sessionB.runtime.getRecord("state-iso-B");
@@ -433,11 +398,9 @@ describe("browser fallback overlapping LLM concurrency (!hasNativeAsyncContext)"
   });
 
   it("handles mid-stream abort while suspended without deadlocking sibling or subsequent sessions", async () => {
-    expect(containerMod.hasNativeAsyncContext).toBe(false);
-
-    const aChunkSent = deferred();
-    const bEntered = deferred();
-    const releaseB = deferred();
+    const aChunkSent = Promise.withResolvers<void>();
+    const bEntered = Promise.withResolvers<void>();
+    const releaseB = Promise.withResolvers<void>();
     const abortA = new AbortController();
 
     const modelA = createStreamingModel(async (_callIndex, options) => {
@@ -508,11 +471,9 @@ describe("browser fallback overlapping LLM concurrency (!hasNativeAsyncContext)"
   });
 
   it("handles mid-stream model errors while suspended even when a sibling holds the exclusive scope", async () => {
-    expect(containerMod.hasNativeAsyncContext).toBe(false);
-
-    const aChunkSent = deferred();
-    const bToolEntered = deferred();
-    const releaseBTool = deferred();
+    const aChunkSent = Promise.withResolvers<void>();
+    const bToolEntered = Promise.withResolvers<void>();
+    const releaseBTool = Promise.withResolvers<void>();
     let failA!: (error: Error) => void;
 
     const modelA = createStreamingModel(async () => {
@@ -625,5 +586,38 @@ describe("browser fallback overlapping LLM concurrency (!hasNativeAsyncContext)"
       sessionB.close();
       sessionC.close();
     }
+  });
+
+  it("does not re-invoke emitFn in fallback mode after publish fails during cancellation", async () => {
+    const interrupt = new AbortController();
+    const publishError = new Error("cancelled during publish");
+    let emitCalls = 0;
+
+    async function* parts() {
+      yield { id: "p1", text: "hello", type: "text-delta" as const };
+      yield { id: "p1", text: " world", type: "text-delta" as const };
+    }
+
+    await expect(
+      emissionMod.emitStreamContent(
+        async () => {
+          emitCalls += 1;
+          if (emitCalls === 2) {
+            interrupt.abort(publishError);
+            throw publishError;
+          }
+        },
+        { runId: "r1", sequence: 0, sessionStarted: true, stepIndex: 0, turnId: "t1" },
+        parts(),
+        {
+          excludedActionToolNames: new Set(),
+          interruptSignal: interrupt.signal,
+          sessionCall: () => undefined,
+          tools: { get: () => undefined } as never,
+        },
+      ),
+    ).rejects.toThrow(publishError);
+
+    expect(emitCalls).toBe(2);
   });
 });
