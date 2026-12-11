@@ -9,7 +9,7 @@ import { runInternalCommand } from "#sandbox/runtime/internal-shell.js";
 import { executeReadFileOnSandbox } from "#sandbox/runtime/read-file.js";
 import { streamToBuffer } from "#sandbox/runtime/stream-utils.js";
 import { executeWriteFileOnSandbox } from "#sandbox/runtime/write-file.js";
-import { createSandboxEnvironmentHarness } from "#testing/sandbox-provider-harness.js";
+import { createSandboxEnvironmentHarness } from "#testing/sandbox/sandbox-provider-harness.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { SandboxSessionGoneError } from "#public/sandbox/provider.js";
 import { HostSandbox } from "#sandbox/providers/host.js";

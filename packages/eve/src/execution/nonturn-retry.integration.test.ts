@@ -19,12 +19,17 @@ import {
   publishStart,
   settleTurn,
   type TestStepAttempt,
-} from "#testing/nonturn-retry-steps.js";
+} from "#testing/workflow-fixtures/nonturn-retry-steps.js";
+import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
+import { createStreamChecker } from "#protocol/session-events/checker.js";
+import { isStoredLine } from "#protocol/session-events/envelope.js";
+import { schemaViolation } from "#protocol/session-events/schemas.js";
+import { readSessionRecordHistory } from "#execution/session-event-stream.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic } from "#definitions/authoring/connections/dynamic.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { loadContext } from "#context/container.js";
-import { ConnectionRegistryKey } from "#context/providers/connection.js";
+import { ConnectionRegistryKey } from "#execution/session/step-scope/providers/connection.js";
 
 let nextSession = 0;
 
@@ -68,6 +73,16 @@ function sessionSteps() {
   return {
     sessionId,
     closes: () => closes,
+    appendOutOfBand(kind: string, value: { readonly title: string }, id?: string) {
+      return lines.appendActive(
+        sessionId,
+        buildOutOfBandDataLineBytes({
+          kind,
+          value,
+          ...(id !== undefined && { id }),
+        }),
+      );
+    },
     async run<T>(attempt: number, body: (step: TestStepAttempt) => Promise<T>): Promise<T> {
       const result = await attempts.enter(attempt, () =>
         body({ attempt, sessionId, sessionWritable: writable() }),
@@ -308,3 +323,44 @@ it.each(["prefix", "none"] as const)(
     });
   },
 );
+
+it("reconciles step retries cleanly when out-of-band data lines land before and after orphaned commits", async () => {
+  const runtime = await createTestRuntime({ agent: { name: "oob-retry-adoption" } });
+  await runtime.run(async () => {
+    const session = sessionSteps();
+    const started = await session.run(1, (step) => publishStart(step, context()));
+    expect(
+      await session.appendOutOfBand("session-title", { title: "Before retry" }, "current"),
+    ).toBe(true);
+
+    const firstAttempt = await session.run(1, (step) => publishRunning(step, started));
+    expect(firstAttempt.sessionState).toBeDefined();
+    expect(
+      await session.appendOutOfBand("session-title", { title: "After orphan" }, "current"),
+    ).toBe(true);
+
+    const retried = await session.run(2, (step) => publishRunning(step, started));
+    await session.run(1, (step) => publishProgress(step, retried, 1));
+
+    const events = await session.lines();
+    expect(events.map((event) => event.type)).toEqual([
+      "session.started",
+      "data.emitted",
+      "turn.started",
+      "model.requested",
+      "call.requested",
+      "call.started",
+      "data.emitted",
+      "call.progress",
+    ]);
+
+    const checker = createStreamChecker({ validate: schemaViolation });
+    const violations = [];
+    let position = 0;
+    for await (const record of readSessionRecordHistory(session.sessionId)) {
+      if (!isStoredLine(record)) throw new Error(`Line ${position} is not a stored line.`);
+      violations.push(...checker.check(record, position++));
+    }
+    expect(violations).toEqual([]);
+  });
+});

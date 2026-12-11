@@ -6,7 +6,7 @@ import {
   deriveResourceRootEntries,
   type HostBuildMetadata,
   type HostNodeMetadata,
-} from "#compiler/host-metadata.js";
+} from "#shared/host-metadata.js";
 import { normalizeLogicalPath } from "#discover/filesystem.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import type { ResolvedSkillDefinition, WorkspaceResourceRoot } from "#runtime/types.js";

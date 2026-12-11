@@ -10,6 +10,7 @@ import {
   rankFindings,
   summarizeUsage,
   telemetryGaps,
+  uncategorizedFailures,
 } from "./analyze.js";
 import { readAgentRuns } from "./agent-runs.js";
 import { readTraces, traceFindings } from "./traces.js";
@@ -380,6 +381,11 @@ export async function prepare(
     if (gaps > 0)
       evidence.reasons.push(
         `${gaps} observation(s) could not be written; counts are lower bounds and rates may be overstated`,
+      );
+    const unexplained = uncategorizedFailures(evidence.observations, excludedRoots);
+    if (unexplained.uncategorized >= 5 && unexplained.uncategorized * 4 >= unexplained.failures)
+      evidence.reasons.push(
+        `${unexplained.uncategorized} of ${unexplained.failures} tool failures have no error category${unexplained.shapes.length ? `; most common unknown error shapes: ${unexplained.shapes.map(({ shape, count }) => `${shape} (${count})`).join(", ")}` : ""}`,
       );
     const findings = rankFindings(evidence, baseline, extraFindings, excludedRoots);
     const base = await new GitHub(c).main();

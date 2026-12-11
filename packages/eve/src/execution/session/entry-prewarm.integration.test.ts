@@ -13,10 +13,7 @@ import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-hel
 import { readTurnStepStates, waitForParkedTurnStep } from "#testing/session-test-helpers.js";
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { getRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { captureConsoleOutput, workflowSdkNotice } from "#testing/log-records.js";

@@ -13,10 +13,7 @@ import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic } from "#definitions/authoring/model.js";
 import type { Approval, ApprovalResponsePolicy } from "#approval/definition.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";

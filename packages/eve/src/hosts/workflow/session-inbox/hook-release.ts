@@ -1,4 +1,4 @@
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { findSessionHookHolder } from "#hosts/workflow/session-inbox/owner.js";
 import { requireSessionId } from "#hosts/workflow/session-inbox/resume.js";
 

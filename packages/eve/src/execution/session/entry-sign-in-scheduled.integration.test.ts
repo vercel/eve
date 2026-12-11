@@ -4,10 +4,7 @@ import { describe, expect, it } from "vitest";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
 import { createTestRuntime } from "#testing/app-harness.js";

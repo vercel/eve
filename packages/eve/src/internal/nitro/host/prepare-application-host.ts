@@ -1,12 +1,12 @@
 import { join } from "node:path";
 
 import { compileAgentInWorkspace } from "#compiler/compile-agent.js";
-import type { ApplicationBuildWorkspace } from "#internal/application/build-workspace.js";
+import type { ApplicationBuildWorkspace } from "#internal/nitro/host/build-workspace.js";
 import {
   type BuiltInWorkflowWorldTarget,
   writeCompiledArtifactsData,
   writeCompiledArtifactsFiles,
-} from "#internal/application/compiled-artifacts.js";
+} from "#internal/nitro/host/compiled-artifacts.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import { buildWorkspaceExtensions } from "#internal/nitro/host/workspace-extensions.js";

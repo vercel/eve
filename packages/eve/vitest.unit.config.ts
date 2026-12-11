@@ -80,8 +80,8 @@ const shared = {
   pool: "threads" as const,
   setupFiles: [
     "./src/testing/reset-test-realm.ts",
-    "./src/testing/register-stream-checker.ts",
-    "./src/testing/unit-guard.ts",
+    "./src/testing/guard-plumbing/register-stream-checker.ts",
+    "./src/testing/guard-plumbing/unit-guard.ts",
     "./test/setup/mock-ai-gateway.ts",
   ],
   testTimeout: 5_000,

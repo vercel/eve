@@ -1,6 +1,6 @@
-import { getKnownByteLength } from "#internal/attachments/data.js";
-import { describeFilePart } from "#internal/attachments/file-part.js";
-import { hasInternalRefScheme } from "#internal/attachments/url-refs.js";
+import { getKnownByteLength } from "#attachments/data.js";
+import { describeFilePart } from "#attachments/file-part.js";
+import { hasInternalRefScheme } from "#attachments/url-refs.js";
 import type { ImportedMessage, ImportedPart } from "#protocol/session-events/families/delivery.js";
 import { isObject } from "#shared/guards.js";
 import { checkJsonBounds } from "#shared/json-bounds.js";

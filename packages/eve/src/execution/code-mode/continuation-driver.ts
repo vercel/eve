@@ -1,4 +1,4 @@
-import type { ContinuationDriver } from "#execution/continuation-driver.js";
+import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { isProgramTool } from "#execution/tasks/tool-entry-point.js";
 import { runProgramStep, stopProgram } from "#execution/code-mode/program-step.js";
 import {
@@ -13,7 +13,7 @@ import {
   type ProgramRun,
 } from "#execution/code-mode/programs.js";
 import { DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS } from "#execution/dynamic-workflow/schema.js";
-import type { SessionStore } from "#execution/step-session.js";
+import type { SessionStore } from "#execution/core/step-session.js";
 
 function requireCodeModeProgram(store: SessionStore, callId: string): ProgramRun {
   const program = programOf(store.view().turn, callId);

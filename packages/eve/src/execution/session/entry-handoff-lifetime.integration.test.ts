@@ -2,10 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { hydrateStepReturnValue, hydrateWorkflowArguments } from "@workflow/core/serialization";
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";

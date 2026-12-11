@@ -1,5 +1,5 @@
-const EVE_SANDBOX_IMAGE_TAG = "dockerfile-a22b7f0d63c2";
-const EVE_GIT_SANDBOX_IMAGE_TAG = "git-93922ce0dce1";
+const EVE_SANDBOX_IMAGE_TAG = "dockerfile-ab54608e02d2";
+const EVE_GIT_SANDBOX_IMAGE_TAG = "git-b1b22745529e";
 
 const tag = process.env.EVE_SANDBOX_IMAGE_TAG?.trim() || EVE_SANDBOX_IMAGE_TAG;
 

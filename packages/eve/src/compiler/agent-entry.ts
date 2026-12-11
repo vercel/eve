@@ -4,7 +4,7 @@ import {
   bindingMountId,
   type HostBuildMetadata,
   type HostNodeMetadata,
-} from "#compiler/host-metadata.js";
+} from "#shared/host-metadata.js";
 import type { CompiledModuleBinding } from "#compiler/source-graph.js";
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";

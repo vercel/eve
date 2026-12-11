@@ -3,11 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
-import { buildAgentStack } from "#definitions/compiled-stack.js";
-import { agentContentsOf, fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
+import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
+import { agentContentsOf, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { createSessionAgent } from "#definitions/session-agent.js";
-import { defaultEveHarness } from "#execution/default-harness.js";
+import { defaultEveHarness } from "#execution/core/default-harness.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import {
   fromPublicTools,

@@ -4,6 +4,8 @@ export type { TelegramChannelCredentials } from "#channels/telegram/credentials.
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { isObject } from "#shared/guards.js";
 import { parseTelegramChatType, type TelegramChatType } from "#channels/telegram/inbound.js";
+import { parseResponseBody } from "#channel/http.js";
+import { splitMessageText } from "#channel/text.js";
 
 /** Telegram bot token, materialized directly or from an async secret provider. */
 export type TelegramBotToken = string | (() => string | Promise<string>);
@@ -264,21 +266,7 @@ export async function downloadTelegramFile(
 }
 
 export function splitTelegramMessageText(text: string): readonly string[] {
-  if (text.length <= TELEGRAM_MESSAGE_TEXT_MAX_LENGTH) return [text];
-
-  const chunks: string[] = [];
-  let rest = text;
-  while (rest.length > TELEGRAM_MESSAGE_TEXT_MAX_LENGTH) {
-    let cut = rest.lastIndexOf("\n", TELEGRAM_MESSAGE_TEXT_MAX_LENGTH);
-    if (cut <= 0) {
-      cut = rest.lastIndexOf(" ", TELEGRAM_MESSAGE_TEXT_MAX_LENGTH);
-    }
-    if (cut <= 0) cut = TELEGRAM_MESSAGE_TEXT_MAX_LENGTH;
-    chunks.push(rest.slice(0, cut).trimEnd());
-    rest = rest.slice(cut).trimStart();
-  }
-  chunks.push(rest);
-  return chunks;
+  return splitMessageText(text, TELEGRAM_MESSAGE_TEXT_MAX_LENGTH);
 }
 
 function normalizeTelegramMessageBody(
@@ -318,15 +306,5 @@ function formatTelegramErrorBody(body: unknown): string {
     return text === undefined || text.length === 0 ? "empty response body" : text;
   } catch {
     return "unserializable response body";
-  }
-}
-
-async function parseResponseBody(response: Response): Promise<unknown> {
-  const text = await response.text();
-  if (!text) return null;
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return text;
   }
 }

@@ -2,6 +2,7 @@ import type { JWTPayload } from "#compiled/jose/index.js";
 import { importJWK, jwtVerify } from "#compiled/jose/index.js";
 
 import { createLogger } from "#context/logging.js";
+import { readVerifiedWebhookBody } from "#channel/webhook-verify.js";
 import { resolveTeamsAppId, type TeamsAppId, type TeamsFetch } from "#channels/teams/api.js";
 import { isObject } from "#shared/guards.js";
 
@@ -49,15 +50,12 @@ export async function verifyTeamsRequest(
   request: Request,
   options: TeamsVerifyOptions,
 ): Promise<VerifiedTeamsRequest> {
-  const body = await request.text();
-
-  if (options.webhookVerifier !== undefined) {
-    const result = await options.webhookVerifier(request, body);
-    if (!result) {
-      throw new Error("teamsChannel: inbound webhook verifier rejected the request.");
-    }
-    return { body: typeof result === "string" ? result : body };
-  }
+  const { body, verified } = await readVerifiedWebhookBody(
+    request,
+    options.webhookVerifier,
+    "teamsChannel: inbound webhook verifier rejected the request.",
+  );
+  if (verified) return { body };
 
   const authorization = request.headers.get("authorization") ?? "";
   const token = readBearerToken(authorization);

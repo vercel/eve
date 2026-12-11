@@ -122,7 +122,13 @@ export function createAgentOtelInstrumentation(
     actionStateFor: tools.stateFor,
     turnFor: (sessionId, turnId) => sessionTracing.turnFor(sessionId, turnId),
   });
-  const memory = createAgentMemoryInstrumentation({ ...input, environment, tracing });
+  const memory = createAgentMemoryInstrumentation({
+    tracing,
+    environment,
+    recordInputs,
+    recordOutputs,
+    stateStore: input.stateStore,
+  });
 
   function turnState(scope: { sessionId: string; turnId: string }) {
     return input.stateStore.get("turn", JSON.stringify([scope.sessionId, scope.turnId]));

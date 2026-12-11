@@ -27,6 +27,18 @@
   },
   "e2e": {
     "worlds": [],
+    "paths": [
+      "packages/eve/src/self-modification/",
+      "packages/eve/src/compiler/",
+      "packages/eve/src/embed/",
+      "packages/eve/src/hosts/local/",
+      "packages/eve-self-improvement/",
+      "apps/docs/registry.json",
+      "apps/docs/registry/",
+      "e2e/fixtures/agent-self-modification/",
+      ".github/scripts/discover-e2e-fixtures.mjs",
+      ".github/workflows/e2e-local.yml"
+    ],
     "modelShards": [
       {
         "name": "repair",
@@ -35,16 +47,26 @@
         ]
       },
       {
-        "name": "edit",
+        "name": "edit-order-total",
         "evals": [
-          "self-modification/repair-order-total",
+          "self-modification/repair-order-total"
+        ]
+      },
+      {
+        "name": "edit-identity",
+        "evals": [
           "self-modification/update-identity"
         ]
       },
       {
-        "name": "registry",
+        "name": "registry-browser",
         "evals": [
-          "self-modification/add-agent-browser",
+          "self-modification/add-agent-browser"
+        ]
+      },
+      {
+        "name": "registry-slack",
+        "evals": [
           "self-modification/add-slack-channel"
         ]
       },

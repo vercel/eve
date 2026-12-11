@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ClientError } from "#client/client-error.js";
 import type { AgentInfoResult, ClientOptions } from "#client/types.js";
-import { resolveTestVercelTarget } from "#testing/verified-vercel-target.js";
-import { createTestAgentInfoResult } from "#testing/agent-info-fixture.js";
+import { resolveTestVercelTarget } from "#testing/auth-oidc/verified-vercel-target.js";
+import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
 import { createHeadlessPrompter } from "#setup/headless.js";
 
 import { inspectVerifiedRemoteAgent } from "./verified-remote-agent.js";

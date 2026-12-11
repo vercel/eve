@@ -1,6 +1,6 @@
 import { setSlackCodeChannelStatus } from "#channels/slack/code-channel.js";
 import { truncateTypingStatus } from "#channels/slack/limits.js";
-import type { SlackChannelState, SlackEventContext } from "#channels/slack/slackChannel.js";
+import type { SlackChannelState, SlackEventContext } from "#channels/slack/types.js";
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
 
 const STATUS_REFRESH_MS = 30_000;
@@ -11,26 +11,110 @@ export interface SlackThreadStatus {
   readonly text: string;
 }
 
-const statusWrites = new WeakMap<SlackChannelState, Promise<void>>();
+interface StatusSpec {
+  readonly text: string;
+  readonly force?: boolean;
+}
 
-export async function statusWritesSettled(channel: SlackEventContext): Promise<void> {
-  await statusWrites.get(channel.state);
+interface PendingStatus {
+  readonly next: () => StatusSpec;
+  readonly resolve: () => void;
+  readonly reject: (error: unknown) => void;
+}
+
+interface StatusQueue {
+  inFlight: Promise<void> | undefined;
+  lastActivityAtMs: number | undefined;
+  pending: PendingStatus | undefined;
+}
+
+const statusQueues = new WeakMap<SlackChannelState, StatusQueue>();
+
+function statusQueueFor(state: SlackChannelState): StatusQueue {
+  let queue = statusQueues.get(state);
+  if (queue === undefined) {
+    queue = { inFlight: undefined, lastActivityAtMs: undefined, pending: undefined };
+    statusQueues.set(state, queue);
+  }
+  return queue;
+}
+
+export function lastStatusActivityAtMs(channel: SlackEventContext): number | undefined {
+  const queuedAt = statusQueues.get(channel.state)?.lastActivityAtMs;
+  const shownAt = channel.state.threadStatus?.atMs;
+  if (queuedAt === undefined) return shownAt;
+  if (shownAt === undefined) return queuedAt;
+  return Math.max(queuedAt, shownAt);
+}
+
+function dropPendingStatus(channel: SlackEventContext): void {
+  const queue = statusQueues.get(channel.state);
+  if (queue?.pending === undefined) return;
+  const dropped = queue.pending;
+  queue.pending = undefined;
+  dropped.resolve();
+}
+
+function startPump(channel: SlackEventContext, queue: StatusQueue, initial: PendingStatus): void {
+  let finished = false;
+  let run: Promise<void> | undefined;
+  run = (async () => {
+    try {
+      let current: PendingStatus | undefined = initial;
+      while (current !== undefined) {
+        try {
+          const { text, ...options } = current.next();
+          await writeStatus(channel, text, options);
+          current.resolve();
+        } catch (error) {
+          current.reject(error);
+        }
+        current = queue.pending;
+        queue.pending = undefined;
+      }
+    } finally {
+      finished = true;
+      if (run !== undefined && queue.inFlight === run) queue.inFlight = undefined;
+    }
+  })();
+  if (!finished) queue.inFlight = run;
+}
+
+export async function statusWritesSettled(
+  channel: SlackEventContext,
+  options?: { readonly dropPending?: boolean },
+): Promise<void> {
+  if (options?.dropPending === true) dropPendingStatus(channel);
+  const queue = statusQueues.get(channel.state);
+  while (queue?.inFlight !== undefined) {
+    await queue.inFlight;
+    if (options?.dropPending === true) dropPendingStatus(channel);
+  }
 }
 
 export function showStatusBehindTurn(
   ctx: ChannelEventContext<SlackEventContext>,
-  next: () => { readonly text: string; readonly force?: boolean },
+  next: () => StatusSpec,
 ): void {
   const { channel } = ctx;
-  const written = (statusWrites.get(channel.state) ?? Promise.resolve()).then(() => {
-    const { text, ...options } = next();
-    return writeStatus(channel, text, options);
+  const queue = statusQueueFor(channel.state);
+  if (channel.state.quietStatus !== true) {
+    queue.lastActivityAtMs = Date.now();
+  }
+  let resolve!: () => void;
+  let reject!: (error: unknown) => void;
+  const done = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
   });
-  statusWrites.set(
-    channel.state,
-    written.catch(() => {}),
-  );
-  ctx.waitUntil(written);
+  ctx.waitUntil(done);
+  const entry: PendingStatus = { next, resolve, reject };
+  if (queue.inFlight === undefined) {
+    startPump(channel, queue, entry);
+    return;
+  }
+  queue.pending?.resolve();
+  queue.pending = entry;
 }
 
 export async function showStatus(
@@ -38,7 +122,7 @@ export async function showStatus(
   text: string,
   options?: { readonly force?: boolean },
 ): Promise<void> {
-  await statusWritesSettled(channel);
+  await statusWritesSettled(channel, { dropPending: true });
   await writeStatus(channel, text, options);
 }
 
@@ -63,12 +147,15 @@ async function writeStatus(
 }
 
 export async function restoreStatus(channel: SlackEventContext): Promise<void> {
+  await statusWritesSettled(channel);
   const current = channel.state.threadStatus;
-  if (current) await showStatus(channel, current.text, { force: true });
+  if (current) await writeStatus(channel, current.text, { force: true });
 }
 
 export async function hideStatus(channel: SlackEventContext): Promise<void> {
-  await statusWritesSettled(channel);
+  await statusWritesSettled(channel, { dropPending: true });
+  const queue = statusQueues.get(channel.state);
+  if (queue !== undefined) queue.lastActivityAtMs = undefined;
   const current = channel.state.threadStatus;
   if (current) channel.state.threadStatus = { ...current, atMs: 0 };
   if (isCodeChannel(channel)) {
@@ -83,7 +170,9 @@ function isCodeChannel(channel: SlackEventContext): boolean {
 }
 
 export async function clearStatus(channel: SlackEventContext): Promise<void> {
-  await statusWritesSettled(channel);
+  await statusWritesSettled(channel, { dropPending: true });
+  const queue = statusQueues.get(channel.state);
+  if (queue !== undefined) queue.lastActivityAtMs = undefined;
   channel.state.threadStatus = null;
   await channel.thread.startTyping();
 }

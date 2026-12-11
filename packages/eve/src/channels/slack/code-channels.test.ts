@@ -9,8 +9,11 @@ import {
   type ObservedChannelDelivery,
 } from "#testing/mocks/mock-channel-operations.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
-import { decodeSlackApiBody } from "#testing/slack-api-body.js";
-import { slackRenderingHarness, type SlackTurnStep } from "#testing/slack-rendering-harness.js";
+import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
+import {
+  slackRenderingHarness,
+  type SlackTurnStep,
+} from "#testing/channel-fixtures/slack-rendering-harness.js";
 import { ANSWER_ACTION_PREFIX } from "#channels/slack/hitl.js";
 import { buildSlackAuthContext } from "#channels/slack/auth.js";
 import {

@@ -19,7 +19,7 @@ import type {
   InstructionsDefinition,
 } from "#definitions/authoring/instructions.js";
 import type { RemoteAgentDefinition } from "#definitions/authoring/remote-agent.js";
-import type { SkillDefinition } from "#definitions/authoring/skill.js";
+import type { DynamicSkillResult, SkillDefinition } from "#definitions/authoring/skill.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { AgentToolExposure } from "#shared/agent-definition.js";
 import type { SandboxEnvironment, SandboxSelector } from "#context/sandbox-environment.js";
@@ -42,7 +42,7 @@ export type AgentSkillSpec =
       readonly content: string;
       readonly metadata?: Readonly<Record<string, string>>;
     }
-  | DynamicSentinel<SkillDefinition | null>;
+  | DynamicSentinel<DynamicSkillResult>;
 
 export type AgentToolSpec =
   | { readonly description: string }

@@ -72,7 +72,7 @@ import {
   stepSourceOf,
   type SessionStore,
   type StepRuntime,
-} from "#execution/step-session.js";
+} from "#execution/core/step-session.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { decideApproval, isRunnableTool } from "#harness/tools.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";

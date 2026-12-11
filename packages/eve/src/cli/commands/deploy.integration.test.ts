@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createFakePrompter } from "#testing/fake-prompter.js";
-import { packageInstallResult } from "#testing/package-process.js";
+import { packageInstallResult } from "#testing/process-cli/package-process.js";
 import { readVercelCliToken } from "#models/auth/vercel-cli.js";
 import type { DeployProjectDeps } from "#setup/boxes/deploy-project.js";
 import type { LinkProjectDeps } from "#setup/boxes/link-project.js";

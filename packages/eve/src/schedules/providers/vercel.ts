@@ -12,7 +12,7 @@ import type {
   ScheduleProvider,
   ScheduleRecord,
 } from "#schedules/subscription.js";
-import type { ScheduleProviderContext } from "#schedules/runtime/provider-types.js";
+import type { ScheduleProviderContext } from "#schedules/provider-types.js";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
 import { deriveEveScheduleQueueTopic } from "#schedules/runtime/queue-namespace.js";
 

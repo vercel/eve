@@ -120,7 +120,7 @@ export async function resolveRuntimeModelReference(
   }
 
   if (shouldMockAuthoredRuntimeModels()) {
-    const { resolveMockAuthoredRuntimeModel } = await import("./mock-model-adapter.js");
+    const { resolveMockAuthoredRuntimeModel } = await import("./mock-model/mock-model-adapter.js");
     const mockModel = resolveMockAuthoredRuntimeModel(reference);
 
     if (mockModel !== null) {

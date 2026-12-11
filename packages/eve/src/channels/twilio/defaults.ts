@@ -1,6 +1,6 @@
 import { postedIn, signInChallengeText, type SignInSurface } from "#channel/sign-in.js";
 import { surfaceEvents } from "#channel/surface.js";
-import { renderTextInteraction } from "#channel/resolve-text.js";
+import { renderTextInteraction } from "#shared/resolve-text.js";
 import type { SessionAuthContext } from "#channel/types.js";
 
 import type {

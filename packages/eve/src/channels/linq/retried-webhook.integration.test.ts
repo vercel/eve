@@ -5,12 +5,9 @@ import { createChannelOperations } from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
 import type { Delivery } from "#shared/delivery.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { captureTurnEvents } from "#testing/events.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
-import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
-import { getRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
+import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import { defaultLinqAuth, linqChannel } from "#channels/linq/linqChannel.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
@@ -59,7 +56,6 @@ describe("Linq webhook retries", () => {
   ])(
     "runs one turn when a retried $label webhook reaches a fresh instance",
     async ({ payload }) => {
-      vi.stubEnv("VERCEL_DEPLOYMENT_ID", await (await getWorld()).getDeploymentId());
       const realFetch = globalThis.fetch;
       vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
@@ -95,50 +91,49 @@ describe("Linq webhook retries", () => {
 
       await app.run(async () => {
         const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-        const runtime = createWorkflowRuntime({ compiledArtifactsSource });
-        const { graph } = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
-        const adapter = graph.root.channels.find((channel) => channel.name === "linq")?.adapter;
-        if (adapter === undefined) throw new Error("Expected the resolved Linq channel.");
-        const operations = createChannelOperations({ adapter, channelName: "linq", runtime });
-        const deliveries: Delivery[] = [];
-        const deliver = async (instance: unknown) => {
-          if (!isCompiledChannel(instance)) throw new Error("Expected a compiled Linq channel.");
-          const route = instance.routes.find((candidate) => candidate.method === "POST");
-          if (route === undefined || !isHttpRouteDefinition(route)) {
-            throw new Error("Expected the Linq webhook route.");
-          }
-          const pending: Promise<unknown>[] = [];
-          const response = await route.handler(signedWebhook(payload), {
-            ...mockAgentRouteArgs(),
-            ...operations,
-            from: (address) => {
-              const source = operations.from(address);
-              return {
-                ...source,
-                send: async (...args) => {
-                  const delivery = await source.send(...args);
-                  deliveries.push(delivery);
-                  return delivery;
-                },
-              };
-            },
-            attachSession: vi.fn() as never,
-            params: {},
-            requestIp: null,
-            to: vi.fn() as never,
-            waitUntil: (task) => void pending.push(task),
-          });
-          expect(response.status).toBe(200);
-          await Promise.all(pending);
-        };
-
-        await deliver(firstInstance);
-        const [first] = deliveries;
-        if (first === undefined) throw new Error("Expected the first delivery to reach eve.");
-        const stream = captureTurnEvents(getRun(first.sessionId));
+        const runtime = createTestInProcessRuntime({ compiledArtifactsSource });
         try {
-          await stream.nextTurn();
-          await waitForParkedTurnStep(first.sessionId);
+          const { graph } = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
+          const adapter = graph.root.channels.find((channel) => channel.name === "linq")?.adapter;
+          if (adapter === undefined) throw new Error("Expected the resolved Linq channel.");
+          const operations = createChannelOperations({ adapter, channelName: "linq", runtime });
+          const deliveries: Delivery[] = [];
+          const deliver = async (instance: unknown) => {
+            if (!isCompiledChannel(instance)) throw new Error("Expected a compiled Linq channel.");
+            const route = instance.routes.find((candidate) => candidate.method === "POST");
+            if (route === undefined || !isHttpRouteDefinition(route)) {
+              throw new Error("Expected the Linq webhook route.");
+            }
+            const pending: Promise<unknown>[] = [];
+            const response = await route.handler(signedWebhook(payload), {
+              ...mockAgentRouteArgs(),
+              ...operations,
+              from: (address) => {
+                const source = operations.from(address);
+                return {
+                  ...source,
+                  send: async (...args) => {
+                    const delivery = await source.send(...args);
+                    deliveries.push(delivery);
+                    return delivery;
+                  },
+                };
+              },
+              attachSession: vi.fn() as never,
+              params: {},
+              requestIp: null,
+              to: vi.fn() as never,
+              waitUntil: (task) => void pending.push(task),
+            });
+            expect(response.status).toBe(200);
+            await Promise.all(pending);
+          };
+
+          await deliver(firstInstance);
+          const [first] = deliveries;
+          if (first === undefined) throw new Error("Expected the first delivery to reach eve.");
+          await first.result({ signal: AbortSignal.timeout(5_000) });
+          await runtime.idle();
 
           await deliver(createChannel());
 
@@ -153,8 +148,7 @@ describe("Linq webhook retries", () => {
           expect(outcomes).toEqual(["handled", "ignored"]);
           expect(turns).toBe(1);
         } finally {
-          stream.dispose();
-          await getRun(first.sessionId).cancel();
+          await runtime.dispose();
         }
       });
     },

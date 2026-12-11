@@ -1,4 +1,3 @@
-import type { SessionHistoryMessage } from "#internal/session-history.js";
 import type {
   ChannelEventContext,
   ChannelEventOf,
@@ -7,7 +6,8 @@ import type {
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { PromptQueueState } from "#channel/prompt-queue.js";
 import type { ChannelContext } from "#shared/channel-context.js";
-import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
+import type { ChannelInboundResult } from "#channel/inbound-result.js";
+import type { TurnPolicy } from "#channel/types.js";
 import type { ChannelFrom } from "#channel/channel-operations.js";
 import { createLogger } from "#context/logging.js";
 import {
@@ -158,18 +158,7 @@ export interface LinearChannelEvents {
  * dispatching; return `{ auth }` to dispatch. Optional `context` strings are
  * added as `role: "user"` messages before the dispatched turn.
  */
-export type LinearInboundResult = {
-  readonly auth: SessionAuthContext | null;
-  readonly context?: readonly string[];
-  /** Prior conversation added as user and assistant turns before this message. */
-  readonly history?: readonly SessionHistoryMessage[];
-  /** Overrides the workflow run title without changing the message sent to the model. */
-  readonly title?: string;
-  /** How this one prompt treats a running turn, replacing the channel's `turnPolicy` as a whole. */
-  readonly turnPolicy?: TurnPolicy;
-} | null;
-
-/** Sync or async {@link LinearInboundResult}. */
+export type LinearInboundResult = ChannelInboundResult;
 
 /** Configuration for {@link linearChannel}. */
 export interface LinearChannelConfig {

@@ -41,5 +41,5 @@
     "just-bash": "^3.6.0",
     "typescript": "7.0.2"
   },
-  "packageManager": "pnpm@12.21.0"
+  "packageManager": "pnpm@12.28.0"
 }

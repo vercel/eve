@@ -121,6 +121,6 @@ export interface ChannelEventDefinition {
  */
 export type EmitChannelEventFn = (
   event: string,
-  input: JsonObject,
+  input: JsonObject | readonly JsonObject[],
   occurrence: ChannelOccurrence,
 ) => Promise<boolean>;

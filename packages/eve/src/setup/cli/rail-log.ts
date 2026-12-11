@@ -1,7 +1,7 @@
 import type { Writable } from "node:stream";
 
-import { LiveRegion } from "#setup/cli/live-region.js";
-import { clipVisible, visibleLength } from "#setup/cli/terminal-text.js";
+import { LiveRegion } from "#shared/live-region.js";
+import { clipVisible, visibleLength } from "#shared/terminal-text.js";
 
 import type { ChannelSetupLog } from "./channel-setup-prompter.js";
 import { formatPromptHeader, formatRailLine, RAIL, type PromptColors } from "./prompt-ui.js";

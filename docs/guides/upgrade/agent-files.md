@@ -76,9 +76,9 @@ A static tool keeps its name when a dynamic tool returns the same name, and eve 
 
 If both `agent/sandbox.ts` and `agent/sandbox/` exist, move the definition to `agent/sandbox/sandbox.ts`. A standalone `agent/sandbox.ts` still works. See [Sandbox layout](/docs/sandbox#define-an-environment).
 
-eve's default sandbox image, which the Vercel and Docker sandboxes use, doesn't include pnpm or pip. If your agent needs them, install them in the sandbox `prepare` callback:
+eve's default image for Vercel and Docker sandboxes includes Corepack but doesn't bundle pnpm or pip. Set up project dependencies in the sandbox `prepare` callback:
 
-- For pnpm, run `npm install -g pnpm`.
+- For pnpm, run `corepack pnpm install --frozen-lockfile` to use the version in `packageManager`. Without that pin, run `npm install -g pnpm`.
 - For pip, run `sudo apt-get install -y python3-venv` and use the pip inside a virtual environment. Ubuntu's system Python refuses `pip install`.
 
 Expect the sandbox template to rebuild once after the upgrade. See [Docker sandbox](/docs/sandbox/docker).

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { describe, it } from "vitest";
-import { runPnpmCommand } from "#testing/run-pnpm-command.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const root = fileURLToPath(new URL("../../../..", import.meta.url));

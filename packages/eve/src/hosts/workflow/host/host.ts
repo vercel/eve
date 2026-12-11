@@ -4,7 +4,7 @@ import type { DeliverHookPayload } from "#channel/types.js";
 import { resolveSessionStreamVersion } from "#execution/eve-workflow-attributes.js";
 import { installDurableHost, type DurableHost } from "#execution/hosts.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
-import type { SessionLineStore } from "#execution/session-line-store.js";
+import type { SessionLineStore } from "#shared/session-line-store.js";
 import { resumeSignInCallback } from "#hosts/workflow/session-inbox/owner.js";
 import { resumeSessionInbox } from "#hosts/workflow/session-inbox/resume.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
@@ -79,8 +79,8 @@ export const workflowHost: DurableHost = {
     start: (binding, bundle, signal) => startSubscriptionOwner(binding, bundle, signal),
     find: (bindingId) => findSubscriptionOwner(bindingId),
     retire: (bindingId) => retireSubscriptionOwner(bindingId),
-    emit: (channelName, key, occurrence, source) =>
-      emitSubscriptionEvent(channelName, key, occurrence, source),
+    emit: (channelName, keys, occurrence, source) =>
+      emitSubscriptionEvent(channelName, keys, occurrence, source),
     deliver: (bindingId, from, occurrence, source) =>
       deliverSubscriptionEvent(bindingId, from, occurrence, source),
   },

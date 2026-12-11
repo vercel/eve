@@ -5,14 +5,14 @@ import { pathToFileURL } from "node:url";
 import { getRouterParams, H3, type H3Event } from "nitro/h3";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#compiler/host-metadata.js";
+import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#shared/host-metadata.js";
 import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import { EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
 import { createHostRouteTable, renderHostRoutes } from "#internal/nitro/host/host-routes.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
-import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/bundle/flow-route.js";
+import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-build/flow-route.js";
 
 const routeModules = vi.hoisted(() => ({
   dispatchChannelRequest: vi.fn(

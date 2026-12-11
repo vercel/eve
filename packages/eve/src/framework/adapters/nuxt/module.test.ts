@@ -4,7 +4,7 @@ import type { IncomingMessage } from "node:http";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DEVELOPMENT_PROXY_PEER_HEADER } from "#internal/nitro/dev-client-address.js";
+import { DEVELOPMENT_PROXY_PEER_HEADER } from "#internal/http/dev-client-address.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 
 const nuxtKit = vi.hoisted(() => ({
@@ -219,6 +219,33 @@ describe("eve/nuxt module", () => {
     expect(resolveEveAgentDevServer).not.toHaveBeenCalled();
     expect(extendRouteRules).toHaveBeenCalledWith(`${EVE_ROUTE_PREFIX}/**`, {
       proxy: `https://agent.example.com${EVE_ROUTE_PREFIX}/**`,
+    });
+  });
+
+  it("keeps each workspace member prefix on a configured production origin", async () => {
+    vi.stubEnv("EVE_NUXT_PRODUCTION_ORIGIN", "https://agent.example.com/root");
+    vi.mocked(resolveEveAgents).mockResolvedValueOnce([
+      {
+        appRoot: "/app/agents/alpha",
+        name: "alpha",
+        publicRoutePrefix: "/eve/alpha",
+        workspaceMember: true,
+      },
+      {
+        appRoot: "/app/agents/beta",
+        name: "beta",
+        publicRoutePrefix: "/eve/beta",
+        workspaceMember: true,
+      },
+    ]);
+
+    await setupModule({ dev: false });
+
+    expect(extendRouteRules).toHaveBeenCalledWith("/eve/alpha/v1/**", {
+      proxy: "https://agent.example.com/eve/alpha/v1/**",
+    });
+    expect(extendRouteRules).toHaveBeenCalledWith("/eve/beta/v1/**", {
+      proxy: "https://agent.example.com/eve/beta/v1/**",
     });
   });
 

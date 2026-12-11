@@ -12,7 +12,7 @@ import { createCoordinationRequestFromToolCall } from "#execution/tasks/dispatch
 import {
   getBlockingWorkflowToolRuns,
   registerWorkflowToolRun,
-} from "#execution/tools/workflow/runs.js";
+} from "#execution/core/workflow-tool-runs.js";
 
 import { readHitlState } from "#harness/hitl/requests.js";
 import { withRelays } from "#testing/session-machine.js";

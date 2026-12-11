@@ -5,7 +5,7 @@ import {
   onSandboxLifecycle,
   type SandboxLifecycleEvent,
 } from "#sandbox/runtime/lifecycle.js";
-import { cacheRefBytes, readCachedRefBytes } from "#internal/attachments/sandbox-ref-cache.js";
+import { cacheRefBytes, readCachedRefBytes } from "#attachments/sandbox-ref-cache.js";
 
 describe("sandbox lifecycle bus", () => {
   it("notifies subscribers and evicts cached sandbox refs on mutated, recreated, and stopped events", () => {

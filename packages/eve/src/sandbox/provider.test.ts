@@ -5,7 +5,7 @@ import type * as Vercel from "#compiled/@vercel/sandbox/index.js";
 import {
   createSandboxPrepareContext,
   type SandboxTemplateResources,
-} from "#sandbox/runtime/prewarm.js";
+} from "#runtime/sandbox/prewarm.js";
 import { defineSandboxProvider, type SandboxConnection } from "#sandbox/provider.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 import { DockerSandbox } from "#sandbox/providers/docker.js";

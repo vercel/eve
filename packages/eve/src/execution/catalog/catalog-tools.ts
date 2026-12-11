@@ -1,4 +1,4 @@
-import { connectionToolName } from "#connections/ownership.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
 import type { OfferedCatalogTools } from "#context/keys.js";
 import type { ToolEntry } from "#definitions/harness/stack.js";
 import type { Route, RouteMiss } from "./step-catalog.js";

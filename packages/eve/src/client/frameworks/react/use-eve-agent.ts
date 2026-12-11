@@ -1,5 +1,6 @@
 import type { Delivery } from "#shared/delivery.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { AppDataMap } from "#protocol/session-projection/public-view.js";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import {
@@ -45,12 +46,15 @@ export type UseEveAgentStatus = SessionStoreStatus;
  * `events` (the authoritative server stream), `session` (resumable cursor),
  * `status`, and `error`.
  */
-export type UseEveAgentSnapshot = SessionStoreSnapshot;
+export type UseEveAgentSnapshot<TData extends AppDataMap = AppDataMap> =
+  SessionStoreSnapshot<TData>;
 
 /**
  * Snapshot plus commands returned by `useEveAgent`.
  */
-export interface UseEveAgentReturn extends UseEveAgentSnapshot {
+export interface UseEveAgentReturn<
+  TData extends AppDataMap = AppDataMap,
+> extends UseEveAgentSnapshot<TData> {
   /**
    * Requests durable cancellation of the active turn while continuing to receive its events.
    * Offer it while `activeTurn(view)` returns a turn, including one waiting on a person.
@@ -90,7 +94,9 @@ export interface UseEveAgentReturn extends UseEveAgentSnapshot {
  * For credentials or headers that must change without remounting, pass function
  * values to `auth` or `headers`; the client resolves those before each request.
  */
-export interface UseEveAgentOptions extends SessionStoreCallbacks {
+export interface UseEveAgentOptions<
+  TData extends AppDataMap = AppDataMap,
+> extends SessionStoreCallbacks<TData> {
   /**
    * Selects a named route on the current origin. The host must mount it, for
    * example with `withEve({ agents })` or from an `agents/` workspace.
@@ -162,8 +168,10 @@ export interface UseEveAgentOptions extends SessionStoreCallbacks {
  * callbacks (`onError`, `onEvent`, `onFinish`, `onSessionChange`, `prepareSend`)
  * and `followWhile` refresh on every render.
  */
-export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn {
-  const storeRef = useRef<SessionStore | undefined>(undefined);
+export function useEveAgent<TData extends AppDataMap = AppDataMap>(
+  options: UseEveAgentOptions<TData> = {},
+): UseEveAgentReturn<TData> {
+  const storeRef = useRef<SessionStore<TData> | undefined>(undefined);
   const followWhileRef = useRef(options.followWhile);
   followWhileRef.current = options.followWhile;
   const mountedRef = useRef(false);
@@ -180,7 +188,7 @@ export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn
     ) {
       throw new Error("useEveAgent({ resume: true }) requires initialSession or session.");
     }
-    storeRef.current = new SessionStore({
+    storeRef.current = new SessionStore<TData>({
       auth: options.auth,
       headers: options.headers,
       baseUrl: resolveEveAgentBaseUrl({ agent: options.agent, baseUrl: options.baseUrl }),
@@ -195,6 +203,7 @@ export function useEveAgent(options: UseEveAgentOptions = {}): UseEveAgentReturn
 
   const store = storeRef.current;
   store.setCallbacks({
+    onData: options.onData,
     onError: options.onError,
     onEvent: options.onEvent,
     onFinish: options.onFinish,

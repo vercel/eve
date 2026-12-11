@@ -21,7 +21,7 @@ import {
   DEVELOPMENT_PROXY_PEER_HEADER,
   markEveDevHttpServer,
   resolveDevelopmentClientAddress,
-} from "#internal/nitro/dev-client-address.js";
+} from "#internal/http/dev-client-address.js";
 import { textStreamResult } from "#testing/approval-resume.js";
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import { localDev, placeholderAuth, vercelOidc } from "#channels/auth.js";

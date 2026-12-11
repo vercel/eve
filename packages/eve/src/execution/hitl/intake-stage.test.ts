@@ -4,7 +4,7 @@ import { ContextContainer } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { admitHumanInput, enforceBudget } from "#execution/hitl/intake.js";
-import { createStepRuntimeAndStore } from "#execution/step-session.js";
+import { createStepRuntimeAndStore } from "#execution/core/step-session.js";
 import { usageOf } from "#harness/facts.js";
 import { createSessionLimitContinuationRequest } from "#harness/hitl/budget-request.js";
 import { askApprovals, queueInput, requestLimit } from "#harness/hitl/index.js";

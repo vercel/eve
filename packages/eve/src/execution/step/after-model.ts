@@ -1,6 +1,5 @@
 import { decideAfterModel } from "#kernel/after-model.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import { coreAttachments } from "#context/core-host.js";
 import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 
 import type { StepResult } from "#harness/types.js";
@@ -20,7 +19,7 @@ import {
   hasQueuedTurnInput,
   type SessionStore,
   type StepRuntime,
-} from "#execution/step-session.js";
+} from "#execution/core/step-session.js";
 import { complete, fail } from "#harness/session-machine/transitions.js";
 import { type ToolResultPart, withResult } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
@@ -34,7 +33,7 @@ import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
 } from "#execution/tool-port/tool-call-input-errors.js";
-import { runNextStage } from "#execution/harness-next.js";
+import { runNextStage } from "#execution/core/harness-next.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import { createLogger } from "#context/logging.js";
@@ -92,7 +91,7 @@ export async function handleStepResult(
     profile: input.profile,
     providerExecutedOutcomeIds,
   });
-  const responseMessages = await coreAttachments().stageToolResultMedia(
+  const responseMessages = await runtime.hostPorts.attachments.stageToolResultMedia(
     normalizedProviderHistory.messages,
   );
 
