@@ -350,6 +350,7 @@ export function createStorageStrategy(
 
       return {
         blobs: blobBackend,
+        channelStorage: storage,
         async close() {
           await inflight.allSettled();
           cache.clear();

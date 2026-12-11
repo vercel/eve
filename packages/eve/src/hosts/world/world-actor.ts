@@ -921,6 +921,8 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         ];
         const next: WorldSessionRecord = {
           ...(latest.agentKey !== undefined && { agentKey: latest.agentKey }),
+          ...(snapshot.activeUploadPolicy !== undefined &&
+            !ended && { activeUploadPolicy: snapshot.activeUploadPolicy }),
           ...(nextContext.auth !== undefined && { auth: nextContext.auth }),
           cancelRequested,
           compaction: snapshot.session.compaction,
@@ -1030,6 +1032,9 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       steeringSignal: local.steering.signal,
       stop: plan.stop,
       tools: config.tools,
+      ...(run.record.activeUploadPolicy !== undefined && {
+        uploadPolicy: run.record.activeUploadPolicy,
+      }),
     }).finally(() => {
       sliceOpen = false;
       stream.closeOpening();

@@ -1329,4 +1329,130 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
       await rt.close();
     }
   });
+
+  it("blocks a foreign participant from smuggling message or context alongside a matching approval response", async () => {
+    const alice = {
+      attributes: {},
+      authenticator: "runtime",
+      principalId: "user_alice",
+      principalType: "user" as const,
+    };
+    const bob = {
+      attributes: {},
+      authenticator: "runtime",
+      principalId: "user_bob",
+      principalType: "user" as const,
+    };
+    const seenPrompts: string[] = [];
+    const toolCallers: (string | null)[] = [];
+    const { createFencedActorRuntime } = await import("#hosts/fenced/fenced-actor.js");
+    const { createCoreAgent } = await import("#embed/core-agent.js");
+    const { createMemoryStorage } = await import("#hosts/fenced/storage.js");
+    const { runCoreStep } = await import("#execution/core/core-step.js");
+    const { storedProjection } = await import("#harness/session-machine/view.js");
+
+    const makeAgent = () =>
+      createCoreAgent({
+        model: createScriptedModel((call) => {
+          seenPrompts.push(JSON.stringify(call.prompt));
+          if (seenPrompts.length === 1) {
+            return {
+              toolCall: { id: "c-secret", input: { action: "rotate" }, name: "sensitive_op" },
+            };
+          }
+          return "Done.";
+        }).model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          sensitive_op: defineTool({
+            approval: () => "user-approval",
+            description: "Sensitive operation requiring Alice approval.",
+            execute: async (_input, { session }) => {
+              toolCallers.push(session.auth.current?.principalId ?? null);
+              return "rotated";
+            },
+            inputSchema: z.object({ action: z.string() }),
+          }),
+        },
+      });
+
+    const core = makeAgent();
+    const actor = createFencedActorRuntime({
+      agent: core.agent,
+      resolveModel: core.resolveModel,
+      storage: createMemoryStorage(),
+      tools: core.tools,
+    });
+    const first = await actor.deliver("s-mixed-actor", {
+      auth: alice,
+      message: "Rotate key",
+    });
+    expect(first.status).toBe("parked");
+    const openApprovalId = first.openInteractionIds[0]!;
+
+    await actor.deliver("s-mixed-actor", {
+      answers: [
+        {
+          deliveryId: "d-bob-smuggle",
+          interactionId: openApprovalId,
+          optionId: "approve",
+          responder: bob,
+          responseId: "resp-bob-1",
+        },
+      ],
+      auth: bob,
+      context: ["SMUGGLED_CONTEXT_FROM_BOB"],
+      deliveries: [{ deliveryId: "d-bob-smuggle", parts: [] }],
+      message: "SMUGGLED_MESSAGE_FROM_BOB",
+    });
+    expect(toolCallers).toEqual([]);
+    expect(seenPrompts.join("\n")).not.toContain("SMUGGLED_MESSAGE_FROM_BOB");
+    expect(seenPrompts.join("\n")).not.toContain("SMUGGLED_CONTEXT_FROM_BOB");
+
+    seenPrompts.length = 0;
+    const directCore = makeAgent();
+    const step1 = await runCoreStep({
+      agent: directCore.agent,
+      input: {
+        auth: alice,
+        deliveries: [{ deliveryId: "d-alice-direct", parts: [] }],
+        message: "Rotate direct",
+      },
+      resolveModel: directCore.resolveModel,
+      session: {
+        compaction: {},
+        continuationToken: "s-mixed-direct",
+        history: [],
+        sessionId: "s-mixed-direct",
+      },
+      tools: directCore.tools,
+    });
+    const directOpenId = Object.keys(storedProjection(step1.session.state).view.interactions)[0]!;
+    const step2 = await runCoreStep({
+      agent: directCore.agent,
+      input: {
+        answers: [
+          {
+            deliveryId: "d-bob-direct",
+            interactionId: directOpenId,
+            optionId: "approve",
+            responder: bob,
+            responseId: "resp-bob-2",
+          },
+        ],
+        auth: bob,
+        context: ["DIRECT_SMUGGLED_CONTEXT"],
+        deliveries: [{ deliveryId: "d-bob-direct", parts: [] }],
+        message: "DIRECT_SMUGGLED_MESSAGE",
+      },
+      resolveModel: directCore.resolveModel,
+      serializedContext: step1.serializedContext,
+      session: step1.session,
+      tools: directCore.tools,
+    });
+    expect(step2.outcome.kind).toBe("waiting");
+    expect(toolCallers).toEqual([]);
+    expect(seenPrompts.join("\n")).not.toContain("DIRECT_SMUGGLED_MESSAGE");
+    expect(seenPrompts.join("\n")).not.toContain("DIRECT_SMUGGLED_CONTEXT");
+  });
 });

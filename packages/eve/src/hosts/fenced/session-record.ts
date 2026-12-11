@@ -14,6 +14,7 @@ import {
 } from "#shared/continuation.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
 import { sha256HexAsync } from "#shared/sha256.js";
 import type { SessionStorage } from "./storage.js";
 
@@ -45,6 +46,14 @@ export function hasTurnPayload(entry: PendingDelivery | HarnessStepInput): boole
   return entry.message !== undefined || (entry.context !== undefined && entry.context.length > 0);
 }
 
+function hasModelPayload(entry: PendingDelivery | HarnessStepInput): boolean {
+  return (
+    hasTurnPayload(entry) ||
+    (entry.history !== undefined && entry.history.length > 0) ||
+    entry.outputSchema !== undefined
+  );
+}
+
 export function canAdmitDuringActiveTurn(
   state: SessionRecord["state"],
   entry: PendingDelivery | HarnessStepInput,
@@ -52,8 +61,9 @@ export function canAdmitDuringActiveTurn(
   recordAuth?: SessionAuthRecord,
 ): boolean {
   if (
-    (entry.answers !== undefined && entry.answers.length > 0) ||
-    (entry.runtimeActionResults !== undefined && entry.runtimeActionResults.length > 0)
+    !hasModelPayload(entry) &&
+    ((entry.answers !== undefined && entry.answers.length > 0) ||
+      (entry.runtimeActionResults !== undefined && entry.runtimeActionResults.length > 0))
   ) {
     return true;
   }
@@ -475,6 +485,7 @@ export interface SessionRecord extends SessionContextSlice {
   readonly schemaVersion: 1;
   readonly sessionId: string;
   readonly actorName?: string;
+  readonly activeUploadPolicy?: UploadPolicy;
   readonly rootSessionId?: string;
   readonly continuationToken: string;
   readonly fence: number;

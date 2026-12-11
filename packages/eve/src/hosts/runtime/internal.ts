@@ -5,6 +5,7 @@ import type { DefinedAgent } from "#definitions/authoring/agent.js";
 import type { AuthorizationCallbackInput, KernelConfig } from "#harness/types.js";
 import type { SessionHistoryMessage } from "#channel/send-input.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { SessionStorage } from "#hosts/fenced/storage.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import type { Delivery } from "#shared/delivery.js";
 import { eveGlobal } from "#shared/eve-global.js";
@@ -74,6 +75,7 @@ export interface RuntimeSessionOpenOptions {
 
 export interface RuntimeBackend {
   readonly blobs?: RuntimeBlobBackend;
+  readonly channelStorage?: Pick<SessionStorage, "cas" | "delete" | "get">;
   session(sessionId: string, options?: RuntimeSessionOpenOptions): RuntimeSessionHandle;
   wakeDueSessions(): Promise<readonly string[]>;
   close(): Promise<void>;

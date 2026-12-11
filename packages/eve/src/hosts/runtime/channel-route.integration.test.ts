@@ -1542,6 +1542,714 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       for (const seen of workerBApprovalContexts) {
         expect(seen.authPrincipal).not.toBe("bob");
         expect(seen.triggeringUserId).not.toBe("bob");
+        expect(seen.authPrincipal).toBe("alice");
+        expect(seen.triggeringUserId).toBe("alice");
+      }
+    } finally {
+      await rtB.close();
+      await rtA.close();
+    }
+  });
+
+  it("persists active-turn auth, adapter state (including waitUntil mutations), and prunes settled turns across workers", async () => {
+    const sharedStorage = createMemoryStorage();
+    const alice = {
+      attributes: { org: "acme", roles: ["deployer"] },
+      authenticator: "slack",
+      principalId: "alice",
+      principalType: "user" as const,
+      subject: "U_ALICE",
+    };
+
+    interface DurableTurnState {
+      cardTs?: string;
+      channelId: string;
+      postedCount: number;
+      threadId: string;
+    }
+
+    const openedCards: Array<{ readonly interactionId: string; readonly threadId: string }> = [];
+    const workerBSeen: {
+      committedAuth: string | null;
+      committedState?: DurableTurnState;
+      deliverState?: DurableTurnState;
+      replyAuthAttributes?: Readonly<Record<string, string | readonly string[]>>;
+      replyAuthPrincipal: string | null;
+      replyState?: DurableTurnState;
+      replyText?: string;
+      settledAuthPrincipal: string | null;
+    } = {
+      committedAuth: null,
+      replyAuthPrincipal: null,
+      settledAuthPrincipal: null,
+    };
+
+    const makeAgent = (stepResult: Parameters<typeof createScriptedModel>[0]) =>
+      defineAgent({
+        instructions: "Confirm before deploying.",
+        model: createScriptedModel(stepResult).model,
+        modelContextWindowTokens: 128_000,
+        name: "mw-turn-resume-agent",
+        tools: {
+          deploy: defineTool({
+            approval: () => "user-approval",
+            description: "Deploy a release.",
+            execute: async ({ env }) => ({ deployed: env }),
+            inputSchema: z.object({ env: z.string() }),
+          }),
+        },
+      });
+
+    const makeChannel = (role: "A" | "B") =>
+      defineChannel<DurableTurnState, { readonly state: DurableTurnState }>({
+        context: (state) => ({ state }),
+        deliver(payload, ctx) {
+          if (role === "B") {
+            workerBSeen.deliverState = structuredClone(ctx.state);
+          }
+          if (payload.answers !== undefined && payload.answers.length > 0) {
+            return { answers: payload.answers };
+          }
+          return { message: payload.message };
+        },
+        events: {
+          committed(_line, ctx) {
+            if (role === "B") {
+              workerBSeen.committedAuth = ctx.session.auth.current?.principalId ?? null;
+              workerBSeen.committedState = structuredClone(ctx.channel.state);
+            }
+          },
+          "content.completed"(event, ctx) {
+            if (event.data.kind !== "text" || typeof event.data.value !== "string") return;
+            ctx.channel.state.postedCount += 1;
+            if (role === "B") {
+              workerBSeen.replyAuthPrincipal = ctx.session.auth.current?.principalId ?? null;
+              workerBSeen.replyAuthAttributes = ctx.session.auth.current?.attributes;
+              workerBSeen.replyState = structuredClone(ctx.channel.state);
+              workerBSeen.replyText = event.data.value;
+            }
+          },
+          "interaction.opened"(event, ctx) {
+            openedCards.push({
+              interactionId: event.data.interactionId,
+              threadId: ctx.channel.state.threadId,
+            });
+            if (role === "A") {
+              ctx.waitUntil?.(
+                Promise.resolve().then(() => {
+                  ctx.channel.state.cardTs = "1700.001";
+                }),
+              );
+            }
+          },
+          "turn.settled"(_event, ctx) {
+            if (role === "B") {
+              workerBSeen.settledAuthPrincipal = ctx.session.auth.current?.principalId ?? null;
+            }
+          },
+        },
+        routes: [
+          POST("/webhook", async (req, { from }) => {
+            const body = (await req.json()) as
+              | {
+                  readonly channelId: string;
+                  readonly text: string;
+                  readonly threadId: string;
+                  readonly type: "message";
+                }
+              | {
+                  readonly interactionId: string;
+                  readonly optionId: string;
+                  readonly threadId: string;
+                  readonly type: "action";
+                };
+            if (body.type === "action") {
+              const delivery = await from(body.threadId).respond(
+                [{ interactionId: body.interactionId, optionId: body.optionId }],
+                { auth: alice },
+              );
+              await delivery.result();
+              return Response.json({ ok: true });
+            }
+            const delivery = await from(body.threadId).send(body.text, {
+              auth: alice,
+              state: {
+                channelId: body.channelId,
+                postedCount: 0,
+                threadId: body.threadId,
+              },
+            });
+            await delivery.result();
+            return Response.json({ ok: true });
+          }),
+        ],
+        state: { channelId: "", postedCount: 0, threadId: "" },
+      });
+
+    const rtA = createRuntime({
+      agent: makeAgent([{ toolCall: { id: "dep-mw-1", input: { env: "prod" }, name: "deploy" } }]),
+      sessions: storage(sharedStorage),
+    });
+    const pumpsA: Promise<unknown>[] = [];
+    const handlerA = createChannelHandler(rtA, makeChannel("A"), { name: "mw-chat" });
+
+    const res1 = await handlerA(
+      new Request("https://eve.local/webhook", {
+        body: JSON.stringify({
+          channelId: "C_OPS",
+          text: "Deploy prod",
+          threadId: "T-MW-1",
+          type: "message",
+        }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+      { waitUntil: (p) => pumpsA.push(p) },
+    );
+    expect(res1.status).toBe(200);
+    await Promise.all(pumpsA);
+    await rtA.close();
+
+    expect(openedCards).toHaveLength(1);
+    expect(openedCards[0]!.threadId).toBe("T-MW-1");
+
+    const rtB = createRuntime({
+      agent: makeAgent(["Deployed to prod from Worker B."]),
+      sessions: storage(sharedStorage),
+    });
+    const pumpsB: Promise<unknown>[] = [];
+    const handlerB = createChannelHandler(rtB, makeChannel("B"), { name: "mw-chat" });
+
+    try {
+      const res2 = await handlerB(
+        new Request("https://eve.local/webhook", {
+          body: JSON.stringify({
+            interactionId: openedCards[0]!.interactionId,
+            optionId: "approve",
+            threadId: "T-MW-1",
+            type: "action",
+          }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }),
+        { waitUntil: (p) => pumpsB.push(p) },
+      );
+      expect(res2.status).toBe(200);
+      await Promise.all(pumpsB);
+
+      expect(workerBSeen.deliverState).toEqual({
+        cardTs: "1700.001",
+        channelId: "C_OPS",
+        postedCount: 0,
+        threadId: "T-MW-1",
+      });
+      expect(workerBSeen.replyAuthPrincipal).toBe("alice");
+      expect(workerBSeen.replyAuthAttributes).toEqual({ org: "acme", roles: ["deployer"] });
+      expect(workerBSeen.replyState).toEqual({
+        cardTs: "1700.001",
+        channelId: "C_OPS",
+        postedCount: 1,
+        threadId: "T-MW-1",
+      });
+      expect(workerBSeen.replyText).toBe("Deployed to prod from Worker B.");
+      expect(workerBSeen.settledAuthPrincipal).toBe("alice");
+      expect(workerBSeen.committedAuth).toBe("alice");
+      expect(workerBSeen.committedState).toEqual({
+        cardTs: "1700.001",
+        channelId: "C_OPS",
+        postedCount: 1,
+        threadId: "T-MW-1",
+      });
+
+      const channelKeys = await sharedStorage.list("channel:");
+      expect(channelKeys).toHaveLength(1);
+      const persisted = JSON.parse((await sharedStorage.get(channelKeys[0]!))!.value) as {
+        readonly deliveries: Record<string, unknown>;
+        readonly sessionAuth: { readonly principalId: string };
+        readonly sessionState: DurableTurnState;
+        readonly turns: Record<string, unknown>;
+      };
+      expect(Object.keys(persisted.turns)).toEqual([]);
+      expect(Object.keys(persisted.deliveries)).toEqual([]);
+      expect(persisted.sessionAuth.principalId).toBe("alice");
+      expect(persisted.sessionState).toEqual({
+        cardTs: "1700.001",
+        channelId: "C_OPS",
+        postedCount: 1,
+        threadId: "T-MW-1",
+      });
+    } finally {
+      await rtB.close();
+    }
+  });
+
+  it("persists cross-turn session state across workers A -> B -> A without stale caches and deletes on reset", async () => {
+    const sharedStorage = createMemoryStorage();
+    const alice = {
+      attributes: {},
+      authenticator: "web",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+
+    interface CrossTurnState {
+      channelId: string;
+      postedCount: number;
+      tags: string[];
+    }
+
+    const observations: Array<{
+      readonly count: number;
+      readonly room: string;
+      readonly tags: readonly string[];
+      readonly worker: string;
+    }> = [];
+
+    const makeWorker = (workerName: string, replyText: string) => {
+      const rt = createRuntime({
+        agent: defineAgent({
+          model: createScriptedModel([replyText, `${replyText}-2`]).model,
+          modelContextWindowTokens: 128_000,
+          name: `mw-cross-turn-${workerName}`,
+        }),
+        sessions: storage(sharedStorage),
+      });
+      const ch = defineChannel<CrossTurnState, { readonly state: CrossTurnState }>({
+        context: (state) => ({ state }),
+        events: {
+          "content.completed"(event, ctx) {
+            if (event.data.kind !== "text" || typeof event.data.value !== "string") return;
+            ctx.channel.state.postedCount += 1;
+            ctx.channel.state.tags.push(event.data.value);
+            observations.push({
+              count: ctx.channel.state.postedCount,
+              room: ctx.channel.state.channelId,
+              tags: [...ctx.channel.state.tags],
+              worker: workerName,
+            });
+          },
+        },
+        routes: [
+          POST("/msg", async (req, { from }) => {
+            const body = (await req.json()) as
+              | { readonly action: "reset"; readonly thread: string }
+              | {
+                  readonly action: "send";
+                  readonly channelId?: string;
+                  readonly text: string;
+                  readonly thread: string;
+                };
+            if (body.action === "reset") {
+              await from(body.thread).end();
+              return Response.json({ reset: true });
+            }
+            const delivery = await from(body.thread).send(body.text, {
+              auth: alice,
+              ...(body.channelId !== undefined && {
+                state: { channelId: body.channelId, postedCount: 0, tags: [] },
+              }),
+            });
+            await delivery.result();
+            return Response.json({ ok: true });
+          }),
+        ],
+        state: { channelId: "default", postedCount: 0, tags: [] },
+      });
+      const pumps: Promise<unknown>[] = [];
+      const handler = createChannelHandler(rt, ch, { name: "cross-turn-ch" });
+      const post = (body: Record<string, unknown>) =>
+        handler(
+          new Request("https://eve.local/msg", {
+            body: JSON.stringify(body),
+            headers: { "content-type": "application/json" },
+            method: "POST",
+          }),
+          { waitUntil: (p) => pumps.push(p) },
+        );
+      return { post, pumps, rt };
+    };
+
+    const workerA = makeWorker("A", "reply-from-A");
+    const workerB = makeWorker("B", "reply-from-B");
+    try {
+      expect(
+        (await workerA.post({ action: "send", channelId: "C_MULTI", text: "t1", thread: "T-X" }))
+          .status,
+      ).toBe(200);
+      await Promise.all(workerA.pumps.splice(0));
+
+      expect((await workerB.post({ action: "send", text: "t2", thread: "T-X" })).status).toBe(200);
+      await Promise.all(workerB.pumps.splice(0));
+
+      expect((await workerA.post({ action: "send", text: "t3", thread: "T-X" })).status).toBe(200);
+      await Promise.all(workerA.pumps.splice(0));
+
+      expect(observations).toEqual([
+        { count: 1, room: "C_MULTI", tags: ["reply-from-A"], worker: "A" },
+        { count: 2, room: "C_MULTI", tags: ["reply-from-A", "reply-from-B"], worker: "B" },
+        {
+          count: 3,
+          room: "C_MULTI",
+          tags: ["reply-from-A", "reply-from-B", "reply-from-A-2"],
+          worker: "A",
+        },
+      ]);
+
+      expect(await sharedStorage.list("channel:")).toHaveLength(1);
+      expect((await workerB.post({ action: "reset", thread: "T-X" })).status).toBe(200);
+      await Promise.all(workerB.pumps.splice(0));
+      expect(await sharedStorage.list("channel:")).toEqual([]);
+    } finally {
+      await workerB.rt.close();
+      await workerA.rt.close();
+    }
+  });
+
+  it("encrypts persisted channel-route state at rest and fails closed when ciphertext is tampered", async () => {
+    const rawStorage = createMemoryStorage();
+    const encryptionKey = new Uint8Array(32).fill(7);
+    const alice = {
+      attributes: { secretScope: "CONFIDENTIAL-SCOPE-99" },
+      authenticator: "slack",
+      principalId: "SECRET-PRINCIPAL-ALICE",
+      principalType: "user" as const,
+    };
+
+    const openedByThread = new Map<string, string>();
+    const workerBResults: Array<{
+      readonly principal: string | null;
+      readonly secretTag: string;
+      readonly thread: string;
+    }> = [];
+
+    const makeRuntimeAndHandler = (
+      role: "A" | "B",
+      modelResponses: Parameters<typeof createScriptedModel>[0],
+    ) => {
+      const rt = createRuntime({
+        agent: defineAgent({
+          model: createScriptedModel(modelResponses).model,
+          modelContextWindowTokens: 128_000,
+          name: `enc-mw-${role}`,
+          tools: {
+            confirm_op: defineTool({
+              approval: () => "user-approval",
+              description: "Protected action.",
+              execute: async () => ({ done: true }),
+              inputSchema: z.object({}),
+            }),
+          },
+        }),
+        sessions: storage(rawStorage, { encryption: { key: encryptionKey } }),
+      });
+      const ch = defineChannel<
+        { secretTag: string; thread: string },
+        { readonly state: { secretTag: string; thread: string } }
+      >({
+        context: (state) => ({ state }),
+        events: {
+          "content.completed"(event, ctx) {
+            if (event.data.kind !== "text" || typeof event.data.value !== "string") return;
+            if (role === "B") {
+              workerBResults.push({
+                principal: ctx.session.auth.current?.principalId ?? null,
+                secretTag: ctx.channel.state.secretTag,
+                thread: ctx.channel.state.thread,
+              });
+            }
+          },
+          "interaction.opened"(event, ctx) {
+            openedByThread.set(ctx.channel.state.thread, event.data.interactionId);
+          },
+        },
+        routes: [
+          POST("/hook", async (req, { from }) => {
+            const body = (await req.json()) as
+              | { readonly secretTag: string; readonly thread: string; readonly type: "start" }
+              | {
+                  readonly interactionId: string;
+                  readonly thread: string;
+                  readonly type: "approve";
+                };
+            if (body.type === "approve") {
+              const delivery = await from(body.thread).respond(
+                [{ interactionId: body.interactionId, optionId: "approve" }],
+                { auth: alice },
+              );
+              await delivery.result();
+              return Response.json({ ok: true });
+            }
+            const delivery = await from(body.thread).send("Run protected", {
+              auth: alice,
+              state: { secretTag: body.secretTag, thread: body.thread },
+            });
+            await delivery.result();
+            return Response.json({ ok: true });
+          }),
+        ],
+        state: { secretTag: "SEEDED-DEFAULT", thread: "" },
+      });
+      const pumps: Promise<unknown>[] = [];
+      const handler = createChannelHandler(rt, ch, { name: "enc-ch" });
+      const post = (body: Record<string, unknown>) =>
+        handler(
+          new Request("https://eve.local/hook", {
+            body: JSON.stringify(body),
+            headers: { "content-type": "application/json" },
+            method: "POST",
+          }),
+          { waitUntil: (p) => pumps.push(p) },
+        );
+      return { post, pumps, rt };
+    };
+
+    const workerA = makeRuntimeAndHandler("A", [
+      { toolCall: { id: "enc-1", input: {}, name: "confirm_op" } },
+      { toolCall: { id: "enc-2", input: {}, name: "confirm_op" } },
+    ]);
+    const workerB = makeRuntimeAndHandler("B", ["Encrypted resume OK", "Tampered resume done"]);
+
+    try {
+      expect(
+        (
+          await workerA.post({
+            secretTag: "SECRET-CHANNEL-TAG-1",
+            thread: "T-ENC-OK",
+            type: "start",
+          })
+        ).status,
+      ).toBe(200);
+      await Promise.all(workerA.pumps.splice(0));
+
+      const keysAfterFirst = await rawStorage.list("channel:");
+      expect(keysAfterFirst).toHaveLength(1);
+      const rawValue = (await rawStorage.get(keysAfterFirst[0]!))!.value;
+      expect(rawValue.startsWith("enc1:")).toBe(true);
+      expect(rawValue).not.toContain("SECRET-PRINCIPAL-ALICE");
+      expect(rawValue).not.toContain("CONFIDENTIAL-SCOPE-99");
+      expect(rawValue).not.toContain("SECRET-CHANNEL-TAG-1");
+
+      expect(
+        (
+          await workerB.post({
+            interactionId: openedByThread.get("T-ENC-OK")!,
+            thread: "T-ENC-OK",
+            type: "approve",
+          })
+        ).status,
+      ).toBe(200);
+      await Promise.all(workerB.pumps.splice(0));
+
+      expect(
+        (
+          await workerA.post({
+            secretTag: "SECRET-CHANNEL-TAG-2",
+            thread: "T-ENC-TAMPER",
+            type: "start",
+          })
+        ).status,
+      ).toBe(200);
+      await Promise.all(workerA.pumps.splice(0));
+
+      const keysAfterSecond = await rawStorage.list("channel:");
+      const tamperKey = keysAfterSecond.find((k) => k !== keysAfterFirst[0])!;
+      const tamperEntry = (await rawStorage.get(tamperKey))!;
+      const flipped = `${tamperEntry.value.slice(0, -2)}${tamperEntry.value.at(-2) === "A" ? "B" : "A"}${tamperEntry.value.at(-1)}`;
+      expect((await rawStorage.cas(tamperKey, tamperEntry.version, flipped)).ok).toBe(true);
+
+      expect(
+        (
+          await workerB.post({
+            interactionId: openedByThread.get("T-ENC-TAMPER")!,
+            thread: "T-ENC-TAMPER",
+            type: "approve",
+          })
+        ).status,
+      ).toBe(200);
+      await Promise.all(workerB.pumps.splice(0));
+
+      expect(workerBResults).toEqual([
+        {
+          principal: "SECRET-PRINCIPAL-ALICE",
+          secretTag: "SECRET-CHANNEL-TAG-1",
+          thread: "T-ENC-OK",
+        },
+        {
+          principal: null,
+          secretTag: "SEEDED-DEFAULT",
+          thread: "",
+        },
+      ]);
+    } finally {
+      await workerB.rt.close();
+      await workerA.rt.close();
+    }
+  });
+
+  it("fails closed on unowned turns, mismatched persisted records, and spoofed external delivery IDs across workers", async () => {
+    const sharedStorage = createMemoryStorage();
+    const alice = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const bob = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "bob",
+      principalType: "user" as const,
+    };
+
+    const makeAgent = (responses: Parameters<typeof createScriptedModel>[0]) =>
+      defineAgent({
+        model: createScriptedModel(responses).model,
+        modelContextWindowTokens: 128_000,
+        name: "mw-fail-closed-agent",
+        tools: {
+          secret_op: defineTool({
+            approval: () => "user-approval",
+            description: "Requires private approval.",
+            execute: async () => "ok",
+            inputSchema: z.object({}),
+          }),
+        },
+      });
+
+    const observedApprovals: Array<{
+      readonly authPrincipal: string | null;
+      readonly triggeringUserId: string | undefined;
+    }> = [];
+
+    const ch = defineChannel<
+      { triggeringUserId?: string },
+      { readonly state: { triggeringUserId?: string } }
+    >({
+      context: (state) => ({ state }),
+      events: {
+        "interaction.opened"(_event, ctx) {
+          observedApprovals.push({
+            authPrincipal: ctx.session.auth.current?.principalId ?? null,
+            triggeringUserId: ctx.channel.state.triggeringUserId,
+          });
+        },
+      },
+      routes: [
+        POST("/msg", async (req, { from }) => {
+          const body = (await req.json()) as {
+            readonly idempotencyKey?: string;
+            readonly principalPolicy?: "match" | "retain";
+            readonly text: string;
+            readonly thread: string;
+            readonly user: "alice" | "bob";
+            readonly wait?: boolean;
+          };
+          const auth = body.user === "alice" ? alice : bob;
+          const delivery = await from(body.thread).send(body.text, {
+            auth,
+            ...(body.idempotencyKey !== undefined && { idempotencyKey: body.idempotencyKey }),
+            state: { triggeringUserId: body.user },
+            turnPolicy:
+              body.principalPolicy === "retain" ? { mode: "steer", principal: "retain" } : "steer",
+          });
+          if (body.wait !== false) await delivery.result();
+          return Response.json({ ok: true });
+        }),
+      ],
+      state: {},
+    });
+
+    const rtA = createRuntime({
+      agent: makeAgent([{ toolCall: { id: "c-sleep-1", input: { seconds: 60 }, name: "sleep" } }]),
+      sessions: storage(sharedStorage),
+    });
+    const rtB = createRuntime({
+      agent: makeAgent([{ toolCall: { id: "c-secret-1", input: {}, name: "secret_op" } }]),
+      sessions: storage(sharedStorage),
+    });
+    const pumpsA: Promise<unknown>[] = [];
+    const pumpsB: Promise<unknown>[] = [];
+    const handlerA = createChannelHandler(rtA, ch, { name: "fc-ch" });
+    const handlerB = createChannelHandler(rtB, ch, { name: "fc-ch" });
+
+    try {
+      const resSeed = await handlerA(
+        new Request("https://eve.local/msg", {
+          body: JSON.stringify({
+            idempotencyKey: "legit-d-1",
+            text: "Alice starts",
+            thread: "thread-corrupt",
+            user: "alice",
+            wait: false,
+          }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }),
+        { waitUntil: (p) => pumpsA.push(p) },
+      );
+      expect(resSeed.status).toBe(200);
+
+      await expect
+        .poll(
+          async () => {
+            const keys = await sharedStorage.list("session:");
+            if (keys.length === 0) return "none";
+            const raw = (await sharedStorage.get(keys[0]!))?.value;
+            const parsed = raw
+              ? (JSON.parse(raw) as { ownerId?: string; wakeAt?: number })
+              : undefined;
+            return parsed?.wakeAt !== undefined && parsed.ownerId === undefined ? "parked" : "busy";
+          },
+          { timeout: 2000 },
+        )
+        .toBe("parked");
+
+      const chKeys = await sharedStorage.list("channel:");
+      expect(chKeys).toHaveLength(1);
+      const existing = (await sharedStorage.get(chKeys[0]!))!;
+      const tampered = JSON.stringify({
+        ...JSON.parse(existing.value),
+        sessionId: "wrong-session-id",
+      });
+      expect((await sharedStorage.cas(chKeys[0]!, existing.version, tampered)).ok).toBe(true);
+
+      const resSpoofReplay = await handlerB(
+        new Request("https://eve.local/msg", {
+          body: JSON.stringify({
+            idempotencyKey: "legit-d-1",
+            text: "Bob spoofs replay idempotencyKey",
+            thread: "thread-corrupt",
+            user: "bob",
+            wait: false,
+          }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }),
+        { waitUntil: (p) => pumpsB.push(p) },
+      );
+      expect(resSpoofReplay.status).toBe(200);
+
+      const resSteer = await handlerB(
+        new Request("https://eve.local/msg", {
+          body: JSON.stringify({
+            principalPolicy: "retain",
+            text: "Bob steers tampered session",
+            thread: "thread-corrupt",
+            user: "bob",
+            wait: false,
+          }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }),
+        { waitUntil: (p) => pumpsB.push(p) },
+      );
+      expect(resSteer.status).toBe(200);
+
+      await expect
+        .poll(() => observedApprovals.length, { timeout: 2000 })
+        .toBeGreaterThanOrEqual(1);
+      for (const seen of observedApprovals) {
+        expect(seen).toEqual({ authPrincipal: null, triggeringUserId: undefined });
       }
     } finally {
       await rtB.close();
@@ -1559,7 +2267,11 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       defineAgent({
         model: createScriptedModel(
           blockFirst
-            ? [{ toolCall: { id: "c-wait", input: {}, name: "wait_step" } }, "Turn 1 done", "Turn 2 done"]
+            ? [
+                { toolCall: { id: "c-wait", input: {}, name: "wait_step" } },
+                "Turn 1 done",
+                "Turn 2 done",
+              ]
             : ["Turn 2 done"],
         ).model,
         modelContextWindowTokens: 128_000,
@@ -1717,8 +2429,14 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
           }),
         ),
       ]);
-      const bodyA = (await resA.json()) as { readonly created: boolean; readonly sessionId: string };
-      const bodyB = (await resB.json()) as { readonly created: boolean; readonly sessionId: string };
+      const bodyA = (await resA.json()) as {
+        readonly created: boolean;
+        readonly sessionId: string;
+      };
+      const bodyB = (await resB.json()) as {
+        readonly created: boolean;
+        readonly sessionId: string;
+      };
       expect(bodyA.sessionId).toBe(bodyB.sessionId);
       expect([bodyA.created, bodyB.created].filter(Boolean)).toHaveLength(1);
       const winnerLabel = bodyA.created ? "alice" : "bob";
@@ -1729,6 +2447,80 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       expect(seenPrompts).toHaveLength(1);
       expect(seenPrompts[0]).toContain(`Seeded by ${winnerLabel}`);
       expect(seenPrompts[0]).not.toContain(`Seeded by ${loserLabel}`);
+    } finally {
+      await rtB.close();
+      await rtA.close();
+    }
+  });
+
+  it("resolves and ends a history-seeded session on a cold worker before the first message", async () => {
+    const sharedStorage = createMemoryStorage();
+    const makeChannel = () =>
+      defineChannel({
+        routes: [
+          POST("/create", async (_req, { from }) => {
+            const res = await from("seeded-thread").create({
+              auth: {
+                attributes: {},
+                authenticator: "test",
+                principalId: "user-alice",
+                principalType: "user",
+              },
+              history: [{ role: "user", text: "Prior thread message" }],
+            });
+            return Response.json({ created: res.created, sessionId: res.session.id });
+          }),
+          POST("/resolve", async (_req, { resolveSession }) => {
+            const resolved = await resolveSession("seeded-thread");
+            return Response.json({ sessionId: resolved?.id ?? null });
+          }),
+          POST("/end", async (_req, { from }) => {
+            const ended = await from("seeded-thread").end();
+            await ended.result();
+            return Response.json({ ended: true });
+          }),
+        ],
+      });
+    const makeAgent = () =>
+      defineAgent({
+        model: createScriptedModel(["ok"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "seeded-restart-agent",
+      });
+
+    const rtA = createRuntime({
+      agent: makeAgent(),
+      sessions: storage(sharedStorage),
+    });
+    const handlerA = createChannelHandler(rtA, makeChannel());
+    const rtB = createRuntime({
+      agent: makeAgent(),
+      sessions: storage(sharedStorage),
+    });
+    const handlerB = createChannelHandler(rtB, makeChannel());
+
+    try {
+      const createdRes = await handlerA(
+        new Request("https://eve.local/create", { method: "POST" }),
+      );
+      const created = (await createdRes.json()) as {
+        readonly created: boolean;
+        readonly sessionId: string;
+      };
+      expect(created.created).toBe(true);
+
+      const resolvedRes = await handlerB(
+        new Request("https://eve.local/resolve", { method: "POST" }),
+      );
+      expect(await resolvedRes.json()).toEqual({ sessionId: created.sessionId });
+
+      const endedRes = await handlerB(new Request("https://eve.local/end", { method: "POST" }));
+      expect(await endedRes.json()).toEqual({ ended: true });
+
+      const afterEndRes = await handlerB(
+        new Request("https://eve.local/resolve", { method: "POST" }),
+      );
+      expect(await afterEndRes.json()).toEqual({ sessionId: null });
     } finally {
       await rtB.close();
       await rtA.close();

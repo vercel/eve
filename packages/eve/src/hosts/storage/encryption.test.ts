@@ -86,6 +86,10 @@ describe("encryptedStorage", () => {
     expect(sessionIdOfStorageKey("session:abc")).toBe("abc");
     expect(sessionIdOfStorageKey("tasks:abc::sub::c1")).toBe("abc::sub::c1");
     expect(sessionIdOfStorageKey("lines:abc/c/000000000003")).toBe("abc");
+    expect(sessionIdOfStorageKey("channel:abc/slack")).toBe("abc");
+    expect(sessionIdOfStorageKey("channel:org/abc/slack")).toBe("org/abc");
+    expect(sessionIdOfStorageKey("channel:abc")).toBe("abc");
+    expect(sessionIdOfStorageKey("channel:/slack")).toBeUndefined();
     expect(sessionIdOfStorageKey("chunk:0123abcd.uuid")).toBeUndefined();
   });
 

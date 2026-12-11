@@ -44,13 +44,16 @@ import {
   type ChannelDefinition,
 } from "#definitions/authoring/channel.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
+import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
+import { deepEqual } from "#shared/deep-equal.js";
 import type { Delivery } from "#shared/delivery.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
 import type { MessageContent, MessagePart } from "#shared/message-content.js";
 import { sha256HexAsync } from "#shared/sha256.js";
+import { createChannelRouteStore } from "./channel-route-store.js";
 import type { FetchHandler, FetchHandlerContext } from "./fetch-handler.js";
 import { getRuntimeBackend, type RuntimeBackend } from "./internal.js";
 import type { EveRuntime } from "./types.js";
@@ -289,21 +292,24 @@ function cloneStateRecord(state: Record<string, unknown>): Record<string, unknow
   }
 }
 
-function isDeepEqual(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
-    return a.every((item, index) => isDeepEqual(item, b[index]));
+function runningTurnIdOf(view: SessionView): string | undefined {
+  const latest = view.session.latestTurnId;
+  if (latest === undefined) return undefined;
+  return view.turns[latest]?.status === "running" ? latest : undefined;
+}
+
+function explicitTurnIdOf(event: SessionEvent): string | undefined {
+  if ("scope" in event && event.scope?.turnId !== undefined) return event.scope.turnId;
+  if (
+    event.type === "turn.started" ||
+    event.type === "turn.settled" ||
+    event.type === "turn.paused" ||
+    event.type === "delivery.consumed" ||
+    event.type === "delivery.settled"
+  ) {
+    return event.data.turnId;
   }
-  const aRec = a as Record<string, unknown>;
-  const bRec = b as Record<string, unknown>;
-  const aKeys = Object.keys(aRec);
-  const bKeys = Object.keys(bRec);
-  if (aKeys.length !== bKeys.length) return false;
-  return aKeys.every(
-    (key) => Object.prototype.hasOwnProperty.call(bRec, key) && isDeepEqual(aRec[key], bRec[key]),
-  );
+  return undefined;
 }
 
 function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
@@ -464,17 +470,15 @@ export function createChannelHandler(
   }
   mounted.set(safeChannelName, channel);
   const backend = getRuntimeBackend(runtime);
+  const store = createChannelRouteStore(
+    backend.channelStorage ?? createMemoryStorage(),
+    safeChannelName,
+  );
 
   const continuationToSession = new Map<string, string>();
   const continuationGenerations = new Map<string, number>();
-  const sessionStates = new Map<string, Record<string, unknown>>();
   const sessionAdapters = new Map<string, ChannelAdapter<any>>();
   const sessionTokens = new Map<string, string>();
-  const sessionAuths = new Map<string, SessionAuthContext | null>();
-  const deliveryAuths = new Map<string, SessionAuthContext | null>();
-  const deliveryStates = new Map<string, Record<string, unknown>>();
-  const turnAuths = new Map<string, SessionAuthContext | null>();
-  const turnStates = new Map<string, Record<string, unknown>>();
   interface SessionEventDispatcher {
     readonly activePumpIds: Set<string>;
     activeProgressOwner: string | undefined;
@@ -499,7 +503,6 @@ export function createChannelHandler(
   const completedPumps = new Map<string, true>();
 
   const deliveryMapKey = (sessionId: string, deliveryId: string) => `${sessionId}\0${deliveryId}`;
-  const turnMapKey = (sessionId: string, turnId: string) => `${sessionId}\0${turnId}`;
 
   const getSessionDispatcher = (sessionId: string): SessionEventDispatcher => {
     let dispatcher = sessionDispatchers.get(sessionId);
@@ -521,34 +524,28 @@ export function createChannelHandler(
     return dispatcher;
   };
 
-  const cleanupSession = (sessionId: string): void => {
+  const cleanupSession = async (
+    sessionId: string,
+    cleanupOptions?: { readonly deleteDurable?: boolean },
+  ): Promise<void> => {
     const token = sessionTokens.get(sessionId);
     if (token !== undefined && continuationToSession.get(token) === sessionId) {
       continuationToSession.delete(token);
     }
     sessionTokens.delete(sessionId);
-    sessionStates.delete(sessionId);
     sessionAdapters.delete(sessionId);
-    sessionAuths.delete(sessionId);
     sessionDispatchers.delete(sessionId);
     const prefix = `${sessionId}\0`;
-    for (const key of turnAuths.keys()) {
-      if (key.startsWith(prefix)) turnAuths.delete(key);
-    }
-    for (const key of turnStates.keys()) {
-      if (key.startsWith(prefix)) turnStates.delete(key);
-    }
-    for (const key of deliveryAuths.keys()) {
-      if (key.startsWith(prefix)) deliveryAuths.delete(key);
-    }
-    for (const key of deliveryStates.keys()) {
-      if (key.startsWith(prefix)) deliveryStates.delete(key);
-    }
     for (const key of activePumps) {
       if (key.startsWith(prefix)) activePumps.delete(key);
     }
     for (const key of completedPumps.keys()) {
       if (key.startsWith(prefix)) completedPumps.delete(key);
+    }
+    if (cleanupOptions?.deleteDurable === true) {
+      await store.deleteSession(sessionId);
+    } else {
+      store.evictLocal(sessionId);
     }
   };
 
@@ -565,44 +562,21 @@ export function createChannelHandler(
     return sessionAdapters.get(sessionId) ?? compiled.adapter;
   };
 
-  const ensureSessionState = (
-    sessionId: string,
-    adapter: ChannelAdapter,
-    patch?: Record<string, unknown>,
-  ): Record<string, unknown> => {
-    const existing = sessionStates.get(sessionId);
-    const next =
-      existing === undefined
-        ? seedChannelState(adapter.state, patch)
-        : patch === undefined
-          ? existing
-          : { ...existing, ...patch };
-    setBounded(sessionStates, sessionId, next, MAX_CHANNEL_SESSIONS);
-    return next;
-  };
-
   const createAdapterCtx = (
     sessionId: string,
     adapter: ChannelAdapter,
     state: Record<string, unknown>,
     extra: Partial<Pick<ChannelAdapterContext, "position" | "scope" | "view" | "waitUntil">> & {
-      readonly authOverride?: SessionAuthContext | null;
-      readonly hasAuthOverride?: boolean;
+      readonly auth?: SessionAuthContext | null;
     } = {},
   ): { readonly container: ContextContainer; readonly ctx: ChannelAdapterContext } => {
-    const { authOverride, hasAuthOverride, ...ctxExtra } = extra;
+    const { auth: resolvedAuth, ...ctxExtra } = extra;
     const container = new ContextContainer();
     container.set(SessionIdKey, sessionId);
     const token = sessionTokens.get(sessionId);
     if (token !== undefined) container.set(ContinuationTokenKey, token);
     const activeTurnId = ctxExtra.scope?.turnId ?? ctxExtra.view?.session.latestTurnId ?? "";
-    const turnAuth =
-      activeTurnId.length > 0 ? turnAuths.get(turnMapKey(sessionId, activeTurnId)) : undefined;
-    const auth = hasAuthOverride
-      ? (authOverride ?? null)
-      : activeTurnId.length > 0
-        ? (turnAuth ?? null)
-        : (sessionAuths.get(sessionId) ?? null);
+    const auth = resolvedAuth ?? null;
     container.set(AuthKey, auth);
     const turnCount = ctxExtra.view ? Object.keys(ctxExtra.view.turns).length : 0;
     container.setVirtualContext(SessionKey, {
@@ -637,7 +611,7 @@ export function createChannelHandler(
     for (let gen = startGen; gen < MAX_CONTINUATION_GENERATIONS; gen += 1) {
       const candidate = sessionIdForGen(baseId, gen);
       const snap = await runtime.session(candidate).snapshot();
-      if (snap.events.length === 0) {
+      if (snap.events.length === 0 && !(await store.hasSession(candidate))) {
         setBounded(continuationGenerations, continuationToken, gen, MAX_CHANNEL_SESSIONS);
         return undefined;
       }
@@ -693,57 +667,42 @@ export function createChannelHandler(
 
       const task = (async () => {
         const bg = createBackgroundWork();
+        const trackedLiveStates = new Map<
+          string,
+          {
+            isLatestTurn: boolean;
+            settled: boolean;
+            state: Record<string, unknown>;
+            turnId: string | undefined;
+          }
+        >();
+        const liveKey = (turnId: string | undefined) => turnId ?? "\0session";
 
-        const bindTurnFromEvent = (ev: SessionStreamEvent, isPrefixReplay: boolean) => {
+        const bindOrConsumeEvent = async (ev: SessionStreamEvent, isPrefixReplay: boolean) => {
           if (ev.type === "turn.started") {
             const causeDeliveryId = (ev.data.cause as { readonly deliveryId?: string } | undefined)
               ?.deliveryId;
             if (causeDeliveryId !== undefined) {
-              const dKey = deliveryMapKey(sessionId, causeDeliveryId);
-              const tKey = turnMapKey(sessionId, ev.data.turnId);
-              if (deliveryAuths.has(dKey)) {
-                const ownerAuth = deliveryAuths.get(dKey)!;
-                if (!turnAuths.has(tKey)) {
-                  setBounded(turnAuths, tKey, ownerAuth, MAX_CHANNEL_SESSIONS);
-                }
-                if (!isPrefixReplay) {
-                  setBounded(sessionAuths, sessionId, ownerAuth, MAX_CHANNEL_SESSIONS);
-                }
-              }
-              if (deliveryStates.has(dKey)) {
-                const patchState = deliveryStates.get(dKey)!;
-                const ownerState = { ...ensureSessionState(sessionId, adapter), ...patchState };
-                if (!turnStates.has(tKey)) {
-                  setBounded(turnStates, tKey, ownerState, MAX_CHANNEL_SESSIONS);
-                }
-                if (!isPrefixReplay) {
-                  setBounded(sessionStates, sessionId, ownerState, MAX_CHANNEL_SESSIONS);
-                }
-              }
+              await store.bindTurnFromDelivery({
+                adapterState: adapter.state,
+                deliveryId: causeDeliveryId,
+                isPrefixReplay,
+                sessionId,
+                turnId: ev.data.turnId,
+              });
             }
+            return;
           }
-        };
-
-        const resolveTurnState = (turnId: string | undefined): Record<string, unknown> => {
-          if (turnId !== undefined) {
-            const scoped = turnStates.get(turnMapKey(sessionId, turnId));
-            return scoped !== undefined
-              ? scoped
-              : seedChannelState(compiled.adapter.state, undefined);
+          if (ev.type === "delivery.consumed" || ev.type === "delivery.settled") {
+            await store.consumeDelivery(sessionId, ev.data.deliveryId);
+            return;
           }
-          return ensureSessionState(sessionId, adapter);
-        };
-
-        const persistTurnState = (
-          turnId: string | undefined,
-          nextState: Record<string, unknown>,
-          currentView: SessionView,
-        ) => {
-          if (turnId !== undefined) {
-            setBounded(turnStates, turnMapKey(sessionId, turnId), nextState, MAX_CHANNEL_SESSIONS);
-          }
-          if (turnId === undefined || turnId === currentView.session.latestTurnId) {
-            setBounded(sessionStates, sessionId, nextState, MAX_CHANNEL_SESSIONS);
+          if (isPrefixReplay && ev.type === "turn.settled") {
+            await store.settleTurn({
+              isLatestTurn: ev.data.turnId === dispatcher.view.session.latestTurnId,
+              sessionId,
+              turnId: ev.data.turnId,
+            });
           }
         };
 
@@ -757,21 +716,23 @@ export function createChannelHandler(
           if (current.position <= dispatcher.lastCommittedLine) return;
           dispatcher.lastCommittedLine = current.position;
           let factTurnId: string | undefined;
+          const settledTurnIds: string[] = [];
           for (const fact of current.facts) {
-            const candidate =
-              ("scope" in fact ? fact.scope?.turnId : undefined) ??
-              (fact.type === "turn.started" ||
-              fact.type === "turn.settled" ||
-              fact.type === "turn.paused" ||
-              fact.type === "delivery.consumed"
-                ? fact.data.turnId
-                : undefined);
+            const candidate = explicitTurnIdOf(fact);
             if (candidate !== undefined) factTurnId = candidate;
+            if (fact.type === "turn.settled") settledTurnIds.push(fact.data.turnId);
           }
-          const resolvedTurnId = factTurnId ?? current.view.session.latestTurnId;
-          const state = resolveTurnState(resolvedTurnId);
+          const resolvedTurnId = factTurnId ?? runningTurnIdOf(current.view);
+          const resolved = await store.resolveTurnContext({
+            defaultState: compiled.adapter.state,
+            fallbackAdapterState: adapter.state,
+            progress: false,
+            sessionId,
+            turnId: resolvedTurnId,
+          });
           const trackCommitted = bg.waitUntilFor("committed");
-          const { container, ctx } = createAdapterCtx(sessionId, adapter, state, {
+          const { container, ctx } = createAdapterCtx(sessionId, adapter, resolved.state, {
+            auth: resolved.auth,
             position: { index: 0, line: current.position },
             ...(resolvedTurnId !== undefined && { scope: { turnId: resolvedTurnId } }),
             view: current.view,
@@ -787,7 +748,47 @@ export function createChannelHandler(
               ctx,
             );
           });
-          persistTurnState(resolvedTurnId, ctx.state, current.view);
+          const isLatestTurn =
+            resolvedTurnId === undefined || resolvedTurnId === current.view.session.latestTurnId;
+          const resolvedWasSettled =
+            resolvedTurnId !== undefined && settledTurnIds.includes(resolvedTurnId);
+          if (resolved.bound && !resolvedWasSettled) {
+            await store.persistTurnState({
+              bound: resolved.bound,
+              isLatestTurn,
+              sessionId,
+              state: ctx.state,
+              turnId: resolvedTurnId,
+            });
+            trackedLiveStates.set(liveKey(resolvedTurnId), {
+              isLatestTurn,
+              settled: false,
+              state: ctx.state,
+              turnId: resolvedTurnId,
+            });
+          }
+          for (const settledId of settledTurnIds) {
+            const settledIsLatest = settledId === current.view.session.latestTurnId;
+            await store.settleTurn({
+              isLatestTurn: settledIsLatest,
+              sessionId,
+              ...(resolved.bound && settledId === resolvedTurnId && { state: ctx.state }),
+              turnId: settledId,
+            });
+            const existingTracked = trackedLiveStates.get(liveKey(settledId));
+            if (existingTracked !== undefined) {
+              existingTracked.settled = true;
+              existingTracked.isLatestTurn = settledIsLatest;
+              if (settledId === resolvedTurnId) existingTracked.state = ctx.state;
+            } else if (resolved.bound && settledId === resolvedTurnId) {
+              trackedLiveStates.set(liveKey(settledId), {
+                isLatestTurn: settledIsLatest,
+                settled: true,
+                state: ctx.state,
+                turnId: settledId,
+              });
+            }
+          }
         };
 
         const enqueueSerialized = (fn: () => Promise<void>): Promise<void> => {
@@ -802,13 +803,13 @@ export function createChannelHandler(
             dispatcher.lastFactLine = evMeta.position.line;
             dispatcher.lastFactIndex = evMeta.position.index;
           }
-          bindTurnFromEvent(ev, false);
           if (
             dispatcher.lineState !== undefined &&
             dispatcher.lineState.position !== evMeta.position.line
           ) {
             await flushCommitted();
           }
+          await bindOrConsumeEvent(ev, false);
           if (!progress) {
             foldReceivedEvent(dispatcher.view, ev);
             (dispatcher.lineState ??= {
@@ -819,18 +820,17 @@ export function createChannelHandler(
             if (evRaw.type === "session.ended") dispatcher.sawSessionEnded = true;
           }
           const scope = "scope" in evRaw ? evRaw.scope : undefined;
-          const eventTurnId =
-            scope?.turnId ??
-            (evRaw.type === "turn.started" ||
-            evRaw.type === "turn.settled" ||
-            evRaw.type === "turn.paused" ||
-            evRaw.type === "delivery.consumed"
-              ? evRaw.data.turnId
-              : undefined) ??
-            dispatcher.view.session.latestTurnId;
-          const state = resolveTurnState(eventTurnId);
+          const eventTurnId = explicitTurnIdOf(evRaw) ?? runningTurnIdOf(dispatcher.view);
+          const resolved = await store.resolveTurnContext({
+            defaultState: compiled.adapter.state,
+            fallbackAdapterState: adapter.state,
+            progress,
+            sessionId,
+            turnId: eventTurnId,
+          });
           const trackEvent = bg.waitUntilFor(evRaw.type);
-          const { container, ctx } = createAdapterCtx(sessionId, adapter, state, {
+          const { container, ctx } = createAdapterCtx(sessionId, adapter, resolved.state, {
+            auth: resolved.auth,
             position: evMeta.position,
             ...(scope !== undefined
               ? { scope }
@@ -846,7 +846,25 @@ export function createChannelHandler(
           await contextStorage.run(container, async () => {
             await callAdapterEventHandler(adapter, evRaw, ctx);
           });
-          persistTurnState(eventTurnId, ctx.state, dispatcher.view);
+          const isLatestTurn =
+            eventTurnId === undefined || eventTurnId === dispatcher.view.session.latestTurnId;
+          if (resolved.bound) {
+            await store.persistTurnState({
+              bound: resolved.bound,
+              isLatestTurn,
+              sessionId,
+              state: ctx.state,
+              turnId: eventTurnId,
+            });
+            const key = liveKey(eventTurnId);
+            const prevTracked = trackedLiveStates.get(key);
+            trackedLiveStates.set(key, {
+              isLatestTurn,
+              settled: prevTracked?.settled ?? false,
+              state: ctx.state,
+              turnId: eventTurnId,
+            });
+          }
         };
 
         try {
@@ -861,7 +879,6 @@ export function createChannelHandler(
                     startIndex: 0,
                   })) {
                     if (prior.meta.position.line >= firstLine) break;
-                    bindTurnFromEvent(prior, true);
                     const { meta: priorMeta, ...priorRaw } = prior;
                     if (!isProgressEvent(priorRaw)) {
                       foldReceivedEvent(dispatcher.view, prior);
@@ -877,6 +894,7 @@ export function createChannelHandler(
                         dispatcher.lastCommittedLine = priorMeta.position.line;
                       }
                     }
+                    await bindOrConsumeEvent(prior, true);
                   }
                 }
               }
@@ -928,6 +946,19 @@ export function createChannelHandler(
           }
           await enqueueSerialized(flushCommitted);
           await bg.settle();
+          if (!dispatcher.sawSessionEnded) {
+            for (const tracked of trackedLiveStates.values()) {
+              await store.flushLiveState({
+                isLatestTurn:
+                  tracked.turnId === undefined ||
+                  tracked.turnId === dispatcher.view.session.latestTurnId,
+                sessionId,
+                settled: tracked.settled,
+                state: tracked.state,
+                turnId: tracked.turnId,
+              });
+            }
+          }
           setBounded(completedPumps, pumpKey, true, MAX_CHANNEL_SESSIONS);
         } finally {
           activePumps.delete(pumpKey);
@@ -937,7 +968,9 @@ export function createChannelHandler(
           }
           bg.close();
           if (dispatcher.sawSessionEnded && dispatcher.activePumpIds.size === 0) {
-            cleanupSession(sessionId);
+            await cleanupSession(sessionId, { deleteDurable: true });
+          } else if (dispatcher.activePumpIds.size === 0) {
+            sessionDispatchers.delete(sessionId);
           }
         }
       })();
@@ -973,7 +1006,7 @@ export function createChannelHandler(
       let adapterPatch: Record<string, unknown> | undefined;
       if (adapterState !== undefined) {
         for (const [k, v] of Object.entries(adapterState)) {
-          if (defaultState === undefined || !isDeepEqual(defaultState[k], v)) {
+          if (defaultState === undefined || !deepEqual(defaultState[k], v)) {
             (adapterPatch ??= {})[k] = v;
           }
         }
@@ -984,7 +1017,7 @@ export function createChannelHandler(
           : patch === undefined
             ? adapterPatch
             : { ...adapterPatch, ...patch };
-      const baseState = sessionStates.get(sessionId);
+      const baseState = await store.readSessionState(sessionId);
       const deliverState =
         baseState === undefined
           ? seedChannelState(adapter.state, patch)
@@ -992,11 +1025,12 @@ export function createChannelHandler(
             ? cloneStateRecord(baseState)
             : { ...cloneStateRecord(baseState), ...cloneStateRecord(mergedPatch) };
       const deliverStateBefore = cloneStateRecord(deliverState);
+      const deliverAuth =
+        optionsInput.auth !== undefined
+          ? (optionsInput.auth ?? null)
+          : await store.readSessionAuth(sessionId);
       const { container, ctx } = createAdapterCtx(sessionId, adapter, deliverState, {
-        ...(optionsInput.auth !== undefined && {
-          authOverride: optionsInput.auth,
-          hasAuthOverride: true,
-        }),
+        auth: deliverAuth,
         waitUntil,
       });
       const stepInput = await contextStorage.run(container, async () =>
@@ -1012,69 +1046,88 @@ export function createChannelHandler(
         };
       }
 
-      const dKey = deliveryMapKey(sessionId, effectiveDeliveryId);
-      const deliverStatePatch: Record<string, unknown> = { ...(mergedPatch ?? {}) };
+      const deliverStatePatch: Record<string, unknown> = { ...mergedPatch };
       for (const [k, v] of Object.entries(ctx.state)) {
-        if (!isDeepEqual(deliverStateBefore[k], v)) {
+        if (!deepEqual(deliverStateBefore[k], v)) {
           deliverStatePatch[k] = v;
         }
       }
-      if (!deliveryStates.has(dKey)) {
-        setBounded(deliveryStates, dKey, deliverStatePatch, MAX_CHANNEL_SESSIONS);
+      let allowStage = true;
+      if (
+        optionsInput.deliveryId !== undefined &&
+        !(await store.hasDelivery(sessionId, effectiveDeliveryId))
+      ) {
+        const snap = await runtime.session(sessionId).snapshot();
+        if (Object.hasOwn(snap.view.deliveries, effectiveDeliveryId)) {
+          allowStage = false;
+        }
       }
-      if (optionsInput.auth !== undefined && !deliveryAuths.has(dKey)) {
-        setBounded(deliveryAuths, dKey, optionsInput.auth, MAX_CHANNEL_SESSIONS);
-      }
+      const newlyStaged = allowStage
+        ? await store.stageDelivery(sessionId, effectiveDeliveryId, {
+            ...(optionsInput.auth !== undefined && { auth: optionsInput.auth }),
+            statePatch: deliverStatePatch,
+          })
+        : false;
 
       const inputText = readInputText(stepInput) ?? readInputText(payload);
-      const fetchedMessage = await resolveAdapterMessageFiles(
-        stepInput.message,
-        adapter,
-        ctx,
-        container,
-      );
-      const sanitizedMessage = sanitizeMessageByUploadPolicy(fetchedMessage, adapter.uploadPolicy);
       const handle = runtime.session(sessionId);
       let delivery: Delivery;
-      if (stepInput.answers !== undefined && stepInput.answers.length > 0) {
-        delivery = await handle.respond(stepInput.answers, {
-          ...(optionsInput.auth !== undefined && { auth: optionsInput.auth }),
-          deliveryId: effectiveDeliveryId,
-          outputSchema: stepInput.outputSchema,
-          waitUntil,
-        });
-      } else if (backendRef.deliverStepInput !== undefined) {
-        const mergedHistory = sanitizeHistoryByUploadPolicy(
-          [...(payload.history ?? []), ...(stepInput.history ?? [])],
+      try {
+        const fetchedMessage = await resolveAdapterMessageFiles(
+          stepInput.message,
+          adapter,
+          ctx,
+          container,
+        );
+        const sanitizedMessage = sanitizeMessageByUploadPolicy(
+          fetchedMessage,
           adapter.uploadPolicy,
         );
-        delivery = await backendRef.deliverStepInput(sessionId, {
-          ...(optionsInput.auth !== undefined && { auth: optionsInput.auth }),
-          ...(stepInput.context !== undefined &&
-            stepInput.context.length > 0 && { context: stepInput.context }),
-          deliveryId: effectiveDeliveryId,
-          ...(mergedHistory.length > 0 && { history: mergedHistory }),
-          ...(inputText !== undefined && { inputText }),
-          ...(sanitizedMessage !== undefined && { message: sanitizedMessage }),
-          ...(stepInput.outputSchema !== undefined && { outputSchema: stepInput.outputSchema }),
-          ...(optionsInput.principalPolicy !== undefined && {
-            principalPolicy: optionsInput.principalPolicy,
-          }),
-          ...(optionsInput.turnPolicy !== undefined && { turnPolicy: optionsInput.turnPolicy }),
-          ...(adapter.uploadPolicy !== undefined && { uploadPolicy: adapter.uploadPolicy }),
-          waitUntil,
-        });
-      } else {
-        delivery = await handle.send(sanitizedMessage ?? "", {
-          ...(optionsInput.auth !== undefined && { auth: optionsInput.auth }),
-          deliveryId: effectiveDeliveryId,
-          outputSchema: stepInput.outputSchema,
-          ...(optionsInput.principalPolicy !== undefined && {
-            principalPolicy: optionsInput.principalPolicy,
-          }),
-          turnPolicy: optionsInput.turnPolicy,
-          waitUntil,
-        });
+        if (stepInput.answers !== undefined && stepInput.answers.length > 0) {
+          delivery = await handle.respond(stepInput.answers, {
+            ...(optionsInput.auth !== undefined && { auth: optionsInput.auth }),
+            deliveryId: effectiveDeliveryId,
+            outputSchema: stepInput.outputSchema,
+            waitUntil,
+          });
+        } else if (backendRef.deliverStepInput !== undefined) {
+          const mergedHistory = sanitizeHistoryByUploadPolicy(
+            [...(payload.history ?? []), ...(stepInput.history ?? [])],
+            adapter.uploadPolicy,
+          );
+          delivery = await backendRef.deliverStepInput(sessionId, {
+            ...(optionsInput.auth !== undefined && { auth: optionsInput.auth }),
+            ...(stepInput.context !== undefined &&
+              stepInput.context.length > 0 && { context: stepInput.context }),
+            deliveryId: effectiveDeliveryId,
+            ...(mergedHistory.length > 0 && { history: mergedHistory }),
+            ...(inputText !== undefined && { inputText }),
+            ...(sanitizedMessage !== undefined && { message: sanitizedMessage }),
+            ...(stepInput.outputSchema !== undefined && { outputSchema: stepInput.outputSchema }),
+            ...(optionsInput.principalPolicy !== undefined && {
+              principalPolicy: optionsInput.principalPolicy,
+            }),
+            ...(optionsInput.turnPolicy !== undefined && { turnPolicy: optionsInput.turnPolicy }),
+            ...(adapter.uploadPolicy !== undefined && { uploadPolicy: adapter.uploadPolicy }),
+            waitUntil,
+          });
+        } else {
+          delivery = await handle.send(sanitizedMessage ?? "", {
+            ...(optionsInput.auth !== undefined && { auth: optionsInput.auth }),
+            deliveryId: effectiveDeliveryId,
+            outputSchema: stepInput.outputSchema,
+            ...(optionsInput.principalPolicy !== undefined && {
+              principalPolicy: optionsInput.principalPolicy,
+            }),
+            turnPolicy: optionsInput.turnPolicy,
+            waitUntil,
+          });
+        }
+      } catch (error) {
+        if (newlyStaged) {
+          await store.unstageDelivery(sessionId, effectiveDeliveryId).catch(() => undefined);
+        }
+        throw error;
       }
       pumpDeliveryToAdapter(sessionId, delivery, adapter);
       return { delivery, ignored: false };
@@ -1094,9 +1147,10 @@ export function createChannelHandler(
       }
       if (command.kind === "reset") {
         const delivery = await handle.end({ waitUntil });
-        pumpDeliveryToAdapter(sessionId, delivery, adapter);
+        const pump = pumpDeliveryToAdapter(sessionId, delivery, adapter);
         await delivery.result().catch(() => undefined);
-        cleanupSession(sessionId);
+        await pump.catch(() => undefined);
+        await cleanupSession(sessionId, { deleteDurable: true });
         return attachCommandDelivery(
           { previousSessionId: sessionId, status: "reset" } as SessionCommandResult<TCommand>,
           delivery,
@@ -1174,12 +1228,10 @@ export function createChannelHandler(
               ? await backendRef.seedHistory(sessionId, sanitized)
               : true;
           if (claimed) {
-            if (input.auth !== undefined && !sessionAuths.has(sessionId)) {
-              setBounded(sessionAuths, sessionId, input.auth, MAX_CHANNEL_SESSIONS);
-            }
-            if (!sessionStates.has(sessionId)) {
-              ensureSessionState(sessionId, adapter, input.adapter.state);
-            }
+            await store.seedSession(sessionId, {
+              ...(input.auth !== undefined && { auth: input.auth }),
+              state: seedChannelState(adapter.state, input.adapter.state),
+            });
             await backendRef.prewarm(sessionId);
           }
           return {
@@ -1210,7 +1262,7 @@ export function createChannelHandler(
             turnPolicy: conflictSend?.turnPolicy,
           },
         );
-        if (ignored) cleanupSession(sessionId);
+        if (ignored) await cleanupSession(sessionId);
         return attachCommandDelivery(
           {
             claimedContinuation: !ignored,
