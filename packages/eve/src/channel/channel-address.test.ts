@@ -380,28 +380,6 @@ describe("createChannelAddress", () => {
     });
     expect(runtime.getEventStream).toHaveBeenNthCalledWith(4, "sess_a", { signal: undefined });
     expect(runtime.getEventStream).toHaveBeenNthCalledWith(5, "sess_b", { signal: undefined });
-  });
-
-  it("does not probe stream tail on the first send of a freshly created session", async () => {
-    const runtime = createRuntime();
-    vi.mocked(runtime.resolveContinuation).mockResolvedValue(undefined);
-    vi.mocked(runtime.createSession).mockResolvedValue({
-      claimedContinuation: true,
-      events: new ReadableStream(),
-      sessionId: "sess_fresh",
-    });
-
-    const address = createChannelAddress({
-      adapter: { kind: "http" },
-      channelName: "app",
-      continuationToken: "fresh-thread",
-      runtime,
-    });
-    const { created, session } = await address.create({ auth: null });
-    expect(created).toBe(true);
-
-    await session.send("first turn", { auth: null });
-
     expect(runtime.getStreamTailIndex).not.toHaveBeenCalled();
   });
 });

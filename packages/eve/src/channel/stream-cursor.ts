@@ -10,7 +10,6 @@ interface RuntimeStreamCursors {
 }
 
 const cursorsByRuntime = new WeakMap<Runtime, RuntimeStreamCursors>();
-const receiptOnlyOptions = new WeakSet<object>();
 
 function cursorsOf(runtime: Runtime): RuntimeStreamCursors {
   let cursors = cursorsByRuntime.get(runtime);
@@ -33,13 +32,8 @@ function setBounded<V>(map: Map<string, V>, key: string, value: V): void {
   map.set(key, value);
 }
 
-export function observedStreamIndex(runtime: Runtime, sessionId: string): number | undefined {
-  return cursorsByRuntime.get(runtime)?.bySession.get(sessionId);
-}
-
-export function markFreshSession(runtime: Runtime, sessionId: string): void {
-  const { bySession } = cursorsOf(runtime);
-  if (!bySession.has(sessionId)) setBounded(bySession, sessionId, 0);
+export function observedStreamIndex(runtime: Runtime, sessionId: string): number {
+  return cursorsByRuntime.get(runtime)?.bySession.get(sessionId) ?? 0;
 }
 
 export function advanceObservedStreamIndex(
@@ -62,23 +56,6 @@ export function observeStreamEvent(
   advanceObservedStreamIndex(runtime, sessionId, event.meta.position.line + 1);
 }
 
-export async function probeStreamStartIndex(
-  runtime: Runtime,
-  sessionId: string,
-): Promise<number | undefined> {
-  const cached = observedStreamIndex(runtime, sessionId);
-  if (cached !== undefined) return cached > 0 ? cached : undefined;
-  try {
-    const tail = await runtime.getStreamTailIndex(sessionId);
-    if (typeof tail === "number" && Number.isSafeInteger(tail) && tail >= 0) {
-      const nextIndex = tail + 1;
-      advanceObservedStreamIndex(runtime, sessionId, nextIndex);
-      return nextIndex;
-    }
-  } catch {}
-  return undefined;
-}
-
 export function knownContinuationSession(
   runtime: Runtime,
   continuationToken: string,
@@ -92,13 +69,4 @@ export function rememberContinuationSession(
   sessionId: string,
 ): void {
   setBounded(cursorsOf(runtime).byContinuation, continuationToken, sessionId);
-}
-
-export function markReceiptOnly<T extends object>(options: T): T {
-  receiptOnlyOptions.add(options);
-  return options;
-}
-
-export function isReceiptOnly(options: object | undefined): boolean {
-  return options !== undefined && receiptOnlyOptions.has(options);
 }

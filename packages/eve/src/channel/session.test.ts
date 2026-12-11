@@ -6,7 +6,6 @@ import {
   createSession,
   type Session,
 } from "#channel/session.js";
-import { markReceiptOnly } from "#channel/stream-cursor.js";
 import type { Runtime } from "#channel/types.js";
 import { ContextContainer } from "#context/container.js";
 import {
@@ -456,23 +455,21 @@ describe("createSession stream cursor advancement", () => {
     await (await attach("sess_stateless").send("first", { auth: null })).result();
     await (await attach("sess_stateless").send("second", { auth: null })).result();
 
-    expect(runtime.getStreamTailIndex).toHaveBeenCalledTimes(1);
+    expect(runtime.getStreamTailIndex).not.toHaveBeenCalled();
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(1, "sess_stateless", {
+      signal: undefined,
+    });
     expect(runtime.getEventStream).toHaveBeenNthCalledWith(2, "sess_stateless", {
       signal: undefined,
       startIndex: 6,
     });
   });
 
-  it("probes stream tail before dispatch on cold stateless handles and skips probing for receipt-only sends", async () => {
+  it("primes the shared cursor from getStreamTailIndex without probing before dispatch", async () => {
     const runtime = createRuntime();
-    const order: string[] = [];
     let lastDeliveryId = "";
-    vi.mocked(runtime.getStreamTailIndex).mockImplementation(async () => {
-      order.push("tail");
-      return 41;
-    });
+    vi.mocked(runtime.getStreamTailIndex).mockResolvedValue(41);
     vi.mocked(runtime.dispatchSession).mockImplementation(async ({ command, sessionId }) => {
-      order.push("dispatch");
       if (command.kind === "send" && command.delivery !== undefined) {
         lastDeliveryId = command.delivery.deliveryId;
       }
@@ -502,20 +499,17 @@ describe("createSession stream cursor advancement", () => {
       ]) as ReadableStream<never>;
     });
 
-    await createSession("sess_receipt_only", runtime).send(
-      "fire and forget",
-      markReceiptOnly({ auth: null }),
-    );
+    await createSession("sess_cold", runtime).send("cold follow-up", { auth: null });
     expect(runtime.getStreamTailIndex).not.toHaveBeenCalled();
 
-    order.length = 0;
-    const delivery = await createSession("sess_cold", runtime).send("cold follow-up", {
+    await createSession("sess_primed", runtime).getStreamTailIndex();
+    const delivery = await createSession("sess_primed", runtime).send("after tail read", {
       auth: null,
     });
     await delivery.result();
 
-    expect(order).toEqual(["tail", "dispatch"]);
-    expect(runtime.getEventStream).toHaveBeenCalledWith("sess_cold", {
+    expect(runtime.getStreamTailIndex).toHaveBeenCalledTimes(1);
+    expect(runtime.getEventStream).toHaveBeenCalledWith("sess_primed", {
       signal: undefined,
       startIndex: 42,
     });

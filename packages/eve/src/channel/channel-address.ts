@@ -3,7 +3,6 @@ import type { Delivery } from "#shared/delivery.js";
 import { commandDelivery } from "#channel/delivery.js";
 import {
   knownContinuationSession,
-  markFreshSession,
   observedStreamIndex,
   observeStreamEvent,
   rememberContinuationSession,
@@ -148,7 +147,7 @@ export function createChannelAddress<TState = undefined>(input: {
   const preDispatch = () => {
     const sessionId = knownContinuationSession(input.runtime, namespacedToken);
     return {
-      index: sessionId === undefined ? 0 : (observedStreamIndex(input.runtime, sessionId) ?? 0),
+      index: sessionId === undefined ? 0 : observedStreamIndex(input.runtime, sessionId),
       sessionId,
     };
   };
@@ -236,9 +235,6 @@ export function createChannelAddress<TState = undefined>(input: {
         throw new SessionNotActiveError();
       }
       const started = await input.runtime.createSession(runInput);
-      if (started.claimedContinuation !== false) {
-        markFreshSession(input.runtime, started.sessionId);
-      }
       return continuationDelivery(
         { status: "accepted", sessionId: started.sessionId },
         delivery.deliveryId,
@@ -249,9 +245,8 @@ export function createChannelAddress<TState = undefined>(input: {
     },
     async create(options) {
       const history = prepareSessionHistory(options.history);
-      const toSession = (sessionId: string, created: boolean) => {
+      const toSession = (sessionId: string) => {
         rememberContinuationSession(input.runtime, namespacedToken, sessionId);
-        if (created) markFreshSession(input.runtime, sessionId);
         return createSession(sessionId, input.runtime, {
           ...metadata,
           turnPolicy: input.turnPolicy,
@@ -270,8 +265,7 @@ export function createChannelAddress<TState = undefined>(input: {
           ),
         );
       }
-      if (owner !== undefined)
-        return { created: false, session: toSession(owner.sessionId, false) };
+      if (owner !== undefined) return { created: false, session: toSession(owner.sessionId) };
       const state = (options as { readonly state?: TState }).state;
       const started = await input.runtime.createSession({
         adapter: {
@@ -290,10 +284,9 @@ export function createChannelAddress<TState = undefined>(input: {
         requestId: metadata.requestId,
         title: options.title,
       });
-      const created = started.claimedContinuation !== false;
       return {
-        created,
-        session: toSession(started.sessionId, created),
+        created: started.claimedContinuation !== false,
+        session: toSession(started.sessionId),
       };
     },
     async send(message, options) {
