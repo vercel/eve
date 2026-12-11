@@ -18,7 +18,7 @@ export type {
   GitHubUserAuthorizeRequest,
 } from "./lib/github-shell.ts";
 /**
- * Callback that installs GitHub credential header rules into the sandbox's network policy for one command, then receives `null` to remove them.
+ * Callback that installs GitHub credential header rules into the sandbox's network policy for one command or a coalesced batch of concurrent same-session `gh` commands, then receives `null` to remove them.
  * It must preserve the consumer's other network rules.
  */
 export type GitHubLeaseBroker = GitHubConfig["broker"];
