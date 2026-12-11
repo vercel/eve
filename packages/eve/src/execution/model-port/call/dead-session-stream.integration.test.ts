@@ -1,6 +1,6 @@
 // @linux-only: dead stream during model step
 import { jsonSchema } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
@@ -10,7 +10,7 @@ import { createTestKernel } from "#testing/kernel.js";
 import { eachEvent } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
-type StreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;
+type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
 type StreamPart = StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
 
 afterEach(() => {
@@ -67,7 +67,7 @@ const unavailable = () =>
   Object.assign(new Error("Stream write failed: HTTP 503"), { statusCode: 503 });
 
 async function runDeadStep(options: {
-  readonly doStream: MockLanguageModelV3["doStream"];
+  readonly doStream: MockLanguageModelV4["doStream"];
   readonly diesAt: (event: SessionEvent) => boolean;
   readonly agent?: Parameters<typeof createTestKernel>[0]["agent"];
   readonly cause?: () => unknown;
@@ -98,7 +98,7 @@ async function runDeadStep(options: {
         throw dead;
       }
     }),
-    resolveModel: async () => new MockLanguageModelV3({ doStream: options.doStream }),
+    resolveModel: async () => new MockLanguageModelV4({ doStream: options.doStream }),
     steeringSignal: options.steeringSignal,
     tools: new Map([
       [

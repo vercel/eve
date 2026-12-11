@@ -305,4 +305,18 @@ describe("linqChannel", () => {
       },
     });
   });
+
+  it("preserves signingSecret when apiKey is omitted instead of dropping credentials", async () => {
+    linqChannel({
+      credentials: { signingSecret: async () => "standalone-signing-secret" },
+    });
+
+    const adapterConfig = createLinqAdapter.mock.calls[0]?.[0];
+    expect(adapterConfig?.webhookVerifier).toBeUndefined();
+    expect(adapterConfig?.credentials).toBeTypeOf("function");
+    await expect(adapterConfig?.credentials?.()).resolves.toEqual({
+      apiKey: "",
+      signingSecret: "standalone-signing-secret",
+    });
+  });
 });

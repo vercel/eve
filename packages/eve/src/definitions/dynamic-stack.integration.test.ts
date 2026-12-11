@@ -19,7 +19,7 @@ import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume
 import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
-import { startTestSession, type TestSessionHostKind } from "#testing/test-session-hosts.js";
+import { startTestSession, type TestHostKind } from "#testing/test-session-hosts.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
@@ -882,7 +882,7 @@ describe("reactions", () => {
         readonly approval?: ReturnType<typeof always>;
         readonly capabilities?: Record<string, unknown>;
         readonly doStream: () => Promise<ReturnType<typeof textStreamResult>>;
-        readonly host: TestSessionHostKind;
+        readonly host: TestHostKind;
         readonly name: string;
       },
       body: (session: {

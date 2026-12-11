@@ -1,3 +1,4 @@
+import { createContextTagNeutralizer } from "#channel/context-block.js";
 import type { TeamsAttachment, TeamsChannelAccount, TeamsMention } from "#channels/teams/api.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import { convertHtmlToMarkdown } from "#shared/html-to-markdown.js";
@@ -111,22 +112,26 @@ export function teamsThreadRootActivityId(
   return activity.replyToId ?? activity.id;
 }
 
+const teamsTag = createContextTagNeutralizer(["teams_context"]);
+
 export function formatTeamsContextBlock(context: TeamsInboundContext): string {
   const lines = [
     "<teams_context>",
     "response_medium: microsoft_teams",
     `response_instructions: ${TEAMS_RESPONSE_INSTRUCTIONS}`,
-    ...(context.botId ? [`bot_id: ${context.botId}`] : []),
+    ...(context.botId ? [`bot_id: ${teamsTag.field(context.botId)}`] : []),
     ...(context.isMentioned !== undefined ? [`is_mentioned: ${context.isMentioned}`] : []),
-    `user_id: ${context.userId}`,
-    ...(context.userName ? [`user_name: ${context.userName}`] : []),
-    `conversation_id: ${context.conversationId}`,
-    `scope: ${context.scope}`,
-    ...(context.conversationType ? [`conversation_type: ${context.conversationType}`] : []),
-    ...(context.tenantId ? [`tenant_id: ${context.tenantId}`] : []),
-    ...(context.teamId ? [`team_id: ${context.teamId}`] : []),
-    ...(context.channelId ? [`channel_id: ${context.channelId}`] : []),
-    `activity_id: ${context.activityId}`,
+    `user_id: ${teamsTag.field(context.userId)}`,
+    ...(context.userName ? [`user_name: ${teamsTag.field(context.userName)}`] : []),
+    `conversation_id: ${teamsTag.field(context.conversationId)}`,
+    `scope: ${teamsTag.field(context.scope)}`,
+    ...(context.conversationType
+      ? [`conversation_type: ${teamsTag.field(context.conversationType)}`]
+      : []),
+    ...(context.tenantId ? [`tenant_id: ${teamsTag.field(context.tenantId)}`] : []),
+    ...(context.teamId ? [`team_id: ${teamsTag.field(context.teamId)}`] : []),
+    ...(context.channelId ? [`channel_id: ${teamsTag.field(context.channelId)}`] : []),
+    `activity_id: ${teamsTag.field(context.activityId)}`,
     "</teams_context>",
   ];
   return lines.join("\n");

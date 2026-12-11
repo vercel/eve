@@ -1,4 +1,3 @@
-import { createRequire } from "node:module";
 import path from "node:path";
 import { createGeistdocs } from "@vercel/geistdocs/next";
 import type { NextConfig } from "next";
@@ -10,8 +9,6 @@ import {
 } from "./lib/geistdocs/redirects";
 
 const withGeistdocs = createGeistdocs();
-const require = createRequire(import.meta.url);
-const wgslLoader = require.resolve("@vgpu/wgsl/loader-webpack");
 
 const localSite = process.env.PORTLESS_URL ?? "localhost:3000";
 
@@ -33,15 +30,6 @@ const config: NextConfig = {
   experimental: {
     globalNotFound: true,
     turbopackFileSystemCacheForDev: true,
-  },
-
-  turbopack: {
-    rules: {
-      "*.wgsl": {
-        loaders: [wgslLoader],
-        as: "*.js",
-      },
-    },
   },
 
   images: {

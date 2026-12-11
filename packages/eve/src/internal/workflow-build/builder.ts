@@ -1,6 +1,7 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Plugin } from "rolldown";
+import { atomicWriteFile } from "#shared/atomic-write-file.js";
 import { mapConcurrent } from "#shared/map-concurrent.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 import { compareFrameworkWorkflowFilenames } from "#internal/workflow-build/workflow-file-identity.js";
@@ -103,7 +104,7 @@ export class WorkflowBundleBuilder {
 
     if (frameworkInputFiles.length === 0) {
       throw new Error(
-        `Expected framework workflow source files under eve's backcompat, execution, runtime/subagents, subagents, or tools/provided source directories.`,
+        `Expected framework workflow source files under eve's backcompat or hosts/workflow source directories.`,
       );
     }
 
@@ -330,7 +331,7 @@ export class WorkflowBundleBuilder {
     const manifestJson = JSON.stringify(output, null, 2);
 
     await mkdir(manifestDir, { recursive: true });
-    await writeFile(join(manifestDir, "manifest.json"), manifestJson);
+    await atomicWriteFile(join(manifestDir, "manifest.json"), manifestJson);
     return manifestJson;
   }
 

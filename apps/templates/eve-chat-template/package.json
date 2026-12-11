@@ -20,7 +20,7 @@
     "dev:all": "vercel dev --local",
     "dev:web": "next dev apps/web",
     "start:eve": "eve start",
-    "typecheck": "next typegen apps/web && tsgo --noEmit -p apps/web/tsconfig.json"
+    "typecheck": "next typegen apps/web && tsgo --noEmit -p apps/web/tsconfig.json && tsgo --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@neondatabase/serverless": "1.1.0",

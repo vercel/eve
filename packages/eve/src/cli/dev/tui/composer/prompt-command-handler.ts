@@ -1,11 +1,9 @@
-import type { ApplyModelOutcome } from "#setup/flows/model-source-change.js";
 import {
+  applyTuiModelCommand,
   LOGIN_CONNECTION_COMMAND_HINT,
   loginConnectionForCommand,
-} from "#setup/flows/model-login-options.js";
-import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
-import { toErrorMessage } from "#shared/errors.js";
-
+  type ApplyModelOutcome,
+} from "../../tui-setup-actions.js";
 import type {
   PromptCommandHandler,
   PromptCommandHandlerContext,
@@ -50,52 +48,12 @@ export function createPromptCommandHandler(
               "/model needs eve dev running the local server (it is not available when connected to a remote agent).",
           };
         }
-        const appRoot = target.agentRoot ?? target.workspaceRoot;
-        const usage = modelFailure(
-          "Use `/model provider/model [default|none|minimal|low|medium|high|xhigh]`.",
-        );
-        try {
-          const { modelChangeRefusalForUneditableModel } = await import("#setup/flows/model.js");
-          const { changeAgentModel, changeAgentModelSettings } =
-            await import("#setup/flows/model-source-change.js");
-          const [slug, reasoning, ...extra] = command.argument.split(/\s+/u);
-          if (slug === undefined || extra.length > 0) return usage;
-          if (
-            reasoning !== undefined &&
-            !["default", "none", "minimal", "low", "medium", "high", "xhigh"].includes(reasoning)
-          ) {
-            return usage;
-          }
-          const checkRefusal = options.modelChangeRefusal ?? modelChangeRefusalForUneditableModel;
-          const refusal = await checkRefusal(appRoot);
-          if (refusal !== null) return modelFailure(refusal);
-          const requested = reasoning === undefined ? slug : `${slug} ${reasoning}`;
-          if (reasoning !== undefined) {
-            const outcome = await changeAgentModelSettings({
-              appRoot,
-              patch: {
-                model: { kind: "set", value: slug },
-                reasoning:
-                  reasoning === "default"
-                    ? { kind: "remove" }
-                    : { kind: "set", value: reasoning as AgentReasoningDefinition },
-                gatewayServiceTier: { kind: "keep" },
-              },
-            });
-            if (outcome.kind === "rejected") return modelFailure(outcome.message);
-            return outcome.kind === "unchanged"
-              ? { message: "", summary: `Model already set to ${requested}` }
-              : { message: "", summary: `Model set to ${requested}` };
-          }
-          const applyModel = options.applyModel ?? changeAgentModel;
-          const outcome = await applyModel({ appRoot, slug });
-          if (outcome.kind === "rejected") return modelFailure(outcome.message);
-          return outcome.kind === "unchanged"
-            ? { message: "", summary: `Model already set to ${outcome.model}` }
-            : { message: "", summary: `Model set to ${outcome.to}` };
-        } catch (error) {
-          return modelFailure(toErrorMessage(error));
-        }
+        return await applyTuiModelCommand({
+          appRoot: target.agentRoot ?? target.workspaceRoot,
+          argument: command.argument,
+          applyModel: options.applyModel,
+          modelChangeRefusal: options.modelChangeRefusal,
+        });
       }
 
       if (command.name === "add" && command.argument.length === 0) {
@@ -136,8 +94,4 @@ export function createPromptCommandHandler(
       return await runSetupFlowCommand(flow, commandInput, context.settleOutcome);
     },
   };
-}
-
-function modelFailure(message: string): PromptCommandOutcome {
-  return { message, summary: "Couldn't change the model", failed: true };
 }

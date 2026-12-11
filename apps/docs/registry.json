@@ -1134,6 +1134,41 @@
       ]
     },
     {
+      "name": "connection/brightdata",
+      "type": "registry:item",
+      "title": "Bright Data",
+      "description": "Search the web and fetch page content through Bright Data's hosted MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "brightdata",
+              "brightdata",
+              "brightdata",
+              "--connection-method",
+              "mcp"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/brightdata.ts",
+          "type": "registry:file",
+          "target": "agent/connections/brightdata.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/candid",
       "type": "registry:item",
       "title": "Candid",
@@ -1196,6 +1231,39 @@
           "path": "registry/connections/clickhouse.ts",
           "type": "registry:file",
           "target": "agent/connections/clickhouse.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/cloudflare",
+      "type": "registry:item",
+      "title": "Cloudflare",
+      "description": "Search and call the Cloudflare API and developer docs through Cloudflare's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "cloudflare",
+              "mcp.cloudflare.com/mcp",
+              "cloudflare"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/cloudflare.ts",
+          "type": "registry:file",
+          "target": "agent/connections/cloudflare.ts"
         }
       ]
     },
@@ -1500,6 +1568,39 @@
       ]
     },
     {
+      "name": "connection/gitlab",
+      "type": "registry:item",
+      "title": "GitLab",
+      "description": "Work with GitLab projects, issues, merge requests, and pipelines through GitLab's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "gitlab",
+              "gitlab.com/api/v4/mcp",
+              "gitlab"
+            ]
+          },
+          "requires": ">=0.79.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/gitlab.ts",
+          "type": "registry:file",
+          "target": "agent/connections/gitlab.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/hugging-face",
       "type": "registry:item",
       "title": "Hugging Face",
@@ -1529,6 +1630,39 @@
           "path": "registry/connections/hugging-face.ts",
           "type": "registry:file",
           "target": "agent/connections/hugging-face.ts"
+        }
+      ]
+    },
+    {
+      "name": "connection/incident-io",
+      "type": "registry:item",
+      "title": "incident.io",
+      "description": "Query incidents, alerts, and on-call, and manage incident response through incident.io's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "incident-io",
+              "mcp.incident.io/mcp",
+              "incident-io"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/incident-io.ts",
+          "type": "registry:file",
+          "target": "agent/connections/incident-io.ts"
         }
       ]
     },
@@ -3125,6 +3259,85 @@
           "path": "registry/channel/web-tanstack/vite.config.ts",
           "type": "registry:file",
           "target": "apps/web/vite.config.ts"
+        }
+      ]
+    },
+    {
+      "name": "channel/web-sign-in-with-vercel",
+      "type": "registry:item",
+      "title": "Web Chat (Sign in with Vercel)",
+      "description": "The Sign in with Vercel authentication variant of channel/web. Installed by eve init and eve integration setup web when Sign in with Vercel is enabled.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "setup",
+              "web"
+            ]
+          },
+          "docs": "/docs/channels/eve#web-chat-with-sign-in-with-vercel",
+          "implementation": "native",
+          "hidden": true,
+          "requires": ">=0.66.1"
+        }
+      },
+      "dependencies": [
+        "better-auth@1.7.21"
+      ],
+      "files": [
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/agent/channels/eve.ts",
+          "type": "registry:file",
+          "target": "agent/channels/eve.ts"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/_components/authenticated-agent-chat.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/_components/authenticated-agent-chat.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/_components/web-chat-auth.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/_components/web-chat-auth.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/api/auth/[...all]/route.ts",
+          "type": "registry:file",
+          "target": "apps/web/app/api/auth/[...all]/route.ts"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/layout.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/layout.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/page.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/page.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/s/[sessionId]/page.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/s/[sessionId]/page.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/s/page.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/s/page.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/lib/auth-client.ts",
+          "type": "registry:file",
+          "target": "apps/web/lib/auth-client.ts"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/lib/auth.ts",
+          "type": "registry:file",
+          "target": "apps/web/lib/auth.ts"
         }
       ]
     },

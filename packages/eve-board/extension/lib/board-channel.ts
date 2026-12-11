@@ -740,7 +740,7 @@ async function postChunks(channel: BoardEventContext, text: string): Promise<voi
   for (const chunk of splitBoardText(text)) await channel.board.reply(chunk);
 }
 
-export function splitBoardText(text: string, limit = BOARD_TEXT_LIMIT): string[] {
+function splitBoardText(text: string, limit = BOARD_TEXT_LIMIT): string[] {
   const chunks: string[] = [];
   let rest = text;
   while (rest.length > limit) {

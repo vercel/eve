@@ -7,8 +7,9 @@ import {
 } from "ai";
 import type { WorkflowStepToolContext } from "eve/tools";
 
-import { assertModelAllowedByFilter } from "./catalog.ts";
+import { assertModelAllowedByFilter, resolveVideoModelCapabilities } from "./catalog.ts";
 import {
+  normalizeSessionManifestId,
   recordSessionAssetsBestEffort,
   sessionVideoPrefix,
   type ManifestSandbox,
@@ -34,7 +35,6 @@ const TRANSIENT_CODES = new Set(
 );
 const MODERATION_RE =
   /(?:moderat(?:ed|ion)|content[\s_-]*policy|safety|policy[\s_-]*violation|sensitive[\s_-]*content|SensitiveContentDetected|CONTENT_BLOCKED|PROHIBITED_CONTENT|unsafe[\s_-]*content|nsfw|blocked[\s_-]*by[\s_-]*(?:safety|filter|policy))/i;
-const MANIFEST_ID_RE = /^(?:take|kf|cut)-\d+$/i;
 
 type AiStartOpts = Parameters<typeof startVideo>[0];
 type VideoAsset = Extract<
@@ -82,14 +82,6 @@ export async function submitToolVideoJob(
 
   const { modelId, model, isCustomInstance } = resolveVideoModelForCall(config, input.model);
   const isAsync = typeof model.doStart === "function" && typeof model.doStatus === "function";
-  const isGrok15 = /(?:^|\/)grok-imagine-video-1\.5(?:$|-)/i.test(modelId);
-  const isVeo = /(?:^|\/)veo-/i.test(modelId);
-  const grokEditCapable =
-    !isGrok15 &&
-    (/^(?:(?:spacexai|xai)\/)?grok-imagine-video$/i.test(modelId) ||
-      (/^(?:spacexai|xai)(?:\.|$)/i.test(model.provider) && !/1\.5/i.test(modelId)));
-  const seedance =
-    /^bytedance\/seedance/i.test(modelId) || /^bytedance(?:\.|$)/i.test(model.provider);
   const isEdit = input.video !== undefined && !input.extend;
   const isExtend = input.video !== undefined && Boolean(input.extend);
   const { limits: lim, defaults: def } = config;
@@ -112,9 +104,23 @@ export async function submitToolVideoJob(
       throw new Error(`Input "${k}" must be a non-empty string.`);
     }
   }
-  if (input.video !== undefined && (isGrok15 || isVeo)) {
+  const capabilities = await resolveVideoModelCapabilities(
+    config,
+    { modelId, provider: model.provider, isCustomInstance },
+    { signal, fetchCatalog: input.video !== undefined && !isCustomInstance },
+  );
+  if (isEdit && !capabilities.supportsVideoEdit) {
     throw new Error(
-      `Model "${modelId}" does not support video editing or extension via "video". Choose a video-editing model (such as spacexai/grok-imagine-video or bytedance/seedance-2.5) or extract a frame with inspect and generate a new take from "start".`,
+      capabilities.supportsVideoExtend
+        ? `Model "${modelId}" does not support video editing via "video" (only extension with "extend": true). Choose a video-editing model (such as spacexai/grok-imagine-video or bytedance/seedance-2.5) or pass "extend": true.`
+        : `Model "${modelId}" does not support video editing or extension via "video". Choose a video-editing model (such as spacexai/grok-imagine-video or bytedance/seedance-2.5) or extract a frame with inspect and generate a new take from "start".`,
+    );
+  }
+  if (isExtend && !capabilities.supportsVideoExtend) {
+    throw new Error(
+      capabilities.supportsVideoEdit
+        ? `Model "${modelId}" does not support video extension via "extend": true (only in-place editing via "video"). Choose a video-extension model (such as spacexai/grok-imagine-video or bytedance/seedance-2.5) or omit "extend".`
+        : `Model "${modelId}" does not support video editing or extension via "video". Choose a video-editing model (such as spacexai/grok-imagine-video or bytedance/seedance-2.5) or extract a frame with inspect and generate a new take from "start".`,
     );
   }
   if (input.references && input.references.length > media.MAX_REFERENCE_COUNT) {
@@ -154,9 +160,12 @@ export async function submitToolVideoJob(
   }
 
   const ratioIn =
-    isEdit || (seedance && isExtend) ? undefined : (input.aspectRatio ?? def?.aspectRatio);
+    isEdit || (capabilities.omitAspectRatioOnExtend && isExtend)
+      ? undefined
+      : (input.aspectRatio ?? def?.aspectRatio);
   const aspectRatio = ratioIn !== undefined ? media.normalizeAspectRatio(ratioIn) : undefined;
-  const resIn = grokEditCapable && isEdit ? undefined : (input.resolution ?? def?.resolution);
+  const resIn =
+    capabilities.omitResolutionOnEdit && isEdit ? undefined : (input.resolution ?? def?.resolution);
   let resolution = resIn !== undefined ? media.normalizeResolution(resIn, aspectRatio) : undefined;
   const fps = input.fps ?? def?.fps;
   if (fps !== undefined) sh.pos(fps, "video fps");
@@ -239,7 +248,7 @@ export async function submitToolVideoJob(
       allowed,
       mode: "video",
       urlMode: "forward",
-      preferUrl: (isGateway && isAsync) || (slot === "video" && grokEditCapable),
+      preferUrl: (isGateway && isAsync) || (slot === "video" && capabilities.usesXaiVideoUrlOption),
       slot,
       defaultUrlType,
       maxSandboxBytes: maxIn,
@@ -270,7 +279,7 @@ export async function submitToolVideoJob(
         ? await sh.signSessionKey(storage, resolved.fromStorageKey, signal)
         : null) ?? (await stage(entry));
 
-    if (slot === "video" && grokEditCapable) {
+    if (slot === "video" && capabilities.usesXaiVideoUrlOption) {
       const url = await promoteToUrl();
       if (!url) {
         throw new Error(
@@ -315,12 +324,13 @@ export async function submitToolVideoJob(
       }
     }
     if (input.end) frames.push(await load(input.end, "end", ["image"], "last_frame"));
-    const references: ResolvedMedia[] = videoEntry && !grokEditCapable ? [videoEntry] : [];
+    const references: ResolvedMedia[] =
+      videoEntry && !capabilities.usesXaiVideoUrlOption ? [videoEntry] : [];
     for (let i = 0; i < (input.references?.length ?? 0); i += 1) {
       references.push(await load(input.references![i], `ref-${i}`, ["image", "video", "audio"]));
     }
 
-    const grokUrl = videoEntry && grokEditCapable ? videoEntry.url : undefined;
+    const grokUrl = videoEntry && capabilities.usesXaiVideoUrlOption ? videoEntry.url : undefined;
     const xai = grokUrl
       ? {
           ...config.providerOptions?.xai,
@@ -651,9 +661,7 @@ async function finalizeVideos(
   }
 
   const trimmedPrompt = input.prompt.trim();
-  const sourceId = input.video
-    ? MANIFEST_ID_RE.exec(input.video.trim())?.[0].toLowerCase()
-    : undefined;
+  const sourceId = input.video ? normalizeSessionManifestId(input.video) : undefined;
   const manifestInputs: SessionMediaAssetInput[] = videos.map(
     ({ storagePath: _sp, lastFrameUrl: _lf, ...v }) => ({
       ...v,
