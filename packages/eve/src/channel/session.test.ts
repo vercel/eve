@@ -414,4 +414,104 @@ describe("createSession stream cursor advancement", () => {
       signal: undefined,
     });
   });
+
+  it("shares observed stream cursors across stateless attachSession handles on the same runtime", async () => {
+    const runtime = createRuntime();
+    let lastDeliveryId = "";
+    let line = 4;
+    vi.mocked(runtime.dispatchSession).mockImplementation(async ({ command, sessionId }) => {
+      if (command.kind === "send" && command.delivery !== undefined) {
+        lastDeliveryId = command.delivery.deliveryId;
+      }
+      return { sessionId, status: "accepted" } as never;
+    });
+    vi.mocked(runtime.getEventStream).mockImplementation(async () => {
+      const id = lastDeliveryId;
+      const startLine = line;
+      line += 2;
+      return ReadableStream.from([
+        {
+          data: { deliveryId: id },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: startLine },
+          },
+          type: "delivery.admitted",
+        },
+        {
+          data: { deliveryId: id, outcome: "handled" },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: startLine + 1 },
+          },
+          type: "delivery.settled",
+        },
+      ]) as ReadableStream<never>;
+    });
+
+    const attach = createAttachSessionFn(runtime);
+    await (await attach("sess_stateless").send("first", { auth: null })).result();
+    await (await attach("sess_stateless").send("second", { auth: null })).result();
+
+    expect(runtime.getStreamTailIndex).not.toHaveBeenCalled();
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(1, "sess_stateless", {
+      signal: undefined,
+    });
+    expect(runtime.getEventStream).toHaveBeenNthCalledWith(2, "sess_stateless", {
+      signal: undefined,
+      startIndex: 6,
+    });
+  });
+
+  it("primes the shared cursor from getStreamTailIndex without probing before dispatch", async () => {
+    const runtime = createRuntime();
+    let lastDeliveryId = "";
+    vi.mocked(runtime.getStreamTailIndex).mockResolvedValue(41);
+    vi.mocked(runtime.dispatchSession).mockImplementation(async ({ command, sessionId }) => {
+      if (command.kind === "send" && command.delivery !== undefined) {
+        lastDeliveryId = command.delivery.deliveryId;
+      }
+      return { sessionId, status: "accepted" } as never;
+    });
+    vi.mocked(runtime.getEventStream).mockImplementation(async () => {
+      const id = lastDeliveryId;
+      return ReadableStream.from([
+        {
+          data: { deliveryId: id },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: 42 },
+          },
+          type: "delivery.admitted",
+        },
+        {
+          data: { deliveryId: id, outcome: "handled" },
+          meta: {
+            at: "2026-01-01T00:00:00.000Z",
+            endOfLine: true,
+            position: { index: 0, line: 43 },
+          },
+          type: "delivery.settled",
+        },
+      ]) as ReadableStream<never>;
+    });
+
+    await createSession("sess_cold", runtime).send("cold follow-up", { auth: null });
+    expect(runtime.getStreamTailIndex).not.toHaveBeenCalled();
+
+    await createSession("sess_primed", runtime).getStreamTailIndex();
+    const delivery = await createSession("sess_primed", runtime).send("after tail read", {
+      auth: null,
+    });
+    await delivery.result();
+
+    expect(runtime.getStreamTailIndex).toHaveBeenCalledTimes(1);
+    expect(runtime.getEventStream).toHaveBeenCalledWith("sess_primed", {
+      signal: undefined,
+      startIndex: 42,
+    });
+  });
 });

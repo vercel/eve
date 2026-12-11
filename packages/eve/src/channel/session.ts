@@ -3,6 +3,11 @@ import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import type { SessionReader } from "#shared/session.js";
 import type { Delivery } from "#shared/delivery.js";
 import { commandDelivery } from "#channel/delivery.js";
+import {
+  advanceObservedStreamIndex,
+  observedStreamIndex,
+  observeStreamEvent,
+} from "#channel/stream-cursor.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
 import {
@@ -10,7 +15,6 @@ import {
   type EmitDataOptions,
 } from "#protocol/session-events/families/data.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { isProgressType } from "#protocol/session-events/catalog.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { ContextAccessor } from "#context/key.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
@@ -173,11 +177,8 @@ export function createSession(
     readonly turnPolicy?: TurnPolicy;
   } = {},
 ): InternalSession {
-  let observedStreamIndex = 0;
   const observeEvent = (event: SessionStreamEvent): void => {
-    if (event.meta?.endOfLine !== true || isProgressType(event.type)) return;
-    const nextIndex = event.meta.position.line + 1;
-    if (nextIndex > observedStreamIndex) observedStreamIndex = nextIndex;
+    observeStreamEvent(runtime, id, event);
   };
   const deliveryOptions = (
     canSkipPrefix: boolean,
@@ -186,11 +187,14 @@ export function createSession(
     readonly follow?: boolean;
     readonly onEvent: (event: SessionStreamEvent) => void;
     readonly startIndex?: number;
-  } => ({
-    ...extra,
-    onEvent: observeEvent,
-    ...(canSkipPrefix && observedStreamIndex > 0 && { startIndex: observedStreamIndex }),
-  });
+  } => {
+    const cached = canSkipPrefix ? observedStreamIndex(runtime, id) : 0;
+    return {
+      ...extra,
+      onEvent: observeEvent,
+      ...(cached > 0 && { startIndex: cached }),
+    };
+  };
 
   return {
     id,
@@ -342,10 +346,20 @@ export function createSession(
       return runtime.getLineStream(id, options);
     },
     async getStreamTailIndex() {
-      return runtime.getStreamTailIndex(id);
+      const tailIndex = await runtime.getStreamTailIndex(id);
+      if (typeof tailIndex === "number" && tailIndex >= 0) {
+        advanceObservedStreamIndex(runtime, id, tailIndex + 1);
+      }
+      return tailIndex;
     },
     ...(runtime.getStreamTailInfo !== undefined && {
-      getStreamTailInfo: () => runtime.getStreamTailInfo!(id),
+      getStreamTailInfo: async () => {
+        const info = await runtime.getStreamTailInfo!(id);
+        if (typeof info.tailIndex === "number" && info.tailIndex >= 0) {
+          advanceObservedStreamIndex(runtime, id, info.tailIndex + 1);
+        }
+        return info;
+      },
     }),
     async getStreamVersion() {
       return await runtime.getStreamVersion?.(id);
