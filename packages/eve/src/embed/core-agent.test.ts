@@ -26,6 +26,7 @@ async function runCoreTurn(core: ReturnType<typeof createCoreAgent>, message: st
   } as never);
   ctx.set(SessionAgentKey, core.agent);
   const step = createKernel({
+    ctx,
     handleEvent: async (publication) => {
       events.push(...eventsOf(publication));
       foldPublication(ctx, publication);

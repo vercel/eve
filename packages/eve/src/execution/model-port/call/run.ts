@@ -6,6 +6,7 @@ import {
   type TypedToolCall,
 } from "ai";
 
+import type { ContextAccessor } from "#context/key.js";
 import { AgentSessionRuntimeOverridesKey, AuthKey, HistoryStateKey } from "#context/keys.js";
 import { harnessContext, partsOf, sectionsOf } from "#definitions/harness/context.js";
 import {
@@ -203,8 +204,9 @@ export async function materializeAttempt(
   override: HarnessCallRequest,
   messages: readonly ModelMessage[],
   profile: ModelProfile,
+  ctx: ContextAccessor,
 ) {
-  let hydrated = await coreAttachments().hydrateSandboxAttachments(messages);
+  let hydrated = await coreAttachments().hydrateSandboxAttachments(messages, ctx);
   if (override.strippedImages) hydrated = stripInlineImages(hydrated);
   if (profile.filesOutsideToolResults) {
     hydrated = coreAttachments().moveToolResultFilesToUserMessages(hydrated);
@@ -604,7 +606,7 @@ export async function runModelStep(
       preparedTokens - (estimateTokens(request.history) - estimateTokens(prompt.messages)),
     );
     generation.begin();
-    const framed = await materializeAttempt(override, messages, profile);
+    const framed = await materializeAttempt(override, messages, profile, runtime.ctx);
     let instructions = turnInstructions(framed.extraSystemNote);
     let callMessages = framed.messages;
     let effectiveTools = tools;
@@ -816,7 +818,11 @@ export async function runModelStep(
                   () => false,
                 );
               },
+              beforeToolStart: async () => {
+                await runtime.config.checkpoint?.(store.session());
+              },
               continuations: runtime.config.continuations,
+              ctx: runtime.ctx,
               event: { sequence, stepIndex, turnId },
               excludedCallIds: new Set([
                 ...invalidInputToolCallIds,

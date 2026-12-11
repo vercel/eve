@@ -3072,6 +3072,76 @@ Keep the API key in a server-side environment variable. eve sends it directly to
     configureNote:
       "An API key enables Firecrawl's full tool surface, subject to the plan and team policy. Keep approval enabled, or use tool filters and approval rules that prevent unattended cost-sensitive or persistent actions.",
   },
+  fireflies: {
+    logo: "fireflies",
+    docsHref: "https://docs.fireflies.ai/mcp-tools/overview",
+    keywords: [
+      "mcp",
+      "meetings",
+      "transcripts",
+      "notes",
+      "action items",
+      "calls",
+      "recordings",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { uid: "fireflies/fireflies", service: "fireflies", name: "fireflies" } },
+    quickStart: `Create \`agent/connections/fireflies.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/fireflies.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "fireflies_fetch",
+  "fireflies_get_active_meetings",
+  "fireflies_get_analytics",
+  "fireflies_get_channel",
+  "fireflies_get_rule_executions",
+  "fireflies_get_soundbites",
+  "fireflies_get_summary",
+  "fireflies_get_transcript",
+  "fireflies_get_transcript_parts",
+  "fireflies_get_transcripts",
+  "fireflies_get_user",
+  "fireflies_get_user_contacts",
+  "fireflies_get_usergroups",
+  "fireflies_list_channels",
+  "fireflies_open_app",
+  "fireflies_search",
+  "fireflies_show_meeting",
+  "fred_session_attachments",
+  "fred_session_events",
+  "fred_session_gather",
+  "fred_session_search",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://api.fireflies.ai/mcp",
+  description:
+    "Fireflies: search meetings and read transcripts, summaries, action items, soundbites, and meeting analytics.",
+  auth: connect("fireflies"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Meeting searches, transcripts, summaries, analytics, and Fred session reads run without an approval prompt. Sharing meetings, changing titles, privacy, or channels, creating soundbites, uploading or importing recordings, starting or messaging Fred sessions, and any tool Fireflies adds later require user approval.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create fireflies --name fireflies --connection-method mcp
+vercel env pull
+\`\`\`
+
+Each user signs in to their own Fireflies account, and write tools act as that user. The Fred session tools appear only when the user keeps the Fred permissions on the Fireflies consent screen, and Fred calls count against Fred usage limits. Available tools vary by Fireflies plan and feature rollout. See the [Fireflies MCP tools reference](https://docs.fireflies.ai/mcp-tools/overview) and [Connections docs](/docs/connections).`,
+  },
   "hugging-face": {
     logo: "hugging-face",
     docsHref: "/docs/connections/mcp",

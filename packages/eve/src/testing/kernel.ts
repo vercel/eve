@@ -17,8 +17,9 @@ import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import { defineHarness } from "#shared/harness-definition.js";
 
-export interface TestKernelConfig extends KernelConfig {
+export interface TestKernelConfig extends Omit<KernelConfig, "ctx"> {
   readonly compactOnly?: boolean;
+  readonly ctx?: KernelConfig["ctx"];
   readonly agent: {
     readonly compactionStrategy?: CompactionStrategy;
     readonly instructions?: string;
@@ -26,27 +27,27 @@ export interface TestKernelConfig extends KernelConfig {
   } & AgentSettings;
 }
 
-export function createTestKernel({ agent, compactOnly, ...config }: TestKernelConfig): StepFn {
-  const effectiveConfig: KernelConfig = {
+export function createTestKernel({ agent, compactOnly, ctx, ...config }: TestKernelConfig): StepFn {
+  const base: Omit<KernelConfig, "ctx"> = {
     continuations: defaultContinuationDrivers(),
     ...(compactOnly === true && { control: compactHistory }),
     ...config,
   };
-  const step = createKernel(effectiveConfig);
   const run: StepFn = async (session, input) => {
-    const ctx = contextStorage.getStore();
-    if (ctx !== undefined) {
-      if (!ctx.has(SessionAgentKey)) ctx.set(SessionAgentKey, testAgent(agent));
-      if (!ctx.has(ConnectionRegistryKey)) {
-        ctx.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
+    const ambient = ctx ?? contextStorage.getStore();
+    if (ambient !== undefined) {
+      if (!ambient.has(SessionAgentKey)) ambient.set(SessionAgentKey, testAgent(agent));
+      if (!ambient.has(ConnectionRegistryKey)) {
+        ambient.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
       }
-      return await step(session, input);
+      return await createKernel({ ...base, ctx: ambient })(session, input);
     }
     const own = new ContextContainer();
     own.set(SessionAgentKey, testAgent(agent));
     own.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
     const folding = createKernel({
-      ...effectiveConfig,
+      ...base,
+      ctx: own,
       handleEvent: async (publication, messages) => {
         foldPublication(own, publication);
         await config.handleEvent?.(publication, messages);

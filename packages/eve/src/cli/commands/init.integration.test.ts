@@ -269,8 +269,22 @@ describe("runInitCommand", () => {
         name: "init-agent",
         sandbox: JustBashSandbox.environment(),
       });
+      const stop = new AbortController();
+      const stopped = Promise.withResolvers<NodeJS.Signals | undefined>();
+      const lifecycle = {
+        signal: stop.signal,
+        stopped: stopped.promise,
+        requestStop: () => {
+          stop.abort();
+          stopped.resolve(undefined);
+        },
+        dispose: () => {
+          stop.abort();
+          stopped.resolve(undefined);
+        },
+      };
       const handle = vi.fn(async () => {
-        if (!connected) {
+        if (!connected && !stop.signal.aborted) {
           const provider = await renderer.setupFlow.readSelect({
             kind: "single",
             message: "Connect a model",
@@ -283,6 +297,7 @@ describe("runInitCommand", () => {
       const readInput = vi.spyOn(renderer, "readInput");
       deps.spawnPackageManager.mockImplementation(async (_manager, projectPath, args) => {
         expect(args).toContain("--onboard");
+        if (stop.signal.aborted) return packageProcessResult();
         const progress = startCliLiveRow(output, { output: screen, elapsed: true });
         const report = createDevBootProgressReporter(progress);
         report({ type: "phase-started", phase: "compiling internal artifacts" });
@@ -297,6 +312,7 @@ describe("runInitCommand", () => {
           onBootProgress: report,
           detectProjectIdentity: async () => undefined,
           getVercelAuthStatus: async () => "authenticated",
+          lifecycle,
           promptCommandHandler: { handle },
         });
         await runner.run();
@@ -307,18 +323,18 @@ describe("runInitCommand", () => {
       void run.catch(() => {});
       try {
         if (!connected) {
-          await screen.waitForText("Connect a model");
+          await screen.waitForText("Connect a model", 10_000);
           expect(screen.snapshot()).not.toContain("Starting your agent");
           input.enter();
         }
-        await vi.waitFor(() => expect(readInput).toHaveBeenCalled());
+        await vi.waitFor(() => expect(readInput).toHaveBeenCalled(), { timeout: 10_000 });
         expect(screen.snapshot()).not.toContain("/login");
         expect(screen.rawOutput()).not.toContain("Using existing connection.");
         expect(screen.rawOutput()).not.toContain("Model connected.");
         input.type("Hello, I'm Alice.");
         input.enter();
-        await screen.waitForText("Hello Alice, your agent is ready.");
-        await screen.waitForIdlePrompt();
+        await screen.waitForText("Hello Alice, your agent is ready.", 10_000);
+        await screen.waitForIdlePrompt(10_000);
         expect(output.messages.join("\n")).not.toContain("☰eve");
         expect(stripAnsi(screen.rawOutput())).toContain("☰eve v");
         input.type("/exit");
@@ -331,6 +347,7 @@ describe("runInitCommand", () => {
         expect(screen.rawOutput()).not.toContain("\u001B[3J");
         expect(output.messages.join("\n")).not.toContain("$ eve dev");
       } finally {
+        lifecycle.requestStop();
         renderer.requestInterrupt();
         await run.catch(() => {});
       }
@@ -1613,8 +1630,12 @@ describe("runInitCommand", () => {
     const output = logger();
     const deps = dependencies();
     const gitSetup = Promise.withResolvers<void>();
+    const waitingForGit = Promise.withResolvers<void>();
     const commit = vi.fn<GitInitialization["commit"]>(async () => ({ kind: "initialized" }));
-    const settled = vi.fn<GitInitialization["settled"]>(() => gitSetup.promise);
+    const settled = vi.fn<GitInitialization["settled"]>(() => {
+      waitingForGit.resolve();
+      return gitSetup.promise;
+    });
     deps.startGitInitialization.mockImplementation(() => ({ commit, settled }));
     deps.runPackageManagerInstall.mockImplementation(async (_kind, _projectPath, options) => {
       options?.onOutput?.({ stream: "stdout", text: "Packages: +12" });
@@ -1624,11 +1645,15 @@ describe("runInitCommand", () => {
 
     const run = runInitCommand(output, parentDirectory, "my-agent", {}, deps);
     const failed = expect(run).rejects.toThrow("Failed to install dependencies");
-    await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await expect(pathExists(projectPath)).resolves.toBe(true);
-    gitSetup.resolve();
-    await failed;
+    try {
+      await Promise.race([waitingForGit.promise, run.catch(() => {})]);
+      expect(settled).toHaveBeenCalledOnce();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await expect(pathExists(projectPath)).resolves.toBe(true);
+    } finally {
+      gitSetup.resolve();
+      await failed;
+    }
 
     await expect(pathExists(projectPath)).resolves.toBe(false);
     expect(commit).not.toHaveBeenCalled();
@@ -1846,16 +1871,26 @@ describe("runInitCommand", () => {
       settled: async () => undefined,
     }));
     const finished = Promise.withResolvers<{ cancelled: boolean }>();
+    const installStarted = Promise.withResolvers<void>();
+    deps.runPackageManagerInstall.mockImplementation(async () => {
+      installStarted.resolve();
+      return packageInstallResult();
+    });
     deps.startInitOnboarding.mockResolvedValue({
       ...fakeOnboarding(),
       finished: finished.promise,
     });
 
     const run = runInitCommand(logger(), parentDirectory, "my-agent", {}, deps);
-    await vi.waitFor(() => expect(deps.runPackageManagerInstall).toHaveBeenCalled());
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(commit).not.toHaveBeenCalled();
-    finished.resolve({ cancelled: false });
+    try {
+      await Promise.race([installStarted.promise, run]);
+      expect(deps.runPackageManagerInstall).toHaveBeenCalled();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(commit).not.toHaveBeenCalled();
+    } finally {
+      finished.resolve({ cancelled: false });
+      await run.catch(() => {});
+    }
     await run;
 
     expect(commit).toHaveBeenCalledOnce();

@@ -72,6 +72,7 @@ const CONNECT_METHODS: Readonly<Record<string, "mcp" | "oauth">> = {
   agentcard: "mcp",
   attio: "mcp",
   exa: "mcp",
+  fireflies: "mcp",
   inkbox: "mcp",
   resend: "mcp",
   sanity: "mcp",

@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
-import { createCoreSubagentDriver } from "#embed/core-subagents.js";
+import {
+  CORE_SUBAGENT_CONTINUATION_KIND,
+  createCoreSubagentDriver,
+} from "#embed/core-subagents.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
@@ -1022,7 +1025,7 @@ describe("durable core subagents", () => {
     expect(await session.scanDueAlarms(1_000_000)).toEqual([]);
   });
 
-  it("throws when starting a core subagent without a parent sessionId", () => {
+  it("starts a core subagent continuation from the call input without an ambient session", () => {
     const driver = createCoreSubagentDriver(
       {
         worker: {
@@ -1034,7 +1037,7 @@ describe("durable core subagents", () => {
       { storage: memory() },
     );
 
-    expect(() =>
+    expect(
       driver.start!({
         callId: "call-no-parent",
         definition: undefined,
@@ -1042,7 +1045,13 @@ describe("durable core subagents", () => {
         input: { prompt: "hi", target: "worker" },
         toolName: "agent",
       }),
-    ).toThrow("without a parent sessionId");
+    ).toEqual({
+      callId: "call-no-parent",
+      kind: CORE_SUBAGENT_CONTINUATION_KIND,
+      onSteer: "cancel",
+      state: { prompt: "hi", target: "worker", turnId: "turn_0" },
+      version: 1,
+    });
   });
 
   it("hides availableInSubagents: false tools (direct and deferred) inside child subagents", async () => {

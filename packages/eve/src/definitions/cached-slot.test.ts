@@ -236,6 +236,7 @@ describe("evaluateValues", () => {
     await contextStorage.run(ctx, () => restoreDefinitions(ctx));
     const rebuilt = (await dynamicTools(ctx))[0]!;
     const result = await runApprovedCalls({
+      ctx,
       abortSignal: undefined,
       approvals: [
         { call: { callId: "call-1", input: {}, toolName: "count", version: offered.version } },

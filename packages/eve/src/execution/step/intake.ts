@@ -1,4 +1,4 @@
-import { loadContext } from "#context/container.js";
+import type { AlsContext } from "#context/container.js";
 import { coreAttachments } from "#context/core-host.js";
 import { UploadPolicyKey } from "#context/keys.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
@@ -77,10 +77,11 @@ export async function settleRuntimeWork(
       view.projection.view.calls[result.callId]?.taskId !== undefined ? [result.callId] : [],
     ),
   ]);
-  const results = await runtimeResultCalls(ready, catalog, rawResultCalls);
-  const staged = await coreAttachments().stageToolResultMedia([
-    { role: "tool", content: results.map(({ part }) => part) },
-  ]);
+  const results = await runtimeResultCalls(ready, catalog, runtime.ctx, rawResultCalls);
+  const staged = await coreAttachments().stageToolResultMedia(
+    [{ role: "tool", content: results.map(({ part }) => part) }],
+    runtime.ctx,
+  );
   const parts = staged.flatMap((message) =>
     message.role === "tool" ? message.content.filter((part) => part.type === "tool-result") : [],
   );
@@ -144,10 +145,10 @@ export interface TurnInput {
 export async function prepareTurnInput(
   store: Pick<SessionStore, "position" | "session" | "view">,
   input: HarnessStepInput | undefined,
-  options: { readonly consumedMessage: boolean },
+  options: { readonly consumedMessage: boolean; readonly ctx: AlsContext },
 ): Promise<TurnInput> {
   if (input?.uploadPolicy !== undefined) {
-    loadContext().setVirtualContext(UploadPolicyKey, input.uploadPolicy);
+    options.ctx.setVirtualContext(UploadPolicyKey, input.uploadPolicy);
   }
   const turnId = activeTurnId(store.position());
   const session = store.session();
@@ -159,6 +160,7 @@ export async function prepareTurnInput(
     ) ?? [];
   const imported = await coreAttachments().stageHistoryAttachments(
     createImportedHistoryMessages(input?.history ?? [], session.history),
+    options.ctx,
   );
   const messages: HarnessModelMessage[] = [
     ...imported,
@@ -170,7 +172,7 @@ export async function prepareTurnInput(
   const content = normalizeMessage(input?.message);
   const staged =
     content !== undefined && !options.consumedMessage
-      ? await coreAttachments().stageAttachmentsToSandbox(userContentOf(content))
+      ? await coreAttachments().stageAttachmentsToSandbox(userContentOf(content), options.ctx)
       : undefined;
   const hasUserMessage = staged !== undefined && kind === undefined;
   if (hasUserMessage && followsToolResults(imported)) {

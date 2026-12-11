@@ -6,6 +6,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
+import { ContextContainer } from "#context/container.js";
 import { NOOP_ATTACHMENTS } from "#context/core-host.js";
 import { createRuntimeAttachmentStager } from "#hosts/runtime/attachments.js";
 import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
@@ -153,19 +154,22 @@ describe("embedded runtime security and correctness hardening", () => {
       expect(httpCross.status, label).toBe(404);
 
       const stager = createRuntimeAttachmentStager(NOOP_ATTACHMENTS, () => backend.blobs);
-      const [staged] = await stager.hydrateSandboxAttachments([
-        {
-          content: [
-            {
-              data: `eve-blob://attachment/session-victim/${record.blobId}?bytes=${record.bytes}&sha256=${record.sha256}`,
-              filename: "secret.txt",
-              mediaType: "text/plain",
-              type: "file",
-            },
-          ],
-          role: "user",
-        },
-      ]);
+      const [staged] = await stager.hydrateSandboxAttachments(
+        [
+          {
+            content: [
+              {
+                data: `eve-blob://attachment/session-victim/${record.blobId}?bytes=${record.bytes}&sha256=${record.sha256}`,
+                filename: "secret.txt",
+                mediaType: "text/plain",
+                type: "file",
+              },
+            ],
+            role: "user",
+          },
+        ],
+        new ContextContainer(),
+      );
       expect(JSON.stringify(staged)).toContain("not accessible");
       expect(JSON.stringify(staged)).not.toContain(`victim-secret-${label}`);
       await rt.close();

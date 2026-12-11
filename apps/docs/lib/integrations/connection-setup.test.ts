@@ -10,10 +10,11 @@ import {
 import { getIntegration } from "./data";
 import { integrationMarkdown } from "./discovery";
 import attioConnection from "../../registry/connections/attio";
+import firefliesConnection from "../../registry/connections/fireflies";
 import inkboxConnection from "../../registry/connections/inkbox";
 import jiraConnection from "../../registry/connections/jira";
-import sentConnection from "../../registry/connections/sent";
 import resendConnection from "../../registry/connections/resend";
+import sentConnection from "../../registry/connections/sent";
 import tinyfish from "../../registry/connections/tinyfish";
 
 // Connect's runtime pulls in channel auth; these tests exercise only the authored approval policy.
@@ -292,6 +293,49 @@ describe("Sent connection setup", () => {
     }
 
     expect(integrationMarkdown(integration)).toContain(quickStart);
+  });
+});
+
+describe("Fireflies connection setup", () => {
+  it("pins the MCP Connect method, matches the installed file, and gates meeting changes and Fred writes", () => {
+    const integration = getIntegration("fireflies")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/fireflies.ts", import.meta.url),
+      "utf8",
+    );
+    const policy = firefliesConnection.approval;
+
+    expect(markdown).toContain("eve add connection/fireflies");
+    expect(markdown).toContain(
+      "vercel connect create fireflies --name fireflies --connection-method mcp",
+    );
+    expect(markdown).toContain(source.trim());
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function") throw new Error("Fireflies must define an approval policy.");
+    const approvalFor = (toolName: string) => policy({ toolName } as Parameters<typeof policy>[0]);
+
+    for (const toolName of [
+      "fireflies_get_transcripts",
+      "fireflies_get_transcript",
+      "fireflies_get_summary",
+      "fred_session_gather",
+      "fireflies__fireflies_search",
+    ]) {
+      expect(approvalFor(toolName)).toBe("not-applicable");
+    }
+    for (const toolName of [
+      "fireflies_share_meeting",
+      "fireflies_update_meeting_privacy",
+      "fireflies_create_soundbite",
+      "fireflies_create_upload_url",
+      "fred_session_create",
+      "fred_session_interact",
+      "fireflies__future_tool",
+    ]) {
+      expect(approvalFor(toolName)).toBe("user-approval");
+    }
   });
 });
 

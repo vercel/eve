@@ -124,7 +124,7 @@ export class ClientSession implements SessionHandle {
     const receipt = { deliveryId, startedAt, notReadyMs: 0, acceptedAt };
 
     return {
-      delivery: session.#messageResponse<TOutput>(response, input, 0, deliveryId, receipt, early),
+      delivery: session.#messageResponse<TOutput>(input, 0, deliveryId, receipt, early),
       session,
     };
   }
@@ -254,7 +254,6 @@ export class ClientSession implements SessionHandle {
     }
     early.releaseAfter(SEND_STREAM_HOLD_MS);
     return this.#messageResponse<TOutput>(
-      response,
       input,
       initialStreamIndex,
       deliveryId,
@@ -359,14 +358,12 @@ export class ClientSession implements SessionHandle {
   }
 
   #messageResponse<TOutput>(
-    response: Response,
     input: SendTurnPayload,
     initialStreamIndex: number,
     deliveryId: string | undefined,
     receipt: ClientSendReceipt,
     early: EarlyStream,
   ): Delivery<TOutput> {
-    if (!isNdjsonStreamResponse(response)) response.body?.cancel().catch(() => {});
     if (deliveryId === undefined) throw new Error("Message route did not return a delivery id.");
     return new StreamDelivery<TOutput>({
       createStream: (read) =>

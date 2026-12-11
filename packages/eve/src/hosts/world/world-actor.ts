@@ -200,6 +200,7 @@ interface Drive {
   readonly cutoffAt?: number;
   readonly cutoffSignal?: AbortSignal;
   readonly inDelivery?: boolean;
+  readonly priority?: "foreground" | "background";
 }
 
 interface DriveRun extends ActorDriveState<WorldSessionRecord, WorldDeliverResult, LocalSession> {
@@ -1131,6 +1132,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       maxSteps: maxStepsPerSlice,
       now,
       onEvent: stream.onEvent(() => sliceOpen),
+      priority: run.drive.priority,
       resolveModel: config.resolveModel,
       serializedContext,
       session,
@@ -1551,6 +1553,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       const result = await driveClaimed(sessionId, claim, local, {
         ...driveOptions(limits, meta?.invocationStartedAt ?? ts),
         inDelivery: true,
+        priority: "background",
       });
       if (result.handover === true) return { timeoutSeconds: 0 };
       return result.wakeAt !== undefined && result.status === "parked"
@@ -1813,7 +1816,10 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         const startedAt = now();
         const claim = await acquireOrEnqueue(sessionId);
         if (claim?.acquired !== true) return undefined;
-        return await driveInRequest(sessionId, claim, local, driveOptions(options, startedAt));
+        return await driveInRequest(sessionId, claim, local, {
+          ...driveOptions(options, startedAt),
+          priority: "background",
+        });
       }),
   };
   return self;

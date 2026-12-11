@@ -1,7 +1,7 @@
 import type { FilePart, ModelMessage, UserContent } from "ai";
 
-import { contextStorage } from "#context/container.js";
 import type { AttachmentStager } from "#context/core-host.js";
+import type { ContextAccessor } from "#context/key.js";
 import { SandboxKey, SessionIdKey } from "#context/keys.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { BlobRef, PlatformBlobStore } from "#hosts/storage/blobs.js";
@@ -697,11 +697,13 @@ export function createRuntimeAttachmentStager(
   getBlobs: () => RuntimeBlobBackend | undefined,
   spillThresholdBytes = DEFAULT_ATTACHMENT_SPILL_BYTES,
 ): AttachmentStager {
-  const stageUserContent = async (message: string | UserContent): Promise<string | UserContent> => {
+  const stageUserContent = async (
+    message: string | UserContent,
+    ctx: ContextAccessor,
+  ): Promise<string | UserContent> => {
     if (!Array.isArray(message)) return message;
-    const ctx = contextStorage.getStore();
-    const sessionId = ctx?.get(SessionIdKey);
-    const hasSandbox = ctx?.get(SandboxKey) !== undefined;
+    const sessionId = ctx.get(SessionIdKey);
+    const hasSandbox = ctx.get(SandboxKey) !== undefined;
     const blobs = getBlobs();
 
     if (hasSandbox) {
@@ -709,7 +711,7 @@ export function createRuntimeAttachmentStager(
         blobs !== undefined && hasBlobParts(message)
           ? await rehydrateBlobParts(message, blobs, sessionId)
           : message;
-      return await base.stageAttachmentsToSandbox(prepared);
+      return await base.stageAttachmentsToSandbox(prepared, ctx);
     }
 
     if (blobs !== undefined && sessionId !== undefined) {
@@ -725,11 +727,14 @@ export function createRuntimeAttachmentStager(
     ...(base.forwardSessionFastPaths !== undefined && {
       forwardSessionFastPaths: base.forwardSessionFastPaths,
     }),
-    async hydrateSandboxAttachments(messages: readonly ModelMessage[]): Promise<ModelMessage[]> {
+    async hydrateSandboxAttachments(
+      messages: readonly ModelMessage[],
+      ctx: ContextAccessor,
+    ): Promise<ModelMessage[]> {
       const blobs = getBlobs();
       let preHydrated: readonly ModelMessage[] = messages;
       if (blobs !== undefined) {
-        const activeSessionId = contextStorage.getStore()?.get(SessionIdKey);
+        const activeSessionId = ctx.get(SessionIdKey);
         let changed = false;
         const next = await Promise.all(
           messages.map(async (message): Promise<ModelMessage> => {
@@ -742,22 +747,23 @@ export function createRuntimeAttachmentStager(
         );
         if (changed) preHydrated = next;
       }
-      return await base.hydrateSandboxAttachments(preHydrated);
+      return await base.hydrateSandboxAttachments(preHydrated, ctx);
     },
     moveToolResultFilesToUserMessages: (messages) =>
       base.moveToolResultFilesToUserMessages(messages),
     stageAttachmentsToSandbox: stageUserContent,
     async stageHistoryAttachments(
       messages: readonly HarnessModelMessage[],
+      ctx: ContextAccessor,
     ): Promise<HarnessModelMessage[]> {
       return await Promise.all(
         messages.map(async (message) =>
           message.role === "user" && Array.isArray(message.content)
-            ? { ...message, content: await stageUserContent(message.content) }
+            ? { ...message, content: await stageUserContent(message.content, ctx) }
             : message,
         ),
       );
     },
-    stageToolResultMedia: (messages) => base.stageToolResultMedia(messages),
+    stageToolResultMedia: (messages, ctx) => base.stageToolResultMedia(messages, ctx),
   };
 }

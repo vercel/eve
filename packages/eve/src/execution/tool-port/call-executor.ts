@@ -47,6 +47,7 @@ import {
   throwIfSessionStreamDead,
 } from "#harness/session-stream-write-error.js";
 import {
+  type AlsContext,
   contextScopeValue,
   hasNativeAsyncContext,
   withContextScopeValue,
@@ -61,11 +62,9 @@ import { isAsyncIterable } from "#shared/async-iterable.js";
 import { toError } from "#shared/errors.js";
 import { toModelSchema } from "#tools/schema.js";
 import {
-  canPromoteToTask,
   cancelPromotedTasks,
   isTaskPromotion,
   readTaskPromotionCancel,
-  withTaskPromotionAllowed,
   type PromotedTaskCall,
 } from "#tools/task-handoff.js";
 import { projectToolLabel } from "#execution/tool-port/action-presentation.js";
@@ -92,15 +91,6 @@ export function withToolStartCheckpoint<T>(checkpoint: () => Promise<void>, run:
 
 export function runningStepCheckpoint(): (() => Promise<void>) | undefined {
   return contextScopeValue<() => Promise<void>>(TOOL_START_CHECKPOINT);
-}
-
-async function checkpointToolStart(): Promise<void> {
-  const checkpoint = contextScopeValue<() => Promise<void>>(TOOL_START_CHECKPOINT);
-  try {
-    await checkpoint?.();
-  } catch (error) {
-    throw new SessionStreamWriteError(error);
-  }
 }
 
 export interface ToolSignIn {
@@ -155,8 +145,11 @@ export async function executeToolCall(
   },
   input: {
     readonly abortSignal: AbortSignal | undefined;
+    readonly allowTaskPromotion?: boolean;
     readonly approvalMemory?: ApprovalMemory;
+    readonly beforeToolStart?: () => Promise<void>;
     readonly continuations?: readonly ContinuationDriver[];
+    readonly ctx: AlsContext;
     readonly definition: HarnessToolDefinition | undefined;
     readonly event?: StepCoordinates;
     readonly excludedTools?: readonly string[];
@@ -284,13 +277,19 @@ export async function executeToolCall(
     input.beforeExecute?.();
     started = true;
     await input.publish(startCall(clearance));
-    await checkpointToolStart();
+    try {
+      await input.beforeToolStart?.();
+    } catch (error) {
+      throw new SessionStreamWriteError(error);
+    }
     throwIfTurnAborted(input.abortSignal);
     await telemetry.started();
     let executionMs = 0;
     const executeOptions = {
       ...(input.responder !== undefined && { approval: { responder: input.responder } }),
       abortSignal: input.abortSignal,
+      allowTaskPromotion: input.allowTaskPromotion === true,
+      ctx: input.ctx,
       messages: [...input.messages],
       toolCallId: callId,
     };
@@ -359,7 +358,7 @@ export async function executeToolCall(
     }
     if (!failed && isTaskPromotion(output)) {
       const onCancel = readTaskPromotionCancel(output);
-      if (!canPromoteToTask()) {
+      if (input.allowTaskPromotion !== true) {
         await Promise.resolve(onCancel?.()).catch(() => {});
         throw new Error(
           `Tool "${toolName}" attempted to promote call "${callId}" to a task outside a promotable turn step.`,
@@ -395,7 +394,7 @@ export async function executeToolCall(
     } as TypedToolResult<ToolSet>);
     const modelOutput = failed
       ? { type: "error-text" as const, value: failure }
-      : await toolCallModelOutput(definition, output, callId);
+      : await toolCallModelOutput(input.ctx, definition, output, callId);
     const skillLoad =
       modelOutput.type === "text"
         ? (
@@ -637,7 +636,9 @@ export interface ExecuteCallsOptions {
   readonly allowTaskPromotion?: boolean;
   readonly approvalMemory?: ApprovalMemory;
   readonly beforeExecute?: () => void;
+  readonly beforeToolStart?: () => Promise<void>;
   readonly continuations?: readonly ContinuationDriver[];
+  readonly ctx: AlsContext;
   readonly event?: StepCoordinates;
   readonly excludedTools?: readonly string[];
   readonly messages: readonly ModelMessage[];
@@ -653,6 +654,7 @@ export async function executeCalls(
   options: ExecuteCallsOptions,
 ): Promise<CallBatch> {
   const searchable = options.tools.get(SEARCH_TOOL_NAME) !== undefined;
+  const allowTaskPromotion = options.allowTaskPromotion ?? options.mode === "evaluate";
   const runCall = async (call: ExecutableCall) => {
     const { callId, input, toolName } = call;
     const definition = options.tools.get(toolName);
@@ -661,6 +663,7 @@ export async function executeCalls(
         call,
         {
           ...options,
+          allowTaskPromotion,
           definition,
           searchable,
           ...(call.responder !== undefined && { responder: call.responder }),
@@ -686,23 +689,23 @@ export async function executeCalls(
       return { callId, outcome };
     }
   };
-  const finished = await withTaskPromotionAllowed(
-    options.allowTaskPromotion ?? options.mode === "evaluate",
-    async () => {
-      if (hasNativeAsyncContext || calls.length <= 1) {
-        return await Promise.allSettled(calls.map(runCall));
+  const runBatch = async (): Promise<
+    PromiseSettledResult<Awaited<ReturnType<typeof runCall>>>[]
+  > => {
+    if (hasNativeAsyncContext || calls.length <= 1) {
+      return await Promise.allSettled(calls.map(runCall));
+    }
+    const results: PromiseSettledResult<Awaited<ReturnType<typeof runCall>>>[] = [];
+    for (const call of calls) {
+      try {
+        results.push({ status: "fulfilled", value: await runCall(call) });
+      } catch (reason) {
+        results.push({ reason, status: "rejected" });
       }
-      const results: PromiseSettledResult<Awaited<ReturnType<typeof runCall>>>[] = [];
-      for (const call of calls) {
-        try {
-          results.push({ status: "fulfilled", value: await runCall(call) });
-        } catch (reason) {
-          results.push({ reason, status: "rejected" });
-        }
-      }
-      return results;
-    },
-  );
+    }
+    return results;
+  };
+  const finished = await runBatch();
   const completed = finished.flatMap((entry) =>
     entry.status === "fulfilled" ? [entry.value] : [],
   );
@@ -766,7 +769,9 @@ export const NO_INLINE_CALLS: InlineCallResults = {
 export async function executeInlineCalls(input: {
   readonly toolCalls: readonly TypedToolCall<ToolSet>[];
   readonly excludedCallIds: ReadonlySet<string>;
+  readonly beforeToolStart?: ExecuteCallsOptions["beforeToolStart"];
   readonly continuations?: ExecuteCallsOptions["continuations"];
+  readonly ctx: AlsContext;
   readonly event?: ExecuteCallsOptions["event"];
   readonly excludedTools?: ExecuteCallsOptions["excludedTools"];
   readonly tools: HarnessToolLookup;
