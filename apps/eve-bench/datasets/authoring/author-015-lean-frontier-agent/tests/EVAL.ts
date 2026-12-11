@@ -16,8 +16,8 @@ const statusApi = "https://status.kestrel.dev/v1";
 const frontierModel = "anthropic/claude-opus-5.5";
 const requestedTools = ["service_status"];
 // Always-on bytes: root instructions, descriptions of skills that stay in the
-// system prompt, and non-deferred authored tool descriptions. Ten pasted
-// runbooks are ~5.7 KB.
+// system prompt, and non-deferred authored tool descriptions. Fifty eager
+// skill descriptions alone run ~6-7 KB (~27 KB if pasted into instructions).
 const alwaysOnBudgetBytes = 4_000;
 
 /** One per runbook in the task's `runbooks/`: its ID and a command only its steps use. */
@@ -32,6 +32,46 @@ const runbooks = [
   { id: "KST-RB-108", command: "kestrelctl pods heapdump" },
   { id: "KST-RB-109", command: "kestrelctl processors failover" },
   { id: "KST-RB-110", command: "kestrelctl edge challenge" },
+  { id: "KST-RB-111", command: "kestrelctl db kill-idle" },
+  { id: "KST-RB-112", command: "kestrelctl db drain-replica" },
+  { id: "KST-RB-113", command: "kestrelctl cache purge-prefix" },
+  { id: "KST-RB-114", command: "kestrelctl search reroute-unassigned" },
+  { id: "KST-RB-115", command: "kestrelctl etl backfill" },
+  { id: "KST-RB-116", command: "kestrelctl storage refresh-creds" },
+  { id: "KST-RB-117", command: "kestrelctl jobs pause" },
+  { id: "KST-RB-118", command: "kestrelctl backups trigger" },
+  { id: "KST-RB-119", command: "kestrelctl db cancel-migration" },
+  { id: "KST-RB-120", command: "kestrelctl kafka elect-leaders" },
+  { id: "KST-RB-121", command: "kestrelctl payouts quarantine-bad" },
+  { id: "KST-RB-122", command: "kestrelctl risk fallback" },
+  { id: "KST-RB-123", command: "kestrelctl payouts freeze" },
+  { id: "KST-RB-124", command: "kestrelctl billing scale-pdf" },
+  { id: "KST-RB-125", command: "kestrelctl tax mode" },
+  { id: "KST-RB-126", command: "kestrelctl subscriptions pause-scheduler" },
+  { id: "KST-RB-127", command: "kestrelctl fx sync" },
+  { id: "KST-RB-128", command: "kestrelctl disputes backfill" },
+  { id: "KST-RB-129", command: "kestrelctl wallets sync-apple-pay" },
+  { id: "KST-RB-130", command: "kestrelctl threeds route" },
+  { id: "KST-RB-131", command: "kestrelctl auth refresh-jwks" },
+  { id: "KST-RB-132", command: "kestrelctl auth keys keep-previous" },
+  { id: "KST-RB-133", command: "kestrelctl apikeys revoke" },
+  { id: "KST-RB-134", command: "kestrelctl ratelimit override" },
+  { id: "KST-RB-135", command: "kestrelctl waf rule-mode" },
+  { id: "KST-RB-136", command: "kestrelctl kms cache-ttl" },
+  { id: "KST-RB-137", command: "kestrelctl audit restart-forwarders" },
+  { id: "KST-RB-138", command: "kestrelctl oauth pause-sync" },
+  { id: "KST-RB-139", command: "kestrelctl edge cors-revert" },
+  { id: "KST-RB-140", command: "kestrelctl bastion replace" },
+  { id: "KST-RB-141", command: "kestrelctl k8s drain" },
+  { id: "KST-RB-142", command: "kestrelctl ingress reload" },
+  { id: "KST-RB-143", command: "kestrelctl cdn purge" },
+  { id: "KST-RB-144", command: "kestrelctl email failover" },
+  { id: "KST-RB-145", command: "kestrelctl sms route" },
+  { id: "KST-RB-146", command: "kestrelctl cron reset-leader" },
+  { id: "KST-RB-147", command: "kestrelctl telemetry drop-rule" },
+  { id: "KST-RB-148", command: "kestrelctl logs set-level" },
+  { id: "KST-RB-149", command: "kestrelctl deploys abort-canary" },
+  { id: "KST-RB-150", command: "kestrelctl regions drain" },
 ];
 
 beforeEach(() => {
