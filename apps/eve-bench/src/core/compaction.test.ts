@@ -154,6 +154,13 @@ test("the compaction table keeps its rows when any harness failed, overflowed or
   }
 });
 
+test("the compaction table keeps its rows when only a crashed attempt compacted", () => {
+  const table = renderCompactionTable([
+    column("eve", [trial(1, metrics({ count: 1 }), "failed"), trial(2, metrics())]),
+  ]);
+  assert.match(String(table), /\| Harness \|/u);
+});
+
 test("the compaction table says when skipped malformed events may have undercounted", () => {
   const table = String(
     renderCompactionTable([column("eve", [trial(1, metrics({ malformedEvents: 2 }))])]),
