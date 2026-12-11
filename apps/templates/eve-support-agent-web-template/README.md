@@ -4,7 +4,7 @@ A customer support agent built with [eve](https://eve.dev) and a Next.js [Web Ch
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Feve-support-agent-web-template&project-name=eve-support-agent-web&repository-name=eve-support-agent-web&demo-title=eve%20Support%20Agent%20%28Web%20Chat%29&demo-description=Customer%20support%20agent%20with%20Next.js%20Web%20Chat%20built%20with%20eve%2C%20with%20policy-gated%20tools%2C%20proactive%20order%20updates%2C%20and%20human%20specialist%20takeover.&env=EVE_CHAT_PASSWORD%2CDASHBOARD_SECRET%2CORDER_WEBHOOK_SECRET&envDescription=Passwords%20and%20secrets%20protecting%20Web%20Chat%2C%20%2Fdashboard%2C%20and%20POST%20%2Feve%2Fv1%2Forders%2Fevents%20in%20production.&envLink=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Feve-support-agent-web-template%23getting-started&stores=%5B%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22private%22%7D%5D)
 
-Looking for a channel-agnostic starter or the iMessage & SMS version? See [`eve-support-agent-template`](../eve-support-agent-template/README.md) and [`eve-support-agent-imessage-template`](../eve-support-agent-imessage-template/README.md).
+Looking for another channel? See [`eve-support-agent-template`](../eve-support-agent-template/README.md), [`eve-support-agent-imessage-template`](../eve-support-agent-imessage-template/README.md), and [`eve-support-agent-telegram-template`](../eve-support-agent-telegram-template/README.md).
 
 ## Getting started
 
