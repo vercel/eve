@@ -1,6 +1,10 @@
 import type { SessionLineStore } from "#shared/session-line-store.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
-import { isStoredLine } from "#protocol/session-events/envelope.js";
+import {
+  isStoredLine,
+  type StoredLine,
+  type LiveProgress,
+} from "#protocol/session-events/envelope.js";
 import { createEventReader } from "#protocol/session-lines.js";
 import { base64ToBytes, bytesToBase64 } from "#shared/bytes.js";
 import { parseSessionRecord, sessionStorageKey, type SessionRecord } from "./session-record.js";
@@ -507,11 +511,14 @@ export function createStoredLineStore(storage: SessionStorage): StoredLineStore 
   };
 }
 
-export async function* streamStoredEvents(
+type SubscribeSession = (sessionId: string, onNotify: () => void) => () => void;
+
+export async function* streamStoredLines(
   lines: StoredLineStore,
   sessionId: string,
   options: StoredEventStreamOptions = {},
-): AsyncGenerator<SessionStreamEvent, void, undefined> {
+  subscribeSession?: SubscribeSession,
+): AsyncGenerator<{ readonly line: StoredLine; readonly seq: number }, void, undefined> {
   const { follow = true, signal } = options;
   const requestedStartIndex = options.startIndex ?? 0;
   if (signal?.aborted) return;
@@ -520,46 +527,48 @@ export async function* streamStoredEvents(
   let startIndex = requestedStartIndex;
   if (follow) {
     await lines.prepare(sessionId);
-  } else if (!(await lines.has(sessionId))) {
-    return;
-  }
-  if (signal?.aborted) return;
-  if (!follow || requestedStartIndex < 0) {
-    tailIndex = await lines.tail(sessionId);
-    if (signal?.aborted || (!follow && tailIndex < 0)) return;
+    if (signal?.aborted) return;
     if (requestedStartIndex < 0) {
+      tailIndex = await lines.tail(sessionId);
+      if (signal?.aborted) return;
       startIndex = tailIndex < 0 ? 0 : Math.max(0, tailIndex + 1 + requestedStartIndex);
     }
-    if (!follow && startIndex > tailIndex) return;
+  } else {
+    if (!(await lines.has(sessionId))) return;
+    tailIndex = await lines.tail(sessionId);
+    if (signal?.aborted || tailIndex < 0) return;
+    if (requestedStartIndex < 0) startIndex = Math.max(0, tailIndex + 1 + requestedStartIndex);
+    if (startIndex > tailIndex) return;
   }
 
-  const progress: { readonly after: number; readonly events: readonly SessionEvent[] }[] = [];
+  const progress: { readonly after: number; readonly line: LiveProgress }[] = [];
   let arrived: (() => void) | undefined;
-  const unsubscribe = follow
+  const wake = () => arrived?.();
+  const unsubscribeProgress = follow
     ? lines.onProgress(sessionId, (after, events) => {
-        progress.push({ after, events });
-        arrived?.();
+        for (const event of events) {
+          progress.push({ after, line: { $eve: "progress", progress: event } });
+        }
+        wake();
       })
     : undefined;
+  const unsubscribeExternal =
+    follow && subscribeSession !== undefined
+      ? subscribeSession(sessionId, () => {
+          void lines.refresh(sessionId).then(wake, () => undefined);
+        })
+      : undefined;
+
   const reader = lines.readable(sessionId, startIndex).getReader();
   const cancel = () => void reader.cancel(signal?.reason).catch(() => {});
   signal?.addEventListener("abort", cancel, { once: true });
   const decoder = new TextDecoder();
-  const eventReader = createEventReader();
   try {
     let position = startIndex;
-    let progressIndex = 1;
     let reading: ReturnType<typeof reader.read> | undefined;
     while (!signal?.aborted) {
       while (progress[0] !== undefined && progress[0].after <= position) {
-        for (const event of progress.shift()!.events) {
-          for (const emitted of eventReader.read({ progress: event }, position - 1)) {
-            yield {
-              ...emitted,
-              meta: { ...emitted.meta, position: { index: progressIndex++, line: position - 1 } },
-            } as SessionStreamEvent;
-          }
-        }
+        yield { line: progress.shift()!.line, seq: position - 1 };
       }
       reading ??= reader.read();
       const woken = new Promise<undefined>((resolve) => (arrived = () => resolve(undefined)));
@@ -573,19 +582,33 @@ export async function* streamStoredEvents(
         const trimmed = raw.trim();
         if (trimmed.length === 0) continue;
         const parsed: unknown = JSON.parse(trimmed);
-        if (isStoredLine(parsed)) {
-          const emitted = eventReader.read(parsed, position);
-          progressIndex = Math.max(1, emitted.length);
-          yield* emitted;
-        }
+        if (isStoredLine(parsed)) yield { line: parsed, seq: position };
         if (!follow && tailIndex !== undefined && position >= tailIndex) return;
         position += 1;
       }
     }
   } finally {
-    unsubscribe?.();
+    unsubscribeProgress?.();
+    unsubscribeExternal?.();
     signal?.removeEventListener("abort", cancel);
     await reader.cancel().catch(() => {});
     reader.releaseLock();
+  }
+}
+
+export async function* streamStoredEvents(
+  lines: StoredLineStore,
+  sessionId: string,
+  options?: StoredEventStreamOptions,
+  subscribeSession?: SubscribeSession,
+): AsyncGenerator<SessionStreamEvent, void, undefined> {
+  const reader = createEventReader();
+  for await (const { line, seq } of streamStoredLines(
+    lines,
+    sessionId,
+    options,
+    subscribeSession,
+  )) {
+    yield* reader.read(line, seq);
   }
 }

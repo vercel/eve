@@ -3,15 +3,19 @@ import { EVE_OBSERVATION_KEY_HEADER } from "#protocol/descendant-observation.js"
 import { EVE_ROUTE_PREFIX, parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import {
   HEARTBEAT_RECORD,
+  isLiveProgress,
   LEASE_ENDED_RECORD,
   STREAM_ENDED_RECORD,
+  type StoredLine,
 } from "#protocol/session-events/envelope.js";
 import {
+  EVE_DELIVERY_ID_HEADER,
   EVE_MESSAGE_STREAM_CONTENT_TYPE,
   EVE_MESSAGE_STREAM_FORMAT,
   EVE_MESSAGE_STREAM_VERSION,
   EVE_SESSION_ID_HEADER,
   EVE_STREAM_FORMAT_HEADER,
+  EVE_STREAM_START_INDEX_HEADER,
   EVE_STREAM_TAIL_INDEX_HEADER,
   EVE_STREAM_VERSION_HEADER,
 } from "#protocol/session-http.js";
@@ -35,6 +39,8 @@ import type { EveRuntime } from "./types.js";
 export type { FetchAttachmentOptions };
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_BUFFERED_TAIL_LINES = 512;
+const MAX_BUFFERED_TAIL_BYTES = 2 * 1024 * 1024;
 const SESSION_STREAM_HEARTBEAT_MS = 10_000;
 const SESSION_STREAM_LEASE_MS = 60_000;
 const utf8 = new TextEncoder();
@@ -126,6 +132,35 @@ function parseStartIndex(raw: string | null): number | undefined {
   if (raw === null || raw.length === 0) return 0;
   const num = Number(raw);
   return Number.isSafeInteger(num) ? num : undefined;
+}
+
+function acceptsNdjsonStream(request: Request): boolean {
+  return (request.headers.get("accept") ?? "").toLowerCase().includes("application/x-ndjson");
+}
+
+function parsePostStartIndex(request: Request, url: URL): number | undefined {
+  const raw =
+    request.headers.get(EVE_STREAM_START_INDEX_HEADER) ?? url.searchParams.get("startIndex");
+  const parsed = parseStartIndex(raw);
+  return parsed !== undefined && parsed >= 0 ? parsed : undefined;
+}
+
+function deliveryBoundaryOf(
+  line: StoredLine,
+  deliveryId: string,
+): "delivery-settled" | "session-ended" | undefined {
+  if (!("facts" in line) || !Array.isArray(line.facts)) return undefined;
+  let settled = false;
+  for (const fact of line.facts) {
+    if (fact === null || typeof fact !== "object") continue;
+    const rec = fact as {
+      readonly data?: { readonly deliveryId?: unknown };
+      readonly type?: unknown;
+    };
+    if (rec.type === "session.ended") return "session-ended";
+    if (rec.type === "delivery.settled" && rec.data?.deliveryId === deliveryId) settled = true;
+  }
+  return settled ? "delivery-settled" : undefined;
 }
 
 function parseAnswers(raw: unknown): readonly Answer[] | undefined {
@@ -278,13 +313,22 @@ export function createFetchHandler(
     targetSessionId: string,
     url: URL,
     extraHeaders: Record<string, string> = {},
+    streamOptions?: {
+      readonly follow?: boolean;
+      readonly startIndex?: number;
+      readonly stopAfterDeliveryId?: string;
+    },
   ): Promise<Response> => {
-    const startIndex = parseStartIndex(url.searchParams.get("startIndex"));
+    const startIndex =
+      streamOptions?.startIndex ?? parseStartIndex(url.searchParams.get("startIndex"));
     if (startIndex === undefined) {
       return jsonError(400, "Invalid startIndex query parameter.");
     }
-    const follow = url.searchParams.get("follow") !== "false";
-    const wantsTail = url.searchParams.get("includeTailIndex") === "1" || !follow || startIndex < 0;
+    const follow = streamOptions?.follow ?? url.searchParams.get("follow") !== "false";
+    const stopAfterDeliveryId = streamOptions?.stopAfterDeliveryId;
+    const wantsTail =
+      stopAfterDeliveryId === undefined &&
+      (url.searchParams.get("includeTailIndex") === "1" || !follow || startIndex < 0);
 
     const headers: Record<string, string> = {
       "cache-control": "no-store",
@@ -297,18 +341,42 @@ export function createFetchHandler(
     };
 
     let effectiveStartIndex = startIndex;
+    let bufferedTail: Array<{ readonly line: StoredLine; readonly seq: number }> | undefined;
+    let tailCount = 0;
     if (wantsTail) {
-      let count = 0;
-      for await (const { seq } of backend.streamLines(targetSessionId, {
+      const negativeWindow = startIndex < 0 ? Math.min(-startIndex, MAX_BUFFERED_TAIL_LINES) : 0;
+      let retained:
+        | Array<{ readonly bytes: number; readonly line: StoredLine; readonly seq: number }>
+        | undefined = startIndex < 0 && -startIndex > MAX_BUFFERED_TAIL_LINES ? undefined : [];
+      let bufferedBytes = 0;
+      for await (const entry of backend.streamLines(targetSessionId, {
         follow: false,
         signal: request.signal,
         startIndex: 0,
       })) {
-        if (seq + 1 > count) count = seq + 1;
+        if (entry.seq + 1 > tailCount) tailCount = entry.seq + 1;
+        if (retained === undefined) continue;
+        if (startIndex >= 0 && entry.seq < startIndex) continue;
+        const bytes = JSON.stringify(entry.line).length;
+        if (bytes > MAX_BUFFERED_TAIL_BYTES) {
+          retained = undefined;
+          continue;
+        }
+        retained.push({ bytes, line: entry.line, seq: entry.seq });
+        bufferedBytes += bytes;
+        if (negativeWindow > 0) {
+          while (retained.length > negativeWindow) {
+            bufferedBytes -= retained.shift()!.bytes;
+          }
+        }
+        if (retained.length > MAX_BUFFERED_TAIL_LINES || bufferedBytes > MAX_BUFFERED_TAIL_BYTES) {
+          retained = undefined;
+        }
       }
-      headers[EVE_STREAM_TAIL_INDEX_HEADER] = String(count - 1);
+      bufferedTail = retained;
+      headers[EVE_STREAM_TAIL_INDEX_HEADER] = String(tailCount - 1);
       if (startIndex < 0) {
-        effectiveStartIndex = Math.max(0, count + startIndex);
+        effectiveStartIndex = Math.max(0, tailCount + startIndex);
       }
     }
 
@@ -317,12 +385,29 @@ export function createFetchHandler(
     request.signal.addEventListener("abort", onRequestAbort, { once: true });
     if (request.signal.aborted) abort.abort(request.signal.reason);
 
-    const iterable = backend.streamLines(targetSessionId, {
-      follow,
-      signal: abort.signal,
-      startIndex: effectiveStartIndex,
-    });
+    const iterable: AsyncIterable<{ readonly line: StoredLine; readonly seq: number }> =
+      bufferedTail !== undefined
+        ? {
+            async *[Symbol.asyncIterator]() {
+              for (const entry of bufferedTail) {
+                if (abort.signal.aborted) return;
+                if (entry.seq >= effectiveStartIndex) yield entry;
+              }
+              if (!follow || abort.signal.aborted) return;
+              yield* backend.streamLines(targetSessionId, {
+                follow: true,
+                signal: abort.signal,
+                startIndex: Math.max(effectiveStartIndex, tailCount),
+              });
+            },
+          }
+        : backend.streamLines(targetSessionId, {
+            follow,
+            signal: abort.signal,
+            startIndex: effectiveStartIndex,
+          });
     const iterator = iterable[Symbol.asyncIterator]();
+    let expectedSeq = effectiveStartIndex;
     let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
     let leaseTimer: ReturnType<typeof setTimeout> | undefined;
     let closed = false;
@@ -394,7 +479,33 @@ export function createFetchHandler(
             controller.close();
             return;
           }
+          if (isLiveProgress(next.value.line)) {
+            controller.enqueue(utf8.encode(`${JSON.stringify(next.value.line)}\n`));
+            scheduleHeartbeat(controller);
+            return;
+          }
+          if (next.value.seq > expectedSeq) {
+            controller.enqueue(
+              utf8.encode(`${JSON.stringify({ $eve: "position", next: next.value.seq })}\n`),
+            );
+          }
+          expectedSeq = next.value.seq + 1;
           controller.enqueue(utf8.encode(`${JSON.stringify(next.value.line)}\n`));
+          if (stopAfterDeliveryId !== undefined) {
+            const boundary = deliveryBoundaryOf(next.value.line, stopAfterDeliveryId);
+            if (boundary !== undefined) {
+              cleanup();
+              abort.abort();
+              void iterator.return?.().catch(() => undefined);
+              controller.enqueue(
+                utf8.encode(
+                  `${JSON.stringify(boundary === "session-ended" ? STREAM_ENDED_RECORD : LEASE_ENDED_RECORD)}\n`,
+                ),
+              );
+              controller.close();
+              return;
+            }
+          }
           scheduleHeartbeat(controller);
         } catch (error) {
           if (closed) return;
@@ -411,6 +522,44 @@ export function createFetchHandler(
     });
 
     return new Response(body, { headers, status: 200 });
+  };
+
+  const postTurnResponse = async (
+    request: Request,
+    url: URL,
+    responseSessionId: string,
+    blobs: readonly StoredBlobRecord[],
+    dispatch: () => Promise<{ readonly deliveryId: string; readonly sessionId: string }>,
+  ): Promise<Response> => {
+    const wantsStream = acceptsNdjsonStream(request) && blobs.length === 0;
+    const postStartIndex = wantsStream ? parsePostStartIndex(request, url) : 0;
+    if (postStartIndex === undefined) {
+      return jsonError(400, "Invalid startIndex parameter.");
+    }
+    const delivery = await dispatch();
+    if (wantsStream && delivery.sessionId === responseSessionId) {
+      return await streamResponse(
+        request,
+        responseSessionId,
+        url,
+        { [EVE_DELIVERY_ID_HEADER]: delivery.deliveryId },
+        { follow: true, startIndex: postStartIndex, stopAfterDeliveryId: delivery.deliveryId },
+      );
+    }
+    return Response.json(
+      {
+        ...(blobs.length > 0 && {
+          blobs: formatUploadedBlobs(url, responseSessionId, blobs),
+        }),
+        deliveryId: delivery.deliveryId,
+        ok: true,
+        sessionId: responseSessionId,
+      },
+      {
+        headers: { "cache-control": "no-store", [EVE_SESSION_ID_HEADER]: responseSessionId },
+        status: 202,
+      },
+    );
   };
 
   const captureCallbackBaseUrl = (url: URL, sessionId: string): void => {
@@ -558,26 +707,14 @@ export function createFetchHandler(
         typeof parsed.body.deliveryId === "string" && parsed.body.deliveryId.length > 0
           ? parsed.body.deliveryId
           : undefined;
-      const delivery = await runtime.session(requestedId).send(normalized.message, {
-        ...(preAuth.auth !== undefined && { auth: preAuth.auth }),
-        deliveryId,
-        outputSchema: parsed.body.outputSchema as JsonObject | undefined,
-        turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
-        waitUntil: ctx?.waitUntil,
-      });
-      return Response.json(
-        {
-          ...(normalized.blobs.length > 0 && {
-            blobs: formatUploadedBlobs(url, delivery.sessionId, normalized.blobs),
-          }),
-          deliveryId: delivery.deliveryId,
-          ok: true,
-          sessionId: delivery.sessionId,
-        },
-        {
-          headers: { "cache-control": "no-store", [EVE_SESSION_ID_HEADER]: delivery.sessionId },
-          status: 202,
-        },
+      return await postTurnResponse(request, url, requestedId, normalized.blobs, () =>
+        runtime.session(requestedId).send(normalized.message, {
+          ...(preAuth.auth !== undefined && { auth: preAuth.auth }),
+          deliveryId,
+          outputSchema: parsed.body.outputSchema as JsonObject | undefined,
+          turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
+          waitUntil: ctx?.waitUntil,
+        }),
       );
     }
 
@@ -671,18 +808,13 @@ export function createFetchHandler(
           : undefined;
       const answers = parseAnswers(parsed.body.answers);
       if (answers !== undefined) {
-        const delivery = await runtime.session(sessionId).respond(answers, {
-          ...(authResult.auth !== undefined && { auth: authResult.auth }),
-          deliveryId,
-          outputSchema: parsed.body.outputSchema as JsonObject | undefined,
-          waitUntil: ctx?.waitUntil,
-        });
-        return Response.json(
-          { deliveryId: delivery.deliveryId, ok: true, sessionId },
-          {
-            headers: { "cache-control": "no-store", [EVE_SESSION_ID_HEADER]: sessionId },
-            status: 202,
-          },
+        return await postTurnResponse(request, url, sessionId, [], () =>
+          runtime.session(sessionId).respond(answers, {
+            ...(authResult.auth !== undefined && { auth: authResult.auth }),
+            deliveryId,
+            outputSchema: parsed.body.outputSchema as JsonObject | undefined,
+            waitUntil: ctx?.waitUntil,
+          }),
         );
       }
       if (parsed.body.message === undefined) {
@@ -695,26 +827,14 @@ export function createFetchHandler(
         sessionId,
       });
       if (!normalized.ok) return jsonError(normalized.status, normalized.error);
-      const delivery = await runtime.session(sessionId).send(normalized.message, {
-        ...(authResult.auth !== undefined && { auth: authResult.auth }),
-        deliveryId,
-        outputSchema: parsed.body.outputSchema as JsonObject | undefined,
-        turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
-        waitUntil: ctx?.waitUntil,
-      });
-      return Response.json(
-        {
-          ...(normalized.blobs.length > 0 && {
-            blobs: formatUploadedBlobs(url, sessionId, normalized.blobs),
-          }),
-          deliveryId: delivery.deliveryId,
-          ok: true,
-          sessionId,
-        },
-        {
-          headers: { "cache-control": "no-store", [EVE_SESSION_ID_HEADER]: sessionId },
-          status: 202,
-        },
+      return await postTurnResponse(request, url, sessionId, normalized.blobs, () =>
+        runtime.session(sessionId).send(normalized.message, {
+          ...(authResult.auth !== undefined && { auth: authResult.auth }),
+          deliveryId,
+          outputSchema: parsed.body.outputSchema as JsonObject | undefined,
+          turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
+          waitUntil: ctx?.waitUntil,
+        }),
       );
     }
 

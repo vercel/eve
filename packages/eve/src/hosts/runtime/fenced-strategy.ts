@@ -11,6 +11,7 @@ import {
   createStoredLineStore,
   storedLineCount,
   streamStoredEvents,
+  streamStoredLines,
   type StoredLineStore,
 } from "#hosts/fenced/session-lines.js";
 import { createImportedHistoryMessages } from "#harness/messages.js";
@@ -28,7 +29,6 @@ import { createChunkedKvBlobStore, type PlatformBlobStore } from "#hosts/storage
 import { encryptedBlobStore, encryptedStorage } from "#hosts/storage/encryption.js";
 import type { PlatformPubSub } from "#hosts/storage/postgres-pubsub.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { isStoredLine, type StoredLine } from "#protocol/session-events/envelope.js";
 import type { SessionStreamOptions } from "#shared/session.js";
 import { createKvRuntimeBlobBackend } from "./attachments.js";
 import { toCoreAgentInput } from "./blueprint.js";
@@ -37,7 +37,6 @@ import {
   getLoadedAgentInternals,
   registerSessionStrategy,
   type RuntimeBackend,
-  type RuntimeLineStreamOptions,
   type RuntimeSessionOpenOptions,
   type StrategyInit,
 } from "./internal.js";
@@ -111,87 +110,6 @@ function wrapEncrypted(
     throw new Error("encryption.required is true, but no `key` was provided.");
   }
   return storage;
-}
-
-async function* streamStoredLines(
-  lines: StoredLineStore,
-  sessionId: string,
-  options: RuntimeLineStreamOptions = {},
-  subscribeSession?: (sessionId: string, onNotify: () => void) => () => void,
-): AsyncGenerator<{ readonly line: StoredLine; readonly seq: number }, void, undefined> {
-  const { follow = true, signal } = options;
-  const requestedStartIndex = options.startIndex ?? 0;
-  if (signal?.aborted) return;
-
-  let tailIndex: number | undefined;
-  let startIndex = requestedStartIndex;
-  if (follow) {
-    await lines.prepare(sessionId);
-    if (signal?.aborted) return;
-    if (requestedStartIndex < 0) {
-      tailIndex = await lines.tail(sessionId);
-      if (signal?.aborted) return;
-      startIndex = tailIndex < 0 ? 0 : Math.max(0, tailIndex + 1 + requestedStartIndex);
-    }
-  } else {
-    if (!(await lines.has(sessionId))) return;
-    tailIndex = await lines.tail(sessionId);
-    if (signal?.aborted || tailIndex < 0) return;
-    if (requestedStartIndex < 0) startIndex = Math.max(0, tailIndex + 1 + requestedStartIndex);
-    if (startIndex > tailIndex) return;
-  }
-
-  const progress: { readonly after: number; readonly line: StoredLine }[] = [];
-  let arrived: (() => void) | undefined;
-  const wake = () => arrived?.();
-  const unsubscribeProgress = follow
-    ? lines.onProgress(sessionId, (after, events) => {
-        for (const event of events) progress.push({ after, line: { progress: event } });
-        wake();
-      })
-    : undefined;
-  const unsubscribeExternal =
-    follow && subscribeSession !== undefined
-      ? subscribeSession(sessionId, () => {
-          void lines.refresh(sessionId).then(wake, () => undefined);
-        })
-      : undefined;
-
-  const reader = lines.readable(sessionId, startIndex).getReader();
-  const cancel = () => void reader.cancel(signal?.reason).catch(() => {});
-  signal?.addEventListener("abort", cancel, { once: true });
-  const decoder = new TextDecoder();
-  try {
-    let position = startIndex;
-    let reading: ReturnType<typeof reader.read> | undefined;
-    while (!signal?.aborted) {
-      while (progress[0] !== undefined && progress[0].after <= position) {
-        yield { line: progress.shift()!.line, seq: Math.max(0, position - 1) };
-      }
-      reading ??= reader.read();
-      const woken = new Promise<undefined>((resolve) => (arrived = () => resolve(undefined)));
-      const next = await Promise.race([reading, woken]);
-      arrived = undefined;
-      if (next === undefined) continue;
-      reading = undefined;
-      const { done, value } = next;
-      if (done || signal?.aborted) return;
-      for (const raw of decoder.decode(value).split("\n")) {
-        const trimmed = raw.trim();
-        if (trimmed.length === 0) continue;
-        const parsed: unknown = JSON.parse(trimmed);
-        if (isStoredLine(parsed)) yield { line: parsed, seq: position };
-        if (!follow && tailIndex !== undefined && position >= tailIndex) return;
-        position += 1;
-      }
-    }
-  } finally {
-    unsubscribeProgress?.();
-    unsubscribeExternal?.();
-    signal?.removeEventListener("abort", cancel);
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
 }
 
 function buildActorRuntime(
@@ -291,21 +209,8 @@ export function createStorageStrategy(
       const streamEventsFor = (
         sessionId: string,
         streamOptions?: SessionStreamOptions,
-      ): AsyncIterable<SessionStreamEvent> => {
-        if (subscribeSession === undefined || streamOptions?.follow === false) {
-          return streamStoredEvents(lines, sessionId, streamOptions);
-        }
-        return (async function* () {
-          const unsub = subscribeSession(sessionId, () => {
-            void lines.refresh(sessionId).catch(() => undefined);
-          });
-          try {
-            yield* streamStoredEvents(lines, sessionId, streamOptions);
-          } finally {
-            unsub();
-          }
-        })();
-      };
+      ): AsyncIterable<SessionStreamEvent> =>
+        streamStoredEvents(lines, sessionId, streamOptions, subscribeSession);
 
       const sessionHandle = (sessionId: string, sessionOptions?: RuntimeSessionOpenOptions) =>
         createStrategySessionHandle({

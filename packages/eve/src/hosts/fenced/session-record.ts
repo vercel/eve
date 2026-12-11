@@ -2,8 +2,8 @@ import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#contex
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
-import { isSteeringDelivery } from "#kernel/admission.js";
-import { principalOf, type PrincipalAuth } from "#kernel/principal.js";
+import { activeStepAdmission } from "#kernel/admission.js";
+import type { PrincipalAuth } from "#kernel/principal.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
@@ -13,6 +13,7 @@ import {
   type SessionEndRequest,
 } from "#shared/continuation.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { sha256HexAsync } from "#shared/sha256.js";
 import type { SessionStorage } from "./storage.js";
@@ -51,24 +52,14 @@ export function canAdmitDuringActiveTurn(
   fallbackTurnAuth?: PrincipalAuth | null,
   recordAuth?: SessionAuthRecord,
 ): boolean {
-  if (
-    (entry.answers !== undefined && entry.answers.length > 0) ||
-    (entry.runtimeActionResults !== undefined && entry.runtimeActionResults.length > 0)
-  ) {
-    return true;
-  }
-  const persistedTurnAuth = recordAuth !== undefined ? recordAuth.current : undefined;
-  const turnAuth = persistedTurnAuth !== undefined ? persistedTurnAuth : fallbackTurnAuth;
-  const paused = openRequests(storedProjection(state).view).length > 0;
-  return isSteeringDelivery(
-    {
-      ...(entry.auth !== undefined && { auth: entry.auth }),
-      payloads: [{ answers: entry.answers, message: entry.message }],
-      ...(entry.principalPolicy !== undefined && { principalPolicy: entry.principalPolicy }),
-      ...(entry.turnPolicy !== undefined && { turnPolicy: entry.turnPolicy }),
-    },
-    { callerCallId: undefined, principal: principalOf(turnAuth) },
-    { paused },
+  const turnAuth = recordAuth === undefined ? fallbackTurnAuth : recordAuth.current;
+  return (
+    activeStepAdmission(
+      entry,
+      turnAuth,
+      openRequests(storedProjection(state).view),
+      readClientContext(entry),
+    ) !== "queue"
   );
 }
 
@@ -125,7 +116,7 @@ export async function syncAlarmIndex(
     wakeAt,
   });
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    const existing = await storage.get(key);
+    const existing = attempt === 0 && intentAt !== undefined ? undefined : await storage.get(key);
     if (existing?.value === payload) return true;
     const result = await storage.cas(key, existing?.version ?? null, payload);
     if (result.ok) return true;
@@ -485,6 +476,7 @@ export interface SessionRecord extends SessionContextSlice {
   readonly cancelRequested?: true;
   readonly compaction: HarnessSession["compaction"];
   readonly outputSchema?: HarnessSession["outputSchema"];
+  readonly activeUploadPolicy?: UploadPolicy;
   readonly state?: HarnessSession["state"];
   readonly historyChunkIds: readonly string[];
   readonly retiredChunkIds?: readonly string[];
@@ -682,7 +674,7 @@ export async function casSessionRecord<T>(
     | { readonly kind: "done"; readonly result: T }
     | { readonly kind: "write"; readonly record: SessionRecord; readonly result: T },
   options?: {
-    readonly known?: KnownSessionRecord;
+    readonly known?: KnownSessionRecord | null;
     readonly onWritten?: (written: KnownSessionRecord) => void;
   },
 ): Promise<T> {

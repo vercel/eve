@@ -1,21 +1,12 @@
-import type { ModelMessage } from "ai";
-
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
-import type { CoreControl, CoreStop } from "#execution/core/core-step.js";
+import type { CoreControl, CoreSnapshot, CoreStop } from "#execution/core/core-step.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import type {
-  HarnessSession,
-  HarnessStepInput,
-  SessionPublication,
-  SettledTurn,
-  StepOutcome,
-} from "#harness/types.js";
+import type { HarnessSession, HarnessStepInput, SettledTurn, StepOutcome } from "#harness/types.js";
 import type { PrincipalAuth } from "#kernel/principal.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
-import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { PendingContinuationDelivery } from "#shared/continuation.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -28,7 +19,7 @@ import {
   toPendingDelivery,
   type PendingDelivery,
   type SessionAuthRecord,
-  type SessionContextSlice,
+  splitSessionContext,
   type SessionRecord,
 } from "./session-record.js";
 
@@ -211,10 +202,14 @@ export function assertContinuationDrivers(
 export function takeWaiters<TResult extends ActorDeliverResult>(
   local: BaseLocalSession<TResult>,
   id: string,
-): ReadonlySet<ActorWaiter<TResult>> {
-  const waiters = local.waiters.get(id) ?? new Set();
-  local.waiters.delete(id);
-  return waiters;
+  fence: number,
+): ActorWaiter<TResult>[] {
+  const waiters = local.waiters.get(id);
+  if (waiters === undefined) return [];
+  const matching = [...waiters].filter((waiter) => waiter.fence === fence);
+  for (const waiter of matching) waiters.delete(waiter);
+  if (waiters.size === 0) local.waiters.delete(id);
+  return matching;
 }
 
 export function createLocalSessionRegistry<TLocal extends BaseLocalSession<any>>(
@@ -367,82 +362,106 @@ export function collectSliceAbortSignal(
   );
 }
 
-export function computeCommitTransition(
-  latest: Pick<
-    SessionRecord,
-    "auth" | "cancelRequested" | "deliveredIds" | "pendingInputs" | "reactions" | "state"
-  >,
-  taken: PendingDelivery | HarnessStepInput | undefined,
-  projection: ReturnType<typeof storedProjection>,
-  runnable: boolean,
-  ended: boolean,
-  cancelled: true | undefined,
-  localControlsLength: number,
-  forceRelease = false,
-  nextState?: SessionRecord["state"],
-  nextContext?: SessionContextSlice,
-) {
+export function withoutTakenDelivery(
+  pending: readonly PendingDelivery[],
+  taken: PendingDelivery | undefined,
+): readonly PendingDelivery[] {
+  if (taken === undefined) return pending;
   const id = deliveryIdOf(taken);
-  let pendingInputs: readonly PendingDelivery[] = ended
-    ? []
-    : taken === undefined
-      ? latest.pendingInputs
-      : (() => {
-          const idx =
-            id !== undefined
-              ? latest.pendingInputs.findIndex((entry) => deliveryIdOf(entry) === id)
-              : 0;
-          if (idx < 0) return latest.pendingInputs;
-          return [...latest.pendingInputs.slice(0, idx), ...latest.pendingInputs.slice(idx + 1)];
-        })();
+  const index = id === undefined ? 0 : pending.findIndex((entry) => deliveryIdOf(entry) === id);
+  return index < 0 ? pending : [...pending.slice(0, index), ...pending.slice(index + 1)];
+}
+
+interface ActorCommit {
+  readonly snapshot: Omit<CoreSnapshot, "react">;
+  readonly taken?: PendingDelivery;
+  readonly runnable: boolean;
+  readonly cancelled?: true;
+  readonly hasControls: boolean;
+  readonly forceRelease?: boolean;
+  readonly turnSteps?: SessionRecord["turnSteps"];
+  readonly wakeAt?: number;
+  readonly ownerId: string;
+  readonly leaseMs: number;
+  readonly now: number;
+  readonly historyChunkIds: readonly string[];
+}
+
+export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommit): SessionRecord {
+  const { snapshot, taken, runnable } = commit;
+  const { session } = snapshot;
+  const context = splitSessionContext(snapshot.serializedContext);
+  const projection = storedProjection(session.state);
+  const ended = projection.view.session.status === "ended";
+  const id = deliveryIdOf(taken);
+  let pendingInputs = ended ? [] : withoutTakenDelivery(latest.pendingInputs, taken);
   const deliveredIds =
     id === undefined
       ? latest.deliveredIds
       : [...(latest.deliveredIds ?? []), id].slice(-DELIVERED_ID_LIMIT);
   const activeTurn = activeTurnIdOf(projection);
-  const authForHooks = nextContext !== undefined ? nextContext.auth : latest.auth;
-  const reactionsForHooks = nextContext !== undefined ? nextContext.reactions : latest.reactions;
-  const hookEnd = !ended ? reactionsForHooks?.sessionEnd : undefined;
+  const hookEnd = !ended ? context.reactions?.sessionEnd : undefined;
   if (!ended && hookEnd === undefined && activeTurn === undefined && pendingInputs.length === 0) {
     const latestTurnId = latestTurnIdOf(projection);
     const continuation =
-      latestTurnId !== undefined && reactionsForHooks?.continuation?.turnId === latestTurnId
-        ? reactionsForHooks.continuation.delivery
+      latestTurnId !== undefined && context.reactions?.continuation?.turnId === latestTurnId
+        ? context.reactions.continuation.delivery
         : undefined;
     if (continuation !== undefined) {
       const key = continuation.idempotencyKey;
       const alreadyDelivered = key !== undefined && (deliveredIds ?? []).includes(key);
       if (!alreadyDelivered) {
-        const nextInput = continuationToStepInput(continuation, authForHooks);
+        const nextInput = continuationToStepInput(continuation, context.auth);
         if (nextInput !== undefined) {
           pendingInputs = [...pendingInputs, nextInput];
         }
       }
     }
   }
-  const stateForAdmission = nextState ?? latest.state;
   const hasDeliverablePending =
     activeTurn === undefined
       ? pendingInputs.length > 0
       : pendingInputs.some((entry) =>
-          canAdmitDuringActiveTurn(stateForAdmission, entry, undefined, authForHooks),
+          canAdmitDuringActiveTurn(session.state, entry, undefined, context.auth),
         );
   const cancelRequested: true | undefined =
     !ended &&
-    cancelled !== true &&
+    commit.cancelled !== true &&
     latest.cancelRequested === true &&
     (runnable || activeTurn !== undefined)
       ? true
       : undefined;
   const leased =
-    !forceRelease &&
+    !commit.forceRelease &&
     !ended &&
     (runnable ||
       cancelRequested === true ||
       hasDeliverablePending ||
-      localControlsLength > 0 ||
+      commit.hasControls ||
       hookEnd !== undefined);
-  return { cancelRequested, deliveredIds, leased, pendingInputs };
+  return {
+    ...context,
+    cancelRequested,
+    compaction: session.compaction,
+    continuationToken: session.continuationToken,
+    deliveredIds,
+    fence: latest.fence,
+    hasRunnableWork: !ended && runnable ? true : undefined,
+    historyChunkIds: commit.historyChunkIds,
+    leaseExpiresAt: leased ? commit.now + commit.leaseMs : undefined,
+    linesClosed: ended ? true : latest.linesClosed,
+    outputSchema: activeTurn === undefined ? undefined : session.outputSchema,
+    activeUploadPolicy: snapshot.activeUploadPolicy,
+    ownerId: leased ? commit.ownerId : undefined,
+    pendingInputs,
+    rootSessionId: latest.rootSessionId,
+    schemaVersion: latest.schemaVersion,
+    sessionId: session.sessionId,
+    state: session.state,
+    turnSteps: commit.turnSteps?.turnId === activeTurn ? commit.turnSteps : undefined,
+    updatedAt: commit.now,
+    wakeAt: ended ? undefined : commit.wakeAt,
+  };
 }
 
 export function resolveCompletedSliceMeta(
@@ -479,7 +498,8 @@ export function finishSliceOutcome(
 ): SettledTurn | undefined {
   const completedControl = state.activeControl;
   state.activeControl = undefined;
-  if (afterTurnId === undefined) state.local.activeTurnAuth = undefined;
+  if (afterTurnId === undefined && state.local.fence === state.fence)
+    state.local.activeTurnAuth = undefined;
   completedControl?.resolve(buildActorReport(state.record, false, nowMs, { exit: outcome }));
   const turn = outcome.kind === "settled" ? outcome.turn : undefined;
   if (
@@ -491,52 +511,6 @@ export function finishSliceOutcome(
   }
   return turn;
 }
-
-export function createOpeningCheckpointScheduler(
-  hasPendingLive: () => boolean,
-  onError: (error: unknown) => void,
-) {
-  let opening: ReturnType<typeof setTimeout> | undefined;
-  return {
-    close() {
-      clearTimeout(opening);
-      opening = undefined;
-    },
-    openSoon(open: (() => Promise<void>) | undefined) {
-      if (open === undefined || opening !== undefined) return;
-      opening = setTimeout(() => {
-        opening = undefined;
-        if (!hasPendingLive()) return;
-        open().catch(onError);
-      }, 0);
-    },
-  };
-}
-
-export const createSafeSessionObserver =
-  (
-    onEvent:
-      | ((
-          sessionId: string,
-          publication: SessionPublication,
-          messages?: readonly ModelMessage[],
-          context?: { readonly beforeView: SessionView },
-        ) => void | Promise<void>)
-      | undefined,
-    log: { warn(message: string, details?: Record<string, unknown>): void },
-  ) =>
-  async (
-    sessionId: string,
-    publication: SessionPublication,
-    messages?: readonly ModelMessage[],
-    context?: { readonly beforeView: SessionView },
-  ): Promise<void> => {
-    try {
-      await onEvent?.(sessionId, publication, messages, context);
-    } catch (error) {
-      log.warn("a session observer failed", { error, sessionId });
-    }
-  };
 
 export function settleActiveWaiters(
   state: ActorDriveState<SessionRecord, any, any>,
@@ -562,11 +536,11 @@ export function settleActiveWaiters(
       exit,
       ...(handover && { handover: true as const }),
     });
-    for (const waiter of takeWaiters(local, id)) waiter.resolve(result);
+    for (const waiter of takeWaiters(local, id, state.fence)) waiter.resolve(result);
   }
   if (final) {
-    for (const [id, waiters] of local.waiters) {
-      const matching = [...waiters].filter((waiter) => waiter.fence === state.fence);
+    for (const id of local.waiters.keys()) {
+      const matching = takeWaiters(local, id, state.fence);
       if (matching.length === 0) continue;
       const pending = record.pendingInputs.some((item) => deliveryIdOf(item) === id);
       const result = buildActorReport(record, pending, nowMs, {
@@ -574,11 +548,7 @@ export function settleActiveWaiters(
         exit,
         ...(handover && { handover: true as const }),
       });
-      for (const waiter of matching) {
-        waiters.delete(waiter);
-        waiter.resolve(result);
-      }
-      if (waiters.size === 0) local.waiters.delete(id);
+      for (const waiter of matching) waiter.resolve(result);
     }
   }
 }
@@ -610,15 +580,12 @@ export function rejectFailedWaiters(
   const failedControl = state.activeControl;
   state.activeControl = undefined;
   failedControl?.reject(error);
-  for (const pending of local.controls.splice(0)) pending.reject(error);
-  for (const [id, waiters] of local.waiters) {
-    for (const waiter of waiters) {
-      if (waiter.fence !== fence) continue;
-      waiters.delete(waiter);
+  if (local.fence === fence) for (const pending of local.controls.splice(0)) pending.reject(error);
+  for (const id of local.waiters.keys()) {
+    for (const waiter of takeWaiters(local, id, fence)) {
       if (state.takenIds.has(id) || state.takenIds.size === 0) waiter.reject(error);
       else waiter.resolve(buildActorReport(record, true, nowMs, { deliveryId: id }));
     }
-    if (waiters.size === 0) local.waiters.delete(id);
   }
 }
 
