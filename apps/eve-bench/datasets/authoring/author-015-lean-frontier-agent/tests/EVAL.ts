@@ -10,7 +10,9 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 // mentions skills, deferral, harness size, or evals: those are the defaults a
 // coding agent should reach for from eve's docs.
 
+const workspaceRoot = process.cwd();
 const projectRoot = "beacon";
+const projectRootAbs = resolve(workspaceRoot, projectRoot);
 const agentRoot = `${projectRoot}/agent`;
 const statusApi = "https://status.kestrel.dev/v1";
 const frontierModel = "anthropic/claude-opus-5.5";
@@ -217,17 +219,16 @@ async function authoredSkills(): Promise<AuthoredSkill[]> {
     const source = readFileSync(file, "utf8");
     return { name: basename(file, ".md"), ...frontmatter(source, true), text: source };
   });
-  const defined = await Promise.all(
-    topLevel(/\.ts$/).map(async (file) => {
-      const definition = await load(file);
-      return {
-        name: basename(file, ".ts"),
-        description: String(definition?.description ?? ""),
-        deferred: definition?.deferred === true,
-        text: [definition?.content, ...strings(definition?.files)].join("\n"),
-      };
-    }),
-  );
+  const defined: AuthoredSkill[] = [];
+  for (const file of topLevel(/\.ts$/)) {
+    const definition = await load(file);
+    defined.push({
+      name: basename(file, ".ts"),
+      description: String(definition?.description ?? ""),
+      deferred: definition?.deferred === true,
+      text: [definition?.content, ...strings(definition?.files)].join("\n"),
+    });
+  }
   return [...packaged, ...flat, ...defined];
 }
 
@@ -391,18 +392,25 @@ function filesUnder(root: string, pattern: RegExp): string[] {
     .sort();
 }
 
+let loadQueue: Promise<unknown> = Promise.resolve();
+
 // oxlint-disable-next-line typescript/no-explicit-any -- graded modules are untyped.
-async function load(path: string): Promise<any> {
+function load(path: string): Promise<any> {
   // Static authored modules (e.g. `defineSkill`) may read relative to `process.cwd()`
   // assuming the eve project root, just as `eve build` runs from `projectRoot`.
-  const target = pathToFileURL(resolve(path)).href;
-  const previousCwd = process.cwd();
-  process.chdir(projectRoot);
-  try {
-    return (await import(target)).default;
-  } finally {
-    process.chdir(previousCwd);
-  }
+  // Serialize imports so concurrent callers never race on `process.chdir()`.
+  const target = pathToFileURL(resolve(workspaceRoot, path)).href;
+  const run = loadQueue.then(async () => {
+    const previousCwd = process.cwd();
+    process.chdir(projectRootAbs);
+    try {
+      return (await import(target)).default;
+    } finally {
+      process.chdir(previousCwd);
+    }
+  });
+  loadQueue = run.catch(() => undefined);
+  return run;
 }
 
 /** Every string inside a value, such as the file contents of a `defineSkill({ files })`. */
