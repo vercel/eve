@@ -5,8 +5,36 @@ import {
   MAX_OUTPUT_BYTES,
   MAX_OUTPUT_LINES,
   truncateHead,
+  truncateOutputWithMetadata,
   truncateTail,
 } from "#sandbox/runtime/truncate-output.js";
+
+describe("truncateOutputWithMetadata", () => {
+  it.each([
+    { text: "", maxBytes: 0, output: "", originalBytes: 0, keptBytes: 0, truncated: false },
+    { text: "a", maxBytes: 0, output: "", originalBytes: 1, keptBytes: 0, truncated: true },
+    { text: "🌱a", maxBytes: 3, output: "", originalBytes: 5, keptBytes: 0, truncated: true },
+    { text: "abc", maxBytes: 2, output: "ab", originalBytes: 3, keptBytes: 2, truncated: true },
+  ])("handles $text with a $maxBytes-byte budget", ({ text, maxBytes, ...expected }) => {
+    expect(truncateOutputWithMetadata(text, maxBytes)).toEqual(expected);
+  });
+
+  it.each([
+    { maxBytes: 2, output: "a", keptBytes: 1, truncated: true },
+    { maxBytes: 3, output: "aé", keptBytes: 3, truncated: true },
+    { maxBytes: 5, output: "aé", keptBytes: 3, truncated: true },
+    { maxBytes: 6, output: "aé界", keptBytes: 6, truncated: true },
+    { maxBytes: 9, output: "aé界", keptBytes: 6, truncated: true },
+    { maxBytes: 10, output: "aé界🌱", keptBytes: 10, truncated: true },
+    { maxBytes: 11, output: "aé界🌱\n", keptBytes: 11, truncated: false },
+    { maxBytes: 12, output: "aé界🌱\n", keptBytes: 11, truncated: false },
+  ])("keeps whole UTF-8 code points with a $maxBytes-byte budget", ({ maxBytes, ...expected }) => {
+    expect(truncateOutputWithMetadata("aé界🌱\n", maxBytes)).toEqual({
+      ...expected,
+      originalBytes: 11,
+    });
+  });
+});
 
 describe("truncateTail", () => {
   it("returns small text unchanged", () => {

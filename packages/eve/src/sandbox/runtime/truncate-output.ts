@@ -6,6 +6,30 @@ export const MAX_LINE_LENGTH = 2000;
 
 const LINE_TRUNCATION_SUFFIX = " [truncated]";
 
+interface OutputTruncation {
+  readonly output: string;
+  readonly truncated: boolean;
+  readonly originalBytes: number;
+  readonly keptBytes: number;
+}
+
+export function truncateOutputWithMetadata(text: string, maxBytes: number): OutputTruncation {
+  const originalBytes = Buffer.byteLength(text, "utf8");
+  if (originalBytes <= maxBytes || originalBytes === 0) {
+    return { output: text, truncated: false, originalBytes, keptBytes: originalBytes };
+  }
+
+  let keptBytes = 0;
+  let end = 0;
+  for (const character of text) {
+    const bytes = Buffer.byteLength(character, "utf8");
+    if (keptBytes + bytes > maxBytes) break;
+    keptBytes += bytes;
+    end += character.length;
+  }
+  return { output: text.slice(0, end), truncated: true, originalBytes, keptBytes };
+}
+
 interface TruncationResult {
   readonly output: string;
   readonly truncated: boolean;
