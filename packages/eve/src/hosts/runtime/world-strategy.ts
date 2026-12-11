@@ -50,6 +50,7 @@ import {
 } from "./strategy-shared.js";
 import type { EncryptionConfig, RuntimeAgentInput, SessionStrategy } from "./types.js";
 
+/** Structural handle for any Workflow Spec 9 World (`@workflow/world-local`, `@workflow/world-vercel`, `@workflow/world-postgres`, etc.). */
 export interface WorldLike {
   readonly specVersion?: number;
   readonly capabilities?: {
@@ -64,20 +65,43 @@ export interface WorldLike {
   queue(...args: never[]): Promise<unknown>;
 }
 
+/** Options accepted by `vercel()`. */
 export interface VercelStrategyOptions {
+  /** Optional custom blob store for spilling binary attachments. Defaults to encrypted `worldStreamBlobs`. */
   readonly blobs?: PlatformBlobStore;
+  /** Explicit Workflow World instance. Defaults to Vercel World on Vercel or a cached local World in development. */
   readonly world?: WorldLike;
+  /** Local data directory used by the default local World. Defaults to `WORKFLOW_LOCAL_DATA_DIR` or `".eve/world-data"`. */
   readonly dataDir?: string;
+  /** Encryption mode (`"auto"`, `"required"`, `"off"`) or explicit key configuration. Defaults to `"auto"`. */
   readonly encryption?: "auto" | "required" | "off" | EncryptionConfig;
+  /** Maximum serverless invocation duration in milliseconds before graceful handover. */
   readonly maxDurationMs?: number;
+  /** Safety reserve in milliseconds before `maxDurationMs` for graceful handover. */
   readonly handoverReserveMs?: number;
+  /** AbortSignal triggering graceful slice-boundary handover (for example on `SIGTERM`). */
   readonly shutdownSignal?: AbortSignal;
+  /** Subscription hook registering a graceful shutdown trigger (returns optional unsubscribe). */
   readonly onShutdown?: (notify: () => void) => (() => void) | void;
+  /** Optional hard cutoff grace period in milliseconds after shutdown is requested. */
   readonly shutdownGraceMs?: number;
+  /** Queue namespace prefix for World wake messages. Defaults to `"eve"`. */
   readonly queueNamespace?: string;
+  /**
+   * Optional custom HTTP route path for durable queue deliveries (for example `"/api/agent/queue"`).
+   * Registers the isolated `__eve_wkf_workflow_` prefix on compatible Worlds so apps using `withWorkflow()`
+   * avoid colliding with `/.well-known/workflow/v1/flow`.
+   */
   readonly queueRoute?: string;
+  /**
+   * Consumer group name for Vercel Queue `experimental_hold` requests when subscribing via `vercel.json`
+   * `experimentalTriggers`. Defaults to the escaped Next.js App Router pattern for `queueRoute`
+   * (for example `"/api/agent/queue"` -> `"app_Sapi_Sagent_Squeue_Sroute_Dts"`).
+   */
   readonly queueConsumerGroup?: string;
+  /** Run turns inline inside the calling request instead of enqueue-only dispatch. Defaults to `true`. */
   readonly runInRequest?: boolean;
+  /** Platform `waitUntil` hook for detached background work. */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
@@ -146,6 +170,12 @@ function validateQueueRoute(queueRoute: string | undefined): string | undefined 
   return queueRoute;
 }
 
+/**
+ * Serverless Vercel Workflow session strategy backed by `WorldActor`.
+ *
+ * Defaults to a cached local World in development and Vercel World (with automatic encryption)
+ * on Vercel, or accepts any Workflow Spec 9 World instance via `{ world }`.
+ */
 export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
   const queueRoute = validateQueueRoute(options.queueRoute);
   return registerSessionStrategy({

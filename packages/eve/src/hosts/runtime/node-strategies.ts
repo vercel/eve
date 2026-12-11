@@ -49,63 +49,128 @@ export type {
   UpstashRedisLike,
 };
 
+/** Options accepted by `sqlite()`. */
 export interface SqliteStrategyOptions {
+  /** Optional custom blob store for spilling large binary attachments. */
   readonly blobs?: PlatformBlobStore;
+  /** Optional encryption wrapper for stored SQLite rows. */
   readonly encryption?: EncryptionConfig;
+  /** Reserve window in milliseconds before `maxDurationMs` when a slice checkpoints and hands over cleanly. Defaults to `5_000`. */
   readonly handoverReserveMs?: number;
+  /** Lease duration in milliseconds. Defaults to `30_000`. */
   readonly leaseMs?: number;
+  /** Optional maximum wall-clock duration in milliseconds per request before proactive slice handover. */
   readonly maxDurationMs?: number;
+  /** Optional callback invoked after proactive handover releases the lease so callers can trigger immediate resume. */
   readonly onHandover?: (sessionId: string, wakeAt?: number) => Promise<void> | void;
+  /** AbortSignal triggering graceful slice-boundary handover (for example on `SIGTERM`). */
   readonly shutdownSignal?: AbortSignal;
 }
 
+/** Options accepted by `postgres()`. */
 export interface PostgresStrategyOptions {
+  /** Optional custom blob store for spilling large binary attachments and oversized rows. */
   readonly blobs?: PlatformBlobStore;
+  /** SQL table name for durable session state. Defaults to `"eve_kv"`. */
   readonly table?: string;
+  /** Optional encryption wrapper for stored Postgres rows and spilled blobs. */
   readonly encryption?: EncryptionConfig;
+  /** Reserve window in milliseconds before `maxDurationMs` when a slice checkpoints and hands over cleanly. Defaults to `5_000`. */
   readonly handoverReserveMs?: number;
+  /** Lease duration in milliseconds. Defaults to `30_000`. */
   readonly leaseMs?: number;
+  /** Optional maximum wall-clock duration in milliseconds per request before proactive slice handover. */
   readonly maxDurationMs?: number;
+  /** Optional callback invoked after proactive handover releases the lease so callers can trigger immediate resume. */
   readonly onHandover?: (sessionId: string, wakeAt?: number) => Promise<void> | void;
+  /** AbortSignal triggering graceful slice-boundary handover (for example on `SIGTERM`). */
   readonly shutdownSignal?: AbortSignal;
+  /**
+   * Enable Postgres `LISTEN/NOTIFY` cross-replica live stream wakeups.
+   * Defaults to `true` when the client exposes `.listen()` or `.connect()`.
+   */
   readonly listen?: boolean | { readonly channel?: string };
+  /**
+   * Byte threshold above which values automatically spill to chunked blob storage.
+   * Without `blobs`, spilling is off by default. With `blobs`, the default is 65,536 bytes. Pass `false` to disable spilling.
+   */
   readonly spillThresholdBytes?: number | false;
+  /** Bearer token required by `createQueueHandler()` when handling wake webhooks. */
   readonly wakeSecret?: string;
+  /** Explicitly allows unauthenticated wake webhooks when `wakeSecret` is omitted. Defaults to `false` (fail-closed). */
   readonly publicWake?: boolean;
 }
 
+/** Options accepted by `supabase()`. */
 export interface SupabaseStrategyOptions {
+  /** Optional custom blob store for spilling large binary attachments and oversized rows. */
   readonly blobs?: PlatformBlobStore;
+  /** PostgREST table name for durable session state. Defaults to `"eve_kv"`. */
   readonly table?: string;
+  /** Optional Postgres RPC name implementing atomic CAS (`(p_key, p_expected_version, p_value)`). */
   readonly casRpc?: string;
+  /** Optional encryption wrapper for stored rows and spilled blobs. */
   readonly encryption?: EncryptionConfig;
+  /** Reserve window in milliseconds before `maxDurationMs` when a slice checkpoints and hands over cleanly. Defaults to `5_000`. */
   readonly handoverReserveMs?: number;
+  /** Lease duration in milliseconds. Defaults to `30_000`. */
   readonly leaseMs?: number;
+  /** Optional maximum wall-clock duration in milliseconds per request before proactive slice handover. */
   readonly maxDurationMs?: number;
+  /** Optional callback invoked after proactive handover releases the lease so callers can trigger immediate resume. */
   readonly onHandover?: (sessionId: string, wakeAt?: number) => Promise<void> | void;
+  /** AbortSignal triggering graceful slice-boundary handover (for example on `SIGTERM`). */
   readonly shutdownSignal?: AbortSignal;
+  /**
+   * Byte threshold above which values automatically spill to chunked blob storage.
+   * Defaults to `65536` (64 KB); pass `false` to disable spilling.
+   */
   readonly spillThresholdBytes?: number | false;
+  /** Bearer token required by `createQueueHandler()` when handling wake webhooks. */
   readonly wakeSecret?: string;
+  /** Explicitly allows unauthenticated wake webhooks when `wakeSecret` is omitted. Defaults to `false` (fail-closed). */
   readonly publicWake?: boolean;
 }
 
+/** Options accepted by `upstash()`. */
 export interface UpstashStrategyOptions {
+  /** Optional custom blob store for spilling large binary attachments and oversized rows. */
   readonly blobs?: PlatformBlobStore;
+  /** Key prefix prepended to all Redis keys. Defaults to `"eve:"`. */
   readonly keyPrefix?: string;
+  /** Optional TTL in seconds applied to stored Redis entries. */
   readonly ttlSeconds?: number;
+  /** Optional encryption wrapper for stored Redis values and spilled blobs. */
   readonly encryption?: EncryptionConfig;
+  /** Reserve window in milliseconds before `maxDurationMs` when a slice checkpoints and hands over cleanly. Defaults to `5_000`. */
   readonly handoverReserveMs?: number;
+  /** Lease duration in milliseconds. Defaults to `30_000`. */
   readonly leaseMs?: number;
+  /** Optional maximum wall-clock duration in milliseconds per request before proactive slice handover. */
   readonly maxDurationMs?: number;
+  /** Optional callback invoked after proactive handover releases the lease so callers can trigger immediate resume. */
   readonly onHandover?: (sessionId: string, wakeAt?: number) => Promise<void> | void;
+  /** AbortSignal triggering graceful slice-boundary handover (for example on `SIGTERM`). */
   readonly shutdownSignal?: AbortSignal;
+  /**
+   * Enable pub/sub cross-replica live stream wakeups when the Redis client provides
+   * `.publish()` and `.subscribe()`. Defaults to `true` when both methods are present.
+   */
   readonly pubsub?: boolean | { readonly channel?: string };
+  /**
+   * Byte threshold above which values automatically spill to chunked blob storage.
+   * Defaults to `65536` (64 KB); pass `false` to disable spilling.
+   */
   readonly spillThresholdBytes?: number | false;
+  /** Bearer token required by `createQueueHandler()` when handling wake webhooks. */
   readonly wakeSecret?: string;
+  /** Explicitly allows unauthenticated wake webhooks when `wakeSecret` is omitted. Defaults to `false` (fail-closed). */
   readonly publicWake?: boolean;
 }
 
+/** Options accepted by `loadAgent()`. */
 export interface RuntimeLoadAgentOptions {
+  /** Optional application root directory. Defaults to the parent of `dir`. */
   readonly appRoot?: string;
 }
 
@@ -269,6 +334,10 @@ function createRedisPubSubBridge(
   };
 }
 
+/**
+ * Local SQLite session strategy using Node's built-in `node:sqlite`. Pass a file path
+ * (for example `".eve/sessions.db"`) or `":memory:"`.
+ */
 export function sqlite(path = ":memory:", options: SqliteStrategyOptions = {}): SessionStrategy {
   return createStorageStrategy("sqlite", () => createSqliteStorage(path), {
     blobs: options.blobs,
@@ -286,6 +355,13 @@ function supportsListen(pool: PostgresQueryable): pool is PostgresPubSubQueryabl
   return typeof candidate.listen === "function" || typeof candidate.connect === "function";
 }
 
+/**
+ * Universal Postgres session strategy accepting `pg.Pool`, `pg.Client`, PGlite, `postgres.js`,
+ * `@neondatabase/serverless` HTTP `neon()` or `Pool`, `drizzle-orm` Postgres DBs, or `@prisma/client`.
+ *
+ * Stores values in Postgres by default. Use `spillThresholdBytes` to spill large values to blobs.
+ * Supports `LISTEN/NOTIFY`, `runtime.wakeDueSessions()`, and `createQueueHandler()` wake webhooks.
+ */
 export function postgres(
   client: PostgresClientLike,
   options: PostgresStrategyOptions = {},
@@ -317,6 +393,11 @@ export function postgres(
   );
 }
 
+/**
+ * Supabase HTTP session strategy accepting any `@supabase/supabase-js` `SupabaseClient` without
+ * requiring a raw TCP Postgres connection. Run {@link SUPABASE_STORAGE_SQL} once to create the
+ * `eve_kv` table.
+ */
 export function supabase(
   client: SupabaseClientLike,
   options: SupabaseStrategyOptions = {},
@@ -338,6 +419,10 @@ export function supabase(
   );
 }
 
+/**
+ * Upstash Redis session strategy accepting any `@upstash/redis` `Redis` client (or compatible
+ * Redis client) using atomic Lua compare-and-swap scripts with zero TOCTOU race.
+ */
 export function upstash(
   redis: UpstashRedisLike,
   options: UpstashStrategyOptions = {},
@@ -370,6 +455,10 @@ export function upstash(
   );
 }
 
+/**
+ * Loads a filesystem-authored `agent/` directory so it can be passed directly to
+ * `createRuntime({ agent: await loadAgent("./agent"), sessions })`.
+ */
 export async function loadAgent(
   dir: string,
   options: RuntimeLoadAgentOptions = {},

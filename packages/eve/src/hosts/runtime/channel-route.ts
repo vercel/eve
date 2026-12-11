@@ -49,9 +49,13 @@ import type { EveRuntime } from "./types.js";
 
 export type { RuntimeChannelInput as ChannelHandlerInput } from "./types.js";
 
+/** Options accepted by {@link createChannelHandler}. */
 export interface ChannelHandlerOptions {
+  /** Mount prefix to strip before matching channel routes, such as `/api/slack`. */
   readonly basePath?: string;
+  /** Require an exact path match against the channel's declared routes instead of falling back to a single matching method route. */
   readonly strictPath?: boolean;
+  /** Optional fallback `waitUntil` scheduler used when no per-request `ctx.waitUntil` is provided. */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
@@ -398,6 +402,7 @@ async function resolveAdapterMessageFiles(
   return changed ? resolved : message;
 }
 
+/** Creates a Fetch handler for the channel registered under `channelName` in `createRuntime({ channels })`. */
 export function createChannelHandler(
   runtime: EveRuntime,
   channelName: string,

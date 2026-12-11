@@ -26,7 +26,7 @@ export function createRuntimeWithInit(
   }
   if (options.channels !== undefined && extras.channels === undefined) {
     throw new Error(
-      'createRuntime({ channels }) is only supported on the server runtime ("eve/runtime").',
+      'createRuntime({ channels }) is only supported on the server runtime ("eve/experimental/runtime").',
     );
   }
   const strategy = getSessionStrategyInternals(options.sessions ?? memory());
@@ -57,6 +57,10 @@ export function createRuntimeWithInit(
   return runtime;
 }
 
+/**
+ * Creates an embedded eve runtime backed by the chosen persistence strategy (`memory()`,
+ * `indexedDb()`, or `storage()`).
+ */
 export function createRuntime(options: RuntimeOptions): EveRuntime {
   return createRuntimeWithInit(options, {});
 }
