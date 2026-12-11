@@ -1,0 +1,23 @@
+schema_version = "1.4"
+
+[task]
+name = "author-015-lean-frontier-agent"
+
+[agent]
+timeout_sec = 1800
+
+[verifier]
+timeout_sec = 1800
+shared_graders = true
+
+# Runs the authored agent's own evals against its frontier model.
+[verifier.env]
+AI_GATEWAY_API_KEY = "${AI_GATEWAY_API_KEY}"
+
+[environment]
+build_timeout_sec = 600
+cpus = 2
+memory_mb = 4096
+allow_internet = true
+setup_script = "setup.sh"
+subject_eve = true
