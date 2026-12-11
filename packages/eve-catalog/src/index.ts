@@ -552,6 +552,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "attio",
+    name: "Attio",
+    kind: "connection",
+    tagline: "Search and update CRM records, lists, notes, and tasks through Attio's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Attio CRM: search and update people, companies, deals, lists, notes, tasks, meetings, and call recordings.",
+      mcp: { url: "https://mcp.attio.com/mcp" },
+    },
+  },
+  {
     slug: "bitly",
     name: "Bitly",
     kind: "connection",
@@ -697,6 +709,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "fireflies",
+    name: "Fireflies",
+    kind: "connection",
+    tagline:
+      "Search meetings and read transcripts, summaries, and action items through Fireflies' MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Fireflies: search meetings and read transcripts, summaries, action items, soundbites, and meeting analytics.",
+      mcp: { url: "https://api.fireflies.ai/mcp" },
+    },
+  },
+  {
     slug: "hugging-face",
     name: "Hugging Face",
     kind: "connection",
@@ -717,6 +742,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
       description:
         "Inkbox: the agent's own email inbox, phone number, SMS, iMessage, WhatsApp, calls, contacts, and notes.",
       mcp: { url: "https://inkbox.ai/mcp/vercel" },
+    },
+  },
+  {
+    slug: "jira",
+    name: "Jira",
+    kind: "connection",
+    tagline:
+      "Search, read, and update Jira work items and Confluence pages through Atlassian's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Jira and Confluence: search, read, create, and update work items and pages through Atlassian's remote MCP server.",
+      mcp: { url: "https://mcp.atlassian.com/v2/mcp" },
     },
   },
   {
@@ -872,6 +910,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     connection: {
       description: "Razorpay: payments, settlements, and dashboard data.",
       mcp: { url: "https://mcp.razorpay.com/mcp" },
+    },
+  },
+  {
+    slug: "resend",
+    name: "Resend",
+    kind: "connection",
+    tagline:
+      "Send email and manage domains, contacts, broadcasts, and inboxes through Resend's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Resend: send and read email, and manage domains, contacts, broadcasts, templates, inboxes, and webhooks.",
+      mcp: { url: "https://mcp.resend.com/mcp" },
     },
   },
   {

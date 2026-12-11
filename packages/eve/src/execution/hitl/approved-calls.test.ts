@@ -50,6 +50,7 @@ it("settles calls a cancellation cut short, and keeps their siblings' results", 
   const execute = { cut: vi.spyOn(cut, "execute"), finished: vi.spyOn(finished, "execute") };
 
   const result = await runApprovedCalls({
+    ctx: new ContextContainer(),
     abortSignal: controller.signal,
     messages: [],
     publish: async () => {},
@@ -76,6 +77,7 @@ it("leaves a call the cancellation stopped before it started without a result", 
   const execute = vi.spyOn(unstarted, "execute");
 
   const result = await runApprovedCalls({
+    ctx: new ContextContainer(),
     abortSignal: controller.signal,
     messages: [],
     publish: async () => {},
@@ -159,6 +161,7 @@ it("accepts the sign-in but rejects the call when its approved input no longer v
     ),
   };
   const result = await runApprovedCalls({
+    ctx: new ContextContainer(),
     abortSignal: undefined,
     messages: [],
     ...session,
@@ -183,6 +186,7 @@ it("still reports a failed sign-in when the resumed tool runs and the token exch
     throw new Error("token exchange failed");
   });
   await runApprovedCalls({
+    ctx: new ContextContainer(),
     abortSignal: undefined,
     messages: [],
     ...session,
@@ -215,6 +219,7 @@ it("reports each group's sign-in while its call holds, with one reporter for the
     });
   const groups = calls.map((call) =>
     runApprovedCalls({
+      ctx: new ContextContainer(),
       abortSignal: undefined,
       messages: [],
       publish: session.publish,
@@ -244,6 +249,7 @@ it("settles a sign-in once when two calls complete it at the same time", async (
     });
 
   await runApprovedCalls({
+    ctx: new ContextContainer(),
     abortSignal: undefined,
     messages: [],
     publish: session.publish,
@@ -297,6 +303,7 @@ it("gives approved tools, policies, prompts, and labels editable copies of froze
 
   const result = await contextStorage.run(ctx, () =>
     runApprovedCalls({
+      ctx,
       abortSignal: undefined,
       messages: [],
       publish: async (publication) => {

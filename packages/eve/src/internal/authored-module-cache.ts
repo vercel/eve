@@ -10,6 +10,8 @@ const MTIME_PRECISION_MARGIN_MS = 60_000;
 const LEASE_HEARTBEAT_MS = 60_000;
 const LEASE_EXPIRY_MS = 10 * 60_000;
 const RENAME_COLLISION_CODES = new Set<string | undefined>(["EPERM", "EACCES", "EBUSY", "EEXIST"]);
+const RENAME_COLLISION_RETRY_DELAYS_MS = [5, 10, 20, 40] as const;
+const SYNC_WAIT_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
 interface CacheLease {
   readonly host: string;
@@ -99,21 +101,39 @@ function releaseLeases(): void {
 
 function writeFileAtomically(filePath: string, code: string): void {
   const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
-  let wrote = false;
+  const expectedBytes = Buffer.byteLength(code);
+  let renamed = false;
   try {
     writeFileSync(temporaryPath, code);
-    wrote = true;
-    renameSync(temporaryPath, filePath);
-  } catch (error) {
-    try {
-      unlinkSync(temporaryPath);
-    } catch {}
-    if (!wrote || !RENAME_COLLISION_CODES.has((error as NodeJS.ErrnoException).code)) throw error;
-    try {
-      const stats = statSync(filePath);
-      if (stats.isFile() && stats.size === Buffer.byteLength(code)) return;
-    } catch {}
-    throw error;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        renameSync(temporaryPath, filePath);
+        renamed = true;
+        return;
+      } catch (error) {
+        if (!RENAME_COLLISION_CODES.has((error as NodeJS.ErrnoException).code)) throw error;
+        if (hasCompleteFile(filePath, expectedBytes)) return;
+        const delayMs = RENAME_COLLISION_RETRY_DELAYS_MS[attempt];
+        if (delayMs === undefined) throw error;
+        Atomics.wait(SYNC_WAIT_BUFFER, 0, 0, delayMs);
+        if (hasCompleteFile(filePath, expectedBytes)) return;
+      }
+    }
+  } finally {
+    if (!renamed) {
+      try {
+        unlinkSync(temporaryPath);
+      } catch {}
+    }
+  }
+}
+
+function hasCompleteFile(filePath: string, expectedBytes: number): boolean {
+  try {
+    const stats = statSync(filePath);
+    return stats.isFile() && stats.size === expectedBytes;
+  } catch {
+    return false;
   }
 }
 

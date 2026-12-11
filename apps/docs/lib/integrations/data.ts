@@ -2360,14 +2360,14 @@ eve add extension/code
   "self-improvement": {
     logo: "eve",
     docsHref: "/docs/extensions/self-improvement",
-    keywords: ["Agent Runs", "GitHub", "nightly", "telemetry", "evaluations"],
+    keywords: ["Agent Runs", "GitHub", "on-demand", "telemetry", "evaluations"],
     install: `Add Self-Improvement to an eve 1.1 or later project deployed on Vercel:
 
 \`\`\`bash
 eve add extension/self-improvement
 \`\`\``,
     quickStart: `Replace the example project, repository, owner, and models in \`agent/extensions/self-improvement.ts\`. Follow the [setup guide](/docs/extensions/self-improvement) to configure the telemetry policy, private Vercel Blob storage, and credentials before deploying.`,
-    configure: `The schedule uses UTC. Proposal mode is the default: the extension proposes tested GitHub pull requests without shipping changes. After deploying, use \`self-improvement__doctor\` to check setup and \`self-improvement__status\` to inspect the outcome of the first scheduled run.`,
+    configure: `The extension has no built-in schedule. Proposal mode is the default: the extension proposes tested GitHub pull requests without shipping changes. After deploying, use \`self-improvement__doctor\` to check setup, ask the agent for a first run, and use \`self-improvement__status\` to inspect its outcome. Ask the agent to schedule recurring runs if you want them.`,
   },
   "agent-browser": {
     logo: "agent-browser",
@@ -2788,6 +2788,86 @@ The allowlist limits the connection to the reviewed Sent tools. eve requires use
     keywords: ["mcp", "bases", "tables", "records", "no-code", "oauth", "connect"],
     authModes: ["user"],
   },
+  attio: {
+    logo: "attio",
+    docsHref: "https://docs.attio.com/mcp/overview",
+    keywords: [
+      "mcp",
+      "crm",
+      "sales",
+      "contacts",
+      "companies",
+      "deals",
+      "pipeline",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { uid: "attio/attio", service: "attio", name: "attio" } },
+    quickStart: `Create \`agent/connections/attio.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/attio.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "get-call-recording",
+  "get-email-content",
+  "get-note-body",
+  "get-records-by-ids",
+  "get-view",
+  "list-activities",
+  "list-activity-attribute-definitions",
+  "list-activity-records",
+  "list-attribute-definitions",
+  "list-comment-replies",
+  "list-comments",
+  "list-list-attribute-definitions",
+  "list-lists",
+  "list-objects",
+  "list-records",
+  "list-records-in-list",
+  "list-tasks",
+  "list-views",
+  "list-workspace-members",
+  "list-workspace-teams",
+  "query-particle-sql",
+  "run-basic-report",
+  "search-call-recordings-by-metadata",
+  "search-emails-by-metadata",
+  "search-meetings",
+  "search-notes-by-metadata",
+  "search-records",
+  "semantic-search-call-recordings",
+  "semantic-search-emails",
+  "semantic-search-notes",
+  "whoami",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://mcp.attio.com/mcp",
+  description:
+    "Attio CRM: search and update people, companies, deals, lists, notes, tasks, meetings, and call recordings.",
+  auth: connect("attio"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Searches, reads, reports, and read-only SQL run without an approval prompt. Creating, updating, upserting, merging, or deleting records, list entries, views, comments, notes, and tasks requires user approval, and so does any tool Attio adds later.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create attio --name attio --connection-method mcp
+vercel env pull
+\`\`\`
+
+Each user signs in with their own Attio account, and every call runs with that user's workspace permissions. Users can revoke access from their Attio account settings. \`query-particle-sql\` is not available on every Attio plan. See the [Attio MCP docs](https://docs.attio.com/mcp/overview) for tool details and rate limits, and the [Connections docs](/docs/connections).`,
+  },
   bitly: {
     logo: "bitly",
     docsHref: "/docs/connections/mcp",
@@ -2992,6 +3072,76 @@ Keep the API key in a server-side environment variable. eve sends it directly to
     configureNote:
       "An API key enables Firecrawl's full tool surface, subject to the plan and team policy. Keep approval enabled, or use tool filters and approval rules that prevent unattended cost-sensitive or persistent actions.",
   },
+  fireflies: {
+    logo: "fireflies",
+    docsHref: "https://docs.fireflies.ai/mcp-tools/overview",
+    keywords: [
+      "mcp",
+      "meetings",
+      "transcripts",
+      "notes",
+      "action items",
+      "calls",
+      "recordings",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { uid: "fireflies/fireflies", service: "fireflies", name: "fireflies" } },
+    quickStart: `Create \`agent/connections/fireflies.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/fireflies.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "fireflies_fetch",
+  "fireflies_get_active_meetings",
+  "fireflies_get_analytics",
+  "fireflies_get_channel",
+  "fireflies_get_rule_executions",
+  "fireflies_get_soundbites",
+  "fireflies_get_summary",
+  "fireflies_get_transcript",
+  "fireflies_get_transcript_parts",
+  "fireflies_get_transcripts",
+  "fireflies_get_user",
+  "fireflies_get_user_contacts",
+  "fireflies_get_usergroups",
+  "fireflies_list_channels",
+  "fireflies_open_app",
+  "fireflies_search",
+  "fireflies_show_meeting",
+  "fred_session_attachments",
+  "fred_session_events",
+  "fred_session_gather",
+  "fred_session_search",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://api.fireflies.ai/mcp",
+  description:
+    "Fireflies: search meetings and read transcripts, summaries, action items, soundbites, and meeting analytics.",
+  auth: connect("fireflies"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Meeting searches, transcripts, summaries, analytics, and Fred session reads run without an approval prompt. Sharing meetings, changing titles, privacy, or channels, creating soundbites, uploading or importing recordings, starting or messaging Fred sessions, and any tool Fireflies adds later require user approval.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create fireflies --name fireflies --connection-method mcp
+vercel env pull
+\`\`\`
+
+Each user signs in to their own Fireflies account, and write tools act as that user. The Fred session tools appear only when the user keeps the Fred permissions on the Fireflies consent screen, and Fred calls count against Fred usage limits. Available tools vary by Fireflies plan and feature rollout. See the [Fireflies MCP tools reference](https://docs.fireflies.ai/mcp-tools/overview) and [Connections docs](/docs/connections).`,
+  },
   "hugging-face": {
     logo: "hugging-face",
     docsHref: "/docs/connections/mcp",
@@ -3102,6 +3252,69 @@ For a single-identity agent without Vercel Connect, replace \`auth: connect("ink
 
 **Security and limits:** Inbound email, SMS, iMessage, WhatsApp, and Slack content comes from third parties and should be treated as untrusted. Outbound sends and calls use real addresses and phone numbers under the identity's contact rules, filters, and rate limits, and messaging and calls are metered on your Inkbox plan (US SMS follows 10DLC rules). Connecting does not create schedules or event subscriptions. See the [Inkbox MCP reference](https://inkbox.ai/docs/mcp-server) and [Connections docs](/docs/connections).`,
   },
+  jira: {
+    logo: "jira",
+    docsHref:
+      "https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/",
+    keywords: [
+      "mcp",
+      "atlassian",
+      "jira",
+      "confluence",
+      "issues",
+      "work items",
+      "project management",
+      "wiki",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { service: "mcp.atlassian.com/v2/mcp", name: "jira" } },
+    quickStart: `Create \`agent/connections/jira.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/jira.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "atlassianUserInfo",
+  "discover",
+  "executeRead",
+  "getAccessibleAtlassianResources",
+  "getConfluenceContent",
+  "getJiraIssue",
+  "getLoomObjectsContent",
+  "getTeamworkGraphObject",
+  "searchConfluence",
+  "searchJiraIssuesUsingJql",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://mcp.atlassian.com/v2/mcp",
+  description:
+    "Jira and Confluence: search, read, create, and update work items and pages through Atlassian's remote MCP server.",
+  auth: connect("jira"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Atlassian's server exposes its most-used tools directly and reaches the rest through \`discover\` plus \`executeRead\`, \`executeWrite\`, or \`executeDestructive\`. Reads run without an approval prompt. Creating, editing, transitioning, or commenting on work items, writing Confluence pages, every \`executeWrite\` and \`executeDestructive\` call, Rovo-credit tools such as \`search\` and \`getTeamworkGraphContext\`, and any tool added later require user approval.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create mcp.atlassian.com/v2/mcp --name jira
+vercel env pull
+\`\`\`
+
+Each user signs in with their Atlassian account and picks the sites they want the agent to use. Every call runs with that user's existing Jira and Confluence permissions. If your organization restricts which domains can connect to the Atlassian MCP server, an admin must allow the Vercel Connect domain under **Atlassian Administration → Rovo → Rovo MCP server**.
+
+Keep the fail-closed approval policy unless you have reviewed a tool's effects. Some reads reached through \`executeRead\` are enriched Teamwork Graph tools that consume Rovo credits. See the [supported tools list](https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/) and [Connections docs](/docs/connections).`,
+  },
   "local-falcon": {
     logo: "local-falcon",
     docsHref: "/docs/connections/mcp",
@@ -3190,6 +3403,117 @@ For a single-identity agent without Vercel Connect, replace \`auth: connect("ink
     docsHref: "/docs/connections/mcp",
     keywords: ["mcp", "payments", "settlements", "oauth", "connect"],
     authModes: ["user"],
+  },
+  resend: {
+    logo: "resend",
+    docsHref: "https://resend.com/docs/mcp-server",
+    keywords: [
+      "mcp",
+      "email",
+      "transactional email",
+      "broadcasts",
+      "contacts",
+      "inbox",
+      "domains",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { uid: "resend/resend", service: "resend", name: "resend" } },
+    quickStart: `Create \`agent/connections/resend.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/resend.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "get-automation",
+  "get-automation-runs",
+  "get-broadcast",
+  "get-contact",
+  "get-contact-import",
+  "get-contact-property",
+  "get-domain",
+  "get-domain-claim",
+  "get-email",
+  "get-email-metrics",
+  "get-inbox",
+  "get-inbox-agent",
+  "get-inbox-draft",
+  "get-inbox-thread",
+  "get-inbox-thread-email",
+  "get-log",
+  "get-received-email",
+  "get-received-email-attachment",
+  "get-segment",
+  "get-sent-email-attachment",
+  "get-suppression",
+  "get-template",
+  "get-tiptap-json-content",
+  "get-topic",
+  "get-usage",
+  "get-webhook",
+  "get-webhook-event",
+  "list-api-keys",
+  "list-broadcast-clicked-links",
+  "list-broadcast-recipients",
+  "list-broadcasts",
+  "list-contact-imports",
+  "list-contact-properties",
+  "list-contact-segments",
+  "list-contact-topics",
+  "list-contacts",
+  "list-domains",
+  "list-emails",
+  "list-inbox-drafts",
+  "list-inbox-labels",
+  "list-inbox-thread-emails",
+  "list-inbox-threads",
+  "list-inboxes",
+  "list-logs",
+  "list-oauth-grants",
+  "list-received-email-attachments",
+  "list-received-emails",
+  "list-segments",
+  "list-sent-email-attachments",
+  "list-suppressions",
+  "list-templates",
+  "list-topics",
+  "list-webhook-event-attempts",
+  "list-webhook-events",
+  "list-webhooks",
+  "search-inbox-threads",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://mcp.resend.com/mcp",
+  description:
+    "Resend: send and read email, and manage domains, contacts, broadcasts, templates, inboxes, and webhooks.",
+  auth: connect("resend"),
+
+  // For a single-account Resend API key, replace the auth line above with:
+  // headers: () => ({ Authorization: \`Bearer \${process.env.RESEND_API_KEY}\` }),
+
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Reads, lists, and inbox thread searches run without an approval prompt. Sending email or broadcasts, replying to or forwarding inbox email, and creating, updating, verifying, or removing domains, contacts, templates, webhooks, and API keys require user approval, and so does any tool Resend adds later.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create resend --name resend --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Resend account with OAuth. For a single-account setup without Vercel Connect, replace \`auth: connect("resend")\` with the commented \`headers\` line and set \`RESEND_API_KEY\` to a key from [Resend API keys](https://resend.com/api-keys).
+
+Sending requires a verified domain. Keep the fail-closed approval policy unless you have reviewed a tool's effects. To receive email as a channel instead of calling tools, use [\`channel/chat-sdk-resend\`](/integrations/chat-sdk-resend). See the [Resend MCP docs](https://resend.com/docs/mcp-server) and [Connections docs](/docs/connections).`,
   },
   sanity: {
     logo: "sanity",

@@ -235,46 +235,23 @@ test("missing/repeated continuations, fake source confidence and provider errors
   assert.equal(sourceCursor({ otel: 10001, workflow: 0 }), undefined);
   assert.equal(sourceCursor({ otel: 0, workflow: 0, otelCursor: "unbound" }), undefined);
 });
-test("the configured app schedule and authenticated owner private sessions authorize a root cycle", async () => {
+test("only a root session calling the cycle tool can start a cycle", async () => {
+  const owner = { authenticator: "basic", principalType: "user", principalId: "owner" };
   const ctx: any = {
     toolName: "self-improvement__cycle",
-    session: {
-      id: "fixture",
-      auth: { current: { authenticator: "app", principalType: "runtime", principalId: "eve:app" } },
-      schedule: { definition: "self-improvement__daily" },
-    },
+    session: { id: "fixture", auth: { current: owner, initiator: owner } },
+    conversation: { space: { type: "direct", visibility: "private" } },
   };
-  assert.deepEqual(await authorizeCycle(ctx), {
-    prefix: "self-improvement__",
-    trigger: "schedule",
-  });
-  await assert.rejects(
-    authorizeCycle({
-      ...ctx,
-      session: {
-        ...ctx.session,
-        auth: {
-          current: {
-            authenticator: "basic",
-            principalType: "user",
-            principalId: "eve:app",
-            attributes: { schedule: true },
-          },
-        },
-      },
-    }),
-  );
-  await assert.rejects(
-    authorizeCycle({
-      ...ctx,
-      session: { ...ctx.session, schedule: { definition: "personal_task" } },
-    }),
-  );
   await assert.rejects(
     authorizeCycle({ ...ctx, session: { ...ctx.session, parent: { rootSessionId: "other" } } }),
+    /a caller the host authorizes/,
+  );
+  await assert.rejects(
+    authorizeCycle({ ...ctx, toolName: "self-improvement__status" }),
+    /a caller the host authorizes/,
   );
 });
-test("without an owner or authorize callback only the app schedule can start a cycle, and windows stay within retention", async () => {
+test("without an owner or authorize callback nobody can start a cycle, and windows stay within retention", async () => {
   const c = config({ owner: undefined });
   const person = { authenticator: "basic", principalId: "owner", principalType: "user" };
   assert.equal(owned(c, person), false);
@@ -455,4 +432,56 @@ test("a declined or interrupted retry does not count as recovery", () => {
   const described = describeFinding(window, finding!);
   assert.equal(described.recovery.recoveredInTurn, 0);
   assert.equal(described.recovery.unrecovered, 2);
+});
+
+test("uncategorized failures are counted with their most common unknown error shapes", async () => {
+  const { uncategorizedFailures } = await import("../../extension/lib/analyze.js");
+  const failed = (id: string, attributes: Record<string, string | number> = {}) => ({
+    id,
+    at: 1,
+    session: "s",
+    turn: "t",
+    principal: "p",
+    kind: "tool" as const,
+    target: "bash",
+    outcome: "completed",
+    degraded: true,
+    attributes,
+  });
+  const result = uncategorizedFailures([
+    failed("a", { errorShape: "aaa" }),
+    failed("b", { errorShape: "aaa" }),
+    failed("c", { errorCategory: "other", errorShape: "bbb" }),
+    failed("d", { errorCategory: "not_found" }),
+    { ...failed("e"), degraded: false },
+  ]);
+  assert.deepEqual(result, {
+    failures: 4,
+    uncategorized: 3,
+    shapes: [
+      { shape: "aaa", count: 2 },
+      { shape: "bbb", count: 1 },
+    ],
+  });
+});
+
+test("uncategorized failures skip the self-improvement agent's own sessions", async () => {
+  const { uncategorizedFailures } = await import("../../extension/lib/analyze.js");
+  const failed = (id: string, session: string) => ({
+    id,
+    at: 1,
+    session,
+    turn: "t",
+    principal: "p",
+    kind: "tool" as const,
+    target: "bash",
+    outcome: "failed",
+    attributes: { errorShape: "aaa" },
+  });
+  const result = uncategorizedFailures(
+    [failed("a", "s"), failed("b", "coordinator"), failed("c", "coordinator")],
+    new Set(["coordinator"]),
+  );
+  assert.equal(result.failures, 1);
+  assert.equal(result.uncategorized, 1);
 });

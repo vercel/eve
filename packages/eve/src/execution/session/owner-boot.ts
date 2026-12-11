@@ -6,15 +6,15 @@ import type {
   SessionCommand,
 } from "#channel/types.js";
 import { readSerializedSessionSchedule } from "#context/session-schedule.js";
-import { closeSessionStreamStep } from "#execution/close-session-stream-step.js";
+import { closeSessionStreamStep } from "#hosts/workflow/runtime/close-session-stream-step.js";
 import { createInitialSessionValues } from "#execution/initial-session-values.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
 import { readChannelRequestId, readRootSessionId } from "#execution/eve-workflow-attributes.js";
-import { isHookConflictError } from "#execution/hook-ownership.js";
+import { isHookConflictError } from "#hosts/workflow/runtime/hook-ownership.js";
 import {
   SESSION_INBOX_CONTEXT_KEY,
   sessionCommandHookToken,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 import {
   createSessionInbox,
   type InboxHook,
@@ -24,13 +24,13 @@ import {
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { failSession, type SessionBoot } from "#execution/session/program.js";
 import { DEFAULT_SESSION_TIMEOUT_MS } from "#execution/session/timeout.js";
-import type { SessionTimeoutControl, SessionTimeouts } from "#execution/session/timeout-control.js";
+import type { SessionTimeoutControl, SessionTimeouts } from "#execution/session/timeout.js";
 import { createTurnControl, type TurnControl } from "#execution/session/turn-control.js";
 import { SESSION_CALLBACK_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
-import { attachInputText, readInputText } from "#internal/input-text.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
+import { attachInputText, readInputText } from "#shared/input-text.js";
 import { resolveLocalInitialTurnCaller } from "#subagents/initial-caller.js";
-import { resolveInitialTurnCallerStep } from "#subagents/parent-notification.js";
+import { resolveInitialTurnCallerStep } from "#hosts/workflow/subagents/parent-notification.js";
 
 export interface BootOutcome {
   readonly inbox: SessionInboxHandle;
@@ -148,7 +148,12 @@ export async function bootInitialOwner<Hook extends InboxHook>(
     if (callerResult.status === "rejected") throw callerResult.reason;
     const prepared = preparedResult.value;
     const caller = callerResult.value;
-    if (prepared.kind === "alias-conflict") {
+    if (
+      prepared.kind === "alias-conflict" ||
+      (continuationToken !== "" &&
+        !inbox.claimedTokens.includes(continuationToken) &&
+        !inbox.hasPending())
+    ) {
       if (input.continuationConflictCommand !== undefined) {
         const conflict = { command: input.continuationConflictCommand, continuationToken };
         await ports.settleContinuationConflict(conflict);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defineParentSandbox, defineSandbox } from "#public/definitions/sandbox.js";
+import { defineParentSandbox, defineSandbox } from "#definitions/authoring/sandbox.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 
 const provider = defineSandboxProvider({

@@ -1,5 +1,32 @@
 # @eve/self-improvement
 
+## 0.4.0
+
+Released 2026-12-10 · [Compare with 0.3.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.3.0...%40eve%2Fself-improvement%400.4.0)
+
+### Features
+
+- Write each telemetry flush as one batch instead of one record per tool call, so a busy agent no longer writes two Blob objects for every call.
+  `Storage` now requires `observeMany()`. The Blob store groups a flush by UTC hour and writes one object and one index marker per group, and the Postgres store inserts a flush with one statement. A failed flush is reported as one unit. Earlier single-observation Blob objects are no longer read. A window now reads up to 50,000 observations from at most 10,000 stored objects, newest first. ([#7509](https://github.com/vercel/eve/pull/7509))
+- Pass a failed call's error message to `telemetry.classify`, and count only trace turns that started inside the analyzed window.
+  `ToolCallFacts.error` now carries `message`, so a host can derive a content-free category, such as a provider's rate-limit or missing-scope error, when a tool reports only a generic code like `ACTION_RESULT_FAILED`. The message is never stored. Trace aggregates used to count every turn in each run's session, including turns before the window, which inflated trace findings beside the window's own observations. ([#7578](https://github.com/vercel/eve/pull/7578))
+- Remove the built-in daily schedule and the `cron` and `timezone` options, so nothing runs until an authorized person asks.
+  After an ad-hoc run, the agent offers to set up a recurring personal schedule and, in chat channels like Slack, asks where results should go. `doctor` replaces the scheduled-occurrence and schedule-configuration checks with `last completed cycle`, which reports how long ago a cycle completed and fails in ship mode after 48 hours without one, and the app schedule identity can no longer start or continue cycles.
+  Expired telemetry is purged at most hourly while observations are written, so retention holds without a schedule. Every cycle's own session and its delegated work are excluded from the next window's evidence. ([#7399](https://github.com/vercel/eve/pull/7399))
+
+### Bug Fixes
+
+- Accept an analyst's `no-action` decision whatever the length of its reason, and name single-observation objects from before batching when they are skipped.
+  The analyst is now told to keep each reply field under 4,000 characters. A `no-action` reason longer than that used to fail validation and fall through to the hypothesis schema, so the cycle was interrupted with an error about missing `hypothesis`, `change` and `regression` fields. The reason is now stored truncated to 4,000 characters, and an invalid `no-action` reply names its own problem. ([#7528](https://github.com/vercel/eve/pull/7528))
+- Read the newest 10,000 observations in a window instead of the oldest, and report why turn telemetry is incomplete.
+  When a window holds more observations than the cap, the evidence now names how many were read and the oldest time covered. When observation reads fail, it counts each failure by error type (for example `BlobServiceRateLimited`, `missing body`, or `unmatched body`), and the Blob store logs one content-free warning with those counts and the read duration. ([#7498](https://github.com/vercel/eve/pull/7498))
+- Read Agent Runs traces through the public `agent-runs` endpoint with `trace=1`, so trace aggregates no longer fail with HTTP 404 on every run.
+  A trace too large to return whole (HTTP 413) is read by turn through its turn index and chunks instead of being counted as failed, and a rate-limited or unavailable read (HTTP 429 or 503) is retried once within the trace deadline. ([#7495](https://github.com/vercel/eve/pull/7495))
+
+### Dependencies
+
+- Updated eve to 1.11.0.
+
 ## 0.3.0
 
 Released 2026-12-07 · [Compare with 0.2.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.2.0...%40eve%2Fself-improvement%400.3.0)

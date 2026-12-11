@@ -14,7 +14,7 @@ export {
   type ToolModelOutputPart,
 } from "#tools/definition.js";
 export { defineDynamic } from "#tools/dynamic.js";
-export { toolOutput, toolOutputPart } from "#tools/model-output.js";
+export { toolOutput, toolOutputPart } from "#tools/model-output-builders.js";
 export { offloadContent, type OffloadContentOptions } from "#tools/offload-content.js";
 export type {
   DynamicContext,
@@ -33,7 +33,7 @@ export {
   type MatchedToolResult,
   type ToolResultFromFn,
   type ToolResultSource,
-} from "#public/tools/result.js";
+} from "#tools/result.js";
 
 export {
   defineWorkflowTool,

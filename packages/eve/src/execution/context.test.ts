@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { ChannelAdapter } from "#channel/adapter.js";
-import { ensureContext, getContext, setContext } from "#context/accessors.js";
 import { ContextContainer, loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import {
@@ -13,12 +12,12 @@ import {
   SessionKey,
 } from "#context/keys.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
-import { runStep } from "#context/run-step.js";
+import { runStep } from "#execution/session/step-scope/run-step.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
-import { positionState } from "#internal/testing/session-machine.js";
+import { positionState } from "#testing/session-machine.js";
 import type { HarnessSession } from "#harness/types.js";
 
-vi.mock("./sandbox/ensure.js", () => ({
+vi.mock("../runtime/sandbox/ensure.js", () => ({
   ensureSandboxAccess: vi.fn().mockResolvedValue({
     captureState: vi.fn().mockResolvedValue({ initialized: false, session: null }),
     get: vi.fn().mockResolvedValue(null),
@@ -94,7 +93,7 @@ describe("runStep with sessionProvider", () => {
       expect(session.turn.id).toBe("turn_0");
       expect(session.turn.sequence).toBe(0);
 
-      return { next: null, session: createStubSession() };
+      return { outcome: { kind: "idle" }, session: createStubSession() };
     });
   });
 
@@ -143,7 +142,7 @@ describe("runStep with sessionProvider", () => {
         },
       });
 
-      return { next: null, session: createStubSession() };
+      return { outcome: { kind: "idle" }, session: createStubSession() };
     });
   });
 
@@ -154,7 +153,7 @@ describe("runStep with sessionProvider", () => {
     const stepInTurn = async (session: HarnessSession) => {
       await runStep(ctx, session, async () => {
         turns.push(loadContext().require(SessionKey).turn);
-        return { next: null, session };
+        return { outcome: { kind: "idle" }, session };
       });
     };
 
@@ -206,28 +205,28 @@ const TestCodecKey = new ContextKey<{ value: string }>("test.context.codec", {
 });
 
 describe("durable authored context", () => {
-  it("ensureContext initializes once and does not overwrite an existing value", async () => {
+  it("ensure initializes once and does not overwrite an existing value", async () => {
     const ctx = createSeedContext();
     const session = createStubSession();
     ctx.set(TestCounterKey, { count: 4 });
 
     await runStep(ctx, session, async () => {
-      const existing = ensureContext(TestCounterKey, () => ({ count: 0 }));
+      const existing = loadContext().ensure(TestCounterKey, () => ({ count: 0 }));
       expect(existing).toEqual({ count: 4 });
-      expect(getContext(TestCounterKey)).toEqual({ count: 4 });
-      return { next: null, session };
+      expect(loadContext().get(TestCounterKey)).toEqual({ count: 4 });
+      return { outcome: { kind: "idle" }, session };
     });
   });
 
-  it("setContext accepts an updater function", async () => {
+  it("set accepts an updater function", async () => {
     const ctx = createSeedContext();
     const session = createStubSession();
     ctx.set(TestCounterKey, { count: 7 });
 
     await runStep(ctx, session, async () => {
-      setContext(TestCounterKey, (current) => ({ count: (current?.count ?? 0) + 1 }));
-      expect(getContext(TestCounterKey)).toEqual({ count: 8 });
-      return { next: null, session };
+      loadContext().set(TestCounterKey, (current) => ({ count: (current?.count ?? 0) + 1 }));
+      expect(loadContext().get(TestCounterKey)).toEqual({ count: 8 });
+      return { outcome: { kind: "idle" }, session };
     });
 
     expect(ctx.require(TestCounterKey)).toEqual({ count: 8 });
@@ -238,8 +237,8 @@ describe("durable authored context", () => {
     const session = createStubSession();
 
     await runStep(ctx, session, async () => {
-      setContext(TestCodecKey, { value: "world" });
-      return { next: null, session };
+      loadContext().set(TestCodecKey, { value: "world" });
+      return { outcome: { kind: "idle" }, session };
     });
 
     const serialized = serializeContext(ctx);

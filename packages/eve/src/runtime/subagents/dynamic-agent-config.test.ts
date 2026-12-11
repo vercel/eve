@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { normalizeDynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
 
 describe("normalizeDynamicSubagentAgentConfig", () => {

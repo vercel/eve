@@ -4,26 +4,20 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { isPrepackedTarballFresh } from "../setup/prepacked-tarball.ts";
 import { theme } from "./lib/theme.ts";
+import { MockScreen, MockUserInput } from "../../src/testing/tui/mock-terminal.ts";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(root, "..", "..");
 
 process.env.EVE_TUI_UNICODE = "1";
 
-interface PackedTuiHarness {
+interface PackedTuiRunnerModule {
   EveTUIRunner: new (options: Record<string, unknown>) => { run(): Promise<void> };
-  MockScreen: new (size: { columns: number; rows: number }) => {
-    waitForText(text: string, timeoutMs: number): Promise<unknown>;
-    waitForIdlePrompt(timeoutMs: number): Promise<unknown>;
-    snapshot(): string;
-  };
-  MockUserInput: new () => {
-    type(text: string): void;
-    enter(): void;
-    send(sequence: string): void;
-    ctrlC(): void;
-  };
+}
+
+interface PackedPromptCommandHandlerModule {
   createPromptCommandHandler: (options: {
     target: { kind: "local"; serverUrl: string; workspaceRoot: string };
   }) => unknown;
@@ -43,10 +37,20 @@ void (async () => {
       "VERCEL_TOKEN",
     ])
       delete process.env[key];
-    const tarballPath = join(consumerRoot, "eve.tgz");
-
-    await exec("pnpm", ["pack", "--config.ignore-scripts=true", "--out", tarballPath], packageRoot);
-    console.log(theme.muted("[tui-packed-install] packed eve tarball"));
+    const prepackedTarballPath = join(packageRoot, ".package", "eve.tgz");
+    let tarballPath: string;
+    if (await isPrepackedTarballFresh(packageRoot, prepackedTarballPath)) {
+      tarballPath = prepackedTarballPath;
+      console.log(theme.muted("[tui-packed-install] reusing prepacked eve tarball"));
+    } else {
+      tarballPath = join(consumerRoot, "eve.tgz");
+      await exec(
+        "pnpm",
+        ["pack", "--config.ignore-scripts=true", "--out", tarballPath],
+        packageRoot,
+      );
+      console.log(theme.muted("[tui-packed-install] packed eve tarball"));
+    }
 
     await writeFile(
       join(consumerRoot, "package.json"),
@@ -79,10 +83,11 @@ void (async () => {
       writeFile(join(agentRoot, "instructions.md"), "Help Alice with her questions.\n"),
     ]);
 
-    const harnessPath = join(consumerRoot, "node_modules/eve/dist/src/cli/dev/tui/test/index.js");
-    const { EveTUIRunner, MockScreen, MockUserInput, createPromptCommandHandler } = (await import(
-      pathToFileURL(harnessPath).href
-    )) as PackedTuiHarness;
+    const tuiRoot = join(consumerRoot, "node_modules/eve/dist/src/cli/dev/tui");
+    const [{ EveTUIRunner }, { createPromptCommandHandler }] = (await Promise.all([
+      import(pathToFileURL(join(tuiRoot, "runner.js")).href),
+      import(pathToFileURL(join(tuiRoot, "composer/prompt-command-handler.js")).href),
+    ])) as [PackedTuiRunnerModule, PackedPromptCommandHandlerModule];
     console.log(theme.muted("[tui-packed-install] installed TUI harness imported"));
 
     const screen = new MockScreen({ columns: 100, rows: 40 });

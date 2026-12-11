@@ -12,7 +12,13 @@
     "@vercel/blob": "2.9.0"
   },
   "devDependencies": {
+    "@eve/agent-browser": "workspace:*",
+    "@eve/agent-desktop": "workspace:*",
+    "@eve/board": "workspace:*",
+    "@eve/recall": "workspace:*",
+    "@eve/self-improvement": "workspace:*",
     "@eve/video": "workspace:*",
+    "@vercel/agent-runs": "workspace:*",
     "eve": "workspace:*",
     "vitest": "catalog:"
   }

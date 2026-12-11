@@ -12,7 +12,7 @@ import { ClientAgentSession } from "#client/agent-session.js";
 import { ClientError, createClientError } from "#client/client-error.js";
 import { messageForRequest } from "#client/file-parts.js";
 import { StreamDelivery, type ClientSendReceipt, type Delivery } from "#client/delivery.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import {
   DEFAULT_STREAM_RECONNECT_POLICY,
   followStreamIterable,
@@ -24,7 +24,7 @@ import {
 } from "#client/open-stream.js";
 import { prewarmClientSession, sendClientControl } from "#client/session-controls.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
-import { serializeOutputSchema } from "#tools/schema-emission.js";
+import { serializeOutputSchema } from "#shared/schema-emission.js";
 import { createClientUrl } from "#client/url.js";
 import type { Answer } from "#shared/input.js";
 import type {
@@ -88,14 +88,7 @@ export class ClientSession implements SessionHandle {
     const receipt = { deliveryId, startedAt, notReadyMs: 0, acceptedAt };
 
     return {
-      delivery: session.#messageResponse<TOutput>(
-        response,
-        input,
-        0,
-        deliveryId,
-        receipt,
-        NO_EARLY_STREAM,
-      ),
+      delivery: session.#messageResponse<TOutput>(input, 0, deliveryId, receipt, NO_EARLY_STREAM),
       session,
     };
   }
@@ -209,7 +202,6 @@ export class ClientSession implements SessionHandle {
     }
     early.releaseAfter(SEND_STREAM_HOLD_MS);
     return this.#messageResponse<TOutput>(
-      response,
       input,
       initialStreamIndex,
       deliveryId,
@@ -314,14 +306,12 @@ export class ClientSession implements SessionHandle {
   }
 
   #messageResponse<TOutput>(
-    response: Response,
     input: SendTurnPayload,
     initialStreamIndex: number,
     deliveryId: string | undefined,
     receipt: ClientSendReceipt,
     early: EarlyStream,
   ): Delivery<TOutput> {
-    response.body?.cancel().catch(() => {});
     if (deliveryId === undefined) throw new Error("Message route did not return a delivery id.");
     return new StreamDelivery<TOutput>({
       createStream: (read) =>

@@ -19,7 +19,9 @@ export function withoutRoots(
   observations: readonly Observation[],
   excludedRoots: ReadonlySet<string>,
 ): Observation[] {
-  return observations.filter((o) => !(o.delegated && excludedRoots.has(o.delegated.root)));
+  return observations.filter(
+    (o) => !excludedRoots.has(o.session) && !(o.delegated && excludedRoots.has(o.delegated.root)),
+  );
 }
 export function rankFindings(
   evidence: Evidence,
@@ -305,6 +307,35 @@ export function describeFinding(
         },
       }),
     telemetryGaps: telemetryGaps(evidence.observations),
+  };
+}
+
+export function uncategorizedFailures(
+  observations: readonly Observation[],
+  excludedRoots: ReadonlySet<string> = new Set(),
+): {
+  failures: number;
+  uncategorized: number;
+  shapes: { shape: string; count: number }[];
+} {
+  const failed = withoutRoots(observations, excludedRoots).filter(
+    (o) => o.kind === "tool" && isFailure(o),
+  );
+  const shapes = new Map<string, number>();
+  let uncategorized = 0;
+  for (const o of failed) {
+    const category = o.attributes?.errorCategory;
+    if (o.error?.code && o.error.code !== "ACTION_RESULT_FAILED" && category === undefined)
+      continue;
+    if (category !== undefined && category !== "other") continue;
+    uncategorized++;
+    const shape = o.attributes?.errorShape;
+    if (typeof shape === "string") shapes.set(shape, (shapes.get(shape) ?? 0) + 1);
+  }
+  return {
+    failures: failed.length,
+    uncategorized,
+    shapes: top(shapes, 5, (count) => count).map(([shape, count]) => ({ shape, count })),
   };
 }
 

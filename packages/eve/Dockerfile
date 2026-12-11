@@ -7,9 +7,9 @@
 FROM ubuntu:26.04@sha256:c098726dd9b9733f3e885f8de0ef375206a311b0a317eadc40d347b1115fb944
 
 ARG DEBIAN_FRONTEND=noninteractive
-ARG NODE_VERSION=26.13.1
-ARG NODE_SHA256_X64=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
-ARG NODE_SHA256_ARM64=89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd
+ARG NODE_VERSION=26.15.0
+ARG NODE_SHA256_X64=8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6
+ARG NODE_SHA256_ARM64=9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af
 
 LABEL org.opencontainers.image.description="Sandbox base image for eve agents."
 LABEL org.opencontainers.image.source="https://github.com/vercel/eve"
@@ -97,6 +97,12 @@ RUN set -eux; \
     >/etc/sudoers.d/vercel-sandbox; \
   chmod 0440 /etc/sudoers.d/vercel-sandbox; \
   visudo -cf /etc/sudoers.d/vercel-sandbox
+
+RUN set -eux; \
+  npm install --global corepack@0.36.0 --ignore-scripts --cache /tmp/eve-npm-cache; \
+  rm -rf /tmp/eve-npm-cache; \
+  rm -f /usr/local/bin/pnpm /usr/local/bin/pnpx /usr/local/bin/yarn /usr/local/bin/yarnpkg; \
+  corepack --version
 
 ENV NPM_CONFIG_PREFIX=/home/vercel-sandbox/.local
 ENV PATH=/home/vercel-sandbox/.local/bin:${PATH}

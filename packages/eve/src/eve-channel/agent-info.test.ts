@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { eveChannel } from "#eve-channel/index.js";
 import type { EveAuthFn } from "#eve-channel/types.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
-import { localDev } from "#public/channels/auth.js";
-import { mockAgentRouteArgs } from "#internal/testing/mocks/mock-route-args.js";
-import { mockChannelContext } from "#internal/testing/mocks/mock-channel-operations.js";
-import { attachAgentInfoRouteResponse } from "#internal/nitro/routes/channel-route-context.js";
+import { localDev } from "#channels/auth.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
+import { attachAgentInfoRouteResponse } from "#channel/route-context.js";
 import { EVE_INFO_ROUTE_PATH } from "#protocol/routes.js";
 
 const caller =

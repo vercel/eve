@@ -1,0 +1,9 @@
+{
+  "id": "18-fenced-cross-replica-cancel",
+  "invariant": "A FencedActor replica cancelling a session held by another runtime persists cancelRequested on the session record.",
+  "file": "packages/eve/src/hosts/fenced/fenced-actor.ts",
+  "find": "cancelRequested: opts.cancel === true ? true : current.cancelRequested,",
+  "replace": "cancelRequested: current.cancelRequested,",
+  "test": "src/hosts/fenced/fenced-actor.test.ts",
+  "filter": "persists cancel from a restarted runtime that shares the lease holder's ownerId"
+}

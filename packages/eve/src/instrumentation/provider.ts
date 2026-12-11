@@ -1,4 +1,4 @@
-import type { ConversationEnvironment } from "#shared/conversation-context.js";
+import type { ConversationEnvironment } from "#context/conversation-context.js";
 
 import type { InstrumentationEvent } from "#instrumentation/lifecycle.js";
 import type { JsonValue } from "#shared/json.js";

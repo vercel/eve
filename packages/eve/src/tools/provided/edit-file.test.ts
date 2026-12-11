@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { describe, expect, it } from "vitest";
 
 import type { SandboxSession } from "#public/sandbox/index.js";
@@ -5,14 +6,15 @@ import type { ToolContext } from "#tools/definition.js";
 import type { ToolSchema } from "#tools/schema.js";
 
 import { editFile, type EditFileToolEdit, type EditFileToolOutput } from "./edit-file.js";
-import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
+import { bufferToStream } from "#sandbox/runtime/stream-utils.js";
+import { toolOutputContext } from "#testing/tool-output-context.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 function createSandbox(
   files: Record<string, string | Uint8Array>,
-  options: { mode?: string } = {},
+  options: { endless?: ReadableStream<Uint8Array>; mode?: string } = {},
 ) {
   const commands: string[] = [];
   const contents = new Map(
@@ -21,28 +23,29 @@ function createSandbox(
       typeof file === "string" ? encoder.encode(file) : file,
     ]),
   );
-  const sandbox: Pick<SandboxSession, "readBinaryFile" | "resolvePath" | "run" | "writeTextFile"> =
-    {
-      resolvePath: (path: string) => (path.startsWith("/") ? path : `/workspace/${path}`),
-      async readBinaryFile({ path }: { path: string }) {
-        return contents.get(path) ?? null;
-      },
-      async writeTextFile({ path, content }: { path: string; content: string }) {
-        await Promise.resolve();
-        contents.set(path, encoder.encode(content));
-      },
-      async run({ command }: { command: string }) {
-        commands.push(command);
-        if (command.startsWith("stat ")) {
-          return {
-            exitCode: options.mode === undefined ? 1 : 0,
-            stdout: `${options.mode ?? ""}\n`,
-            stderr: "",
-          };
-        }
-        return { exitCode: 0, stdout: "/home/alice\n", stderr: "" };
-      },
-    };
+  const sandbox: Pick<SandboxSession, "readFile" | "resolvePath" | "run" | "writeTextFile"> = {
+    resolvePath: (path: string) => (path.startsWith("/") ? path : `/workspace/${path}`),
+    async readFile({ path }: { path: string }) {
+      if (path === "/dev/zero") return options.endless ?? null;
+      const bytes = contents.get(path);
+      return bytes === undefined ? null : bufferToStream(bytes);
+    },
+    async writeTextFile({ path, content }: { path: string; content: string }) {
+      await Promise.resolve();
+      contents.set(path, encoder.encode(content));
+    },
+    async run({ command }: { command: string }) {
+      commands.push(command);
+      if (command.startsWith("stat ")) {
+        return {
+          exitCode: options.mode === undefined ? 1 : 0,
+          stdout: `${options.mode ?? ""}\n`,
+          stderr: "",
+        };
+      }
+      return { exitCode: 0, stdout: "/home/alice\n", stderr: "" };
+    },
+  };
   const ctx = {
     abortSignal: new AbortController().signal,
     getSandbox: async () => sandbox as SandboxSession,
@@ -66,6 +69,32 @@ describe("edit_file", () => {
     for (const keyword of ["oneOf", "anyOf", "allOf"]) expect(schema).not.toHaveProperty(keyword);
   });
 
+  it("stops reading an endless file at the size limit instead of buffering all of it", async () => {
+    const chunk = new Uint8Array(64 * 1024);
+    let delivered = 0;
+    let canceled = false;
+    const sandbox = createSandbox(
+      {},
+      {
+        endless: new ReadableStream<Uint8Array>({
+          pull(controller) {
+            delivered += chunk.byteLength;
+            controller.enqueue(chunk);
+          },
+          cancel() {
+            canceled = true;
+          },
+        }),
+      },
+    );
+
+    await expect(sandbox.edit("/dev/zero", [{ oldText: "a", newText: "b" }])).rejects.toThrow(
+      "It is larger than 20 MiB",
+    );
+    expect(canceled).toBe(true);
+    expect(delivered).toBeLessThan(21 * 1024 * 1024);
+  });
+
   it("applies every edit against the original file and keeps its BOM and CRLF endings", async () => {
     const sandbox = createSandbox({
       "/workspace/src/app.ts": "\uFEFFconst a = 1;\r\nconst b = 2;\r\nconst c = 3;\r\n",
@@ -81,7 +110,7 @@ describe("edit_file", () => {
     );
     expect(output).toEqual({ path: "src/app.ts", replacements: 2 });
     expect(
-      await editFile.toModelOutput?.(output, toolModelOutputContext("edit_file", "call_1")),
+      await editFile.toModelOutput?.(output, toolOutputContext("edit_file", "call_1")),
     ).toEqual({
       type: "text",
       value: "Successfully replaced 2 block(s) in src/app.ts.",

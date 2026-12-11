@@ -14,7 +14,7 @@ import {
   toOutputSchema,
 } from "#tools/schema.js";
 import { serializeModelInputSchema } from "#tools/schema.js";
-import { callableJsonSchema } from "#internal/testing/callable-schema.js";
+import { callableJsonSchema } from "#testing/callable-schema.js";
 
 const AI_SDK_SCHEMA = Symbol.for("vercel.ai.schema");
 

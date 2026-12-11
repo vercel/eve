@@ -52,7 +52,7 @@ eve lists what the model can reach in an append-only context message, not the sy
 - up to 20 namespaces, the first `__` segment of deferred names, such as `sre` for `sre__list_alerts`
 - up to 20 connections with their descriptions
 
-It never names a deferred entry, so deferred entries stay out of context until `eve__search` finds them. A later step appends the listing again only when it changes.
+The listing never names a deferred entry, so static deferred entries stay out of context until `eve__search` finds them. A later step appends the listing again only when it changes. When a dynamic resolver adds a deferred tool or agent mid-session, eve appends one more short message naming up to 20 added entries (then a count) without descriptions or signatures, pointing to an exact-name `eve__search`. Entries present on the session's first step, or on the first step after compaction, aren't named, and an entry that disappears or returns isn't announced again.
 
 #### Reserved `eve` names
 

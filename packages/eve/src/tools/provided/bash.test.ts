@@ -1,12 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { BASH_MAX_YIELD_SECONDS, BASH_YIELD_SECONDS } from "#execution/sandbox/bash.js";
-import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
-import {
-  isTaskPromotion,
-  readTaskPromotionCancel,
-  withTaskPromotionAllowed,
-} from "#tools/task-handoff.js";
+import { BASH_MAX_YIELD_SECONDS, BASH_YIELD_SECONDS } from "#sandbox/runtime/bash.js";
+import { toolOutputContext } from "#testing/tool-output-context.js";
+import { isTaskPromotion, readTaskPromotionCancel } from "#tools/task-handoff.js";
 import { bash, createBashTool, type BashToolOutput } from "./bash.js";
 
 const finished: BashToolOutput = {
@@ -83,7 +79,7 @@ describe("bash model output", () => {
     },
   ])("shows $name", async ({ output, expected }) => {
     expect(
-      await bash.toModelOutput!(output as BashToolOutput, toolModelOutputContext("bash", "call_1")),
+      await bash.toModelOutput!(output as BashToolOutput, toolOutputContext("bash", "call_1")),
     ).toEqual(expected);
   });
 });
@@ -119,9 +115,11 @@ describe("bash timeout mode", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { runCommands, sandbox } = createSlowFakeSandbox();
     const ctx = { abortSignal: new AbortController().signal, getSandbox: async () => sandbox };
+    const promotionCtx = { ...ctx, allowTaskPromotion: true } as never;
 
-    const pending = withTaskPromotionAllowed(true, () =>
-      bash.execute!({ command: "sleep 300", timeout: BASH_MAX_YIELD_SECONDS }, ctx as never),
+    const pending = bash.execute!(
+      { command: "sleep 300", timeout: BASH_MAX_YIELD_SECONDS },
+      promotionCtx,
     );
     await vi.advanceTimersByTimeAsync(BASH_MAX_YIELD_SECONDS * 1000);
     const result = await pending;
@@ -140,14 +138,13 @@ describe("bash timeout mode", () => {
       const { runCommands, sandbox } = createSlowFakeSandbox();
       const ctx = { abortSignal: new AbortController().signal, getSandbox: async () => sandbox };
       const input = { command: "sleep 300", ...(timeout !== undefined && { timeout }) };
+      const promotionCtx = { ...ctx, allowTaskPromotion: true } as never;
 
       const directPending = bash.execute!(input, ctx as never);
       await vi.advanceTimersByTimeAsync(waitSeconds * 1000);
       expect(await directPending).toMatchObject({ pid: 4242, status: "running" });
 
-      const promotedPending = withTaskPromotionAllowed(true, () =>
-        bash.execute!(input, ctx as never),
-      );
+      const promotedPending = bash.execute!(input, promotionCtx);
       await vi.advanceTimersByTimeAsync(waitSeconds * 1000);
       const promoted = await promotedPending;
       expect(isTaskPromotion(promoted)).toBe(true);
@@ -163,12 +160,11 @@ describe("bash timeout mode", () => {
     const { runCommands, sandbox } = createSlowFakeSandbox();
     const ctx = { abortSignal: new AbortController().signal, getSandbox: async () => sandbox };
     const fastBash = createBashTool({ yieldSeconds: 10 });
+    const promotionCtx = { ...ctx, allowTaskPromotion: true } as never;
 
     expect(fastBash.description).toContain("wait up to 10s");
 
-    const promotedPending = withTaskPromotionAllowed(true, () =>
-      fastBash.execute!({ command: "sleep 300" }, ctx as never),
-    );
+    const promotedPending = fastBash.execute!({ command: "sleep 300" }, promotionCtx);
     await vi.advanceTimersByTimeAsync(10_000);
     const promoted = await promotedPending;
     expect(isTaskPromotion(promoted)).toBe(true);
@@ -176,9 +172,7 @@ describe("bash timeout mode", () => {
       await readTaskPromotionCancel(promoted)?.();
     }
 
-    const killedPending = withTaskPromotionAllowed(true, () =>
-      fastBash.execute!({ command: "sleep 300", timeout: 30 }, ctx as never),
-    );
+    const killedPending = fastBash.execute!({ command: "sleep 300", timeout: 30 }, promotionCtx);
     await vi.advanceTimersByTimeAsync(30_000);
     const killed = await killedPending;
     expect(killed).toMatchObject({ exitCode: 124, status: "completed", stdout: "working\n" });

@@ -2,8 +2,8 @@ import type { RunInput, SessionAuthContext } from "#channel/types.js";
 import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { readInProcessRun } from "#execution/hosts.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { invocationOwnerKey } from "#internal/invocation/metadata.js";
-import { readWorldRun } from "#internal/invocation/owned-run.js";
+import { invocationOwnerKey } from "#execution/invocation/metadata.js";
+import { readWorldRun } from "#hosts/workflow/invocation/owned-run.js";
 
 export const SESSION_MEMBERS_ATTRIBUTE = "$eve.session_readers";
 

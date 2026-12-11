@@ -1,8 +1,7 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-
 import { type ContextAccessor, type ContextKey, resolveKey } from "#context/key.js";
 import { LocalDevRequestKey, type LocalDevRequestProvenance } from "#context/keys.js";
 import { eveGlobal } from "#shared/eve-global.js";
+import { nodeBuiltin } from "#shared/node-runtime.js";
 
 export interface AlsContext extends ContextAccessor {
   readonly localDevRequest?: LocalDevRequestProvenance;
@@ -92,10 +91,221 @@ interface ContextScope {
   readonly values?: ReadonlyMap<symbol, unknown>;
 }
 
-const storage = eveGlobal("eve.context-storage", () => new AsyncLocalStorage<ContextScope>());
+export interface IsolatedAsyncContextOptions {
+  readonly priority?: "foreground" | "background";
+  readonly signal?: AbortSignal;
+}
+
+interface ScopeStorage<T> {
+  getStore(): T | undefined;
+  run<R>(store: T, fn: () => R): R;
+  suspend?<R>(fn: () => R, owner?: unknown): R;
+  runExclusive?<R>(fn: () => Promise<R>, options?: IsolatedAsyncContextOptions): Promise<R>;
+}
+
+interface AsyncContextGlobals {
+  readonly AsyncLocalStorage?: new <T>() => ScopeStorage<T>;
+  readonly AsyncContext?: {
+    readonly Variable: new <T>() => { get(): T | undefined; run<R>(value: T, fn: () => R): R };
+  };
+}
+
+function scopesConflict(incoming: unknown, active: unknown): boolean {
+  const a = incoming as {
+    readonly context?: unknown;
+    readonly values?: ReadonlyMap<symbol, unknown>;
+  };
+  const b = active as {
+    readonly context?: unknown;
+    readonly values?: ReadonlyMap<symbol, unknown>;
+  };
+  if (a?.context !== undefined && b?.context !== undefined && a.context !== b.context) {
+    return true;
+  }
+  if (a?.values !== undefined && b?.values !== undefined) {
+    for (const [key, value] of a.values) {
+      if (b.values.has(key) && b.values.get(key) !== value) return true;
+    }
+  }
+  return false;
+}
+
+function abortReasonOf(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("Aborted", "AbortError");
+}
+
+export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
+  const stack: { active: boolean; readonly id: number; readonly store: T; pending: boolean }[] = [];
+  const waiters: {
+    readonly priority: "foreground" | "background";
+    readonly wake: () => void;
+  }[] = [];
+  let nextId = 0;
+  const hasPending = () => stack.some((entry) => entry.pending);
+  const wakeNext = () => {
+    if (!hasPending()) {
+      queueMicrotask(() => {
+        if (!hasPending()) waiters.shift()?.wake();
+      });
+    }
+  };
+  const enqueueWaiter = (
+    priority: "foreground" | "background",
+    signal: AbortSignal | undefined,
+  ): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      const entry = {
+        priority,
+        wake() {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        },
+      };
+      const onAbort = () => {
+        const idx = waiters.indexOf(entry);
+        if (idx !== -1) waiters.splice(idx, 1);
+        reject(abortReasonOf(signal!));
+      };
+      if (signal !== undefined) {
+        if (signal.aborted) {
+          reject(abortReasonOf(signal));
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      if (priority === "foreground") {
+        let insertAt = waiters.length;
+        for (let i = 0; i < waiters.length; i += 1) {
+          if (waiters[i]!.priority === "background") {
+            insertAt = i;
+            break;
+          }
+        }
+        waiters.splice(insertAt, 0, entry);
+      } else {
+        waiters.push(entry);
+      }
+    });
+  const popFrame = (frame: (typeof stack)[number]) => {
+    frame.active = false;
+    frame.pending = false;
+    const index = stack.lastIndexOf(frame);
+    if (index !== -1) stack.splice(index, 1);
+    wakeNext();
+  };
+  return {
+    getStore: () => stack.at(-1)?.store,
+    run(store, fn) {
+      if (stack.some((entry) => entry.pending && scopesConflict(store, entry.store))) {
+        throw new Error(
+          "Concurrent async context scopes require native AsyncLocalStorage or TC39 AsyncContext.",
+        );
+      }
+      const frame = { active: true, id: (nextId += 1), pending: false, store };
+      stack.push(frame);
+      try {
+        const result = fn();
+        frame.pending = result instanceof Promise;
+        return frame.pending
+          ? ((result as Promise<unknown>).finally(() => popFrame(frame)) as typeof result)
+          : result;
+      } finally {
+        if (!frame.pending) popFrame(frame);
+      }
+    },
+    async runExclusive(fn, options) {
+      const priority = options?.priority ?? "foreground";
+      const signal = options?.signal;
+      if (signal?.aborted) throw abortReasonOf(signal);
+      while (hasPending()) {
+        await enqueueWaiter(priority, signal);
+        if (signal?.aborted) {
+          wakeNext();
+          throw abortReasonOf(signal);
+        }
+      }
+      const guard = { active: true, id: (nextId += 1), pending: true, store: {} as T };
+      stack.push(guard);
+      try {
+        return await fn();
+      } finally {
+        popFrame(guard);
+      }
+    },
+    suspend(fn, owner) {
+      if (
+        owner !== undefined &&
+        !stack.some(
+          (frame) =>
+            frame.store === owner ||
+            (typeof frame.store === "object" &&
+              frame.store !== null &&
+              "context" in frame.store &&
+              (frame.store as { readonly context?: unknown }).context === owner),
+        )
+      ) {
+        return fn();
+      }
+      const saved = stack.splice(0, stack.length);
+      const restore = () => {
+        for (const frame of saved) {
+          if (frame.active) stack.push(frame);
+        }
+        wakeNext();
+      };
+      let asyncResult = false;
+      try {
+        const result = fn();
+        asyncResult = result instanceof Promise;
+        if (asyncResult) {
+          wakeNext();
+          return (async () => {
+            try {
+              return await (result as Promise<unknown>);
+            } finally {
+              while (hasPending()) await enqueueWaiter("foreground", undefined);
+              restore();
+            }
+          })() as typeof result;
+        }
+        return result;
+      } finally {
+        if (!asyncResult) restore();
+      }
+    },
+  };
+}
+
+export const hasNativeAsyncContext: boolean = (() => {
+  const globals = globalThis as AsyncContextGlobals;
+  return (
+    (globals.AsyncLocalStorage ?? nodeBuiltin("node:async_hooks")?.AsyncLocalStorage) !==
+      undefined || globals.AsyncContext !== undefined
+  );
+})();
+
+function createScopeStorage<T>(): ScopeStorage<T> {
+  const globals = globalThis as AsyncContextGlobals;
+  const NativeStorage =
+    globals.AsyncLocalStorage ?? nodeBuiltin("node:async_hooks")?.AsyncLocalStorage;
+  if (NativeStorage !== undefined) return new NativeStorage<T>();
+  if (globals.AsyncContext !== undefined) {
+    const variable = new globals.AsyncContext.Variable<T>();
+    return { getStore: () => variable.get(), run: (store, fn) => variable.run(store, fn) };
+  }
+  return createFallbackScopeStorage<T>();
+}
+
+const storage = eveGlobal("eve.context-storage", () => createScopeStorage<ContextScope>());
 export const contextStorage = {
   getStore: (): AlsContext | undefined => storage.getStore()?.context,
-  run: <T>(context: AlsContext, fn: () => T): T => storage.run({ context }, fn),
+  run: <T>(context: AlsContext, fn: () => T): T => {
+    const parent = storage.getStore();
+    return storage.run(
+      parent?.values === undefined ? { context } : { context, values: parent.values },
+      fn,
+    );
+  },
 };
 
 export function contextScopeValue<T>(key: symbol): T | undefined {
@@ -107,6 +317,23 @@ export function withContextScopeValue<T>(key: symbol, value: unknown, fn: () => 
   const values = new Map(parent?.values);
   values.set(key, value);
   return storage.run({ context: parent?.context, values }, fn);
+}
+
+export function withoutActiveContextScope<T>(fn: () => T, owner?: unknown): T {
+  return storage.suspend !== undefined ? storage.suspend(fn, owner) : fn();
+}
+
+export function runWithIsolatedAsyncContext<T>(
+  fn: () => Promise<T>,
+  options?: IsolatedAsyncContextOptions,
+): Promise<T> {
+  if (hasNativeAsyncContext || storage.runExclusive === undefined) {
+    if (options?.signal?.aborted) {
+      return Promise.reject(abortReasonOf(options.signal));
+    }
+    return fn();
+  }
+  return storage.runExclusive(fn, options);
 }
 
 export function loadContext(): AlsContext {

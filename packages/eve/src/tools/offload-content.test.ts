@@ -1,18 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ContextContainer, contextStorage } from "#context/container.js";
-import { SandboxKey } from "#context/keys.js";
+import type { ContextContainer } from "#context/container.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { toolCallContext } from "#testing/tool-output-context.js";
+import { captureLogRecords } from "#testing/log-records.js";
 import type { SandboxAccess } from "#sandbox/state.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import {
-  toolOutput,
-  toolOutputPart,
-  type ToolModelOutput,
-  type ToolModelOutputContext,
-} from "#tools/model-output.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { toolOutput, toolOutputPart } from "#tools/model-output-builders.js";
+import type { ToolModelOutput, ToolModelOutputContext } from "#tools/model-output.js";
 import { offloadContent } from "#tools/offload-content.js";
 
 function fakeSandbox() {
@@ -20,10 +16,11 @@ function fakeSandbox() {
   return { access, files };
 }
 
-function inContext<T>(access: SandboxAccess | undefined, run: () => Promise<T>): Promise<T> {
-  const context = new ContextContainer();
-  if (access !== undefined) context.setVirtualContext(SandboxKey, access);
-  return contextStorage.run(context, run);
+function inContext<T>(
+  access: SandboxAccess | undefined,
+  run: (toolCtx: ContextContainer) => Promise<T>,
+): Promise<T> {
+  return run(toolCallContext(access === undefined ? {} : { sandbox: access }));
 }
 
 const issues = Array.from({ length: 50 }, (_, index) => ({
@@ -38,8 +35,8 @@ describe("offloadContent", () => {
   it("returns the default projection when the result is under the limit", async () => {
     const { access, files } = fakeSandbox();
     const toModelOutput = offloadContent({ maxBytes: 400_000 });
-    const result = await inContext(access, () =>
-      toModelOutput(issues, toolModelOutputContext("list_issues", "call_1")),
+    const result = await inContext(access, (toolCtx) =>
+      toModelOutput(issues, toolModelOutputContext(toolCtx, "list_issues", "call_1")),
     );
     expect(result).toEqual({ type: "json", value: issues });
     expect(files.size).toBe(0);
@@ -48,8 +45,8 @@ describe("offloadContent", () => {
   it("writes the output to the sandbox and returns a note when over the limit", async () => {
     const { access, files } = fakeSandbox();
     const toModelOutput = offloadContent({ maxBytes: 4_000 });
-    const result = await inContext(access, () =>
-      toModelOutput(issues, toolModelOutputContext("github__list_issues", "call_abc")),
+    const result = await inContext(access, (toolCtx) =>
+      toModelOutput(issues, toolModelOutputContext(toolCtx, "github__list_issues", "call_abc")),
     );
     const path = "/tmp/.eve/tool-results/github__list_issues-call_abc.json";
     expect(files.get(path)).toBe(big);
@@ -67,8 +64,11 @@ describe("offloadContent", () => {
   it("saves a string result as text with its first lines in the note", async () => {
     const { access, files } = fakeSandbox();
     const text = Array.from({ length: 400 }, (_, index) => `line ${index}`).join("\n");
-    const result = (await inContext(access, () =>
-      offloadContent({ maxBytes: 3_000 })(text, toolModelOutputContext("web_fetch", "call/1")),
+    const result = (await inContext(access, (toolCtx) =>
+      offloadContent({ maxBytes: 3_000 })(
+        text,
+        toolModelOutputContext(toolCtx, "web_fetch", "call/1"),
+      ),
     )) as { value: string };
     expect(files.get("/tmp/.eve/tool-results/web_fetch-call_1.txt")).toBe(text);
     expect(result.value).toContain("Text (400 lines). First 20 lines:\nline 0\n");
@@ -79,14 +79,17 @@ describe("offloadContent", () => {
 
   it("previews a single long line and counts CRLF lines without carriage returns", async () => {
     const { access } = fakeSandbox();
-    const one = (await inContext(access, () =>
-      offloadContent({ maxBytes: 4_000 })("y".repeat(5_000), toolModelOutputContext("t", "one")),
+    const one = (await inContext(access, (toolCtx) =>
+      offloadContent({ maxBytes: 4_000 })(
+        "y".repeat(5_000),
+        toolModelOutputContext(toolCtx, "t", "one"),
+      ),
     )) as { value: string };
     expect(one.value).toContain(`Text (1 line). Preview:\n${"y".repeat(200)}...\n`);
-    const crlf = (await inContext(access, () =>
+    const crlf = (await inContext(access, (toolCtx) =>
       offloadContent({ maxBytes: 160 })(
         "a\r\nb\r\n".repeat(30),
-        toolModelOutputContext("t", "crlf"),
+        toolModelOutputContext(toolCtx, "t", "crlf"),
       ),
     )) as { value: string };
     expect(crlf.value).toContain("Text (60 lines). First 20 lines:\na\nb\n");
@@ -96,8 +99,8 @@ describe("offloadContent", () => {
   it("keeps a text preview inside a small limit", async () => {
     const { access } = fakeSandbox();
     const text = Array.from({ length: 50 }, () => "z".repeat(190)).join("\n");
-    const result = (await inContext(access, () =>
-      offloadContent({ maxBytes: 1_000 })(text, toolModelOutputContext("t", "small")),
+    const result = (await inContext(access, (toolCtx) =>
+      offloadContent({ maxBytes: 1_000 })(text, toolModelOutputContext(toolCtx, "t", "small")),
     )) as { value: string };
     expect(Buffer.byteLength(result.value)).toBeLessThan(1_000);
   });
@@ -105,8 +108,11 @@ describe("offloadContent", () => {
   it("describes arrays nested in a wrapper object", async () => {
     const { access } = fakeSandbox();
     const rows = { rows: Array.from({ length: 400 }, (_, id) => ({ id, label: `row-${id}` })) };
-    const result = (await inContext(access, () =>
-      offloadContent({ maxBytes: 400 })(rows, toolModelOutputContext("big_report", "call_1")),
+    const result = (await inContext(access, (toolCtx) =>
+      offloadContent({ maxBytes: 400 })(
+        rows,
+        toolModelOutputContext(toolCtx, "big_report", "call_1"),
+      ),
     )) as { value: string };
     expect(result.value).toContain(
       "JSON object with keys: rows (array of 400 objects with keys: id, label).",
@@ -118,10 +124,10 @@ describe("offloadContent", () => {
     const toolName = `mcp__${"server".repeat(30)}__tool`;
     const callId = `call_${"0123456789".repeat(30)}`;
     const other = `${toolName}2`;
-    await inContext(access, async () => {
+    await inContext(access, async (toolCtx) => {
       const toModelOutput = offloadContent({ maxBytes: 40 });
-      await toModelOutput("x".repeat(100), toolModelOutputContext(toolName, callId));
-      await toModelOutput("x".repeat(100), toolModelOutputContext(other, callId));
+      await toModelOutput("x".repeat(100), toolModelOutputContext(toolCtx, toolName, callId));
+      await toModelOutput("x".repeat(100), toolModelOutputContext(toolCtx, other, callId));
     });
     const names = [...files.keys()].map((path) => path.split("/").at(-1)!);
     expect(names).toHaveLength(2);
@@ -133,8 +139,8 @@ describe("offloadContent", () => {
     const wide = Object.fromEntries(
       Array.from({ length: 200 }, (_, index) => [`field_number_${index}`, "x".repeat(20)]),
     );
-    const result = (await inContext(access, () =>
-      offloadContent({ maxBytes: 400 })(wide, toolModelOutputContext("t", "c")),
+    const result = (await inContext(access, (toolCtx) =>
+      offloadContent({ maxBytes: 400 })(wide, toolModelOutputContext(toolCtx, "t", "c")),
     )) as { value: string };
     expect(result.value).toContain("JSON object with keys: field_number_0,");
     expect(result.value).toContain("... (200 total).");
@@ -144,10 +150,10 @@ describe("offloadContent", () => {
   it("gives the same preview for a text with a million lines", async () => {
     const { access } = fakeSandbox();
     const text = `${Array.from({ length: 1_000_000 }, (_, index) => `row ${index}`).join("\n")}\n`;
-    const result = (await inContext(access, () =>
+    const result = (await inContext(access, (toolCtx) =>
       offloadContent({ fallback: "summary", maxBytes: 4_000 })(
         text,
-        toolModelOutputContext("t", "lines"),
+        toolModelOutputContext(toolCtx, "t", "lines"),
       ),
     )) as { value: string };
     expect(result.value).toContain("Text (1,000,000 lines). First 20 lines:\nrow 0\nrow 1\n");
@@ -158,8 +164,8 @@ describe("offloadContent", () => {
   it("counts carriage-return line endings and a trailing newline as before", async () => {
     const { access } = fakeSandbox();
     const text = `${Array.from({ length: 30 }, (_, index) => `r${index}`).join("\r\n")}\r\n`;
-    const result = (await inContext(access, () =>
-      offloadContent({ maxBytes: 100 })(text, toolModelOutputContext("t", "crlf")),
+    const result = (await inContext(access, (toolCtx) =>
+      offloadContent({ maxBytes: 100 })(text, toolModelOutputContext(toolCtx, "t", "crlf")),
     )) as { value: string };
     expect(result.value).toContain("Text (30 lines). First ");
     expect(result.value).toContain(":\nr0\nr1\nr2\n");
@@ -176,8 +182,8 @@ describe("offloadContent", () => {
       { [huge]: [{ [huge]: 1 }] },
     ];
     for (const value of cases) {
-      const result = (await inContext(access, () =>
-        offloadContent({ maxBytes: 400 })(value, toolModelOutputContext("t", "huge")),
+      const result = (await inContext(access, (toolCtx) =>
+        offloadContent({ maxBytes: 400 })(value, toolModelOutputContext(toolCtx, "t", "huge")),
       )) as { value: string };
       expect(result.value.length).toBeLessThan(600);
     }
@@ -186,12 +192,12 @@ describe("offloadContent", () => {
   it("returns the projection unchanged and warns once per session without a sandbox", async () => {
     const { records } = captureLogRecords();
     const toModelOutput = offloadContent({ maxBytes: 400 });
-    await inContext(undefined, async () => {
-      expect(await toModelOutput(issues, toolModelOutputContext("t", "call_1"))).toEqual({
+    await inContext(undefined, async (toolCtx) => {
+      expect(await toModelOutput(issues, toolModelOutputContext(toolCtx, "t", "call_1"))).toEqual({
         type: "json",
         value: issues,
       });
-      expect(await toModelOutput(issues, toolModelOutputContext("t", "call_2"))).toEqual({
+      expect(await toModelOutput(issues, toolModelOutputContext(toolCtx, "t", "call_2"))).toEqual({
         type: "json",
         value: issues,
       });
@@ -225,7 +231,7 @@ describe("offloadContent", () => {
     const { records } = captureLogRecords();
     const toModelOutput = offloadContent({ maxBytes: 400 });
     const ctx = {
-      ...toolModelOutputContext("create_issue", "call_1"),
+      ...toolModelOutputContext(toolCallContext(), "create_issue", "call_1"),
       ...sandbox,
     } satisfies ToolModelOutputContext;
     await inContext(undefined, async () => {
@@ -240,20 +246,20 @@ describe("offloadContent", () => {
   it("applies the inner toModelOutput first and checks the size of its result", async () => {
     const { access, files } = fakeSandbox();
     const summary = vi.fn((output: typeof issues) => toolOutput.text(`${output.length} issues`));
-    const small = await inContext(access, () =>
+    const small = await inContext(access, (toolCtx) =>
       offloadContent({ maxBytes: 400, toModelOutput: summary })(
         issues,
-        toolModelOutputContext("t", "call_1"),
+        toolModelOutputContext(toolCtx, "t", "call_1"),
       ),
     );
     expect(small).toEqual({ type: "text", value: "50 issues" });
     expect(files.size).toBe(0);
 
-    const expanded = await inContext(access, () =>
+    const expanded = await inContext(access, (toolCtx) =>
       offloadContent({
         maxBytes: 400,
         toModelOutput: (output: typeof issues) => toolOutput.text(JSON.stringify(output, null, 2)),
-      })(issues, toolModelOutputContext("t", "call_2")),
+      })(issues, toolModelOutputContext(toolCtx, "t", "call_2")),
     );
     expect((expanded as { value: string }).value).toContain("/tmp/.eve/tool-results/t-call_2.txt");
     expect(files.get("/tmp/.eve/tool-results/t-call_2.txt")).toBe(JSON.stringify(issues, null, 2));
@@ -274,10 +280,10 @@ describe("offloadContent", () => {
 
     it("writes and previews the projected JSON, never the raw output", async () => {
       const { access, files } = fakeSandbox();
-      const result = (await inContext(access, () =>
+      const result = (await inContext(access, (toolCtx) =>
         offloadContent({ maxBytes: 400, toModelOutput: redactJson })(
           accounts,
-          toolModelOutputContext("accounts", "c1"),
+          toolModelOutputContext(toolCtx, "accounts", "c1"),
         ),
       )) as { value: string };
       const written = files.get("/tmp/.eve/tool-results/accounts-c1.json")!;
@@ -289,10 +295,10 @@ describe("offloadContent", () => {
 
     it("writes and previews the projected text, never the raw output", async () => {
       const { access, files } = fakeSandbox();
-      const result = (await inContext(access, () =>
+      const result = (await inContext(access, (toolCtx) =>
         offloadContent({ maxBytes: 400, toModelOutput: redactText })(
           log,
-          toolModelOutputContext("logs", "c1"),
+          toolModelOutputContext(toolCtx, "logs", "c1"),
         ),
       )) as { value: string };
       const written = files.get("/tmp/.eve/tool-results/logs-c1.txt")!;
@@ -306,7 +312,7 @@ describe("offloadContent", () => {
       const run = (output: unknown, toModelOutput: never) =>
         inContext(undefined, () =>
           offloadContent({ fallback: "summary", maxBytes: 400, toModelOutput })(output, {
-            ...toolModelOutputContext("t", "c1"),
+            ...toolModelOutputContext(toolCallContext(), "t", "c1"),
             ...unsaved,
           }),
         ) as Promise<{ value: string }>;
@@ -334,10 +340,10 @@ describe("offloadContent", () => {
   it("never saves error results or results with file parts", async () => {
     const { access, files } = fakeSandbox();
     const run = (projected: ToolModelOutput) =>
-      inContext(access, () =>
+      inContext(access, (toolCtx) =>
         offloadContent({ maxBytes: 40, toModelOutput: () => projected })(
           issues,
-          toolModelOutputContext("t", "call_1"),
+          toolModelOutputContext(toolCtx, "t", "call_1"),
         ),
       );
     const error = toolOutput.errorText("x".repeat(5_000));
@@ -355,12 +361,14 @@ describe("offloadContent", () => {
     const toModelOutput = offloadContent();
     const small = "x".repeat(20_000);
     const large = "x".repeat(20_001);
-    await inContext(access, async () => {
-      expect(await toModelOutput(small, toolModelOutputContext("t", "small"))).toEqual({
+    await inContext(access, async (toolCtx) => {
+      expect(await toModelOutput(small, toolModelOutputContext(toolCtx, "t", "small"))).toEqual({
         type: "text",
         value: small,
       });
-      expect(await toModelOutput(large, toolModelOutputContext("t", "large"))).toMatchObject({
+      expect(
+        await toModelOutput(large, toolModelOutputContext(toolCtx, "t", "large")),
+      ).toMatchObject({
         type: "text",
         value: expect.stringContaining("/tmp/.eve/tool-results/t-large.txt"),
       });
@@ -371,8 +379,8 @@ describe("offloadContent", () => {
   it("sends only a description when fallback is summary and there is no sandbox", async () => {
     const { records } = captureLogRecords();
     const toModelOutput = offloadContent({ maxBytes: 400, fallback: "summary" });
-    const result = (await inContext(undefined, () =>
-      toModelOutput(issues, toolModelOutputContext("list_issues", "call_1")),
+    const result = (await inContext(undefined, (toolCtx) =>
+      toModelOutput(issues, toolModelOutputContext(toolCtx, "list_issues", "call_1")),
     )) as { type: string; value: string };
     expect(result.type).toBe("text");
     expect(result.value).toBe(
@@ -387,7 +395,7 @@ describe("offloadContent", () => {
   it("sends only a description when fallback is summary and the write fails", async () => {
     captureLogRecords();
     const ctx = {
-      ...toolModelOutputContext("list_issues", "call_1"),
+      ...toolModelOutputContext(toolCallContext(), "list_issues", "call_1"),
       getSandbox: async () => ({
         ...mockSandbox().session,
         writeTextFile: async () => {
@@ -407,15 +415,15 @@ describe("offloadContent", () => {
     const { records } = captureLogRecords();
     const toModelOutput = offloadContent({ maxBytes: 400, fallback: "summary" });
     const { access, files } = fakeSandbox();
-    const saved = await inContext(access, () =>
-      toModelOutput("a".repeat(limit), toolModelOutputContext("t", "exact")),
+    const saved = await inContext(access, (toolCtx) =>
+      toModelOutput("a".repeat(limit), toolModelOutputContext(toolCtx, "t", "exact")),
     );
     expect([...files.keys()]).toEqual(["/tmp/.eve/tool-results/t-exact.txt"]);
     expect((saved as { value: string }).value).toContain("was saved to");
 
     const over = fakeSandbox();
-    const skipped = (await inContext(over.access, () =>
-      toModelOutput("a".repeat(limit + 1), toolModelOutputContext("t", "over")),
+    const skipped = (await inContext(over.access, (toolCtx) =>
+      toModelOutput("a".repeat(limit + 1), toolModelOutputContext(toolCtx, "t", "over")),
     )) as { value: string };
     expect(over.files.size).toBe(0);
     expect(skipped.value).toContain("could not be saved");
@@ -429,8 +437,8 @@ describe("offloadContent", () => {
     captureLogRecords();
     const { access, files } = fakeSandbox();
     const text = "a".repeat(10 * 1024 * 1024 + 1);
-    const result = await inContext(access, () =>
-      offloadContent({ maxBytes: 400 })(text, toolModelOutputContext("t", "big")),
+    const result = await inContext(access, (toolCtx) =>
+      offloadContent({ maxBytes: 400 })(text, toolModelOutputContext(toolCtx, "t", "big")),
     );
     expect(files.size).toBe(0);
     expect(result).toEqual({ type: "text", value: text });
@@ -440,11 +448,14 @@ describe("offloadContent", () => {
     const { records } = captureLogRecords();
     const { access, files } = fakeSandbox();
     const toModelOutput = offloadContent({ maxBytes: 100, fallback: "summary" });
-    const results = await inContext(access, async () => {
+    const results = await inContext(access, async (toolCtx) => {
       const all: ToolModelOutput[] = [];
       for (let index = 0; index < 101; index += 1) {
         all.push(
-          await toModelOutput("x".repeat(500), toolModelOutputContext("t", `call_${index}`)),
+          await toModelOutput(
+            "x".repeat(500),
+            toolModelOutputContext(toolCtx, "t", `call_${index}`),
+          ),
         );
       }
       return all;
@@ -463,10 +474,10 @@ describe("offloadContent", () => {
     const { access, files } = fakeSandbox();
     const toModelOutput = offloadContent({ maxBytes: 100, fallback: "summary" });
     const chunk = "a".repeat(10 * 1024 * 1024);
-    const results = await inContext(access, async () => {
+    const results = await inContext(access, async (toolCtx) => {
       const all: ToolModelOutput[] = [];
       for (let index = 0; index < 11; index += 1) {
-        all.push(await toModelOutput(chunk, toolModelOutputContext("t", `call_${index}`)));
+        all.push(await toModelOutput(chunk, toolModelOutputContext(toolCtx, "t", `call_${index}`)));
       }
       return all;
     });
@@ -479,14 +490,17 @@ describe("offloadContent", () => {
   it("removes several old results when one new result takes the sandbox over 100 MB", async () => {
     const { access, files } = fakeSandbox();
     const toModelOutput = offloadContent({ maxBytes: 100, fallback: "summary" });
-    await inContext(access, async () => {
+    await inContext(access, async (toolCtx) => {
       for (let index = 0; index < 5; index += 1) {
-        await toModelOutput("a".repeat(1024 * 1024), toolModelOutputContext("t", `small_${index}`));
+        await toModelOutput(
+          "a".repeat(1024 * 1024),
+          toolModelOutputContext(toolCtx, "t", `small_${index}`),
+        );
       }
       for (let index = 0; index < 10; index += 1) {
         await toModelOutput(
           "b".repeat(10 * 1024 * 1024),
-          toolModelOutputContext("t", `big_${index}`),
+          toolModelOutputContext(toolCtx, "t", `big_${index}`),
         );
       }
     });
@@ -497,9 +511,9 @@ describe("offloadContent", () => {
   it("counts a rewritten call id once", async () => {
     const { access, files } = fakeSandbox();
     const toModelOutput = offloadContent({ maxBytes: 100, fallback: "summary" });
-    await inContext(access, async () => {
+    await inContext(access, async (toolCtx) => {
       for (let index = 0; index < 150; index += 1) {
-        await toModelOutput("x".repeat(500), toolModelOutputContext("t", "same"));
+        await toModelOutput("x".repeat(500), toolModelOutputContext(toolCtx, "t", "same"));
       }
     });
     expect(files.size).toBe(1);
@@ -509,7 +523,7 @@ describe("offloadContent", () => {
     const { records } = captureLogRecords();
     const sandbox = mockSandbox({ run: () => ({ exitCode: 1, stderr: "no find", stdout: "" }) });
     const ctx = {
-      ...toolModelOutputContext("t", "call_1"),
+      ...toolModelOutputContext(toolCallContext(), "t", "call_1"),
       getSandbox: async () => sandbox.session,
     } satisfies ToolModelOutputContext;
     const result = await inContext(undefined, () =>
@@ -532,7 +546,7 @@ describe("offloadContent", () => {
     );
     const sandbox = mockSandbox({ initialFiles });
     const ctx = {
-      ...toolModelOutputContext("t", "call_1"),
+      ...toolModelOutputContext(toolCallContext(), "t", "call_1"),
       getSandbox: async () => sandbox.session,
     } satisfies ToolModelOutputContext;
     const result = await inContext(undefined, () =>
@@ -558,7 +572,9 @@ describe("toolCallModelOutput with a toModelOutput", () => {
       name: "list_issues",
       toModelOutput: offloadContent({ maxBytes: 4_000 }),
     };
-    const result = await inContext(access, () => toolCallModelOutput(definition, issues, "call_9"));
+    const result = await inContext(access, (toolCtx) =>
+      toolCallModelOutput(toolCtx, definition, issues, "call_9"),
+    );
     expect(files.has("/tmp/.eve/tool-results/list_issues-call_9.json")).toBe(true);
     expect(result.type).toBe("text");
   });
@@ -568,7 +584,7 @@ describe("toolCallModelOutput with a toModelOutput", () => {
       name: "plain",
       toModelOutput: (output: unknown) => toolOutput.text(`got ${String(output)}`),
     };
-    expect(await toolCallModelOutput(definition, 7, "call_1")).toEqual({
+    expect(await toolCallModelOutput(toolCallContext(), definition, 7, "call_1")).toEqual({
       type: "text",
       value: "got 7",
     });

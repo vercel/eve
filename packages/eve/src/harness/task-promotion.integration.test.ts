@@ -6,20 +6,20 @@ import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { TASK_SYSTEM_BLOCK } from "#execution/tasks/render.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallsStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
+import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { schemaViolation } from "#protocol/session-events/schemas.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
-import { toolOutput } from "#tools/model-output.js";
-import { canPromoteToTask, promoteToTask } from "#tools/task-handoff.js";
+import { toolOutput } from "#tools/model-output-builders.js";
+import { promoteToTask } from "#tools/task-handoff.js";
 import type { WorkflowToolContext } from "#tools/workflow-definition.js";
 
 const PROMOTED_WORKFLOW_ID = "workflow//test//promotedLongJob";
@@ -141,7 +141,6 @@ describe("inline tool task promotion and deferred task guidance", () => {
       inputSchema: z.object({ mode: z.enum(["fast", "slow"]) }),
       async execute(input) {
         if (input.mode === "fast") return { exitCode: 0, summary: "instant ok" };
-        expect(canPromoteToTask()).toBe(true);
         return promoteToTask<{ readonly exitCode: number; readonly summary: string }>({
           handoff: { job: "build-42" },
           onCancel: () => {
@@ -243,7 +242,6 @@ describe("inline tool task promotion and deferred task guidance", () => {
       description: "Requires approval and promotes to a durable task.",
       inputSchema: z.object({}),
       async execute() {
-        expect(canPromoteToTask()).toBe(true);
         return promoteToTask<{ readonly summary: string }>({
           handoff: { job: "approved-1" },
           preview: "Approved job running...",

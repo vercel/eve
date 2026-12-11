@@ -1,8 +1,31 @@
 import { posix } from "node:path";
 
 import { normalizeLogicalPath, stripLogicalPathExtension } from "#discover/filesystem.js";
+import type {
+  AgentModuleBacking,
+  AgentModuleBinding,
+  AgentSourceBacking,
+  AgentSourceComposition,
+  AgentSourceCompositionEntry,
+  AgentSourceDescriptor,
+  AgentSourceForm,
+  AgentSourceLayer,
+  ProgrammaticModuleNamespace,
+} from "#shared/agent-source.js";
 
-export type ProgrammaticModuleNamespace = Readonly<Record<string, unknown>>;
+export type {
+  AgentModuleBacking,
+  AgentModuleBinding,
+  AgentSourceBacking,
+  AgentSourceComposition,
+  AgentSourceCompositionEntry,
+  AgentSourceDescriptor,
+  AgentSourceForm,
+  AgentSourceLayer,
+  AgentSourceOwner,
+  CompiledModuleBinding,
+  ProgrammaticModuleNamespace,
+} from "#shared/agent-source.js";
 
 export function memoizeModuleNamespaceFactories(
   namespace: ProgrammaticModuleNamespace,
@@ -30,56 +53,8 @@ export function memoizeModuleNamespaceFactories(
   );
 }
 
-export type AgentSourceOwner =
-  | { readonly kind: "application" }
-  | { readonly feature: string; readonly kind: "framework" }
-  | {
-      readonly kind: "extension";
-      readonly mountId: string;
-      readonly namespace: string;
-      readonly packageName: string;
-    };
-
 export const extensionMountId = (nodePath: string, namespace: string): string =>
   posix.join(nodePath, "extensions", namespace);
-
-export type AgentSourceLayer =
-  | "framework-default"
-  | "extension-package"
-  | "extension-override"
-  | "application";
-
-export type AgentSourceForm = "derived" | "direct";
-
-export type AgentModuleBacking =
-  | {
-      readonly externalDependencies: readonly string[];
-      readonly mountId?: string;
-      readonly extensionScope?: { readonly namespace: string; readonly sourceRoot: string };
-      readonly kind: "filesystem";
-      readonly sourcePath: string;
-    }
-  | {
-      readonly mountId?: string;
-      readonly kind: "programmatic";
-      readonly moduleId: string;
-      readonly registryId: string;
-      readonly revision: string;
-      readonly semanticRevision?: string;
-    };
-
-export type AgentSourceBacking =
-  | AgentModuleBacking
-  | { readonly kind: "resource"; readonly sourcePath: string };
-
-export interface AgentSourceDescriptor {
-  readonly backing: AgentSourceBacking;
-  readonly form: AgentSourceForm;
-  readonly layer: AgentSourceLayer;
-  readonly logicalPath: string;
-  readonly owner: AgentSourceOwner;
-  readonly sourceId: string;
-}
 
 export interface AgentModuleCandidate extends AgentSourceDescriptor {
   readonly backing: AgentModuleBacking;
@@ -92,33 +67,11 @@ export interface AgentResourceCandidate extends AgentSourceDescriptor {
   readonly nodeId: string;
 }
 
-export interface AgentModuleBinding {
-  readonly backing: AgentModuleBacking;
-  readonly logicalPath: string;
-  readonly owner: AgentSourceOwner;
-}
-
-export interface CompiledModuleBinding extends AgentModuleBinding {
-  readonly usage: { readonly compile: boolean; readonly runtimeEntry: boolean };
-}
-
 export type AgentSourceCandidate = AgentModuleCandidate | AgentResourceCandidate;
 
 export const isAgentModuleCandidate = (
   candidate: AgentSourceCandidate,
 ): candidate is AgentModuleCandidate => candidate.backing.kind !== "resource";
-
-export type AgentSourceCompositionEntry =
-  | {
-      readonly kind: "shadowed";
-      readonly source: AgentSourceDescriptor;
-      readonly winnerSourceId: string;
-    }
-  | { readonly kind: "disabled"; readonly source: AgentSourceDescriptor };
-
-export interface AgentSourceComposition {
-  readonly entries: readonly AgentSourceCompositionEntry[];
-}
 
 export interface ComposedAgentModuleCandidates {
   readonly composition: AgentSourceComposition;

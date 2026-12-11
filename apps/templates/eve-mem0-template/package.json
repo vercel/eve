@@ -17,7 +17,7 @@
   "dependencies": {
     "@vercel/connect": "2.9.3",
     "ai": "^7.0.172",
-    "eve": "1.2.0",
+    "eve": "1.11.0",
     "mem0ai": "^3.1.6",
     "zod": "4.5.4"
   },
@@ -28,5 +28,5 @@
   "engines": {
     "node": "24.x"
   },
-  "packageManager": "pnpm@12.21.0"
+  "packageManager": "pnpm@12.28.0"
 }

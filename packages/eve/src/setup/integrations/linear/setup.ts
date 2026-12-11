@@ -2,7 +2,11 @@ import { join } from "node:path";
 
 import { select, text } from "#setup/ask.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
-import { deriveSlackConnectorSlug, normalizeSlackConnectorSlug } from "#setup/scaffold/index.js";
+import {
+  connectChannelTemplate,
+  deriveSlackConnectorSlug,
+  normalizeSlackConnectorSlug,
+} from "#setup/scaffold/index.js";
 import { writeTextFile } from "#setup/scaffold/files.js";
 import { WizardCancelledError } from "#setup/step.js";
 
@@ -40,13 +44,12 @@ export function linearSafeConnectorSlug(slug: string): string {
 }
 
 function connectTemplate(uid: string): string {
-  return `import { connectLinearCredentials } from "@vercel/connect/eve";
-import { linearChannel } from "eve/channels/linear";
-
-export default linearChannel({
-  credentials: connectLinearCredentials(${JSON.stringify(uid)}),
-});
-`;
+  return connectChannelTemplate({
+    channel: "linear",
+    channelExport: "linearChannel",
+    credentialsExport: "connectLinearCredentials",
+    connectorUid: uid,
+  });
 }
 
 type ConnectorPlan =

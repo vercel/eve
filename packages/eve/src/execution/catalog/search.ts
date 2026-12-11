@@ -1,11 +1,12 @@
 import { isConnectionAuthorizationRequiredError } from "#connections/errors.js";
-import { connectionToolName } from "#connections/ownership.js";
+import type { ContextReader } from "#context/key.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { SUBSCRIBE_TOOL } from "#runtime/subscriptions/tools.js";
 import { readEventCatalog } from "#runtime/subscriptions/event-definitions.js";
 import type { ChannelEventDefinition } from "#shared/channel-subscriptions.js";
-import type { ConnectionRegistry } from "#runtime/connections/registry-types.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionToolMetadata } from "#shared/connection-types.js";
 import { serializeInputSchema, toInputSchema, type ToolSchemaSource } from "#tools/schema.js";
@@ -129,6 +130,7 @@ function labelQuery(input: unknown): string {
 }
 
 export function createSearchTool(input: {
+  readonly connections: readonly ResolvedConnectionDefinition[];
   readonly deferred: readonly HarnessToolDefinition[];
   readonly describe: (definition: HarnessToolDefinition) => string;
   readonly reach: SearchReach;
@@ -138,7 +140,7 @@ export function createSearchTool(input: {
 }): HarnessToolDefinition {
   return {
     description: searchDescription(input.reach),
-    execute: (rawInput: unknown) => search(input, rawInput as SearchInput),
+    execute: (rawInput: unknown, options) => search(input, rawInput as SearchInput, options?.ctx),
     frameworkTool: true,
     inputSchema: SEARCH_INPUT_SCHEMA,
     label: SEARCH_LABEL,
@@ -149,6 +151,7 @@ export function createSearchTool(input: {
 async function search(
   catalog: Parameters<typeof createSearchTool>[0],
   input: SearchInput,
+  ctx?: ContextReader,
 ): Promise<SearchOutput> {
   const query = input.query ?? "";
   if (isEmptyQuery(query)) {
@@ -180,15 +183,21 @@ async function search(
   for (const channel of channels)
     if ("unavailable" in channel) reportUnavailable(channel.unavailable);
   const { registry } = catalog;
+  const allowedConnections = new Set(
+    catalog.connections.map(({ connectionName }) => connectionName),
+  );
+  const visibleConnections =
+    registry === undefined
+      ? []
+      : registry
+          .getConnections()
+          .filter(({ connectionName }) => allowedConnections.has(connectionName));
   if (registry !== undefined) {
-    const connections = registry
-      .getConnections()
-      .filter(
-        ({ connectionName }) =>
-          namespace === undefined || mayOwnNamespace(connectionName, namespace),
-      );
+    const connections = visibleConnections.filter(
+      ({ connectionName }) => namespace === undefined || mayOwnNamespace(connectionName, namespace),
+    );
     const found = await Promise.all(
-      connections.map((connection) => searchConnection(registry, connection)),
+      connections.map((connection) => searchConnection(registry, connection, ctx)),
     );
     for (const connection of found) {
       if ("unavailable" in connection) reportUnavailable(connection.unavailable);
@@ -205,7 +214,7 @@ async function search(
         namespace === undefined || mayOwnNamespace(subscriptionName(connectionName), namespace),
     );
     const found = await Promise.all(
-      sources.map((connection) => searchConnectionEvents(registry, connection)),
+      sources.map((connection) => searchConnectionEvents(registry, connection, ctx)),
     );
     for (const connection of found) {
       if ("unavailable" in connection) {
@@ -224,9 +233,7 @@ async function search(
   }
 
   if (namespace !== undefined && candidates.length === 0 && unavailable.length === 0) {
-    throw new Error(
-      unknownNamespaceMessage(namespace, registry?.getConnections() ?? [], catalog.subscriptions),
-    );
+    throw new Error(unknownNamespaceMessage(namespace, visibleConnections, catalog.subscriptions));
   }
 
   const limit = clampInteger(input.limit, 1, MAX_LIMIT, DEFAULT_LIMIT);
@@ -298,6 +305,7 @@ function unknownNamespaceMessage(
 async function searchConnection(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
+  ctx?: ContextReader,
 ): Promise<
   | { readonly candidates: readonly SearchCandidate[] }
   | { readonly unavailable: UnavailableConnection }
@@ -307,7 +315,7 @@ async function searchConnection(
   try {
     listing = await listConnectionTools(
       connection,
-      await completeConnectionSignIn(registry, connection),
+      await completeConnectionSignIn(registry, connection, ctx),
     );
   } catch (error) {
     return { unavailable: { connection: name, error: listingFailureMessage(name, error) } };
@@ -346,6 +354,7 @@ async function searchChannelEvents({
 async function searchConnectionEvents(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
+  ctx?: ContextReader,
 ): Promise<
   | { readonly candidates: readonly SearchCandidate[]; readonly signIn?: SearchCandidate }
   | { readonly unavailable: UnavailableConnection }
@@ -353,12 +362,17 @@ async function searchConnectionEvents(
   const name = connection.connectionName;
   let session: ConnectionSession | undefined;
   try {
-    session = await completeConnectionSignIn(registry, connection);
+    session = await completeConnectionSignIn(registry, connection, ctx);
     const eventActions = registry.getClient(name).eventActions;
     const events =
       eventActions === undefined
         ? []
-        : await withListingDeadline(name, "events", () => eventActions.getEvents());
+        : await withListingDeadline(
+            name,
+            "events",
+            () => eventActions.getEvents(),
+            connection.listingTimeoutMs,
+          );
     return {
       candidates: events.map((event) => subscriptionCandidate(name, "connection", event)),
     };

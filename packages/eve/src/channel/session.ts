@@ -1,8 +1,14 @@
 import type { RemoteChildBinding } from "#execution/child-binding.js";
-import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
+import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import type { SessionReader } from "#shared/session.js";
 import type { Delivery } from "#shared/delivery.js";
 import { commandDelivery } from "#channel/delivery.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
+import type { JsonValue } from "#protocol/session-events/envelope.js";
+import {
+  validateCustomDataPayload,
+  type EmitDataOptions,
+} from "#protocol/session-events/families/data.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { ContextAccessor } from "#context/key.js";
@@ -36,9 +42,9 @@ import {
 } from "#context/keys.js";
 import { type Answer, type StrictAnswers, parseAnswers } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
-import { toChannelLocalContinuationToken } from "#shared/continuation-token.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
+import { toChannelLocalContinuationToken } from "#channel/continuation-token.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
 
 /** Immutable-ID handle for one exact durable session. */
 export interface Session extends SessionReader {
@@ -61,6 +67,11 @@ export interface Session extends SessionReader {
   compact(options?: SessionControlOptions): Promise<Delivery>;
   /** Retires this session without creating a replacement or changing this handle's ID. */
   end(options?: SessionControlOptions & { readonly reason?: string }): Promise<Delivery>;
+  /**
+   * Appends a session-scoped app-defined custom data event to this session's stream. Throws
+   * `SessionNotActiveError` when the session is not active.
+   */
+  emitData(kind: string, value: JsonValue, options?: Pick<EmitDataOptions, "id">): Promise<void>;
   /**
    * Opens the recorded stream. Following it throws `SessionStrandedError`
    * while its owner is stranded; `follow: false` reads recorded history up to
@@ -281,6 +292,9 @@ export function createSession(
       const result = await runtime.dispatchSession({ command, sessionId: id });
       return commandDelivery(runtime, result, command.deliveryId, { follow: false });
     },
+    emitData(kind: string, value: JsonValue, options?: Pick<EmitDataOptions, "id">) {
+      return emitSessionData(runtime, id, kind, value, options);
+    },
     stream(options?: SessionStreamOptions) {
       return {
         [Symbol.asyncIterator]() {
@@ -395,4 +409,21 @@ export function sessionCallbackToTurnCaller(
         replyTo: { kind: "callback", token: callback.token, url: callback.url },
         subagentName: callback.subagentName,
       };
+}
+
+export async function emitSessionData(
+  runtime: Pick<Runtime, "dispatchSession">,
+  sessionId: string,
+  kind: string,
+  value: JsonValue,
+  options?: Pick<EmitDataOptions, "id">,
+): Promise<void> {
+  const data = validateCustomDataPayload(kind, value, options);
+  const result = await runtime.dispatchSession({
+    command: { kind: "emit-data", data },
+    sessionId,
+  });
+  if (result.status !== "accepted") {
+    throw new SessionNotActiveError();
+  }
 }

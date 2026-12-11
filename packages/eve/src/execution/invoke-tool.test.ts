@@ -8,18 +8,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import { withAgentApprovalOnEntries } from "#approval/agent.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
+import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { invokeTool, type InvokeToolRuntime } from "#execution/invoke-tool.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { defineSandboxProvider, type SandboxConnection } from "#sandbox/provider.js";
 import type { ToolContext } from "#tools/definition.js";
 import { offloadContent } from "#tools/offload-content.js";
+import { readFile } from "#tools/provided/read-file.js";
 import { defineJsonSchema } from "#tools/schema.js";
+import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 
 vi.mock("#runtime/sandbox/prepared-artifacts.js", () => ({
   loadSandboxPreparedArtifact: vi.fn(async () => null),
@@ -93,7 +95,11 @@ function registryFor(
 }
 
 function sandboxes(
-  options: { readonly closeError?: Error; readonly startGate?: Promise<void> } = {},
+  options: {
+    readonly closeError?: Error;
+    readonly onStart?: (sandbox: ReturnType<typeof mockSandbox>) => Promise<void>;
+    readonly startGate?: Promise<void>;
+  } = {},
 ) {
   const started: string[] = [];
   const deleted = vi.fn(async (_sessionId: string, _reason: string) => {});
@@ -112,7 +118,9 @@ function sandboxes(
       async start(context) {
         started.push(context.session.id);
         await options.startGate;
-        return { connection: { ...connect(mockSandbox(), shutdown), close: closed }, state: null };
+        const sandbox = mockSandbox();
+        await options.onStart?.(sandbox);
+        return { connection: { ...connect(sandbox, shutdown), close: closed }, state: null };
       },
     }),
   }).environment();
@@ -640,6 +648,56 @@ describe("invokeTool", () => {
     openGate();
     expect(await holding).toMatchObject({ output: "a", outcome: "completed" });
     expect(deleted).not.toHaveBeenCalled();
+  });
+
+  it("inlines image bytes from read_file during an unkeyed invokeTool call", async () => {
+    const png = pngBytes(16, 16, 42);
+    const { registry } = sandboxes({
+      onStart: async (sandbox) => {
+        await sandbox.session.writeBinaryFile({ content: png, path: "/workspace/chart.png" });
+      },
+    });
+    const readFileEntry: HarnessToolDefinition = {
+      description: readFile.description,
+      execute: createToolExecuteWithAuth({
+        execute: readFile.execute as (input: unknown, ctx: ToolContext) => unknown,
+        scope: "read_file",
+      }),
+      inputSchema: defineJsonSchema({
+        additionalProperties: false,
+        properties: { filePath: { type: "string" } },
+        required: ["filePath"],
+        type: "object",
+      }),
+      name: "read_file",
+      toModelOutput: (output, ctx) => readFile.toModelOutput!(output as never, ctx),
+    };
+    const runtime = runtimeWith([readFileEntry], registry);
+
+    const result = await invokeTool(
+      runtime,
+      "read_file",
+      { filePath: "/workspace/chart.png" },
+      { auth: alice },
+    );
+    expect(result).toMatchObject({
+      modelOutput: {
+        type: "content",
+        value: [
+          {
+            text: `Image /workspace/chart.png (image/png, ${png.byteLength} bytes).`,
+            type: "text",
+          },
+          {
+            data: { data: png.toString("base64"), type: "data" },
+            filename: "chart.png",
+            mediaType: "image/png",
+            type: "file",
+          },
+        ],
+      },
+      outcome: "completed",
+    });
   });
 });
 

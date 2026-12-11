@@ -14,7 +14,7 @@ import {
   registerInstrumentationProvider,
   seedInstrumentationProviders,
 } from "#instrumentation/providers.js";
-import { none } from "#public/channels/auth.js";
+import { none } from "#channels/auth.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
 import { buildConversationContext } from "#channel/conversation-context.js";
 

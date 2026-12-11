@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { AgentSessionAddress } from "#execution/agent-sessions/start.js";
-import { defineRemoteAgent } from "#public/definitions/remote-agent.js";
+import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
-import { digestOf } from "#definitions/state.js";
+import { digestOf } from "#definitions/memo-version.js";
 
 const continueRemoteAgentSession = vi.fn();
 
@@ -54,7 +54,7 @@ vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
   }),
 }));
 
-const { sendAgentSessionMessageStep } = await import("#execution/agent-sessions/steps.js");
+const { sendAgentSessionMessageStep } = await import("#hosts/workflow/agent-sessions/steps.js");
 const { remoteAgentCredentials } = await import("#execution/agent-sessions/remote-credentials.js");
 
 const bindingFor = (tenant: string): DynamicRemoteBinding => ({
@@ -105,13 +105,14 @@ async function send(
   context: AgentSessionContext,
   address: AgentSessionAddress,
   replyTo = "eve:reply:v1:reply-1",
+  message = "Close the books.",
 ): Promise<{ readonly authorization?: string }> {
   await sendAgentSessionMessageStep({
     address,
     auth: { current: null, initiator: null },
     context,
     key: "finance",
-    message: "Close the books.",
+    message,
     replyTo,
   } as never);
   const call = continueRemoteAgentSession.mock.calls.at(-1);
@@ -131,16 +132,32 @@ describe("a dynamic remote agent's child", () => {
     });
   });
 
-  it("names each message by its step, so a retried step repeats the same delivery", async () => {
-    await send(contextSelecting("acme"), addressOpenedFor("acme"));
-    await send(contextSelecting("acme"), addressOpenedFor("acme"));
-    const keys = continueRemoteAgentSession.mock.calls.map(
+  it("names each message by its step and payload, so retries repeat the same delivery while distinct messages diverge", async () => {
+    await send(
+      contextSelecting("acme"),
+      addressOpenedFor("acme"),
+      "eve:reply:v1:reply-1",
+      "Close the books.",
+    );
+    await send(
+      contextSelecting("acme"),
+      addressOpenedFor("acme"),
+      "eve:reply:v1:reply-1",
+      "Close the books.",
+    );
+    await send(
+      contextSelecting("acme"),
+      addressOpenedFor("acme"),
+      "eve:reply:v1:reply-1",
+      "Reopen the books.",
+    );
+    const [first, retry, different] = continueRemoteAgentSession.mock.calls.map(
       ([input]) => (input as { readonly idempotencyKey?: string }).idempotencyKey,
     );
-    expect(keys).toEqual([
-      "agent-session:run_0:step_0:child-1:send",
-      "agent-session:run_0:step_0:child-1:send",
-    ]);
+    expect(first).toMatch(/^agent-session:run_0:step_0:child-1:send:[A-Za-z0-9_-]{16}$/);
+    expect(retry).toBe(first);
+    expect(different).toMatch(/^agent-session:run_0:step_0:child-1:send:[A-Za-z0-9_-]{16}$/);
+    expect(different).not.toBe(first);
   });
 
   it("sends no credentials to a destination its binding doesn't lead to", async () => {

@@ -1,14 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ClientSessionStrandedError } from "#client/client-error.js";
-import { followStreamLines } from "#client/open-stream.js";
+import { followStreamLines, openStreamBody } from "#client/open-stream.js";
 import {
   EVE_MESSAGE_STREAM_VERSION,
   EVE_STREAM_TAIL_INDEX_HEADER,
   EVE_STREAM_VERSION_HEADER,
 } from "#protocol/session-http.js";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 const at = "2026-10-09T00:00:00.000Z";
 const line = (deliveryId: string) => ({
@@ -35,10 +38,15 @@ function serve(bodies: readonly (readonly unknown[])[], tailIndex?: number) {
   return starts;
 }
 
-async function read(input: { readonly startIndex: number; readonly follow?: boolean }) {
+async function read(input: {
+  readonly startIndex: number;
+  readonly follow?: boolean;
+  readonly onCaughtUp?: () => void;
+}) {
   const positions: number[] = [];
   for await (const { position } of followStreamLines({
     follow: input.follow,
+    onCaughtUp: input.onCaughtUp,
     baseUrl: "https://eve.test",
     path: "/eve/v1/session/s/stream",
     resolveHeaders: async () => new Headers(),
@@ -47,6 +55,31 @@ async function read(input: { readonly startIndex: number; readonly follow?: bool
     positions.push(position);
   }
   return positions;
+}
+
+function trackStreamCancels() {
+  const lockedCancels: string[] = [];
+  const cancelRejections: unknown[] = [];
+  const cancelPromises: Promise<unknown>[] = [];
+  const originalCancel = ReadableStream.prototype.cancel;
+  vi.spyOn(ReadableStream.prototype, "cancel").mockImplementation(function (
+    this: ReadableStream,
+    reason?: unknown,
+  ) {
+    if (this.locked) lockedCancels.push("locked");
+    const result = originalCancel.call(this, reason);
+    cancelPromises.push(
+      result.catch((error: unknown) => {
+        cancelRejections.push(error);
+      }),
+    );
+    return result;
+  });
+  return {
+    lockedCancels,
+    cancelRejections,
+    settle: () => Promise.allSettled(cancelPromises),
+  };
 }
 
 describe("followStreamLines", () => {
@@ -114,6 +147,120 @@ describe("followStreamLines", () => {
     expect(starts).toEqual([0, 1]);
   });
 
+  it("backs off exponentially after unmarked disconnects and resumes from its cursor", async () => {
+    vi.useFakeTimers();
+    const starts = serve([
+      [line("a")],
+      [{ $eve: "heartbeat" }],
+      [line("b"), { $eve: "stream.ended" }],
+    ]);
+    const reading = read({ startIndex: 0 });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(starts).toEqual([0]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(starts).toEqual([0, 1]);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(starts).toEqual([0, 1]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await reading).toEqual([0, 1]);
+    expect(starts).toEqual([0, 1, 1]);
+  });
+
+  it("hands off immediately after catching up to tailIndex, then backs off on a later unmarked disconnect", async () => {
+    vi.useFakeTimers();
+    const starts = serve(
+      [[line("a")], [{ $eve: "heartbeat" }], [line("b"), { $eve: "stream.ended" }]],
+      0,
+    );
+    const onCaughtUp = vi.fn();
+    const reading = read({ startIndex: 0, onCaughtUp });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onCaughtUp).toHaveBeenCalledOnce();
+    expect(starts).toEqual([0, 1]);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(starts).toEqual([0, 1]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await reading).toEqual([0, 1]);
+    expect(starts).toEqual([0, 1, 1]);
+  });
+
+  it("backs off when a tail-index catch-up response closes before reaching tailIndex", async () => {
+    vi.useFakeTimers();
+    const starts = serve([[line("a")], [line("b"), { $eve: "stream.ended" }]], 1);
+    const onCaughtUp = vi.fn();
+    const reading = read({ startIndex: 0, onCaughtUp });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(onCaughtUp).not.toHaveBeenCalled();
+    expect(starts).toEqual([0]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await reading).toEqual([0, 1]);
+    expect(onCaughtUp).toHaveBeenCalledOnce();
+    expect(starts).toEqual([0, 1]);
+  });
+
+  it("backs off when a tail-index catch-up stream disconnects with an error after passing tailIndex", async () => {
+    vi.useFakeTimers();
+    const starts: number[] = [];
+    const encoder = new TextEncoder();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (request) => {
+      const url = new URL(String(request instanceof Request ? request.url : request));
+      starts.push(Number(url.searchParams.get("startIndex") ?? "0"));
+      const headers = {
+        [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        [EVE_STREAM_TAIL_INDEX_HEADER]: "0",
+      };
+      if (starts.length === 1) {
+        let sent = false;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(encoder.encode(`${JSON.stringify(line("a"))}\n`));
+              return;
+            }
+            controller.error(new Error("terminated"));
+          },
+        });
+        return new Response(body, { headers });
+      }
+      return new Response(
+        `${JSON.stringify(line("b"))}\n${JSON.stringify({ $eve: "stream.ended" })}\n`,
+        {
+          headers,
+        },
+      );
+    });
+    const onCaughtUp = vi.fn();
+    const reading = read({ startIndex: 0, onCaughtUp });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(onCaughtUp).toHaveBeenCalledOnce();
+    expect(starts).toEqual([0]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await reading).toEqual([0, 1]);
+    expect(starts).toEqual([0, 1]);
+  });
+
+  it("retries when fetch rejects with Chromium's TypeError: network error", async () => {
+    vi.useFakeTimers();
+    let attempts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new TypeError("network error");
+      return new Response(
+        `${JSON.stringify(line("a"))}\n${JSON.stringify({ $eve: "stream.ended" })}\n`,
+        {
+          headers: { [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION },
+        },
+      );
+    });
+    const reading = read({ startIndex: 0 });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(reading).resolves.toEqual([0]);
+    expect(attempts).toBe(2);
+  });
+
   it("jumps its cursor forward at a position marker", async () => {
     const starts = serve([
       [line("a"), { $eve: "position", next: 5 }, line("f"), { $eve: "stream.ended" }],
@@ -173,5 +320,172 @@ describe("followStreamLines", () => {
   it("ends a bounded read once it passes the tail it opened at", async () => {
     serve([[line("a"), line("b"), line("c")]], 1);
     await expect(read({ follow: false, startIndex: 0 })).resolves.toEqual([0, 1]);
+  });
+
+  it("does not cancel a locked body when OpenedStream.close() runs while a reader holds the lock", async () => {
+    const cancels = trackStreamCancels();
+
+    let upstreamCancelled = false;
+    let fetchSignal: AbortSignal | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+      fetchSignal = init?.signal ?? undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          cancel() {
+            upstreamCancelled = true;
+          },
+        }),
+        { headers: { [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION } },
+      );
+    });
+
+    const opened = await openStreamBody({
+      baseUrl: "https://eve.test",
+      path: "/eve/v1/session/s/stream",
+      resolveHeaders: async () => new Headers(),
+      startIndex: 0,
+    });
+    const reader = opened.body.getReader();
+    opened.close();
+    await cancels.settle();
+
+    expect(opened.body.locked).toBe(true);
+    expect(fetchSignal?.aborted).toBe(true);
+    expect(cancels.lockedCancels).toEqual([]);
+    expect(cancels.cancelRejections).toEqual([]);
+
+    await reader.cancel();
+    reader.releaseLock();
+    expect(upstreamCancelled).toBe(true);
+    expect(opened.body.locked).toBe(false);
+  });
+
+  it.each(["abort-while-reading", "abort-while-yielded", "early-break", "idle-timeout"] as const)(
+    "cancels through the active reader and releases the lock on %s",
+    async (mode) => {
+      if (mode === "idle-timeout") vi.useFakeTimers();
+
+      const cancels = trackStreamCancels();
+      const readerCancelSpy = vi.spyOn(ReadableStreamDefaultReader.prototype, "cancel");
+
+      const encoder = new TextEncoder();
+      let upstreamCancelCount = 0;
+      let body: ReadableStream<Uint8Array> | undefined;
+      let fetchSignal: AbortSignal | undefined;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+        fetchSignal = init?.signal ?? undefined;
+        body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (mode === "abort-while-yielded") {
+              controller.enqueue(
+                encoder.encode(`${JSON.stringify(line("a"))}\n${JSON.stringify(line("b"))}\n`),
+              );
+            } else if (mode !== "idle-timeout") {
+              controller.enqueue(encoder.encode(`${JSON.stringify(line("a"))}\n`));
+            }
+          },
+          cancel() {
+            upstreamCancelCount += 1;
+          },
+        });
+        return new Response(body, {
+          headers: { [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION },
+        });
+      });
+
+      const controller = new AbortController();
+      const seen: number[] = [];
+      const run = (async () => {
+        for await (const { position } of followStreamLines({
+          baseUrl: "https://eve.test",
+          path: "/eve/v1/session/s/stream",
+          reconnect: false,
+          resolveHeaders: async () => new Headers(),
+          signal: controller.signal,
+          startIndex: 0,
+          streamReadIdleTimeoutMs: mode === "idle-timeout" ? 20 : undefined,
+        })) {
+          seen.push(position);
+          if (mode === "abort-while-yielded") {
+            controller.abort();
+          } else if (mode === "early-break") {
+            break;
+          } else if (mode === "abort-while-reading") {
+            queueMicrotask(() => controller.abort());
+          }
+        }
+      })();
+
+      if (mode === "idle-timeout") {
+        await vi.advanceTimersByTimeAsync(20);
+      }
+      await run;
+      await cancels.settle();
+
+      expect(seen).toEqual(mode === "idle-timeout" ? [] : [0]);
+      expect(upstreamCancelCount).toBe(1);
+      expect(readerCancelSpy).toHaveBeenCalledTimes(1);
+      expect(body?.locked).toBe(false);
+      expect(fetchSignal?.aborted).toBe(true);
+      expect(cancels.lockedCancels).toEqual([]);
+      expect(cancels.cancelRejections).toEqual([]);
+    },
+  );
+
+  it("cancels the response body without invoking onOpen when aborted while fetch is resolving", async () => {
+    const cancels = trackStreamCancels();
+
+    const pendingResponse = Promise.withResolvers<Response>();
+    let upstreamCancelled = false;
+    let body: ReadableStream<Uint8Array> | undefined;
+    let fetchSignal: AbortSignal | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+      fetchSignal = init?.signal ?? undefined;
+      return await pendingResponse.promise;
+    });
+
+    const controller = new AbortController();
+    const onOpen = vi.fn();
+    const onCaughtUp = vi.fn();
+    const reading = (async () => {
+      for await (const _ of followStreamLines({
+        baseUrl: "https://eve.test",
+        onCaughtUp,
+        onOpen,
+        path: "/eve/v1/session/s/stream",
+        resolveHeaders: async () => new Headers(),
+        signal: controller.signal,
+        startIndex: 0,
+      })) {
+        void _;
+      }
+    })();
+
+    await vi.waitFor(() => expect(fetchSignal).toBeDefined());
+    controller.abort();
+    body = new ReadableStream<Uint8Array>({
+      cancel() {
+        upstreamCancelled = true;
+      },
+    });
+    pendingResponse.resolve(
+      new Response(body, {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "-1",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      }),
+    );
+
+    await reading;
+    await cancels.settle();
+
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onCaughtUp).not.toHaveBeenCalled();
+    expect(upstreamCancelled).toBe(true);
+    expect(body.locked).toBe(false);
+    expect(fetchSignal?.aborted).toBe(true);
+    expect(cancels.lockedCancels).toEqual([]);
+    expect(cancels.cancelRejections).toEqual([]);
   });
 });

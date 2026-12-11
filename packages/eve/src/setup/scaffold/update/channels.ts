@@ -337,17 +337,42 @@ export async function deriveSlackConnectorSlug(
   return normalizeSlackConnectorSlug(dir || DEFAULT_SLACK_CONNECTOR_SLUG);
 }
 
+interface ConnectChannelTemplateOptions {
+  channel: string;
+  channelExport: string;
+  credentialsExport: string;
+  connectorUid: string;
+  extraChannelImports?: readonly string[];
+  leadingProperties?: readonly string[];
+  trailingProperties?: readonly string[];
+}
+
+export function connectChannelTemplate(options: ConnectChannelTemplateOptions): string {
+  const channelImports = [options.channelExport, ...(options.extraChannelImports ?? [])].join(", ");
+  const properties = [
+    ...(options.leadingProperties ?? []),
+    `  credentials: ${options.credentialsExport}(${JSON.stringify(options.connectorUid)}),`,
+    ...(options.trailingProperties ?? []),
+  ].join("\n");
+  return `import { ${options.credentialsExport} } from "@vercel/connect/eve";
+import { ${channelImports} } from "eve/channels/${options.channel}";
+
+export default ${options.channelExport}({
+${properties}
+});
+`;
+}
+
 function buildSlackConnectTemplate(connectorUid: string): string {
   if (!connectorUid.startsWith("slack/") || connectorUid.length === "slack/".length) {
     throw new Error(`Invalid Slack connector UID "${connectorUid}".`);
   }
-  return `import { connectSlackCredentials } from "@vercel/connect/eve";
-import { slackChannel } from "eve/channels/slack";
-
-export default slackChannel({
-  credentials: connectSlackCredentials(${JSON.stringify(connectorUid)}),
-});
-`;
+  return connectChannelTemplate({
+    channel: "slack",
+    channelExport: "slackChannel",
+    credentialsExport: "connectSlackCredentials",
+    connectorUid,
+  });
 }
 
 const SLACK_ENV_TEMPLATE = `import { slackChannel } from "eve/channels/slack";

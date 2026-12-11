@@ -1,8 +1,5 @@
-import type { ContractRuleName } from "#internal/testing/channel-conformance/contract.js";
-import {
-  type BrokenCell,
-  describeConformance,
-} from "#internal/testing/channel-conformance/conformance.js";
+import type { ContractRuleName } from "#testing/channel-conformance/contract.js";
+import { type BrokenCell, describeConformance } from "#testing/channel-conformance/conformance.js";
 
 import { recallDriver } from "./recall-driver.js";
 

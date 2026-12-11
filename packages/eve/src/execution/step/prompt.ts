@@ -1,6 +1,6 @@
-import { stepCatalog, type StepSource } from "#definitions/step.js";
+import { stepCatalog, type StepSource } from "#definitions/harness/stack.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import { appendTaskContext } from "#execution/tasks/model-step.js";
+import { resolvedCoreHost } from "#context/core-host.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import {
   anchorToTurn,
@@ -54,9 +54,9 @@ async function settleHistory(
     session = setTurnClientContextState(session, storedClientContext);
   }
   if (!hasUnansweredToolCall(messages)) {
-    const taskContext = await appendTaskContext({
+    const taskContext = await resolvedCoreHost().backgroundTasks.appendTaskContext({
       messages,
-      outputContext: toolModelOutputContext,
+      outputContext: (toolName, callId) => toolModelOutputContext(step.ctx, toolName, callId),
       session,
       tools: () => stepCatalog(step),
     });

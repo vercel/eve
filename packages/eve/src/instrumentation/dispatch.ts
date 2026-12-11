@@ -12,10 +12,10 @@ import {
 import {
   withInstrumentationDecision,
   withoutInstrumentationContent,
-} from "#instrumentation/content.js";
-import { createLogger, formatError } from "#internal/logging.js";
-import { traceContentCeilingToDecision } from "#shared/forwarded-trace-policy.js";
-import { intersectInstrumentationDecisions } from "#shared/instrumentation-decision.js";
+} from "#instrumentation/content-policy.js";
+import { createLogger, formatError } from "#context/logging.js";
+import { traceContentCeilingToDecision } from "#shared/trace-policy.js";
+import { intersectInstrumentationDecisions } from "#shared/trace-policy.js";
 import { resolveTracePolicy } from "#shared/trace-policy.js";
 import type { TraceCaptureContext } from "#shared/trace-policy.js";
 

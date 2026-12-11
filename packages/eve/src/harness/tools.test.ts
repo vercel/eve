@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { mintClearance } from "#harness/clearance.js";
 import { asSchema, type JSONSchema7, jsonSchema, type LanguageModel } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
@@ -28,6 +29,7 @@ import {
   isRunnableTool,
 } from "#harness/tools.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
+import { toolCallContext } from "#testing/tool-output-context.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import type { ApprovalContext, ApprovalPolicy } from "#approval/definition.js";
@@ -107,7 +109,12 @@ async function projectSdkToolOutput(input: {
   readonly toolCallId?: string;
 }): Promise<unknown> {
   if (input.tool === undefined) throw new TypeError("Missing test tool.");
-  return await toolCallModelOutput(input.tool, input.output, input.toolCallId ?? "call_1");
+  return await toolCallModelOutput(
+    toolCallContext(),
+    input.tool,
+    input.output,
+    input.toolCallId ?? "call_1",
+  );
 }
 
 describe("buildToolSet", () => {

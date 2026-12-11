@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { compileAgent } from "#compiler/compile-agent.js";
-import { useTemporaryAppRoots } from "#internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const rootConfig = [
   'import { defineAgent } from "eve";',
@@ -47,7 +47,7 @@ describe("Vercel workspace subagent compilation", () => {
     );
 
     const result = await compileAgent({ startPath: join(app.appRoot, "agents", "support") });
-    expect(result.manifest.remoteAgents).toEqual([
+    expect(result.hostMetadata.nodes.__root__!.remoteAgents).toEqual([
       expect.objectContaining({ description: "Research product questions.", name: "research" }),
     ]);
   });
@@ -66,7 +66,7 @@ describe("Vercel workspace subagent compilation", () => {
     );
 
     const result = await compileAgent({ startPath: join(app.appRoot, "agents", "support") });
-    expect(result.manifest.remoteAgents).toEqual([
+    expect(result.hostMetadata.nodes.__root__!.remoteAgents).toEqual([
       expect.objectContaining({
         description: "Research urgent support escalations.",
         name: "research",

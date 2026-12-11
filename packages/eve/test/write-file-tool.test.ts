@@ -2,12 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import { stubSpawnProcess } from "./_helpers/sandbox-session-stub.js";
 
-import { toolModelOutputContext } from "../src/execution/tool-port/tool-model-output.js";
+import { toolOutputContext } from "../src/testing/tool-output-context.js";
 import type { SandboxSession } from "../src/shared/sandbox-session.js";
 import {
   executeWriteFileOnSandbox,
   type WriteFileResult,
-} from "../src/execution/sandbox/write-file.js";
+} from "../src/sandbox/runtime/write-file.js";
 import { writeFile } from "../src/tools/provided/write-file.js";
 
 const HOME_PROBE_COMMAND = `printf '%s\\n' "$HOME"`;
@@ -131,23 +131,20 @@ describe("writeFile.toModelOutput", () => {
     expect(
       await writeFile.toModelOutput?.(
         { existed: false, path: "/workspace/a.ts" },
-        toolModelOutputContext("write_file", "call_1"),
+        toolOutputContext("write_file", "call_1"),
       ),
     ).toEqual({ type: "text", value: "Wrote /workspace/a.ts." });
 
     expect(
       await writeFile.toModelOutput?.(
         { existed: true, path: "/workspace/a.ts" },
-        toolModelOutputContext("write_file", "call_2"),
+        toolOutputContext("write_file", "call_2"),
       ),
     ).toEqual({ type: "text", value: "Overwrote /workspace/a.ts." });
 
     const wrapped = { existed: true, extra: 42, path: "/workspace/a.ts" };
     expect(
-      await writeFile.toModelOutput?.(
-        wrapped as never,
-        toolModelOutputContext("write_file", "call_3"),
-      ),
+      await writeFile.toModelOutput?.(wrapped as never, toolOutputContext("write_file", "call_3")),
     ).toEqual({ type: "json", value: wrapped });
   });
 });

@@ -9,12 +9,9 @@ import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { promptQueue, type PromptQueueState } from "#channel/prompt-queue.js";
 import { settleSignIn, showSignIn, type SignInSurface } from "#channel/sign-in.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type {
-  ChannelEventContext,
-  ChannelEventOf,
-  CommittedLine,
-} from "#public/definitions/channel.js";
-import { failureNotice, replyTextOf } from "#public/channels/reply.js";
+import type { CommittedLine } from "#channel/adapter.js";
+import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
+import { failureNotice, replyTextOf } from "#channel/reply.js";
 import { startsReplyTurn } from "#channel/reply-turn.js";
 
 export interface ChannelSurface<TChannel> {

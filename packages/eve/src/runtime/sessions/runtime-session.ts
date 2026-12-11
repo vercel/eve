@@ -4,6 +4,7 @@ import type { DescribedAgent } from "#channel/agent-description.js";
 import type { InstalledSkillFiles } from "#channel/skill-files.js";
 import type { BundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { eveGlobal } from "#shared/eve-global.js";
 
 export interface RuntimeSession {
   readonly id: string;
@@ -60,27 +61,30 @@ function isSameCompiledArtifactSnapshot(
   }
 
   return (
-    installed.manifest === input.manifest &&
-    installed.moduleMap === input.moduleMap &&
+    installed.agentEntry === input.agentEntry &&
+    installed.graph === input.graph &&
+    installed.hostMetadata === input.hostMetadata &&
     installed.metadata === input.metadata
   );
 }
 
-const runtimeSessionStorage = new AsyncLocalStorage<RuntimeSession>();
-let processDefaultSession: RuntimeSession | undefined;
+const runtimeSessionState = eveGlobal("eve.runtime-session", () => ({
+  defaultSession: undefined as RuntimeSession | undefined,
+  storage: new AsyncLocalStorage<RuntimeSession>(),
+}));
 
 function resolveProcessDefaultSession(): RuntimeSession {
-  processDefaultSession ??= createRuntimeSession("process-default");
-  return processDefaultSession;
+  runtimeSessionState.defaultSession ??= createRuntimeSession("process-default");
+  return runtimeSessionState.defaultSession;
 }
 
 export function getActiveRuntimeSession(): RuntimeSession {
-  return runtimeSessionStorage.getStore() ?? resolveProcessDefaultSession();
+  return runtimeSessionState.storage.getStore() ?? resolveProcessDefaultSession();
 }
 
 export async function withRuntimeSession<T>(
   session: RuntimeSession,
   fn: () => Promise<T> | T,
 ): Promise<T> {
-  return await runtimeSessionStorage.run(session, async () => await fn());
+  return await runtimeSessionState.storage.run(session, async () => await fn());
 }

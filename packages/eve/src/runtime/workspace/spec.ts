@@ -1,4 +1,4 @@
-import type { WorkspaceRuntimeSpec } from "#runtime/workspace/types.js";
+import type { WorkspaceRuntimeSpec } from "#sandbox/workspace-types.js";
 
 export function createWorkspacePromptSection(spec: WorkspaceRuntimeSpec): string | undefined {
   if (spec.rootEntries.length === 0) {

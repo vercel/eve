@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import {
   AuthKey,
@@ -17,7 +17,7 @@ import {
 } from "#context/keys.js";
 import { setChannelContext } from "#execution/channel-context.js";
 import { buildRunContext } from "#execution/runtime-context.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 
 function createTestSession(
   input: { readonly auth?: SessionAuthContext | null; readonly parent?: Session["parent"] } = {},
@@ -108,12 +108,12 @@ describe("loadContext", () => {
 });
 
 describe("ContextContainer", () => {
-  it("returns undefined for unset keys via tryGetContext", () => {
+  it("returns undefined for unset keys via get", () => {
     const ctx = new ContextContainer();
     expect(ctx.get(SessionKey)).toBeUndefined();
   });
 
-  it("throws for unset keys via getContext", () => {
+  it("throws for unset keys via require", () => {
     const ctx = new ContextContainer();
     expect(() => ctx.require(SessionKey)).toThrow('Context key "eve.session" is not set.');
   });

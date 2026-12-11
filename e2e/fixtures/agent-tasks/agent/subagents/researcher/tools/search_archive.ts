@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { findChurnNote } from "../../../../findings.ts";
 
-const SEARCH_MS = 15_000;
+const SEARCH_MS = 5_000;
 
 /** A slow search, so a researcher task is still working when a new message arrives. */
 export default defineTool({

@@ -1,0 +1,9 @@
+{
+  "id": "25-linear-webhook-signature",
+  "invariant": "Linear inbound webhook verification rejects requests whose Linear-Signature HMAC does not match the body.",
+  "file": "packages/eve/src/channels/linear/verify.ts",
+  "find": "if (!constantTimeCompare(expected, signatureHeader)) {",
+  "replace": "if (false && !constantTimeCompare(expected, signatureHeader)) {",
+  "test": "src/channels/linear/verify.test.ts",
+  "filter": "rejects when the signature was computed with another secret"
+}

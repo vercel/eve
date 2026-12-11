@@ -1,9 +1,9 @@
-import type { SandboxEnvironment } from "#shared/sandbox-environment.js";
+import type { SandboxEnvironment } from "#context/sandbox-environment.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 import type { SessionAuth, SessionParent, SessionPredecessor, SessionTurn } from "#context/keys.js";
 
 import type { SessionSchedule } from "#context/session-schedule.js";
-import type { ConversationContext } from "#shared/conversation-context.js";
+import type { ConversationContext } from "#context/conversation-context.js";
 export type { SessionAuth, SessionParent, SessionPredecessor, SessionSchedule, SessionTurn };
 
 /**

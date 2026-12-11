@@ -88,7 +88,7 @@ deployment URL. All fixture deployments link to the same Vercel project id; the
 shared project's Preview env must provide those same model-provider
 credentials.
 
-Do not commit fixture trees under `packages/eve/test/fixtures/` — scenario app content is defined inline as `ScenarioAppDescriptor` objects under `packages/eve/src/internal/testing/scenario-apps/` (CI enforces this).
+Do not commit fixture trees under `packages/eve/test/fixtures/` — scenario app content is defined inline as `ScenarioAppDescriptor` objects under `packages/eve/src/testing/scenario-apps/` (CI enforces this).
 
 ### Testing packaged builds
 
@@ -247,6 +247,8 @@ on when one exists. Do not create an issue solely to accompany a pull request.
    or decision behind the change before describing the solution.
 
 Releases are managed with [Changesets](https://github.com/changesets/changesets) by the maintainers.
+
+When a release ships, add its migration steps and fixes that remove workarounds to [Upgrade within 1.x](./docs/guides/upgrade/index.md#upgrade-within-1x).
 
 ### Versioning
 

@@ -24,7 +24,9 @@ export function createEmitChannelEventFn(
       throw new Error(
         `Channel "${channelName}" does not declare the event "${event}", so nobody could subscribe to it.${closestEventsHint(event, events)}`,
       );
-    const scope = await checkEventInput(definition, input);
+    const scopes = await Promise.all(
+      (Array.isArray(input) ? input : [input]).map((one) => checkEventInput(definition, one)),
+    );
     const owners =
       installedDurableHost()?.subscriptions ??
       ((globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-subscriptions")] as
@@ -34,7 +36,7 @@ export function createEmitChannelEventFn(
       throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
     return owners.emit(
       channelName,
-      channelEventKey(event, scope),
+      scopes.map((scope) => channelEventKey(event, scope)),
       occurrence,
       compiledArtifactsSource(),
     );

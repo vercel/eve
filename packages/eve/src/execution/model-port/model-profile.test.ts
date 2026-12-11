@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { createGateway, type LanguageModel } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";

@@ -7,21 +7,25 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { parseSessionCallback } from "#channel/session-callback.js";
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextContainer } from "#context/container.js";
 import { SessionCallbackKey, SessionIdKey } from "#context/keys.js";
 import {
   notifyTurnCallerStep,
   resolveInitialTurnCallerStep,
-} from "#subagents/parent-notification.js";
+} from "#hosts/workflow/subagents/parent-notification.js";
 import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.js";
 import { startRemoteAgentSession } from "#execution/agent-sessions/remote.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
-import { authHookToken, CallbackBaseUrlKey, getHookUrl } from "#harness/authorization.js";
+import {
+  authHookToken,
+  CallbackBaseUrlKey,
+  getHookUrl,
+} from "#execution/hitl/authorization-attempts.js";
 import {
   createEveCallbackRoutePath,
   createEveConnectionCallbackRoutePath,
 } from "#protocol/routes.js";
-import { ensureEveVercelOutputConfig } from "#public/next/vercel-output-config.js";
+import { ensureEveVercelOutputConfig } from "#framework/adapters/next/vercel-output-config.js";
 import { joinEveRoutePath } from "#shared/eve-route-path.js";
 import type { HarnessSession } from "#harness/types.js";
 
@@ -326,7 +330,7 @@ describe("multi-agent callback routing", () => {
       ctx.set(CallbackBaseUrlKey, resolveWorkflowCallbackBaseUrl(deploymentOrigin));
 
       const attemptId = "attempt-linear";
-      const hookUrl = contextStorage.run(ctx, () => getHookUrl("linear", attemptId));
+      const hookUrl = getHookUrl("linear", attemptId, ctx);
 
       expect(hookUrl).toBe(
         `${deploymentOrigin}${joinEveRoutePath(

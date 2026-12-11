@@ -1,11 +1,11 @@
 import { expect, it } from "vitest";
 
-import { subscriptionKeyWorkflowReference } from "#execution/workflow-references.js";
-import { startWorkflowOnCurrentDeployment } from "#execution/workflow-runtime.js";
-import { waitForHook } from "#internal/testing/workflow-test-helpers.js";
-import { getRun, resumeHook } from "#internal/workflow/runtime.js";
-import { emitSubscriptionEvent } from "./owner.js";
-import { retireSessionSubscriptionsStep } from "./steps.js";
+import { subscriptionKeyWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
+import { startWorkflowOnCurrentDeployment } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { waitForHook } from "#testing/workflow-test-helpers.js";
+import { getRun, resumeHook } from "#hosts/workflow/runtime/runtime.js";
+import { emitSubscriptionEvent } from "../../hosts/workflow/subscriptions/owner.js";
+import { retireSessionSubscriptionsStep } from "../../hosts/workflow/subscriptions/steps.js";
 import {
   joinAckNamespace,
   SESSION_KEY_SOURCE,
@@ -40,7 +40,7 @@ it("keeps one run per key that accepts joins and events while any subscription h
     await waitForHook(run, { token });
     await expect(acknowledgement(run.runId, "ack-a")).resolves.toEqual({ joined: true });
     await expect(
-      emitSubscriptionEvent(source.name, "vercel/eve#8:checks_finished", event("1"), artifacts),
+      emitSubscriptionEvent(source.name, ["vercel/eve#8:checks_finished"], event("1"), artifacts),
     ).resolves.toBe(false);
 
     await message({ kind: "join", bindingId: "b", ackId: "ack-b" });
@@ -50,7 +50,7 @@ it("keeps one run per key that accepts joins and events while any subscription h
 
     await message({ kind: "leave", bindingId: "b" });
     await run.returnValue;
-    await expect(emitSubscriptionEvent(source.name, key, event("2"), artifacts)).resolves.toBe(
+    await expect(emitSubscriptionEvent(source.name, [key], event("2"), artifacts)).resolves.toBe(
       false,
     );
   } finally {
@@ -65,11 +65,11 @@ it("drops a subscription whose owner has ended on the next event, and ends once 
   const token = subscriptionKeyHookToken(source, key);
   try {
     await waitForHook(run, { token });
-    await expect(emitSubscriptionEvent(source.name, key, event("1"), artifacts)).resolves.toBe(
+    await expect(emitSubscriptionEvent(source.name, [key], event("1"), artifacts)).resolves.toBe(
       true,
     );
     await run.returnValue;
-    await expect(emitSubscriptionEvent(source.name, key, event("2"), artifacts)).resolves.toBe(
+    await expect(emitSubscriptionEvent(source.name, [key], event("2"), artifacts)).resolves.toBe(
       false,
     );
   } finally {

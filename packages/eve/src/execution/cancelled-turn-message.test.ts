@@ -25,6 +25,7 @@ describe("preserveCancelledTurnMessage", () => {
         { message: "Continue the interrupted turn." },
         "execution.continuation",
       ),
+      new ContextContainer(),
     );
 
     expect(result.history).toEqual([
@@ -37,9 +38,13 @@ describe("preserveCancelledTurnMessage", () => {
   });
 
   it("brands a cancelled real user message as user", async () => {
-    const result = await preserveCancelledTurnMessage(session(), {
-      message: "Cancel this turn.",
-    });
+    const result = await preserveCancelledTurnMessage(
+      session(),
+      {
+        message: "Cancel this turn.",
+      },
+      new ContextContainer(),
+    );
 
     expect(result.history).toEqual([{ content: "Cancel this turn.", kind: "user", role: "user" }]);
   });

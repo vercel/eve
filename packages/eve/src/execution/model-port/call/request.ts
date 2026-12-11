@@ -1,18 +1,63 @@
-import type { ModelMessage, SystemModelMessage } from "ai";
+import type { ModelMessage, PrepareStepFunction, SystemModelMessage, ToolSet } from "ai";
 
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { HistoryState } from "#context/keys.js";
+import type { ModelProfile } from "#execution/model-port/model-profile.js";
+import {
+  applyConversationCacheControl,
+  applySystemCacheBreakpoint,
+  mergeGatewayAutoCaching,
+  omitGatewayAutoCaching,
+} from "#execution/model-port/prompt-cache.js";
+import { resolveCallProviderOptions } from "#execution/model-port/provider-safety.js";
 import {
   CONTINUATION_MESSAGE,
   createFrameworkUserMessage,
   type HarnessModelMessage,
 } from "#harness/messages.js";
-import type { ModelProfile } from "#execution/model-port/model-profile.js";
-import { applySystemCacheBreakpoint } from "#execution/model-port/prompt-cache.js";
+import type { HarnessSession } from "#harness/types.js";
+import type { JsonObject } from "#shared/json.js";
 
 export interface RequestMessages {
   readonly history: readonly HarnessModelMessage[];
   readonly historyState: HistoryState;
   readonly nonSystemMessages: readonly ModelMessage[];
+}
+
+export function prepareStepRequest(input: {
+  readonly agentTag?: string;
+  readonly auth?: SessionAuthContext | null;
+  readonly messages: readonly ModelMessage[];
+  readonly profile: ModelProfile;
+  readonly providerOptions?: Record<string, JsonObject>;
+  readonly session: HarnessSession;
+}): NonNullable<Awaited<ReturnType<PrepareStepFunction<ToolSet>>>> {
+  const { profile } = input;
+  const result: NonNullable<Awaited<ReturnType<PrepareStepFunction<ToolSet>>>> = {
+    messages: profile.anthropicCache
+      ? applyConversationCacheControl(input.messages, profile.anthropicCache)
+      : [...input.messages],
+  };
+
+  const providerOptions = resolveCallProviderOptions({
+    agentTag: input.agentTag,
+    auth: input.auth ?? null,
+    profile,
+    providerOptions: input.providerOptions,
+    session: input.session,
+  });
+  if (profile.gateway && profile.anthropicCache === undefined) {
+    result.providerOptions = mergeGatewayAutoCaching(
+      providerOptions,
+      profile.provider,
+    ) as NonNullable<typeof result.providerOptions>;
+  } else if (providerOptions !== undefined) {
+    result.providerOptions = (
+      profile.gateway ? omitGatewayAutoCaching(providerOptions) : providerOptions
+    ) as NonNullable<typeof result.providerOptions>;
+  }
+
+  return result;
 }
 
 export function modelInstructions(input: {

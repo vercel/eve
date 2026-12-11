@@ -1,11 +1,11 @@
 // @linux-only: in-process TUI connection authorization rendering over MockScreen is OS-independent
 import { describe, it } from "vitest";
 
-import { startTuiRunner, waitForScreenCondition } from "#internal/testing/tui-runner-harness.js";
+import { startTuiRunner, waitForScreenCondition } from "#testing/process-cli/tui-runner-harness.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { InteractionSettledData } from "#protocol/session-events/families/interaction.js";
 
-import { createStubSessionHandle } from "./test/stub-session.js";
+import { createStubSessionHandle } from "#testing/tui/stub-session.js";
 
 function signInTurn(input: {
   readonly deliveryId: string;

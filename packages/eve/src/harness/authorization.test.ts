@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextContainer } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
+import { PendingAuthorizationResultKey } from "#harness/authorization.js";
 import {
   CallbackBaseUrlKey,
   consumeAuthorizationResult,
   getHookUrl,
-  PendingAuthorizationResultKey,
-} from "#harness/authorization.js";
+} from "#execution/hitl/authorization-attempts.js";
 import {
   withSignIns,
   signInAttemptKey,
@@ -29,7 +29,7 @@ describe("authorization callback URLs", () => {
     ctx.set(CallbackBaseUrlKey, "https://agent.example.com");
     ctx.set(SessionIdKey, "session-1");
 
-    expect(contextStorage.run(ctx, () => getHookUrl("linear", "attempt-1"))).toBe(
+    expect(getHookUrl("linear", "attempt-1", ctx)).toBe(
       "https://agent.example.com/eve/v1/connections/linear/callback/attempt-1/eve%3Ainbox%3Av1%3Aeve%3Asession%3Asession-1%3Ainbox",
     );
   });
@@ -42,7 +42,7 @@ describe("authorization callback URLs", () => {
     ctx.set(CallbackBaseUrlKey, resolveWorkflowCallbackBaseUrl("https://agent-abc123.vercel.app"));
     ctx.set(SessionIdKey, "session-1");
 
-    expect(contextStorage.run(ctx, () => getHookUrl("linear", "attempt-1"))).toBe(
+    expect(getHookUrl("linear", "attempt-1", ctx)).toBe(
       "https://agent.example.com/eve/v1/connections/linear/callback/attempt-1/eve%3Ainbox%3Av1%3Aeve%3Asession%3Asession-1%3Ainbox",
     );
   });
@@ -68,18 +68,16 @@ describe("authorization callback results", () => {
       },
     ]);
 
-    contextStorage.run(ctx, () => {
-      expect(consumeAuthorizationResult("notion")).toMatchObject({
-        callback: { params: { code: "notion-code" } },
-      });
-      expect(ctx.get(PendingAuthorizationResultKey)).toMatchObject([{ name: "linear" }]);
-      expect(consumeAuthorizationResult("notion")).toBeUndefined();
-      expect(consumeAuthorizationResult("linear")).toMatchObject({
-        callback: { params: { code: "linear-code" } },
-      });
-      expect(ctx.has(PendingAuthorizationResultKey)).toBe(false);
-      expect(consumeAuthorizationResult("linear")).toBeUndefined();
+    expect(consumeAuthorizationResult("notion", undefined, ctx)).toMatchObject({
+      callback: { params: { code: "notion-code" } },
     });
+    expect(ctx.get(PendingAuthorizationResultKey)).toMatchObject([{ name: "linear" }]);
+    expect(consumeAuthorizationResult("notion", undefined, ctx)).toBeUndefined();
+    expect(consumeAuthorizationResult("linear", undefined, ctx)).toMatchObject({
+      callback: { params: { code: "linear-code" } },
+    });
+    expect(ctx.has(PendingAuthorizationResultKey)).toBe(false);
+    expect(consumeAuthorizationResult("linear", undefined, ctx)).toBeUndefined();
   });
 
   it("does not confuse same-named tool and connection callbacks", () => {
@@ -100,16 +98,14 @@ describe("authorization callback results", () => {
       },
     ]);
 
-    contextStorage.run(ctx, () => {
-      expect(() => consumeAuthorizationResult("linear", "connection:other-account")).toThrow(
-        "resolved connection changed while sign-in was pending",
-      );
-      expect(consumeAuthorizationResult("linear")).toMatchObject({
-        callback: { params: { code: "tool-code" } },
-      });
-      expect(consumeAuthorizationResult("linear", "connection:linear-account")).toMatchObject({
-        callback: { params: { code: "connection-code" } },
-      });
+    expect(() => consumeAuthorizationResult("linear", "connection:other-account", ctx)).toThrow(
+      "resolved connection changed while sign-in was pending",
+    );
+    expect(consumeAuthorizationResult("linear", undefined, ctx)).toMatchObject({
+      callback: { params: { code: "tool-code" } },
+    });
+    expect(consumeAuthorizationResult("linear", "connection:linear-account", ctx)).toMatchObject({
+      callback: { params: { code: "connection-code" } },
     });
   });
 });

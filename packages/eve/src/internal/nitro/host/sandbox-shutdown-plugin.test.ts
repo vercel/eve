@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   shutdownActiveSandboxConnections,
   trackActiveSandboxConnection,
-} from "#execution/sandbox/active-connections.js";
+} from "#sandbox/runtime/active-connections.js";
 import {
   installSandboxShutdown,
   runSandboxShutdown,

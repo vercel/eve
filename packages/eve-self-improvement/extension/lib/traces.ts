@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { credential, digest, type Config } from "./config.js";
 import { errorIdentifier as code } from "./classify.js";
 import type { Finding, Run, TraceInsights, Window } from "./types.js";
@@ -6,6 +7,8 @@ const endpoint = "https://vercel.com/api/observability/agent-runs";
 const toolName = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/;
 const word = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const BURST = 8;
+const MAX_TURN_CHUNKS = 20;
+const MAX_RETRY_DELAY_MS = 5_000;
 
 type Json = Record<string, unknown>;
 const record = (value: unknown): Json | undefined =>
@@ -54,6 +57,7 @@ interface ToolTotals {
 }
 
 export class TraceAccumulator {
+  constructor(private readonly window?: Window) {}
   private runs = 0;
   private contentOmitted = 0;
   private runStatus = new Map<string, number>();
@@ -89,6 +93,14 @@ export class TraceAccumulator {
     if (record(body?.meta)?.contentOmitted === true) this.contentOmitted++;
     const turns = list(record(trace?.eve)?.turns);
     if (!trace || !turns.length) return "unavailable";
+    const inWindow = turns.filter((raw) => {
+      const started = time(record(raw)?.startedAt);
+      return (
+        !this.window ||
+        started === undefined ||
+        (started >= this.window.from * 1000 && started < this.window.to * 1000)
+      );
+    });
     this.runs++;
     bump(this.runStatus, run.status);
     bump(this.runTrigger, run.trigger ?? "unknown");
@@ -105,7 +117,7 @@ export class TraceAccumulator {
       if (run.status === "failed") entry.failed++;
       this.commits.set(commit, entry);
     }
-    for (const raw of turns) this.addTurn(record(raw) ?? {});
+    for (const raw of inWindow) this.addTurn(record(raw) ?? {});
     return "read";
   }
 
@@ -253,32 +265,100 @@ export async function readTraces(
   const options = c.telemetry.traces || { maxRuns: 0, concurrency: 1 };
   const selected = [...runs].sort((a, b) => b.createdAt - a.createdAt).slice(0, options.maxRuns);
   const token = await credential(c, "vercel");
-  const accumulator = new TraceAccumulator();
+  const accumulator = new TraceAccumulator(window);
   const reasons = new Map<string, number>();
   let unavailable = 0,
     failed = 0,
     next = 0;
   const stopAt = Date.now() + deadlineMs;
+  const read = async (params: Record<string, string>): Promise<Response> => {
+    const url = new URL(endpoint);
+    for (const [key, value] of Object.entries({
+      teamSlug: c.project.teamId,
+      project: c.project.projectId,
+      environment: "production",
+      trace: "1",
+      ...params,
+    }))
+      url.searchParams.set(key, value);
+    const send = () =>
+      request(url, {
+        headers: { authorization: `Bearer ${token}` },
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+      });
+    const response = await send();
+    if (response.status !== 429 && response.status !== 503) return response;
+    const retryAfter = Number(response.headers.get("retry-after"));
+    const wait = Math.min(
+      MAX_RETRY_DELAY_MS,
+      Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1000,
+    );
+    if (Date.now() + wait >= stopAt) return response;
+    await delay(wait);
+    return send();
+  };
+  const runParams = (run: Run) => ({
+    runId: run.id,
+    ...(run.sessionId && { sessionId: run.sessionId }),
+  });
+  const readByTurn = async (run: Run): Promise<unknown> => {
+    const response = await read({ ...runParams(run), turnIndex: "1" });
+    if (!response.ok) return response;
+    const index = record(record(await response.json())?.turnIndex);
+    const sessionId = matching(index?.sessionId, /^[A-Za-z0-9_.:-]{1,200}$/);
+    const chunks = list(index?.chunks).slice(0, MAX_TURN_CHUNKS);
+    if (!index || !sessionId || !chunks.length) return { trace: null, meta: {} };
+    const turns: unknown[] = [];
+    let metadata: unknown;
+    for (const raw of chunks) {
+      if (Date.now() >= stopAt) break;
+      const chunk = record(raw);
+      const turnIds = list(chunk?.turnIds).filter((id) => typeof id === "string");
+      if (
+        !chunk ||
+        !turnIds.length ||
+        typeof chunk.from !== "number" ||
+        typeof chunk.contextFrom !== "number"
+      )
+        continue;
+      const params: Record<string, string> = {
+        runId: run.id,
+        sessionId,
+        turnChunk: "1",
+        turnIds: JSON.stringify(turnIds),
+        turnFrom: String(chunk.from),
+        turnContextFrom: String(chunk.contextFrom),
+      };
+      if (typeof chunk.to === "number") params.turnTo = String(chunk.to);
+      const page = await read(params);
+      if (!page.ok) return page;
+      const trace = record(record(await page.json())?.trace);
+      metadata ??= trace?.metadata;
+      turns.push(...list(record(trace?.eve)?.turns));
+    }
+    return {
+      trace: { runId: run.id, metadata: metadata ?? index.metadata, eve: { runId: run.id, turns } },
+      meta: { contentOmitted: index.contentOmitted === true },
+    };
+  };
   const worker = async () => {
     while (next < selected.length && Date.now() < stopAt) {
       const run = selected[next++]!;
-      const url = new URL(`${endpoint}/${encodeURIComponent(run.id)}/trace`);
-      url.searchParams.set("teamSlug", c.project.teamId);
-      url.searchParams.set("project", c.project.projectId);
-      url.searchParams.set("environment", "production");
-      if (run.sessionId) url.searchParams.set("sessionId", run.sessionId);
       try {
-        const response = await request(url, {
-          headers: { authorization: `Bearer ${token}` },
-          redirect: "error",
-          signal: AbortSignal.timeout(30_000),
-        });
-        if (!response.ok) {
+        let response = await read(runParams(run));
+        let body: unknown;
+        if (response.status === 413) {
+          const byTurn = await readByTurn(run);
+          if (byTurn instanceof Response) response = byTurn;
+          else body = byTurn;
+        } else if (response.ok) body = await response.json();
+        if (body === undefined) {
           failed++;
           bump(reasons, `HTTP ${response.status}`);
           continue;
         }
-        if (accumulator.addRun(run, await response.json()) === "unavailable") unavailable++;
+        if (accumulator.addRun(run, body) === "unavailable") unavailable++;
       } catch {
         failed++;
         bump(reasons, "request failed");

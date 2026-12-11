@@ -1,7 +1,7 @@
 import type { CompileAgentResult } from "#compiler/compile-agent.js";
-import type { ScheduleRegistration } from "#runtime/schedules/register.js";
+import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import type { ResolvedScheduleDefinition } from "#runtime/types.js";
-import type { GeneratedCompiledArtifactsFiles } from "#internal/application/compiled-artifacts.js";
+import type { GeneratedCompiledArtifactsFiles } from "#internal/nitro/host/compiled-artifacts.js";
 import type { DevBootProgressReporter } from "#internal/dev-boot-progress.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
 

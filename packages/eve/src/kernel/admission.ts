@@ -13,6 +13,7 @@ export interface SteeringTurn {
 }
 
 export interface SteeringOptions {
+  readonly heldOnPersonSequences?: ReadonlySet<number>;
   readonly heldSince?: number;
   readonly paused?: boolean;
 }
@@ -124,4 +125,11 @@ export function classifyRepeatedStaleAnswers(input: {
     )
     .map(({ deliveryId }) => deliveryId);
   return { action: "ignore", ignoredDeliveryIds };
+}
+
+export function isSessionLimitContinuationRequestId(requestId: string): boolean {
+  return (
+    /:limit:(?:usage|input|output):\d+$/u.test(requestId) ||
+    /:limit:token-cost:\d+(?:\.\d+)?(?:e[+-]?\d+)?$/iu.test(requestId)
+  );
 }

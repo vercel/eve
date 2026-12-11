@@ -14,12 +14,12 @@ import type {
   OpenedAgentSession,
 } from "#execution/agent-sessions/start.js";
 import type { RunUsageTally } from "#execution/agent-sessions/usage.js";
-import type { WorkflowToolRunContext } from "#execution/tools/workflow/ask.js";
+import type { WorkflowToolRunContext } from "#hosts/workflow/tools/ask.js";
 import type { RuntimeSubagentResult } from "#shared/action-types.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";
 import { normalizeRequestedOutputSchema } from "#subagents/invocation.js";
-import { serializeOutputSchema } from "#tools/schema-emission.js";
+import { serializeOutputSchema } from "#shared/schema-emission.js";
 import type {
   AgentMessageResult,
   AgentResponse,
@@ -49,7 +49,7 @@ export function createAgentSessions(
       if (typeof name !== "string" || name.trim() === "") {
         throw new TypeError("ctx.agent() requires a non-empty agent name.");
       }
-      const key = `${run.from.runId}:${String(handles)}`;
+      const key = `${run.from.runId}:${String(handles)}:${name}`;
       handles += 1;
       const instance = new RunAgentSession({ key, name, options, run, sessions, usage });
       instances.push(instance);
@@ -348,6 +348,7 @@ class RunAgentSession implements AgentSession {
       receipt = await this.#run.host.agentSessions.send({
         ...message,
         ...opened,
+        context: { ...opened.context, schedule: sender.context.schedule },
         callId: reply.turnCallId,
       });
       if (receipt.sessionId !== opened.address.sessionId) {
@@ -387,6 +388,7 @@ class RunAgentSession implements AgentSession {
         key: this.#key,
         model: this.#options.model,
         name: this.#name,
+        ...(this.#options.reasoning !== undefined && { reasoning: this.#options.reasoning }),
         toolName: from.toolName,
       });
       opened = { address, context, key: this.#key };

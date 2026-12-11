@@ -1,0 +1,28 @@
+export {
+  useEveAgent,
+  type PrepareSend,
+  type UseEveAgentReturn,
+  type UseEveAgentOptions,
+  type UseEveAgentSnapshot,
+  type UseEveAgentStatus,
+} from "#client/frameworks/react/use-eve-agent.js";
+
+export { type AskedCall } from "#protocol/session-projection/reader.js";
+export { signInEnding, type Interaction } from "#protocol/session-projection/ui-selectors.js";
+
+export type {
+  AgentObservation,
+  AgentObservationReason,
+  FollowAgents,
+  FollowedChild,
+  ConversationAgentSession,
+  ConversationState,
+} from "#client/conversation-state.js";
+export type {
+  EveDataPart,
+  EveInteractionPart,
+  EveMessage,
+  EveMessageMetadata,
+  EveMessagePart,
+  EveToolPart,
+} from "#client/message-types.js";
