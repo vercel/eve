@@ -12,6 +12,7 @@ import { integrationMarkdown } from "./discovery";
 import inkboxConnection from "../../registry/connections/inkbox";
 import jiraConnection from "../../registry/connections/jira";
 import sentConnection from "../../registry/connections/sent";
+import resendConnection from "../../registry/connections/resend";
 import tinyfish from "../../registry/connections/tinyfish";
 
 // Connect's runtime pulls in channel auth; these tests exercise only the authored approval policy.
@@ -148,6 +149,51 @@ describe("Context connection setup", () => {
     expect(setup.configureVariants["mcp:user"]).toContain(
       "vercel connect create mcp.context.dev --name context",
     );
+  });
+});
+
+describe("Resend connection setup", () => {
+  it("pins the MCP Connect method, matches the installed file, and gates sends and account changes", () => {
+    const integration = getIntegration("resend")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/resend.ts", import.meta.url),
+      "utf8",
+    );
+    const policy = resendConnection.approval;
+
+    expect(markdown).toContain("eve add connection/resend");
+    expect(markdown).toContain(
+      "vercel connect create resend --name resend --connection-method mcp",
+    );
+    expect(markdown).toContain(source.trim());
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function") throw new Error("Resend must define an approval policy.");
+    const approvalFor = (toolName: string) => policy({ toolName } as Parameters<typeof policy>[0]);
+
+    for (const toolName of [
+      "list-emails",
+      "get-email",
+      "list-received-emails",
+      "search-inbox-threads",
+      "list-domains",
+      "resend__get-usage",
+    ]) {
+      expect(approvalFor(toolName)).toBe("not-applicable");
+    }
+    for (const toolName of [
+      "send-email",
+      "send-batch-emails",
+      "send-broadcast",
+      "reply-to-inbox-thread-email",
+      "create-api-key",
+      "remove-domain",
+      "update-webhook",
+      "resend__future-tool",
+    ]) {
+      expect(approvalFor(toolName)).toBe("user-approval");
+    }
   });
 });
 
