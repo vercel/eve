@@ -5,8 +5,24 @@ import {
   MAX_OUTPUT_BYTES,
   MAX_OUTPUT_LINES,
   truncateHead,
+  truncateOutputWithMetadata,
   truncateTail,
 } from "#sandbox/runtime/truncate-output.js";
+
+describe("truncateOutputWithMetadata", () => {
+  it.each([
+    { text: "", budget: 0, output: "", truncated: false, originalBytes: 0, keptBytes: 0 },
+    { text: "é", budget: 0, output: "", truncated: true, originalBytes: 2, keptBytes: 0 },
+    { text: "abc", budget: 2, output: "ab", truncated: true, originalBytes: 3, keptBytes: 2 },
+    { text: "éA", budget: 1, output: "", truncated: true, originalBytes: 3, keptBytes: 0 },
+    { text: "é中", budget: 4, output: "é", truncated: true, originalBytes: 5, keptBytes: 2 },
+    { text: "a🙂z", budget: 4, output: "a", truncated: true, originalBytes: 6, keptBytes: 1 },
+    { text: "a🙂z", budget: 5, output: "a🙂", truncated: true, originalBytes: 6, keptBytes: 5 },
+    { text: "a🙂z", budget: 6, output: "a🙂z", truncated: false, originalBytes: 6, keptBytes: 6 },
+  ])("caps $text at $budget UTF-8 bytes", ({ text, budget, ...expected }) => {
+    expect(truncateOutputWithMetadata(text, budget)).toEqual(expected);
+  });
+});
 
 describe("truncateTail", () => {
   it("returns small text unchanged", () => {
