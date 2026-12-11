@@ -2,6 +2,7 @@
 // ../.. (the template's .github/ directory): the full dashboard, the FM-1042
 // status dropdown crop, and the SUP-1049 takeover drawer.
 import { spawn } from "node:child_process";
+import { rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -11,9 +12,10 @@ import sharp from "sharp";
 const here = dirname(fileURLToPath(import.meta.url));
 const out = join(here, "..", "..");
 const PORT = 4100;
-const BASE = `http://localhost:${PORT}`;
+const BASE = `http://127.0.0.1:${PORT}`;
 
 await import("./seed.mjs");
+const { STORE_PATH } = await import("./store-path.mjs");
 const server = spawn(process.execPath, ["--import", "tsx", join(here, "server.ts")], {
   cwd: here,
   env: { ...process.env, PORT: String(PORT) },
@@ -100,4 +102,5 @@ try {
 } finally {
   await browser.close();
   server.kill();
+  rmSync(dirname(STORE_PATH), { recursive: true, force: true });
 }

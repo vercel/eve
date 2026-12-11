@@ -2,7 +2,7 @@
 // running an agent: the HTML comes from agent/lib/dashboard.ts and
 // /dashboard/state is built by the same adapters agent/channels/home.ts uses,
 // over the seeded store. Transcripts are scripted, since no session exists.
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 import { STORE_PATH } from "./store-path.mjs";
 
@@ -100,7 +100,7 @@ async function dashboardState() {
   return { storageMode: getDemoStorageMode(), orders: formattedOrders, tickets };
 }
 
-createServer(async (req, res) => {
+async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
   const json = (body: unknown) => {
     res.writeHead(200, { "content-type": "application/json" });
@@ -114,7 +114,14 @@ createServer(async (req, res) => {
   if (url.pathname === "/dashboard/state") return json(await dashboardState());
   const match = url.pathname.match(/^\/dashboard\/(orders|tickets)\/([^/]+)\/transcript$/);
   if (match) {
-    const id = decodeURIComponent(match[2]);
+    let id: string;
+    try {
+      id = decodeURIComponent(match[2]);
+    } catch {
+      res.writeHead(400);
+      res.end();
+      return;
+    }
     const all = transcripts[id] ?? [];
     const after = Number(url.searchParams.get("after") ?? 0) || 0;
     return json({
@@ -129,4 +136,11 @@ createServer(async (req, res) => {
   }
   res.writeHead(404);
   res.end();
-}).listen(PORT, () => console.log(`Dashboard at http://localhost:${PORT}/dashboard`));
+}
+
+createServer((req, res) => {
+  handle(req, res).catch(() => {
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  });
+}).listen(PORT, "127.0.0.1", () => console.log(`Dashboard at http://127.0.0.1:${PORT}/dashboard`));
