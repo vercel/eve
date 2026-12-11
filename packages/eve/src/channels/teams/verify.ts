@@ -12,6 +12,17 @@ const DEFAULT_BOT_CONNECTOR_OPENID_METADATA_URL =
   "https://login.botframework.com/v1/.well-known/openidconfiguration";
 const BOT_CONNECTOR_ISSUER = "https://api.botframework.com";
 const BOT_CONNECTOR_ALGORITHM = "RS256";
+const JWKS_CACHE_TTL_MS = 60 * 60 * 1_000;
+const JWKS_REFRESH_COOLDOWN_MS = 30_000;
+
+interface JwksCacheEntry {
+  fetchedAtMs: number;
+  inFlight?: Promise<readonly Record<string, unknown>[]>;
+  keys?: readonly Record<string, unknown>[];
+  refreshedAtMs?: number;
+}
+
+const jwksCacheByFetch = new WeakMap<TeamsFetch, Map<string, JwksCacheEntry>>();
 
 /**
  * Caller-supplied inbound webhook verifier. Replaces Bot Connector JWT
@@ -75,12 +86,17 @@ export async function verifyTeamsJwt(
   options: TeamsJwtVerifyOptions,
 ): Promise<JWTPayload> {
   const appId = await resolveTeamsAppId(options.appId);
-  const jwks = await loadJwks(options);
+  const apiFetch = options.fetch ?? fetch;
 
   const result = await jwtVerify(
     token,
-    async (protectedHeader: Record<string, unknown>) =>
-      importJWK(selectJwk(jwks, protectedHeader), BOT_CONNECTOR_ALGORITHM),
+    async (protectedHeader: Record<string, unknown>) => {
+      const keys = await loadCachedJwks(options, apiFetch);
+      const match = findJwk(keys, protectedHeader);
+      if (match !== undefined) return importJWK(match, BOT_CONNECTOR_ALGORITHM);
+      const refreshed = await loadCachedJwks(options, apiFetch, { forceRefresh: true });
+      return importJWK(selectJwk(refreshed, protectedHeader), BOT_CONNECTOR_ALGORITHM);
+    },
     {
       algorithms: [BOT_CONNECTOR_ALGORITHM],
       audience: appId,
@@ -98,10 +114,68 @@ function readBearerToken(authorization: string): string | null {
   return token;
 }
 
+async function loadCachedJwks(
+  options: TeamsJwtVerifyOptions,
+  apiFetch: TeamsFetch,
+  refresh?: { readonly forceRefresh?: boolean },
+): Promise<readonly Record<string, unknown>[]> {
+  const cacheKey =
+    options.jwksUrl ?? options.openIdMetadataUrl ?? DEFAULT_BOT_CONNECTOR_OPENID_METADATA_URL;
+  let cache = jwksCacheByFetch.get(apiFetch);
+  if (cache === undefined) {
+    cache = new Map();
+    jwksCacheByFetch.set(apiFetch, cache);
+  }
+
+  let entry = cache.get(cacheKey);
+  const now = Date.now();
+  const isFresh =
+    entry?.keys !== undefined &&
+    now - entry.fetchedAtMs >= 0 &&
+    now - entry.fetchedAtMs < JWKS_CACHE_TTL_MS;
+
+  if (refresh?.forceRefresh !== true && isFresh) {
+    return entry!.keys!;
+  }
+
+  if (
+    refresh?.forceRefresh === true &&
+    entry?.keys !== undefined &&
+    entry.refreshedAtMs !== undefined &&
+    now - entry.refreshedAtMs >= 0 &&
+    now - entry.refreshedAtMs < JWKS_REFRESH_COOLDOWN_MS
+  ) {
+    return entry.keys;
+  }
+
+  if (entry?.inFlight !== undefined) {
+    return await entry.inFlight;
+  }
+
+  if (entry === undefined) {
+    entry = { fetchedAtMs: 0 };
+    cache.set(cacheKey, entry);
+  }
+  const target = entry;
+  const pending = loadJwks(options, apiFetch)
+    .then((keys) => {
+      const completedAt = Date.now();
+      target.keys = keys;
+      target.fetchedAtMs = completedAt;
+      if (refresh?.forceRefresh === true) target.refreshedAtMs = completedAt;
+      return keys;
+    })
+    .finally(() => {
+      if (target.inFlight === pending) target.inFlight = undefined;
+    });
+  target.inFlight = pending;
+  return await pending;
+}
+
 async function loadJwks(
   options: TeamsJwtVerifyOptions,
+  apiFetch: TeamsFetch,
 ): Promise<readonly Record<string, unknown>[]> {
-  const apiFetch = options.fetch ?? fetch;
   const jwksUrl = options.jwksUrl ?? (await loadJwksUrl(options, apiFetch));
   const response = await apiFetch(jwksUrl, { headers: { accept: "application/json" } });
   if (!response.ok) {
@@ -127,6 +201,20 @@ async function loadJwksUrl(options: TeamsJwtVerifyOptions, apiFetch: TeamsFetch)
   return body.jwks_uri;
 }
 
+function findJwk(
+  keys: readonly Record<string, unknown>[],
+  header: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const kid = typeof header.kid === "string" ? header.kid : undefined;
+  const x5t = typeof header.x5t === "string" ? header.x5t : undefined;
+
+  return (
+    keys.find(
+      (key) => (kid !== undefined && key.kid === kid) || (x5t !== undefined && key.x5t === x5t),
+    ) ?? (keys.length === 1 && kid === undefined && x5t === undefined ? keys[0] : undefined)
+  );
+}
+
 function selectJwk(
   keys: readonly Record<string, unknown>[],
   header: Record<string, unknown>,
@@ -134,10 +222,7 @@ function selectJwk(
   const kid = typeof header.kid === "string" ? header.kid : undefined;
   const x5t = typeof header.x5t === "string" ? header.x5t : undefined;
 
-  const selected =
-    keys.find(
-      (key) => (kid !== undefined && key.kid === kid) || (x5t !== undefined && key.x5t === x5t),
-    ) ?? (keys.length === 1 ? keys[0] : undefined);
+  const selected = findJwk(keys, header) ?? (keys.length === 1 ? keys[0] : undefined);
   if (selected === undefined) {
     log.debug("Teams JWT key not found", { kid, x5t });
     throw new Error("teamsChannel: inbound JWT key was not found in JWKS.");

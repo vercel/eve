@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
 import { verifySlackRequest, type SlackWebhookVerifier } from "#channels/slack/verify.js";
+import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
 
 const SECRET = "test-signing-secret";
 
@@ -222,5 +223,22 @@ describe("verifySlackRequest — caller-supplied verifier path", () => {
     ).resolves.toBe(body);
 
     expect(verifier).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects oversized Slack webhooks before verification", async () => {
+    const verifier = vi.fn<SlackWebhookVerifier>(async () => true);
+    const req = new Request("https://example.com/eve/v1/slack", {
+      body: "{}",
+      headers: {
+        "content-length": String(1024 * 1024 + 1),
+        "content-type": "application/json",
+      },
+      method: "POST",
+    });
+
+    await expect(
+      verifySlackRequest(req, { signingSecret: SECRET, webhookVerifier: verifier }),
+    ).rejects.toThrow(WebhookBodyTooLargeError);
+    expect(verifier).not.toHaveBeenCalled();
   });
 });

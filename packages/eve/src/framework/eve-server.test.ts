@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { resolveHostProductionOrigin } from "./eve-server.js";
+import { resolveHostProductionOrigin } from "./production-origin.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();

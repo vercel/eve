@@ -92,7 +92,78 @@ describe("Teams request verification", () => {
       }),
     ).resolves.toEqual({ body: "new" });
   });
+
+  it("caches JWKS across repeated and concurrent webhooks and refreshes on key rotation", async () => {
+    const firstKey = await createSignedKey("kid-1", "APP");
+    const rotatedKey = await createSignedKey("kid-2", "APP");
+    let activeKeys = [firstKey.jwk];
+    const fetchMock = vi.fn(async () => Response.json({ keys: activeKeys })) as typeof fetch;
+    const options = {
+      appId: "APP",
+      fetch: fetchMock,
+      jwksUrl: "https://keys.example.test/jwks-cached",
+    };
+
+    await Promise.all([
+      verifyTeamsJwt(firstKey.token, options),
+      verifyTeamsJwt(firstKey.token, options),
+    ]);
+    await verifyTeamsJwt(firstKey.token, options);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    activeKeys = [firstKey.jwk, rotatedKey.jwk];
+    await expect(verifyTeamsJwt(rotatedKey.token, options)).resolves.toMatchObject({
+      aud: "APP",
+      iss: "https://api.botframework.com",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("refreshes cached JWKS after TTL expiry", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+      const { privateKey, publicKey } = await generateKeyPair("RS256", { extractable: true });
+      const jwk = { ...(await exportJWK(publicKey)), kid: "kid-ttl", use: "sig" };
+      const fetchMock = vi.fn(async () => Response.json({ keys: [jwk] })) as typeof fetch;
+      const options = {
+        appId: "APP",
+        fetch: fetchMock,
+        jwksUrl: "https://keys.example.test/jwks-ttl",
+      };
+      const sign = () =>
+        new SignJWT({})
+          .setProtectedHeader({ alg: "RS256", kid: "kid-ttl" })
+          .setAudience("APP")
+          .setIssuer("https://api.botframework.com")
+          .setExpirationTime("2h")
+          .setNotBefore("0s")
+          .sign(privateKey);
+
+      await verifyTeamsJwt(await sign(), options);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      vi.advanceTimersByTime(60 * 60 * 1_000 + 1);
+      await verifyTeamsJwt(await sign(), options);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
+
+async function createSignedKey(kid: string, audience: string) {
+  const { privateKey, publicKey } = await generateKeyPair("RS256", { extractable: true });
+  const jwk = { ...(await exportJWK(publicKey)), kid, use: "sig" };
+  const token = await new SignJWT({})
+    .setProtectedHeader({ alg: "RS256", kid })
+    .setAudience(audience)
+    .setIssuer("https://api.botframework.com")
+    .setExpirationTime("5m")
+    .setNotBefore("0s")
+    .sign(privateKey);
+  return { jwk, token };
+}
 
 async function createJwtFixture(input: {
   readonly algorithm?: "PS256";

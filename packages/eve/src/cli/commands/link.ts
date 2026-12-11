@@ -66,16 +66,11 @@ export async function runLinkCommand(
 
   const prompter = dependencies.createPrompter?.() ?? createPrompter();
   prompter.intro("Link your eve agent to Vercel");
-  try {
-    const result = await runLinkFlow({
-      appRoot,
-      prompter,
-      projectSelection: "create-or-link",
-      deps: dependencies.flowDeps,
-    });
-    prompter.outro(result.kind === "cancelled" ? "Cancelled." : "Project linked.");
-  } catch (error) {
-    logger.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  }
+  const result = await runLinkFlow({
+    appRoot,
+    prompter,
+    projectSelection: "create-or-link",
+    deps: dependencies.flowDeps,
+  });
+  prompter.outro(result.kind === "cancelled" ? "Cancelled." : "Project linked.");
 }

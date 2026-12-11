@@ -139,4 +139,20 @@ describe("integration catalog", () => {
   it("uses Natural's streamable HTTP MCP endpoint", () => {
     expect(getIntegrationEntry("natural")!.connection!.mcp!.url).toBe("https://mcp.natural.com");
   });
+
+  it("declares unique non-empty channel variants for Web Chat", () => {
+    expect(getIntegrationEntry("eve")?.variants).toEqual([
+      "web-tanstack",
+      "web-sign-in-with-vercel",
+    ]);
+    for (const entry of INTEGRATIONS) {
+      if (entry.variants === undefined) continue;
+      expect(entry.variants.length).toBeGreaterThan(0);
+      expect(new Set(entry.variants).size).toBe(entry.variants.length);
+      for (const variant of entry.variants) {
+        expect(variant.trim()).toBe(variant);
+        expect(variant.length).toBeGreaterThan(0);
+      }
+    }
+  });
 });

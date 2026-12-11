@@ -5,19 +5,20 @@ export function maxBytesOf(policy: UploadPolicy): number {
   return policy === "disabled" ? 0 : policy.maxBytes;
 }
 
-export async function readLimitedBytes(
-  response: Pick<Response, "body" | "headers">,
+export async function readBoundedBytes(
+  source: Pick<Response, "body" | "headers">,
   maxBytes: number,
-  adapterKind: string,
+  createOverLimitError: (maxBytes: number) => Error,
 ): Promise<Buffer> {
-  const declared = Number(response.headers.get("content-length") ?? Number.NaN);
+  const header = source.headers.get("content-length");
+  const declared = header !== null && header.trim() !== "" ? Number(header) : Number.NaN;
   if (Number.isFinite(declared) && declared > maxBytes) {
-    await response.body?.cancel();
-    throw overLimit(maxBytes, adapterKind);
+    await source.body?.cancel();
+    throw createOverLimitError(maxBytes);
   }
-  if (response.body === null) return Buffer.alloc(0);
+  if (source.body === null) return Buffer.alloc(0);
 
-  const reader = response.body.getReader();
+  const reader = source.body.getReader();
   const chunks: Uint8Array[] = [];
   let received = 0;
   for (;;) {
@@ -26,11 +27,19 @@ export async function readLimitedBytes(
     received += value.byteLength;
     if (received > maxBytes) {
       await reader.cancel();
-      throw overLimit(maxBytes, adapterKind);
+      throw createOverLimitError(maxBytes);
     }
     chunks.push(value);
   }
   return Buffer.concat(chunks);
+}
+
+export async function readLimitedBytes(
+  response: Pick<Response, "body" | "headers">,
+  maxBytes: number,
+  adapterKind: string,
+): Promise<Buffer> {
+  return readBoundedBytes(response, maxBytes, (limit) => overLimit(limit, adapterKind));
 }
 
 export function limitedFetch(

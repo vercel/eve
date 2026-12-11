@@ -135,8 +135,16 @@ export async function compileAgentConfig(
     ...(def.defaultTools !== undefined && { defaultTools: def.defaultTools }),
     ...(def.description !== undefined && { description: def.description }),
     ...(isDynamic && { dynamicModel: configSource }),
-    ...(def.experimental?.workflow !== undefined && {
-      experimental: { workflow: { ...def.experimental.workflow } },
+    ...((def.experimental?.eagerToolExecution !== undefined ||
+      def.experimental?.workflow !== undefined) && {
+      experimental: {
+        ...(def.experimental.eagerToolExecution !== undefined && {
+          eagerToolExecution: def.experimental.eagerToolExecution,
+        }),
+        ...(def.experimental.workflow !== undefined && {
+          workflow: { ...def.experimental.workflow },
+        }),
+      },
     }),
     ...(def.limits !== undefined && {
       limits: {

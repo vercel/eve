@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ChannelSetupAwaitChoice, ChannelSetupLog } from "#setup/cli/index.js";
+import type { ChannelSetupLog } from "#setup/cli/index.js";
 import { openUrl } from "#setup/primitives/open-url.js";
 import { captureVercel, runVercel, runVercelCaptureStdout } from "#setup/primitives/run-vercel.js";
 import { updateSlackChannelConnectorUid } from "#setup/scaffold/update/update-slack-channel.js";
@@ -733,11 +733,6 @@ describe("provisionSlackbot", () => {
     const workspaceLookup = deferred<{ ok: true; stdout: string }>();
     let workspaceLookups = 0;
     let createSignal: AbortSignal | undefined;
-    const close = vi.fn();
-    const awaitChoice: ChannelSetupAwaitChoice = vi.fn(() => ({
-      choice: new Promise<string | undefined>(() => {}),
-      close,
-    }));
     mockedRunVercelCaptureStdout.mockImplementationOnce((_args, options) => {
       createSignal = options.signal;
       options.onOutput?.({
@@ -788,19 +783,13 @@ describe("provisionSlackbot", () => {
       },
     };
 
-    const provisioning = provision(
-      log,
-      "/tmp/eve-agent",
-      "my-agent",
-      {
-        captureVercel: mockedCaptureVercel,
-        runVercel: mockedRunVercel,
-        runVercelCaptureStdout: mockedRunVercelCaptureStdout,
-        readProjectLink: async () => LINK,
-        delay: async () => {},
-      },
-      { awaitChoice },
-    );
+    const provisioning = provision(log, "/tmp/eve-agent", "my-agent", {
+      captureVercel: mockedCaptureVercel,
+      runVercel: mockedRunVercel,
+      runVercelCaptureStdout: mockedRunVercelCaptureStdout,
+      readProjectLink: async () => LINK,
+      delay: async () => {},
+    });
 
     await vi.waitFor(() => expect(workspaceLookups).toBe(2));
     expect(createSignal?.aborted).toBe(false);
@@ -822,7 +811,6 @@ describe("provisionSlackbot", () => {
       ["api", "/v1/connect/connectors/scl_partial?teamId=team_demo", "--scope", "team_demo"],
       expect.objectContaining({ cwd: "/tmp/eve-agent" }),
     );
-    expect(close).toHaveBeenCalledOnce();
     expect(phases).toEqual([
       { message: "Checking existing Slack connectors...", stopped: true },
       { message: "Waiting for Slack setup to finish...", stopped: true },
@@ -981,22 +969,6 @@ describe("provisionSlackbot", () => {
     ]);
   });
 
-  type ChoiceLog = ChannelSetupLog & { awaitChoice: ChannelSetupAwaitChoice };
-
-  function choiceLog(choices: readonly (string | undefined | "never")[]): ChoiceLog {
-    let call = 0;
-    return Object.assign(createTestLog(), {
-      awaitChoice: vi.fn(() => {
-        const next = call < choices.length ? choices[call++] : "never";
-        const choice =
-          next === "never"
-            ? new Promise<string | undefined>(() => {})
-            : Promise.resolve(next as string | undefined);
-        return { choice, close: vi.fn() };
-      }),
-    });
-  }
-
   function makeClock(): { delay: (ms: number) => Promise<void>; now: () => number } {
     let now = 0;
     return {
@@ -1006,75 +978,6 @@ describe("provisionSlackbot", () => {
       now: () => now,
     };
   }
-
-  it("removes the connector it created and reports cancelled when the user cancels the wait", async () => {
-    mockedRunVercelCaptureStdout.mockResolvedValue({
-      ok: true,
-      stdout: createSlackConnectorJson("slack/my-agent"),
-    });
-    mockedRunVercel.mockResolvedValue(true);
-    mockedCaptureVercel.mockImplementation(
-      async (args) =>
-        emptyInspection(args) ?? { ok: true, stdout: createSlackConnectorJson("slack/my-agent") },
-    );
-
-    const log = choiceLog(["cancel"]);
-    const result = await provision(
-      log,
-      "/tmp/eve-agent",
-      "my-agent",
-      {
-        captureVercel: mockedCaptureVercel,
-        runVercel: mockedRunVercel,
-        runVercelCaptureStdout: mockedRunVercelCaptureStdout,
-        readProjectLink: async () => LINK,
-        ...makeClock(),
-      },
-      { awaitChoice: log.awaitChoice },
-    );
-
-    expect(result).toEqual({ state: "cancelled" });
-    expect(mockedRunVercel).toHaveBeenCalledWith(
-      ["connect", "remove", "slack/my-agent", "--disconnect-all", "--yes"],
-      expect.objectContaining({ cwd: "/tmp/eve-agent" }),
-    );
-    expect(log.success).not.toHaveBeenCalled();
-  });
-
-  it("fails closed when removing the created connector fails", async () => {
-    mockedRunVercelCaptureStdout.mockResolvedValue({
-      ok: true,
-      stdout: createSlackConnectorJson("slack/my-agent"),
-    });
-    mockedRunVercel.mockImplementation(async (args) => args[1] !== "remove");
-    mockedCaptureVercel.mockImplementation(
-      async (args) => emptyInspection(args) ?? { ok: true, stdout: "{}" },
-    );
-    const log = choiceLog(["cancel"]);
-
-    const result = await provision(
-      log,
-      "/tmp/eve-agent",
-      "my-agent",
-      {
-        captureVercel: mockedCaptureVercel,
-        runVercel: mockedRunVercel,
-        runVercelCaptureStdout: mockedRunVercelCaptureStdout,
-        readProjectLink: async () => LINK,
-        ...makeClock(),
-      },
-      { awaitChoice: log.awaitChoice },
-    );
-
-    expect(result).toEqual({
-      state: "cleanup-failed",
-      connectorUids: ["slack/my-agent"],
-    });
-    expect(log.warning).toHaveBeenCalledWith(
-      "Could not remove the abandoned Slack connector. Run `vercel connect remove slack/my-agent --disconnect-all --yes` to clean it up.",
-    );
-    expect(mockedRunVercelCaptureStdout).toHaveBeenCalledTimes(1);
-  });
 
   it("cleans up before propagating an outer abort", async () => {
     const create = deferred<{ ok: boolean; stdout: string }>();
@@ -1144,193 +1047,6 @@ describe("provisionSlackbot", () => {
     );
   });
 
-  it("reports the requested UID when create returns no exact ref and that UID now exists", async () => {
-    mockedRunVercelCaptureStdout.mockImplementation(browserCreate({ ok: true, stdout: "" }));
-    mockedRunVercel.mockResolvedValue(true);
-    mockedCaptureVercel.mockImplementation(async (args) => {
-      const created = mockedRunVercelCaptureStdout.mock.calls.length > 0;
-      if (!created) return emptyInspection(args)!;
-      return isUidLookup(args)
-        ? { ok: true, stdout: createSlackConnectorJson("slack/my-agent", "scl_new") }
-        : NOT_FOUND;
-    });
-
-    const log = choiceLog(["cancel"]);
-    const result = await provision(
-      log,
-      "/tmp/eve-agent",
-      "my-agent",
-      {
-        captureVercel: mockedCaptureVercel,
-        runVercel: mockedRunVercel,
-        runVercelCaptureStdout: mockedRunVercelCaptureStdout,
-        readProjectLink: async () => LINK,
-        ...makeClock(),
-      },
-      { awaitChoice: log.awaitChoice },
-    );
-
-    expect(result).toEqual({
-      state: "cleanup-failed",
-      connectorUids: ["slack/my-agent"],
-    });
-    expect(mockedRunVercel).not.toHaveBeenCalled();
-  });
-
-  it("does not retry an aborted request when no exact connector ref was returned", async () => {
-    mockedRunVercelCaptureStdout.mockImplementation(browserCreate({ ok: true, stdout: "" }));
-    mockedRunVercel.mockResolvedValue(true);
-    mockedCaptureVercel.mockImplementation(
-      async (args) => emptyInspection(args) ?? { ok: true, stdout: "{}" },
-    );
-
-    const log = choiceLog(["cancel"]);
-    const result = await provision(
-      log,
-      "/tmp/eve-agent",
-      "my-agent",
-      {
-        captureVercel: mockedCaptureVercel,
-        runVercel: mockedRunVercel,
-        runVercelCaptureStdout: mockedRunVercelCaptureStdout,
-        readProjectLink: async () => LINK,
-        ...makeClock(),
-      },
-      { awaitChoice: log.awaitChoice },
-    );
-
-    expect(result).toEqual({
-      state: "cleanup-failed",
-      connectorUids: [],
-    });
-    expect(mockedRunVercelCaptureStdout).toHaveBeenCalledTimes(1);
-  });
-
-  it("removes the abandoned connector and mints a fresh one on Try again", async () => {
-    mockedRunVercelCaptureStdout.mockResolvedValue({
-      ok: true,
-      stdout: createSlackConnectorJson("slack/my-agent"),
-    });
-    mockedRunVercel.mockResolvedValue(true);
-    mockedCaptureVercel.mockImplementation(async (args) => {
-      const inspection = emptyInspection(args);
-      if (inspection !== undefined) return inspection;
-      const installed = mockedRunVercelCaptureStdout.mock.calls.length >= 2;
-      return {
-        ok: true,
-        stdout: installed
-          ? connectedSlackConnectorJson("slack/my-agent", "scl_my_agent", "Vercel")
-          : createSlackConnectorJson("slack/my-agent"),
-      };
-    });
-
-    const log = choiceLog(["retry"]);
-    const result = await provision(
-      log,
-      "/tmp/eve-agent",
-      "my-agent",
-      {
-        captureVercel: mockedCaptureVercel,
-        runVercel: mockedRunVercel,
-        runVercelCaptureStdout: mockedRunVercelCaptureStdout,
-        readProjectLink: async () => LINK,
-        ...makeClock(),
-      },
-      { awaitChoice: log.awaitChoice },
-    );
-
-    expect(result.state).toBe("attached");
-    expect(mockedRunVercelCaptureStdout).toHaveBeenCalledTimes(2);
-    expect(mockedRunVercel).toHaveBeenCalledWith(
-      ["connect", "remove", "slack/my-agent", "--disconnect-all", "--yes"],
-      expect.objectContaining({ cwd: "/tmp/eve-agent" }),
-    );
-  });
-
-  it("waits for the aborted attempt to settle before cleaning up and retrying", async () => {
-    const firstCreate = deferred<{ ok: boolean; stdout: string }>();
-    mockedRunVercelCaptureStdout
-      .mockImplementationOnce(() => firstCreate.promise)
-      .mockResolvedValueOnce({
-        ok: true,
-        stdout: createSlackConnectorJson("slack/my-agent-2", "scl_second"),
-      });
-    mockedRunVercel.mockResolvedValue(true);
-    mockedCaptureVercel.mockImplementation(
-      async (args) =>
-        emptyInspection(args) ?? {
-          ok: true,
-          stdout: connectedSlackConnectorJson("slack/my-agent-2", "scl_second", "Vercel"),
-        },
-    );
-
-    const log = choiceLog(["retry", "never"]);
-    const provisioning = provision(
-      log,
-      "/tmp/eve-agent",
-      "my-agent",
-      {
-        captureVercel: mockedCaptureVercel,
-        runVercel: mockedRunVercel,
-        runVercelCaptureStdout: mockedRunVercelCaptureStdout,
-        readProjectLink: async () => LINK,
-        ...makeClock(),
-      },
-      { awaitChoice: log.awaitChoice },
-    );
-
-    await vi.waitFor(() =>
-      expect(mockedRunVercelCaptureStdout.mock.calls.length).toBeGreaterThanOrEqual(1),
-    );
-    for (let index = 0; index < 10; index += 1) await Promise.resolve();
-    const createCallsBeforeFirstSettled = mockedRunVercelCaptureStdout.mock.calls.length;
-    firstCreate.resolve({
-      ok: true,
-      stdout: createSlackConnectorJson("slack/my-agent", "scl_first"),
-    });
-
-    await expect(provisioning).resolves.toMatchObject({ state: "attached" });
-    expect(createCallsBeforeFirstSettled).toBe(1);
-    const removeCall = mockedRunVercel.mock.invocationCallOrder.find(
-      (_, index) => mockedRunVercel.mock.calls[index]?.[0][1] === "remove",
-    );
-    expect(removeCall).toBeDefined();
-    expect(removeCall!).toBeLessThan(mockedRunVercelCaptureStdout.mock.invocationCallOrder[1]!);
-  });
-
-  it("does not retry when the abandoned connector cannot be removed", async () => {
-    mockedRunVercelCaptureStdout.mockResolvedValue({
-      ok: true,
-      stdout: createSlackConnectorJson("slack/my-agent"),
-    });
-    mockedRunVercel.mockImplementation(async (args) => args[1] !== "remove");
-    mockedCaptureVercel.mockImplementation(
-      async (args) =>
-        emptyInspection(args) ?? { ok: true, stdout: createSlackConnectorJson("slack/my-agent") },
-    );
-
-    const log = choiceLog(["retry", "cancel"]);
-    const result = await provision(
-      log,
-      "/tmp/eve-agent",
-      "my-agent",
-      {
-        captureVercel: mockedCaptureVercel,
-        runVercel: mockedRunVercel,
-        runVercelCaptureStdout: mockedRunVercelCaptureStdout,
-        readProjectLink: async () => LINK,
-        ...makeClock(),
-      },
-      { awaitChoice: log.awaitChoice },
-    );
-
-    expect(result).toEqual({
-      state: "cleanup-failed",
-      connectorUids: ["slack/my-agent"],
-    });
-    expect(mockedRunVercelCaptureStdout).toHaveBeenCalledTimes(1);
-  });
-
   it("opens the install page for an existing connector and finishes once it is installed", async () => {
     const connect = fakeConnect([connector({ uid: "slack/my-agent", installed: false })]);
     mockedOpenUrl.mockImplementation(() => {
@@ -1350,25 +1066,6 @@ describe("provisionSlackbot", () => {
     );
   });
 
-  it("opens a fresh install page when the user asks to try again", async () => {
-    fakeConnect([connector({ uid: "slack/my-agent", installed: false })]);
-    const log = choiceLog(["retry", "cancel"]);
-
-    const result = await provision(
-      log,
-      ROOT,
-      "my-agent",
-      { ...linkedDeps(), ...makeClock() },
-      { awaitChoice: log.awaitChoice },
-    );
-
-    expect(result).toEqual({ state: "existing-not-installed", connectorUid: "slack/my-agent" });
-    const urls = mockedOpenUrl.mock.calls.map(([url]) => url);
-    expect(urls).toHaveLength(2);
-    for (const url of urls) expect(url).toMatch(INSTALL_URL);
-    expect(urls[0]).not.toBe(urls[1]);
-  });
-
   it("reports an existing connector that never installs without removing it", async () => {
     mockedRunVercel.mockResolvedValue(true);
     mockedCaptureVercel.mockImplementation(async (args) => {
@@ -1378,32 +1075,18 @@ describe("provisionSlackbot", () => {
       return listPage([{ uid: "slack/my-agent", id: "scl_my_agent" }]);
     });
 
-    const log = choiceLog(["never"]);
-    const result = await provision(
-      log,
-      "/tmp/eve-agent",
-      "my-agent",
-      {
-        captureVercel: mockedCaptureVercel,
-        runVercel: mockedRunVercel,
-        runVercelCaptureStdout: mockedRunVercelCaptureStdout,
-        readProjectLink: async () => LINK,
-        ...makeClock(),
-      },
-      { awaitChoice: log.awaitChoice },
-    );
+    const log = createTestLog();
+    const result = await provision(log, "/tmp/eve-agent", "my-agent", {
+      captureVercel: mockedCaptureVercel,
+      runVercel: mockedRunVercel,
+      runVercelCaptureStdout: mockedRunVercelCaptureStdout,
+      readProjectLink: async () => LINK,
+      ...makeClock(),
+    });
 
     expect(result).toEqual({
       state: "existing-not-installed",
       connectorUid: "slack/my-agent",
-    });
-    expect(log.awaitChoice).toHaveBeenCalledWith({
-      status: "Waiting for the Slack workspace install...",
-      context: "Install the Slack app in your browser, then wait while eve verifies it",
-      actions: [
-        { value: "retry", label: "Did your browser not open? Try again" },
-        { value: "cancel", label: "Stop waiting" },
-      ],
     });
     expect(mockedRunVercelCaptureStdout).not.toHaveBeenCalled();
     expect(mockedRunVercel).not.toHaveBeenCalledWith(
@@ -1429,7 +1112,7 @@ describe("provisionSlackbot", () => {
       }
       return listPage([{ uid: "slack/my-agent", id: "scl_my_agent" }]);
     });
-    const log = choiceLog(["never"]);
+    const log = createTestLog();
 
     const provisioning = provision(
       log,
@@ -1442,7 +1125,7 @@ describe("provisionSlackbot", () => {
         readProjectLink: async () => LINK,
         ...makeClock(),
       },
-      { awaitChoice: log.awaitChoice, signal: controller.signal },
+      { signal: controller.signal },
     );
     await vi.waitFor(() => expect(detailCalls).toBe(2));
 
@@ -1452,35 +1135,6 @@ describe("provisionSlackbot", () => {
     await expect(provisioning).rejects.toMatchObject({ name: "AbortError" });
     expect(log.warning).not.toHaveBeenCalledWith(
       expect.stringContaining("is not installed in a Slack workspace"),
-    );
-  });
-
-  it("attaches and dismisses the prompt when the browser verifier finishes first", async () => {
-    mockHappyPathProvision();
-    const close = vi.fn();
-    const log: ChoiceLog = Object.assign(createTestLog(), {
-      awaitChoice: vi.fn(() => ({ choice: new Promise<string | undefined>(() => {}), close })),
-    });
-
-    const result = await provision(
-      log,
-      "/tmp/eve-agent",
-      "my-agent",
-      {
-        captureVercel: mockedCaptureVercel,
-        runVercel: mockedRunVercel,
-        runVercelCaptureStdout: mockedRunVercelCaptureStdout,
-        readProjectLink: async () => LINK,
-        ...makeClock(),
-      },
-      { awaitChoice: log.awaitChoice },
-    );
-
-    expect(result.state).toBe("attached");
-    expect(close).toHaveBeenCalled();
-    expect(mockedRunVercel).not.toHaveBeenCalledWith(
-      ["connect", "remove", "slack/my-agent", "--disconnect-all", "--yes"],
-      expect.anything(),
     );
   });
 

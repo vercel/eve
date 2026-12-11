@@ -6,7 +6,6 @@ import { describe, expect, test } from "vitest";
 import {
   deriveSlackConnectorSlug,
   ensureChannel,
-  hasVercelHostFramework,
   isNextJsProject,
   listAuthoredChannels,
   normalizeSlackConnectorSlug,
@@ -107,7 +106,7 @@ describe("ensureChannel", () => {
       'import { slackChannel } from "eve/channels/slack";\n\nexport default slackChannel();\n',
     );
     await expect(readFile(join(projectRoot, ".env.example"), "utf8")).resolves.toBe(
-      "EXISTING=value\nSLACK_BOT_TOKEN=old\n\nSLACK_SIGNING_SECRET=\n",
+      "EXISTING=value\nSLACK_BOT_TOKEN=old\nSLACK_SIGNING_SECRET=\n",
     );
     await expect(readFile(join(projectRoot, "package.json"), "utf8")).resolves.toBe("{}\n");
     expect(result.packageJsonUpdated).toEqual([]);
@@ -134,7 +133,7 @@ describe("ensureChannel", () => {
       "slackChannel",
     );
     await expect(readFile(join(environmentRoot, ".env.example"), "utf8")).resolves.toBe(
-      "\nSLACK_BOT_TOKEN=\nSLACK_SIGNING_SECRET=\n",
+      "SLACK_BOT_TOKEN=\nSLACK_SIGNING_SECRET=\n",
     );
     await expect(readFile(join(projectRoot, ".env.example"), "utf8")).rejects.toMatchObject({
       code: "ENOENT",
@@ -428,7 +427,6 @@ describe("ensureChannel", () => {
 
     expect(result).toMatchObject({
       kind: "web",
-      nodeEngineOverride: { previous: "22.x", next: "26.x" },
     });
     expect(JSON.parse(await readFile(join(projectRoot, "package.json"), "utf8"))).toMatchObject({
       engines: { node: "26.x", npm: ">=10" },
@@ -686,7 +684,6 @@ describe("ensureChannel", () => {
       throw new Error(`Expected Web Chat to be created, got ${result.kind}:${result.action}`);
     }
     expect(result.filesWritten).toContain(join(projectRoot, "next.config.ts"));
-    expect(result.competingNextConfigFiles).toEqual([join(projectRoot, "next.config.mjs")]);
     await expect(readFile(join(projectRoot, "next.config.ts"), "utf8")).resolves.toContain(
       "withEve(nextConfig)",
     );
@@ -781,11 +778,6 @@ describe("ensureChannel", () => {
     expect(projectPackageJson.engines).toBeUndefined();
     expect(JSON.parse(await readFile(join(workspaceRoot, "package.json"), "utf8"))).toMatchObject({
       engines: { node: "26.x" },
-    });
-    expect(result.nodeEngineOverride).toEqual({
-      kind: "overridden",
-      next: "26.x",
-      previous: "22.x",
     });
   });
 
@@ -899,91 +891,6 @@ describe("isNextJsProject", () => {
     );
 
     await expect(isNextJsProject(projectRoot)).resolves.toBe(false);
-  });
-});
-
-describe("hasVercelHostFramework", () => {
-  test("reads as no host app when package.json is missing", async () => {
-    const projectRoot = await createTempDir();
-
-    await expect(hasVercelHostFramework(projectRoot)).resolves.toBe(false);
-  });
-
-  test.each([
-    ["Next.js", { next: "16.2.6" }],
-    ["Nuxt", { nuxt: "4.3.3" }],
-    ["Nuxt 3", { nuxt3: "3.19.7" }],
-    ["Nuxt edge", { "nuxt-edge": "3.0.0-rc.13" }],
-    ["Nuxt nightly", { "nuxt-nightly": "3.0.0-27575307.749db41" }],
-    ["SvelteKit", { "@sveltejs/kit": "2.60.0" }],
-    ["TanStack Start (React)", { "@tanstack/react-start": "1.168.60" }],
-    ["TanStack Start (Solid)", { "@tanstack/solid-start": "1.168.60" }],
-  ])("recognizes %s as the root Vercel framework", async (_label, dependencies) => {
-    const projectRoot = await createTempDir();
-    await writeFile(
-      join(projectRoot, "package.json"),
-      JSON.stringify({ name: "demo", devDependencies: dependencies }),
-      "utf8",
-    );
-
-    await expect(hasVercelHostFramework(projectRoot)).resolves.toBe(true);
-  });
-
-  test("does not infer a host framework from ancestor node_modules alone", async () => {
-    const workspaceRoot = await createTempDir();
-    const projectRoot = join(workspaceRoot, "apps", "agent");
-    await mkdir(projectRoot, { recursive: true });
-    await writeFile(join(projectRoot, "package.json"), JSON.stringify({ name: "agent" }), "utf8");
-    await mkdir(join(workspaceRoot, "node_modules", "next"), { recursive: true });
-    await writeFile(
-      join(workspaceRoot, "node_modules", "next", "package.json"),
-      JSON.stringify({ name: "next", version: "16.2.6" }),
-      "utf8",
-    );
-
-    await expect(hasVercelHostFramework(projectRoot)).resolves.toBe(false);
-  });
-
-  test("ignores dependency fields Vercel framework detection does not inspect", async () => {
-    const projectRoot = await createTempDir();
-    await writeFile(
-      join(projectRoot, "package.json"),
-      JSON.stringify({
-        name: "demo",
-        optionalDependencies: { next: "16.2.6" },
-        peerDependencies: { nuxt: "4.3.3" },
-      }),
-      "utf8",
-    );
-
-    await expect(hasVercelHostFramework(projectRoot)).resolves.toBe(false);
-  });
-
-  test("does not scan unrelated sibling package manifests", async () => {
-    const workspaceRoot = await createTempDir();
-    const projectRoot = join(workspaceRoot, "apps", "agent");
-    const siblingRoot = join(workspaceRoot, "apps", "web");
-    await mkdir(projectRoot, { recursive: true });
-    await mkdir(siblingRoot, { recursive: true });
-    await writeFile(join(projectRoot, "package.json"), JSON.stringify({ name: "agent" }), "utf8");
-    await writeFile(
-      join(siblingRoot, "package.json"),
-      JSON.stringify({ name: "web", dependencies: { next: "16.2.6" } }),
-      "utf8",
-    );
-
-    await expect(hasVercelHostFramework(projectRoot)).resolves.toBe(false);
-  });
-
-  test("ignores standalone eve projects", async () => {
-    const projectRoot = await createTempDir();
-    await writeFile(
-      join(projectRoot, "package.json"),
-      JSON.stringify({ name: "demo", dependencies: { eve: "0.25.0" } }),
-      "utf8",
-    );
-
-    await expect(hasVercelHostFramework(projectRoot)).resolves.toBe(false);
   });
 });
 

@@ -270,5 +270,21 @@ describe("runIntegrationSetupCommand", () => {
       type: "blocked",
       question: { key: "mode" },
     });
+    expect(process.exitCode).toBe(2);
+  });
+
+  it("serializes unexpected failures as failed NDJSON with exit code 1 in headless mode", async () => {
+    vi.mocked(runIntegrationSetup).mockRejectedValue(new Error("Upstream API down"));
+    const output = logger();
+
+    await runIntegrationSetupCommand(output, "/project", "web", { nonInteractive: true });
+
+    expect(JSON.parse(output.errors[0]!)).toEqual({
+      version: 1,
+      type: "failed",
+      item: "web",
+      message: "Upstream API down",
+    });
+    expect(process.exitCode).toBe(1);
   });
 });

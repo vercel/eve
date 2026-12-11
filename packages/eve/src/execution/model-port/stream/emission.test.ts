@@ -2,6 +2,9 @@ import { jsonSchema, type TextStreamPart, type ToolSet } from "ai";
 import { expect, it, vi } from "vitest";
 
 import { emitStreamContent } from "#execution/model-port/stream/emission.js";
+import { callStarted } from "#harness/call-facts.js";
+import { eventsOf } from "#harness/publication.js";
+import { commitOf } from "#harness/session-machine/commit.js";
 import { eachEvent } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
@@ -89,4 +92,72 @@ it.each([
   const requested = events.find((event) => event.type === "call.requested");
   expect(requested?.data).toMatchObject({ inputError: { code: "INVALID_TOOL_INPUT" } });
   expect(requested?.type === "call.requested" && requested.data.capability.hidden).toBe(hidden);
+});
+
+it("waits for eager onToolCall publications to finish writing before resolving", async () => {
+  const delivered: string[] = [];
+  const releaseRequested = Promise.withResolvers<void>();
+  const releaseStarted = Promise.withResolvers<void>();
+  const holdStream = Promise.withResolvers<void>();
+  let eagerPublishResolved = false;
+  let eagerPublishPromise: Promise<void> | undefined;
+
+  async function* stream(): AsyncGenerator<TextStreamPart<ToolSet>> {
+    yield {
+      input: { city: "NYC" },
+      toolCallId: "call_eager",
+      toolName: "weather",
+      type: "tool-call",
+    };
+    await holdStream.promise;
+    yield { finishReason: "tool-calls", type: "finish-step" } as TextStreamPart<ToolSet>;
+  }
+
+  const emission = emitStreamContent(
+    async (publication) => {
+      for (const event of eventsOf(publication)) {
+        if (event.type === "call.requested") await releaseRequested.promise;
+        if (event.type === "call.started") await releaseStarted.promise;
+        delivered.push(event.type);
+      }
+    },
+    { runId: "run_0", sequence: 0, sessionStarted: true, stepIndex: 0, turnId: "turn_0" },
+    stream(),
+    {
+      excludedActionToolNames: new Set(),
+      onToolCall: (toolCall, publish) => {
+        eagerPublishPromise = publish(commitOf([callStarted(toolCall.toolCallId)])).then(() => {
+          eagerPublishResolved = true;
+        });
+      },
+      sessionCall: () => undefined,
+      tools: new Map([
+        [
+          "weather",
+          {
+            description: "Look up weather.",
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "weather",
+          },
+        ],
+      ]),
+    },
+  );
+
+  await vi.waitFor(() => expect(eagerPublishPromise).toBeDefined());
+  await Promise.resolve();
+  expect(delivered).toEqual([]);
+  expect(eagerPublishResolved).toBe(false);
+
+  releaseRequested.resolve();
+  await vi.waitFor(() => expect(delivered).toEqual(["call.requested"]));
+  expect(eagerPublishResolved).toBe(false);
+
+  releaseStarted.resolve();
+  await eagerPublishPromise;
+  expect(eagerPublishResolved).toBe(true);
+  expect(delivered).toEqual(["call.requested", "call.started"]);
+
+  holdStream.resolve();
+  await emission;
 });

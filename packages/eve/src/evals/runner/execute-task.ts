@@ -145,9 +145,14 @@ function collectTraceContexts(
   });
 }
 
+interface SessionDerivedEntry {
+  readonly sessionId: string | undefined;
+  readonly derived: EveEvalDerivedFacts;
+}
+
 function derivedBySession(
   sessions: readonly EveEvalSessionResult[],
-): readonly EveEvalSessionResult["derived"][] {
+): readonly SessionDerivedEntry[] {
   const groups: EveEvalSessionResult[][] = [];
   const byId = new Map<string, EveEvalSessionResult[]>();
   for (const session of sessions) {
@@ -161,7 +166,7 @@ function derivedBySession(
     if (session.sessionId !== undefined) byId.set(session.sessionId, created);
   }
   return groups.map((group) => {
-    if (group.length === 1) return group[0]!.derived;
+    const sessionId = group[0]!.sessionId;
     const byPosition = new Map<string, SessionStreamEvent>();
     for (const session of group) {
       for (const event of session.events) {
@@ -174,7 +179,7 @@ function derivedBySession(
         a.meta.position.line - b.meta.position.line ||
         a.meta.position.index - b.meta.position.index,
     );
-    return deriveRunFacts(events, { sessionId: group[0]!.sessionId });
+    return { sessionId, derived: deriveRunFacts(events, { sessionId }) };
   });
 }
 
@@ -183,13 +188,13 @@ export function combineDerivedFacts(
 ): EveEvalDerivedFacts {
   if (sessions.length === 0) return createEmptyDerivedFacts();
 
-  const derived = derivedBySession(sessions);
+  const entries = derivedBySession(sessions);
+  const derived = entries.map((entry) => entry.derived);
   const toolCalls = derived.flatMap((facts) => facts.toolCalls);
   const skillLoads = derived.flatMap((facts) => facts.skillLoads);
   const subagentCalls = derived.flatMap((facts) => facts.subagentCalls);
   const interactions = derived.flatMap((facts) => facts.interactions);
-  const failureCode = sessions.find((session) => session.derived.failureCode !== undefined)?.derived
-    .failureCode;
+  const failureCode = derived.find((facts) => facts.failureCode !== undefined)?.failureCode;
 
   return {
     toolCalls,
@@ -199,15 +204,18 @@ export function combineDerivedFacts(
     subagentCallCount: subagentCalls.length,
     interactions,
     parked: derived.some((facts) => facts.parked),
-    messageCount: sum(sessions, (session) => session.derived.messageCount),
-    reasoningBlockCount: sum(sessions, (session) => session.derived.reasoningBlockCount),
-    models: [...new Set(sessions.flatMap((session) => session.derived.models))],
-    usage: evalUsage(sessions),
+    messageCount: sum(derived, (facts) => facts.messageCount),
+    reasoningBlockCount: sum(derived, (facts) => facts.reasoningBlockCount),
+    models: [...new Set(derived.flatMap((facts) => facts.models))],
+    usage: evalUsage(sessions, entries),
     failureCode,
   };
 }
 
-function evalUsage(sessions: readonly EveEvalSessionResult[]): TokenUsage | undefined {
+function evalUsage(
+  sessions: readonly EveEvalSessionResult[],
+  entries: readonly SessionDerivedEntry[],
+): TokenUsage | undefined {
   const opened = new Set(
     sessions.flatMap((session) =>
       session.events.flatMap((event) =>
@@ -215,15 +223,8 @@ function evalUsage(sessions: readonly EveEvalSessionResult[]): TokenUsage | unde
       ),
     ),
   );
-  const latestById = new Map<string | undefined, { at: number; usage: TokenUsage | undefined }>();
-  for (const session of sessions) {
-    const at = lastUsageRecordedAt(session.events) ?? -Infinity;
-    const prior = latestById.get(session.sessionId);
-    if (prior === undefined || at >= prior.at)
-      latestById.set(session.sessionId, { at, usage: session.derived.usage });
-  }
-  const counted = [...latestById].flatMap(([id, latest]) =>
-    id !== undefined && opened.has(id) ? [] : [latest.usage],
+  const counted = entries.flatMap(({ sessionId, derived }) =>
+    sessionId !== undefined && opened.has(sessionId) ? [] : [derived.usage],
   );
   if (counted.length === 0) return undefined;
   if (!counted.every((usage): usage is TokenUsage => usage !== undefined)) return undefined;
@@ -231,14 +232,6 @@ function evalUsage(sessions: readonly EveEvalSessionResult[]): TokenUsage | unde
   if (counted.every((usage) => usage.costUsd !== undefined)) return total;
   const { costUsd: _partial, ...withoutCost } = total;
   return withoutCost;
-}
-
-function lastUsageRecordedAt(events: readonly SessionStreamEvent[]): number | undefined {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const event = events[i];
-    if (event?.type === "usage.recorded") return Date.parse(event.meta.at);
-  }
-  return undefined;
 }
 
 function selectPrimarySessionId(sessions: readonly EveEvalSessionResult[]): string | undefined {

@@ -2,7 +2,7 @@
 import type { SessionEvent } from "#protocol/session-event.js";
 import { eachEvent } from "#testing/session-machine.js";
 import { jsonSchema, type LanguageModel } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
 import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
@@ -11,7 +11,7 @@ import type { HarnessEmitFn, HarnessSession } from "#harness/types.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { captureLogRecords } from "#testing/log-records.js";
 
-type StreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;
+type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
 type StreamPart = StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
 
 const FAILURE_EVENT_TYPES = ["step.failed", "turn.failed", "session.failed"] as const;
@@ -50,8 +50,8 @@ function createConfig(
   };
 }
 
-function createHangingStreamModel(onStreamStarted: () => void): MockLanguageModelV3 {
-  return new MockLanguageModelV3({
+function createHangingStreamModel(onStreamStarted: () => void): MockLanguageModelV4 {
+  return new MockLanguageModelV4({
     modelId: "integration-model",
     provider: "eve-integration-mock",
     doStream: async () => ({
@@ -92,7 +92,7 @@ describe("tool loop cancellation (real AI SDK)", () => {
 
   it("neither fails nor retries the model call a cancellation cuts short", async () => {
     const abortController = new AbortController();
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       modelId: "integration-model",
       provider: "eve-integration-mock",
       doStream: async () => {
@@ -124,7 +124,7 @@ describe("tool loop cancellation (real AI SDK)", () => {
     const cancellation = new TurnCancelledError();
     const { emit, events } = createEventCollector();
     const runStep = createTestKernel(
-      createConfig(new MockLanguageModelV3(), emit, {
+      createConfig(new MockLanguageModelV4(), emit, {
         abortSignal: new AbortController().signal,
         resolveModel: vi.fn().mockRejectedValue(cancellation),
       }),
@@ -141,7 +141,7 @@ describe("tool loop cancellation (real AI SDK)", () => {
   it("fails the session when the model resolver throws an ordinary error", async () => {
     const { emit, events } = createEventCollector();
     const runStep = createTestKernel(
-      createConfig(new MockLanguageModelV3(), emit, {
+      createConfig(new MockLanguageModelV4(), emit, {
         abortSignal: new AbortController().signal,
         resolveModel: vi.fn().mockRejectedValue(new Error("No provider for integration-model.")),
       }),
@@ -190,7 +190,7 @@ describe("tool loop cancellation (real AI SDK)", () => {
         },
       }),
     }));
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       modelId: "integration-model",
       provider: "eve-integration-mock",
       doStream,
@@ -246,8 +246,8 @@ describe("tool loop cancellation (real AI SDK)", () => {
   });
 
   it("leaves behavior unchanged when the signal never aborts", async () => {
-    const buildModel = (): MockLanguageModelV3 =>
-      new MockLanguageModelV3({
+    const buildModel = (): MockLanguageModelV4 =>
+      new MockLanguageModelV4({
         modelId: "integration-model",
         provider: "eve-integration-mock",
         doStream: async () => ({

@@ -13,6 +13,6 @@
     "rewriteRelativeImportExtensions": true,
     "customConditions": ["eve-source"]
   },
-  "include": ["src/**/*.ts", "bin/**/*.ts", "test/**/*.ts"],
+  "include": ["raw-assets.d.ts", "src/**/*.ts", "bin/**/*.ts", "test/**/*.ts"],
   "exclude": ["test/tui-client/**/*.ts", "test/channels/**/*.ts"]
 }

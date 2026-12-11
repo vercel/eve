@@ -6,8 +6,10 @@ import type { JobResult } from "./result.ts";
  *
  * Attempts of one task are not independent: outcomes, cost, and latency are driven mostly by the
  * task. Every interval and test therefore treats the task as the unit — contenders are paired by
- * task, intervals resample tasks, and tests flip the sign of per-task differences. Resampling is
- * seeded so a report renders identically from the same results.
+ * task, confidence intervals use exact finite-sample paired Student-t (with a Jeffreys within-task
+ * binomial variance floor for rates) or Wilcoxon signed-rank Walsh-average bounds over at least
+ * five shared tasks, and p-values flip the sign of per-task differences. Any Monte Carlo fallback
+ * (above 16 differing tasks) is seeded so a report renders identically from the same results.
  *
  * Resolve rate counts every attempt, so a crash after a model call is a 0. Latency, median cost,
  * and the cost and token ratios use only attempts that completed or timed out: a crash is fast
@@ -20,7 +22,7 @@ export interface ContenderScore {
   readonly contender: string;
   readonly attempts: number;
   readonly resolved: number;
-  /** Resolved attempts per attempt, with a 95% interval from resampling tasks. */
+  /** Resolved attempts per attempt, with a 95% finite-sample interval over tasks. */
   readonly resolveRate: Interval;
   /** Mean clamped [0, 1] reward per attempt (equals resolveRate for binary datasets). */
   readonly meanReward: Interval;
@@ -102,7 +104,7 @@ export interface ComparisonSummary {
   readonly method: {
     readonly unit: "task";
     readonly confidence: 0.95;
-    readonly bootstrapResamples: number;
+    readonly minIntervalTasks: number;
     readonly alpha: 0.05;
   };
 }
@@ -113,10 +115,191 @@ export const METRICS: readonly ComparisonMetric[] = [
   "inputTokens",
   "latencyMs",
 ];
-export const BOOTSTRAP_RESAMPLES = 10_000;
-const RESAMPLES = BOOTSTRAP_RESAMPLES;
+/** Below this, task-level intervals are too erratic to read. */
+export const MIN_INTERVAL_TASKS = 5;
+const SIGN_FLIP_RESAMPLES = 10_000;
 const EXACT_LIMIT = 16;
 const ALPHA = 0.05;
+
+/** Two-sided 95% Student's t critical values t_{0.975, df} for df = 1..30 (exact NIST tables). */
+const STUDENT_T_975: readonly number[] = [
+  0, 12.7062, 4.3027, 3.1824, 2.7764, 2.5706, 2.4469, 2.3646, 2.306, 2.2622, 2.2281, 2.201, 2.1788,
+  2.1604, 2.1448, 2.1314, 2.1199, 2.1098, 2.1009, 2.093, 2.086, 2.0796, 2.0739, 2.0687, 2.0639,
+  2.0595, 2.0555, 2.0518, 2.0484, 2.0452, 2.0423,
+];
+
+/** Two-sided 95% Student's t critical value for `df >= 1`; Cornish-Fisher expansion above 30. */
+export function studentT975(df: number): number {
+  if (df <= 30) return STUDENT_T_975[Math.max(1, Math.round(df))]!;
+  const z = 1.959963984540054;
+  return z + (z ** 3 + z) / (4 * df) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * df * df);
+}
+
+/**
+ * Exact 1-based lower order statistic k into the M(M+1)/2 sorted Walsh averages for a two-sided
+ * 95% Wilcoxon signed-rank confidence interval, for M = 6..20. Above 20 uses the normal
+ * approximation.
+ */
+const WILCOXON_95_K: Readonly<Record<number, number>> = {
+  6: 1,
+  7: 3,
+  8: 4,
+  9: 6,
+  10: 9,
+  11: 11,
+  12: 14,
+  13: 18,
+  14: 22,
+  15: 26,
+  16: 30,
+  17: 35,
+  18: 41,
+  19: 47,
+  20: 53,
+};
+
+export interface PairedTIntervalOptions {
+  /** Multiplier applied to the mean per-task difference (1 for rates/averages, M for totals). */
+  readonly scale?: number;
+  /** Lower bound on the squared SE of the mean difference (e.g. Jeffreys within-task binomial variance). */
+  readonly minVariance?: number;
+  /** Optional [min, max] clamp (e.g. [-1, 1] for resolve-rate differences). */
+  readonly clamp?: readonly [number, number];
+}
+
+/** Two-sided 95% Student-t confidence interval over per-task values (`m >= MIN_INTERVAL_TASKS`). */
+export function tIntervalFromValues(
+  values: readonly number[],
+  options: PairedTIntervalOptions = {},
+): readonly [number, number] | null {
+  const m = values.length;
+  if (m < MIN_INTERVAL_TASKS) return null;
+  const meanVal = sum(values) / m;
+  const sampleVar = sum(values.map((value) => (value - meanVal) ** 2)) / (m - 1);
+  const seMean = Math.sqrt(Math.max(sampleVar / m, options.minVariance ?? 0));
+  const scale = options.scale ?? 1;
+  const half = studentT975(m - 1) * seMean * scale;
+  const center = meanVal * scale;
+  const low = options.clamp ? Math.max(options.clamp[0], center - half) : center - half;
+  const high = options.clamp ? Math.min(options.clamp[1], center + half) : center + half;
+  return [low, high];
+}
+
+/**
+ * Two-sided 95% Wilcoxon signed-rank (Walsh-average) interval over per-task differences; falls
+ * back to Student-t at M = 5 where exact Wilcoxon has minimum two-sided p = 0.0625.
+ */
+export function wilcoxonIntervalFromValues(
+  values: readonly number[],
+): readonly [number, number] | null {
+  const m = values.length;
+  if (m < MIN_INTERVAL_TASKS) return null;
+  if (m === 5) return tIntervalFromValues(values);
+  const walsh: number[] = [];
+  for (let i = 0; i < m; i++) {
+    for (let j = i; j < m; j++) walsh.push((values[i]! + values[j]!) / 2);
+  }
+  walsh.sort((a, b) => a - b);
+  const k =
+    WILCOXON_95_K[m] ??
+    Math.max(
+      1,
+      Math.floor(
+        (m * (m + 1)) / 4 - 1.959963984540054 * Math.sqrt((m * (m + 1) * (2 * m + 1)) / 24) + 0.5,
+      ),
+    );
+  return [walsh[k - 1]!, walsh[walsh.length - k]!];
+}
+
+/**
+ * Two-sided 95% paired Student-t confidence interval over shared tasks (`row - winner`).
+ *
+ * Uses the task as the sampling unit (clustered SE = s_d / sqrt(M)) with exact finite-sample
+ * t_{0.975, M-1} quantiles, avoiding the ~25% small-sample false-positive rate of naive
+ * percentile bootstrapping when several tasks tie at zero. An optional `minVariance` floor
+ * prevents zero-width intervals when few tasks happen to share identical observed differences.
+ */
+export function pairedTInterval(
+  row: ReadonlyMap<string, number>,
+  winner: ReadonlyMap<string, number>,
+  options: PairedTIntervalOptions = {},
+): readonly [number, number] | null {
+  const tasks = [...row.keys()].filter((task) => winner.has(task)).sort();
+  return tIntervalFromValues(
+    tasks.map((task) => row.get(task)! - winner.get(task)!),
+    options,
+  );
+}
+
+/**
+ * Paired 95% interval for resolve-rate differences: clustered paired t-interval over tasks with a
+ * Jeffreys-smoothed within-task binomial variance floor so boundary tasks (`0/n`, `n/n`) and
+ * identical task diffs never claim zero uncertainty.
+ */
+export function pairedResolveInterval(
+  row: ReadonlyMap<
+    string,
+    { readonly resolved: number; readonly attempts: number; readonly rewardSum?: number }
+  >,
+  winner: ReadonlyMap<
+    string,
+    { readonly resolved: number; readonly attempts: number; readonly rewardSum?: number }
+  >,
+): readonly [number, number] | null {
+  const tasks = [...row.keys()].filter((task) => winner.has(task)).sort();
+  const m = tasks.length;
+  if (m < MIN_INTERVAL_TASKS) return null;
+  const rowRates = new Map<string, number>();
+  const winnerRates = new Map<string, number>();
+  let withinVar = 0;
+  for (const task of tasks) {
+    const a = row.get(task)!;
+    const b = winner.get(task)!;
+    const aScore = a.rewardSum ?? a.resolved;
+    const bScore = b.rewardSum ?? b.resolved;
+    rowRates.set(task, aScore / a.attempts);
+    winnerRates.set(task, bScore / b.attempts);
+    const pa = (aScore + 0.5) / (a.attempts + 1);
+    const pb = (bScore + 0.5) / (b.attempts + 1);
+    withinVar += (pa * (1 - pa)) / a.attempts + (pb * (1 - pb)) / b.attempts;
+  }
+  return pairedTInterval(rowRates, winnerRates, {
+    minVariance: withinVar / (m * m),
+    clamp: [-1, 1],
+  });
+}
+
+/**
+ * Nonparametric 95% paired Wilcoxon signed-rank (Walsh-average) interval over shared tasks,
+ * immune to single-task latency outliers; falls back to paired t at M = 5 where exact Wilcoxon
+ * has minimum two-sided p = 0.0625.
+ */
+export function pairedWilcoxonInterval(
+  row: ReadonlyMap<string, number>,
+  winner: ReadonlyMap<string, number>,
+): readonly [number, number] | null {
+  const tasks = [...row.keys()].filter((task) => winner.has(task)).sort();
+  return wilcoxonIntervalFromValues(tasks.map((task) => row.get(task)! - winner.get(task)!));
+}
+
+/**
+ * Backwards-compatible paired 95% interval helper over per-task values (`row` vs `winner`).
+ * Uses the exact paired t-interval for mean/sum statistics (detecting scaling via `aggregate`),
+ * avoiding the small-sample undercoverage of naive percentile bootstrapping.
+ */
+export function pairedInterval(
+  row: ReadonlyMap<string, number>,
+  winner: ReadonlyMap<string, number>,
+  aggregate: (values: readonly number[]) => number,
+): readonly [number, number] | null {
+  const tasks = [...row.keys()].filter((task) => winner.has(task)).sort();
+  const m = tasks.length;
+  if (m < MIN_INTERVAL_TASKS) return null;
+  const unitScale = aggregate(Array.from({ length: m }, () => 1));
+  return pairedTInterval(row, winner, {
+    scale: Number.isFinite(unitScale) && unitScale > 0 ? unitScale : 1,
+  });
+}
 
 /** Expects results that already passed the comparison's control and completeness checks. */
 export function summarizeComparison(
@@ -163,7 +346,12 @@ export function summarizeComparison(
       const none = row.every((cell) => cell.resolved === 0);
       return { task, cells: row, spread: all ? "all resolved" : none ? "none resolved" : "mixed" };
     }),
-    method: { unit: "task", confidence: 0.95, bootstrapResamples: RESAMPLES, alpha: ALPHA },
+    method: {
+      unit: "task",
+      confidence: 0.95,
+      minIntervalTasks: MIN_INTERVAL_TASKS,
+      alpha: ALPHA,
+    },
   };
 }
 
@@ -228,14 +416,14 @@ function score(
   const costUsd = total((trial) => trial.usage?.costUsd);
   const inputTokens = total((trial) => trial.usage?.inputTokens);
   const cachedTokens = total((trial) => trial.usage?.cachedTokens);
-  const rates = tasks.map((task) => {
+  const resolveTasks: { readonly score: number; readonly attempts: number }[] = [];
+  const rewardTasks: { readonly score: number; readonly attempts: number }[] = [];
+  for (const task of tasks) {
     const cell = cells.get(task)!;
-    return cell.attempts ? cell.resolved / cell.attempts : 0;
-  });
-  const rewardRates = tasks.map((task) => {
-    const cell = cells.get(task)!;
-    return cell.meanReward ?? 0;
-  });
+    if (cell.attempts === 0) continue;
+    resolveTasks.push({ score: cell.resolved, attempts: cell.attempts });
+    rewardTasks.push({ score: (cell.meanReward ?? 0) * cell.attempts, attempts: cell.attempts });
+  }
   const latencies = durations(samples);
   return {
     contender,
@@ -243,11 +431,11 @@ function score(
     resolved,
     resolveRate: {
       estimate: trials.length ? resolved / trials.length : 0,
-      ...percentileInterval(bootstrap(rates, mean)),
+      ...singleRateInterval(resolveTasks),
     },
     meanReward: {
       estimate: trials.length ? rewardSum / trials.length : 0,
-      ...percentileInterval(bootstrap(rewardRates, mean)),
+      ...singleRateInterval(rewardTasks),
     },
     costUsd,
     medianCostUsd: medianCost(samples),
@@ -260,6 +448,25 @@ function score(
   };
 }
 
+function singleRateInterval(
+  entries: readonly { readonly score: number; readonly attempts: number }[],
+): { readonly low: number | null; readonly high: number | null } {
+  const m = entries.length;
+  if (m < MIN_INTERVAL_TASKS) return { low: null, high: null };
+  const rates: number[] = [];
+  let withinVar = 0;
+  for (const entry of entries) {
+    rates.push(entry.score / entry.attempts);
+    const p = (entry.score + 0.5) / (entry.attempts + 1);
+    withinVar += (p * (1 - p)) / entry.attempts;
+  }
+  const bounds = tIntervalFromValues(rates, {
+    minVariance: withinVar / (m * m),
+    clamp: [0, 1],
+  });
+  return bounds ? { low: bounds[0], high: bounds[1] } : { low: null, high: null };
+}
+
 function pairedEffect(
   contender: string,
   metric: ComparisonMetric,
@@ -268,12 +475,20 @@ function pairedEffect(
   candidate: ReadonlyMap<string, TaskCell>,
 ): Omit<PairedEffect, "adjustedP" | "verdict"> {
   const differences: number[] = [];
+  const baselineRates = new Map<string, { readonly resolved: number; readonly attempts: number }>();
+  const candidateRates = new Map<
+    string,
+    { readonly resolved: number; readonly attempts: number }
+  >();
   for (const task of tasks) {
     const a = baseline.get(task)!;
     const b = candidate.get(task)!;
     if (metric === "resolveRate") {
-      if (a.attempts && b.attempts)
+      if (a.attempts && b.attempts) {
         differences.push(b.resolved / b.attempts - a.resolved / a.attempts);
+        baselineRates.set(task, { resolved: a.resolved, attempts: a.attempts });
+        candidateRates.set(task, { resolved: b.resolved, attempts: b.attempts });
+      }
       continue;
     }
     const x = metric === "latencyMs" ? a.latencyMs : a.efficiency[metric];
@@ -289,16 +504,15 @@ function pairedEffect(
   const rate = metric === "resolveRate";
   const toEffect = rate ? (value: number) => value : Math.exp;
   const statistic = rate ? mean : hodgesLehmann;
-  const interval =
-    differences.length >= 2
-      ? percentileInterval(bootstrap(differences, statistic))
-      : { low: null, high: null };
+  const bounds = rate
+    ? pairedResolveInterval(candidateRates, baselineRates)
+    : wilcoxonIntervalFromValues(differences);
   return {
     ...base,
     effect: {
       estimate: toEffect(statistic(differences)),
-      low: interval.low === null ? null : toEffect(interval.low),
-      high: interval.high === null ? null : toEffect(interval.high),
+      low: bounds === null ? null : toEffect(bounds[0]),
+      high: bounds === null ? null : toEffect(bounds[1]),
     },
     p: signFlipP(rate ? differences : signedRanks(differences)),
   };
@@ -331,12 +545,12 @@ export function signFlipP(differences: readonly number[]): number | null {
   }
   const random = generator(0x5eed);
   let extreme = 0;
-  for (let draw = 0; draw < RESAMPLES; draw++) {
+  for (let draw = 0; draw < SIGN_FLIP_RESAMPLES; draw++) {
     let total = 0;
     for (const value of values) total += random() < 0.5 ? -value : value;
     if (Math.abs(total) >= observed) extreme++;
   }
-  return (extreme + 1) / (RESAMPLES + 1);
+  return (extreme + 1) / (SIGN_FLIP_RESAMPLES + 1);
 }
 
 /** Median of all pairwise (Walsh) averages: the estimator that pairs with the signed-rank test. */
@@ -381,27 +595,6 @@ export function holm(values: readonly (number | null)[]): (number | null)[] {
     adjusted[entry.index] = running;
   });
   return adjusted;
-}
-
-function bootstrap(
-  values: readonly number[],
-  statistic: (sample: readonly number[]) => number,
-): number[] {
-  const random = generator(0xbe7c);
-  const sample = Array.from({ length: values.length }, () => 0);
-  const estimates = Array.from({ length: RESAMPLES }, () => 0);
-  for (let draw = 0; draw < RESAMPLES; draw++) {
-    for (let index = 0; index < values.length; index++)
-      sample[index] = values[Math.floor(random() * values.length)]!;
-    estimates[draw] = statistic(sample);
-  }
-  return estimates;
-}
-
-function percentileInterval(estimates: number[]): { low: number | null; high: number | null } {
-  if (estimates.length === 0) return { low: null, high: null };
-  estimates.sort((a, b) => a - b);
-  return { low: quantile(estimates, 0.025, true), high: quantile(estimates, 0.975, true) };
 }
 
 /** mulberry32: small, fast, and deterministic across platforms. */

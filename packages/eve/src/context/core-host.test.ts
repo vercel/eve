@@ -1,4 +1,4 @@
-import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
+import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { createCoreAgent } from "#embed/core-agent.js";
@@ -14,10 +14,11 @@ import { runCoreStep } from "#execution/core/core-step.js";
 import type { HarnessSession } from "#harness/types.js";
 
 function textModel(reply: string) {
-  return new MockLanguageModelV3({
+  return new MockLanguageModelV4({
     doStream: async () => ({
       stream: simulateReadableStream({
         chunks: [
+          { type: "stream-start", warnings: [] },
           { id: "t1", type: "text-start" },
           { delta: reply, id: "t1", type: "text-delta" },
           { id: "t1", type: "text-end" },

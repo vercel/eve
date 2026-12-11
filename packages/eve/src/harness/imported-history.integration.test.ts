@@ -1,5 +1,5 @@
 // @linux-only: imported history
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { expect, it } from "vitest";
 
 import { createTestKernel } from "#testing/kernel.js";
@@ -17,7 +17,7 @@ const usage = {
   outputTokens: { reasoning: 0, text: 2, total: 2 },
 };
 
-type StreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;
+type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
 type StreamPart = StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
 
 const reply: StreamPart[] = [
@@ -29,7 +29,7 @@ const reply: StreamPart[] = [
 ];
 
 const model = () =>
-  new MockLanguageModelV3({
+  new MockLanguageModelV4({
     doStream: async () => ({
       stream: new ReadableStream<StreamPart>({
         start(controller) {
@@ -63,7 +63,7 @@ function delivered(
   ];
 }
 
-const prompted = (call: MockLanguageModelV3["doStreamCalls"][number] | undefined) =>
+const prompted = (call: MockLanguageModelV4["doStreamCalls"][number] | undefined) =>
   (call?.prompt ?? []).flatMap((message) =>
     message.role === "system"
       ? []

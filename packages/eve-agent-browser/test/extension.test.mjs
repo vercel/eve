@@ -355,11 +355,52 @@ test("forwards cancellation to version probes and tool commands", async () => {
   const ctx = { ...fakeCtx(sandbox), abortSignal: controller.signal };
   await tools.close.execute({}, ctx);
   assert.equal(calls.length, 2);
-  for (const call of calls) assert.equal(call.signal, controller.signal);
+  for (const call of calls) {
+    assert.ok(call.signal instanceof AbortSignal);
+    assert.equal(call.signal.aborted, false);
+  }
 
   controller.abort(new Error("Call cancelled"));
+  for (const call of calls) {
+    assert.equal(call.signal.aborted, true);
+    assert.equal(call.signal.reason?.message, "Call cancelled");
+  }
   await assert.rejects(() => tools.close.execute({}, ctx), /Call cancelled/);
   assert.equal(calls.length, 3);
+});
+
+test("composes a deadline AbortSignal with caller cancellation and aborts it on timeout", async (t) => {
+  resetConfig({ autoInstall: false });
+  const deadlineControllers = [];
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    const controller = new AbortController();
+    deadlineControllers.push({ ms, controller });
+    return controller.signal;
+  });
+
+  const callerController = new AbortController();
+  let receivedSignal;
+  const sandbox = {
+    async run({ signal }) {
+      receivedSignal = signal;
+      return await new Promise(() => {});
+    },
+  };
+  const pending = tools.close.execute(
+    {},
+    { ...fakeCtx(sandbox), abortSignal: callerController.signal },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  const latest = deadlineControllers.at(-1);
+  assert.equal(latest.ms, 180_000);
+  assert.ok(receivedSignal instanceof AbortSignal);
+  assert.equal(receivedSignal.aborted, false);
+
+  latest.controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
+  await assert.rejects(pending, /The browser command did not respond within 180s/);
+  assert.equal(receivedSignal.aborted, true);
+  assert.equal(receivedSignal.reason?.name, "TimeoutError");
+  resetConfig();
 });
 
 test("quotes arguments for the shell", async () => {
@@ -502,29 +543,62 @@ test("screenshot skips inlining when disabled in config", async () => {
 });
 
 test("errors instead of hanging when the sandbox stops responding", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const deadlineControllers = [];
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    const controller = new AbortController();
+    deadlineControllers.push({ ms, controller });
+    return controller.signal;
+  });
   resetConfig({ autoInstall: false });
-  const sandbox = { run: () => new Promise(() => {}) };
+  let receivedSignal;
+  const sandbox = {
+    run({ signal }) {
+      receivedSignal = signal;
+      return new Promise(() => {});
+    },
+  };
   const rejection = assert.rejects(
     () => tools.close.execute({}, fakeCtx(sandbox)),
     /did not respond within 180s/,
   );
   await new Promise((resolve) => setImmediate(resolve));
-  t.mock.timers.tick(180_001);
+  assert.ok(receivedSignal instanceof AbortSignal);
+  assert.equal(receivedSignal.aborted, false);
+  const latest = deadlineControllers.at(-1);
+  assert.equal(latest.ms, 180_000);
+  latest.controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
   await rejection;
+  assert.equal(receivedSignal.aborted, true);
+  resetConfig();
 });
 
 test("errors instead of hanging when the install probe stops responding", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const deadlineControllers = [];
+  t.mock.method(AbortSignal, "timeout", (ms) => {
+    const controller = new AbortController();
+    deadlineControllers.push({ ms, controller });
+    return controller.signal;
+  });
   resetConfig();
-  const sandbox = { run: () => new Promise(() => {}) };
+  let receivedSignal;
+  const sandbox = {
+    run({ signal }) {
+      receivedSignal = signal;
+      return new Promise(() => {});
+    },
+  };
   const rejection = assert.rejects(
     () => tools.close.execute({}, fakeCtx(sandbox)),
     /The browser install probe did not respond within 180s/,
   );
   await new Promise((resolve) => setImmediate(resolve));
-  t.mock.timers.tick(180_001);
+  assert.ok(receivedSignal instanceof AbortSignal);
+  assert.equal(receivedSignal.aborted, false);
+  const latest = deadlineControllers.at(-1);
+  assert.equal(latest.ms, 180_000);
+  latest.controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
   await rejection;
+  assert.equal(receivedSignal.aborted, true);
 });
 
 test("mount factory validates config", () => {

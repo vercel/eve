@@ -21,6 +21,7 @@ import { truncateTypingStatus } from "#channels/slack/limits.js";
 import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
 import {
   callSlackApiTrackingResponse,
+  SLACK_UPLOAD_TIMEOUT_MS,
   slackApiOptions,
   type SlackTransportOptions,
 } from "#channels/slack/transport.js";
@@ -490,7 +491,7 @@ export function buildSlackBinding(input: {
     const threadTs = options?.threadTs ?? postThreadTs();
     const uploads = files.map((file) => toSlackFileUpload(file, options?.snippetType));
     const result = await uploadSlackFiles(uploads, {
-      ...apiOptions,
+      ...slackApiOptions(input.api, token, { timeoutMs: SLACK_UPLOAD_TIMEOUT_MS }),
       channelId: channelId || undefined,
       initialComment: options?.initialComment,
       threadTs: slackThreadTsParam(threadTs),
