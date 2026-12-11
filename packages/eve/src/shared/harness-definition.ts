@@ -1,20 +1,11 @@
-import type { ModelMessage } from "ai";
-
 import type { SessionFrame } from "#dynamic/session-frame.js";
-import type { HookEvent, HookEventType } from "#shared/hook-events.js";
 import type {
   AgentReasoningDefinition,
   PublicAgentDynamicModelResult,
   PublicAgentStaticModelDefinition,
 } from "#shared/agent-definition.js";
-import {
-  copyCompactionInternals,
-  type CompactionCallRequest,
-  type CompactionCallResult,
-  type CompactionContext,
-  type CompactionStrategy,
-} from "#shared/compaction-strategy.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+import type { EveMessage } from "#shared/eve-message.js";
+import type { HookEvent, HookEventType } from "#shared/hook-events.js";
 import type { JsonObject } from "#shared/json.js";
 import type { DynamicToolEntry } from "#tools/dynamic.js";
 
@@ -52,14 +43,14 @@ export interface HarnessModelSnapshot {
 
 export interface HarnessRequest {
   readonly instructions: readonly string[];
-  readonly messages: readonly ModelMessage[];
+  readonly messages: readonly EveMessage[];
   readonly tools: Readonly<Record<string, HarnessTool>>;
   readonly providerOptions?: Record<string, JsonObject>;
 }
 
 export interface HarnessObserverContext extends SessionFrame {
   readonly input: string;
-  readonly history: readonly ModelMessage[];
+  readonly history: readonly EveMessage[];
 }
 
 export interface HarnessModelContext extends HarnessObserverContext {
@@ -79,22 +70,36 @@ export interface HarnessContext extends HarnessInstructionsContext {
   readonly instructions: readonly string[];
 }
 
-export interface HarnessCompactContext extends Omit<HarnessContext, "history"> {
-  readonly history: readonly StoredHistoryMessage[];
+export interface HarnessCompactionCallRequest {
+  readonly messages: readonly EveMessage[];
+  readonly model?: PublicAgentStaticModelDefinition;
+  readonly system?: string;
+  readonly providerOptions?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  readonly tools?: "turn";
+  readonly promptCache?: "turn" | "none";
+}
+
+export interface HarnessCompactionCallResult {
+  readonly messages: EveMessage[];
+  readonly text: string;
+  readonly finishReason: string;
+}
+
+export interface HarnessCompactContext extends HarnessContext {
   readonly model: HarnessModelSnapshot;
   readonly requested: boolean;
   readonly overflow: boolean;
   readonly tokens: number;
   readonly fixedTokens: number;
-  estimate(messages: readonly StoredHistoryMessage[]): number;
-  call(request: CompactionCallRequest): Promise<CompactionCallResult>;
+  estimate(messages: readonly EveMessage[]): number;
+  call(request: HarnessCompactionCallRequest): Promise<HarnessCompactionCallResult>;
   readonly abortSignal: AbortSignal;
 }
 
 export type HarnessCompactionStrategy = (
   ctx: HarnessCompactContext,
-  below: Below<readonly StoredHistoryMessage[] | undefined>,
-) => Maybe<readonly StoredHistoryMessage[] | undefined>;
+  below: Below<readonly EveMessage[] | undefined>,
+) => Maybe<readonly EveMessage[] | undefined>;
 
 export interface HarnessNextCall {
   readonly callId: string;
@@ -116,7 +121,7 @@ export interface HarnessLastStep {
 }
 
 export type HarnessAction =
-  | { readonly model: true | { readonly message?: string | ModelMessage } }
+  | { readonly model: true | { readonly message?: string | EveMessage } }
   | {
       readonly call: readonly {
         readonly tool: string;
@@ -151,7 +156,7 @@ export interface HarnessCallRequest {
   readonly disabledProviderTools?: ReadonlySet<string>;
   readonly instructions?: readonly string[];
   readonly maxOutputTokens?: number | null;
-  readonly messages?: readonly ModelMessage[];
+  readonly messages?: readonly EveMessage[];
   readonly model?: PublicAgentStaticModelDefinition;
   readonly reasoning?: AgentReasoningDefinition;
   readonly retryReason?: "empty-response";
@@ -167,7 +172,7 @@ export interface HarnessCallContext {
   readonly sessionId: string;
   readonly turnId: string;
   compact(options?: { readonly overflow?: boolean }): Promise<boolean>;
-  rewriteHistory(fn: (messages: readonly ModelMessage[]) => readonly ModelMessage[]): void;
+  rewriteHistory(fn: (messages: readonly EveMessage[]) => readonly EveMessage[]): void;
 }
 
 export interface HarnessDefinition {
@@ -190,8 +195,8 @@ export interface HarnessDefinition {
       ) => Maybe<readonly string[]>);
   readonly context?: (
     ctx: HarnessContext,
-    below: Below<readonly ModelMessage[]>,
-  ) => Maybe<readonly ModelMessage[]>;
+    below: Below<readonly EveMessage[]>,
+  ) => Maybe<readonly EveMessage[]>;
   readonly compact?: HarnessCompactionStrategy;
   readonly request?: (ctx: HarnessContext, below: Below<HarnessRequest>) => Maybe<HarnessRequest>;
   readonly call?: <TResult>(
@@ -251,37 +256,6 @@ export function defineHarness(
 
 export function isHarness(value: unknown): value is Harness {
   return typeof value === "object" && value !== null && HARNESS in value;
-}
-
-export function toCompactionContext(ctx: HarnessCompactContext): CompactionContext {
-  const adapted: CompactionContext = {
-    abortSignal: ctx.abortSignal,
-    call: (request) => ctx.call(request),
-    estimate: (messages) => ctx.estimate(messages),
-    fixedTokens: ctx.fixedTokens,
-    get history() {
-      return ctx.history;
-    },
-    model: {
-      ...(ctx.model.contextWindowTokens !== undefined && {
-        contextWindowTokens: ctx.model.contextWindowTokens,
-      }),
-      ...(ctx.model.maxOutputTokens !== undefined && {
-        maxOutputTokens: ctx.model.maxOutputTokens,
-      }),
-      modelId: ctx.model.id,
-      provider: ctx.model.provider ?? "unknown",
-    },
-    overflow: ctx.overflow,
-    requested: ctx.requested,
-    session: { id: ctx.session.id },
-    tokens: ctx.tokens,
-  };
-  return copyCompactionInternals(ctx, adapted);
-}
-
-export function adaptCompactionStrategy(strategy: CompactionStrategy): HarnessCompactionStrategy {
-  return (ctx, below) => strategy(toCompactionContext(ctx), below);
 }
 
 function check(definition: HarnessDefinition): HarnessDefinition {

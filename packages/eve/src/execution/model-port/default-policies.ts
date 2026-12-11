@@ -8,7 +8,6 @@ import {
 } from "#execution/model-port/call/errors.js";
 import { nextMaxOutputTokensOverride } from "#execution/model-port/call/recovery.js";
 import { retryTransientError } from "#execution/model-port/call/retry.js";
-import { createFrameworkUserMessage } from "#harness/messages.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import { stripInlineImages } from "#harness/strip-inline-images.js";
 import { defineHarness, type HarnessCallRequest } from "#shared/harness-definition.js";
@@ -97,7 +96,10 @@ export const defaultRecoveryLayers = [
             if (awaitsProviderToolResult(messages)) {
               next.instructions = [...(ctx.request.instructions ?? []), nudge];
             } else {
-              next.messages = [...messages, createFrameworkUserMessage("execution.retry", nudge)];
+              next.messages = [
+                ...messages,
+                { content: nudge, kind: "execution.retry", role: "user" },
+              ];
             }
             override = next;
           }

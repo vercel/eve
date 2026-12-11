@@ -39,6 +39,11 @@ import { agentSettings } from "#execution/core/effective-agent-config.js";
 import type { NextStageSnapshot } from "#execution/core/harness-next.js";
 import { enforceBudget, humanInputContext } from "#execution/hitl/intake.js";
 import {
+  fromAiSdkMessages,
+  toAiSdkMessage,
+  toAiSdkMessages,
+} from "#execution/model-port/message-codec.js";
+import {
   modelIdentity,
   type ModelProfile,
   prepareNativeCompactionRequest,
@@ -100,6 +105,7 @@ import { nextRunId } from "#protocol/session-projection.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import { CompactionOverflowError } from "#shared/compaction-strategy.js";
+import type { EveMessage } from "#shared/eve-message.js";
 import type {
   HarnessCallRequest,
   HarnessRequest,
@@ -350,7 +356,7 @@ export async function runModelStep(
   let baseSections: readonly Section[] = [];
   let initialInstructions: readonly string[] = [];
   let draftTools: Readonly<Record<string, HarnessTool>> = {};
-  let initialMessages: readonly ModelMessage[] | undefined;
+  let initialMessages: readonly EveMessage[] | undefined;
   let system: string | readonly string[] = "";
   let unkeptUsage: Usage | undefined;
   let compactionFailure: { readonly error: unknown } | undefined;
@@ -449,7 +455,7 @@ export async function runModelStep(
       messages:
         override.messages === undefined || override.messages === initialMessages
           ? request.nonSystemMessages
-          : override.messages,
+          : toAiSdkMessages(override.messages),
       providerOptions: active.reference.providerOptions,
     });
     const instructions = resolveCallInstructions(
@@ -516,7 +522,7 @@ export async function runModelStep(
       throw new CompactionStageError(error);
     }
     await prepareMessages();
-    initialMessages = request.nonSystemMessages;
+    initialMessages = fromAiSdkMessages(request.nonSystemMessages);
     const transition: CallRequestTransition = {
       next: { instructions: initialInstructions, messages: initialMessages },
       prev: { instructions: prevInstructions, messages: prevMessages },
@@ -539,7 +545,7 @@ export async function runModelStep(
   let result: HarnessStepResult | undefined;
   try {
     await prepareMessages();
-    initialMessages = request.nonSystemMessages;
+    initialMessages = fromAiSdkMessages(request.nonSystemMessages);
     const attempts = modelAttempts(runAttempt, {
       beforeRetry: prepareRetry,
       checkFailure: () => {
@@ -564,7 +570,12 @@ export async function runModelStep(
         request: { instructions: initialInstructions, messages: initialMessages },
         rewriteHistory: (transform) => {
           const previous = prompt.messages;
-          const rewritten = validateHarnessModelMessages(transform([...previous]));
+          const previousEve = fromAiSdkMessages(previous);
+          const byEve = new Map(previousEve.map((message, index) => [message, previous[index]!]));
+          const rewrittenEve = transform([...previousEve]);
+          const rewritten = validateHarnessModelMessages(
+            rewrittenEve.map((message) => byEve.get(message) ?? toAiSdkMessage(message)),
+          );
           const originalIndices = new Map(previous.map((message, index) => [message, index]));
           if (
             rewritten.length !== previous.length ||
@@ -759,7 +770,7 @@ export async function runModelStep(
           }),
         async () => ({
           instructions: callInstructions,
-          messages: callMessages,
+          messages: fromAiSdkMessages(callMessages),
           ...(providerOptions !== undefined && { providerOptions }),
           tools: Object.fromEntries(
             Object.entries(tools)
@@ -781,7 +792,7 @@ export async function runModelStep(
         ),
         profile: active.profile,
       });
-      callMessages = [...shaped.messages];
+      callMessages = toAiSdkMessages(shaped.messages);
       effectiveTools = narrowRequestTools(tools, shaped.tools);
       const removed = new Set(
         Object.keys(tools).filter((name) => !Object.hasOwn(effectiveTools, name)),

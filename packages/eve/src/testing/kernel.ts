@@ -8,6 +8,7 @@ import { createCoreAgent } from "#embed/core-agent.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import type { AgentSettings } from "#execution/core/effective-agent-config.js";
 import { compactHistory } from "#execution/compaction/control.js";
+import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
 import { createKernel } from "#execution/core/kernel-host.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { KernelConfig, StepFn } from "#harness/types.js";
@@ -16,7 +17,7 @@ import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
-import { adaptCompactionStrategy, defineHarness } from "#shared/harness-definition.js";
+import { defineHarness } from "#shared/harness-definition.js";
 
 export interface TestKernelConfig extends KernelConfig {
   readonly compactOnly?: boolean;

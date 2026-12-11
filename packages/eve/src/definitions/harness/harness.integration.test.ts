@@ -364,8 +364,8 @@ describe("defineHarness stages end-to-end", () => {
                   content: [
                     { text: "Co-located context note.", type: "text" },
                     {
-                      data: new Uint8Array([1, 2, 3]),
                       mediaType: "application/octet-stream",
+                      source: { data: "AQID", kind: "base64" },
                       type: "file",
                     },
                   ],
