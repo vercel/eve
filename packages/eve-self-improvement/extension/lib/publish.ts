@@ -47,11 +47,23 @@ export async function captureFiles(
       throw new Error(
         "The signed publisher supports ordinary non-executable files; use a native signing runner for other modes",
       );
+    const remainingBytes = c.policy.maxBytes - bytes;
     const safety = await sandbox.run({
-      command: `python3 -c ${quote("import os,sys,stat; root='/workspace/repository'; path=root;\nfor part in sys.argv[1].split('/'):\n path=os.path.join(path,part)\n if os.path.islink(path): sys.exit(2)\nif os.path.exists(path) and (not os.path.isfile(path) or os.stat(path).st_mode & 0o111): sys.exit(3)\n")} ${quote(path)}`,
+      command: `python3 -c ${quote("import os,sys; root=sys.argv[1]; path=root;\nfor part in sys.argv[2].split('/'):\n path=os.path.join(path,part)\n if os.path.islink(path): sys.exit(2)\nif os.path.exists(path):\n st=os.stat(path)\n if not os.path.isfile(path) or st.st_mode & 0o111: sys.exit(3)\n size=os.path.getsize(path)\n print(size)\n if size > int(sys.argv[3]): sys.exit(4)\n")} ${quote(repositoryPath)} ${quote(path)} ${quote(String(remainingBytes))}`,
     });
+    if (safety.exitCode === 4) throw new Error("Candidate exceeds the configured byte limit");
     if (safety.exitCode !== 0)
       throw new Error("Candidate contains a symlink, executable or non-file path");
+    const reportedBytes = safety.stdout.trim();
+    if (reportedBytes.length > 0) {
+      const probedSize = Number(reportedBytes);
+      if (
+        !Number.isSafeInteger(probedSize) ||
+        probedSize < 0 ||
+        bytes + probedSize > c.policy.maxBytes
+      )
+        throw new Error("Candidate exceeds the configured byte limit");
+    }
     const content = await sandbox.readBinaryFile({ path: `${repositoryPath}/${path}` });
     if (content === null) {
       if (!base) throw new Error("Deletion does not exist in the trusted base");

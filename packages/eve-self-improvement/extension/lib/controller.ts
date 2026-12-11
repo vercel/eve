@@ -35,8 +35,10 @@ import type {
   Finding,
   Lease,
   Report,
+  ReportStatus,
   TraceInsights,
 } from "./types.js";
+import { nextAction, reportStatusFor } from "./cycle/decide.js";
 import { createRevert } from "./revert.js";
 import { reconcilePublication } from "./publish.js";
 import { monitorRelease } from "./monitor.js";
@@ -123,7 +125,7 @@ export async function bindings(c: Config): Promise<Check> {
 }
 function reportFor(
   experiment: Experiment | null,
-  status: string,
+  status: ReportStatus,
   checks: Check[] = [],
   findings = experiment ? [experiment.finding] : [],
   runId = experiment?.runId,
@@ -259,12 +261,7 @@ export async function prepare(
       if (active.experiment.status === "coding" && active.experiment.publishIntent)
         await reconcilePublication(c, active as Active & { experiment: Experiment });
       await save(c, active);
-      const action =
-        active.experiment.status === "analyzing"
-          ? "analyze"
-          : active.experiment.status === "coding" || !active.experiment.candidate
-            ? "code"
-            : "wait";
+      const action = nextAction(active.experiment, { kind: "resume" });
       return {
         action,
         lease: active.lease,
@@ -396,10 +393,11 @@ export async function prepare(
         break;
       }
     if (!selected) {
-      const status =
-        !evidence.complete || (!evidence.observationsComplete && !findings.length)
-          ? "insufficient-evidence"
-          : "no-findings";
+      const status = reportStatusFor(null, {
+        kind: "no-selection",
+        evidence,
+        findingsCount: findings.length,
+      });
       const reportChecks: Check[] = [
         {
           name: "Agent Runs metadata",
@@ -574,12 +572,7 @@ export async function acceptReview(lease: Lease, text: string): Promise<Action> 
   } else e.reason = decision.reason;
   await save(c, active);
   return {
-    action:
-      e.status === "coding"
-        ? "code"
-        : decision.action === "wait" || e.status === "blocked"
-          ? "done"
-          : "wait",
+    action: nextAction(e, { kind: "review", decision: decision.action }),
     lease,
     payload: JSON.stringify(e),
   };
@@ -594,14 +587,21 @@ export async function advance(lease: Lease): Promise<Action> {
     let revert;
     try {
       revert = await createRevert(c, e);
-    } catch {
+    } catch (error) {
+      console.error("[self-improvement] revert publication failed:", {
+        error: errorSummary(error),
+      });
       e.reason =
         "Production remains rolled back. Signed revert publication is blocked or unconfirmed; reconcile its deterministic branch, main source and private Sandbox logs before another release.";
       await save(c, active);
       return {
         action: "done",
         lease,
-        report: reportFor(e, "revert-blocked", e.release?.rollback?.checks),
+        report: reportFor(
+          e,
+          reportStatusFor(e, { kind: "revert-blocked" }),
+          e.release?.rollback?.checks,
+        ),
       };
     }
     e.release!.rollback!.revertedBy = revert;
@@ -1002,7 +1002,7 @@ export async function finish(lease: Lease | undefined, supplied?: Report): Promi
     supplied ??
     reportFor(
       active?.experiment ?? null,
-      active?.experiment?.status ?? "no-change",
+      reportStatusFor(active?.experiment),
       active?.experiment?.checks,
     );
   if (report.status === "already-running") return report;
