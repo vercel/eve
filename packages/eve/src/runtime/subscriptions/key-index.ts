@@ -1,5 +1,7 @@
 import { createLogger, logError } from "#internal/logging.js";
+import { getWorld } from "#internal/workflow/runtime.js";
 import { eveGlobal } from "#shared/eve-global.js";
+import { SUBSCRIPTION_KEY_HOOK_PREFIX } from "./state.js";
 
 const log = createLogger("runtime.subscriptions");
 
@@ -44,4 +46,26 @@ export async function indexedActiveKeys(
     logError(log, "The subscription key index failed; looking each key up in Workflow", error);
     return undefined;
   }
+}
+
+const KEY_LIST_PAGE_SIZE = 100;
+
+/**
+ * The token of every subscription key hook alive in the Workflow backend, read page by page without
+ * hook payloads. An index that starts empty, or lost its data, seeds itself from this before it
+ * reports ready.
+ */
+export async function* listSubscriptionKeyTokens(): AsyncGenerator<string> {
+  const world = await getWorld();
+  let cursor: string | undefined;
+  do {
+    const page = await world.hooks.list({
+      pagination: { cursor, limit: KEY_LIST_PAGE_SIZE },
+      resolveData: "none",
+    });
+    for (const hook of page.data) {
+      if (hook.token.startsWith(SUBSCRIPTION_KEY_HOOK_PREFIX)) yield hook.token;
+    }
+    cursor = page.hasMore ? (page.cursor ?? undefined) : undefined;
+  } while (cursor !== undefined);
 }

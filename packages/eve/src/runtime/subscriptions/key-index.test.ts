@@ -1,0 +1,37 @@
+import { expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  list: vi.fn(),
+}));
+
+vi.mock("#internal/workflow/runtime.js", () => ({
+  getWorld: async () => ({ hooks: { list: mocks.list } }),
+}));
+
+const { listSubscriptionKeyTokens } = await import("./key-index.js");
+const { subscriptionHookToken, subscriptionKeyHookToken } = await import("./state.js");
+
+const keyToken = (name: string) => subscriptionKeyHookToken({ kind: "channel", name }, "owner/repo#1");
+
+it("lists the token of every subscription key hook across pages, and skips the other hooks", async () => {
+  mocks.list
+    .mockResolvedValueOnce({
+      data: [{ token: keyToken("github") }, { token: subscriptionHookToken("binding-1") }],
+      hasMore: true,
+      cursor: "page-2",
+    })
+    .mockResolvedValueOnce({ data: [{ token: keyToken("slack") }], hasMore: false, cursor: null });
+
+  const tokens: string[] = [];
+  for await (const token of listSubscriptionKeyTokens()) tokens.push(token);
+
+  expect(tokens).toEqual([keyToken("github"), keyToken("slack")]);
+  expect(mocks.list).toHaveBeenNthCalledWith(1, {
+    pagination: { cursor: undefined, limit: 100 },
+    resolveData: "none",
+  });
+  expect(mocks.list).toHaveBeenNthCalledWith(2, {
+    pagination: { cursor: "page-2", limit: 100 },
+    resolveData: "none",
+  });
+});
