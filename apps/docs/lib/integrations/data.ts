@@ -3102,6 +3102,69 @@ For a single-identity agent without Vercel Connect, replace \`auth: connect("ink
 
 **Security and limits:** Inbound email, SMS, iMessage, WhatsApp, and Slack content comes from third parties and should be treated as untrusted. Outbound sends and calls use real addresses and phone numbers under the identity's contact rules, filters, and rate limits, and messaging and calls are metered on your Inkbox plan (US SMS follows 10DLC rules). Connecting does not create schedules or event subscriptions. See the [Inkbox MCP reference](https://inkbox.ai/docs/mcp-server) and [Connections docs](/docs/connections).`,
   },
+  jira: {
+    logo: "jira",
+    docsHref:
+      "https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/",
+    keywords: [
+      "mcp",
+      "atlassian",
+      "jira",
+      "confluence",
+      "issues",
+      "work items",
+      "project management",
+      "wiki",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { service: "mcp.atlassian.com/v2/mcp", name: "jira" } },
+    quickStart: `Create \`agent/connections/jira.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/jira.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "atlassianUserInfo",
+  "discover",
+  "executeRead",
+  "getAccessibleAtlassianResources",
+  "getConfluenceContent",
+  "getJiraIssue",
+  "getLoomObjectsContent",
+  "getTeamworkGraphObject",
+  "searchConfluence",
+  "searchJiraIssuesUsingJql",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://mcp.atlassian.com/v2/mcp",
+  description:
+    "Jira and Confluence: search, read, create, and update work items and pages through Atlassian's remote MCP server.",
+  auth: connect("jira"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Atlassian's server exposes its most-used tools directly and reaches the rest through \`discover\` plus \`executeRead\`, \`executeWrite\`, or \`executeDestructive\`. Reads run without an approval prompt. Creating, editing, transitioning, or commenting on work items, writing Confluence pages, every \`executeWrite\` and \`executeDestructive\` call, Rovo-credit tools such as \`search\` and \`getTeamworkGraphContext\`, and any tool added later require user approval.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create mcp.atlassian.com/v2/mcp --name jira
+vercel env pull
+\`\`\`
+
+Each user signs in with their Atlassian account and picks the sites they want the agent to use. Every call runs with that user's existing Jira and Confluence permissions. If your organization restricts which domains can connect to the Atlassian MCP server, an admin must allow the Vercel Connect domain under **Atlassian Administration → Rovo → Rovo MCP server**.
+
+Keep the fail-closed approval policy unless you have reviewed a tool's effects. Some reads reached through \`executeRead\` are enriched Teamwork Graph tools that consume Rovo credits. See the [supported tools list](https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/) and [Connections docs](/docs/connections).`,
+  },
   "local-falcon": {
     logo: "local-falcon",
     docsHref: "/docs/connections/mcp",
