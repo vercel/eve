@@ -3,10 +3,9 @@ import { toolLabel } from "#tools/tool-label.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import { basename } from "node:path";
 
-import { contextStorage } from "#context/container.js";
-import { SandboxKey } from "#context/keys.js";
 import { readSandboxFileBounded } from "#sandbox/runtime/bounded-read.js";
 import { resolveAbsoluteFilePath } from "#sandbox/runtime/require-sandbox.js";
+import { getCallSandbox } from "#tools/model-output.js";
 import { toolOutput, toolOutputPart } from "#tools/model-output-builders.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
@@ -112,14 +111,14 @@ export const readFile: ToolDefinition<ReadFileToolInput, ReadFileToolOutput> = f
     },
     inputSchema: READ_FILE_INPUT_SCHEMA,
     outputSchema: READ_FILE_OUTPUT_SCHEMA,
-    async toModelOutput(output) {
+    async toModelOutput(output, context) {
       if (!isReadFileResult(output)) {
         return typeof output === "string" ? toolOutput.text(output) : toolOutput.json(output);
       }
       if (output.file === undefined) return toolOutput.text(formatReadFileModelOutput(output));
-      const sandbox = await contextStorage.getStore()?.get(SandboxKey)?.get();
+      const sandbox = await getCallSandbox(context);
       const read =
-        sandbox === undefined || sandbox === null
+        sandbox === undefined
           ? null
           : await readSandboxFileBounded(
               sandbox,

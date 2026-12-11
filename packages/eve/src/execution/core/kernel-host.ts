@@ -212,7 +212,10 @@ async function driveKernel(
     await store.apply(queueInput(store.view(), compactInput(received)));
     return parkSession(runtime, store, earliestWakeAt(beforeTurn.continuations));
   }
-  const turn = await prepareTurnInput(store, received, { consumedMessage: intake.consumedMessage });
+  const turn = await prepareTurnInput(store, received, {
+    consumedMessage: intake.consumedMessage,
+    ctx: runtime.ctx,
+  });
   const deliveries = deliveriesOf(input, received);
   if (intake.opensTurn) {
     const failed = await openTurn(runtime, store, {

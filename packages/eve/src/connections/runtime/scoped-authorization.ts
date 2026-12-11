@@ -327,7 +327,7 @@ export async function completeScopedAuthorization(
   ]);
   const report = ctx.get(SignInCompletedKey);
   const owner: object = report ?? ctx;
-  const result = consumeAuthorizationResult(scope, input.instanceId);
+  const result = consumeAuthorizationResult(scope, input.instanceId, ctx);
   if (result === undefined) {
     const completions = scopedCompletions.get(owner);
     if (completions === undefined || completions.size === 0) return false;
@@ -427,12 +427,13 @@ async function startScopedAuthorization(
     import("#harness/authorization.js"),
     import("#execution/hitl/authorization-attempts.js"),
   ]);
-  const attempt = createAuthorizationAttempt(scope);
+  const ctx: AlsContext = loadContext();
+  const attempt = createAuthorizationAttempt(scope, ctx);
   if (attempt === undefined) return undefined;
 
   const interactive = authorization as InteractiveAuthorizationDefinition<JsonValue>;
   const principal = resolveScopedPrincipal(input);
-  const requester = input.boundResponder ?? contextStorage.getStore()?.get(AuthKey) ?? undefined;
+  const requester = input.boundResponder ?? ctx.get(AuthKey) ?? undefined;
   const callbackUrl = resolveAuthorizationCallbackUrl({
     authorization,
     callbackUrl: attempt.hookUrl,

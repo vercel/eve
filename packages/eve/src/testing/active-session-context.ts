@@ -54,8 +54,8 @@ function buildSession(init: ActiveSessionInit): Session {
 
 export async function runWithActiveSessionContext<T>(
   init: ActiveSessionInit,
-  fn: () => Promise<T> | T,
+  fn: (ctx: ContextContainer) => Promise<T> | T,
 ): Promise<T> {
   const ctx = buildActiveSessionContext(init);
-  return await contextStorage.run(ctx, async () => await fn());
+  return await contextStorage.run(ctx, async () => await fn(ctx));
 }

@@ -9,7 +9,7 @@ import {
   contextScopeValue,
   withContextScopeValue,
 } from "#context/container.js";
-import type { ContextReader } from "#context/key.js";
+import type { ContextAccessor, ContextReader } from "#context/key.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import type { ModelCredentialFailure } from "#execution/model-port/call/errors.js";
 import type { CoordinationToolCall } from "#execution/tool-port/coordination.js";
@@ -58,11 +58,23 @@ export interface AttachmentStager {
     target: Target,
     wrapSignal?: (signal: AbortSignal | undefined) => AbortSignal,
   ) => Target;
-  hydrateSandboxAttachments(messages: readonly ModelMessage[]): Promise<ModelMessage[]>;
+  hydrateSandboxAttachments(
+    messages: readonly ModelMessage[],
+    ctx: ContextAccessor,
+  ): Promise<ModelMessage[]>;
   moveToolResultFilesToUserMessages(messages: readonly ModelMessage[]): ModelMessage[];
-  stageAttachmentsToSandbox(message: string | UserContent): Promise<string | UserContent>;
-  stageHistoryAttachments(messages: readonly HarnessModelMessage[]): Promise<HarnessModelMessage[]>;
-  stageToolResultMedia<T extends ModelMessage>(messages: readonly T[]): Promise<T[]>;
+  stageAttachmentsToSandbox(
+    message: string | UserContent,
+    ctx: ContextAccessor,
+  ): Promise<string | UserContent>;
+  stageHistoryAttachments(
+    messages: readonly HarnessModelMessage[],
+    ctx: ContextAccessor,
+  ): Promise<HarnessModelMessage[]>;
+  stageToolResultMedia<T extends ModelMessage>(
+    messages: readonly T[],
+    ctx: ContextAccessor,
+  ): Promise<T[]>;
 }
 
 export interface WebSearchProviderPort {

@@ -70,7 +70,7 @@ export function createPrewarmTokenResolver(input: {
       provider,
       scope: input.scope,
     });
-    if (hasPendingAuthorizationResult(scoped.scope, scoped.instanceId)) return;
+    if (hasPendingAuthorizationResult(scoped.scope, scoped.instanceId, input.ctx)) return;
     if (scoped.authorization.principalType === "user" && isTurnSteered(input.ctx)) {
       return;
     }

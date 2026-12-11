@@ -55,8 +55,9 @@ describe("read_file images", () => {
       const output = await executeReadFileOnSandbox(sandbox.session, {
         filePath: path,
       });
-      const modelOutput = await contextStorage.run(sandboxContext(sandbox), async () =>
-        readFile.toModelOutput?.(output, toolOutputContext("read_file", "call_1")),
+      const modelOutput = await readFile.toModelOutput?.(
+        output,
+        toolOutputContext("read_file", "call_1", { sandbox: sandbox.access }),
       );
 
       expect(output.file).toEqual({
@@ -84,14 +85,16 @@ describe("read_file images", () => {
     const png = pngBytes(16, 16);
     const sandbox = mockSandbox();
 
-    const [message] = await contextStorage.run(sandboxContext(sandbox), () =>
-      stageToolResultMedia([
+    const sandboxCtx = sandboxContext(sandbox);
+    const [message] = await stageToolResultMedia(
+      [
         toolResultMessage({
           data: { data: png.toString("base64"), type: "data" },
           mediaType: "image/png",
           type: "file",
         }),
-      ]),
+      ],
+      sandboxCtx,
     );
     const path = stagedPath(message) ?? "";
 
@@ -164,8 +167,9 @@ describe("read_file images", () => {
     const output = await executeReadFileOnSandbox(sandbox.session, { filePath: path });
 
     await sandbox.session.writeBinaryFile({ content: pngBytes(8, 8, 1024), path });
-    const modelOutput = await contextStorage.run(sandboxContext(sandbox), async () =>
-      readFile.toModelOutput?.(output, toolOutputContext("read_file", "call_1")),
+    const modelOutput = await readFile.toModelOutput?.(
+      output,
+      toolOutputContext("read_file", "call_1", { sandbox: sandbox.access }),
     );
 
     expect(modelOutput).toEqual({
@@ -212,8 +216,9 @@ describe("read_file PDFs", () => {
     await sandbox.session.writeBinaryFile({ content: pdf, path });
 
     const output = await executeReadFileOnSandbox(sandbox.session, { filePath: path });
-    const modelOutput = await contextStorage.run(sandboxContext(sandbox), async () =>
-      readFile.toModelOutput?.(output, toolOutputContext("read_file", "call_1")),
+    const modelOutput = await readFile.toModelOutput?.(
+      output,
+      toolOutputContext("read_file", "call_1", { sandbox: sandbox.access }),
     );
 
     expect(output.file).toEqual({ mediaType: "application/pdf", pages: 1, size: pdf.byteLength });

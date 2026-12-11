@@ -93,6 +93,7 @@ export async function handleStepResult(
   });
   const responseMessages = await runtime.hostPorts.attachments.stageToolResultMedia(
     normalizedProviderHistory.messages,
+    runtime.ctx,
   );
 
   store.setSession({

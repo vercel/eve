@@ -62,12 +62,16 @@ const authOf = (id: string) =>
     principalType: "user",
   }) satisfies SessionAuthContext;
 
-function inSession<T>(sessionId: string, auth: SessionAuthContext | null, run: () => Promise<T>) {
+function inSession<T>(
+  sessionId: string,
+  auth: SessionAuthContext | null,
+  run: (ctx: ContextContainer) => Promise<T>,
+) {
   const ctx = new ContextContainer();
   ctx.setVirtualContext(SessionIdKey, sessionId);
   ctx.setVirtualContext(AuthKey, auth);
   ctx.setVirtualContext(SessionAgentKey, { compiled: { bundle: true } } as never);
-  return contextStorage.run(ctx, run);
+  return contextStorage.run(ctx, () => run(ctx));
 }
 
 const gate = {
@@ -76,8 +80,8 @@ const gate = {
   run: vi.fn(async (_connection: string, action: string) => ({ via: action })),
 };
 
-const stop = (id: string) =>
-  stopSubscriptionEntry(gate).execute!({ id }, { messages: [], toolCallId: "call-1" });
+const stop = (id: string, ctx: ContextContainer) =>
+  stopSubscriptionEntry(gate).execute!({ id }, { ctx, messages: [], toolCallId: "call-1" });
 
 const subscribeInput: SubscribeInput = {
   source: "github",
@@ -86,13 +90,13 @@ const subscribeInput: SubscribeInput = {
   ttlMs: 120_000,
 };
 const subscribeAs = (sessionId: string, user: string, input: SubscribeInput = subscribeInput) =>
-  inSession(sessionId, authOf(user), () =>
-    subscribeToChannel(offeredSubscriptions(channels), input, undefined),
+  inSession(sessionId, authOf(user), (ctx) =>
+    subscribeToChannel(offeredSubscriptions(channels), input, undefined, ctx),
   );
 
 const subscribeAnonymously = (sessionId: string, input: SubscribeInput = subscribeInput) =>
-  inSession(sessionId, null, () =>
-    subscribeToChannel(offeredSubscriptions(channels), input, undefined),
+  inSession(sessionId, null, (ctx) =>
+    subscribeToChannel(offeredSubscriptions(channels), input, undefined, ctx),
   );
 
 const opened = (binding: SubscriptionBinding): OpenedSubscription => ({
@@ -204,11 +208,12 @@ const eventDefinitions = [
 ];
 const declared = channelsOf(["github", () => null, eventDefinitions]);
 const subscribeDeclared = (event: string, input: JsonObject) =>
-  inSession("s1", authOf("rui"), () =>
+  inSession("s1", authOf("rui"), (ctx) =>
     subscribeToChannel(
       offeredSubscriptions(declared),
       { source: "github", event, input, ttlMs: null },
       undefined,
+      ctx,
     ),
   );
 
@@ -274,12 +279,12 @@ it("gives two sessions different ids for one key and one session the same id twi
 it("lets only the principal that subscribed stop a subscription", async () => {
   const { id } = (await subscribeAs("s1", "rui")) as { id: string };
 
-  await expect(inSession("s9", authOf("someone-else"), () => stop(id))).rejects.toThrow(
+  await expect(inSession("s9", authOf("someone-else"), (ctx) => stop(id, ctx))).rejects.toThrow(
     "Unknown subscription for this caller.",
   );
   expect(host.retire).not.toHaveBeenCalled();
 
-  await expect(inSession("s2", authOf("rui"), () => stop(id))).resolves.toEqual({
+  await expect(inSession("s2", authOf("rui"), (ctx) => stop(id, ctx))).resolves.toEqual({
     id,
     status: "stopping",
   });
@@ -289,23 +294,25 @@ it("lets only the principal that subscribed stop a subscription", async () => {
 it("does not let another anonymous session stop an anonymous subscription", async () => {
   const { id } = (await subscribeAnonymously("a1")) as { id: string };
 
-  await expect(inSession("a2", null, () => stop(id))).rejects.toThrow(
+  await expect(inSession("a2", null, (ctx) => stop(id, ctx))).rejects.toThrow(
     "Unknown subscription for this caller.",
   );
   expect(host.retire).not.toHaveBeenCalled();
 });
 
 it("does not let another session stop a subscription made under the synthetic anonymous identity", async () => {
-  const { id } = (await inSession("a1", ANONYMOUS_SESSION_AUTH_CONTEXT, () =>
-    subscribeToChannel(offeredSubscriptions(channels), subscribeInput, undefined),
+  const { id } = (await inSession("a1", ANONYMOUS_SESSION_AUTH_CONTEXT, (ctx) =>
+    subscribeToChannel(offeredSubscriptions(channels), subscribeInput, undefined, ctx),
   )) as { id: string };
 
-  await expect(inSession("a2", ANONYMOUS_SESSION_AUTH_CONTEXT, () => stop(id))).rejects.toThrow(
-    "Unknown subscription for this caller.",
-  );
+  await expect(
+    inSession("a2", ANONYMOUS_SESSION_AUTH_CONTEXT, (ctx) => stop(id, ctx)),
+  ).rejects.toThrow("Unknown subscription for this caller.");
   expect(host.retire).not.toHaveBeenCalled();
 
-  await expect(inSession("a1", ANONYMOUS_SESSION_AUTH_CONTEXT, () => stop(id))).resolves.toEqual({
+  await expect(
+    inSession("a1", ANONYMOUS_SESSION_AUTH_CONTEXT, (ctx) => stop(id, ctx)),
+  ).resolves.toEqual({
     id,
     status: "stopping",
   });
@@ -314,7 +321,7 @@ it("does not let another session stop a subscription made under the synthetic an
 it("lets an anonymous session stop its own subscription", async () => {
   const { id } = (await subscribeAnonymously("a1")) as { id: string };
 
-  await expect(inSession("a1", null, () => stop(id))).resolves.toEqual({
+  await expect(inSession("a1", null, (ctx) => stop(id, ctx))).resolves.toEqual({
     id,
     status: "stopping",
   });
@@ -322,13 +329,13 @@ it("lets an anonymous session stop its own subscription", async () => {
 });
 
 it("reports an unknown id and a subscription that already ended", async () => {
-  await expect(inSession("s1", authOf("rui"), () => stop("nope"))).rejects.toThrow(
+  await expect(inSession("s1", authOf("rui"), (ctx) => stop("nope", ctx))).rejects.toThrow(
     "Unknown subscription for this caller.",
   );
 
   const { id } = (await subscribeAs("s1", "rui")) as { id: string };
   host.retire.mockResolvedValue(false);
-  await expect(inSession("s1", authOf("rui"), () => stop(id))).rejects.toThrow(
+  await expect(inSession("s1", authOf("rui"), (ctx) => stop(id, ctx))).rejects.toThrow(
     "Unknown subscription for this caller.",
   );
 });
@@ -362,7 +369,7 @@ it("hands a connection subscription's stop to that connection's gate, with the s
     source: { kind: "connection", name: "issues", connector: "linear", principalKey: "p" } as never,
   });
 
-  const result = await inSession("s1", authOf("rui"), () => stop(id));
+  const result = await inSession("s1", authOf("rui"), (ctx) => stop(id, ctx));
 
   expect(result).toEqual({ via: "events_unsubscribe" });
   expect(gate.run).toHaveBeenCalledWith(
@@ -391,8 +398,8 @@ describe("onSubscribe", () => {
         definition: { onEvent: () => null, catalog: () => checksFinished, onSubscribe },
       },
     ] as never);
-    return inSession("s1", authOf(user), () =>
-      subscribeToChannel(offered, subscribeInput, undefined),
+    return inSession("s1", authOf(user), (ctx) =>
+      subscribeToChannel(offered, subscribeInput, undefined, ctx),
     );
   };
 
@@ -435,18 +442,20 @@ describe("onSubscribe", () => {
 });
 
 describe("a turn another person's message joined", () => {
-  function steered<T>(run: () => Promise<T>) {
+  function steered<T>(run: (ctx: ContextContainer) => Promise<T>) {
     const ctx = new ContextContainer();
     ctx.setVirtualContext(SessionIdKey, "s1");
     ctx.setVirtualContext(AuthKey, authOf("rui"));
     ctx.setVirtualContext(SessionAgentKey, { compiled: { bundle: true } } as never);
     ctx.set(SteeredByKey, [authOf("bob")]);
-    return contextStorage.run(ctx, () => withModelCall(run));
+    return contextStorage.run(ctx, () => withModelCall(() => run(ctx)));
   }
 
   it("refuses a subscribe from the model, as the caller's identity would carry to future turns", async () => {
     await expect(
-      steered(() => subscribeToChannel(offeredSubscriptions(channels), subscribeInput, undefined)),
+      steered((ctx) =>
+        subscribeToChannel(offeredSubscriptions(channels), subscribeInput, undefined, ctx),
+      ),
     ).rejects.toThrow("can't use the caller's identity");
     expect(host.start).not.toHaveBeenCalled();
   });
@@ -454,7 +463,9 @@ describe("a turn another person's message joined", () => {
   it("refuses to stop a channel subscription from the model", async () => {
     await subscribeAs("s1", "rui");
     const [id] = [...host.bindings.keys()];
-    await expect(steered(() => stop(id!))).rejects.toThrow("can't use the caller's identity");
+    await expect(steered((ctx) => stop(id!, ctx))).rejects.toThrow(
+      "can't use the caller's identity",
+    );
     expect(host.retire).not.toHaveBeenCalled();
   });
 
@@ -465,7 +476,7 @@ describe("a turn another person's message joined", () => {
     ctx.setVirtualContext(SessionAgentKey, { compiled: { bundle: true } } as never);
     ctx.set(SteeredByKey, [authOf("bob")]);
     const result = await contextStorage.run(ctx, () =>
-      subscribeToChannel(offeredSubscriptions(channels), subscribeInput, undefined),
+      subscribeToChannel(offeredSubscriptions(channels), subscribeInput, undefined, ctx),
     );
     expect(result).toMatchObject({ status: "active" });
   });

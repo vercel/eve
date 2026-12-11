@@ -80,7 +80,7 @@ export function createToolPrewarmer(
     if (run === undefined || prewarmed.has(key)) return;
     prewarmed.add(key);
     void Promise.resolve()
-      .then(() => run({ abortSignal: signal }))
+      .then(() => run({ abortSignal: signal, ctx: runtime.ctx }))
       .catch((error: unknown) => log.debug("tool prewarm failed", { error, toolName }));
   };
 }

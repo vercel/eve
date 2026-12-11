@@ -283,6 +283,7 @@ describe("connection tool call", () => {
       turn: { id: "turn-1", sequence: 0 },
     });
     const options = {
+      ctx,
       messages: [],
       toolCallId: "call-1",
       ...(responder !== undefined && { approval: { responder } }),
