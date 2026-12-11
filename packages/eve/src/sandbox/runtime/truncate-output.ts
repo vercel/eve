@@ -6,6 +6,8 @@ export const MAX_LINE_LENGTH = 2000;
 
 const LINE_TRUNCATION_SUFFIX = " [truncated]";
 
+type TruncationDirection = "head" | "tail";
+
 interface TruncationResult {
   readonly output: string;
   readonly truncated: boolean;
@@ -14,15 +16,80 @@ interface TruncationResult {
   readonly outputLines: number;
 }
 
+export interface TruncationMetadata {
+  readonly truncated: boolean;
+  readonly originalBytes: number;
+  readonly keptBytes: number;
+}
+
+export interface TruncatedOutput extends TruncationMetadata {
+  readonly output: string;
+}
+
+export interface TruncateOutputOptions {
+  readonly direction: TruncationDirection;
+  readonly maxBytes?: number;
+}
+
 export function truncateHead(text: string): TruncationResult {
-  return truncateByDirection(text, "head");
+  return truncateByDirection(text, "head", MAX_OUTPUT_BYTES);
 }
 
 export function truncateTail(text: string): TruncationResult {
-  return truncateByDirection(text, "tail");
+  return truncateByDirection(text, "tail", MAX_OUTPUT_BYTES);
 }
 
-function truncateByDirection(text: string, direction: "head" | "tail"): TruncationResult {
+export function truncateOutput(text: string, options: TruncateOutputOptions): TruncatedOutput {
+  const maxBytes = outputByteBudget(options.maxBytes);
+  const lines = truncateByDirection(text, options.direction, maxBytes);
+  const lineBytes = Buffer.byteLength(lines.output, "utf8");
+  const clamped = lineBytes > maxBytes;
+  const output = clamped ? clampUtf8Bytes(lines.output, maxBytes, options.direction) : lines.output;
+  return {
+    keptBytes: clamped ? Buffer.byteLength(output, "utf8") : lineBytes,
+    originalBytes: Buffer.byteLength(text, "utf8"),
+    output,
+    truncated: lines.truncated || lines.lineTruncated || clamped,
+  };
+}
+
+function outputByteBudget(maxBytes: number | undefined): number {
+  if (maxBytes === undefined) {
+    return MAX_OUTPUT_BYTES;
+  }
+  if (!(maxBytes >= 0)) {
+    throw new RangeError(
+      `truncateOutput maxBytes must be a non-negative number, received ${String(maxBytes)}.`,
+    );
+  }
+  return Math.floor(maxBytes);
+}
+
+function clampUtf8Bytes(text: string, maxBytes: number, direction: TruncationDirection): string {
+  const bytes = Buffer.from(text, "utf8");
+  if (direction === "head") {
+    let end = maxBytes;
+    while (end > 0 && isUtf8ContinuationByte(bytes[end] ?? 0)) {
+      end--;
+    }
+    return bytes.subarray(0, end).toString("utf8");
+  }
+  let start = bytes.byteLength - maxBytes;
+  while (start < bytes.byteLength && isUtf8ContinuationByte(bytes[start] ?? 0)) {
+    start++;
+  }
+  return bytes.subarray(start).toString("utf8");
+}
+
+function isUtf8ContinuationByte(byte: number): boolean {
+  return (byte & 0xc0) === 0x80;
+}
+
+function truncateByDirection(
+  text: string,
+  direction: TruncationDirection,
+  maxBytes: number,
+): TruncationResult {
   if (text.length === 0) {
     return {
       output: "",
@@ -57,7 +124,7 @@ function truncateByDirection(text: string, direction: "head" | "tail"): Truncati
     const line = capLineLength(rawLine);
     const lineBytes = Buffer.byteLength(line, "utf8") + 1;
 
-    if (bytes + lineBytes > MAX_OUTPUT_BYTES && kept.length > 0) {
+    if (bytes + lineBytes > maxBytes && kept.length > 0) {
       break;
     }
 
@@ -86,5 +153,12 @@ export function capLineLength(line: string): string {
   if (line.length <= MAX_LINE_LENGTH) {
     return line;
   }
-  return line.slice(0, MAX_LINE_LENGTH) + LINE_TRUNCATION_SUFFIX;
+  const end = isHighSurrogate(line.charCodeAt(MAX_LINE_LENGTH - 1))
+    ? MAX_LINE_LENGTH - 1
+    : MAX_LINE_LENGTH;
+  return line.slice(0, end) + LINE_TRUNCATION_SUFFIX;
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
 }
