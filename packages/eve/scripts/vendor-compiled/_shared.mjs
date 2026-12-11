@@ -924,6 +924,7 @@ async function computeStamp({ scriptFiles, modules, packageRoot, toolVersions })
   return {
     moduleFingerprints,
     moduleVersions,
+    runtimeDependencies: [...runtimeDependencies].sort(),
     scriptHash: scriptHash.digest("hex"),
     toolVersions: Object.fromEntries(
       Object.entries(toolVersions).sort(([a], [b]) => a.localeCompare(b)),

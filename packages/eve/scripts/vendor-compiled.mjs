@@ -15,7 +15,6 @@ const vendorCompiledDir = join(here, "vendor-compiled");
 
 const scriptFiles = [
   fileURLToPath(import.meta.url),
-  join(packageRoot, "package.json"),
   join(here, "rolldown.mjs"),
   join(packageRoot, "src", "internal", "bundler", "vendored-dependency-log.ts"),
   ...(await collectFilesRecursively(vendorCompiledDir, [".mjs", ".d.ts"])),
