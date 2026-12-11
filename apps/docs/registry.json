@@ -1533,6 +1533,39 @@
       ]
     },
     {
+      "name": "connection/incident-io",
+      "type": "registry:item",
+      "title": "incident.io",
+      "description": "Query incidents, alerts, and on-call, and manage incident response through incident.io's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "incident-io",
+              "mcp.incident.io/mcp",
+              "incident-io"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/incident-io.ts",
+          "type": "registry:file",
+          "target": "agent/connections/incident-io.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/inkbox",
       "type": "registry:item",
       "title": "Inkbox",

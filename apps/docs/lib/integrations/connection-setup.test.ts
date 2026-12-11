@@ -12,6 +12,7 @@ import { integrationMarkdown } from "./discovery";
 import attioConnection from "../../registry/connections/attio";
 import firefliesConnection from "../../registry/connections/fireflies";
 import inkboxConnection from "../../registry/connections/inkbox";
+import incidentIoConnection from "../../registry/connections/incident-io";
 import jiraConnection from "../../registry/connections/jira";
 import resendConnection from "../../registry/connections/resend";
 import sentConnection from "../../registry/connections/sent";
@@ -500,6 +501,49 @@ describe("Inkbox connection setup", () => {
     expect(approval({ toolName: "inkbox__inkbox_call_place" } as never)).toBe("user-approval");
     expect(approval({ toolName: "inkbox__inkbox_email_delete" } as never)).toBe("user-approval");
     expect(approval({ toolName: "inkbox__future_tool" } as never)).toBe("user-approval");
+  });
+});
+
+describe("incident.io connection setup", () => {
+  it("registers the MCP server URL, matches the installed file, and gates incident changes", () => {
+    const integration = getIntegration("incident-io")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/incident-io.ts", import.meta.url),
+      "utf8",
+    );
+    const policy = incidentIoConnection.approval;
+
+    expect(markdown).toContain("eve add connection/incident-io");
+    expect(markdown).toContain("vercel connect create mcp.incident.io/mcp --name incident-io");
+    expect(markdown).toContain(source.trim());
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function")
+      throw new Error("incident.io must define an approval policy.");
+    const approvalFor = (toolName: string) => policy({ toolName } as Parameters<typeof policy>[0]);
+
+    for (const toolName of [
+      "incident_list",
+      "incident_show",
+      "schedule_show",
+      "api_operation_read",
+      "incident-io__alert_stats",
+    ]) {
+      expect(approvalFor(toolName)).toBe("not-applicable");
+    }
+    for (const toolName of [
+      "incident_create",
+      "incident_update",
+      "escalation_create",
+      "escalation_respond",
+      "status_page_draft_publish",
+      "api_operation_write",
+      "workflow_test_run",
+      "incident-io__future_tool",
+    ]) {
+      expect(approvalFor(toolName)).toBe("user-approval");
+    }
   });
 });
 
