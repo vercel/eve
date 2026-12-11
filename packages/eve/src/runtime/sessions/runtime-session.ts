@@ -62,7 +62,6 @@ function isSameCompiledArtifactSnapshot(
   return (
     installed.agentEntry === input.agentEntry &&
     installed.loadAgentEntry === input.loadAgentEntry &&
-    installed.loadAgentInfo === input.loadAgentInfo &&
     installed.loadRootChannels === input.loadRootChannels &&
     installed.graph === input.graph &&
     installed.hostMetadata === input.hostMetadata &&

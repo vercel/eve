@@ -5,7 +5,10 @@ import type { Delivery } from "#shared/delivery.js";
 import { commandDelivery } from "#channel/delivery.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
-import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
+import {
+  validateCustomDataPayload,
+  type EmitDataOptions,
+} from "#protocol/session-events/families/data.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { ContextAccessor } from "#context/key.js";
@@ -37,7 +40,7 @@ import {
   SessionIdKey,
   SteeredByKey,
 } from "#context/keys.js";
-import type { Answer, StrictAnswers } from "#shared/input.js";
+import { type Answer, type StrictAnswers, parseAnswers } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
 import { toChannelLocalContinuationToken } from "#channel/continuation-token.js";
@@ -233,7 +236,6 @@ export function createSession(
       if (answers.length === 0) {
         throw new Error("respond() requires at least one answer.");
       }
-      const { parseAnswers } = await import("#shared/input.js");
       const validatedAnswers = parseAnswers(answers);
       const caller = sessionCallbackToTurnCaller(
         (options as InternalSessionDeliveryOptions).callback,
@@ -416,7 +418,6 @@ export async function emitSessionData(
   value: JsonValue,
   options?: Pick<EmitDataOptions, "id">,
 ): Promise<void> {
-  const { validateCustomDataPayload } = await import("#protocol/session-events/families/data.js");
   const data = validateCustomDataPayload(kind, value, options);
   const result = await runtime.dispatchSession({
     command: { kind: "emit-data", data },

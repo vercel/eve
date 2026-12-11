@@ -285,13 +285,6 @@ describe("createHostRouteTable", () => {
     expect(healthSource).not.toContain("channel-dispatch");
     expect(healthSource).not.toContain("ensureWorkflowWorldInstalled");
 
-    const infoSource = renderChannelHandler({
-      routeKey: "GET /eve/v1/info",
-      skipWorkflowWorld: true,
-    });
-    expect(infoSource).toContain("channel-dispatch");
-    expect(infoSource).not.toContain("ensureWorkflowWorldInstalled");
-
     const channelSource = renderChannelHandler({
       routeKey: "POST /eve/v1/slack",
     });

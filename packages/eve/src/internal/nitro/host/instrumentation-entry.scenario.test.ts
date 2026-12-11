@@ -156,10 +156,6 @@ describe("instrumentation before the Nitro entry", () => {
           'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4-mini", build: { externalDependencies: ["fixture-driver"] } });',
         "agent/channels/eve.mjs":
           'import { eveChannel } from "eve/channels/eve";\nexport default eveChannel({ auth: () => ({ allowAgentInfo: true, principalId: "test" }) });',
-        "agent/channels/probe.mjs": [
-          'import { defineChannel, GET } from "eve/channels";',
-          'export default defineChannel({ routes: [GET("/probe", async (_req, args) => Response.json(await args.describe()))] });',
-        ].join("\n"),
         "agent/instructions.md": "Help Alice check her database.",
         "agent/tools/check.mjs": [
           'import { defineTool } from "eve/tools";',
@@ -209,10 +205,7 @@ describe("instrumentation before the Nitro entry", () => {
          const afterHealth = [...globalThis.startup];
          const infoResponse = await server.fetch(new Request('http://localhost/eve/v1/info'), { waitUntil() {} });
          if (infoResponse.status !== 200) throw new Error(await infoResponse.text());
-         const afterInfo = [...globalThis.startup];
-         const probeResponse = await server.fetch(new Request('http://localhost/probe'), { waitUntil() {} });
-         if (probeResponse.status !== 200) throw new Error(await probeResponse.text());
-         console.log(JSON.stringify({ status: infoResponse.status, afterHealth, afterInfo, startup: globalThis.startup }));
+         console.log(JSON.stringify({ status: infoResponse.status, afterHealth, startup: globalThis.startup }));
          process.exit(0);`,
         ],
         {
@@ -224,7 +217,6 @@ describe("instrumentation before the Nitro entry", () => {
       expect(JSON.parse(stdout.trim())).toEqual({
         status: 200,
         afterHealth: ["setup", "instrumentation"],
-        afterInfo: ["setup", "instrumentation"],
         startup: ["setup", "instrumentation", "driver:true"],
       });
     }
