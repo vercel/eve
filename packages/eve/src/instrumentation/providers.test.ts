@@ -13,6 +13,7 @@ import {
   seedInstrumentationProviders,
   shutdownInstrumentationProviders,
 } from "#instrumentation/providers.js";
+import { finalizeInstrumentationProvidersAsync } from "#instrumentation/providers-bootstrap.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
 import { agentRuns, localTraces, otelIntegration } from "#public/instrumentation/otel.js";
@@ -337,6 +338,25 @@ describe("finalizeInstrumentationProviders", () => {
     await shutdownInstrumentationProviders();
     await shutdownInstrumentationProviders();
 
+    expect(flush).toHaveBeenCalledOnce();
+    expect(shutdown).toHaveBeenCalledOnce();
+  });
+
+  it("finalizes non-OTel providers asynchronously with an idGenerator matching the sync runtime", async () => {
+    const flush = vi.fn();
+    const shutdown = vi.fn();
+    await register("rows", defineInstrumentation({ flush, shutdown }));
+
+    const runtime = await finalizeInstrumentationProvidersAsync({ serviceName: "weather-agent" });
+
+    expect(runtime.ownsAgentSpans).toBe(false);
+    expect(runtime.otelSettings).toBeUndefined();
+    expect(runtime.idGenerator).toBeDefined();
+    expect(runtime.idGenerator?.allocateSpanId()).toMatch(/^[0-9a-f]{16}$/);
+    expect(runtime.idGenerator?.generateTraceId()).toMatch(/^[0-9a-f]{32}$/);
+
+    await runtime.forceFlush();
+    await shutdownInstrumentationProviders();
     expect(flush).toHaveBeenCalledOnce();
     expect(shutdown).toHaveBeenCalledOnce();
   });

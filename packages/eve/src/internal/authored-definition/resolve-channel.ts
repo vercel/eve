@@ -132,21 +132,35 @@ export function resolveChannelValue(source: ModuleSourceRef, rawValue: unknown) 
 export async function resolveBundledRootChannels(input: {
   readonly effectiveRoutes: readonly ChannelRouteDescriptor[];
   readonly modules: Readonly<Record<string, ProgrammaticModuleNamespace>>;
-  readonly resources: readonly {
+  readonly resources?: readonly {
     readonly kind: string;
     readonly source: ModuleSourceRef;
   }[];
 }): Promise<readonly ResolvedChannelDefinition[]> {
+  const effectiveSourceIds = new Set(input.effectiveRoutes.map((route) => route.sourceId));
+  const sourcesByKey = new Map<string, ModuleSourceRef>();
+  for (const route of input.effectiveRoutes) {
+    const refKey = `${route.sourceId}\0${route.exportName ?? ""}`;
+    if (!sourcesByKey.has(refKey)) {
+      sourcesByKey.set(refKey, sourceRefOf(route));
+    }
+  }
+  if (input.resources !== undefined) {
+    for (const entry of input.resources) {
+      if (entry.kind !== "channel" || !effectiveSourceIds.has(entry.source.sourceId)) continue;
+      const refKey = `${entry.source.sourceId}\0${entry.source.exportName ?? ""}`;
+      if (!sourcesByKey.has(refKey)) {
+        sourcesByKey.set(refKey, entry.source);
+      }
+    }
+  }
   const resolvedByKey = new Map<string, ResolvedChannelDefinition>();
-  for (const entry of input.resources) {
-    if (entry.kind !== "channel") continue;
-    const ns = input.modules[entry.source.sourceId];
-    const missing = `Missing compiled module namespace for channel source "${entry.source.sourceId}".`;
+  for (const source of sourcesByKey.values()) {
+    const ns = input.modules[source.sourceId];
+    const missing = `Missing compiled module namespace for channel source "${source.sourceId}".`;
     const record = expectObjectRecord(ns, missing);
-    const value = await materializeAuthoredModuleExport(
-      getAuthoredModuleExport(record, entry.source),
-    );
-    const res = resolveChannelValue(entry.source, value);
+    const value = await materializeAuthoredModuleExport(getAuthoredModuleExport(record, source));
+    const res = resolveChannelValue(source, value);
     if (res.kind !== "disabled") {
       for (const [key, channel] of res.resolved) {
         resolvedByKey.set(key, channel);

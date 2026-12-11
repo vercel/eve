@@ -282,7 +282,6 @@ export function createChannelsEntrySource(input: {
     "  resolveBundledRootChannels({",
     `    effectiveRoutes: data.hostMetadata.nodes[${rootKey}].channelRoutes.effective,`,
     `    modules: ${renderedModules},`,
-    `    resources: data.nodes[${rootKey}].resources,`,
     "  });",
     "",
   ].join("\n");

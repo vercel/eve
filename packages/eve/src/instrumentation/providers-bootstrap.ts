@@ -1,8 +1,5 @@
-import { createLogger, formatError } from "#context/logging.js";
-import {
-  createInstrumentationHooks,
-  type InstrumentationProviderDefinition,
-} from "#instrumentation/lifecycle.js";
+import type { InstrumentationProviderDefinition } from "#instrumentation/lifecycle.js";
+import { installProviderOnlyInstrumentationRuntime } from "#instrumentation/non-otel-runtime.js";
 import { agentRuns, localTraces } from "#instrumentation/otel.js";
 import {
   isInstrumentationDisabled,
@@ -10,18 +7,12 @@ import {
   type InstrumentationProvider,
 } from "#instrumentation/provider.js";
 import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
-import {
-  getInstrumentationRuntime,
-  registerInstrumentationRuntime,
-} from "#instrumentation/runtime-global.js";
+import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { createInstrumentationSetupContext } from "#instrumentation/setup-context.js";
+import { OTEL_DECLARATION, OTEL_INTEGRATION } from "#instrumentation/tracing/eve/otel-symbols.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { eveGlobal } from "#shared/eve-global.js";
-
-const OTEL_DECLARATION = Symbol.for("eve.instrumentation.otel");
-const OTEL_INTEGRATION = Symbol.for("eve.instrumentation.otel-integration");
-const log = createLogger("tracing.install-instrumentation-runtime");
 
 export function shouldSeedLocalTraces(): boolean {
   return process.env[DEVELOPMENT_WORKER_APP_ROOT_ENV] !== undefined;
@@ -124,44 +115,11 @@ export async function finalizeInstrumentationProvidersAsync(input: {
     });
   }
 
-  const providers = registered.map(toInstrumentationProviderDefinition);
-  let shutdown: Promise<void> | undefined;
-  return registerInstrumentationRuntime({
-    forceFlush: async () => {
-      await settleAll(providers.map((provider) => () => provider.flush?.()));
-    },
-    hooks: createInstrumentationHooks({
-      parallel: providers,
-      serialAfter: [],
-      serialBefore: [],
-    }),
-    memoryOperations: providers.some(hasMemoryOperationHandler),
-    otelSettings: undefined,
-    ownsAgentSpans: false,
-    runInContext: (_operation, execute) => execute(),
-    shutdown: () => {
-      shutdown ??= settleAll(providers.map((provider) => () => provider.shutdown?.()));
-      return shutdown;
-    },
+  return installProviderOnlyInstrumentationRuntime({
+    providers: registered.map(toInstrumentationProviderDefinition),
   });
 }
 
 export async function shutdownInstrumentationProviders(): Promise<void> {
   await getInstrumentationRuntime()?.shutdown();
-}
-
-function hasMemoryOperationHandler(provider: InstrumentationProviderDefinition): boolean {
-  return (
-    provider.events?.["memory.operation.started"] !== undefined ||
-    provider.events?.["memory.operation.settled"] !== undefined
-  );
-}
-
-async function settleAll(operations: readonly (() => void | PromiseLike<void>)[]): Promise<void> {
-  const results = await Promise.allSettled(operations.map(async (run) => run()));
-  for (const result of results) {
-    if (result.status === "rejected") {
-      log.warn("instrumentation drain failed", { error: formatError(result.reason) });
-    }
-  }
 }
