@@ -132,7 +132,7 @@ export function createKernel(config: KernelConfig): StepFn {
           },
         });
         try {
-          const result = await withUsageSink(publish, () =>
+          const result = await withUsageSink(ctx, publish, () =>
             driveKernel(runtime, store, input, generation),
           );
           return { ...result, session: saveProjection(result.session, live.read()) };
