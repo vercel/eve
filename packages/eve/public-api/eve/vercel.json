@@ -1,1 +1,9 @@
-["EveVercelConfig", "EveVercelRouteConfig", "EveVercelServiceConfig", "WithEveOptions", "withEve"]
+[
+  "EveVercelAgentServiceContext",
+  "EveVercelAgentServiceOverrides",
+  "EveVercelConfig",
+  "EveVercelRouteConfig",
+  "EveVercelServiceConfig",
+  "WithEveOptions",
+  "withEve"
+]

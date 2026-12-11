@@ -14,10 +14,17 @@ import {
   createEveServiceRouteSrc,
 } from "#framework/adapters/vercel/eve-service-contribution.js";
 import {
+  applyEveServiceOverrides,
+  type EveVercelAgentServiceContext,
+  type EveVercelAgentServiceOverrides,
+} from "#framework/adapters/vercel/eve-service-overrides.js";
+import {
   createServiceConfigRecord,
   type VercelServicesConfig,
 } from "#framework/adapters/vercel/vercel-services-config.js";
 import { resolveEveBinaryPath } from "#shared/resolve-eve-binary.js";
+
+export type { EveVercelAgentServiceContext, EveVercelAgentServiceOverrides };
 
 /** A route accepted by eve's Vercel configuration composer. */
 export interface EveVercelRouteConfig {
@@ -56,6 +63,17 @@ export interface EveVercelConfig {
 export interface WithEveOptions {
   /** Eve workspace root. Defaults to the workspace containing the directory evaluating `vercel.ts`. */
   readonly root?: string;
+  /**
+   * Additional Vercel service fields (such as `bindings`, `functions`, `memory`, or `maxDuration`)
+   * merged into each generated eve service. Pass an object to apply to every generated agent
+   * service, or a function receiving `{ name, serviceName }` to customize per agent.
+   *
+   * Fields owned by `withEve` (`buildCommand`, `devCommand`, `entrypoint`, `framework`, `mount`,
+   * `outputDirectory`, `root`, `routePrefix`, and `routes`) cannot be set here.
+   */
+  readonly service?:
+    | EveVercelAgentServiceOverrides
+    | ((agent: EveVercelAgentServiceContext) => EveVercelAgentServiceOverrides | undefined);
 }
 
 function toInternalConfig(config: EveVercelConfig): VercelServicesConfig {
@@ -149,7 +167,10 @@ export async function withEve<TConfig extends EveVercelConfig>(
   }
 
   const agentNames = agents.map((agent) => agent.name);
-  const generatedServiceNames = new Set(agentNames.map(createEveServiceName));
+  const generatedAgents: readonly EveVercelAgentServiceContext[] = agents.map((agent) => {
+    const serviceName = createEveServiceName(agent.name);
+    return agent.name === undefined ? { serviceName } : { name: agent.name, serviceName };
+  });
   assertComposableConfig(config, agentNames);
 
   const outputDirectory = join(root, ".vercel", "output");
@@ -177,22 +198,18 @@ export async function withEve<TConfig extends EveVercelConfig>(
     services: createServiceConfigRecord(internalConfig.services),
   });
 
+  const services = applyEveServiceOverrides({
+    agents: generatedAgents,
+    serviceOption: options.service,
+    services: assembled.services,
+  });
+
   await Promise.all(
     assembled.rootDirectories.map((directory) => mkdir(directory, { recursive: true })),
   );
   if (context.kind === "workspace") {
     await writeMultiAgentSummary(context.workspace);
   }
-
-  const services = Object.fromEntries(
-    Object.entries(assembled.services).map(([name, service]) => {
-      if (!generatedServiceNames.has(name)) {
-        return [name, service];
-      }
-      const { routePrefix: _routePrefix, ...vercelSourceService } = service;
-      return [name, vercelSourceService];
-    }),
-  );
 
   return {
     ...config,
