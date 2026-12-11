@@ -181,14 +181,17 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
   const agent = bundle.resolvedAgent;
   const model = await loadDynamicModelLayer(bundle);
   const staticModel = staticModelLayer(bundle);
+  const agentHarness = agent.config?.experimental?.harness;
   const compaction = agent.config?.experimental?.compaction;
+  const authoredHarness =
+    agentHarness ?? (compaction === undefined ? undefined : defineHarness({ compact: compaction }));
   const harness = stackOf(
     [
-      ...(compaction === undefined
+      ...(authoredHarness === undefined
         ? []
         : [
             {
-              harness: defineHarness({ compact: compaction }),
+              harness: authoredHarness,
               label: agent.config?.source?.logicalPath ?? "agent.ts",
             },
           ]),

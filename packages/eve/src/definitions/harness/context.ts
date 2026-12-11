@@ -1,5 +1,6 @@
 import type { ModelMessage } from "ai";
 
+import { sandboxOf } from "#context/build-callback-context.js";
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import type { ContextReader } from "#context/key.js";
 import { sessionFrameOf } from "#definitions/frame.js";
@@ -51,6 +52,7 @@ export function harnessContext(container: ContextReader, where: HarnessWhere): H
             .join("\n");
   return {
     ...frame,
+    getSandbox: sandboxOf(container),
     harness: {
       instructions: async () => partsOf(await where.system()),
       tools: async () => toPublicTools(await where.tools()),

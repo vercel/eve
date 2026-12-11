@@ -6,6 +6,7 @@ import {
   normalizeScheduleDefinition,
 } from "#internal/authored-definition/core.js";
 import { defineDynamic } from "#dynamic/definition.js";
+import { defineHarness } from "#public/experimental/harness/index.js";
 
 const FAILURE_MESSAGE = "Expected the agent config to match the public eve shape.";
 
@@ -173,7 +174,20 @@ describe("normalizeAgentDefinition", () => {
         { model: "openai/gpt-5.4", experimental: { harness: {} } },
         FAILURE_MESSAGE,
       ),
-    ).toThrow(/Unknown key "harness"/);
+    ).toThrow('"experimental.harness" must be a harness returned by defineHarness()');
+    const harness = defineHarness({ instructions: "Be minimal." });
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.4", experimental: { harness } },
+        FAILURE_MESSAGE,
+      ).experimental,
+    ).toEqual({ harness });
+    expect(() =>
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.4", experimental: { compaction: fn, harness } },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow('Cannot set both "experimental.compaction" and "experimental.harness"');
   });
 
   it("rejects a strategy set under the stable compaction key", () => {

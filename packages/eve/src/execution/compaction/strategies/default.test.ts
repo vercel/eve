@@ -50,6 +50,9 @@ function context(
       call,
       estimate: estimateTokens,
       fixedTokens: 0,
+      getSandbox: (async () => {
+        throw new Error("No sandbox in unit test");
+      }) as CompactionContext["getSandbox"],
       history,
       model: { contextWindowTokens: 100_000, modelId: "model", provider: "provider" },
       overflow: false,
