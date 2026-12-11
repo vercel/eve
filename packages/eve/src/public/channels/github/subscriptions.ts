@@ -239,17 +239,20 @@ export async function emitGitHubWebhook(input: {
   readonly headers: Headers;
   readonly appSlug: GitHubBotNameResolver;
   readonly declaredEvents: readonly ChannelEventDefinition[];
+  readonly requireRepo?: boolean;
   readonly emit: EmitChannelEventFn;
 }): Promise<void> {
+  const header = input.headers.get("x-github-event")?.trim();
+  if (header && !input.declaredEvents.some((declared) => declared.name.split(".")[0] === header))
+    return;
   const occurrence = parseGitHubWebhookOccurrence(input);
   if (occurrence === null) return;
   if (!input.declaredEvents.some((declared) => declared.name === occurrence.name)) return;
   if (occurrence.authored && (await isOwnApp(occurrence, input.appSlug))) return;
-  await Promise.all(
-    occurrence.scopes.map((scope) =>
-      input.emit(occurrence.name, scope, { id: occurrence.id, data: occurrence.data }),
-    ),
-  );
+  const scopes = input.requireRepo
+    ? occurrence.scopes.filter((scope) => scope.repo !== undefined)
+    : occurrence.scopes;
+  await input.emit(occurrence.name, scopes, { id: occurrence.id, data: occurrence.data });
 }
 
 async function isOwnApp(

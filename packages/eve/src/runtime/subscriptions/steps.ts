@@ -14,6 +14,7 @@ import {
 import { createLogger, logError } from "#internal/logging.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { resumeKey, resumeOwner } from "#runtime/subscriptions/hooks.js";
+import { getSubscriptionKeyIndex } from "#runtime/subscriptions/key-index.js";
 import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
 import { bindingContext } from "#runtime/subscriptions/owner.js";
 import { readFirstPublished } from "#runtime/subscriptions/published-outcome.js";
@@ -107,6 +108,20 @@ export async function leaveKeyStep(input: {
     kind: "leave",
     bindingId: input.binding.id,
   });
+}
+
+export async function indexKeyStep(token: string): Promise<void> {
+  "use step";
+  await getSubscriptionKeyIndex()?.add(token);
+}
+
+export async function unindexKeyStep(token: string): Promise<void> {
+  "use step";
+  try {
+    await getSubscriptionKeyIndex()?.remove(token);
+  } catch (error) {
+    logError(log, "The subscription key index could not drop a closed key", error);
+  }
 }
 
 export async function acknowledgeJoinStep(ackId: string): Promise<void> {

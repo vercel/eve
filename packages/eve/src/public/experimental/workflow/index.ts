@@ -38,3 +38,7 @@ export const RateLimitMaxWaitError: {
   is(value: unknown): value is RateLimitMaxWaitError;
   readonly prototype: RateLimitMaxWaitError;
 } = SdkRateLimitMaxWaitError;
+export {
+  setSubscriptionKeyIndex,
+  type SubscriptionKeyIndex,
+} from "#runtime/subscriptions/key-index.js";
