@@ -759,14 +759,15 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         const ended = after.view.session.status === "ended";
         const handover = !ended && slice.outcome.kind === "continue" && shouldHandover();
         const handoverWakeAt = handover ? now() : undefined;
+        const stepWakeAt = slice.outcome.kind === "waiting" ? slice.outcome.wakeAt : undefined;
+        const effectiveWakeAt =
+          stepWakeAt !== undefined && slice.idleWakeAt !== undefined
+            ? Math.min(stepWakeAt, slice.idleWakeAt)
+            : (stepWakeAt ?? slice.idleWakeAt);
         await commit(
           slice,
           slice.outcome.kind === "continue",
-          handover
-            ? handoverWakeAt
-            : slice.outcome.kind === "waiting"
-              ? slice.outcome.wakeAt
-              : undefined,
+          handover ? handoverWakeAt : effectiveWakeAt,
           turnSteps,
           true,
           slice.cancelled,

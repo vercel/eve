@@ -312,7 +312,7 @@ export function interruptStartedCalls(
         "policy" in row.clearedBy &&
         row.clearedBy.policy === "provider"
       ) &&
-      !inWorkPhase(work.get(row.callId), "running_driver", "running_task"),
+      !inWorkPhase(work.get(row.callId), "awaiting_sign_in", "running_driver", "running_task"),
   );
   if (calls.length === 0) return undefined;
   const attemptOf = (row: (typeof calls)[number]): InterruptedCall => ({

@@ -67,7 +67,8 @@ export interface CoreSubagentDefinition extends CoreAgentInput {
 export interface CoreAgentInput {
   readonly id?: string;
   readonly name?: string;
-  readonly model: string | LanguageModel;
+  readonly nodeId?: string;
+  readonly model?: string | LanguageModel;
   readonly modelContextWindowTokens?: number;
   readonly defaultTools?: boolean;
   readonly instructions?: string | readonly string[];
@@ -75,6 +76,10 @@ export interface CoreAgentInput {
   readonly subagents?: Readonly<Record<string, CoreSubagentDefinition>>;
   readonly harness?: Harness;
   readonly preLayers?: readonly HarnessLayer[];
+  readonly postLayers?: readonly HarnessLayer[];
+  readonly sandbox?: SessionAgent["sandbox"];
+  readonly connections?: SessionAgent["connections"];
+  readonly resolveModel?: KernelConfig["resolveModel"];
   readonly reasoning?: AgentReasoningDefinition;
   readonly compaction?: {
     readonly threshold?: number;
@@ -284,39 +289,49 @@ export function createCoreAgent(input: CoreAgentInput): {
           } satisfies HarnessLayer,
         ]
       : []),
-    {
-      id: "core.model",
-      label: "core#model",
-      resolveModel: () =>
-        typeof input.model === "string"
-          ? { reference: modelReference }
-          : { model: input.model, reference: modelReference },
-    },
+    ...(input.model !== undefined
+      ? [
+          {
+            id: "core.model",
+            label: "core#model",
+            resolveModel: () =>
+              typeof input.model === "string"
+                ? { reference: modelReference }
+                : { model: input.model, reference: modelReference },
+          } satisfies HarnessLayer,
+        ]
+      : []),
   ];
 
   const stack: HarnessStack = {
-    layers: [...(input.preLayers ?? []), ...userHarness.layers, ...baseLayers],
+    layers: [
+      ...(input.preLayers ?? []),
+      ...userHarness.layers,
+      ...baseLayers,
+      ...(input.postLayers ?? []),
+    ],
     naked: userHarness.naked,
   };
 
   const agent = createSessionAgent({
     adapters: EMPTY_ADAPTERS,
-    connections: () => undefined,
+    connections: input.connections ?? (() => undefined),
     delegates: () => ({}),
     harness: async () => stack,
     id: () => id,
     name: () => input.name,
+    ...(input.nodeId !== undefined && { nodeId: () => input.nodeId }),
     reference: () => ({ id: `core:${id}`, kind: "runtime" }),
     revision: async () => "core",
     roster: () => EMPTY_ROSTER as never,
-    sandbox: async () => undefined,
+    sandbox: input.sandbox ?? (async () => undefined),
     settings: () => coreSettings(input),
   });
 
   return {
     agent,
     modelReference,
-    resolveModel: async (reference) => reference.id,
+    resolveModel: input.resolveModel ?? (async (reference) => reference.id),
     tools: toolMap,
   };
 }

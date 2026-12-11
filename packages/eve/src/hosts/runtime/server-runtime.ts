@@ -1,11 +1,17 @@
 import { attachCommandDelivery } from "#channel/delivery.js";
 import type { Runtime, SessionCommand, SessionCommandResult } from "#channel/types.js";
+import { coreHost } from "#context/core-host.js";
 import { registerInProcessRuntime } from "#execution/hosts.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { ensureEveCoreHostRegistered } from "#runtime/register-eve-host.js";
 import { readInputText } from "#shared/input-text.js";
-import { createRuntime as createBaseRuntime } from "./create-runtime.js";
+import { createRuntimeWithInit } from "./create-runtime.js";
+import {
+  createRuntimeStepLifecycle,
+  toServerCoreAgentInput,
+} from "#hosts/runtime/inline-agent-layers-loader.js";
 import { getRuntimeBackend, registerRuntimeBackend, type RuntimeBackend } from "./internal.js";
+import { handleRuntimeOAuthCallback } from "./oauth-callback.js";
 import type { EveRuntime, RuntimeOptions } from "./types.js";
 
 function toReadable<T>(iterable: AsyncIterable<T>): ReadableStream<T> {
@@ -177,13 +183,36 @@ function createRuntimeBridge(runtime: EveRuntime, backend: RuntimeBackend): Runt
 
 export function createRuntime(options: RuntimeOptions): EveRuntime {
   ensureEveCoreHostRegistered();
-  const base = createBaseRuntime(options);
-  const backend = getRuntimeBackend(base);
+  let backend!: RuntimeBackend;
+  const lifecycle = createRuntimeStepLifecycle({
+    callbackBaseUrl: options.callbackBaseUrl,
+    deliverAuthorizationCallback: async (sessionId, callback) => {
+      await backend.deliverAuthorizationCallback?.(sessionId, callback);
+    },
+  });
+  const base = createRuntimeWithInit(options, {
+    hostPorts: {
+      ...coreHost(),
+      stepLifecycle: lifecycle.port,
+    },
+    toCoreAgent: toServerCoreAgentInput,
+  });
+  const innerBackend = getRuntimeBackend(base);
+  backend = {
+    ...innerBackend,
+    handleAuthorizationCallback: (request, params, ctx) =>
+      handleRuntimeOAuthCallback(request, params, innerBackend, ctx),
+    setCallbackBaseUrl: (baseUrl, sessionId) => lifecycle.setCallbackBaseUrl(baseUrl, sessionId),
+  };
   const unregister = registerInProcessRuntime(createRuntimeBridge(base, backend));
   const runtime: EveRuntime = {
     async close() {
       unregister();
-      await base.close();
+      try {
+        await base.close();
+      } finally {
+        await lifecycle.close();
+      }
     },
     run: (input, runOptions) => base.run(input, runOptions),
     session: (sessionId) => base.session(sessionId),

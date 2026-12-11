@@ -42,6 +42,7 @@ import type { ToolSchema } from "#tools/schema.js";
 import type { AgentSourceOwner } from "#shared/agent-source.js";
 import type { DynamicSchedulesDefinition } from "#schedules/subscription.js";
 import type { MemoryDefinition } from "#memory/index.js";
+export type { MemoryDefinition };
 import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 

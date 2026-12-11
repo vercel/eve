@@ -39,7 +39,9 @@ import {
   createAgentRuntimeCache,
   createInflightTracker,
   createStrategySessionHandle,
+  deliverRuntimeAuthorizationCallback,
   deliverRuntimeStepInput,
+  hasRuntimePendingSignIn,
 } from "./strategy-shared.js";
 import type { EncryptionConfig, RuntimeAgentInput, SessionStrategy } from "./types.js";
 
@@ -102,6 +104,7 @@ function buildWorldRuntime(
     const base: WorldActorRuntime = createWorldActorRuntime({
       ...options,
       agent: loaded.sessionAgent,
+      hostPorts: init.hostPorts,
       resolveModel: composeModelResolver(loaded.resolveModel, init.resolveModel),
       tools: new Map(),
     });
@@ -111,8 +114,11 @@ function buildWorldRuntime(
       tasksOf: async () => [],
     });
   }
-  return createWorldAgentRuntime(toCoreAgentInput(agentInput), {
+  return createWorldAgentRuntime(
+    (init.toCoreAgent ?? toCoreAgentInput)(agentInput, options.agentKey),
+    {
     ...options,
+    hostPorts: init.hostPorts,
     resolveModel: init.resolveModel,
   });
 }
@@ -293,6 +299,14 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             await resolved?.release?.();
           }
         },
+        deliverAuthorizationCallback: (sessionId, callback, deliverOptions) =>
+          deliverRuntimeAuthorizationCallback({
+            callback,
+            deliverOptions,
+            runtimeFor: cache.runtimeFor,
+            sessionId,
+            track: inflight.track,
+          }),
         deliverStepInput: (sessionId, stepInput) =>
           deliverRuntimeStepInput({
             input: stepInput,
@@ -305,6 +319,19 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           const { queueHandler } = await ensureWorld();
           return await queueHandler(request);
         },
+        hasPendingSignIn: (sessionId, connectionName, attemptId) =>
+          hasRuntimePendingSignIn({
+            attemptId,
+            connectionName,
+            readRecord: async (sid) => {
+              const { io } = await ensureWorld();
+              const handle = await io.open(sid, false);
+              if (handle === undefined) return undefined;
+              return (await io.load(handle)).record;
+            },
+            runtimeFor: cache.runtimeFor,
+            sessionId,
+          }),
         async info() {
           return agentIdentity(init.agent);
         },

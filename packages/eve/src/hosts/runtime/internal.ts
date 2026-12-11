@@ -1,6 +1,9 @@
 import type { PrincipalPolicy, SessionAuthContext, TurnMode } from "#channel/types.js";
 import type { SessionHistoryMessage } from "#channel/send-input.js";
-import type { KernelConfig } from "#harness/types.js";
+import type { HostPorts } from "#context/core-host.js";
+import type { CoreAgentInput } from "#embed/core-agent.js";
+import type { DefinedAgent } from "#definitions/authoring/agent.js";
+import type { AuthorizationCallbackInput, KernelConfig } from "#harness/types.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import type { Delivery } from "#shared/delivery.js";
@@ -53,7 +56,9 @@ export interface StrategyInit {
   ) => Promise<RuntimeAgentInput> | RuntimeAgentInput;
   readonly capabilities: SessionCapabilities;
   readonly now: () => number;
+  readonly hostPorts?: HostPorts;
   readonly resolveModel?: RuntimeOptions["resolveModel"];
+  readonly toCoreAgent?: (agent: DefinedAgent<any>, name?: string) => CoreAgentInput;
 }
 
 export interface RuntimeLineStreamOptions {
@@ -76,6 +81,18 @@ export interface RuntimeBackend {
   ): AsyncIterable<{ readonly line: StoredLine; readonly seq: number }>;
   deliverStepInput?(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
   handleQueueRequest?(request: Request): Promise<Response>;
+  handleAuthorizationCallback?(
+    request: Request,
+    params: { readonly attemptId: string; readonly name: string; readonly token: string },
+    ctx?: { readonly waitUntil?: (promise: Promise<unknown>) => void },
+  ): Promise<Response>;
+  deliverAuthorizationCallback?(
+    sessionId: string,
+    callback: AuthorizationCallbackInput,
+    options?: { readonly waitUntil?: (promise: Promise<unknown>) => void },
+  ): Promise<void>;
+  hasPendingSignIn?(sessionId: string, connectionName: string, attemptId: string): Promise<boolean>;
+  setCallbackBaseUrl?(baseUrl: string, sessionId?: string): void;
   info(): Promise<{ readonly agentId: string; readonly agentName?: string }>;
   prewarm(sessionId: string): Promise<{ readonly sessionId: string }>;
   readStream?(

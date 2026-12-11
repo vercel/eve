@@ -13,7 +13,11 @@ import {
   streamStoredEvents,
   type StoredLineStore,
 } from "#hosts/fenced/session-lines.js";
-import { scanAlarmIndex } from "#hosts/fenced/session-record.js";
+import {
+  parseSessionRecord,
+  scanAlarmIndex,
+  sessionStorageKey,
+} from "#hosts/fenced/session-record.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import { createBlobSpillStorage } from "#hosts/storage/blob-spill-storage.js";
 import { createChunkedKvBlobStore, type PlatformBlobStore } from "#hosts/storage/blobs.js";
@@ -37,7 +41,9 @@ import {
   createAgentRuntimeCache,
   createInflightTracker,
   createStrategySessionHandle,
+  deliverRuntimeAuthorizationCallback,
   deliverRuntimeStepInput,
+  hasRuntimePendingSignIn,
 } from "./strategy-shared.js";
 import type {
   EncryptionConfig,
@@ -191,6 +197,7 @@ function buildActorRuntime(
   options: StorageStrategyOptions,
   notify: (sessionId: string) => void,
   liveness?: OwnerLivenessHandle,
+  agentKey?: string,
 ): CoreActorRuntime {
   const onEvent = (sid: string) => {
     notify(sid);
@@ -201,6 +208,7 @@ function buildActorRuntime(
       agent: loaded.sessionAgent,
       capabilities: init.capabilities,
       handoverReserveMs: options.handoverReserveMs,
+      hostPorts: init.hostPorts,
       isOwnerAlive: liveness?.isOwnerAlive,
       leaseMs: options.leaseMs,
       lines,
@@ -220,9 +228,11 @@ function buildActorRuntime(
       tasksOf: async () => [],
     });
   }
-  return createCoreActorRuntime(toCoreAgentInput(agentInput), {
+  const coreInput = (init.toCoreAgent ?? toCoreAgentInput)(agentInput, agentKey);
+  return createCoreActorRuntime(coreInput, {
     capabilities: init.capabilities,
     handoverReserveMs: options.handoverReserveMs,
+    hostPorts: init.hostPorts,
     isOwnerAlive: liveness?.isOwnerAlive,
     leaseMs: options.leaseMs,
     lines,
@@ -268,8 +278,8 @@ export function createStorageStrategy(
         void Promise.resolve(onNotifySession(sessionId)).catch(() => undefined);
       };
 
-      const cache = createAgentRuntimeCache(init, rootOf, (resolved) =>
-        buildActorRuntime(resolved, storage, lines, init, options, notify, liveness),
+      const cache = createAgentRuntimeCache(init, rootOf, (resolved, agentKey) =>
+        buildActorRuntime(resolved, storage, lines, init, options, notify, liveness, agentKey),
       );
 
       const streamEventsFor = (
@@ -341,6 +351,15 @@ export function createStorageStrategy(
           await options.onClose?.();
           await storage.close?.();
         },
+        deliverAuthorizationCallback: (sessionId, callback, deliverOptions) =>
+          deliverRuntimeAuthorizationCallback({
+            callback,
+            deliverOptions,
+            notify,
+            runtimeFor: cache.runtimeFor,
+            sessionId,
+            track: inflight.track,
+          }),
         deliverStepInput: (sessionId, stepInput) =>
           deliverRuntimeStepInput({
             input: stepInput,
@@ -357,6 +376,17 @@ export function createStorageStrategy(
               wakeDueSessions,
             }),
         }),
+        hasPendingSignIn: (sessionId, connectionName, attemptId) =>
+          hasRuntimePendingSignIn({
+            attemptId,
+            connectionName,
+            readRecord: async (sid) => {
+              const entry = await storage.get(sessionStorageKey(sid));
+              return entry === undefined ? undefined : parseSessionRecord(entry.value);
+            },
+            runtimeFor: cache.runtimeFor,
+            sessionId,
+          }),
         async info() {
           return agentIdentity(init.agent);
         },

@@ -2,6 +2,7 @@ import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import type { Fact, Progress } from "#protocol/session-events/facts.js";
 import type { ConsumedDelivery } from "#harness/session-machine/transitions.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
+import type { AuthorizationCallback } from "#shared/connection-types.js";
 import type { MessageContent } from "#shared/message-content.js";
 
 import type { SessionAuthContext, SessionCapabilities } from "#channel/types.js";
@@ -80,9 +81,16 @@ export interface SubmittedAnswer extends Answer {
   readonly responder?: SessionAuthContext | null;
 }
 
+export interface AuthorizationCallbackInput {
+  readonly attemptId: string;
+  readonly callback: AuthorizationCallback;
+  readonly connectionName: string;
+}
+
 export interface HarnessStepInput extends Omit<StepInput, "answers"> {
   readonly answers?: readonly SubmittedAnswer[];
   readonly auth?: SessionAuthContext | null;
+  readonly authorizationCallbacks?: readonly AuthorizationCallbackInput[];
   readonly initiator?: SessionAuthContext | null;
   readonly steeredBy?: readonly SessionAuthContext[];
   readonly runtimeActionResults?: readonly RuntimeActionResult[];

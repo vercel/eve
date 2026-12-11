@@ -1055,10 +1055,15 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       slice.session.state,
       slice.stepsRun,
     );
+    const stepWakeAt = slice.outcome.kind === "waiting" ? slice.outcome.wakeAt : undefined;
+    const effectiveWakeAt =
+      stepWakeAt !== undefined && slice.idleWakeAt !== undefined
+        ? Math.min(stepWakeAt, slice.idleWakeAt)
+        : (stepWakeAt ?? slice.idleWakeAt);
     await stream.commit(
       slice,
       slice.outcome.kind === "continue",
-      slice.outcome.kind === "waiting" ? slice.outcome.wakeAt : undefined,
+      effectiveWakeAt,
       turnSteps,
       true,
       slice.cancelled,

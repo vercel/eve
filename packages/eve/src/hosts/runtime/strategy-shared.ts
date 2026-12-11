@@ -1,14 +1,18 @@
+import { readHitlState } from "#harness/hitl/index.js";
+import type { AuthorizationCallbackInput } from "#harness/types.js";
 import type { FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { Delivery } from "#shared/delivery.js";
 import { attachInputText } from "#shared/input-text.js";
 import type { ChildSessionReader, SessionStreamOptions } from "#shared/session.js";
+import { sha256HexAsync } from "#shared/sha256.js";
 import {
   buildSnapshot,
   createControlDelivery,
   createTrackedDelivery,
   userPartsOf,
 } from "./delivery.js";
+import { constantTimeEqual } from "./http-security.js";
 import {
   getLoadedAgentInternals,
   type RuntimeSessionOpenOptions,
@@ -60,7 +64,7 @@ const MAX_CACHED_RUNTIMES = 256;
 export function createAgentRuntimeCache<TRuntime>(
   init: StrategyInit,
   keyForSession: (sessionId: string) => string,
-  build: (agent: RuntimeAgentInput) => Promise<TRuntime> | TRuntime,
+  build: (agent: RuntimeAgentInput, agentKey?: string) => Promise<TRuntime> | TRuntime,
 ) {
   const runtimes = new Map<string, Promise<TRuntime>>();
   const agentKeys = new Map<string, string>();
@@ -108,7 +112,7 @@ export function createAgentRuntimeCache<TRuntime>(
                 scopeKey,
                 resolvedAgentKey !== undefined ? { agentKey: resolvedAgentKey } : {},
               );
-        return await build(resolved);
+        return await build(resolved, resolvedAgentKey);
       })();
       created.catch(() => {
         if (runtimes.get(cacheKey) === created) runtimes.delete(cacheKey);
@@ -478,4 +482,66 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
       if (wakeOptions?.waitUntil === undefined) await work;
     },
   };
+}
+
+export async function deliverRuntimeAuthorizationCallback<
+  TRuntime extends FencedActorRuntime,
+>(deps: {
+  readonly callback: AuthorizationCallbackInput;
+  readonly deliverOptions?: { readonly waitUntil?: (promise: Promise<unknown>) => void };
+  readonly notify?: (sessionId: string) => void;
+  readonly runtimeFor: (sessionId: string) => Promise<TRuntime>;
+  readonly sessionId: string;
+  readonly track: <T>(promise: Promise<T>, waitUntil?: (p: Promise<unknown>) => void) => Promise<T>;
+}): Promise<void> {
+  const { callback, deliverOptions, notify, runtimeFor, sessionId, track } = deps;
+  const digest = await sha256HexAsync(
+    `${sessionId}:${callback.connectionName}:${callback.attemptId}`,
+  );
+  const deliveryId = `authcb_${digest.slice(0, 32)}`;
+  const rt = await runtimeFor(sessionId);
+  let resolveAccepted!: () => void;
+  const accepted = new Promise<void>((resolve) => {
+    resolveAccepted = resolve;
+  });
+  const drivePromise = track(
+    rt
+      .deliver(
+        sessionId,
+        {
+          authorizationCallbacks: [callback],
+          deliveries: [{ deliveryId, parts: [] }],
+        },
+        { onAccepted: resolveAccepted },
+      )
+      .finally(() => notify?.(sessionId)),
+    deliverOptions?.waitUntil,
+  );
+  await Promise.race([accepted, drivePromise]);
+}
+
+export async function hasRuntimePendingSignIn<TRuntime extends FencedActorRuntime>(deps: {
+  readonly attemptId: string;
+  readonly connectionName: string;
+  readonly readRecord?: (sessionId: string) => Promise<{ readonly state?: unknown } | undefined>;
+  readonly runtimeFor: (sessionId: string) => Promise<TRuntime>;
+  readonly sessionId: string;
+}): Promise<boolean> {
+  const { attemptId, connectionName, readRecord, runtimeFor, sessionId } = deps;
+  const record =
+    readRecord !== undefined
+      ? await readRecord(sessionId)
+      : await (await runtimeFor(sessionId)).getRecord(sessionId);
+  if (record?.state === undefined) return false;
+  const { signIns } = readHitlState(record.state as Parameters<typeof readHitlState>[0]);
+  for (const challenge of signIns) {
+    if (
+      challenge.name === connectionName &&
+      challenge.attemptId !== undefined &&
+      (await constantTimeEqual(challenge.attemptId, attemptId))
+    ) {
+      return true;
+    }
+  }
+  return false;
 }

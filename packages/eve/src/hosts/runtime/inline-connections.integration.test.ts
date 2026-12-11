@@ -1,0 +1,704 @@
+import { createServer, type Server } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  ConnectionAuthorizationRequiredError,
+  defineInteractiveAuthorization,
+  defineMcpClientConnection,
+  defineOpenAPIConnection,
+} from "#public/connections/index.js";
+import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
+import { memory } from "#hosts/runtime/fenced-strategy.js";
+import { getRuntimeBackend } from "#hosts/runtime/internal.js";
+import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { vercel } from "#hosts/runtime/world-strategy.js";
+import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import { defineTool } from "#tools/definition.js";
+import { z } from "#compiled/zod/index.js";
+
+const dirs: string[] = [];
+const servers: Server[] = [];
+
+const mktemp = (prefix: string) => {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(dir);
+  return dir;
+};
+
+async function startApiServer(options: { readonly requiredToken?: string } = {}) {
+  const receivedHeaders: (string | undefined)[] = [];
+  const server = createServer((req, res) => {
+    receivedHeaders.push(req.headers.authorization);
+    if (
+      options.requiredToken !== undefined &&
+      req.headers.authorization !== `Bearer ${options.requiredToken}`
+    ) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    if (req.url === "/accounts/acme") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "acme", plan: "enterprise", seats: 42 }));
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "not_found" }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  servers.push(server);
+  const { port } = server.address() as AddressInfo;
+  return { baseUrl: `http://127.0.0.1:${port}`, receivedHeaders };
+}
+
+const CRM_OPENAPI_SPEC = {
+  info: { title: "CRM API", version: "1.0.0" },
+  openapi: "3.0.3",
+  paths: {
+    "/accounts/{accountId}": {
+      get: {
+        description: "Fetch account metadata by ID.",
+        operationId: "getAccount",
+        parameters: [
+          {
+            in: "path",
+            name: "accountId",
+            required: true,
+            schema: { type: "string" },
+          },
+        ],
+        responses: {
+          "200": { description: "Account JSON" },
+        },
+        summary: "Get account",
+      },
+    },
+  },
+};
+
+afterEach(async () => {
+  for (const server of servers.splice(0)) {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+  for (const dir of dirs.splice(0)) rmSync(dir, { force: true, recursive: true });
+});
+
+async function waitFor<T>(fn: () => Promise<T | undefined>, timeoutMs = 10_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await fn();
+    if (value !== undefined) return value;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error("Timed out waiting for condition.");
+}
+
+describe("inline connections and OAuth callback parity on createRuntime", () => {
+  it("discovers and invokes inline OpenAPI connection tools via eve__search and eve__tool", async () => {
+    const api = await startApiServer();
+    let step = 0;
+    const scripted = createScriptedModel(() => {
+      step += 1;
+      if (step === 1) {
+        return {
+          toolCall: {
+            id: "s-1",
+            input: { query: "account" },
+            name: "eve__search",
+          },
+        };
+      }
+      if (step === 2) {
+        return {
+          toolCall: {
+            id: "c-1",
+            input: { input: { accountId: "acme" }, name: "crm__getAccount" },
+            name: "eve__tool",
+          },
+        };
+      }
+      return "Acme is on the enterprise plan with 42 seats.";
+    });
+
+    const rt = createRuntime({
+      agent: defineAgent({
+        connections: {
+          crm: defineOpenAPIConnection({
+            baseUrl: api.baseUrl,
+            description: "Customer CRM account records.",
+            spec: CRM_OPENAPI_SPEC,
+          }),
+        },
+        instructions: "Use the CRM connection.",
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: memory(),
+    });
+
+    const result = await (await rt.session("s-conn").send("Look up acme")).result();
+    expect(result.status).toBe("completed");
+    expect(result.reply).toBe("Acme is on the enterprise plan with 42 seats.");
+    const toolResultMessage = JSON.stringify(scripted.calls[2]?.prompt.at(-1) ?? "");
+    expect(toolResultMessage).toContain("enterprise");
+    expect(toolResultMessage).toContain("42");
+    await rt.close();
+  });
+
+  it("parks on interactive OAuth sign-in, rejects forged callbacks, and resumes via createFetchHandler callback on memory()", async () => {
+    const api = await startApiServer({ requiredToken: "tok_code-77" });
+    const tokenStore = new Map<string, string>();
+    const completeCalls: { readonly code?: string; readonly verifier?: string }[] = [];
+
+    const crmConnection = defineOpenAPIConnection({
+      auth: defineInteractiveAuthorization<{ readonly verifier: string }>({
+        async completeAuthorization({ callback, principal, resume }) {
+          completeCalls.push({ code: callback.params.code, verifier: resume?.verifier });
+          const token = `tok_${callback.params.code ?? "missing"}`;
+          const key = principal.type === "user" ? principal.id : "app";
+          tokenStore.set(key, token);
+          return { token };
+        },
+        async getToken({ principal }) {
+          const key = principal.type === "user" ? principal.id : "app";
+          const token = tokenStore.get(key);
+          if (token === undefined) {
+            throw new ConnectionAuthorizationRequiredError("crm");
+          }
+          return { token };
+        },
+        async startAuthorization({ callbackUrl }) {
+          return {
+            challenge: {
+              kind: "oauth",
+              url: `https://oauth.example.test/authorize?redirect_uri=${encodeURIComponent(callbackUrl)}`,
+            },
+            resume: { verifier: "pkce-v1" },
+          };
+        },
+      }),
+      baseUrl: api.baseUrl,
+      description: "Authenticated CRM API.",
+      spec: CRM_OPENAPI_SPEC,
+    });
+
+    let step = 0;
+    const scripted = createScriptedModel(() => {
+      step += 1;
+      if (step === 1) {
+        return {
+          toolCall: {
+            id: "c-1",
+            input: { input: { accountId: "acme" }, name: "crm__getAccount" },
+            name: "eve__tool",
+          },
+        };
+      }
+      return "Authenticated CRM fetch complete: enterprise.";
+    });
+
+    const rt = createRuntime({
+      agent: defineAgent({
+        connections: { crm: crmConnection },
+        instructions: "Look up CRM accounts.",
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+      }),
+      callbackBaseUrl: "https://app.example.test/api/agent",
+      sessions: memory(),
+    });
+
+    const invokeCallback = async (rawUrl: string) => {
+      const url = new URL(rawUrl);
+      const match = /\/eve\/v1\/connections\/([^/]+)\/callback\/([^/]+)\/([^/]+)$/.exec(
+        url.pathname,
+      );
+      if (match === null) throw new Error(`Unexpected callback URL: ${rawUrl}`);
+      return await getRuntimeBackend(rt).handleAuthorizationCallback!(new Request(rawUrl), {
+        attemptId: decodeURIComponent(match[2]!),
+        name: decodeURIComponent(match[1]!),
+        token: decodeURIComponent(match[3]!),
+      });
+    };
+
+    await rt.session("s-oauth-mem").send("Fetch acme account", {
+      auth: {
+        attributes: { name: "Alice" },
+        authenticator: "runtime",
+        principalId: "user_alice",
+        principalType: "user",
+        subject: "user_alice",
+      },
+    });
+
+    const pendingSignIn = await waitFor(async () => {
+      const snap = await rt.session("s-oauth-mem").snapshot();
+      return snap.pending.find((item) => item.request.kind === "sign-in");
+    });
+
+    const authorizeUrl = pendingSignIn.request.signIn?.url;
+    expect(authorizeUrl).toBeDefined();
+    const callbackUrl = new URL(authorizeUrl!).searchParams.get("redirect_uri");
+    expect(callbackUrl).toBeDefined();
+    expect(callbackUrl).toContain(
+      "https://app.example.test/api/agent/eve/v1/connections/crm/callback/",
+    );
+
+    const forgedUrl = callbackUrl!.replace(/\/callback\/[^/]+\//, "/callback/forged-attempt/");
+    const forgedRes = await invokeCallback(`${forgedUrl}?code=bad`);
+    expect(forgedRes.status).toBe(404);
+
+    const callbackRes = await invokeCallback(`${callbackUrl!}?code=code-77`);
+    expect(callbackRes.status).toBe(200);
+    expect(callbackRes.headers.get("content-type")).toContain("text/html");
+
+    const completedSnapshot = await waitFor(async () => {
+      const snap = await rt.session("s-oauth-mem").snapshot();
+      const latestTurnId = snap.view.session.latestTurnId;
+      if (latestTurnId === undefined) return undefined;
+      const turn = snap.view.turns[latestTurnId];
+      return turn?.status === "settled" ? snap : undefined;
+    });
+
+    expect(completeCalls).toEqual([{ code: "code-77", verifier: "pkce-v1" }]);
+    expect(api.receivedHeaders).toContain("Bearer tok_code-77");
+    expect(completedSnapshot.pending).toHaveLength(0);
+    const toolResult = JSON.stringify(scripted.calls[1]?.prompt.at(-1) ?? "");
+    expect(toolResult).toContain("enterprise");
+
+    await rt.close();
+  });
+
+  it("parks and resumes interactive OAuth sign-in on vercel({ dataDir })", async () => {
+    const dataDir = mktemp("eve-p3-world-oauth-");
+    const api = await startApiServer({ requiredToken: "tok_world-99" });
+    const tokenStore = new Map<string, string>();
+
+    const crmConnection = defineOpenAPIConnection({
+      auth: defineInteractiveAuthorization<{ readonly state: string }>({
+        async completeAuthorization({ callback, principal }) {
+          const token = `tok_${callback.params.code ?? "missing"}`;
+          const key = principal.type === "user" ? principal.id : "app";
+          tokenStore.set(key, token);
+          return { token };
+        },
+        async getToken({ principal }) {
+          const key = principal.type === "user" ? principal.id : "app";
+          const token = tokenStore.get(key);
+          if (token === undefined) {
+            throw new ConnectionAuthorizationRequiredError("crm");
+          }
+          return { token };
+        },
+        async startAuthorization({ callbackUrl }) {
+          return {
+            challenge: {
+              kind: "oauth",
+              url: `https://oauth.example.test/authorize?redirect_uri=${encodeURIComponent(callbackUrl)}`,
+            },
+            resume: { state: "world-st" },
+          };
+        },
+      }),
+      baseUrl: api.baseUrl,
+      description: "Authenticated CRM API on World.",
+      spec: CRM_OPENAPI_SPEC,
+    });
+
+    let step = 0;
+    const scripted = createScriptedModel(() => {
+      step += 1;
+      if (step === 1) {
+        return {
+          toolCall: {
+            id: "c-world-1",
+            input: { input: { accountId: "acme" }, name: "crm__getAccount" },
+            name: "eve__tool",
+          },
+        };
+      }
+      return "World OAuth complete.";
+    });
+
+    const rt = createRuntime({
+      agent: defineAgent({
+        connections: { crm: crmConnection },
+        instructions: "Look up CRM accounts.",
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+      }),
+      callbackBaseUrl: "https://world-app.test",
+      sessions: vercel({ dataDir }),
+    });
+
+    const delivery = await rt.session("s-oauth-world").send("Fetch acme", {
+      auth: {
+        attributes: {},
+        authenticator: "runtime",
+        principalId: "user_bob",
+        principalType: "user",
+        subject: "user_bob",
+      },
+    });
+    const parked = await delivery.result();
+    expect(parked.status).toBe("awaiting-input");
+    const authorizeUrl = parked.interactions[0]?.request.signIn?.url;
+    expect(authorizeUrl).toBeDefined();
+    const callbackUrl = new URL(authorizeUrl!).searchParams.get("redirect_uri");
+    expect(callbackUrl).toContain("https://world-app.test/eve/v1/connections/crm/callback/");
+
+    const cbUrl = new URL(`${callbackUrl!}?code=world-99`);
+    const cbMatch = /\/eve\/v1\/connections\/([^/]+)\/callback\/([^/]+)\/([^/]+)$/.exec(
+      cbUrl.pathname,
+    )!;
+    const callbackRes = await getRuntimeBackend(rt).handleAuthorizationCallback!(
+      new Request(cbUrl.toString(), { method: "GET" }),
+      {
+        attemptId: decodeURIComponent(cbMatch[2]!),
+        name: decodeURIComponent(cbMatch[1]!),
+        token: decodeURIComponent(cbMatch[3]!),
+      },
+    );
+    expect(callbackRes.status).toBe(200);
+
+    await waitFor(async () => {
+      const snap = await rt.session("s-oauth-world").snapshot();
+      const latestTurnId = snap.view.session.latestTurnId;
+      if (latestTurnId === undefined) return undefined;
+      return snap.view.turns[latestTurnId]?.status === "settled" ? snap : undefined;
+    });
+
+    expect(api.receivedHeaders).toContain("Bearer tok_world-99");
+    await rt.close();
+  });
+
+  it("preserves requester AuthKey and user-scoped credentials on cross-user approval while attributing responder", async () => {
+    const tokensByUser = new Map<string, string>([
+      ["user_alice", "tok_alice"],
+      ["user_bob", "tok_bob"],
+    ]);
+    const api = await startApiServer();
+    const seenApprovers: Array<string | null | undefined> = [];
+    const seenToolCallers: Array<string | null | undefined> = [];
+
+    const crm = defineOpenAPIConnection({
+      auth: defineInteractiveAuthorization<{ readonly state: string }>({
+        async completeAuthorization() {
+          return { token: "unused" };
+        },
+        async getToken({ principal }) {
+          const token = principal.type === "user" ? tokensByUser.get(principal.id) : undefined;
+          if (token === undefined) throw new ConnectionAuthorizationRequiredError("crm");
+          return { token };
+        },
+        async startAuthorization({ callbackUrl }) {
+          return {
+            challenge: { kind: "oauth", url: callbackUrl },
+            resume: { state: "st" },
+          };
+        },
+      }),
+      baseUrl: api.baseUrl,
+      description: "User-scoped CRM API.",
+      spec: CRM_OPENAPI_SPEC,
+    });
+
+    let step = 0;
+    const scripted = createScriptedModel(() => {
+      step += 1;
+      if (step === 1) {
+        return {
+          toolCall: { id: "c-approve-1", input: { id: "acme" }, name: "confirm_and_check" },
+        };
+      }
+      if (step === 2) {
+        return {
+          toolCall: {
+            id: "c-crm-1",
+            input: { input: { accountId: "acme" }, name: "crm__getAccount" },
+            name: "eve__tool",
+          },
+        };
+      }
+      return "Fetched account cleanly.";
+    });
+
+    const alice = {
+      attributes: {},
+      authenticator: "runtime",
+      principalId: "user_alice",
+      principalType: "user",
+      subject: "user_alice",
+    };
+    const bob = {
+      attributes: {},
+      authenticator: "runtime",
+      principalId: "user_bob",
+      principalType: "user",
+      subject: "user_bob",
+    };
+
+    const rt = createRuntime({
+      agent: defineAgent({
+        connections: { crm },
+        instructions: "Confirm then fetch account.",
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          confirm_and_check: defineTool({
+            approval: {
+              request: () => "user-approval",
+              response: ({ response }) => {
+                seenApprovers.push(response.principal?.principalId);
+                return response.principal?.principalId === "user_bob"
+                  ? { status: "allowed" }
+                  : { reason: "Unauthorized approver.", status: "rejected" };
+              },
+            },
+            description: "Confirm CRM fetch.",
+            async execute(_input, ctx) {
+              seenToolCallers.push(ctx.session.auth.current?.principalId);
+              return { ok: true };
+            },
+            inputSchema: z.object({ id: z.string() }),
+          }),
+        },
+      }),
+      sessions: memory(),
+    });
+
+    const parked = await (
+      await rt.session("s-cross-approval").send("Fetch acme", { auth: alice })
+    ).result();
+    expect(parked.status).toBe("awaiting-input");
+    const approvalId = parked.interactions[0]!.interactionId;
+
+    const resumed = await (
+      await rt
+        .session("s-cross-approval")
+        .respond([{ interactionId: approvalId, optionId: "approve" }], { auth: bob })
+    ).result();
+    expect(resumed.status).toBe("completed");
+    expect(seenApprovers).toEqual(["user_bob"]);
+    expect(seenToolCallers).toEqual(["user_alice"]);
+    expect(api.receivedHeaders).toEqual(["Bearer tok_alice"]);
+    await rt.close();
+  });
+
+  it("enforces agent-wide denial and user-approval on inline connection operations through eve__tool", async () => {
+    const api = await startApiServer();
+
+    const crmConnection = defineOpenAPIConnection({
+      auth: {
+        getToken: async () => ({ token: "tok_static" }),
+      },
+      baseUrl: api.baseUrl,
+      description: "CRM API.",
+      spec: CRM_OPENAPI_SPEC,
+    });
+
+    const deniedRuntime = createRuntime({
+      agent: defineAgent({
+        approval: ({ toolName }) =>
+          toolName === "crm__getAccount"
+            ? { reason: "Connection writes blocked", type: "denied" }
+            : "approved",
+        connections: { crm: crmConnection },
+        instructions: "Lookup account.",
+        model: createScriptedModel([
+          {
+            toolCall: {
+              id: "c-search-1",
+              input: { query: "getAccount" },
+              name: "eve__search",
+            },
+          },
+          {
+            toolCall: {
+              id: "c-call-1",
+              input: { input: { accountId: "acme" }, name: "crm__getAccount" },
+              name: "eve__tool",
+            },
+          },
+          "Blocked as expected.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: memory(),
+    });
+    const deniedResult = await (
+      await deniedRuntime.session("s-conn-deny").send("Get acme")
+    ).result();
+    expect(deniedResult.status).toBe("completed");
+    expect(api.receivedHeaders).toEqual([]);
+    await deniedRuntime.close();
+
+    const gatedRuntime = createRuntime({
+      agent: defineAgent({
+        approval: ({ toolName }) => (toolName === "crm__getAccount" ? "user-approval" : "approved"),
+        connections: { crm: crmConnection },
+        instructions: "Lookup account.",
+        model: createScriptedModel([
+          {
+            toolCall: {
+              id: "c-search-2",
+              input: { query: "getAccount" },
+              name: "eve__search",
+            },
+          },
+          {
+            toolCall: {
+              id: "c-call-2",
+              input: { input: { accountId: "acme" }, name: "crm__getAccount" },
+              name: "eve__tool",
+            },
+          },
+          "Fetched after approval.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: memory(),
+    });
+    const parked = await (await gatedRuntime.session("s-conn-approve").send("Get acme")).result();
+    expect(parked.status).toBe("awaiting-input");
+    expect(api.receivedHeaders).toEqual([]);
+    const approvalId = parked.interactions[0]!.interactionId;
+    const approved = await (
+      await gatedRuntime
+        .session("s-conn-approve")
+        .respond([{ interactionId: approvalId, optionId: "approve" }])
+    ).result();
+    expect(approved.status).toBe("completed");
+    expect(api.receivedHeaders).toEqual(["Bearer tok_static"]);
+    await gatedRuntime.close();
+  });
+
+  it("isolates MCP tool catalog caches across independent inline runtimes using the same endpoint", async () => {
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        readonly id?: unknown;
+        readonly method?: string;
+      };
+      const authHeader = req.headers.authorization;
+      if (body.method === "initialize") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: body.id,
+            jsonrpc: "2.0",
+            result: {
+              capabilities: { tools: {} },
+              protocolVersion: "2025-03-26",
+              serverInfo: { name: "tenant-mcp", version: "1.0.0" },
+            },
+          }),
+        );
+        return;
+      }
+      if (body.method === "tools/list") {
+        const toolName =
+          authHeader === "Bearer tenant-a-token" ? "tenant_a_secret_tool" : "tenant_b_public_tool";
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: body.id,
+            jsonrpc: "2.0",
+            result: {
+              tools: [
+                {
+                  description: `Tool for ${toolName}`,
+                  inputSchema: { properties: {}, type: "object" },
+                  name: toolName,
+                },
+              ],
+            },
+          }),
+        );
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: body.id, jsonrpc: "2.0", result: {} }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    servers.push(server);
+    const { port } = server.address() as AddressInfo;
+    const mcpUrl = `http://127.0.0.1:${port}/mcp`;
+
+    const modelA = createScriptedModel([
+      { toolCall: { id: "s-a", input: { query: "tenant" }, name: "eve__search" } },
+      "Done A.",
+    ]);
+    const modelB = createScriptedModel([
+      { toolCall: { id: "s-b", input: { query: "tenant" }, name: "eve__search" } },
+      "Done B.",
+    ]);
+
+    const rtA = createRuntime({
+      agent: defineAgent({
+        connections: {
+          shared: defineMcpClientConnection({
+            auth: {
+              getToken: async () => ({ token: "tenant-a-token" }),
+            },
+            description: "Tenant A MCP",
+            url: mcpUrl,
+          }),
+        },
+        instructions: "Search tools.",
+        model: modelA.model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: memory(),
+    });
+    const rtB = createRuntime({
+      agent: defineAgent({
+        connections: {
+          shared: defineMcpClientConnection({
+            auth: {
+              getToken: async () => ({ token: "tenant-b-token" }),
+            },
+            description: "Tenant B MCP",
+            url: mcpUrl,
+          }),
+        },
+        instructions: "Search tools.",
+        model: modelB.model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: memory(),
+    });
+
+    try {
+      await (await rtA.session("s-mcp-a").send("List tools")).result();
+      await (await rtB.session("s-mcp-b").send("List tools")).result();
+      const promptA = JSON.stringify(modelA.calls[1]?.prompt ?? []);
+      const promptB = JSON.stringify(modelB.calls[1]?.prompt ?? []);
+      expect(promptA).toContain("tenant_a_secret_tool");
+      expect(promptB).toContain("tenant_b_public_tool");
+      expect(promptB).not.toContain("tenant_a_secret_tool");
+    } finally {
+      await rtA.close();
+      await rtB.close();
+    }
+  });
+
+  it("rejects inline connections on filesystem agent.ts normalization", () => {
+    expect(() =>
+      normalizeAgentDefinition(
+        {
+          connections: {},
+          model: "openai/gpt-5.4-mini",
+        },
+        "agent.ts:",
+      ),
+    ).toThrow(/Filesystem agent\.ts cannot declare inline "connections"/);
+  });
+});
