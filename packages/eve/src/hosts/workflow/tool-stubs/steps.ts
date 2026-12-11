@@ -63,7 +63,9 @@ export async function startStubPlaybackStep(
     return { runId: run.runId };
   } catch (error) {
     if (!isHookConflict(error)) throw error;
-    if (!(await releaseOrphanedStubPlayback(input.token, input.sessionId))) throw error;
+    const resolution = await resolveStubPlaybackConflict(input.token, input.sessionId);
+    if (resolution.kind === "reuse") return { runId: resolution.runId };
+    if (resolution.kind !== "retry") throw error;
     const run = await startWorkflowOnCurrentDeployment(
       toolStubPlaybackWorkflowReference,
       [input],
@@ -80,15 +82,20 @@ function isHookConflict(error: unknown): boolean {
   return false;
 }
 
-async function releaseOrphanedStubPlayback(
+type StubPlaybackConflictResolution =
+  | { readonly kind: "reuse"; readonly runId: string }
+  | { readonly kind: "retry" }
+  | { readonly kind: "conflict" };
+
+async function resolveStubPlaybackConflict(
   token: string,
   sessionId: string,
-): Promise<boolean> {
+): Promise<StubPlaybackConflictResolution> {
   let existing;
   try {
     existing = await getHookByToken(token);
   } catch (error) {
-    return isInactivePlaybackTarget(error);
+    return isInactivePlaybackTarget(error) ? { kind: "retry" } : { kind: "conflict" };
   }
   let ownerSessionId: unknown;
   try {
@@ -98,10 +105,13 @@ async function releaseOrphanedStubPlayback(
         ? (metadata as { readonly sessionId?: unknown }).sessionId
         : undefined;
   } catch {
-    return false;
+    return { kind: "conflict" };
   }
-  if (typeof ownerSessionId !== "string" || ownerSessionId === sessionId) return false;
-  if (!(await hasRunEnded(ownerSessionId))) return false;
+  if (ownerSessionId === sessionId) {
+    return { kind: "reuse", runId: existing.runId };
+  }
+  if (typeof ownerSessionId !== "string") return { kind: "conflict" };
+  if (!(await hasRunEnded(ownerSessionId))) return { kind: "conflict" };
   try {
     await cancelRun(await getWorld(), existing.runId, {
       cancelReason: "Owner tool stub session ended.",
@@ -109,7 +119,7 @@ async function releaseOrphanedStubPlayback(
   } catch (error) {
     if (!isInactivePlaybackTarget(error)) throw error;
   }
-  return true;
+  return { kind: "retry" };
 }
 
 export async function stopStubPlaybackStep(input: { readonly runId: string }): Promise<void> {
