@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
-import { MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES } from "#sandbox/runtime/truncate-output.js";
+import {
+  MAX_LINE_LENGTH,
+  MAX_OUTPUT_BYTES,
+  MAX_OUTPUT_LINES,
+} from "#sandbox/runtime/truncate-output.js";
 import { extractTextFromHtml } from "#execution/web-fetch/html.js";
 import { requestPublicUrl } from "#execution/web-fetch/request.js";
 import { executeWebFetchTool } from "#execution/web-fetch/execute.js";
@@ -262,5 +266,22 @@ describe("executeWebFetchTool", () => {
     expect(result.truncated).toBe(true);
     expect(Buffer.byteLength(result.content, "utf8")).toBeLessThanOrEqual(MAX_OUTPUT_BYTES);
     expect(result.content.split("\n").length).toBeLessThanOrEqual(MAX_OUTPUT_LINES + 5);
+  });
+
+  it("reports a single over-long line as truncated", async () => {
+    requestPublicUrlMock.mockResolvedValueOnce(
+      new Response("x".repeat(MAX_LINE_LENGTH * 10), {
+        headers: { "Content-Type": "text/plain" },
+        status: 200,
+      }),
+    );
+
+    const result = await executeWebFetchTool({
+      format: "text",
+      url: "https://example.com",
+    });
+
+    expect(result.truncated).toBe(true);
+    expect(result.content.length).toBeLessThan(MAX_LINE_LENGTH * 10);
   });
 });

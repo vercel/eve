@@ -1,5 +1,5 @@
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
-import { truncateHead } from "#sandbox/runtime/truncate-output.js";
+import { truncateWithMetadata } from "#sandbox/runtime/truncate-output.js";
 import { extractTextFromHtml } from "#execution/web-fetch/html.js";
 import { convertHtmlToMarkdown } from "#shared/html-to-markdown.js";
 import { requestPublicUrl } from "#execution/web-fetch/request.js";
@@ -86,7 +86,7 @@ export async function executeWebFetchTool(
     rawContent = rawContent.length === 0 ? failure : `${failure}\n\n${rawContent}`;
   }
 
-  const { output: content, truncated } = truncateHead(rawContent);
+  const { text: content, truncated } = truncateWithMetadata(rawContent, { direction: "head" });
 
   return {
     content,
