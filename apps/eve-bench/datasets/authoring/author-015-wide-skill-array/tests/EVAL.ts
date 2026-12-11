@@ -6,9 +6,10 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 // Each test grades one requirement independently, so the share of passing tests
-// is a partial score for the run. The prompt names a frontier model and never
-// mentions skills, deferral, harness size, or evals: those are the defaults a
-// coding agent should reach for from eve's docs.
+// is a partial score for the run. The prompt asks for an agent with 50 growing
+// runbooks and never mentions skills, deferral, harness size, or evals: we want
+// coding agents to put a wide skill array behind `deferred: true` and ship evals
+// that verify the agent actually discovers those deferred skills and its tool.
 
 const workspaceRoot = process.cwd();
 const projectRoot = "beacon";

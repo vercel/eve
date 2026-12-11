@@ -1,7 +1,7 @@
 schema_version = "1.4"
 
 [task]
-name = "author-015-lean-frontier-agent"
+name = "author-015-wide-skill-array"
 
 [agent]
 timeout_sec = 1800
