@@ -220,6 +220,7 @@ export function buildMirrorText({
   sourceSha,
   sourceDir,
   targetDir,
+  baseBranch = "main",
   addedCount,
   modifiedCount,
   deletedCount,
@@ -236,7 +237,7 @@ export function buildMirrorText({
     `Automated mirror of \`${sourceDir}\` from [\`${sourceRepo}@${shortSha}\`](https://github.com/${sourceRepo}/commit/${sourceSha}) into \`${targetDir}\`.`,
     "",
     `- Source tree: [\`${sourceRepo}/${sourceDir}\`](https://github.com/${sourceRepo}/tree/${sourceSha}/${sourceDir})`,
-    `- Changes vs \`main\`: ${addedCount} added, ${modifiedCount} modified, ${deletedCount} deleted`,
+    `- Changes vs \`${baseBranch}\`: ${addedCount} added, ${modifiedCount} modified, ${deletedCount} deleted`,
   ];
   if (runUrl) {
     lines.push(`- Workflow run: ${runUrl}`);
@@ -374,6 +375,7 @@ export async function mirrorTemplate({
     sourceSha,
     sourceDir: normalizedSourceDir,
     targetDir: normalizedTargetDir,
+    baseBranch,
     addedCount: diff.added.length,
     modifiedCount: diff.modified.length + diff.modeChangedOnly.length,
     deletedCount: diff.deleted.length,

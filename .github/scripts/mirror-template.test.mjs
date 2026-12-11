@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { diffTemplateTrees, mirrorTemplate, parseGitIndexEntries } from "./mirror-template.mjs";
+import {
+  buildMirrorText,
+  diffTemplateTrees,
+  mirrorTemplate,
+  parseGitIndexEntries,
+} from "./mirror-template.mjs";
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
@@ -366,4 +371,19 @@ test("mirrorTemplate dryRun performs no write API calls", async () => {
     calls.every((c) => c.method === "GET"),
     true,
   );
+});
+
+test("buildMirrorText names the configured baseBranch", () => {
+  const { body } = buildMirrorText({
+    sourceRepo: "vercel/eve",
+    sourceSha: SOURCE_SHA,
+    sourceDir: "apps/templates/eve-board-factory-template",
+    targetDir: "templates/factory",
+    baseBranch: "canary",
+    addedCount: 1,
+    modifiedCount: 2,
+    deletedCount: 0,
+    runUrl: "",
+  });
+  assert.match(body, /Changes vs `canary`: 1 added, 2 modified, 0 deleted/u);
 });
