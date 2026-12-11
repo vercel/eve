@@ -8,11 +8,11 @@ import {
 import { storedProjection } from "#harness/session-machine/view.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import {
-  createStoredLineStore,
+  createActorLineStore,
   storedLineCount,
   streamStoredEvents,
   streamStoredLines,
-  type StoredLineStore,
+  type ActorLineStore,
 } from "#hosts/fenced/session-lines.js";
 import { createImportedHistoryMessages } from "#harness/messages.js";
 import {
@@ -115,7 +115,7 @@ function wrapEncrypted(
 function buildActorRuntime(
   agentInput: RuntimeAgentInput,
   storage: SessionStorage,
-  lines: StoredLineStore,
+  lines: ActorLineStore,
   init: StrategyInit,
   options: StorageStrategyOptions,
   notify: (sessionId: string) => void,
@@ -185,7 +185,7 @@ export function createStorageStrategy(
         createChunkedKvBlobStore(encrypted);
       const storage = options.wrapStorage ? options.wrapStorage(encrypted, blobStore) : encrypted;
       const blobBackend = createKvRuntimeBlobBackend(encrypted, blobStore);
-      const lines = createStoredLineStore(storage);
+      const lines = createActorLineStore(storage);
       const inflight = createInflightTracker();
       const liveness = options.createOwnerLiveness?.();
       const pubsub = options.createPubSub?.();

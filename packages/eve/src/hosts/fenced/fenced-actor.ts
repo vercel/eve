@@ -51,12 +51,12 @@ import {
   type BaseLocalSession,
 } from "./actor-shared.js";
 import {
-  createStoredLineStore,
+  createActorLineStore,
   drainPendingLines,
   storedLineCount,
   streamStoredLines,
   type StagedLineProgress,
-  type StoredLineStore,
+  type ActorLineStore,
 } from "./session-lines.js";
 import {
   alarmWakeAtOf,
@@ -106,7 +106,7 @@ export interface FencedActorConfig {
   readonly isOwnerAlive?: (ownerId: string) => Promise<boolean> | boolean;
   readonly rootSessionIdOf?: (sessionId: string) => string | undefined;
   readonly channelHost?: ActorChannelHost;
-  readonly lines?: Pick<StoredLineStore, "drain" | "emitProgress">;
+  readonly lines?: Pick<ActorLineStore, "drain" | "emitProgress">;
   readonly onEvent?: (
     sessionId: string,
     publication: SessionPublication,
@@ -723,7 +723,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         const updatedChannel = await requireChannelHost(config.channelHost, sessionId).recover({
           drive,
           nextLineSeq: drive.record.nextLineSeq ?? 0,
-          readLines: streamStoredLines(createStoredLineStore(config.storage), sessionId, {
+          readLines: streamStoredLines(createActorLineStore(config.storage), sessionId, {
             follow: false,
             startIndex: 0,
           }),
