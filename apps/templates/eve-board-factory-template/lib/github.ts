@@ -34,12 +34,16 @@ export const READ_ONLY_GITHUB_PERMISSIONS = [
 export const MINIMAL_READ_GITHUB_PERMISSIONS = ["contents:read", "metadata:read"] as const;
 
 const WRITE_GITHUB_PERMISSIONS = new Set(["admin", "maintain", "write"]);
-const GITHUB_USER_ID = /^github:user:(\d+)$/;
+const GITHUB_ACTOR = /(?:^|\+)github:/;
+const GITHUB_USER_ID = /^(?:[^+]+\+)?github:user:(\d+)$/;
 const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 
 export type GitHubSender = { login: string | null; id: number | null };
 
 export type ThreadMessage = {
+  id?: string;
+  revision?: number;
+  channel?: string;
   by: { actor?: string; principal: string; profile: string | null };
   author?: { id?: string; name?: string | null; platform?: string; isBot?: boolean } | null;
   origin?: { thread?: string | null } | null;
@@ -54,14 +58,17 @@ export function githubSender(message: ThreadMessage | null | undefined): GitHubS
   if (!message) return null;
   const fromGitHub =
     message.author?.platform === "github" ||
-    Boolean(message.by.profile?.startsWith("github:")) ||
-    Boolean(message.by.actor?.startsWith("github:")) ||
-    Boolean(message.author?.id?.startsWith("github:")) ||
+    GITHUB_ACTOR.test(message.by.profile ?? "") ||
+    GITHUB_ACTOR.test(message.by.actor ?? "") ||
+    GITHUB_ACTOR.test(message.author?.id ?? "") ||
+    GITHUB_ACTOR.test(message.by.principal) ||
     Boolean(message.origin?.thread?.startsWith("github:"));
   if (!fromGitHub) return null;
-  const idText = message.author?.id ?? message.by.profile ?? message.by.actor ?? "";
+  const idText =
+    message.by.profile ?? message.by.actor ?? message.author?.id ?? message.by.principal;
   const idMatch = GITHUB_USER_ID.exec(idText);
-  const id = idMatch ? Number(idMatch[1]) : null;
+  const parsedId = idMatch ? Number(idMatch[1]) : null;
+  const id = parsedId !== null && Number.isSafeInteger(parsedId) ? parsedId : null;
   const rawLogin = message.author?.name ?? "";
   const login = GITHUB_LOGIN.test(rawLogin) ? rawLogin : null;
   return { login, id };
@@ -81,6 +88,32 @@ export function latestTrigger<T extends ThreadMessage>(
     if (!isAgent(candidate)) return candidate;
   }
   return thread.message;
+}
+
+/**
+ * Stable cache key binding sandbox credentials to the current authorizing message, sender,
+ * channel, and repo scope. Returns null when the thread or deployment identity could not be read
+ * so callers fail closed and never reuse stale credentials.
+ */
+export function credentialTriggerKey<T extends ThreadMessage>(
+  thread: { message: T; replies: T[] } | null,
+  principal: string | null,
+  isAgent: (message: T) => boolean,
+  repos: readonly string[],
+): string | null {
+  if (!thread || principal === null) return null;
+  const trigger = latestTrigger(thread, isAgent);
+  const sender = githubSender(trigger);
+  return JSON.stringify({
+    id: trigger.id ?? null,
+    revision: trigger.revision ?? null,
+    actor: trigger.by.actor ?? null,
+    principal: trigger.by.principal,
+    profile: trigger.by.profile,
+    sender,
+    channel: thread.message.channel ?? null,
+    repos,
+  });
 }
 
 /**

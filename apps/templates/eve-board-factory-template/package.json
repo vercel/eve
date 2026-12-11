@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "eve build && next build",
+    "vercel-build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts",

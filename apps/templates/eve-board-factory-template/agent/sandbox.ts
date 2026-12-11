@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { installAgentBrowser } from "@agent-browser/eve/sandbox";
 import { defineSandbox } from "eve/sandbox";
 import { VercelSandbox } from "eve/sandbox/vercel";
-import { placeholders } from "./lib/services";
+import { placeholders } from "./lib/services.ts";
 
 /** Pinned: asking GitHub's API for the latest hits the unauthenticated rate limit sandboxes share. */
 const GH = "2.102.0";

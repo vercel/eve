@@ -1,9 +1,10 @@
 import { defineTool } from "eve/tools";
 import { bash } from "eve/tools/bash";
-import { threadOf } from "../lib/board";
-import { give } from "../lib/credentials";
+import { threadOf } from "../lib/board.ts";
+import { give } from "../lib/credentials.ts";
 
-// eve's bash, renewing the sandbox's credentials first when they're near their end.
+// eve's bash, verifying the sandbox's credentials match the thread's latest trigger and renewing
+// them when they're near their end.
 export default defineTool({
   ...bash,
   async *execute(input, ctx) {
