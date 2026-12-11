@@ -338,19 +338,25 @@ export function followsToolResults(messages: readonly ModelMessage[]): boolean {
 }
 
 export function normalizeModelMessages(messages: readonly ModelMessage[]): ModelMessage[] {
-  return messages.flatMap((message) => {
+  const out: ModelMessage[] = [];
+  for (const message of messages) {
     if (typeof message.content === "string") {
-      return message.content.trim().length > 0 ? [message] : [];
+      if (message.content.trim()) out.push(message);
+      continue;
     }
-
-    const content = message.content.filter(
-      (part) => part.type !== "text" || part.text.trim().length > 0,
-    );
-    if (content.length === 0) return [];
-    return content.length === message.content.length
-      ? [message]
-      : [{ ...message, content } as ModelMessage];
-  });
+    let filtered: unknown[] | undefined;
+    for (let i = 0; i < message.content.length; i += 1) {
+      const part = message.content[i]!;
+      if (part.type === "text" && !part.text.trim()) filtered ??= message.content.slice(0, i);
+      else filtered?.push(part);
+    }
+    if (!filtered) {
+      if (message.content.length) out.push(message);
+    } else if (filtered.length) {
+      out.push({ ...message, content: filtered } as ModelMessage);
+    }
+  }
+  return out;
 }
 
 export function resolveAssistantStepText(

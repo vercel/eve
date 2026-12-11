@@ -41,6 +41,7 @@ function lastRecordIndex(messages: readonly ModelMessage[]): number {
 export function withoutOpenAICompaction<Message extends ModelMessage>(
   messages: readonly Message[],
 ): Message[] {
+  if (lastRecordIndex(messages) === -1) return [...messages];
   return messages.flatMap((message) => {
     if (message.role !== "assistant" || !Array.isArray(message.content)) return [message];
     const kept = message.content.filter(

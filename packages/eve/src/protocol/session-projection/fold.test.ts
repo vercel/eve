@@ -6,6 +6,8 @@ import {
   emptySessionView,
   emptyPreviews,
   copyView,
+  cowCopyView,
+  foldLine,
   foldLines,
   foldReceivedEvent,
   type ReceivedEvent,
@@ -764,5 +766,27 @@ describe("the shared fold", () => {
     expect(foldEvents(view, whole)).toEqual([]);
     expect(view.session.status).not.toBe("new");
     expect(view.deliveries.d_0?.status).toBe("admitted");
+  });
+
+  it("cowCopyView isolates mutated tables while preserving untouched table references", () => {
+    const base = emptySessionView();
+    foldLine(base, { at, facts: [{ data: {}, type: "session.started" }] }, 0);
+    const next = cowCopyView(base);
+    foldLine(
+      next,
+      {
+        at,
+        facts: [
+          { data: { deliveryId: "d_1", source: { channel: "http" } }, type: "delivery.admitted" },
+        ],
+      },
+      1,
+    );
+    expect(base.deliveries.d_1).toBeUndefined();
+    expect(next.deliveries.d_1?.status).toBe("admitted");
+    expect(next.deliveries).not.toBe(base.deliveries);
+    expect(next.calls).toBe(base.calls);
+    expect(next.runs).toBe(base.runs);
+    expect(next.interactions).toBe(base.interactions);
   });
 });

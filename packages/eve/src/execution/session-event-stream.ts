@@ -46,22 +46,153 @@ export function readSessionEventHistory(
 
 function sessionEventReadable(
   sessionId: string,
-  { signal, ...options }: SessionEventStreamOptions,
+  { follow = true, signal, startIndex: requestedStartIndex = 0 }: SessionEventStreamOptions,
 ): ReadableStream<SessionStreamEvent> {
-  const cancellation = new AbortController();
-  const readSignal =
-    signal === undefined ? cancellation.signal : AbortSignal.any([signal, cancellation.signal]);
-  const events = streamSessionEvents(sessionId, { ...options, signal: readSignal });
+  const decoder = new TextDecoder();
+  const eventReader = createEventReader();
+  let history: V26HistoryReader | undefined;
+  let byteReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let buffer = "";
+  let position = 0;
+  let tailIndex: number | undefined;
+  let initialized = false;
+  let cancelled = false;
+  const onAbort = () => {
+    cancelled = true;
+    void byteReader?.cancel(signal?.reason).catch(() => {});
+  };
+
+  const cleanup = async (): Promise<void> => {
+    signal?.removeEventListener("abort", onAbort);
+    const active = byteReader;
+    byteReader = undefined;
+    if (active !== undefined) {
+      await active.cancel().catch(() => {});
+      active.releaseLock();
+    }
+  };
+
+  const emitStored = (
+    record: unknown,
+    controller: ReadableStreamDefaultController<SessionStreamEvent>,
+  ): "done" | "enqueued" | "none" => {
+    const read =
+      history === undefined
+        ? isStoredLine(record)
+          ? record
+          : undefined
+        : history.read(record, position);
+    let enqueued = false;
+    if (read !== undefined) {
+      for (const event of eventReader.read(read, position)) {
+        controller.enqueue(event);
+        enqueued = true;
+      }
+    }
+    const done = !follow && tailIndex !== undefined && position >= tailIndex;
+    position += 1;
+    return done ? "done" : enqueued ? "enqueued" : "none";
+  };
+
   return new ReadableStream<SessionStreamEvent>({
     async pull(controller) {
-      const next = await events.next();
-      if (cancellation.signal.aborted) return;
-      if (next.done) controller.close();
-      else controller.enqueue(next.value);
+      try {
+        if (!initialized) {
+          initialized = true;
+          if (cancelled || signal?.aborted) {
+            controller.close();
+            return;
+          }
+          let startIndex = requestedStartIndex;
+          if (!follow || requestedStartIndex < 0) {
+            tailIndex = await readSessionStreamTailIndex(sessionId);
+            if (cancelled || signal?.aborted) {
+              controller.close();
+              return;
+            }
+            if (requestedStartIndex < 0)
+              startIndex = Math.max(0, tailIndex + 1 + requestedStartIndex);
+          }
+          if (!follow && tailIndex !== undefined && startIndex > tailIndex) {
+            controller.close();
+            return;
+          }
+          position = startIndex;
+          byteReader = sessionLineStore(sessionId).readable(sessionId, startIndex).getReader();
+          signal?.addEventListener("abort", onAbort, { once: true });
+        }
+
+        while (!cancelled && !signal?.aborted) {
+          const active = byteReader;
+          if (active === undefined) return;
+          const { done, value } = await active.read();
+          if (cancelled || signal?.aborted) {
+            controller.close();
+            await cleanup();
+            return;
+          }
+          if (done) {
+            buffer += decoder.decode();
+            const trimmed = buffer.trim();
+            buffer = "";
+            if (trimmed.length > 0) {
+              const record: unknown = JSON.parse(trimmed);
+              if (history === undefined && isV26Line(record)) {
+                history = createV26HistoryReader();
+                if (position > 0) await readV26Prefix(history, sessionId, position, signal);
+              }
+              if (!cancelled && !signal?.aborted) emitStored(record, controller);
+            }
+            if (byteReader !== undefined) {
+              controller.close();
+              await cleanup();
+            }
+            return;
+          }
+
+          buffer += decoder.decode(value, { stream: true });
+          let start = 0;
+          let enqueued = false;
+          for (
+            let newlineIndex = buffer.indexOf("\n", start);
+            newlineIndex !== -1;
+            newlineIndex = buffer.indexOf("\n", start)
+          ) {
+            const trimmed = buffer.slice(start, newlineIndex).trim();
+            start = newlineIndex + 1;
+            if (trimmed.length === 0) continue;
+            const record: unknown = JSON.parse(trimmed);
+            if (history === undefined && isV26Line(record)) {
+              history = createV26HistoryReader();
+              if (position > 0) await readV26Prefix(history, sessionId, position, signal);
+              if (cancelled || signal?.aborted) {
+                controller.close();
+                await cleanup();
+                return;
+              }
+            }
+            const status = emitStored(record, controller);
+            if (status === "done") {
+              controller.close();
+              await cleanup();
+              return;
+            }
+            if (status === "enqueued") enqueued = true;
+          }
+          if (start > 0) buffer = buffer.slice(start);
+          if (enqueued) return;
+        }
+        controller.close();
+        await cleanup();
+      } catch (error) {
+        if (cancelled) return;
+        await cleanup();
+        controller.error(error);
+      }
     },
     async cancel() {
-      cancellation.abort();
-      await events.return(undefined);
+      cancelled = true;
+      await cleanup();
     },
   });
 }

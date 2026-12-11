@@ -59,16 +59,15 @@ export interface SessionView {
 export function storedProjection(state: SessionStateMap | undefined): SessionProjection {
   const stored = state?.[SESSION_PROJECTION_STATE_KEY] as Partial<SessionProjection> | undefined;
   if (stored === undefined) return initialSessionProjection();
-  const initial = initialSessionProjection();
+  const view = stored.view
+    ? stored.view.data
+      ? stored.view
+      : { ...stored.view, data: [] }
+    : initialSessionProjection().view;
   const projection: SessionProjection = {
-    counters: stored.counters ?? initial.counters,
-    view:
-      stored.view === undefined
-        ? initial.view
-        : stored.view.data === undefined
-          ? { ...stored.view, data: [] }
-          : stored.view,
+    counters: stored.counters ?? { changes: 0, runs: 0 },
     usageWindow: stored.usageWindow,
+    view,
   };
   return stored.outputStarted === undefined
     ? projection

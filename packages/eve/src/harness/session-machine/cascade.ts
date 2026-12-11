@@ -1,7 +1,7 @@
 import type { Commit } from "#harness/types.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { FACT_CATALOG, isFactType, isTerminalType } from "#protocol/session-events/catalog.js";
-import { copyView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
+import { cowCopyView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import {
   type Family,
@@ -38,12 +38,16 @@ const ENDS_WITH: Record<Exclude<Family, "child" | "part">, { cut: string; supers
 
 export function cascade(view: SessionView, events: readonly SessionEvent[]): SessionEvent[] {
   if (!events.some((event) => isFactType(event.type))) return [...events];
-  const scratch = copyView(view);
+  const scratch = cowCopyView(view);
   const out: SessionEvent[] = [];
   const apply = (event: SessionEvent) => {
     foldReceivedEvent(scratch, { ...event, meta: { endOfLine: false } });
     out.push(stamped(scratch, event));
   };
+  if (!events.some((event) => isTerminalType(event.type))) {
+    for (const event of events) apply(event);
+    return out;
+  }
   const explicit = new Set(
     events.flatMap((event) => {
       const ref = endedBy(view, event, false);
@@ -63,7 +67,7 @@ export function cascade(view: SessionView, events: readonly SessionEvent[]): Ses
       readonly reason?: string;
     };
     const why = { reason: reasonFor(owner, outcome, reason), superseded: outcome === "abandoned" };
-    const probe = copyView(scratch);
+    const probe = cowCopyView(scratch);
     foldReceivedEvent(probe, { ...event, meta: { endOfLine: false } });
     const under = cascaded(openUnder(probe, owner));
     const after = (ref: Ref) => ref.family === "delivery" && owner !== "session";
@@ -91,7 +95,7 @@ function stamped(view: SessionView, event: SessionEvent): SessionEvent {
 }
 
 export function closeUnder(view: SessionView, owner: Ref, reason: string): SessionEvent[] {
-  const scratch = copyView(view);
+  const scratch = cowCopyView(view);
   return openUnder(scratch, owner).map((ref) => {
     const fact = closing(scratch, ref, { reason, superseded: false }, false);
     foldReceivedEvent(scratch, { ...fact, meta: { endOfLine: false } });
@@ -100,7 +104,7 @@ export function closeUnder(view: SessionView, owner: Ref, reason: string): Sessi
 }
 
 export function supersede(view: SessionView, which: (ref: Ref) => boolean, reason: string): Commit {
-  const scratch = copyView(view);
+  const scratch = cowCopyView(view);
   const facts: SessionEvent[] = [];
   for (const ref of openUnder(scratch, "session")) {
     if (!isOpen(scratch, ref) || !which(ref)) continue;

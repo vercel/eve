@@ -111,9 +111,19 @@ export function createStepRuntimeAndStore(input: {
   const hasDelegatedCaller =
     ctx?.get(ParentSessionKey) !== undefined || ctx?.get(SessionCallbackKey) !== undefined;
 
+  let cachedView: SessionView | undefined;
+  let cachedProjection: ReturnType<StepProjection["read"]> | undefined;
+  let cachedState: HarnessSession["state"] | undefined;
   const store: SessionStore = {
     session: () => currentSession,
-    view: () => sessionView(live.read(), currentSession.state),
+    view() {
+      const p = live.read();
+      if (cachedView && cachedProjection === p && cachedState === currentSession.state)
+        return cachedView;
+      cachedProjection = p;
+      cachedState = currentSession.state;
+      return (cachedView = sessionView(p, cachedState));
+    },
     position: () => turnPosition(live.read()),
     setSession(next) {
       currentSession = next;

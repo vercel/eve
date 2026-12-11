@@ -45,23 +45,28 @@ function dictionary<T>(source?: Readonly<Record<string, T>>): Record<string, T> 
   return Object.assign(Object.create(null) as Record<string, T>, source);
 }
 
+export const SESSION_VIEW_TABLES: readonly TableName[] = [
+  "calls",
+  "changes",
+  "children",
+  "deliveries",
+  "interactions",
+  "parts",
+  "responses",
+  "runs",
+  "tasks",
+  "turns",
+];
+
 export function emptySessionView(): SessionView {
-  return {
-    calls: dictionary(),
-    changes: dictionary(),
-    children: dictionary(),
+  const view: Partial<MutableView> = {
     data: [],
-    deliveries: dictionary(),
-    interactions: dictionary(),
-    parts: dictionary(),
     position: 0,
-    responses: dictionary(),
-    runs: dictionary(),
     session: { status: "new", turnCount: 0 },
-    tasks: dictionary(),
-    turns: dictionary(),
     usage: { byKind: dictionary(), total: ZERO },
   };
+  for (const name of SESSION_VIEW_TABLES) view[name] = dictionary() as never;
+  return view as SessionView;
 }
 
 export function emptyPreviews(): SessionPreviews {
@@ -119,21 +124,29 @@ export interface ReceivedEvent {
   };
 }
 
+const cowMask = new WeakMap<SessionView, number>();
+
+export function cowCopyView(view: SessionView): SessionView {
+  const copy = { ...view };
+  cowMask.set(copy, 0);
+  return copy;
+}
+
+function ownTable<T extends TableName>(view: MutableView, name: T): MutableView[T] {
+  const mask = cowMask.get(view);
+  const bit = mask === undefined ? 0 : 1 << SESSION_VIEW_TABLES.indexOf(name);
+  if (bit && (mask! & bit) === 0) {
+    view[name] = dictionary(view[name] as Readonly<Record<string, unknown>>) as MutableView[T];
+    cowMask.set(view, mask! | bit);
+  }
+  return view[name];
+}
+
 export function copyView(view: SessionView): SessionView {
-  return {
-    ...view,
-    calls: dictionary(view.calls),
-    changes: dictionary(view.changes),
-    children: dictionary(view.children),
-    data: [...(view.data ?? [])],
-    deliveries: dictionary(view.deliveries),
-    interactions: dictionary(view.interactions),
-    parts: dictionary(view.parts),
-    responses: dictionary(view.responses),
-    runs: dictionary(view.runs),
-    tasks: dictionary(view.tasks),
-    turns: dictionary(view.turns),
-  };
+  const copy = { ...view, data: [...(view.data ?? [])] } as MutableView;
+  for (const name of SESSION_VIEW_TABLES)
+    copy[name] = dictionary(view[name] as Readonly<Record<string, unknown>>) as never;
+  return copy;
 }
 
 export function foldReceivedEvent(
@@ -210,7 +223,7 @@ function foldFact(
       const child = view.children[sessionId];
       if (child === undefined || child.deliveries?.some((sent) => sent.deliveryId === deliveryId))
         return;
-      view.children[sessionId] = {
+      ownTable(view, "children")[sessionId] = {
         ...child,
         deliveries: [...(child.deliveries ?? []), { callId, deliveryId }],
       };
@@ -254,11 +267,12 @@ function foldFact(
       if (!isObject(owner)) return;
       if ("runId" in owner) {
         const run = view.runs[owner.runId];
-        if (run !== undefined) view.runs[run.runId] = { ...run, usage: addUsage(run.usage, usage) };
+        if (run !== undefined)
+          ownTable(view, "runs")[run.runId] = { ...run, usage: addUsage(run.usage, usage) };
       } else if ("callId" in owner) {
         const call = view.calls[owner.callId];
         if (call !== undefined) {
-          view.calls[call.callId] = { ...call, usage: addUsage(call.usage, usage) };
+          ownTable(view, "calls")[call.callId] = { ...call, usage: addUsage(call.usage, usage) };
         }
       }
       return;
@@ -350,16 +364,24 @@ function foldLifecycle(
     case "introduces":
     case "complete":
       if (row !== undefined) return false;
-      rows[id] = { ...introduced, ...data } as (typeof rows)[string];
+      (ownTable(view, rule.table) as typeof rows)[id] = {
+        ...introduced,
+        ...data,
+      } as (typeof rows)[string];
       return true;
     case "updates":
       if (row === undefined || (rule.from !== undefined ? row.status !== rule.from : closed(row)))
         return false;
-      rows[id] = { ...row, ...data };
+      (ownTable(view, rule.table) as typeof rows)[id] = { ...row, ...data };
       return true;
     case "terminal":
       if (row === undefined || closed(row) || typeof data.outcome !== "string") return false;
-      rows[id] = { ...row, ...data, closedAt: at.position, endedAt: at.at };
+      (ownTable(view, rule.table) as typeof rows)[id] = {
+        ...row,
+        ...data,
+        closedAt: at.position,
+        endedAt: at.at,
+      };
       return true;
     default:
       return false;
@@ -375,7 +397,7 @@ function foldSpecifics(
   switch (fact.type) {
     case "delivery.consumed": {
       const row = view.deliveries[fact.data.deliveryId]!;
-      view.deliveries[row.deliveryId] = { ...row, consumedAt: at.position };
+      ownTable(view, "deliveries")[row.deliveryId] = { ...row, consumedAt: at.position };
       return;
     }
     case "turn.started":
@@ -391,8 +413,8 @@ function foldSpecifics(
       const turn = "turnId" in owner ? view.turns[owner.turnId] : undefined;
       if (turn === undefined) return;
       const step = turn.runs ?? 0;
-      view.turns[turn.turnId] = { ...turn, runs: step + 1 };
-      view.runs[runId] = { ...view.runs[runId]!, step };
+      ownTable(view, "turns")[turn.turnId] = { ...turn, runs: step + 1 };
+      ownTable(view, "runs")[runId] = { ...view.runs[runId]!, step };
       return;
     }
     case "model.settled": {
@@ -404,7 +426,7 @@ function foldSpecifics(
       if (turn === undefined || turn.status === "settled") return;
       if (turn.reply?.some((id) => view.parts[id]?.runId === runId)) {
         const { reply: _dropped, ...rest } = turn;
-        view.turns[turn.turnId] = rest;
+        ownTable(view, "turns")[turn.turnId] = rest;
       }
       return;
     }
@@ -423,14 +445,14 @@ function foldSpecifics(
             ? runOwner.turnId
             : undefined;
       if (runId === undefined && turnId !== undefined)
-        view.parts[partId] = { ...view.parts[partId]!, turnId };
+        ownTable(view, "parts")[partId] = { ...view.parts[partId]!, turnId };
       const turn = turnId === undefined ? undefined : view.turns[turnId];
       if (phase === "reply" && turn !== undefined && turn.status !== "settled") {
         const sameStep = (turn.reply ?? []).filter((id) => {
           const part = view.parts[id];
           return part !== undefined && part.runId === runId;
         });
-        view.turns[turn.turnId] = { ...turn, reply: [...sameStep, partId] };
+        ownTable(view, "turns")[turn.turnId] = { ...turn, reply: [...sameStep, partId] };
       }
       return;
     }
@@ -438,7 +460,7 @@ function foldSpecifics(
       const callId = fact.data.startedBy.callId;
       const call = view.calls[callId];
       if (call !== undefined && call.status === "running" && call.taskId === undefined) {
-        view.calls[callId] = { ...call, taskId: fact.data.taskId };
+        ownTable(view, "calls")[callId] = { ...call, taskId: fact.data.taskId };
       }
       return;
     }
@@ -559,31 +581,34 @@ function prune(view: MutableView, keep: FoldOptions["keep"]): void {
           : turnOf(view, { family, id });
     return turnId !== undefined && turns.has(turnId);
   };
-  const dropWhere = <TRow>(
-    family: Family,
-    rows: Record<string, TRow>,
-    closed: (row: TRow) => boolean,
-  ) => {
+  const dropWhere = (family: Family, closed: (row: { readonly status?: unknown }) => boolean) => {
+    const tableName = tableOf(family);
+    const rows = view[tableName] as Record<string, { readonly status?: unknown }>;
     for (const id in rows) {
-      if (closed(rows[id]!) && !retained(family, id)) delete rows[id];
+      if (closed(rows[id]!) && !retained(family, id)) delete ownTable(view, tableName)[id];
     }
   };
   const isSettled = (row: { readonly status?: unknown }) => row.status === "settled";
-  dropWhere("delivery", view.deliveries, isSettled);
-  dropWhere("turn", view.turns, isSettled);
-  dropWhere("run", view.runs, isSettled);
-  dropWhere("part", view.parts, () => true);
-  dropWhere("call", view.calls, isSettled);
-  dropWhere("task", view.tasks, (row) => row.status === "ended");
-  dropWhere("interaction", view.interactions, isSettled);
-  dropWhere("response", view.responses, isSettled);
-  dropWhere("change", view.changes, isSettled);
+  for (const family of [
+    "delivery",
+    "turn",
+    "run",
+    "call",
+    "interaction",
+    "response",
+    "change",
+  ] as const) {
+    dropWhere(family, isSettled);
+  }
+  dropWhere("part", () => true);
+  dropWhere("task", (row) => row.status === "ended");
   for (const id in view.children) {
     const row = view.children[id]!;
     const owner =
       "callId" in row.owner ? view.calls[row.owner.callId] : view.tasks[row.owner.taskId];
-    if (owner === undefined) delete view.children[id];
-    else if (row.deliveries !== undefined) view.children[id] = { ...row, deliveries: undefined };
+    if (owner === undefined) delete ownTable(view, "children")[id];
+    else if (row.deliveries !== undefined)
+      ownTable(view, "children")[id] = { ...row, deliveries: undefined };
   }
   for (const id in view.calls) {
     const row = view.calls[id]!;
@@ -656,7 +681,7 @@ function withholdLarge(view: MutableView, row: SessionView["calls"][string]): vo
     next.outputRef = { size: outputSize, mediaType: "application/json" };
   }
   checkedSmallCalls.add(next);
-  view.calls[row.callId] = next;
+  ownTable(view, "calls")[row.callId] = next;
 }
 
 function addUsage(a: Usage | undefined, b: Usage): Usage {

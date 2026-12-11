@@ -16,6 +16,7 @@ import { deriveSessionTitle } from "#execution/eve-workflow-attributes.js";
 import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
+import type { ContextKey } from "#context/key.js";
 import { startSessionPrewarmers } from "#execution/session/step-scope/prewarm.js";
 import { readSessionSchedule, turnCapabilities } from "#context/session-schedule.js";
 import { runStep, withContextScope } from "#execution/session/step-scope/run-step.js";
@@ -38,6 +39,7 @@ import {
   SessionTitleKey,
   ParentSessionKey,
   SandboxKey,
+  SandboxTerminalCleanupKey,
   SessionPredecessorKey,
   SessionKey,
   CapabilitiesKey,
@@ -392,6 +394,34 @@ async function runSessionStepBody(
     input.abortSignal === undefined
       ? hookCancellation.signal
       : AbortSignal.any([input.abortSignal, hookCancellation.signal]);
+  let admissionChangedSession = false;
+  let admissionScope:
+    | {
+        readonly providers: Map<ContextKey<any>, unknown>;
+        readonly registry: Awaited<ReturnType<typeof connectionProvider.create>>;
+        readonly sandbox: Awaited<ReturnType<typeof sandboxProvider.create>>;
+      }
+    | undefined;
+  const releaseAdmissionScope = async (): Promise<void> => {
+    const held = admissionScope;
+    if (held === undefined) return;
+    admissionScope = undefined;
+    try {
+      await held.registry?.value.dispose();
+    } finally {
+      if (held.sandbox !== undefined) {
+        const sandboxState = await held.sandbox.value.captureState();
+        const previousState = initialSession.sandboxState ?? null;
+        if (
+          sandboxState !== previousState &&
+          JSON.stringify(sandboxState) !== JSON.stringify(previousState)
+        ) {
+          admissionChangedSession = true;
+          initialSession = { ...initialSession, sandboxState };
+        }
+      }
+    }
+  };
   try {
     const effectiveNode = { ...bundle.graph.root, turnAgent: bundle.turnAgent };
     const sessionUsageLimit = agent.settings.limits?.sessionUsage;
@@ -529,7 +559,6 @@ async function runSessionStepBody(
       setChannelContext(ctx, updatedAdapter);
     }
 
-    let admissionChangedSession = false;
     const admissionFacts = (runtime: ReturnType<typeof buildRuntimeIdentity>): Commit => {
       if (admission === undefined || admitDeliveries(admission.deliveries).length === 0)
         return admitDeliveries([]);
@@ -547,7 +576,10 @@ async function runSessionStepBody(
             },
       });
     };
-    const publishAdmission = async (runtime: ReturnType<typeof buildRuntimeIdentity>) => {
+    const publishAdmission = async (
+      runtime: ReturnType<typeof buildRuntimeIdentity>,
+      keepForStep = false,
+    ) => {
       const facts = admissionFacts(runtime);
       if (facts.length === 0) return;
       const created = sessionProvider.create(ctx, initialSession);
@@ -557,17 +589,34 @@ async function runSessionStepBody(
       const sandbox = await sandboxProvider.create(ctx, initialSession);
       if (sandbox !== undefined) ctx.setVirtualContext(SandboxKey, sandbox.value);
       const publish = instrumentation?.createHandleEvent({ handleEvent }) ?? handleEvent;
+      let publishedOk = false;
       try {
         await contextStorage.run(ctx, () => publish(facts));
+        publishedOk = true;
       } finally {
-        await publisher.drain().finally(() => registry?.value.dispose());
-        if (sandbox !== undefined) {
-          const sandboxState = await sandbox.value.captureState();
-          if (
-            JSON.stringify(sandboxState) !== JSON.stringify(initialSession.sandboxState ?? null)
-          ) {
-            admissionChangedSession = true;
-            initialSession = { ...initialSession, sandboxState };
+        await publisher.drain();
+        if (keepForStep && publishedOk) {
+          const providers = new Map<ContextKey<any>, unknown>([
+            [ConnectionRegistryKey, registry?.value],
+            [SandboxKey, sandbox?.value],
+            [SandboxTerminalCleanupKey, ctx.get(SandboxTerminalCleanupKey)],
+          ]);
+          admissionScope = { providers, registry, sandbox };
+        } else {
+          try {
+            await registry?.value.dispose();
+          } finally {
+            if (sandbox !== undefined) {
+              const sandboxState = await sandbox.value.captureState();
+              const previousState = initialSession.sandboxState ?? null;
+              if (
+                sandboxState !== previousState &&
+                JSON.stringify(sandboxState) !== JSON.stringify(previousState)
+              ) {
+                admissionChangedSession = true;
+                initialSession = { ...initialSession, sandboxState };
+              }
+            }
           }
         }
       }
@@ -691,7 +740,7 @@ async function runSessionStepBody(
     await prepareDefinitions(initialSession);
 
     try {
-      await publishAdmission(runtimeIdentity);
+      await publishAdmission(runtimeIdentity, true);
     } catch (error) {
       if (!isTurnCancellation(error)) {
         await instrumentation?.flush();
@@ -765,6 +814,8 @@ async function runSessionStepBody(
         initialSession,
         maxSteps: modelCallsPerStep,
         runStep: async ({ firstCall, lastCall, session, stepInput }) => {
+          const reuse = firstCall ? admissionScope?.providers : undefined;
+          if (firstCall && admissionScope !== undefined) admissionScope = undefined;
           const result = await runStep(
             ctx,
             session,
@@ -815,7 +866,7 @@ async function runSessionStepBody(
               await publisher.finish({ announce: stoppedForPerson(harnessResult) });
               return harnessResult;
             },
-            { drain: publisher.drain },
+            { drain: publisher.drain, reuse },
           );
           if (result.outcome.kind !== "settled") throwIfTurnAborted(abortSignal);
           const saved = { ...result, session: saveSessionProjection(result.session, ctx) };
@@ -826,6 +877,7 @@ async function runSessionStepBody(
       });
       stepResult = slice;
     } catch (error) {
+      await releaseAdmissionScope();
       void writePendingUsage(pendingAttributes, host);
       if (!isTurnCancellation(error) && !abortSignal.aborted) {
         await instrumentation?.flush();
@@ -863,7 +915,11 @@ async function runSessionStepBody(
     if (durableResult.action === "done") await publisher.writer.close();
     return compacted ? { ...durableResult, compacted: true } : durableResult;
   } finally {
-    await publisher.release();
+    try {
+      await releaseAdmissionScope();
+    } finally {
+      await publisher.release();
+    }
   }
 }
 

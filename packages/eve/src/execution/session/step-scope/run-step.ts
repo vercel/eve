@@ -1,5 +1,6 @@
 import type { HarnessSession, HarnessSessionBase, StepResult } from "#harness/types.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
+import type { ContextKey } from "#context/key.js";
 import type { FrameworkContextProvider } from "#execution/session/step-scope/provider.js";
 import { connectionProvider } from "#execution/session/step-scope/providers/connection.js";
 import { sandboxProvider } from "#execution/session/step-scope/providers/sandbox.js";
@@ -18,6 +19,7 @@ interface ContextScopeResult<T, S extends HarnessSessionBase> {
 
 interface ContextScopeOptions {
   readonly drain?: () => Promise<void>;
+  readonly reuse?: ReadonlyMap<ContextKey<any>, unknown>;
 }
 
 export async function withContextScope<T, S extends HarnessSessionBase>(
@@ -27,15 +29,31 @@ export async function withContextScope<T, S extends HarnessSessionBase>(
   options: ContextScopeOptions = {},
 ): Promise<ContextScopeResult<T, S>> {
   const createdProviders: FrameworkContextProvider<any>[] = [];
+  const reuse = options.reuse;
 
   ctx.clearVirtualContext();
 
   try {
     for (const provider of frameworkProviders) {
+      if (reuse !== undefined && reuse.has(provider.key)) {
+        const reused = reuse.get(provider.key);
+        if (reused !== undefined) {
+          ctx.setVirtualContext(provider.key, reused);
+          createdProviders.push(provider);
+        }
+        continue;
+      }
       const result = await provider.create(ctx, session);
       if (result !== undefined) {
         ctx.setVirtualContext(provider.key, result.value);
         createdProviders.push(provider);
+      }
+    }
+    if (reuse !== undefined) {
+      for (const [key, value] of reuse) {
+        if (value !== undefined && ctx.get(key) === undefined) {
+          ctx.setVirtualContext(key, value);
+        }
       }
     }
 

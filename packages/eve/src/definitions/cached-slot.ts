@@ -18,10 +18,12 @@ import { REACTIONS_STATE_KEY, type Continuation, type SessionEndRequest } from "
 import { sessionFrameOf } from "./frame.js";
 import {
   chooseModel,
+  ChosenModelKey,
   DefinitionFailedError,
   effectiveModelId,
   forgetHarnessLive,
   harnessStepDraft,
+  hasMissingLiveModel,
   invalidateHarnessCaches,
   recordBlockingFailure,
   sessionHarness,
@@ -493,17 +495,46 @@ export async function restoreStack(
   if ((invalidated || cold) && sessionId !== undefined) forgetSessionLive(sessionId);
   dropRemovedSlots(ctx, stack);
   if (input.restoreLive === false) return;
+  const slots = readDefinitionsState(ctx).slots;
+  let missingLiveSlot = false;
+  for (const id in slots) {
+    const slot = slots[id]!;
+    if (slot.live === true && readLive(ctx, id, slot) === undefined) {
+      missingLiveSlot = true;
+      break;
+    }
+  }
+  const hasPublicToolsOrInstructions = stack.layers.some(
+    ({ definition }) =>
+      definition !== undefined &&
+      (typeof definition.tools === "function" || typeof definition.instructions === "function"),
+  );
+  const needsModel =
+    missingLiveSlot ||
+    hasMissingLiveModel(ctx) ||
+    (ctx.get(ChosenModelKey) === undefined &&
+      stack.layers.some((layer) => layer.resolveModel !== undefined));
+  if (!needsModel && !hasPublicToolsOrInstructions) return;
   const where: StepWhere = { history: input.conversation, signal: input.abortSignal };
-  await chooseModel(stack, ctx, { container: ctx, mode: "read", where });
-  const draft = harnessStepDraft(stack, { container: ctx, mode: "read", where });
-  await draft.tools();
-  await draft.system();
+  if (needsModel) await chooseModel(stack, ctx, { container: ctx, mode: "read", where });
+  if (missingLiveSlot || hasPublicToolsOrInstructions) {
+    const draft = harnessStepDraft(stack, { container: ctx, mode: "read", where });
+    await draft.tools();
+    await draft.system();
+  }
 }
 
 export async function installStack(ctx: ContextContainer): Promise<void> {
   const stack = await sessionHarness(ctx);
-  for (const install of new Set([...stack.layers].reverse().map((l) => l.install)))
-    await install?.(ctx);
+  let seen: Set<NonNullable<HarnessLayer["install"]>> | undefined;
+  for (let i = stack.layers.length - 1; i >= 0; i -= 1) {
+    const install = stack.layers[i]!.install;
+    if (install === undefined) continue;
+    seen ??= new Set();
+    if (seen.has(install)) continue;
+    seen.add(install);
+    await install(ctx);
+  }
 }
 
 function announceHeldInstructions(

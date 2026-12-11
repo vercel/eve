@@ -24,20 +24,24 @@ interface StoredRequests {
   readonly relays?: unknown;
 }
 
-function readRequests(state: SessionStateMap | undefined): StoredRequests {
-  const requests = state?.[REQUESTS_KEY];
-  return isObject(requests) ? requests : {};
-}
-
 function record<T>(value: unknown): Readonly<Record<string, T>> {
   return isObject(value) && !Array.isArray(value) ? (value as Record<string, T>) : {};
 }
 
+const EMPTY_HITL_STATE: HitlState = {
+  relays: new Map<string, Relay>(),
+  responderContext: {},
+  responders: {},
+  signIns: [],
+};
+
 export function readHitlState(state: SessionStateMap | undefined): HitlState {
-  const raw = readRequests(state);
+  const requests = state?.[REQUESTS_KEY];
+  if (!isObject(requests)) return EMPTY_HITL_STATE;
+  const raw = requests as StoredRequests;
   let relays: ReadonlyMap<string, Relay> | undefined;
   return {
-    signIns: Array.isArray(raw.signIns) ? raw.signIns : [],
+    signIns: Array.isArray(raw.signIns) ? raw.signIns : EMPTY_HITL_STATE.signIns,
     responders: record<PendingResponder>(raw.responders),
     responderContext: record<readonly string[]>(raw.responderContext),
     get relays() {
@@ -84,7 +88,7 @@ export function writeHitlState<T extends { readonly state?: SessionStateMap }>(
     (!isObject(stored) || Array.isArray(stored))
   )
     return session;
-  const raw = readRequests(session.state);
+  const raw: StoredRequests = isObject(stored) ? stored : {};
   const current = readHitlState(session.state);
   const next: Record<string, unknown> = { ...raw };
   const put = (

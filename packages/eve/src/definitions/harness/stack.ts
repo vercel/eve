@@ -249,6 +249,14 @@ const StackShapeKey = new ContextKey<{ readonly shape: string; readonly revision
 const stackShapes = new WeakMap<HarnessStack, string>();
 const liveModels = new Map<string, Map<string, ModelChoice>>();
 
+export function hasMissingLiveModel(ctx: ContextReader): boolean {
+  const sessionId = ctx.get(SessionIdKey);
+  const cache = sessionId === undefined ? undefined : ctx.get(ModelCacheKey);
+  if (cache === undefined) return false;
+  const entries = liveModels.get(sessionId!);
+  return Object.entries(cache).some(([id, e]) => e.live === true && !entries?.has(id));
+}
+
 export function invalidateHarnessCaches(
   ctx: ContextContainer,
   stack: HarnessStack,
@@ -472,7 +480,8 @@ export async function runHarnessObservers(
   if (events.length === 0) return;
   const stack = await sessionHarness(ctx);
   let observerContext: Omit<HarnessContext, "harness"> | undefined;
-  for (const layer of stack.layers.toReversed()) {
+  for (let i = stack.layers.length - 1; i >= 0; i -= 1) {
+    const layer = stack.layers[i]!;
     const handlers = layer.definition?.on as Readonly<Record<string, unknown>> | undefined;
     if (handlers === undefined) continue;
     for (const event of events) {
@@ -506,6 +515,14 @@ export type StageName = keyof Omit<
 export const hasStage = (stack: HarnessStack, stage: StageName): boolean =>
   stack.layers.some((layer) => typeof layer.definition?.[stage] === "function");
 
+function tryResolve<T>(fn: () => T | Promise<T>): Promise<T> {
+  try {
+    return Promise.resolve(fn());
+  } catch (error) {
+    return Promise.reject(error);
+  }
+}
+
 function onion<TLayer, TState, TResult>(
   layers: readonly TLayer[],
   invoke: (
@@ -521,7 +538,7 @@ function onion<TLayer, TState, TResult>(
   const runAt = (i: number, s: TState): Promise<TResult> => {
     const hit = cache?.get(i);
     if (hit !== undefined) return hit;
-    const p = Promise.resolve().then(() =>
+    const p = tryResolve(() =>
       i >= layers.length
         ? bottom(s)
         : invoke(layers[i]!, s, (ov) => runAt(i + 1, ov === undefined ? s : ov), i),
@@ -543,7 +560,10 @@ export const runOnion = <TLayer, TState, TResult>(
   ) => TResult | Promise<TResult>,
   bottom: (state: TState) => TResult | Promise<TResult>,
   memoize = true,
-): Promise<TResult> => onion(layers, invoke, bottom, memoize)(0, initial);
+): Promise<TResult> =>
+  layers.length === 0
+    ? tryResolve(() => bottom(initial))
+    : onion(layers, invoke, bottom, memoize)(0, initial);
 
 export const runIntakeStage = (
   stack: HarnessStack,

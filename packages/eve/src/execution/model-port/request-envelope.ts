@@ -12,10 +12,10 @@ export async function estimateRequestEnvelope(input: {
   readonly messages: readonly ModelMessage[];
   readonly tools: ToolSet;
 }): Promise<number> {
-  let toolsBytes = 2;
+  const entries = Object.entries(input.tools);
+  let toolsBytes = 2 + Math.max(0, entries.length - 1);
   let toolsMedia = 0;
-  let count = 0;
-  for (const [name, tool] of Object.entries(input.tools)) {
+  for (const [name, tool] of entries) {
     const schema = typeof tool.inputSchema === "function" ? tool.inputSchema() : tool.inputSchema;
     const inputSchema =
       schema === undefined
@@ -23,22 +23,19 @@ export async function estimateRequestEnvelope(input: {
         : "jsonSchema" in schema
           ? await schema.jsonSchema
           : serializeInputSchema(schema as ToolSchemaSource);
-    const id = tool.type === "provider" ? tool.id : undefined;
-    const args = tool.type === "provider" ? tool.args : undefined;
-    const key = inputSchema !== null && typeof inputSchema === "object" ? inputSchema : undefined;
+    const isProvider = tool.type === "provider";
+    const id = isProvider ? tool.id : undefined;
+    const args = isProvider ? tool.args : undefined;
+    const key = inputSchema && typeof inputSchema === "object" ? inputSchema : undefined;
     const hit = key && toolCache.get(key);
-    let m: Measurement;
-    if (hit && hit[0] === name && hit[1] === tool.description && hit[2] === id && hit[3] === args) {
-      m = hit[4];
-    } else {
-      m = measureValueTokens({ args, description: tool.description, id, inputSchema, name });
-      if (key) toolCache.set(key, [name, tool.description, id, args, m]);
-    }
+    const m =
+      hit && hit[0] === name && hit[1] === tool.description && hit[2] === id && hit[3] === args
+        ? hit[4]
+        : measureValueTokens({ args, description: tool.description, id, inputSchema, name });
+    if (key && m !== hit?.[4]) toolCache.set(key, [name, tool.description, id, args, m]);
     toolsBytes += m.bytes || 4;
     toolsMedia += m.mediaTokens;
-    count += 1;
   }
-  if (count > 1) toolsBytes += count - 1;
   const messagesM = measureValueTokens(input.messages);
   const historyM =
     input.messages === input.history ||

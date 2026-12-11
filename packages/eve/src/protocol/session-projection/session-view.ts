@@ -1,5 +1,5 @@
 import type { SessionView as Tables, SessionPreviews } from "./tables.js";
-import { emptyPreviews } from "./fold.js";
+import { emptyPreviews, SESSION_VIEW_TABLES } from "./fold.js";
 import type { ReceivedEvent } from "./fold.js";
 
 declare const sessionViewBrand: unique symbol;
@@ -61,24 +61,17 @@ export function snapshotOf(
   pending: readonly ReceivedEvent[] = EMPTY_LIST,
 ): SessionView {
   const snapshot = Object.freeze({}) as SessionView;
+  const tables: Partial<{ -readonly [K in keyof Tables]: Tables[K] }> = {
+    data: view.data?.length ? immutable(view.data) : EMPTY_LIST,
+    position: view.position,
+    selection: immutable(view.selection),
+    session: immutable(view.session),
+    usage: immutable(view.usage),
+  };
+  for (const name of SESSION_VIEW_TABLES)
+    tables[name] = table(view[name] as Readonly<Record<string, object>>) as never;
   snapshots.set(snapshot, {
-    tables: Object.freeze({
-      position: view.position,
-      session: immutable(view.session),
-      calls: table(view.calls),
-      changes: table(view.changes),
-      children: table(view.children),
-      data: view.data?.length ? immutable(view.data) : EMPTY_LIST,
-      deliveries: table(view.deliveries),
-      interactions: table(view.interactions),
-      parts: table(view.parts),
-      responses: table(view.responses),
-      runs: table(view.runs),
-      tasks: table(view.tasks),
-      turns: table(view.turns),
-      usage: immutable(view.usage),
-      selection: immutable(view.selection),
-    }),
+    tables: Object.freeze(tables as Tables),
     previews: Object.freeze({ calls: table(previews.calls), parts: table(previews.parts) }),
     pending: pending.length ? immutable(pending) : EMPTY_LIST,
   });

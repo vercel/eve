@@ -77,9 +77,15 @@ export function createRuntimeModelResolver(
   return (modelReference) => resolveRuntimeModelReference(modelReference, scope);
 }
 
+const nodeHarnessToolsCache = new WeakMap<object, WeakMap<object, HarnessToolMap>>();
+
 export function createNodeHarnessTools(input: {
   readonly node: ResolvedRuntimeAgentNode;
 }): HarnessToolMap {
+  let byRegistry = nodeHarnessToolsCache.get(input.node.turnAgent);
+  const cached = byRegistry?.get(input.node.toolRegistry);
+  if (cached !== undefined) return cached;
+
   const tools = new Map<string, HarnessToolDefinition>();
 
   for (const tool of input.node.turnAgent.tools) {
@@ -91,6 +97,14 @@ export function createNodeHarnessTools(input: {
     if (definition !== null) {
       tools.set(tool.name, definition);
     }
+  }
+
+  if (tools.size === input.node.turnAgent.tools.length) {
+    if (byRegistry === undefined) {
+      byRegistry = new WeakMap();
+      nodeHarnessToolsCache.set(input.node.turnAgent, byRegistry);
+    }
+    byRegistry.set(input.node.toolRegistry, tools);
   }
 
   return tools;
