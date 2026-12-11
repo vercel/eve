@@ -49,13 +49,18 @@ export function rankFindings(
     );
     const corrected = new Set(feedback.map(turnKey));
     const principals = new Set(feedback.map((o) => o.principal));
-    const finding = (metric: Finding["metric"], count: number, summary: string): Finding => ({
+    const finding = (
+      metric: Finding["metric"],
+      count: number,
+      summary: string,
+      principalCount = principals.size,
+    ): Finding => ({
       id: digest([target, metric]).slice(0, 24),
       target,
       metric,
       count,
       samples: calls.length,
-      principals: principals.size,
+      principals: principalCount,
       summary,
     });
     if (corrected.size >= 3 && principals.size >= 2)
@@ -66,8 +71,9 @@ export function rankFindings(
           `${corrected.size}/${turns.size} distinct turns corrected or reported failed across ${principals.size} principals`,
         ),
       );
-    const failures = calls.filter(isFailure).length;
-    const degraded = calls.filter((o) => o.degraded === true && o.outcome !== "failed").length;
+    const failed = calls.filter(isFailure);
+    const failures = failed.length;
+    const degraded = failed.filter((o) => o.outcome !== "failed").length;
     if (failures >= 2)
       findings.push(
         finding(
@@ -76,6 +82,7 @@ export function rankFindings(
           degraded
             ? `${failures}/${calls.length} observed executions failed (${failures - degraded} threw, ${degraded} returned a failure result)`
             : `${failures}/${calls.length} observed executions failed`,
+          new Set(failed.map((o) => o.principal)).size,
         ),
       );
 
@@ -184,6 +191,11 @@ function callsFor(observations: readonly Observation[], target: string): Observa
   return observations.filter((o) => isCall(o) && o.target === target);
 }
 
+export function withObservedPrincipals(finding: Finding, evidence: FindingEvidence): Finding {
+  const principals = finding.metric === "failure" ? evidence.failedPrincipals : evidence.principals;
+  return finding.principals === 0 && principals > 0 ? { ...finding, principals } : finding;
+}
+
 export function describeFinding(
   evidence: Evidence,
   finding: Finding,
@@ -228,9 +240,13 @@ export function describeFinding(
   }
   let recoveredInTurn = 0,
     retriedSameInput = 0;
+  const recovered = new Set<Observation>();
   for (const o of failed) {
     const later = calls.filter((c) => c.at >= o.at && c !== o && turnKey(c) === turnKey(o));
-    if (later.some((c) => c.outcome === "completed" && c.degraded !== true)) recoveredInTurn++;
+    if (later.some((c) => c.outcome === "completed" && c.degraded !== true)) {
+      recoveredInTurn++;
+      recovered.add(o);
+    }
     if (o.fingerprint && later.some((c) => c.fingerprint === o.fingerprint)) retriedSameInput++;
   }
   const revisions = new Map<string, { calls: number; failures: number }>();
@@ -263,6 +279,28 @@ export function describeFinding(
     ? callsFor(withoutRoots(baseline.observations, excludedRoots), finding.target)
     : [];
   const delegatedCalls = calls.filter((o) => o.delegated);
+  const signatureOf = (o: Observation) =>
+    typeof o.attributes?.failure === "string" ? o.attributes.failure : undefined;
+  const priorSignatures = new Map<string, number>();
+  for (const o of prior.filter(isFailure)) {
+    const signature = signatureOf(o);
+    if (signature) priorSignatures.set(signature, (priorSignatures.get(signature) ?? 0) + 1);
+  }
+  const bySignature = new Map<string, Observation[]>();
+  for (const o of failed) {
+    const signature = signatureOf(o);
+    if (signature) bySignature.set(signature, [...(bySignature.get(signature) ?? []), o]);
+  }
+  const signatures = top(bySignature, MAX_ATTRIBUTE_VALUES, (group) => group.length).map(
+    ([signature, group]) => ({
+      signature,
+      failures: group.length,
+      sessions: new Set(group.map((o) => o.session)).size,
+      principals: new Set(group.map((o) => o.principal)).size,
+      unrecovered: group.filter((o) => !recovered.has(o)).length,
+      ...(baseline && prior.length && { baselineFailures: priorSignatures.get(signature) ?? 0 }),
+    }),
+  );
   return {
     target: finding.target,
     metric: finding.metric,
@@ -272,6 +310,7 @@ export function describeFinding(
     sessions: new Set(calls.map((o) => o.session)).size,
     turns: turns.size,
     principals: new Set(calls.map((o) => o.principal)).size,
+    failedPrincipals: new Set(failed.map((o) => o.principal)).size,
     delegated: { calls: delegatedCalls.length, failures: delegatedCalls.filter(isFailure).length },
     outcomes,
     errors: top(errors, 10, (v) => v).map(([key, count]) => ({ key, count })),
@@ -306,6 +345,7 @@ export function describeFinding(
           failures: prior.filter(isFailure).length,
         },
       }),
+    signatures,
     telemetryGaps: telemetryGaps(evidence.observations),
   };
 }
