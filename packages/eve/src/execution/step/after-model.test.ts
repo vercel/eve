@@ -117,6 +117,7 @@ describe("handleStepResult missing outputSchema retries", () => {
     enterSessionProjection(ctx, initial.state);
     const runtime: StepRuntime = {
       config: {
+        ctx,
         resolveModel: async () => {
           throw new Error("unused");
         },

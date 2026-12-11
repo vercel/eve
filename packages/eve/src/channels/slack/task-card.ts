@@ -11,8 +11,6 @@ import type { CallRow, InteractionRow, SessionView } from "#protocol/session-pro
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import { firstSentence, normalizePresentationText } from "#shared/presentation-text.js";
-import { contextStorage } from "#context/container.js";
-import { ScheduleIdKey } from "#context/keys.js";
 import { createLogger, logError } from "#context/logging.js";
 import type { SlackHandle } from "#channels/slack/api.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
@@ -316,12 +314,13 @@ export function withTaskCards(
         await committed?.(line, ctx);
       } finally {
         const { channel, view } = ctx;
+        const scheduled = ctx.session.schedule !== undefined;
         const turnIds = new Set([
           ...line.facts.flatMap((fact) => fact.scope?.turnId ?? []),
           ...Object.keys(channel.state.taskCards ?? {}),
         ]);
         for (const turnId of turnIds)
-          await writeTaskCards(channel, sessionTables(view), turnId, taskCard);
+          await writeTaskCards(channel, sessionTables(view), turnId, taskCard, scheduled);
       }
     },
   };
@@ -332,6 +331,7 @@ async function writeTaskCards(
   view: SessionView,
   turnId: string,
   taskCard: (card: TaskCard) => SlackCardMessage | null,
+  scheduled: boolean,
 ): Promise<void> {
   if (view.turns[turnId] === undefined) return;
   const audience = normalizeChannelAudience(channel.state.audience);
@@ -342,7 +342,7 @@ async function writeTaskCards(
     if (card.since > (channel.state.taskCards?.[turnId]?.since ?? 0)) {
       rememberCard(channel.state, turnId, { since: card.since });
     }
-    await writeChangedCard(channel, turnId, card, taskCard);
+    await writeChangedCard(channel, turnId, card, taskCard, scheduled);
   }
   if (cards.at(-1)?.state === "finished") forgetTurn(channel.state, turnId);
 }
@@ -352,10 +352,10 @@ async function writeChangedCard(
   turnId: string,
   view: TaskCard,
   taskCard: (card: TaskCard) => SlackCardMessage | null,
+  scheduled: boolean,
 ): Promise<void> {
   const { channelId, codeChannel } = channel.state;
   const threadTs = (codeChannel ? channel.state.replyThreadTs : channel.state.threadTs) ?? "";
-  const scheduled = contextStorage.getStore()?.get(ScheduleIdKey) !== undefined;
   if (!channelId || !(threadTs || codeChannel) || scheduled) return;
   const card = renderCard(taskCard, view);
   if (card === null) return;

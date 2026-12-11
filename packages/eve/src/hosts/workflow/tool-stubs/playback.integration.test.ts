@@ -7,7 +7,8 @@ import { toolStubPlayback } from "#execution/tool-stub-host.js";
 import { workflowToolStubs } from "#hosts/workflow/host/tool-stubs.js";
 import { appendTaskContext } from "#execution/tasks/model-step.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
-import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
+import { toolCallContext } from "#testing/tool-output-context.js";
+import { toolOutputContext } from "#testing/tool-output-context.js";
 import {
   createTask,
   readTaskTable,
@@ -159,14 +160,14 @@ describe("durable tool stub playback", () => {
             };
             if (!recover) {
               await expect(
-                toolCallModelOutput(withToolStub(definition), "raw", "lookup"),
+                toolCallModelOutput(toolCallContext(), withToolStub(definition), "raw", "lookup"),
               ).rejects.toBe(outputError);
               return;
             }
             const delivered = await appendTaskContext({
               session,
               messages: [],
-              outputContext: toolModelOutputContext,
+              outputContext: toolOutputContext,
               tools: new Map([["lookup", definition]]),
             });
             expect(JSON.stringify(delivered.messages)).toContain("raw");

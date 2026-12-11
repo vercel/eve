@@ -52,15 +52,11 @@ export function ensureSessionProjection(
   if (!liveProjections.has(ctx)) enterSessionProjection(ctx, state);
 }
 
-export function liveProjection(
-  ctx: ContextReader | undefined = contextStorage.getStore(),
-): SessionProjection | undefined {
+export function liveProjection(ctx: ContextReader | undefined): SessionProjection | undefined {
   return ctx === undefined ? undefined : liveProjections.get(ctx)?.projection;
 }
 
-export function currentProjection(
-  ctx: ContextReader | undefined = contextStorage.getStore(),
-): SessionProjection {
+export function currentProjection(ctx: ContextReader | undefined): SessionProjection {
   const live = ctx === undefined ? undefined : liveProjections.get(ctx);
   if (live === undefined) throw new Error("Session lifecycle requires an initialized projection.");
   return live.projection;

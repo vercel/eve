@@ -247,6 +247,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       capabilities: input.capabilities,
       checkpoint: runCheckpoint,
       continuations: input.continuations,
+      ctx,
+      eagerToolExecution: input.agent.settings.eagerToolExecution === true,
       externalUsage: input.externalUsage,
       handleEvent: publish,
       hostPorts,
@@ -623,7 +625,6 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           await endNow(slice.session, { hook: endRequest.hook }, slice.stepsRun);
         }
       };
-
       let idleWakeAt: number | undefined;
       try {
         await runBody();

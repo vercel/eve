@@ -1,6 +1,6 @@
 import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
-import { loadContext } from "#context/container.js";
+import { type AlsContext, loadContext } from "#context/container.js";
 import { normalizeScheduleCollectionDefinition } from "#internal/authored-definition/schedule-collection.js";
 import { readScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
 import {
@@ -45,6 +45,7 @@ export async function schedules<TPayload, TPrepared = TPayload>(
 
 export async function bindScheduleCollection<TPayload, TPrepared = TPayload>(
   collection: DefinedDynamicSchedules<TPayload, StandardSchemaV1<unknown, TPayload>, TPrepared>,
+  ctx: AlsContext = loadContext(),
 ): Promise<ScheduleCollectionClient<TPayload, TPrepared>> {
   const identity = readScheduleCollectionSource(collection);
   if (identity === undefined)
@@ -55,23 +56,23 @@ export async function bindScheduleCollection<TPayload, TPrepared = TPayload>(
     collection,
     `Invalid dynamic schedules definition ${identity.logicalPath}.`,
   ) as DefinedDynamicSchedules<TPayload, StandardSchemaV1<unknown, TPayload>, TPrepared>;
-  const context = loadContext();
-  const steeredBy = context.get(SteeredByKey);
+  const steeredBy = ctx.get(SteeredByKey);
   return createScheduleCollectionClient(definition, {
     abortSignal: new AbortController().signal,
+    ctx,
     session: {
-      id: context.get(SessionIdKey) ?? "",
-      schedule: readSessionSchedule(context),
+      id: ctx.get(SessionIdKey) ?? "",
+      schedule: readSessionSchedule(ctx),
       auth: {
-        current: context.get(AuthKey) ?? null,
-        initiator: context.get(InitiatorAuthKey) ?? null,
+        current: ctx.get(AuthKey) ?? null,
+        initiator: ctx.get(InitiatorAuthKey) ?? null,
         ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
       },
     },
     channel: {
-      kind: normalizeInstrumentationChannelKind(context.get(ChannelInstrumentationKey)?.kind),
-      continuationToken: context.get(ContinuationTokenKey),
-      metadata: context.get(ChannelInstrumentationKey)?.metadata ?? {},
+      kind: normalizeInstrumentationChannelKind(ctx.get(ChannelInstrumentationKey)?.kind),
+      continuationToken: ctx.get(ContinuationTokenKey),
+      metadata: ctx.get(ChannelInstrumentationKey)?.metadata ?? {},
     },
     application: identity.application,
     collection: identity.collection,

@@ -118,6 +118,8 @@ export function createBashTool(
         const { executeBashOnSandbox } = await import("#sandbox/runtime/bash.js");
         return await executeBashOnSandbox(await ctx.getSandbox(), bashInput, {
           abortSignal: ctx.abortSignal,
+          allowTaskPromotion:
+            (ctx as { readonly allowTaskPromotion?: boolean }).allowTaskPromotion === true,
           onTimeout,
           yieldSeconds,
         });
