@@ -9,7 +9,7 @@ import { templateImages } from "./template-images";
 const repositoryRoot = path.join(import.meta.dirname, "../../../..");
 
 describe("build pages", () => {
-  it("generates one support agent page per channel and per combination", () => {
+  it("generates one support agent page per channel", () => {
     expect(buildPages.map(({ slug, title }) => ({ slug, title }))).toEqual([
       {
         slug: "support-agent-imessage",
@@ -24,51 +24,28 @@ describe("build pages", () => {
         slug: "support-agent-telegram",
         title: "Build an AI support agent for Telegram with eve",
       },
-      {
-        slug: "support-agent-email-and-imessage",
-        title: "Build an AI support agent for email and iMessage with eve",
-      },
-    ]);
-  });
-
-  it("sets up every channel of a combination and shows each one's UI", () => {
-    const page = getBuildPage("support-agent-email-and-imessage");
-    const resend = getIntegration("chat-sdk-resend");
-    const linq = getIntegration("linq");
-
-    expect(page?.channels.map(({ slug }) => slug)).toEqual(["email", "imessage"]);
-    expect(page?.steps.map(({ title }) => title)).toEqual([
-      "Set up the template",
-      "Add the email channel",
-      "Configure email",
-      "Add the iMessage and SMS channel",
-      "Configure iMessage and SMS",
-      "Deploy",
-    ]);
-    expect(page?.steps[1]?.markdown).toBe(`${resend?.install}\n\n${resend?.quickStart}`);
-    expect(page?.steps[4]?.markdown).toBe(linq?.configure);
-    expect(page?.hero.map(({ mockup }) => mockup.platform)).toEqual(["email", "imessage", "email"]);
-    expect(page?.alternatives.map(({ slug }) => slug)).toEqual([
-      "chat-sdk-gmail",
-      "photon",
-      "chat-sdk-sendblue",
-      "blooio",
     ]);
   });
 
   it("starts each page with the commands that copy the template and add its channels", () => {
-    expect(getBuildPage("support-agent-email-and-imessage")?.quickstart).toBe(
+    expect(getBuildPage("support-agent-email")?.quickstart).toBe(
       [
         "npx degit vercel/eve/apps/templates/eve-support-agent-template support-agent",
         "cd support-agent && pnpm install",
         "pnpm dlx eve add channel/chat-sdk-resend",
-        "pnpm dlx eve add channel/linq",
         "pnpm dev",
       ].join("\n"),
     );
     expect(getBuildPage("support-agent-imessage")?.quickstart).toBe(
       [
         "npx degit vercel/eve/apps/templates/eve-support-agent-imessage-template support-agent",
+        "cd support-agent && pnpm install",
+        "pnpm dev",
+      ].join("\n"),
+    );
+    expect(getBuildPage("support-agent-telegram")?.quickstart).toBe(
+      [
+        "npx degit vercel/eve/apps/templates/eve-support-agent-telegram-template support-agent",
         "cd support-agent && pnpm install",
         "pnpm dev",
       ].join("\n"),
@@ -83,7 +60,11 @@ describe("build pages", () => {
   });
 
   it("wires one-click Deploy with Vercel URLs matching each variant template README", () => {
-    for (const slug of ["support-agent-imessage", "support-agent-web-chat"]) {
+    for (const slug of [
+      "support-agent-imessage",
+      "support-agent-telegram",
+      "support-agent-web-chat",
+    ]) {
       const page = getBuildPage(slug);
       expect(page?.deployUrl).toMatch(/^https:\/\/vercel\.com\/new\/clone\?/);
       const readme = readFileSync(
@@ -105,17 +86,24 @@ describe("build pages", () => {
   });
 
   it("reads channel setup from the integration gallery", () => {
-    const page = getBuildPage("support-agent-telegram");
-    const telegram = getIntegration("telegram");
-
-    expect(page?.channel.integration).toBe(telegram);
-    expect(page?.steps).toContainEqual({
-      title: "Add the Telegram channel",
-      markdown: `${telegram?.install}\n\n${telegram?.quickStart}`,
+    const email = getBuildPage("support-agent-email");
+    const resend = getIntegration("chat-sdk-resend");
+    expect(email?.channel.integration).toBe(resend);
+    expect(email?.steps).toContainEqual({
+      title: "Add the email channel",
+      markdown: `${resend?.install}\n\n${resend?.quickStart}`,
     });
-    expect(page?.steps).toContainEqual({
+    expect(email?.steps).toContainEqual({
+      title: "Configure email",
+      markdown: resend?.configure,
+    });
+
+    const telegram = getBuildPage("support-agent-telegram");
+    const telegramIntegration = getIntegration("telegram");
+    expect(telegram?.channel.integration).toBe(telegramIntegration);
+    expect(telegram?.steps).toContainEqual({
       title: "Configure Telegram",
-      markdown: telegram?.configure,
+      markdown: telegramIntegration?.configure,
     });
   });
 
@@ -168,7 +156,6 @@ describe("build pages", () => {
       "support-agent-email",
       "support-agent-web-chat",
       "support-agent-telegram",
-      "support-agent-email-and-imessage",
     ]);
     expect(page?.alternatives.map(({ slug }) => slug)).toEqual([
       "photon",
@@ -189,7 +176,6 @@ describe("build pages", () => {
       "email",
       "web-chat",
       "telegram",
-      "email",
     ]);
     for (const page of buildPages) {
       expect(page.hero).toHaveLength(3);
