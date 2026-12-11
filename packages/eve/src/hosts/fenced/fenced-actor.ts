@@ -64,13 +64,17 @@ import {
   createInitialSessionRecord,
   deleteHistoryChunks,
   deliveryIdOf,
+  fromPendingDelivery,
   hasTurnPayload,
   hydrateHarnessSession,
   isSessionLeaseActive,
+  joinSessionContext,
   parseSessionRecord,
   saveHistoryChunks,
   scanAlarmIndex,
+  splitSessionContext,
   type KnownSessionRecord,
+  type PendingDelivery,
   type SessionActorStatus,
   type SessionRecord,
   sessionStorageKey,
@@ -251,7 +255,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
   async function acquire(
     sessionId: string,
     opts: {
-      readonly input?: HarnessStepInput;
+      readonly input?: PendingDelivery;
       readonly cancel?: true;
       readonly create?: true;
     } = {},
@@ -547,6 +551,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             written,
           );
           let stagedProgress: StagedLineProgress[] = [];
+          const nextContext = splitSessionContext(snapshot.serializedContext);
           drive.record = await casLease((latest) => {
             if (!ownedBy(latest, fence)) throw lostLease();
             const ts = now();
@@ -561,7 +566,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
                 local.controls.length,
                 forceRelease,
                 snapshot.session.state,
-                snapshot.serializedContext,
+                nextContext,
               );
             let nextLineSeq = latest.nextLineSeq;
             let pendingLines = undrainedOf(latest.pendingLines);
@@ -592,11 +597,15 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             }
             const next: SessionRecord = {
               ...(latest.actorName !== undefined && { actorName: latest.actorName }),
+              ...(nextContext.auth !== undefined && { auth: nextContext.auth }),
               cancelRequested,
               compaction: snapshot.session.compaction,
               continuationToken: snapshot.session.continuationToken,
               deliveredIds,
               fence,
+              ...(nextContext.harnessState !== undefined && {
+                harnessState: nextContext.harnessState,
+              }),
               hasRunnableWork: !ended && runnable ? true : undefined,
               historyChunkIds,
               leaseExpiresAt: leased ? ts + leaseMs : undefined,
@@ -609,6 +618,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
               ownerId: leased ? ownerId : undefined,
               pendingInputs,
               pendingLines: pendingLines?.length ? pendingLines : undefined,
+              ...(nextContext.reactions !== undefined && { reactions: nextContext.reactions }),
               retiredChunkIds: chunksOutside(
                 [
                   ...(sliceEnd ? sliceStartChunks : (latest.retiredChunkIds ?? [])),
@@ -618,11 +628,11 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
               ),
               ...(latest.rootSessionId !== undefined && { rootSessionId: latest.rootSessionId }),
               schemaVersion: latest.schemaVersion,
-              serializedContext: snapshot.serializedContext,
               sessionId,
               state: snapshot.session.state,
               turnSteps: ended ? undefined : turnSteps,
               updatedAt: ts,
+              ...(nextContext.userState !== undefined && { userState: nextContext.userState }),
               wakeAt: ended ? undefined : wakeAt,
             };
             return { kind: "write", record: next, result: next };
@@ -696,7 +706,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       await drain();
       let session = await hydrateHarnessSession(config.storage, drive.record);
       assertContinuationDrivers(sessionId, session.state, config.continuations);
-      let { serializedContext } = drive.record;
+      let serializedContext = joinSessionContext(drive.record);
       let settledTurn: SettledTurn | undefined;
 
       while (true) {
@@ -717,7 +727,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           control: plan.control,
           externalUsage: config.externalUsage,
           hostPorts: config.hostPorts,
-          input: drive.taken,
+          input: fromPendingDelivery(drive.taken),
           maxSteps: maxStepsPerSlice,
           now,
           priority,
@@ -775,7 +785,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         );
         await syncAlarm(drive.record);
         session = slice.session;
-        serializedContext = drive.record.serializedContext;
+        serializedContext = joinSessionContext(drive.record);
         settledTurn =
           finishSliceOutcome(
             drive,
@@ -917,7 +927,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
               claim.record.state,
               addressed,
               local.activeTurnAuth,
-              claim.record.serializedContext,
+              claim.record.auth,
             )
           ) {
             local.steering?.abort();

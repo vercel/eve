@@ -110,7 +110,7 @@ function backendSuite(name: string, open: () => Promise<TestWorldBackend>) {
       expect(turn2.settledTurn?.output).toBe("Reply 4 (visits=2)");
       expect(turn2.fence).toBe(turn1.fence + 1);
       const record = await second.getRecord(sessionId);
-      expect(record?.serializedContext?.[`world-visits-${name}`]).toBe(2);
+      expect(record?.userState?.[`world-visits-${name}`]).toBe(2);
       expect(record?.ownerId).toBeUndefined();
 
       const replay = await checkedReplay(

@@ -59,7 +59,7 @@ export type WorldAgentOptions = Omit<
 export type WorldAgentRuntime = WorldActorRuntime & CoreActorRuntime;
 
 const tasksIn = (record: SessionRecord | undefined): Readonly<Record<string, CoreTask>> =>
-  (record?.serializedContext?.[TASKS_KEY.name] as Record<string, CoreTask> | undefined) ?? {};
+  (record?.harnessState?.[TASKS_KEY.name] as Record<string, CoreTask> | undefined) ?? {};
 
 const isEnded = (record: SessionRecord | undefined) =>
   record?.state !== undefined && storedProjection(record.state).view.session.status === "ended";

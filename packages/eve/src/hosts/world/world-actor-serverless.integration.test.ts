@@ -533,7 +533,7 @@ describe("World-native subagents", () => {
     const record = await runtime.getRecord(sessionId);
     expect(JSON.stringify(parent.calls[1]?.prompt)).toContain("Task bg-1 started.");
     expect(JSON.stringify(parent.calls.at(-1)?.prompt)).toContain("Worker report: 7.");
-    expect(record?.serializedContext?.["eve.worldTasks"]).toMatchObject({
+    expect(record?.harnessState?.["eve.worldTasks"]).toMatchObject({
       "bg-1": { collected: true, target: "worker" },
     });
     const total = storedProjection(record?.state).view.usage.total;

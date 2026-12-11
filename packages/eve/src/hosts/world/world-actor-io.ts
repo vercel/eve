@@ -1,5 +1,4 @@
 import type { HarnessModelMessage } from "#harness/messages.js";
-import type { HarnessStepInput } from "#harness/types.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { createUlid as ulid } from "#shared/ulid.js";
@@ -27,8 +26,10 @@ import type {
   WorldRun,
 } from "./world-port.js";
 import {
+  assertSessionRecordV1,
   createInitialSessionRecord,
   deliveryIdOf,
+  type PendingDelivery,
   type SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
@@ -53,7 +54,7 @@ const utf8 = new TextEncoder();
 const text = new TextDecoder();
 
 export type MailboxEntry =
-  | { readonly kind: "input"; readonly input: HarnessStepInput }
+  | { readonly kind: "input"; readonly input: PendingDelivery }
   | { readonly kind: "cancel" };
 
 export interface WorldSessionRecord extends Omit<
@@ -507,6 +508,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
               deltas.push(delta);
             } else if (stepName === CHECKPOINT_STEP) {
               checkpoint = await open<Checkpoint>(handle, input, "checkpoint");
+              assertSessionRecordV1(checkpoint.record);
               inputsThrough ??= checkpoint.inputsThrough;
             }
           }

@@ -1,4 +1,4 @@
-import { pendingSessionEnd } from "#shared/continuation.js";
+import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
@@ -6,6 +6,14 @@ import { isSteeringDelivery } from "#kernel/admission.js";
 import { principalOf, type PrincipalAuth } from "#kernel/principal.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
+import {
+  REACTIONS_STATE_KEY,
+  type PendingContinuationDelivery,
+  type SessionEndRequest,
+} from "#shared/continuation.js";
+import { attachInputText, readInputText } from "#shared/input-text.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import { sha256HexAsync } from "#shared/sha256.js";
 import type { SessionStorage } from "./storage.js";
 
@@ -33,15 +41,15 @@ export function parseAlarmStorageKey(
   return { fence, sessionId: rest.slice(0, sep) };
 }
 
-export function hasTurnPayload(entry: HarnessStepInput): boolean {
+export function hasTurnPayload(entry: PendingDelivery | HarnessStepInput): boolean {
   return entry.message !== undefined || (entry.context !== undefined && entry.context.length > 0);
 }
 
 export function canAdmitDuringActiveTurn(
   state: SessionRecord["state"],
-  entry: HarnessStepInput,
+  entry: PendingDelivery | HarnessStepInput,
   fallbackTurnAuth?: PrincipalAuth | null,
-  serializedContext?: SessionRecord["serializedContext"],
+  recordAuth?: SessionAuthRecord,
 ): boolean {
   if (
     (entry.answers !== undefined && entry.answers.length > 0) ||
@@ -49,11 +57,7 @@ export function canAdmitDuringActiveTurn(
   ) {
     return true;
   }
-  const persistedTurnAuth = (serializedContext?.["eve.auth"] ??
-    (state?.context as Record<string, unknown> | undefined)?.["eve.auth"]) as
-    | PrincipalAuth
-    | null
-    | undefined;
+  const persistedTurnAuth = recordAuth !== undefined ? recordAuth.current : undefined;
   const turnAuth = persistedTurnAuth !== undefined ? persistedTurnAuth : fallbackTurnAuth;
   const paused = openRequests(storedProjection(state).view).length > 0;
   return isSteeringDelivery(
@@ -69,12 +73,12 @@ export function canAdmitDuringActiveTurn(
 }
 
 export function hasAdmittablePendingInput(
-  record: Pick<SessionRecord, "pendingInputs" | "serializedContext" | "state">,
+  record: Pick<SessionRecord, "auth" | "pendingInputs" | "state">,
 ): boolean {
   if (record.pendingInputs.length === 0) return false;
   if (activeTurnIdOf(storedProjection(record.state)) === undefined) return true;
   return record.pendingInputs.some((entry) =>
-    canAdmitDuringActiveTurn(record.state, entry, undefined, record.serializedContext),
+    canAdmitDuringActiveTurn(record.state, entry, undefined, record.auth),
   );
 }
 
@@ -267,7 +271,207 @@ export async function scanAlarmIndex(
 
 export type SessionActorStatus = "idle" | "running" | "parked";
 
-export interface SessionRecord {
+export interface SessionAuthRecord {
+  readonly current: SessionAuthContext | null;
+  readonly initiator: SessionAuthContext | null;
+  readonly steeredBy?: readonly SessionAuthContext[];
+}
+
+export interface SessionReactionsRecord {
+  readonly continuation?: {
+    readonly delivery: PendingContinuationDelivery;
+    readonly turnId: string;
+  };
+  readonly sessionEnd?: SessionEndRequest;
+}
+
+export interface SessionContextSlice {
+  readonly auth?: SessionAuthRecord;
+  readonly reactions?: SessionReactionsRecord;
+  readonly harnessState?: Readonly<Record<string, unknown>>;
+  readonly userState?: Readonly<Record<string, unknown>>;
+}
+
+export interface PendingDelivery extends HarnessStepInput {
+  readonly deliveryId?: string;
+  readonly inputText?: string;
+  readonly clientContext?: readonly string[];
+}
+
+const EPHEMERAL_CONTEXT_KEYS: ReadonlySet<string> = new Set([
+  SESSION_AGENT_CONTEXT_KEY_NAME,
+  BUNDLE_CONTEXT_KEY_NAME,
+  "eve.stateLayout",
+  "eve.uploadPolicy",
+]);
+
+const AUTH_CONTEXT_KEY = "eve.auth";
+const INITIATOR_AUTH_CONTEXT_KEY = "eve.initiatorAuth";
+const STEERED_BY_CONTEXT_KEY = "eve.steeredBy";
+
+export function toPendingDelivery(input: HarnessStepInput | PendingDelivery): PendingDelivery {
+  const deliveryId = deliveryIdOf(input);
+  const inputText =
+    readInputText(input) ??
+    ("inputText" in input && typeof input.inputText === "string" ? input.inputText : undefined);
+  const clientContext =
+    readClientContext(input) ??
+    ("clientContext" in input && Array.isArray(input.clientContext)
+      ? input.clientContext
+      : undefined);
+  const uploadPolicy =
+    input.uploadPolicy === "disabled"
+      ? "disabled"
+      : input.uploadPolicy !== undefined
+        ? {
+            allowedMediaTypes:
+              input.uploadPolicy.allowedMediaTypes === "*"
+                ? ("*" as const)
+                : [...input.uploadPolicy.allowedMediaTypes],
+            maxBytes: input.uploadPolicy.maxBytes,
+          }
+        : undefined;
+  return {
+    ...(deliveryId !== undefined && { deliveryId }),
+    ...(input.message !== undefined && { message: input.message }),
+    ...(inputText !== undefined && { inputText }),
+    ...(clientContext !== undefined && { clientContext }),
+    ...(input.context !== undefined && { context: input.context }),
+    ...(input.history !== undefined && { history: input.history }),
+    ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
+    ...(input.answers !== undefined && { answers: input.answers }),
+    ...(input.authorizationCallbacks !== undefined && {
+      authorizationCallbacks: input.authorizationCallbacks,
+    }),
+    ...(input.runtimeActionResults !== undefined && {
+      runtimeActionResults: input.runtimeActionResults,
+    }),
+    ...(input.delegatedUsage !== undefined && { delegatedUsage: input.delegatedUsage }),
+    ...(input.deliveries !== undefined && { deliveries: input.deliveries }),
+    ...(input.auth !== undefined && { auth: input.auth }),
+    ...(input.initiator !== undefined && { initiator: input.initiator }),
+    ...(input.steeredBy !== undefined && { steeredBy: input.steeredBy }),
+    ...(input.principalPolicy !== undefined && { principalPolicy: input.principalPolicy }),
+    ...(input.turnPolicy !== undefined && { turnPolicy: input.turnPolicy }),
+    ...(uploadPolicy !== undefined && { uploadPolicy }),
+  };
+}
+
+export function fromPendingDelivery(
+  pending: PendingDelivery | undefined,
+): HarnessStepInput | undefined {
+  if (pending === undefined) return undefined;
+  const { clientContext, deliveryId: _deliveryId, inputText, ...rest } = pending;
+  return attachClientContext(attachInputText({ ...rest }, inputText), clientContext);
+}
+
+export function splitSessionContext(
+  serialized: Readonly<Record<string, unknown>> | undefined,
+): SessionContextSlice {
+  if (serialized === undefined) return {};
+  const hasAuth = AUTH_CONTEXT_KEY in serialized;
+  const hasInitiator = INITIATOR_AUTH_CONTEXT_KEY in serialized;
+  const currentAuth =
+    (serialized[AUTH_CONTEXT_KEY] as SessionAuthContext | null | undefined) ?? null;
+  const initiatorAuth = hasInitiator
+    ? ((serialized[INITIATOR_AUTH_CONTEXT_KEY] as SessionAuthContext | null | undefined) ?? null)
+    : currentAuth;
+  const steeredBy = serialized[STEERED_BY_CONTEXT_KEY] as readonly SessionAuthContext[] | undefined;
+  const auth: SessionAuthRecord | undefined =
+    hasAuth || hasInitiator || (steeredBy !== undefined && steeredBy.length > 0)
+      ? {
+          current: currentAuth,
+          initiator: initiatorAuth,
+          ...(steeredBy !== undefined && steeredBy.length > 0 && { steeredBy }),
+        }
+      : undefined;
+
+  let reactions: SessionReactionsRecord | undefined;
+  const harnessState: Record<string, unknown> = {};
+  const userState: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(serialized)) {
+    if (
+      value === undefined ||
+      EPHEMERAL_CONTEXT_KEYS.has(key) ||
+      key === AUTH_CONTEXT_KEY ||
+      key === INITIATOR_AUTH_CONTEXT_KEY ||
+      key === STEERED_BY_CONTEXT_KEY
+    ) {
+      continue;
+    }
+    if (key === REACTIONS_STATE_KEY && typeof value === "object" && value !== null) {
+      const { continuation, sessionEnd, ...restReactions } = value as Record<string, unknown>;
+      if (continuation !== undefined || sessionEnd !== undefined) {
+        reactions = {
+          ...(continuation !== undefined && {
+            continuation: continuation as SessionReactionsRecord["continuation"],
+          }),
+          ...(sessionEnd !== undefined && {
+            sessionEnd: sessionEnd as SessionEndRequest,
+          }),
+        };
+      }
+      if (Object.keys(restReactions).length > 0) {
+        harnessState[key] = restReactions;
+      }
+      continue;
+    }
+    if (key.startsWith("eve.") || key.startsWith("eve:")) {
+      harnessState[key] = value;
+    } else {
+      userState[key] = value;
+    }
+  }
+
+  return {
+    ...(auth !== undefined && { auth }),
+    ...(reactions !== undefined && { reactions }),
+    ...(Object.keys(harnessState).length > 0 && { harnessState }),
+    ...(Object.keys(userState).length > 0 && { userState }),
+  };
+}
+
+export function joinSessionContext(
+  slice: SessionContextSlice,
+): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {};
+  if (slice.harnessState !== undefined) {
+    for (const [key, value] of Object.entries(slice.harnessState)) {
+      if (value !== undefined && !EPHEMERAL_CONTEXT_KEYS.has(key)) out[key] = value;
+    }
+  }
+  if (slice.userState !== undefined) {
+    for (const [key, value] of Object.entries(slice.userState)) {
+      if (value !== undefined && !EPHEMERAL_CONTEXT_KEYS.has(key)) out[key] = value;
+    }
+  }
+  if (slice.auth !== undefined) {
+    out[AUTH_CONTEXT_KEY] = slice.auth.current;
+    out[INITIATOR_AUTH_CONTEXT_KEY] = slice.auth.initiator;
+    if (slice.auth.steeredBy !== undefined && slice.auth.steeredBy.length > 0) {
+      out[STEERED_BY_CONTEXT_KEY] = slice.auth.steeredBy;
+    }
+  }
+  if (slice.reactions !== undefined) {
+    const existing =
+      typeof out[REACTIONS_STATE_KEY] === "object" && out[REACTIONS_STATE_KEY] !== null
+        ? (out[REACTIONS_STATE_KEY] as Record<string, unknown>)
+        : {};
+    out[REACTIONS_STATE_KEY] = {
+      ...existing,
+      ...(slice.reactions.continuation !== undefined && {
+        continuation: slice.reactions.continuation,
+      }),
+      ...(slice.reactions.sessionEnd !== undefined && {
+        sessionEnd: slice.reactions.sessionEnd,
+      }),
+    };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export interface SessionRecord extends SessionContextSlice {
   readonly schemaVersion: 1;
   readonly sessionId: string;
   readonly actorName?: string;
@@ -282,10 +486,9 @@ export interface SessionRecord {
   readonly compaction: HarnessSession["compaction"];
   readonly outputSchema?: HarnessSession["outputSchema"];
   readonly state?: HarnessSession["state"];
-  readonly serializedContext?: Record<string, unknown>;
   readonly historyChunkIds: readonly string[];
   readonly retiredChunkIds?: readonly string[];
-  readonly pendingInputs: readonly HarnessStepInput[];
+  readonly pendingInputs: readonly PendingDelivery[];
   readonly deliveredIds?: readonly string[];
   readonly nextLineSeq?: number;
   readonly pendingLines?: readonly { readonly seq: number; readonly encoded: string }[];
@@ -294,8 +497,12 @@ export interface SessionRecord {
   readonly updatedAt: number;
 }
 
-export function deliveryIdOf(input: HarnessStepInput | undefined): string | undefined {
-  return input?.deliveries?.[0]?.deliveryId;
+export function deliveryIdOf(
+  input: PendingDelivery | HarnessStepInput | undefined,
+): string | undefined {
+  if (input === undefined) return undefined;
+  if ("deliveryId" in input && typeof input.deliveryId === "string") return input.deliveryId;
+  return input.deliveries?.[0]?.deliveryId;
 }
 
 export function isSessionLeaseActive(record: SessionRecord, now: number): boolean {
@@ -323,9 +530,7 @@ function hasQueuedWork(record: SessionRecord): boolean {
     hasAdmittablePendingInput(record) ||
     record.hasRunnableWork === true ||
     record.cancelRequested === true ||
-    (!ended &&
-      record.serializedContext !== undefined &&
-      pendingSessionEnd(record.serializedContext) !== undefined)
+    (!ended && record.reactions?.sessionEnd !== undefined)
   );
 }
 
@@ -363,12 +568,20 @@ export function createInitialSessionRecord(
   };
 }
 
-export function parseSessionRecord(raw: string): SessionRecord {
-  const parsed = JSON.parse(raw) as SessionRecord;
-  if (parsed?.schemaVersion !== SESSION_RECORD_SCHEMA_VERSION) {
-    throw new Error(`Unsupported SessionRecord schemaVersion: ${String(parsed?.schemaVersion)}.`);
+export function assertSessionRecordV1<T extends SessionRecord>(record: T): T {
+  if (record?.schemaVersion !== SESSION_RECORD_SCHEMA_VERSION) {
+    throw new Error(`Unsupported SessionRecord schemaVersion: ${String(record?.schemaVersion)}.`);
   }
-  return parsed;
+  if ("serializedContext" in record) {
+    throw new Error(
+      "Unsupported pre-release SessionRecord containing legacy serializedContext; expected split v1 fields (auth, reactions, harnessState, userState).",
+    );
+  }
+  return record;
+}
+
+export function parseSessionRecord(raw: string): SessionRecord {
+  return assertSessionRecordV1(JSON.parse(raw) as SessionRecord);
 }
 
 export async function saveHistoryChunks(

@@ -4,7 +4,6 @@ import { z } from "#compiled/zod/index.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
-import { REACTIONS_STATE_KEY } from "#shared/continuation.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { computeCommitTransition } from "#hosts/fenced/actor-shared.js";
 import { createFencedActorRuntime, type FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
@@ -128,7 +127,7 @@ describe("FencedActor + chunked SessionRecord", () => {
 
     const record = await actor2.getRecord("sess-mem-1");
     expect(record?.historyChunkIds.length).toBeGreaterThan(0);
-    expect(record?.serializedContext?.["actor-visits-mem"]).toBe(1);
+    expect(record?.userState?.["actor-visits-mem"]).toBe(1);
   });
 
   it("enqueues concurrent deliveries into the durable mailbox when another owner holds an active lease", async () => {
@@ -1512,27 +1511,27 @@ describe("FencedActor + chunked SessionRecord", () => {
     const settledProjection = storedProjection(rec.state);
     const turnId = settledProjection.view.session.latestTurnId!;
     const baseRecord = {
+      auth: undefined,
       cancelRequested: undefined,
       deliveredIds: [] as string[],
       pendingInputs: [] as never[],
-      serializedContext: {},
+      reactions: undefined,
       state: rec.state,
     };
 
-    const nextCtx = {
-      "eve.auth": alice,
-      [REACTIONS_STATE_KEY]: {
-        continuation: {
-          delivery: {
-            auth: null,
-            idempotencyKey: `sess-cont:continue:${turnId}`,
-            kind: "deliver" as const,
-            payloads: [{ message: "Follow up as anonymous" }],
-            turnPolicy: "queue" as const,
-          },
-          turnId,
-        },
+    const continuation = {
+      delivery: {
+        auth: null,
+        idempotencyKey: `sess-cont:continue:${turnId}`,
+        kind: "deliver" as const,
+        payloads: [{ message: "Follow up as anonymous" }],
+        turnPolicy: "queue" as const,
       },
+      turnId,
+    };
+    const nextCtx = {
+      auth: { current: alice, initiator: alice },
+      reactions: { continuation },
     };
     const first = computeCommitTransition(
       baseRecord,
@@ -1580,9 +1579,9 @@ describe("FencedActor + chunked SessionRecord", () => {
       false,
       rec.state,
       {
-        "eve.auth": alice,
-        [REACTIONS_STATE_KEY]: {
-          continuation: nextCtx[REACTIONS_STATE_KEY].continuation,
+        auth: { current: alice, initiator: alice },
+        reactions: {
+          continuation,
           sessionEnd: { hook: "stopper" },
         },
       },
@@ -1648,7 +1647,7 @@ describe("FencedActor + chunked SessionRecord", () => {
       stored!.version,
       JSON.stringify({
         ...parsed,
-        serializedContext: { ...parsed.serializedContext, "eve.auth": alice },
+        auth: { current: alice, initiator: alice },
       }),
     );
 
@@ -1688,7 +1687,7 @@ describe("FencedActor + chunked SessionRecord", () => {
         recBefore.state,
         { auth: alice, message: "Alice steers after restart" },
         undefined,
-        recBefore.serializedContext,
+        recBefore.auth,
       ),
     ).toBe(true);
     expect(
@@ -1696,7 +1695,7 @@ describe("FencedActor + chunked SessionRecord", () => {
         recBefore.state,
         { auth: bob, message: "Bob steers after restart" },
         undefined,
-        recBefore.serializedContext,
+        recBefore.auth,
       ),
     ).toBe(false);
 
