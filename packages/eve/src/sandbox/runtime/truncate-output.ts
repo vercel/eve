@@ -14,15 +14,65 @@ interface TruncationResult {
   readonly outputLines: number;
 }
 
+export type TruncationDirection = "head" | "tail";
+
+export interface TruncateOutputOptions {
+  readonly direction?: TruncationDirection;
+  readonly maxBytes?: number;
+  readonly maxLines?: number;
+}
+
+export interface TruncatedOutput {
+  readonly output: string;
+  readonly truncated: boolean;
+  readonly originalBytes: number;
+  readonly keptBytes: number;
+}
+
+interface TruncationLimits {
+  readonly maxBytes: number;
+  readonly maxLines: number;
+}
+
+const DEFAULT_LIMITS: TruncationLimits = {
+  maxBytes: MAX_OUTPUT_BYTES,
+  maxLines: MAX_OUTPUT_LINES,
+};
+
 export function truncateHead(text: string): TruncationResult {
-  return truncateByDirection(text, "head");
+  return truncateByDirection(text, "head", DEFAULT_LIMITS);
 }
 
 export function truncateTail(text: string): TruncationResult {
-  return truncateByDirection(text, "tail");
+  return truncateByDirection(text, "tail", DEFAULT_LIMITS);
 }
 
-function truncateByDirection(text: string, direction: "head" | "tail"): TruncationResult {
+export function truncateOutput(text: string, options: TruncateOutputOptions = {}): TruncatedOutput {
+  const limits: TruncationLimits = {
+    maxBytes: assertBudget("maxBytes", options.maxBytes ?? MAX_OUTPUT_BYTES),
+    maxLines: assertBudget("maxLines", options.maxLines ?? MAX_OUTPUT_LINES),
+  };
+  const result = truncateByDirection(text, options.direction ?? "tail", limits);
+  return {
+    output: result.output,
+    truncated: result.truncated || result.lineTruncated,
+    originalBytes: Buffer.byteLength(text, "utf8"),
+    keptBytes: Buffer.byteLength(result.output, "utf8"),
+  };
+}
+
+function assertBudget(name: string, value: number): number {
+  if (!Number.isInteger(value) || value < 0) {
+    throw new RangeError(`truncateOutput ${name} must be a non-negative integer, got ${value}.`);
+  }
+  return value;
+}
+
+function truncateByDirection(
+  text: string,
+  direction: TruncationDirection,
+  limits: TruncationLimits,
+): TruncationResult {
   if (text.length === 0) {
     return {
       output: "",
@@ -47,7 +97,7 @@ function truncateByDirection(text: string, direction: "head" | "tail"): Truncati
 
   for (
     let i = start;
-    i >= 0 && i < logicalLines.length && kept.length < MAX_OUTPUT_LINES;
+    i >= 0 && i < logicalLines.length && kept.length < limits.maxLines;
     i += step
   ) {
     const rawLine = logicalLines[i] ?? "";
@@ -57,7 +107,7 @@ function truncateByDirection(text: string, direction: "head" | "tail"): Truncati
     const line = capLineLength(rawLine);
     const lineBytes = Buffer.byteLength(line, "utf8") + 1;
 
-    if (bytes + lineBytes > MAX_OUTPUT_BYTES && kept.length > 0) {
+    if (bytes + lineBytes > limits.maxBytes) {
       break;
     }
 
@@ -70,7 +120,8 @@ function truncateByDirection(text: string, direction: "head" | "tail"): Truncati
   }
 
   const truncated = kept.length < totalLines;
-  const preserveTrailingNewline = hasTrailingNewline && (!fromStart || !truncated);
+  const preserveTrailingNewline =
+    hasTrailingNewline && kept.length > 0 && (!fromStart || !truncated);
   const output = kept.join("\n") + (preserveTrailingNewline ? "\n" : "");
 
   return {
@@ -86,5 +137,12 @@ export function capLineLength(line: string): string {
   if (line.length <= MAX_LINE_LENGTH) {
     return line;
   }
-  return line.slice(0, MAX_LINE_LENGTH) + LINE_TRUNCATION_SUFFIX;
+  const end = isHighSurrogate(line.charCodeAt(MAX_LINE_LENGTH - 1))
+    ? MAX_LINE_LENGTH - 1
+    : MAX_LINE_LENGTH;
+  return line.slice(0, end) + LINE_TRUNCATION_SUFFIX;
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
 }
