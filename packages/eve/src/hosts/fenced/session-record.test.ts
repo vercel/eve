@@ -361,9 +361,19 @@ describe("SessionRecord v1 schema & context split", () => {
     const counter = defineState<number>("golden-counter", () => 0);
 
     const durableSleep = createDurableSleepTool();
-    const makeActor = (responses: Parameters<typeof createScriptedModel>[0]) => {
+    const seenWakeUploadPolicies: unknown[] = [];
+    const makeActor = (
+      responses: Parameters<typeof createScriptedModel>[0],
+      onModelCall?: () => void,
+    ) => {
+      const queue = Array.isArray(responses) ? [...responses] : undefined;
       const core = createCoreAgent({
-        model: createScriptedModel(responses).model,
+        model: createScriptedModel((call, index) => {
+          onModelCall?.();
+          return queue !== undefined
+            ? queue.shift()!
+            : (responses as (c: typeof call, i: number) => never)(call, index);
+        }).model,
         modelContextWindowTokens: 128_000,
         name: "golden-v1-agent",
         tools: {
@@ -449,6 +459,7 @@ describe("SessionRecord v1 schema & context split", () => {
     expect(sessionCheck.errors).toEqual([]);
     expect(sessionCheck.valid).toBe(true);
     expect(parsedSession.auth?.current).toEqual(alice);
+    expect(parsedSession.pendingInputs).toEqual([]);
     expect(parsedSession.activeUploadPolicy).toBe("disabled");
     expect(parsedSession.harnessState?.["eve.uploadPolicy"]).toBeUndefined();
     expect(parsedSession.userState?.["golden-counter"]).toBe(1);
@@ -476,73 +487,15 @@ describe("SessionRecord v1 schema & context split", () => {
     }
 
     clock = 15_500;
-    const actor2 = makeActor(["Woke up cleanly with counter preserved."]);
+    const actor2 = makeActor(["Woke up cleanly with counter preserved."], () => {
+      seenWakeUploadPolicies.push(contextStorage.getStore()?.get(UploadPolicyKey));
+    });
     const resumed = await actor2.wake("sess-golden");
     expect(resumed?.settledTurn?.output).toBe("Woke up cleanly with counter preserved.");
+    expect(seenWakeUploadPolicies).toEqual(["disabled"]);
     const finalRecord = (await actor2.getRecord("sess-golden"))!;
     expect(finalRecord.userState?.["golden-counter"]).toBe(1);
     expect(finalRecord.activeUploadPolicy).toBeUndefined();
     expect(sessionValidator.validate(finalRecord).valid).toBe(true);
-  });
-
-  it("enforces activeUploadPolicy across a consumed delivery slice boundary and clears it on settlement", async () => {
-    const storage = createMemoryStorage();
-    let clock = 1_000;
-    const seenUploadPolicies: unknown[] = [];
-    const durableSleep = createDurableSleepTool();
-    const makeActor = (
-      responses: Parameters<typeof createScriptedModel>[0],
-      checkPolicy?: () => void,
-    ) => {
-      const queue = Array.isArray(responses) ? [...responses] : undefined;
-      const core = createCoreAgent({
-        model: createScriptedModel((call, index) => {
-          checkPolicy?.();
-          return queue !== undefined
-            ? queue.shift()!
-            : (responses as (c: typeof call, i: number) => never)(call, index);
-        }).model,
-        modelContextWindowTokens: 128_000,
-        tools: {
-          sleep: durableSleep.tool,
-        },
-      });
-      return createFencedActorRuntime({
-        agent: core.agent,
-        continuations: [
-          createBuiltinDurableDriver({ sleep: durableSleep.body }, { now: () => clock }),
-        ],
-        now: () => clock,
-        resolveModel: core.resolveModel,
-        storage,
-        tools: core.tools,
-      });
-    };
-
-    const actor1 = makeActor([
-      { toolCall: { id: "c-nap-up", input: { ms: 5_000 }, name: "sleep" } },
-    ]);
-    const parked = await actor1.deliver("sess-active-upload", {
-      auth: alice,
-      deliveries: [{ deliveryId: "d-up-1", parts: [] }],
-      message: "Nap then wait",
-      uploadPolicy: "disabled",
-    });
-    expect(parked.status).toBe("parked");
-    const whileParked = (await actor1.getRecord("sess-active-upload"))!;
-    expect(whileParked.pendingInputs).toEqual([]);
-    expect(whileParked.activeUploadPolicy).toBe("disabled");
-
-    clock = 7_000;
-    const { UploadPolicyKey } = await import("#context/keys.js");
-    const { contextStorage } = await import("#context/container.js");
-    const actor2 = makeActor(["Awake with policy."], () => {
-      seenUploadPolicies.push(contextStorage.getStore()?.get(UploadPolicyKey));
-    });
-    const woke = await actor2.wake("sess-active-upload");
-    expect(woke?.settledTurn?.output).toBe("Awake with policy.");
-    expect(seenUploadPolicies).toEqual(["disabled"]);
-    const settled = (await actor2.getRecord("sess-active-upload"))!;
-    expect(settled.activeUploadPolicy).toBeUndefined();
   });
 });

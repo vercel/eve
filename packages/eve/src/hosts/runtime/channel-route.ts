@@ -47,13 +47,19 @@ import { sessionCommandErrorResponse } from "#eve-channel/support.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
+import { activeTurn } from "#protocol/session-projection/selectors.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { deepEqual } from "#shared/deep-equal.js";
 import type { Delivery } from "#shared/delivery.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
 import type { MessageContent, MessagePart } from "#shared/message-content.js";
 import { sha256HexAsync } from "#shared/sha256.js";
-import { createChannelRouteStore } from "./channel-route-store.js";
+import {
+  cloneStateRecord,
+  createChannelRouteStore,
+  setBounded,
+  type PrefixReconcileAction,
+} from "./channel-route-store.js";
 import type { FetchHandler, FetchHandlerContext } from "./fetch-handler.js";
 import { getRuntimeBackend, type RuntimeBackend } from "./internal.js";
 import type { EveRuntime } from "./types.js";
@@ -284,20 +290,6 @@ function isProgressEvent(event: SessionEvent): boolean {
   return event.type === "content.delta" || event.type === "call.progress";
 }
 
-function cloneStateRecord(state: Record<string, unknown>): Record<string, unknown> {
-  try {
-    return structuredClone(state);
-  } catch {
-    return { ...state };
-  }
-}
-
-function runningTurnIdOf(view: SessionView): string | undefined {
-  const latest = view.session.latestTurnId;
-  if (latest === undefined) return undefined;
-  return view.turns[latest]?.status === "running" ? latest : undefined;
-}
-
 function explicitTurnIdOf(event: SessionEvent): string | undefined {
   if ("scope" in event && event.scope?.turnId !== undefined) return event.scope.turnId;
   if (
@@ -310,15 +302,6 @@ function explicitTurnIdOf(event: SessionEvent): string | undefined {
     return event.data.turnId;
   }
   return undefined;
-}
-
-function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
-  map.delete(key);
-  map.set(key, value);
-  if (map.size > limit) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
-  }
 }
 
 function sanitizePartByUploadPolicy(part: MessagePart, policy: UploadPolicy): MessagePart {
@@ -599,6 +582,11 @@ export function createChannelHandler(
   const sessionIdForGen = (baseId: string, gen: number): string =>
     gen === 0 ? baseId : `${baseId}_${gen}`;
 
+  const sessionExists = async (sessionId: string, eventCount: number): Promise<boolean> =>
+    eventCount > 0 ||
+    (await store.hasSession(sessionId)) ||
+    (backend.hasSession !== undefined && (await backend.hasSession(sessionId)));
+
   const resolveActiveSessionId = async (continuationToken: string): Promise<string | undefined> => {
     const cached = continuationToSession.get(continuationToken);
     if (cached !== undefined) {
@@ -611,7 +599,7 @@ export function createChannelHandler(
     for (let gen = startGen; gen < MAX_CONTINUATION_GENERATIONS; gen += 1) {
       const candidate = sessionIdForGen(baseId, gen);
       const snap = await runtime.session(candidate).snapshot();
-      if (snap.events.length === 0 && !(await store.hasSession(candidate))) {
+      if (!(await sessionExists(candidate, snap.events.length))) {
         setBounded(continuationGenerations, continuationToken, gen, MAX_CHANNEL_SESSIONS);
         return undefined;
       }
@@ -670,7 +658,6 @@ export function createChannelHandler(
         const trackedLiveStates = new Map<
           string,
           {
-            isLatestTurn: boolean;
             settled: boolean;
             state: Record<string, unknown>;
             turnId: string | undefined;
@@ -678,7 +665,62 @@ export function createChannelHandler(
         >();
         const liveKey = (turnId: string | undefined) => turnId ?? "\0session";
 
-        const bindOrConsumeEvent = async (ev: SessionStreamEvent, isPrefixReplay: boolean) => {
+        const invokeAdapterEvent = async (input: {
+          readonly event: Parameters<typeof callAdapterEventHandler>[1];
+          readonly persist: boolean;
+          readonly position: NonNullable<ChannelAdapterContext["position"]>;
+          readonly progress: boolean;
+          readonly scope?: ChannelAdapterContext["scope"];
+          readonly trackLabel: string;
+          readonly turnId: string | undefined;
+          readonly view: SessionView;
+        }): Promise<{ readonly bound: boolean; readonly state: Record<string, unknown> }> => {
+          const resolved = await store.resolveTurnContext({
+            defaultState: compiled.adapter.state,
+            fallbackAdapterState: adapter.state,
+            progress: input.progress,
+            sessionId,
+            turnId: input.turnId,
+          });
+          const track = bg.waitUntilFor(input.trackLabel);
+          const { container, ctx } = createAdapterCtx(sessionId, adapter, resolved.state, {
+            auth: resolved.auth,
+            position: input.position,
+            ...(input.scope !== undefined
+              ? { scope: input.scope }
+              : input.turnId !== undefined
+                ? { scope: { turnId: input.turnId } }
+                : {}),
+            view: input.view,
+            waitUntil: (p) => {
+              track(p);
+              waitUntil(p);
+            },
+          });
+          await contextStorage.run(container, async () => {
+            await callAdapterEventHandler(adapter, input.event, ctx);
+          });
+          if (resolved.bound && input.persist) {
+            const isLatestTurn =
+              input.turnId === undefined || input.turnId === input.view.session.latestTurnId;
+            await store.persistTurnState({
+              isLatestTurn,
+              sessionId,
+              state: ctx.state,
+              turnId: input.turnId,
+            });
+            const key = liveKey(input.turnId);
+            const prevTracked = trackedLiveStates.get(key);
+            trackedLiveStates.set(key, {
+              settled: prevTracked?.settled ?? false,
+              state: ctx.state,
+              turnId: input.turnId,
+            });
+          }
+          return { bound: resolved.bound, state: ctx.state };
+        };
+
+        const bindOrConsumeEvent = async (ev: SessionStreamEvent) => {
           if (ev.type === "turn.started") {
             const causeDeliveryId = (ev.data.cause as { readonly deliveryId?: string } | undefined)
               ?.deliveryId;
@@ -686,23 +728,15 @@ export function createChannelHandler(
               await store.bindTurnFromDelivery({
                 adapterState: adapter.state,
                 deliveryId: causeDeliveryId,
-                isPrefixReplay,
                 sessionId,
                 turnId: ev.data.turnId,
+                turnLine: ev.meta.position.line,
               });
             }
             return;
           }
           if (ev.type === "delivery.consumed" || ev.type === "delivery.settled") {
             await store.consumeDelivery(sessionId, ev.data.deliveryId);
-            return;
-          }
-          if (isPrefixReplay && ev.type === "turn.settled") {
-            await store.settleTurn({
-              isLatestTurn: ev.data.turnId === dispatcher.view.session.latestTurnId,
-              sessionId,
-              turnId: ev.data.turnId,
-            });
           }
         };
 
@@ -722,69 +756,34 @@ export function createChannelHandler(
             if (candidate !== undefined) factTurnId = candidate;
             if (fact.type === "turn.settled") settledTurnIds.push(fact.data.turnId);
           }
-          const resolvedTurnId = factTurnId ?? runningTurnIdOf(current.view);
-          const resolved = await store.resolveTurnContext({
-            defaultState: compiled.adapter.state,
-            fallbackAdapterState: adapter.state,
-            progress: false,
-            sessionId,
-            turnId: resolvedTurnId,
-          });
-          const trackCommitted = bg.waitUntilFor("committed");
-          const { container, ctx } = createAdapterCtx(sessionId, adapter, resolved.state, {
-            auth: resolved.auth,
-            position: { index: 0, line: current.position },
-            ...(resolvedTurnId !== undefined && { scope: { turnId: resolvedTurnId } }),
-            view: current.view,
-            waitUntil: (p) => {
-              trackCommitted(p);
-              waitUntil(p);
-            },
-          });
-          await contextStorage.run(container, async () => {
-            await callAdapterEventHandler(
-              adapter,
-              { facts: current.facts, position: current.position },
-              ctx,
-            );
-          });
-          const isLatestTurn =
-            resolvedTurnId === undefined || resolvedTurnId === current.view.session.latestTurnId;
+          const resolvedTurnId = factTurnId ?? activeTurn(current.view)?.turnId;
           const resolvedWasSettled =
             resolvedTurnId !== undefined && settledTurnIds.includes(resolvedTurnId);
-          if (resolved.bound && !resolvedWasSettled) {
-            await store.persistTurnState({
-              bound: resolved.bound,
-              isLatestTurn,
-              sessionId,
-              state: ctx.state,
-              turnId: resolvedTurnId,
-            });
-            trackedLiveStates.set(liveKey(resolvedTurnId), {
-              isLatestTurn,
-              settled: false,
-              state: ctx.state,
-              turnId: resolvedTurnId,
-            });
-          }
+          const invoked = await invokeAdapterEvent({
+            event: { facts: current.facts, position: current.position },
+            persist: !resolvedWasSettled,
+            position: { index: 0, line: current.position },
+            progress: false,
+            trackLabel: "committed",
+            turnId: resolvedTurnId,
+            view: current.view,
+          });
           for (const settledId of settledTurnIds) {
             const settledIsLatest = settledId === current.view.session.latestTurnId;
             await store.settleTurn({
               isLatestTurn: settledIsLatest,
               sessionId,
-              ...(resolved.bound && settledId === resolvedTurnId && { state: ctx.state }),
+              ...(invoked.bound && settledId === resolvedTurnId && { state: invoked.state }),
               turnId: settledId,
             });
             const existingTracked = trackedLiveStates.get(liveKey(settledId));
             if (existingTracked !== undefined) {
               existingTracked.settled = true;
-              existingTracked.isLatestTurn = settledIsLatest;
-              if (settledId === resolvedTurnId) existingTracked.state = ctx.state;
-            } else if (resolved.bound && settledId === resolvedTurnId) {
+              if (settledId === resolvedTurnId) existingTracked.state = invoked.state;
+            } else if (invoked.bound && settledId === resolvedTurnId) {
               trackedLiveStates.set(liveKey(settledId), {
-                isLatestTurn: settledIsLatest,
                 settled: true,
-                state: ctx.state,
+                state: invoked.state,
                 turnId: settledId,
               });
             }
@@ -809,7 +808,7 @@ export function createChannelHandler(
           ) {
             await flushCommitted();
           }
-          await bindOrConsumeEvent(ev, false);
+          await bindOrConsumeEvent(ev);
           if (!progress) {
             foldReceivedEvent(dispatcher.view, ev);
             (dispatcher.lineState ??= {
@@ -820,51 +819,17 @@ export function createChannelHandler(
             if (evRaw.type === "session.ended") dispatcher.sawSessionEnded = true;
           }
           const scope = "scope" in evRaw ? evRaw.scope : undefined;
-          const eventTurnId = explicitTurnIdOf(evRaw) ?? runningTurnIdOf(dispatcher.view);
-          const resolved = await store.resolveTurnContext({
-            defaultState: compiled.adapter.state,
-            fallbackAdapterState: adapter.state,
-            progress,
-            sessionId,
-            turnId: eventTurnId,
-          });
-          const trackEvent = bg.waitUntilFor(evRaw.type);
-          const { container, ctx } = createAdapterCtx(sessionId, adapter, resolved.state, {
-            auth: resolved.auth,
+          const eventTurnId = explicitTurnIdOf(evRaw) ?? activeTurn(dispatcher.view)?.turnId;
+          await invokeAdapterEvent({
+            event: evRaw,
+            persist: true,
             position: evMeta.position,
-            ...(scope !== undefined
-              ? { scope }
-              : eventTurnId !== undefined
-                ? { scope: { turnId: eventTurnId } }
-                : {}),
+            progress,
+            scope,
+            trackLabel: evRaw.type,
+            turnId: eventTurnId,
             view: dispatcher.view,
-            waitUntil: (p) => {
-              trackEvent(p);
-              waitUntil(p);
-            },
           });
-          await contextStorage.run(container, async () => {
-            await callAdapterEventHandler(adapter, evRaw, ctx);
-          });
-          const isLatestTurn =
-            eventTurnId === undefined || eventTurnId === dispatcher.view.session.latestTurnId;
-          if (resolved.bound) {
-            await store.persistTurnState({
-              bound: resolved.bound,
-              isLatestTurn,
-              sessionId,
-              state: ctx.state,
-              turnId: eventTurnId,
-            });
-            const key = liveKey(eventTurnId);
-            const prevTracked = trackedLiveStates.get(key);
-            trackedLiveStates.set(key, {
-              isLatestTurn,
-              settled: prevTracked?.settled ?? false,
-              state: ctx.state,
-              turnId: eventTurnId,
-            });
-          }
         };
 
         try {
@@ -874,6 +839,7 @@ export function createChannelHandler(
                 dispatcher.seededPrefix = true;
                 const firstLine = event.meta.position.line;
                 if (firstLine > 0) {
+                  const prefixActions: PrefixReconcileAction[] = [];
                   for await (const prior of runtime.session(sessionId).stream({
                     follow: false,
                     startIndex: 0,
@@ -894,7 +860,34 @@ export function createChannelHandler(
                         dispatcher.lastCommittedLine = priorMeta.position.line;
                       }
                     }
-                    await bindOrConsumeEvent(prior, true);
+                    if (prior.type === "turn.started") {
+                      const causeDeliveryId = (
+                        prior.data.cause as { readonly deliveryId?: string } | undefined
+                      )?.deliveryId;
+                      if (causeDeliveryId !== undefined) {
+                        prefixActions.push({
+                          deliveryId: causeDeliveryId,
+                          kind: "bind",
+                          turnId: prior.data.turnId,
+                          turnLine: priorMeta.position.line,
+                        });
+                      }
+                    } else if (
+                      prior.type === "delivery.consumed" ||
+                      prior.type === "delivery.settled"
+                    ) {
+                      prefixActions.push({ deliveryId: prior.data.deliveryId, kind: "consume" });
+                    } else if (prior.type === "turn.settled") {
+                      prefixActions.push({ kind: "settle", turnId: prior.data.turnId });
+                    }
+                  }
+                  if (prefixActions.length > 0) {
+                    await store.reconcilePrefix({
+                      actions: prefixActions,
+                      adapterState: adapter.state,
+                      latestTurnId: dispatcher.view.session.latestTurnId,
+                      sessionId,
+                    });
                   }
                 }
               }
@@ -948,7 +941,7 @@ export function createChannelHandler(
           await bg.settle();
           if (!dispatcher.sawSessionEnded) {
             for (const tracked of trackedLiveStates.values()) {
-              await store.flushLiveState({
+              await store.persistTurnState({
                 isLatestTurn:
                   tracked.turnId === undefined ||
                   tracked.turnId === dispatcher.view.session.latestTurnId,
@@ -986,6 +979,7 @@ export function createChannelHandler(
       optionsInput: {
         readonly auth?: SessionAuthContext | null;
         readonly deliveryId?: string;
+        readonly externalDeliveryId?: boolean;
         readonly principalPolicy?: PrincipalPolicy;
         readonly turnPolicy?: TurnMode;
       },
@@ -1017,7 +1011,8 @@ export function createChannelHandler(
           : patch === undefined
             ? adapterPatch
             : { ...adapterPatch, ...patch };
-      const baseState = await store.readSessionState(sessionId);
+      const persistedSession = await store.readSession(sessionId);
+      const baseState = persistedSession.state;
       const deliverState =
         baseState === undefined
           ? seedChannelState(adapter.state, patch)
@@ -1026,9 +1021,7 @@ export function createChannelHandler(
             : { ...cloneStateRecord(baseState), ...cloneStateRecord(mergedPatch) };
       const deliverStateBefore = cloneStateRecord(deliverState);
       const deliverAuth =
-        optionsInput.auth !== undefined
-          ? (optionsInput.auth ?? null)
-          : await store.readSessionAuth(sessionId);
+        optionsInput.auth !== undefined ? (optionsInput.auth ?? null) : persistedSession.auth;
       const { container, ctx } = createAdapterCtx(sessionId, adapter, deliverState, {
         auth: deliverAuth,
         waitUntil,
@@ -1053,13 +1046,14 @@ export function createChannelHandler(
         }
       }
       let allowStage = true;
-      if (
-        optionsInput.deliveryId !== undefined &&
-        !(await store.hasDelivery(sessionId, effectiveDeliveryId))
-      ) {
-        const snap = await runtime.session(sessionId).snapshot();
-        if (Object.hasOwn(snap.view.deliveries, effectiveDeliveryId)) {
+      if (optionsInput.externalDeliveryId === true) {
+        if (await store.hasDelivery(sessionId, effectiveDeliveryId)) {
           allowStage = false;
+        } else {
+          const snap = await runtime.session(sessionId).snapshot();
+          if (Object.hasOwn(snap.view.deliveries, effectiveDeliveryId)) {
+            allowStage = false;
+          }
         }
       }
       const newlyStaged = allowStage
@@ -1193,6 +1187,7 @@ export function createChannelHandler(
         const { delivery } = await runDeliver(sessionId, command.payload, adapter, {
           auth: command.auth,
           deliveryId,
+          externalDeliveryId: command.idempotencyKey !== undefined,
           principalPolicy: command.principalPolicy,
           turnPolicy: command.turnPolicy,
         });
@@ -1258,6 +1253,7 @@ export function createChannelHandler(
           {
             auth: input.auth,
             deliveryId,
+            externalDeliveryId: input.idempotencyKey !== undefined,
             principalPolicy: conflictSend?.principalPolicy,
             turnPolicy: conflictSend?.turnPolicy,
           },
@@ -1305,7 +1301,10 @@ export function createChannelHandler(
       },
       async hasRunnableOwner(sessionId) {
         const snap = await runtime.session(sessionId).snapshot();
-        return snap.events.length > 0 && snap.view.session.status !== "ended";
+        return (
+          (await sessionExists(sessionId, snap.events.length)) &&
+          snap.view.session.status !== "ended"
+        );
       },
       async prewarmSession(sessionId) {
         await backendRef.prewarm(sessionId);

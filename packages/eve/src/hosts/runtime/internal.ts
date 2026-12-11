@@ -96,6 +96,7 @@ export interface RuntimeBackend {
   ): Promise<void>;
   deliverStepInput?(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
   seedHistory?(sessionId: string, history: readonly SessionHistoryMessage[]): Promise<boolean>;
+  hasSession?(sessionId: string): Promise<boolean>;
   hasPendingSignIn?(sessionId: string, connectionName: string, attemptId: string): Promise<boolean>;
   setCallbackBaseUrl?(baseUrl: string, sessionId?: string): void;
   info(): Promise<{ readonly agentId: string; readonly agentName?: string }>;

@@ -4,26 +4,29 @@ import { createLogger } from "#context/logging.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { utf8ByteLength } from "#shared/bytes.js";
 import { deepEqual } from "#shared/deep-equal.js";
+import { isPlainRecord } from "#shared/guards.js";
 import { checkJsonBounds } from "#shared/json-bounds.js";
 
-export type ChannelRouteStorage = Pick<SessionStorage, "cas" | "delete" | "get">;
+type ChannelRouteStorage = Pick<SessionStorage, "cas" | "delete" | "get">;
 
-export interface PersistedChannelDelivery {
+interface PersistedChannelDelivery {
   readonly deliveryId: string;
   readonly auth?: SessionAuthContext | null;
   readonly statePatch?: Readonly<Record<string, unknown>>;
 }
 
-export interface PersistedChannelTurn {
+interface PersistedChannelTurn {
   readonly turnId: string;
   readonly auth?: SessionAuthContext | null;
   readonly state?: Readonly<Record<string, unknown>>;
 }
 
-export interface PersistedChannelRouteRecord {
+interface PersistedChannelRouteRecord {
   readonly v: 1;
   readonly sessionId: string;
   readonly channel: string;
+  readonly latestTurnId?: string;
+  readonly latestTurnLine?: number;
   readonly sessionAuth?: SessionAuthContext | null;
   readonly sessionState?: Readonly<Record<string, unknown>>;
   readonly turns: Readonly<Record<string, PersistedChannelTurn>>;
@@ -31,71 +34,16 @@ export interface PersistedChannelRouteRecord {
   readonly consumedDeliveryIds: readonly string[];
 }
 
-export interface ChannelRouteStore {
-  hasSession(sessionId: string): Promise<boolean>;
-  readSessionState(sessionId: string): Promise<Record<string, unknown> | undefined>;
-  readSessionAuth(sessionId: string): Promise<SessionAuthContext | null>;
-  seedSession(
-    sessionId: string,
-    input: {
-      readonly auth?: SessionAuthContext | null;
-      readonly state: Record<string, unknown>;
-    },
-  ): Promise<void>;
-  stageDelivery(
-    sessionId: string,
-    deliveryId: string,
-    input: {
-      readonly auth?: SessionAuthContext | null;
-      readonly statePatch?: Record<string, unknown>;
-    },
-  ): Promise<boolean>;
-  hasDelivery(sessionId: string, deliveryId: string): Promise<boolean>;
-  unstageDelivery(sessionId: string, deliveryId: string): Promise<void>;
-  bindTurnFromDelivery(input: {
-    readonly adapterState: Record<string, unknown> | undefined;
-    readonly deliveryId: string;
-    readonly isPrefixReplay: boolean;
-    readonly sessionId: string;
-    readonly turnId: string;
-  }): Promise<void>;
-  consumeDelivery(sessionId: string, deliveryId: string): Promise<void>;
-  resolveTurnContext(input: {
-    readonly defaultState: Record<string, unknown> | undefined;
-    readonly fallbackAdapterState: Record<string, unknown> | undefined;
-    readonly progress: boolean;
-    readonly sessionId: string;
-    readonly turnId: string | undefined;
-  }): Promise<{
-    readonly auth: SessionAuthContext | null;
-    readonly bound: boolean;
-    readonly state: Record<string, unknown>;
-  }>;
-  persistTurnState(input: {
-    readonly bound: boolean;
-    readonly isLatestTurn: boolean;
-    readonly sessionId: string;
-    readonly state: Record<string, unknown>;
-    readonly turnId: string | undefined;
-  }): Promise<void>;
-  settleTurn(input: {
-    readonly isLatestTurn: boolean;
-    readonly sessionId: string;
-    readonly state?: Record<string, unknown>;
-    readonly turnId: string;
-  }): Promise<void>;
-  flushLiveState(input: {
-    readonly isLatestTurn: boolean;
-    readonly sessionId: string;
-    readonly settled: boolean;
-    readonly state: Record<string, unknown>;
-    readonly turnId: string | undefined;
-  }): Promise<void>;
-  deleteSession(sessionId: string): Promise<void>;
-  evictLocal(sessionId: string): void;
-}
+export type PrefixReconcileAction =
+  | {
+      readonly deliveryId: string;
+      readonly kind: "bind";
+      readonly turnId: string;
+      readonly turnLine?: number;
+    }
+  | { readonly deliveryId: string; readonly kind: "consume" }
+  | { readonly kind: "settle"; readonly turnId: string };
 
-export const CHANNEL_ROUTE_STORAGE_PREFIX = "channel:";
 export const CHANNEL_ROUTE_RECORD_VERSION = 1;
 export const MAX_CHANNEL_RECORD_BYTES = 512 * 1024;
 export const MAX_CHANNEL_STATE_DEPTH = 32;
@@ -104,6 +52,15 @@ export const MAX_PERSISTED_TURNS = 32;
 export const MAX_PERSISTED_DELIVERIES = 64;
 export const MAX_CONSUMED_DELIVERIES = 256;
 
+const CHANNEL_ROUTE_STORAGE_PREFIX = "channel:";
+const STATE_BOUNDS = {
+  maxDepth: MAX_CHANNEL_STATE_DEPTH,
+  maxNodes: MAX_CHANNEL_STATE_NODES,
+} as const;
+const RECORD_BOUNDS = {
+  maxDepth: MAX_CHANNEL_STATE_DEPTH + 4,
+  maxNodes: 65_536,
+} as const;
 const MAX_CAS_RETRIES = 16;
 const MAX_CACHED_SESSIONS = 2048;
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
@@ -122,17 +79,13 @@ export function channelRouteStorageKey(sessionId: string, channelName: string): 
   return `${CHANNEL_ROUTE_STORAGE_PREFIX}${sessionId}/${channelName}`;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
 function isSafeIdentifier(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && !FORBIDDEN_KEYS.has(value);
 }
 
-function cloneStateRecord(state: Readonly<Record<string, unknown>>): Record<string, unknown> {
+export function cloneStateRecord(
+  state: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
   try {
     return structuredClone(state) as Record<string, unknown>;
   } catch {
@@ -140,29 +93,32 @@ function cloneStateRecord(state: Readonly<Record<string, unknown>>): Record<stri
   }
 }
 
-function cloneAuth(auth: SessionAuthContext | null): SessionAuthContext | null {
-  if (auth === null) return null;
-  const attributes: Record<string, string | readonly string[]> = {};
-  for (const [key, value] of Object.entries(auth.attributes)) {
-    attributes[key] = Array.isArray(value) ? [...value] : value;
+export function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
   }
-  return {
-    attributes,
-    authenticator: auth.authenticator,
-    ...(auth.issuer !== undefined && { issuer: auth.issuer }),
-    principalId: auth.principalId,
-    principalType: auth.principalType,
-    ...(auth.subject !== undefined && { subject: auth.subject }),
-  };
 }
 
-function parseSessionAuth(
-  raw: unknown,
-): { readonly ok: true; readonly value: SessionAuthContext | null } | { readonly ok: false } {
-  if (raw === null) return { ok: true, value: null };
-  if (!isPlainObject(raw)) return { ok: false };
+function cloneAuth(auth: SessionAuthContext | null): SessionAuthContext | null {
+  return auth === null ? null : structuredClone(auth);
+}
+
+function omitKey<T>(record: Readonly<Record<string, T>>, omitted: string): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const [k, v] of Object.entries(record)) {
+    if (k !== omitted) out[k] = v;
+  }
+  return out;
+}
+
+function parseSessionAuth(raw: unknown): SessionAuthContext | null | undefined {
+  if (raw === null) return null;
+  if (!isPlainRecord(raw)) return undefined;
   for (const key of Object.keys(raw)) {
-    if (!ALLOWED_AUTH_KEYS.has(key)) return { ok: false };
+    if (!ALLOWED_AUTH_KEYS.has(key)) return undefined;
   }
   const { attributes, authenticator, issuer, principalId, principalType, subject } = raw;
   if (
@@ -174,62 +130,48 @@ function parseSessionAuth(
     principalType.length === 0 ||
     (issuer !== undefined && typeof issuer !== "string") ||
     (subject !== undefined && typeof subject !== "string") ||
-    !isPlainObject(attributes)
+    !isPlainRecord(attributes)
   ) {
-    return { ok: false };
+    return undefined;
   }
   const cleanAttributes: Record<string, string | readonly string[]> = {};
   for (const [key, value] of Object.entries(attributes)) {
-    if (FORBIDDEN_KEYS.has(key)) return { ok: false };
+    if (FORBIDDEN_KEYS.has(key)) return undefined;
     if (typeof value === "string") {
       cleanAttributes[key] = value;
     } else if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
       cleanAttributes[key] = [...value];
     } else {
-      return { ok: false };
+      return undefined;
     }
   }
   return {
-    ok: true,
-    value: {
-      attributes: cleanAttributes,
-      authenticator,
-      ...(issuer !== undefined && { issuer }),
-      principalId,
-      principalType,
-      ...(subject !== undefined && { subject }),
-    },
+    attributes: cleanAttributes,
+    authenticator,
+    ...(issuer !== undefined && { issuer }),
+    principalId,
+    principalType,
+    ...(subject !== undefined && { subject }),
   };
+}
+
+function parseStateRecord(raw: unknown): Record<string, unknown> | undefined {
+  if (!isPlainRecord(raw) || checkJsonBounds(raw, STATE_BOUNDS) !== undefined) return undefined;
+  return raw;
 }
 
 function toSerializableState(
   state: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> | undefined {
-  let encoded: string;
   try {
-    encoded = JSON.stringify(state);
+    const encoded = JSON.stringify(state);
+    if (typeof encoded !== "string" || utf8ByteLength(encoded) > MAX_CHANNEL_RECORD_BYTES) {
+      return undefined;
+    }
+    return parseStateRecord(JSON.parse(encoded));
   } catch {
     return undefined;
   }
-  if (typeof encoded !== "string" || utf8ByteLength(encoded) > MAX_CHANNEL_RECORD_BYTES) {
-    return undefined;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(encoded);
-  } catch {
-    return undefined;
-  }
-  if (!isPlainObject(parsed)) return undefined;
-  if (
-    checkJsonBounds(parsed, {
-      maxDepth: MAX_CHANNEL_STATE_DEPTH,
-      maxNodes: MAX_CHANNEL_STATE_NODES,
-    }) !== undefined
-  ) {
-    return undefined;
-  }
-  return parsed;
 }
 
 function capRecordEntries<T>(
@@ -238,9 +180,8 @@ function capRecordEntries<T>(
 ): Record<string, T> {
   const entries = Object.entries(record);
   if (entries.length <= limit) return { ...record };
-  const kept = entries.slice(entries.length - limit);
   const out: Record<string, T> = {};
-  for (const [key, value] of kept) out[key] = value;
+  for (const [key, value] of entries.slice(entries.length - limit)) out[key] = value;
   return out;
 }
 
@@ -265,128 +206,281 @@ function emptyRecord(sessionId: string, channel: string): PersistedChannelRouteR
   };
 }
 
-export function parseChannelRouteRecord(
+function parseBoundedMap<T>(
+  raw: unknown,
+  limit: number,
+  parseEntry: (key: string, value: Record<string, unknown>) => T | undefined,
+): Record<string, T> | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const entries = Object.entries(raw);
+  if (entries.length > limit) return undefined;
+  const out: Record<string, T> = {};
+  for (const [key, value] of entries) {
+    if (!isSafeIdentifier(key) || !isPlainRecord(value)) return undefined;
+    const parsed = parseEntry(key, value);
+    if (parsed === undefined) return undefined;
+    out[key] = parsed;
+  }
+  return out;
+}
+
+type InspectResult =
+  | { readonly kind: "ok"; readonly record: PersistedChannelRouteRecord }
+  | { readonly kind: "future-version" }
+  | { readonly kind: "invalid" };
+
+function inspectChannelRouteRecord(
   raw: string,
   expectedSessionId: string,
   expectedChannel: string,
-): PersistedChannelRouteRecord | undefined {
-  if (typeof raw !== "string" || utf8ByteLength(raw) > MAX_CHANNEL_RECORD_BYTES) return undefined;
+): InspectResult {
+  if (typeof raw !== "string" || utf8ByteLength(raw) > MAX_CHANNEL_RECORD_BYTES) {
+    return { kind: "invalid" };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return undefined;
+    return { kind: "invalid" };
+  }
+  if (!isPlainRecord(parsed)) {
+    return { kind: "invalid" };
+  }
+  if (typeof parsed.v === "number" && parsed.v > CHANNEL_ROUTE_RECORD_VERSION) {
+    return { kind: "future-version" };
+  }
+  if (checkJsonBounds(parsed, RECORD_BOUNDS) !== undefined) {
+    return { kind: "invalid" };
   }
   if (
-    checkJsonBounds(parsed, {
-      maxDepth: MAX_CHANNEL_STATE_DEPTH,
-      maxNodes: MAX_CHANNEL_STATE_NODES,
-    }) !== undefined
+    parsed.v !== CHANNEL_ROUTE_RECORD_VERSION ||
+    parsed.sessionId !== expectedSessionId ||
+    parsed.channel !== expectedChannel
   ) {
-    return undefined;
-  }
-  if (!isPlainObject(parsed)) return undefined;
-  if (parsed.v !== CHANNEL_ROUTE_RECORD_VERSION) return undefined;
-  if (parsed.sessionId !== expectedSessionId || parsed.channel !== expectedChannel) {
-    return undefined;
+    return { kind: "invalid" };
   }
 
-  let sessionAuth: SessionAuthContext | null | undefined;
-  if (parsed.sessionAuth !== undefined) {
-    const authRes = parseSessionAuth(parsed.sessionAuth);
-    if (!authRes.ok) return undefined;
-    sessionAuth = authRes.value;
+  let latestTurnId: string | undefined;
+  if (parsed.latestTurnId !== undefined) {
+    if (!isSafeIdentifier(parsed.latestTurnId)) return { kind: "invalid" };
+    latestTurnId = parsed.latestTurnId;
   }
 
-  let sessionState: Record<string, unknown> | undefined;
-  if (parsed.sessionState !== undefined) {
-    if (!isPlainObject(parsed.sessionState)) return undefined;
-    sessionState = parsed.sessionState;
+  let latestTurnLine: number | undefined;
+  if (parsed.latestTurnLine !== undefined) {
+    if (
+      typeof parsed.latestTurnLine !== "number" ||
+      !Number.isSafeInteger(parsed.latestTurnLine) ||
+      parsed.latestTurnLine < 0
+    ) {
+      return { kind: "invalid" };
+    }
+    latestTurnLine = parsed.latestTurnLine;
   }
 
-  if (!isPlainObject(parsed.turns)) return undefined;
-  const turnEntries = Object.entries(parsed.turns);
-  if (turnEntries.length > MAX_PERSISTED_TURNS) return undefined;
-  const turns: Record<string, PersistedChannelTurn> = {};
-  for (const [key, value] of turnEntries) {
-    if (!isSafeIdentifier(key) || !isPlainObject(value) || value.turnId !== key) return undefined;
-    let turnAuth: SessionAuthContext | null | undefined;
-    if (value.auth !== undefined) {
-      const authRes = parseSessionAuth(value.auth);
-      if (!authRes.ok) return undefined;
-      turnAuth = authRes.value;
-    }
-    let turnState: Record<string, unknown> | undefined;
-    if (value.state !== undefined) {
-      if (!isPlainObject(value.state)) return undefined;
-      turnState = value.state;
-    }
-    turns[key] = {
-      ...(turnAuth !== undefined && { auth: turnAuth }),
-      ...(turnState !== undefined && { state: turnState }),
-      turnId: key,
-    };
-  }
+  const sessionAuth =
+    parsed.sessionAuth === undefined ? undefined : parseSessionAuth(parsed.sessionAuth);
+  if (parsed.sessionAuth !== undefined && sessionAuth === undefined) return { kind: "invalid" };
 
-  if (!isPlainObject(parsed.deliveries)) return undefined;
-  const deliveryEntries = Object.entries(parsed.deliveries);
-  if (deliveryEntries.length > MAX_PERSISTED_DELIVERIES) return undefined;
-  const deliveries: Record<string, PersistedChannelDelivery> = {};
-  for (const [key, value] of deliveryEntries) {
-    if (!isSafeIdentifier(key) || !isPlainObject(value) || value.deliveryId !== key) {
-      return undefined;
-    }
-    let deliveryAuth: SessionAuthContext | null | undefined;
-    if (value.auth !== undefined) {
-      const authRes = parseSessionAuth(value.auth);
-      if (!authRes.ok) return undefined;
-      deliveryAuth = authRes.value;
-    }
-    let statePatch: Record<string, unknown> | undefined;
-    if (value.statePatch !== undefined) {
-      if (!isPlainObject(value.statePatch)) return undefined;
-      statePatch = value.statePatch;
-    }
-    deliveries[key] = {
-      ...(deliveryAuth !== undefined && { auth: deliveryAuth }),
-      deliveryId: key,
-      ...(statePatch !== undefined && { statePatch }),
-    };
-  }
+  const sessionState =
+    parsed.sessionState === undefined ? undefined : parseStateRecord(parsed.sessionState);
+  if (parsed.sessionState !== undefined && sessionState === undefined) return { kind: "invalid" };
+
+  const turns = parseBoundedMap<PersistedChannelTurn>(
+    parsed.turns,
+    MAX_PERSISTED_TURNS,
+    (key, value) => {
+      if (value.turnId !== key) return undefined;
+      const auth = value.auth === undefined ? undefined : parseSessionAuth(value.auth);
+      if (value.auth !== undefined && auth === undefined) return undefined;
+      const state = value.state === undefined ? undefined : parseStateRecord(value.state);
+      if (value.state !== undefined && state === undefined) return undefined;
+      return {
+        ...(auth !== undefined && { auth }),
+        ...(state !== undefined && { state }),
+        turnId: key,
+      };
+    },
+  );
+  if (turns === undefined) return { kind: "invalid" };
+
+  const deliveries = parseBoundedMap<PersistedChannelDelivery>(
+    parsed.deliveries,
+    MAX_PERSISTED_DELIVERIES,
+    (key, value) => {
+      if (value.deliveryId !== key) return undefined;
+      const auth = value.auth === undefined ? undefined : parseSessionAuth(value.auth);
+      if (value.auth !== undefined && auth === undefined) return undefined;
+      const statePatch =
+        value.statePatch === undefined ? undefined : parseStateRecord(value.statePatch);
+      if (value.statePatch !== undefined && statePatch === undefined) return undefined;
+      return {
+        ...(auth !== undefined && { auth }),
+        deliveryId: key,
+        ...(statePatch !== undefined && { statePatch }),
+      };
+    },
+  );
+  if (deliveries === undefined) return { kind: "invalid" };
 
   if (
     !Array.isArray(parsed.consumedDeliveryIds) ||
     parsed.consumedDeliveryIds.length > MAX_CONSUMED_DELIVERIES
   ) {
-    return undefined;
+    return { kind: "invalid" };
   }
   const consumedDeliveryIds: string[] = [];
   for (const item of parsed.consumedDeliveryIds) {
-    if (!isSafeIdentifier(item)) return undefined;
+    if (!isSafeIdentifier(item)) return { kind: "invalid" };
     consumedDeliveryIds.push(item);
   }
 
   return {
-    channel: expectedChannel,
-    consumedDeliveryIds,
-    deliveries,
-    ...(sessionAuth !== undefined && { sessionAuth }),
-    ...(sessionState !== undefined && { sessionState }),
-    sessionId: expectedSessionId,
-    turns,
-    v: CHANNEL_ROUTE_RECORD_VERSION,
+    kind: "ok",
+    record: {
+      channel: expectedChannel,
+      consumedDeliveryIds,
+      deliveries,
+      ...(latestTurnId !== undefined && { latestTurnId }),
+      ...(latestTurnLine !== undefined && { latestTurnLine }),
+      ...(sessionAuth !== undefined && { sessionAuth }),
+      ...(sessionState !== undefined && { sessionState }),
+      sessionId: expectedSessionId,
+      turns,
+      v: CHANNEL_ROUTE_RECORD_VERSION,
+    },
   };
 }
 
+export function parseChannelRouteRecord(
+  raw: string,
+  expectedSessionId: string,
+  expectedChannel: string,
+): PersistedChannelRouteRecord | undefined {
+  const inspected = inspectChannelRouteRecord(raw, expectedSessionId, expectedChannel);
+  return inspected.kind === "ok" ? inspected.record : undefined;
+}
+
 function serializeRecord(record: PersistedChannelRouteRecord): string | undefined {
-  let encoded: string;
+  if (checkJsonBounds(record, RECORD_BOUNDS) !== undefined) return undefined;
   try {
-    encoded = JSON.stringify(record);
+    const encoded = JSON.stringify(record);
+    return utf8ByteLength(encoded) > MAX_CHANNEL_RECORD_BYTES ? undefined : encoded;
   } catch {
     return undefined;
   }
-  if (utf8ByteLength(encoded) > MAX_CHANNEL_RECORD_BYTES) return undefined;
-  return encoded;
+}
+
+function applyBindTurn(
+  current: PersistedChannelRouteRecord,
+  adapterState: Record<string, unknown> | undefined,
+  deliveryId: string,
+  turnId: string,
+  isPrefixReplay: boolean,
+  promoteSession: boolean,
+  turnLine?: number,
+): PersistedChannelRouteRecord | undefined {
+  if (!Object.hasOwn(current.deliveries, deliveryId)) return undefined;
+  const staged = current.deliveries[deliveryId]!;
+  const nextDeliveries = omitKey(current.deliveries, deliveryId);
+  const nextConsumed = appendBoundedUnique(
+    current.consumedDeliveryIds,
+    deliveryId,
+    MAX_CONSUMED_DELIVERIES,
+  );
+  if (Object.hasOwn(current.turns, turnId)) {
+    return { ...current, consumedDeliveryIds: nextConsumed, deliveries: nextDeliveries };
+  }
+  const baseState =
+    current.sessionState !== undefined
+      ? cloneStateRecord(current.sessionState)
+      : seedChannelState(adapterState, undefined);
+  const merged =
+    staged.statePatch !== undefined
+      ? { ...baseState, ...cloneStateRecord(staged.statePatch) }
+      : baseState;
+  const validated = toSerializableState(merged);
+  if (validated === undefined) {
+    storeLog.warn("merged channel route turn state exceeded limits; preserving prior state", {
+      channel: current.channel,
+      sessionId: current.sessionId,
+    });
+  }
+  const ownerState = validated ?? current.sessionState;
+  const turnEntry: PersistedChannelTurn = {
+    ...(staged.auth !== undefined && { auth: staged.auth }),
+    ...(ownerState !== undefined && { state: ownerState }),
+    turnId,
+  };
+  const shouldPromoteLatest =
+    turnLine !== undefined
+      ? current.latestTurnLine === undefined || turnLine >= current.latestTurnLine
+      : !isPrefixReplay || (promoteSession && current.latestTurnId === undefined);
+  const shouldPromoteState =
+    ownerState !== undefined && (shouldPromoteLatest || current.sessionState === undefined);
+  const shouldPromoteAuth =
+    staged.auth !== undefined && (shouldPromoteLatest || current.sessionAuth === undefined);
+  return {
+    ...current,
+    consumedDeliveryIds: nextConsumed,
+    deliveries: nextDeliveries,
+    ...(shouldPromoteLatest && {
+      latestTurnId: turnId,
+      ...(turnLine !== undefined && { latestTurnLine: turnLine }),
+    }),
+    ...(shouldPromoteAuth && { sessionAuth: staged.auth }),
+    ...(shouldPromoteState && { sessionState: ownerState }),
+    turns: capRecordEntries({ ...current.turns, [turnId]: turnEntry }, MAX_PERSISTED_TURNS),
+  };
+}
+
+function applyConsumeDelivery(
+  current: PersistedChannelRouteRecord,
+  deliveryId: string,
+  requireStaged: boolean,
+): PersistedChannelRouteRecord | undefined {
+  const hadDelivery = Object.hasOwn(current.deliveries, deliveryId);
+  if (requireStaged && !hadDelivery) return undefined;
+  if (!hadDelivery && current.consumedDeliveryIds.includes(deliveryId)) return undefined;
+  return {
+    ...current,
+    consumedDeliveryIds: appendBoundedUnique(
+      current.consumedDeliveryIds,
+      deliveryId,
+      MAX_CONSUMED_DELIVERIES,
+    ),
+    deliveries: hadDelivery ? omitKey(current.deliveries, deliveryId) : current.deliveries,
+  };
+}
+
+function applySettleTurn(
+  current: PersistedChannelRouteRecord,
+  turnId: string,
+  isLatestTurn: boolean,
+  nextState: Record<string, unknown> | undefined,
+): PersistedChannelRouteRecord | undefined {
+  const existingTurn = Object.hasOwn(current.turns, turnId) ? current.turns[turnId] : undefined;
+  const canPromote =
+    isLatestTurn && (current.latestTurnId === undefined || current.latestTurnId === turnId);
+  const promotedState = canPromote
+    ? (nextState ?? existingTurn?.state ?? current.sessionState)
+    : current.sessionState;
+  const promotedAuth =
+    canPromote && existingTurn?.auth !== undefined ? existingTurn.auth : current.sessionAuth;
+  const hadTurn = existingTurn !== undefined;
+  const stateChanged =
+    promotedState !== undefined &&
+    (current.sessionState === undefined || !deepEqual(current.sessionState, promotedState));
+  const authChanged =
+    promotedAuth !== undefined &&
+    (current.sessionAuth === undefined || !deepEqual(current.sessionAuth, promotedAuth));
+  if (!hadTurn && !stateChanged && !authChanged) return undefined;
+  return {
+    ...current,
+    ...(promotedAuth !== undefined && { sessionAuth: promotedAuth }),
+    ...(promotedState !== undefined && { sessionState: promotedState }),
+    turns: hadTurn ? omitKey(current.turns, turnId) : current.turns,
+  };
 }
 
 interface LiveStateSlot {
@@ -396,29 +490,29 @@ interface LiveStateSlot {
 
 interface CachedSession {
   version: string | null;
+  readFailed: boolean;
   record: PersistedChannelRouteRecord | undefined;
   liveSession: LiveStateSlot | undefined;
   readonly liveTurns: Map<string, LiveStateSlot>;
 }
 
-function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
-  map.delete(key);
-  map.set(key, value);
-  if (map.size > limit) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
-  }
+function keepMatchingSlot(
+  existing: LiveStateSlot | undefined,
+  persisted: Readonly<Record<string, unknown>> | undefined,
+): LiveStateSlot | undefined {
+  if (existing === undefined || persisted === undefined) return undefined;
+  return deepEqual(existing.snapshot, persisted) && deepEqual(existing.state, existing.snapshot)
+    ? existing
+    : undefined;
 }
 
-export function createChannelRouteStore(
-  storage: ChannelRouteStorage,
-  channelName: string,
-): ChannelRouteStore {
+export function createChannelRouteStore(storage: ChannelRouteStorage, channelName: string) {
   const cache = new Map<string, CachedSession>();
 
-  const emptyCached = (version: string | null): CachedSession => ({
+  const emptyCached = (version: string | null, readFailed = false): CachedSession => ({
     liveSession: undefined,
     liveTurns: new Map(),
+    readFailed,
     record: undefined,
     version,
   });
@@ -428,43 +522,20 @@ export function createChannelRouteStore(
     version: string,
     record: PersistedChannelRouteRecord,
   ): CachedSession => {
-    let liveSession: LiveStateSlot | undefined;
-    if (record.sessionState !== undefined) {
-      if (
-        prev?.liveSession !== undefined &&
-        deepEqual(prev.liveSession.snapshot, record.sessionState) &&
-        deepEqual(prev.liveSession.state, prev.liveSession.snapshot)
-      ) {
-        liveSession = prev.liveSession;
-      } else {
-        liveSession = {
-          snapshot: cloneStateRecord(record.sessionState),
-          state: cloneStateRecord(record.sessionState),
-        };
-      }
-    }
-
     const liveTurns = new Map<string, LiveStateSlot>();
-    for (const [turnId, turn] of Object.entries(record.turns)) {
-      if (turn.state === undefined) continue;
-      const existing = prev?.liveTurns.get(turnId);
-      if (
-        existing !== undefined &&
-        deepEqual(existing.snapshot, turn.state) &&
-        deepEqual(existing.state, existing.snapshot)
-      ) {
-        liveTurns.set(turnId, existing);
-      } else {
-        liveTurns.set(turnId, {
-          snapshot: cloneStateRecord(turn.state),
-          state: cloneStateRecord(turn.state),
-        });
+    if (prev !== undefined) {
+      for (const [turnId, existing] of prev.liveTurns) {
+        const persisted = Object.hasOwn(record.turns, turnId)
+          ? record.turns[turnId]?.state
+          : undefined;
+        const kept = keepMatchingSlot(existing, persisted);
+        if (kept !== undefined) liveTurns.set(turnId, kept);
       }
     }
-
     return {
-      liveSession,
+      liveSession: keepMatchingSlot(prev?.liveSession, record.sessionState),
       liveTurns,
+      readFailed: false,
       record,
       version,
     };
@@ -475,9 +546,7 @@ export function createChannelRouteStore(
     options?: { readonly skipStorageRead?: boolean },
   ): Promise<CachedSession> => {
     const existing = cache.get(sessionId);
-    if (options?.skipStorageRead === true && existing !== undefined) {
-      return existing;
-    }
+    if (options?.skipStorageRead === true && existing !== undefined) return existing;
     const key = channelRouteStorageKey(sessionId, channelName);
     let entry: Awaited<ReturnType<ChannelRouteStorage["get"]>>;
     try {
@@ -488,43 +557,46 @@ export function createChannelRouteStore(
         sessionId,
       });
       cache.delete(sessionId);
-      return emptyCached(null);
+      return emptyCached(null, true);
     }
     if (entry === undefined) {
-      if (existing !== undefined && existing.version === null && existing.record === undefined) {
+      if (
+        existing !== undefined &&
+        existing.version === null &&
+        existing.record === undefined &&
+        !existing.readFailed
+      ) {
         return existing;
       }
       const next = emptyCached(null);
       setBounded(cache, sessionId, next, MAX_CACHED_SESSIONS);
       return next;
     }
-    if (existing !== undefined && existing.version === entry.version) {
-      return existing;
-    }
-    const parsed = parseChannelRouteRecord(entry.value, sessionId, channelName);
-    if (parsed === undefined) {
-      storeLog.warn("rejected invalid persisted channel route state; failing closed", {
-        channel: channelName,
-        sessionId,
-      });
-      const failed = emptyCached(entry.version);
+    if (existing !== undefined && existing.version === entry.version) return existing;
+    const inspected = inspectChannelRouteRecord(entry.value, sessionId, channelName);
+    if (inspected.kind !== "ok") {
+      storeLog.warn(
+        inspected.kind === "future-version"
+          ? "unsupported future channel route state version; failing closed"
+          : "rejected invalid persisted channel route state; failing closed",
+        { channel: channelName, sessionId },
+      );
+      const failed = emptyCached(entry.version, true);
       setBounded(cache, sessionId, failed, MAX_CACHED_SESSIONS);
       return failed;
     }
-    const next = hydrateCached(existing, entry.version, parsed);
+    const next = hydrateCached(existing, entry.version, inspected.record);
     setBounded(cache, sessionId, next, MAX_CACHED_SESSIONS);
     return next;
   };
 
-  const mutateSession = async <T>(
+  const mutateSession = async (
     sessionId: string,
-    mutator: (current: PersistedChannelRouteRecord) => {
-      readonly changed: boolean;
-      readonly next: PersistedChannelRouteRecord;
-      readonly result: T;
-    },
-    afterWrite?: (cached: CachedSession, written: PersistedChannelRouteRecord) => void,
-  ): Promise<T | undefined> => {
+    mutator: (
+      current: PersistedChannelRouteRecord | undefined,
+    ) => PersistedChannelRouteRecord | undefined,
+    afterWrite?: (cached: CachedSession) => void,
+  ): Promise<boolean> => {
     const key = channelRouteStorageKey(sessionId, channelName);
     for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
       let entry: Awaited<ReturnType<ChannelRouteStorage["get"]>>;
@@ -536,24 +608,28 @@ export function createChannelRouteStore(
           sessionId,
         });
         cache.delete(sessionId);
-        return undefined;
+        return false;
       }
-      const existingRecord =
+      const inspected =
         entry === undefined
           ? undefined
-          : parseChannelRouteRecord(entry.value, sessionId, channelName);
-      if (entry !== undefined && existingRecord === undefined) {
-        storeLog.warn("replacing invalid persisted channel route state from clean baseline", {
+          : inspectChannelRouteRecord(entry.value, sessionId, channelName);
+      if (inspected?.kind === "future-version") {
+        storeLog.warn("skipping write over unsupported future channel route state version", {
           channel: channelName,
           sessionId,
         });
+        setBounded(cache, sessionId, emptyCached(entry!.version, true), MAX_CACHED_SESSIONS);
+        return false;
       }
-      const base = existingRecord ?? emptyRecord(sessionId, channelName);
-      const planned = mutator(base);
-      if (!planned.changed) {
-        if (entry !== undefined && existingRecord !== undefined) {
+      const existingRecord = inspected?.kind === "ok" ? inspected.record : undefined;
+      const nextRecord = mutator(existingRecord);
+      if (nextRecord === undefined) {
+        if (entry !== undefined) {
           const prev = cache.get(sessionId);
-          if (prev === undefined || prev.version !== entry.version) {
+          if (existingRecord === undefined) {
+            setBounded(cache, sessionId, emptyCached(entry.version, true), MAX_CACHED_SESSIONS);
+          } else if (prev === undefined || prev.version !== entry.version) {
             setBounded(
               cache,
               sessionId,
@@ -562,210 +638,135 @@ export function createChannelRouteStore(
             );
           }
         }
-        return planned.result;
+        return false;
       }
-      const encoded = serializeRecord(planned.next);
+      if (entry !== undefined && existingRecord === undefined) {
+        storeLog.warn("replacing invalid persisted channel route state from clean baseline", {
+          channel: channelName,
+          sessionId,
+        });
+      }
+      const encoded = serializeRecord(nextRecord);
       if (encoded === undefined) {
         storeLog.warn("channel route state exceeded serialization limits; skipping write", {
           channel: channelName,
           sessionId,
         });
-        return undefined;
+        return false;
       }
       let casResult: Awaited<ReturnType<ChannelRouteStorage["cas"]>>;
       try {
         casResult = await storage.cas(key, entry?.version ?? null, encoded);
       } catch {
-        storeLog.warn("failed to write channel route state", {
-          channel: channelName,
-          sessionId,
-        });
-        return undefined;
+        storeLog.warn("failed to write channel route state", { channel: channelName, sessionId });
+        return false;
       }
       if (casResult.ok) {
-        const prev = cache.get(sessionId);
-        const nextCached = hydrateCached(prev, casResult.version, planned.next);
-        afterWrite?.(nextCached, planned.next);
+        const nextCached = hydrateCached(cache.get(sessionId), casResult.version, nextRecord);
+        afterWrite?.(nextCached);
         setBounded(cache, sessionId, nextCached, MAX_CACHED_SESSIONS);
-        return planned.result;
+        return true;
       }
     }
     storeLog.warn("exhausted CAS retries persisting channel route state", {
       channel: channelName,
       sessionId,
     });
-    return undefined;
+    return false;
   };
 
   return {
-    async bindTurnFromDelivery({ adapterState, deliveryId, isPrefixReplay, sessionId, turnId }) {
-      if (!isSafeIdentifier(turnId) || !isSafeIdentifier(deliveryId)) return;
-      const loaded = await loadSession(sessionId);
-      const loadedRecord = loaded.record;
-      if (loadedRecord === undefined || !Object.hasOwn(loadedRecord.deliveries, deliveryId)) {
-        return;
-      }
-      await mutateSession(sessionId, (current) => {
-        const hasDelivery = Object.hasOwn(current.deliveries, deliveryId);
-        const alreadyBound = Object.hasOwn(current.turns, turnId);
-        if (!hasDelivery) {
-          return { changed: false, next: current, result: undefined };
-        }
-        const staged = current.deliveries[deliveryId]!;
-        const nextDeliveries: Record<string, PersistedChannelDelivery> = {};
-        for (const [k, v] of Object.entries(current.deliveries)) {
-          if (k !== deliveryId) nextDeliveries[k] = v;
-        }
-        const nextConsumed = appendBoundedUnique(
-          current.consumedDeliveryIds,
-          deliveryId,
-          MAX_CONSUMED_DELIVERIES,
-        );
-        if (alreadyBound) {
-          return {
-            changed: true,
-            next: {
-              ...current,
-              consumedDeliveryIds: nextConsumed,
-              deliveries: nextDeliveries,
-            },
-            result: undefined,
-          };
-        }
-        const baseState =
-          current.sessionState !== undefined
-            ? cloneStateRecord(current.sessionState)
-            : seedChannelState(adapterState, undefined);
-        const mergedOwnerState =
-          staged.statePatch !== undefined
-            ? { ...baseState, ...cloneStateRecord(staged.statePatch) }
-            : baseState;
-        const serializableOwnerState = toSerializableState(mergedOwnerState) ?? {};
-        const turnEntry: PersistedChannelTurn = {
-          ...(staged.auth !== undefined && { auth: staged.auth }),
-          state: serializableOwnerState,
-          turnId,
-        };
-        const nextTurns = capRecordEntries(
-          { ...current.turns, [turnId]: turnEntry },
-          MAX_PERSISTED_TURNS,
-        );
-        const shouldPromoteState = !isPrefixReplay || current.sessionState === undefined;
-        const shouldPromoteAuth =
-          staged.auth !== undefined && (!isPrefixReplay || current.sessionAuth === undefined);
-        return {
-          changed: true,
-          next: {
-            ...current,
-            consumedDeliveryIds: nextConsumed,
-            deliveries: nextDeliveries,
-            ...(shouldPromoteAuth && { sessionAuth: staged.auth }),
-            ...(shouldPromoteState && { sessionState: serializableOwnerState }),
-            turns: nextTurns,
-          },
-          result: undefined,
-        };
-      });
-    },
-
-    async consumeDelivery(sessionId, deliveryId) {
-      if (!isSafeIdentifier(deliveryId)) return;
-      const loaded = await loadSession(sessionId);
-      if (
-        loaded.record === undefined ||
-        (!Object.hasOwn(loaded.record.deliveries, deliveryId) &&
-          loaded.record.consumedDeliveryIds.includes(deliveryId))
-      ) {
-        return;
-      }
-      await mutateSession(sessionId, (current) => {
-        const hadDelivery = Object.hasOwn(current.deliveries, deliveryId);
-        const alreadyConsumed = current.consumedDeliveryIds.includes(deliveryId);
-        if (!hadDelivery && alreadyConsumed) {
-          return { changed: false, next: current, result: undefined };
-        }
-        const nextDeliveries: Record<string, PersistedChannelDelivery> = {};
-        for (const [k, v] of Object.entries(current.deliveries)) {
-          if (k !== deliveryId) nextDeliveries[k] = v;
-        }
-        return {
-          changed: true,
-          next: {
-            ...current,
-            consumedDeliveryIds: appendBoundedUnique(
-              current.consumedDeliveryIds,
-              deliveryId,
-              MAX_CONSUMED_DELIVERIES,
+    async bindTurnFromDelivery(input: {
+      readonly adapterState: Record<string, unknown> | undefined;
+      readonly deliveryId: string;
+      readonly sessionId: string;
+      readonly turnId: string;
+      readonly turnLine?: number;
+    }) {
+      if (!isSafeIdentifier(input.turnId) || !isSafeIdentifier(input.deliveryId)) return;
+      await mutateSession(input.sessionId, (current) =>
+        current === undefined
+          ? undefined
+          : applyBindTurn(
+              current,
+              input.adapterState,
+              input.deliveryId,
+              input.turnId,
+              false,
+              true,
+              input.turnLine,
             ),
-            deliveries: nextDeliveries,
-          },
-          result: undefined,
-        };
-      });
+      );
     },
 
-    async deleteSession(sessionId) {
+    async consumeDelivery(sessionId: string, deliveryId: string) {
+      if (!isSafeIdentifier(deliveryId)) return;
+      await mutateSession(sessionId, (current) =>
+        current === undefined ? undefined : applyConsumeDelivery(current, deliveryId, false),
+      );
+    },
+
+    async deleteSession(sessionId: string) {
       cache.delete(sessionId);
       await storage.delete(channelRouteStorageKey(sessionId, channelName)).catch(() => undefined);
     },
 
-    evictLocal(sessionId) {
+    evictLocal(sessionId: string) {
       cache.delete(sessionId);
     },
 
-    async flushLiveState({ isLatestTurn, sessionId, settled, state, turnId }) {
-      if (settled) {
-        if (!isLatestTurn) return;
-        await this.persistTurnState({
-          bound: true,
-          isLatestTurn: true,
-          sessionId,
-          state,
-          turnId: undefined,
-        });
-        return;
-      }
-      await this.persistTurnState({
-        bound: true,
-        isLatestTurn,
-        sessionId,
-        state,
-        turnId,
-      });
-    },
-
-    async hasDelivery(sessionId, deliveryId) {
+    async hasDelivery(sessionId: string, deliveryId: string): Promise<boolean> {
       if (!isSafeIdentifier(deliveryId)) return false;
-      const loaded = await loadSession(sessionId);
-      if (loaded.record === undefined) return false;
+      const record = (await loadSession(sessionId)).record;
       return (
-        Object.hasOwn(loaded.record.deliveries, deliveryId) ||
-        loaded.record.consumedDeliveryIds.includes(deliveryId)
+        record !== undefined &&
+        (Object.hasOwn(record.deliveries, deliveryId) ||
+          record.consumedDeliveryIds.includes(deliveryId))
       );
     },
 
-    async persistTurnState({ bound, isLatestTurn, sessionId, state, turnId }) {
-      if (!bound) return;
+    async hasSession(sessionId: string): Promise<boolean> {
+      return (await loadSession(sessionId)).record !== undefined;
+    },
+
+    async persistTurnState({
+      isLatestTurn,
+      sessionId,
+      settled = false,
+      state,
+      turnId,
+    }: {
+      readonly isLatestTurn: boolean;
+      readonly sessionId: string;
+      readonly settled?: boolean;
+      readonly state: Record<string, unknown>;
+      readonly turnId: string | undefined;
+    }) {
       if (turnId !== undefined && !isSafeIdentifier(turnId)) return;
+      if (settled && !isLatestTurn) return;
       const cached = cache.get(sessionId);
       const isLiveMatch = (candidate: Record<string, unknown>): boolean => {
-        if (turnId !== undefined) {
-          const liveTurn = cached?.liveTurns.get(turnId);
+        if (turnId === undefined) {
           return (
-            liveTurn !== undefined &&
-            deepEqual(liveTurn.snapshot, candidate) &&
-            (!isLatestTurn ||
-              (cached?.liveSession !== undefined &&
-                deepEqual(cached.liveSession.snapshot, candidate)))
+            cached?.liveSession !== undefined && deepEqual(cached.liveSession.snapshot, candidate)
           );
         }
+        if (settled) {
+          return (
+            cached?.record?.sessionState !== undefined &&
+            deepEqual(cached.record.sessionState, candidate)
+          );
+        }
+        const liveTurn = cached?.liveTurns.get(turnId);
         return (
-          cached?.liveSession !== undefined && deepEqual(cached.liveSession.snapshot, candidate)
+          liveTurn !== undefined &&
+          deepEqual(liveTurn.snapshot, candidate) &&
+          (!isLatestTurn ||
+            (cached?.record?.sessionState !== undefined &&
+              deepEqual(cached.record.sessionState, candidate)))
         );
       };
-      if (isLiveMatch(state)) {
-        return;
-      }
+      if (isLiveMatch(state)) return;
       const nextState = toSerializableState(state);
       if (nextState === undefined) {
         storeLog.warn("channel route state is not serializable; skipping persistence", {
@@ -774,57 +775,57 @@ export function createChannelRouteStore(
         });
         return;
       }
-      if (isLiveMatch(nextState)) {
-        return;
-      }
+      if (isLiveMatch(nextState)) return;
       await mutateSession(
         sessionId,
         (current) => {
-          if (turnId !== undefined) {
-            const existingTurn = Object.hasOwn(current.turns, turnId)
-              ? current.turns[turnId]
-              : undefined;
-            if (existingTurn === undefined) {
-              return { changed: false, next: current, result: undefined };
-            }
-            const turnUnchanged =
-              existingTurn.state !== undefined && deepEqual(existingTurn.state, nextState);
-            const sessionUnchanged =
-              !isLatestTurn ||
-              (current.sessionState !== undefined && deepEqual(current.sessionState, nextState));
-            if (turnUnchanged && sessionUnchanged) {
-              return { changed: false, next: current, result: undefined };
-            }
-            return {
-              changed: true,
-              next: {
-                ...current,
-                ...(isLatestTurn && { sessionState: nextState }),
-                turns: {
-                  ...current.turns,
-                  [turnId]: { ...existingTurn, state: nextState },
-                },
-              },
-              result: undefined,
-            };
+          if (turnId === undefined) {
+            const base = current ?? emptyRecord(sessionId, channelName);
+            return base.sessionState !== undefined && deepEqual(base.sessionState, nextState)
+              ? undefined
+              : { ...base, sessionState: nextState };
           }
-          if (current.sessionState !== undefined && deepEqual(current.sessionState, nextState)) {
-            return { changed: false, next: current, result: undefined };
+          if (current === undefined) return undefined;
+          if (settled) {
+            if (current.latestTurnId !== turnId) return undefined;
+            return current.sessionState !== undefined && deepEqual(current.sessionState, nextState)
+              ? undefined
+              : { ...current, sessionState: nextState };
           }
+          const existingTurn = Object.hasOwn(current.turns, turnId)
+            ? current.turns[turnId]
+            : undefined;
+          if (existingTurn === undefined) return undefined;
+          const canPromote =
+            isLatestTurn && (current.latestTurnId === undefined || current.latestTurnId === turnId);
+          const turnUnchanged =
+            existingTurn.state !== undefined && deepEqual(existingTurn.state, nextState);
+          const sessionUnchanged =
+            !canPromote ||
+            (current.sessionState !== undefined && deepEqual(current.sessionState, nextState));
+          if (turnUnchanged && sessionUnchanged) return undefined;
           return {
-            changed: true,
-            next: { ...current, sessionState: nextState },
-            result: undefined,
+            ...current,
+            ...(canPromote && { sessionState: nextState }),
+            turns: { ...current.turns, [turnId]: { ...existingTurn, state: nextState } },
           };
         },
         (nextCached) => {
           const snapshot = cloneStateRecord(nextState);
-          if (turnId !== undefined && Object.hasOwn(nextCached.record?.turns ?? {}, turnId)) {
+          if (
+            turnId !== undefined &&
+            !settled &&
+            Object.hasOwn(nextCached.record?.turns ?? {}, turnId)
+          ) {
             nextCached.liveTurns.set(turnId, { snapshot, state });
-          }
-          if (turnId === undefined) {
+          } else if (turnId === undefined) {
             nextCached.liveSession = { snapshot, state };
-          } else if (isLatestTurn) {
+          } else if (
+            isLatestTurn &&
+            nextCached.record !== undefined &&
+            (nextCached.record.latestTurnId === undefined ||
+              nextCached.record.latestTurnId === turnId)
+          ) {
             nextCached.liveSession = {
               snapshot: cloneStateRecord(nextState),
               state: cloneStateRecord(nextState),
@@ -834,41 +835,116 @@ export function createChannelRouteStore(
       );
     },
 
-    async hasSession(sessionId) {
-      return (await loadSession(sessionId)).record !== undefined;
+    async readSession(sessionId: string): Promise<{
+      readonly auth: SessionAuthContext | null;
+      readonly state: Record<string, unknown> | undefined;
+    }> {
+      const record = (await loadSession(sessionId)).record;
+      return {
+        auth: cloneAuth(record?.sessionAuth ?? null),
+        state:
+          record?.sessionState === undefined ? undefined : cloneStateRecord(record.sessionState),
+      };
     },
 
-    async readSessionAuth(sessionId) {
-      const loaded = await loadSession(sessionId);
-      return cloneAuth(loaded.record?.sessionAuth ?? null);
-    },
-
-    async readSessionState(sessionId) {
-      const loaded = await loadSession(sessionId);
-      if (loaded.record?.sessionState === undefined) return undefined;
-      return cloneStateRecord(loaded.record.sessionState);
-    },
-
-    async resolveTurnContext({ defaultState, fallbackAdapterState, progress, sessionId, turnId }) {
-      const loaded = await loadSession(sessionId, { skipStorageRead: progress });
-      if (turnId !== undefined && turnId.length > 0) {
-        if (FORBIDDEN_KEYS.has(turnId)) {
-          return {
-            auth: null,
-            bound: false,
-            state: seedChannelState(defaultState, undefined),
-          };
+    async reconcilePrefix({
+      actions,
+      adapterState,
+      latestTurnId,
+      sessionId,
+    }: {
+      readonly actions: readonly PrefixReconcileAction[];
+      readonly adapterState: Record<string, unknown> | undefined;
+      readonly latestTurnId: string | undefined;
+      readonly sessionId: string;
+    }) {
+      if (actions.length === 0) return;
+      const record = (await loadSession(sessionId)).record;
+      if (record === undefined) return;
+      const hasPendingWork = actions.some((action) =>
+        action.kind === "settle"
+          ? isSafeIdentifier(action.turnId) && Object.hasOwn(record.turns, action.turnId)
+          : isSafeIdentifier(action.deliveryId) &&
+            Object.hasOwn(record.deliveries, action.deliveryId),
+      );
+      if (!hasPendingWork) return;
+      await mutateSession(sessionId, (current) => {
+        if (current === undefined) return undefined;
+        let working = current;
+        let changed = false;
+        for (const action of actions) {
+          let next: PersistedChannelRouteRecord | undefined;
+          if (action.kind === "bind") {
+            if (isSafeIdentifier(action.turnId) && isSafeIdentifier(action.deliveryId)) {
+              next = applyBindTurn(
+                working,
+                adapterState,
+                action.deliveryId,
+                action.turnId,
+                true,
+                action.turnId === latestTurnId,
+                action.turnLine,
+              );
+            }
+          } else if (action.kind === "consume") {
+            if (isSafeIdentifier(action.deliveryId)) {
+              next = applyConsumeDelivery(working, action.deliveryId, true);
+            }
+          } else if (
+            isSafeIdentifier(action.turnId) &&
+            Object.hasOwn(working.turns, action.turnId)
+          ) {
+            next = applySettleTurn(
+              working,
+              action.turnId,
+              action.turnId === latestTurnId,
+              undefined,
+            );
+          }
+          if (next !== undefined) {
+            working = next;
+            changed = true;
+          }
         }
+        return changed ? working : undefined;
+      });
+    },
+
+    async resolveTurnContext({
+      defaultState,
+      fallbackAdapterState,
+      progress,
+      sessionId,
+      turnId,
+    }: {
+      readonly defaultState: Record<string, unknown> | undefined;
+      readonly fallbackAdapterState: Record<string, unknown> | undefined;
+      readonly progress: boolean;
+      readonly sessionId: string;
+      readonly turnId: string | undefined;
+    }): Promise<{
+      readonly auth: SessionAuthContext | null;
+      readonly bound: boolean;
+      readonly state: Record<string, unknown>;
+    }> {
+      const loaded = await loadSession(sessionId, { skipStorageRead: progress });
+      const hasTurnId = turnId !== undefined && turnId.length > 0;
+      if (loaded.readFailed) {
+        return {
+          auth: null,
+          bound: false,
+          state: seedChannelState(hasTurnId ? defaultState : fallbackAdapterState, undefined),
+        };
+      }
+      if (hasTurnId) {
         const persistedTurn =
-          loaded.record !== undefined && Object.hasOwn(loaded.record.turns, turnId)
+          !FORBIDDEN_KEYS.has(turnId) &&
+          loaded.record !== undefined &&
+          Object.hasOwn(loaded.record.turns, turnId)
             ? loaded.record.turns[turnId]
             : undefined;
         if (persistedTurn === undefined) {
-          return {
-            auth: null,
-            bound: false,
-            state: seedChannelState(defaultState, undefined),
-          };
+          return { auth: null, bound: false, state: seedChannelState(defaultState, undefined) };
         }
         let slot = loaded.liveTurns.get(turnId);
         if (slot === undefined) {
@@ -879,11 +955,7 @@ export function createChannelRouteStore(
           slot = { snapshot: cloneStateRecord(hydrated), state: hydrated };
           loaded.liveTurns.set(turnId, slot);
         }
-        return {
-          auth: cloneAuth(persistedTurn.auth ?? null),
-          bound: true,
-          state: slot.state,
-        };
+        return { auth: cloneAuth(persistedTurn.auth ?? null), bound: true, state: slot.state };
       }
 
       if (loaded.liveSession === undefined) {
@@ -900,134 +972,96 @@ export function createChannelRouteStore(
       };
     },
 
-    async seedSession(sessionId, input) {
+    async seedSession(
+      sessionId: string,
+      input: {
+        readonly auth?: SessionAuthContext | null;
+        readonly state: Record<string, unknown>;
+      },
+    ) {
       const parsedAuth = input.auth === undefined ? undefined : parseSessionAuth(input.auth);
-      if (parsedAuth !== undefined && !parsedAuth.ok) return;
+      if (input.auth !== undefined && parsedAuth === undefined) return;
       const nextState = toSerializableState(input.state);
       if (nextState === undefined) return;
       await mutateSession(sessionId, (current) => {
-        const writeAuth = parsedAuth !== undefined && current.sessionAuth === undefined;
-        const writeState = current.sessionState === undefined;
-        if (!writeAuth && !writeState) {
-          return { changed: false, next: current, result: undefined };
-        }
-        return {
-          changed: true,
-          next: {
-            ...current,
-            ...(writeAuth && { sessionAuth: parsedAuth.value }),
-            ...(writeState && { sessionState: nextState }),
-          },
-          result: undefined,
-        };
+        const base = current ?? emptyRecord(sessionId, channelName);
+        const writeAuth = parsedAuth !== undefined && base.sessionAuth === undefined;
+        const writeState = base.sessionState === undefined;
+        return !writeAuth && !writeState
+          ? undefined
+          : {
+              ...base,
+              ...(writeAuth && { sessionAuth: parsedAuth }),
+              ...(writeState && { sessionState: nextState }),
+            };
       });
     },
 
-    async settleTurn({ isLatestTurn, sessionId, state, turnId }) {
+    async settleTurn({
+      isLatestTurn,
+      sessionId,
+      state,
+      turnId,
+    }: {
+      readonly isLatestTurn: boolean;
+      readonly sessionId: string;
+      readonly state?: Record<string, unknown>;
+      readonly turnId: string;
+    }) {
       if (!isSafeIdentifier(turnId)) return;
       const nextState = state !== undefined ? toSerializableState(state) : undefined;
-      const loaded = await loadSession(sessionId);
-      if (
-        loaded.record === undefined ||
-        (!Object.hasOwn(loaded.record.turns, turnId) &&
-          (!isLatestTurn ||
-            nextState === undefined ||
-            deepEqual(loaded.record.sessionState, nextState)))
-      ) {
-        loaded.liveTurns.delete(turnId);
-        return;
-      }
-      await mutateSession(sessionId, (current) => {
-        const existingTurn = Object.hasOwn(current.turns, turnId)
-          ? current.turns[turnId]
-          : undefined;
-        const promotedState = isLatestTurn
-          ? (nextState ?? existingTurn?.state ?? current.sessionState)
-          : current.sessionState;
-        const promotedAuth =
-          isLatestTurn && existingTurn?.auth !== undefined
-            ? existingTurn.auth
-            : current.sessionAuth;
-        const hadTurn = existingTurn !== undefined;
-        const stateChanged =
-          promotedState !== undefined &&
-          (current.sessionState === undefined || !deepEqual(current.sessionState, promotedState));
-        const authChanged =
-          promotedAuth !== undefined &&
-          (current.sessionAuth === undefined || !deepEqual(current.sessionAuth, promotedAuth));
-        if (!hadTurn && !stateChanged && !authChanged) {
-          return { changed: false, next: current, result: undefined };
-        }
-        const nextTurns: Record<string, PersistedChannelTurn> = {};
-        for (const [k, v] of Object.entries(current.turns)) {
-          if (k !== turnId) nextTurns[k] = v;
-        }
-        return {
-          changed: true,
-          next: {
-            ...current,
-            ...(promotedAuth !== undefined && { sessionAuth: promotedAuth }),
-            ...(promotedState !== undefined && { sessionState: promotedState }),
-            turns: nextTurns,
-          },
-          result: undefined,
-        };
-      });
+      await mutateSession(sessionId, (current) =>
+        current === undefined
+          ? undefined
+          : applySettleTurn(current, turnId, isLatestTurn, nextState),
+      );
+      cache.get(sessionId)?.liveTurns.delete(turnId);
     },
 
-    async stageDelivery(sessionId, deliveryId, input) {
+    async stageDelivery(
+      sessionId: string,
+      deliveryId: string,
+      input: {
+        readonly auth?: SessionAuthContext | null;
+        readonly statePatch?: Record<string, unknown>;
+      },
+    ): Promise<boolean> {
       if (!isSafeIdentifier(deliveryId)) return false;
       const parsedAuth = input.auth === undefined ? undefined : parseSessionAuth(input.auth);
-      if (parsedAuth !== undefined && !parsedAuth.ok) return false;
+      if (input.auth !== undefined && parsedAuth === undefined) return false;
       const serializablePatch =
         input.statePatch === undefined ? undefined : toSerializableState(input.statePatch);
       if (input.statePatch !== undefined && serializablePatch === undefined) return false;
-      const staged = await mutateSession(sessionId, (current) => {
+      return await mutateSession(sessionId, (current) => {
+        const base = current ?? emptyRecord(sessionId, channelName);
         if (
-          Object.hasOwn(current.deliveries, deliveryId) ||
-          current.consumedDeliveryIds.includes(deliveryId)
+          Object.hasOwn(base.deliveries, deliveryId) ||
+          base.consumedDeliveryIds.includes(deliveryId)
         ) {
-          return { changed: false, next: current, result: false };
+          return undefined;
         }
         const entry: PersistedChannelDelivery = {
-          ...(parsedAuth !== undefined && { auth: parsedAuth.value }),
+          ...(parsedAuth !== undefined && { auth: parsedAuth }),
           deliveryId,
           ...(serializablePatch !== undefined && { statePatch: serializablePatch }),
         };
         return {
-          changed: true,
-          next: {
-            ...current,
-            deliveries: capRecordEntries(
-              { ...current.deliveries, [deliveryId]: entry },
-              MAX_PERSISTED_DELIVERIES,
-            ),
-          },
-          result: true,
+          ...base,
+          deliveries: capRecordEntries(
+            { ...base.deliveries, [deliveryId]: entry },
+            MAX_PERSISTED_DELIVERIES,
+          ),
         };
       });
-      return staged === true;
     },
 
-    async unstageDelivery(sessionId, deliveryId) {
+    async unstageDelivery(sessionId: string, deliveryId: string) {
       if (!isSafeIdentifier(deliveryId)) return;
-      await mutateSession(sessionId, (current) => {
-        if (!Object.hasOwn(current.deliveries, deliveryId)) {
-          return { changed: false, next: current, result: undefined };
-        }
-        const nextDeliveries: Record<string, PersistedChannelDelivery> = {};
-        for (const [k, v] of Object.entries(current.deliveries)) {
-          if (k !== deliveryId) nextDeliveries[k] = v;
-        }
-        return {
-          changed: true,
-          next: {
-            ...current,
-            deliveries: nextDeliveries,
-          },
-          result: undefined,
-        };
-      });
+      await mutateSession(sessionId, (current) =>
+        current === undefined || !Object.hasOwn(current.deliveries, deliveryId)
+          ? undefined
+          : { ...current, deliveries: omitKey(current.deliveries, deliveryId) },
+      );
     },
   };
 }

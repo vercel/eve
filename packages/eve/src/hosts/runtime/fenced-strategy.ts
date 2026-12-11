@@ -401,6 +401,9 @@ export function createStorageStrategy(
               wakeDueSessions,
             }),
         }),
+        async hasSession(sessionId) {
+          return (await storage.get(sessionStorageKey(sessionId))) !== undefined;
+        },
         hasPendingSignIn: (sessionId, connectionName, attemptId) =>
           hasRuntimePendingSignIn({
             attemptId,

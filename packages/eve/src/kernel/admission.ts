@@ -28,6 +28,28 @@ export interface AdmissionDelivery {
   readonly turnPolicy?: "steer" | "queue";
 }
 
+export interface ModelPayloadLike {
+  readonly clientContext?: readonly unknown[];
+  readonly context?: readonly unknown[];
+  readonly history?: readonly unknown[];
+  readonly message?: unknown;
+  readonly outputSchema?: unknown;
+}
+
+export function hasTurnContent(entry: ModelPayloadLike | undefined): boolean {
+  return (
+    entry !== undefined &&
+    (entry.message !== undefined ||
+      (entry.context !== undefined && entry.context.length > 0) ||
+      (entry.history !== undefined && entry.history.length > 0) ||
+      (entry.clientContext !== undefined && entry.clientContext.length > 0))
+  );
+}
+
+export function hasModelPayload(entry: ModelPayloadLike | undefined): boolean {
+  return hasTurnContent(entry) || entry?.outputSchema !== undefined;
+}
+
 export function isEventChannelKind(channelKind: string): boolean {
   return EVENT_CHANNEL_KINDS.has(channelKind);
 }

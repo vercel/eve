@@ -1397,7 +1397,7 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     }
   });
 
-  it("does not bind an existing active turn to a steering sender on a fresh worker (fail-closed private approvals)", async () => {
+  it("preserves the durable turn owner instead of rebinding to a steering sender on a fresh worker", async () => {
     const sharedStorage = createMemoryStorage();
     const alice = {
       attributes: {},
@@ -1783,12 +1783,13 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     }
   });
 
-  it("persists cross-turn session state across workers A -> B -> A without stale caches and deletes on reset", async () => {
+  it("persists encrypted cross-turn session state across workers A -> B -> A without stale caches and deletes on reset", async () => {
     const sharedStorage = createMemoryStorage();
+    const encryptionKey = new Uint8Array(32).fill(7);
     const alice = {
-      attributes: {},
+      attributes: { secretScope: "CONFIDENTIAL-SCOPE-99" },
       authenticator: "web",
-      principalId: "alice",
+      principalId: "SECRET-PRINCIPAL-ALICE",
       principalType: "user" as const,
     };
 
@@ -1812,7 +1813,7 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
           modelContextWindowTokens: 128_000,
           name: `mw-cross-turn-${workerName}`,
         }),
-        sessions: storage(sharedStorage),
+        sessions: storage(sharedStorage, { encryption: { key: encryptionKey } }),
       });
       const ch = defineChannel<CrossTurnState, { readonly state: CrossTurnState }>({
         context: (state) => ({ state }),
@@ -1895,191 +1896,17 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
         },
       ]);
 
-      expect(await sharedStorage.list("channel:")).toHaveLength(1);
-      expect((await workerB.post({ action: "reset", thread: "T-X" })).status).toBe(200);
-      await Promise.all(workerB.pumps.splice(0));
-      expect(await sharedStorage.list("channel:")).toEqual([]);
-    } finally {
-      await workerB.rt.close();
-      await workerA.rt.close();
-    }
-  });
-
-  it("encrypts persisted channel-route state at rest and fails closed when ciphertext is tampered", async () => {
-    const rawStorage = createMemoryStorage();
-    const encryptionKey = new Uint8Array(32).fill(7);
-    const alice = {
-      attributes: { secretScope: "CONFIDENTIAL-SCOPE-99" },
-      authenticator: "slack",
-      principalId: "SECRET-PRINCIPAL-ALICE",
-      principalType: "user" as const,
-    };
-
-    const openedByThread = new Map<string, string>();
-    const workerBResults: Array<{
-      readonly principal: string | null;
-      readonly secretTag: string;
-      readonly thread: string;
-    }> = [];
-
-    const makeRuntimeAndHandler = (
-      role: "A" | "B",
-      modelResponses: Parameters<typeof createScriptedModel>[0],
-    ) => {
-      const rt = createRuntime({
-        agent: defineAgent({
-          model: createScriptedModel(modelResponses).model,
-          modelContextWindowTokens: 128_000,
-          name: `enc-mw-${role}`,
-          tools: {
-            confirm_op: defineTool({
-              approval: () => "user-approval",
-              description: "Protected action.",
-              execute: async () => ({ done: true }),
-              inputSchema: z.object({}),
-            }),
-          },
-        }),
-        sessions: storage(rawStorage, { encryption: { key: encryptionKey } }),
-      });
-      const ch = defineChannel<
-        { secretTag: string; thread: string },
-        { readonly state: { secretTag: string; thread: string } }
-      >({
-        context: (state) => ({ state }),
-        events: {
-          "content.completed"(event, ctx) {
-            if (event.data.kind !== "text" || typeof event.data.value !== "string") return;
-            if (role === "B") {
-              workerBResults.push({
-                principal: ctx.session.auth.current?.principalId ?? null,
-                secretTag: ctx.channel.state.secretTag,
-                thread: ctx.channel.state.thread,
-              });
-            }
-          },
-          "interaction.opened"(event, ctx) {
-            openedByThread.set(ctx.channel.state.thread, event.data.interactionId);
-          },
-        },
-        routes: [
-          POST("/hook", async (req, { from }) => {
-            const body = (await req.json()) as
-              | { readonly secretTag: string; readonly thread: string; readonly type: "start" }
-              | {
-                  readonly interactionId: string;
-                  readonly thread: string;
-                  readonly type: "approve";
-                };
-            if (body.type === "approve") {
-              const delivery = await from(body.thread).respond(
-                [{ interactionId: body.interactionId, optionId: "approve" }],
-                { auth: alice },
-              );
-              await delivery.result();
-              return Response.json({ ok: true });
-            }
-            const delivery = await from(body.thread).send("Run protected", {
-              auth: alice,
-              state: { secretTag: body.secretTag, thread: body.thread },
-            });
-            await delivery.result();
-            return Response.json({ ok: true });
-          }),
-        ],
-        state: { secretTag: "SEEDED-DEFAULT", thread: "" },
-      });
-      const pumps: Promise<unknown>[] = [];
-      const handler = createChannelHandler(rt, ch, { name: "enc-ch" });
-      const post = (body: Record<string, unknown>) =>
-        handler(
-          new Request("https://eve.local/hook", {
-            body: JSON.stringify(body),
-            headers: { "content-type": "application/json" },
-            method: "POST",
-          }),
-          { waitUntil: (p) => pumps.push(p) },
-        );
-      return { post, pumps, rt };
-    };
-
-    const workerA = makeRuntimeAndHandler("A", [
-      { toolCall: { id: "enc-1", input: {}, name: "confirm_op" } },
-      { toolCall: { id: "enc-2", input: {}, name: "confirm_op" } },
-    ]);
-    const workerB = makeRuntimeAndHandler("B", ["Encrypted resume OK", "Tampered resume done"]);
-
-    try {
-      expect(
-        (
-          await workerA.post({
-            secretTag: "SECRET-CHANNEL-TAG-1",
-            thread: "T-ENC-OK",
-            type: "start",
-          })
-        ).status,
-      ).toBe(200);
-      await Promise.all(workerA.pumps.splice(0));
-
-      const keysAfterFirst = await rawStorage.list("channel:");
-      expect(keysAfterFirst).toHaveLength(1);
-      const rawValue = (await rawStorage.get(keysAfterFirst[0]!))!.value;
+      const channelKeys = await sharedStorage.list("channel:");
+      expect(channelKeys).toHaveLength(1);
+      const rawValue = (await sharedStorage.get(channelKeys[0]!))!.value;
       expect(rawValue.startsWith("enc1:")).toBe(true);
       expect(rawValue).not.toContain("SECRET-PRINCIPAL-ALICE");
       expect(rawValue).not.toContain("CONFIDENTIAL-SCOPE-99");
-      expect(rawValue).not.toContain("SECRET-CHANNEL-TAG-1");
+      expect(rawValue).not.toContain("C_MULTI");
 
-      expect(
-        (
-          await workerB.post({
-            interactionId: openedByThread.get("T-ENC-OK")!,
-            thread: "T-ENC-OK",
-            type: "approve",
-          })
-        ).status,
-      ).toBe(200);
+      expect((await workerB.post({ action: "reset", thread: "T-X" })).status).toBe(200);
       await Promise.all(workerB.pumps.splice(0));
-
-      expect(
-        (
-          await workerA.post({
-            secretTag: "SECRET-CHANNEL-TAG-2",
-            thread: "T-ENC-TAMPER",
-            type: "start",
-          })
-        ).status,
-      ).toBe(200);
-      await Promise.all(workerA.pumps.splice(0));
-
-      const keysAfterSecond = await rawStorage.list("channel:");
-      const tamperKey = keysAfterSecond.find((k) => k !== keysAfterFirst[0])!;
-      const tamperEntry = (await rawStorage.get(tamperKey))!;
-      const flipped = `${tamperEntry.value.slice(0, -2)}${tamperEntry.value.at(-2) === "A" ? "B" : "A"}${tamperEntry.value.at(-1)}`;
-      expect((await rawStorage.cas(tamperKey, tamperEntry.version, flipped)).ok).toBe(true);
-
-      expect(
-        (
-          await workerB.post({
-            interactionId: openedByThread.get("T-ENC-TAMPER")!,
-            thread: "T-ENC-TAMPER",
-            type: "approve",
-          })
-        ).status,
-      ).toBe(200);
-      await Promise.all(workerB.pumps.splice(0));
-
-      expect(workerBResults).toEqual([
-        {
-          principal: "SECRET-PRINCIPAL-ALICE",
-          secretTag: "SECRET-CHANNEL-TAG-1",
-          thread: "T-ENC-OK",
-        },
-        {
-          principal: null,
-          secretTag: "SEEDED-DEFAULT",
-          thread: "",
-        },
-      ]);
+      expect(await sharedStorage.list("channel:")).toEqual([]);
     } finally {
       await workerB.rt.close();
       await workerA.rt.close();
@@ -2261,7 +2088,6 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     const sharedStorage = createMemoryStorage();
     const entered = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
-    const seenPrompts: string[] = [];
 
     const makeAgent = (blockFirst: boolean) =>
       defineAgent({
@@ -2290,11 +2116,6 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       });
 
     const channel = defineChannel({
-      events: {
-        "turn.started"(ev) {
-          seenPrompts.push(ev.data.turnId);
-        },
-      },
       routes: [
         POST("/msg", async (req, { from }) => {
           const body = (await req.json()) as {

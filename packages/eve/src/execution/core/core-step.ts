@@ -16,6 +16,7 @@ import {
   SteeredByKey,
   UploadPolicyKey,
 } from "#context/keys.js";
+import { omitClientContext, readClientContext } from "#shared/client-context.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 
@@ -33,7 +34,12 @@ import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { runSlice } from "#execution/core/model-call-batching.js";
 import { waitOf } from "#execution/core/step-session.js";
 import { withToolStartCheckpoint } from "#execution/tool-port/call-executor.js";
-import { createUserMessage, normalizeMessage, userContentOf } from "#harness/messages.js";
+import {
+  createUserMessage,
+  mergeUploadPolicies,
+  normalizeMessage,
+  userContentOf,
+} from "#harness/messages.js";
 import {
   applyTransition,
   dropClosedRecords,
@@ -64,7 +70,7 @@ import {
   throwIfTurnAborted,
   TurnCancelledError,
 } from "#harness/turn-cancellation.js";
-import { isSteeringDelivery } from "#kernel/admission.js";
+import { hasModelPayload, isSteeringDelivery } from "#kernel/admission.js";
 import {
   principalOf,
   resolvePostDeliverPrincipal,
@@ -280,18 +286,15 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       const hadInit = ctx.has(InitiatorAuthKey);
       const between = isBetweenTurns(proj);
       const openIds = new Set(openRequests(proj.view).map((r) => r.interactionId));
-      const hasModelFacingPayload = (inp: HarnessStepInput | undefined): boolean =>
-        inp !== undefined &&
-        (inp.message !== undefined ||
-          (inp.context !== undefined && inp.context.length > 0) ||
-          (inp.history !== undefined && inp.history.length > 0) ||
-          inp.outputSchema !== undefined);
       const rawAnswers = effectiveInput?.answers;
       let hasMatchingAnswers = false;
       let hasConvertedStaleAnswers = false;
       let ignoredDroppedAnswerDelivery = false;
       if (rawAnswers !== undefined && rawAnswers.length > 0 && effectiveInput !== undefined) {
-        if (!between && hasModelFacingPayload(effectiveInput)) {
+        if (
+          !between &&
+          (hasModelPayload(effectiveInput) || (readClientContext(effectiveInput)?.length ?? 0) > 0)
+        ) {
           const admittedForSteering = isSteeringDelivery(
             {
               ...(effectiveInput.auth !== undefined && { auth: effectiveInput.auth }),
@@ -314,7 +317,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
               outputSchema: _droppedOutputSchema,
               ...answersOnly
             } = effectiveInput;
-            effectiveInput = answersOnly;
+            effectiveInput = omitClientContext(answersOnly);
           }
         }
         const explicitResponder = effectiveInput.auth;
@@ -349,17 +352,17 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           }
         }
       }
-      const hasAnswers = hasMatchingAnswers && !hasModelFacingPayload(effectiveInput);
       const hasMsg =
         hasConvertedStaleAnswers ||
         effectiveInput?.message !== undefined ||
         (effectiveInput?.context !== undefined && effectiveInput.context.length > 0);
+      const hasAnswersOnly = hasMatchingAnswers && !hasMsg;
       const base = {
         deliveryAuth: effectiveInput?.auth,
         deliverySteeredBy: undefined,
         hasDelivery:
           effectiveInput !== undefined &&
-          (hasMsg || hasAnswers || (effectiveInput.deliveries?.length ?? 0) > 0),
+          (hasMsg || hasMatchingAnswers || (effectiveInput.deliveries?.length ?? 0) > 0),
         principalPolicy: effectiveInput?.principalPolicy ?? ("match" as const),
         previousAuth: prevAuth,
         previousSteeredBy: prevSteered,
@@ -383,7 +386,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         currentAuth: preAuth,
         deferCallerSteeredClear: pre.deferCallerSteeredClear,
         hadInitiator: hadInit,
-        hasAnswers,
+        hasAnswers: hasAnswersOnly,
         ignoredActiveDelivery: false,
         resolvedHasMessage: hasMsg,
       });
@@ -405,15 +408,16 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         },
         sessionId: input.session.sessionId,
       } as never);
-      const effectiveUploadPolicy =
-        effectiveInput?.uploadPolicy === "disabled" ||
-        (!between && input.uploadPolicy === "disabled")
-          ? "disabled"
-          : (effectiveInput?.uploadPolicy ?? (!between ? input.uploadPolicy : undefined));
+      const effectiveUploadPolicy = between
+        ? effectiveInput?.uploadPolicy
+        : mergeUploadPolicies(input.uploadPolicy, effectiveInput?.uploadPolicy);
       if (effectiveUploadPolicy !== undefined) {
         ctx.setVirtualContext(UploadPolicyKey, effectiveUploadPolicy);
+        if (effectiveInput !== undefined && effectiveInput.uploadPolicy !== effectiveUploadPolicy) {
+          effectiveInput = { ...effectiveInput, uploadPolicy: effectiveUploadPolicy };
+        }
       }
-      if (hasAnswers && effectiveInput?.answers !== undefined) {
+      if (hasMatchingAnswers && effectiveInput?.answers !== undefined) {
         const explicitResponder = effectiveInput.auth;
         if (explicitResponder !== undefined) {
           effectiveInput = {

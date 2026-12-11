@@ -123,10 +123,11 @@ function buildWorldRuntime(
   return createWorldAgentRuntime(
     (init.toCoreAgent ?? toCoreAgentInput)(agentInput, options.agentKey),
     {
-    ...options,
-    hostPorts: init.hostPorts,
-    resolveModel: init.resolveModel,
-  });
+      ...options,
+      hostPorts: init.hostPorts,
+      resolveModel: init.resolveModel,
+    },
+  );
 }
 
 function vercelTriggerConsumerGroup(functionPattern: string): string {
@@ -402,6 +403,10 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         async handleQueueRequest(request) {
           const { queueHandler } = await ensureWorld();
           return await queueHandler(request);
+        },
+        async hasSession(sessionId) {
+          const { io } = await ensureWorld();
+          return (await io.open(sessionId, false)) !== undefined;
         },
         hasPendingSignIn: (sessionId, connectionName, attemptId) =>
           hasRuntimePendingSignIn({
