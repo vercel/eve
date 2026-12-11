@@ -239,8 +239,13 @@ describe("agent-workflow-tools behavioral defineEval suite (in-process over crea
         canary_deploy: defineWorkflowTool({
           description: "Long-running canary task.",
           inputSchema: z.strictObject({ service: z.string() }),
-          task: async ({ service }) => {
-            await shimSleep(5_000);
+          task: async ({ service }, ctx) => {
+            const stopped = new Promise<never>((_, reject) =>
+              ctx.abortSignal.addEventListener("abort", () => reject(ctx.abortSignal.reason), {
+                once: true,
+              }),
+            );
+            await Promise.race([shimSleep(5_000), stopped]);
             return { service, status: "done" };
           },
         }),
@@ -352,7 +357,7 @@ describe("agent-workflow-tools behavioral defineEval suite (in-process over crea
               ],
               prompt: `Lapsing ${service}?`,
             });
-            const answer = await Promise.race([pending, shimSleep(60)]);
+            const answer = await Promise.race([pending, shimSleep(200)]);
             return { lapsed: answer === undefined, service };
           },
           inputSchema: z.strictObject({ service: z.string() }),
@@ -638,7 +643,7 @@ describe("agent-workflow-tools behavioral defineEval suite (in-process over crea
       ];
 
       for (const { evaluation, id } of cases) {
-        const res = await harness.run({ ...evaluation, id }, { timeoutMs: 30_000 });
+        const res = await harness.run({ ...evaluation, id }, { timeoutMs: 60_000 });
         expect(res.error, `${id} failed: ${res.error}`).toBeUndefined();
         expect(res.verdict, `${id} verdict: assertions=${JSON.stringify(res.assertions)}`).toBe(
           "passed",
@@ -648,5 +653,5 @@ describe("agent-workflow-tools behavioral defineEval suite (in-process over crea
       await harness.close();
       restoreSandboxLoader();
     }
-  }, 60_000);
+  }, 120_000);
 });

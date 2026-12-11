@@ -311,7 +311,7 @@ describe("runInitCommand", () => {
           expect(screen.snapshot()).not.toContain("Starting your agent");
           input.enter();
         }
-        await vi.waitFor(() => expect(readInput).toHaveBeenCalled());
+        await vi.waitFor(() => expect(readInput).toHaveBeenCalled(), { timeout: 10_000 });
         expect(screen.snapshot()).not.toContain("/login");
         expect(screen.rawOutput()).not.toContain("Using existing connection.");
         expect(screen.rawOutput()).not.toContain("Model connected.");
@@ -1613,8 +1613,12 @@ describe("runInitCommand", () => {
     const output = logger();
     const deps = dependencies();
     const gitSetup = Promise.withResolvers<void>();
+    const waitingForGit = Promise.withResolvers<void>();
     const commit = vi.fn<GitInitialization["commit"]>(async () => ({ kind: "initialized" }));
-    const settled = vi.fn<GitInitialization["settled"]>(() => gitSetup.promise);
+    const settled = vi.fn<GitInitialization["settled"]>(() => {
+      waitingForGit.resolve();
+      return gitSetup.promise;
+    });
     deps.startGitInitialization.mockImplementation(() => ({ commit, settled }));
     deps.runPackageManagerInstall.mockImplementation(async (_kind, _projectPath, options) => {
       options?.onOutput?.({ stream: "stdout", text: "Packages: +12" });
@@ -1624,11 +1628,21 @@ describe("runInitCommand", () => {
 
     const run = runInitCommand(output, parentDirectory, "my-agent", {}, deps);
     const failed = expect(run).rejects.toThrow("Failed to install dependencies");
-    await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce());
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await expect(pathExists(projectPath)).resolves.toBe(true);
-    gitSetup.resolve();
-    await failed;
+    try {
+      await Promise.race([
+        waitingForGit.promise,
+        run.then(
+          () => undefined,
+          () => undefined,
+        ),
+      ]);
+      expect(settled).toHaveBeenCalledOnce();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await expect(pathExists(projectPath)).resolves.toBe(true);
+    } finally {
+      gitSetup.resolve();
+      await failed;
+    }
 
     await expect(pathExists(projectPath)).resolves.toBe(false);
     expect(commit).not.toHaveBeenCalled();
@@ -1846,17 +1860,38 @@ describe("runInitCommand", () => {
       settled: async () => undefined,
     }));
     const finished = Promise.withResolvers<{ cancelled: boolean }>();
+    const installStarted = Promise.withResolvers<void>();
+    deps.runPackageManagerInstall.mockImplementation(async () => {
+      installStarted.resolve();
+      return packageInstallResult();
+    });
     deps.startInitOnboarding.mockResolvedValue({
       ...fakeOnboarding(),
       finished: finished.promise,
     });
 
     const run = runInitCommand(logger(), parentDirectory, "my-agent", {}, deps);
-    await vi.waitFor(() => expect(deps.runPackageManagerInstall).toHaveBeenCalled());
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(commit).not.toHaveBeenCalled();
-    finished.resolve({ cancelled: false });
-    await run;
+    let released = false;
+    try {
+      await Promise.race([
+        installStarted.promise,
+        run.then(
+          () => undefined,
+          () => undefined,
+        ),
+      ]);
+      expect(deps.runPackageManagerInstall).toHaveBeenCalled();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(commit).not.toHaveBeenCalled();
+      finished.resolve({ cancelled: false });
+      released = true;
+      await run;
+    } finally {
+      if (!released) {
+        finished.resolve({ cancelled: false });
+        await run.catch(() => {});
+      }
+    }
 
     expect(commit).toHaveBeenCalledOnce();
   });

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import { test } from "node:test";
 
 import {
   SelfModificationHarness,
+  waitForSelfModificationCleanup,
   withSelfModification,
 } from "../evals/self-modification/harness.ts";
 
@@ -451,7 +453,177 @@ test("request follows a continued agent task past stale child turns", async () =
   });
 });
 
+test("checkout lock rejects another live eval process before source mutation", async (t) => {
+  const root = await temporaryCheckout(t, "eve-selfmod-live-locked-");
+  const lockDirectory = join(root, ".eve-self-modification-eval.lock");
+  await mkdir(lockDirectory);
+  await writeFile(
+    join(lockDirectory, "owner.json"),
+    JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }),
+  );
+  await writeFile(join(root, "agent", "instructions.md"), "baseline");
+  let started = false;
+  await assert.rejects(
+    withSelfModification(context(targetFor()), async () => {
+      started = true;
+    }),
+    /Another self-modification eval owns this checkout/,
+  );
+  assert.equal(started, false);
+  assert.equal(await readFile(join(root, "agent", "instructions.md"), "utf8"), "baseline");
+});
+
+test("stale dead-PID checkout lock restores source and project backups before reacquiring", async (t) => {
+  const root = await temporaryCheckout(t, "eve-selfmod-stale-lock-");
+  await writeFile(join(root, "agent", "instructions.md"), "baseline");
+  await writeFile(join(root, "package.json"), '{"name":"original"}\n');
+  const backupRoot = await mkdtemp(join(tmpdir(), "eve-selfmod-eval-"));
+  t.after(() => rm(backupRoot, { recursive: true, force: true }));
+  await mkdir(join(backupRoot, "agent"), { recursive: true });
+  await writeFile(join(backupRoot, "agent", "instructions.md"), "baseline");
+  await mkdir(join(backupRoot, "project-files"), { recursive: true });
+  await writeFile(join(backupRoot, "project-files", "file-0"), '{"name":"original"}\n');
+  await writeFile(
+    join(backupRoot, "project-files", "manifest.json"),
+    JSON.stringify([
+      { path: join(root, ".env.local"), backupName: null },
+      { path: join(root, "package.json"), backupName: "file-0" },
+    ]),
+  );
+
+  // Mutate the checkout as if a previous eval process died mid-run.
+  await writeFile(join(root, "agent", "instructions.md"), "dirty-from-dead-run");
+  await writeFile(join(root, "agent", "extra.ts"), "stale");
+  await writeFile(join(root, ".env.local"), "LEAKED=1\n");
+  await writeFile(join(root, "package.json"), '{"name":"dirty"}\n');
+
+  const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
+  assert.equal(typeof deadPid, "number");
+  const lockDirectory = join(root, ".eve-self-modification-eval.lock");
+  await mkdir(lockDirectory);
+  await writeFile(
+    join(lockDirectory, "owner.json"),
+    JSON.stringify({ pid: deadPid, startedAt: new Date().toISOString(), backupRoot }),
+  );
+
+  const calls = [];
+  let observedBaseline;
+  await withSelfModification(context(targetFor({ calls })), async (harness) => {
+    observedBaseline = await harness.readSource("instructions.md");
+    await assert.rejects(readFile(join(root, "agent", "extra.ts")), { code: "ENOENT" });
+    await assert.rejects(readFile(join(root, ".env.local")), { code: "ENOENT" });
+    assert.equal(await readFile(join(root, "package.json"), "utf8"), '{"name":"original"}\n');
+  });
+
+  assert.equal(observedBaseline, "baseline");
+  assert.ok(calls.some((call) => call.path.includes("/suspend?lease=")));
+  assert.ok(calls.some((call) => call.path.includes("/rebuild?force=1")));
+  await assert.rejects(readFile(join(lockDirectory, "owner.json")), { code: "ENOENT" });
+  await assert.rejects(readFile(join(backupRoot, "agent", "instructions.md")), { code: "ENOENT" });
+});
+
+test("stale dead-PID checkout lock without remaining backup is cleared on reacquire", async (t) => {
+  const root = await temporaryCheckout(t, "eve-selfmod-stale-nobackup-");
+  await writeFile(join(root, "agent", "instructions.md"), "baseline");
+  const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
+  assert.equal(typeof deadPid, "number");
+  const lockDirectory = join(root, ".eve-self-modification-eval.lock");
+  await mkdir(lockDirectory);
+  await writeFile(
+    join(lockDirectory, "owner.json"),
+    JSON.stringify({
+      pid: deadPid,
+      startedAt: new Date().toISOString(),
+      backupRoot: join(tmpdir(), "eve-selfmod-eval-missing"),
+    }),
+  );
+
+  let ran = false;
+  await withSelfModification(context(targetFor()), async () => {
+    ran = true;
+  });
+  assert.equal(ran, true);
+  await assert.rejects(readFile(join(lockDirectory, "owner.json")), { code: "ENOENT" });
+});
+
+test("close ignores 404/409 session-retire responses and releases the lock", async (t) => {
+  const root = await temporaryCheckout(t, "eve-selfmod-409-");
+  await writeFile(join(root, "agent", "instructions.md"), "baseline");
+  const target = targetFor();
+  const baseFetch = target.fetch;
+  target.fetch = async (path, options) => {
+    if (path.endsWith("/end")) return new Response("gone", { status: 404 });
+    return baseFetch(path, options);
+  };
+  const ctx = context(target);
+  ctx.session = async () => ({ start: async () => liveTurn("ended-session") });
+
+  await withSelfModification(ctx, async (harness) => {
+    await harness.verify("check");
+  });
+  await assert.rejects(readFile(join(root, ".eve-self-modification-eval.lock", "owner.json")), {
+    code: "ENOENT",
+  });
+});
+
+test("waitForSelfModificationCleanup waits for in-flight cleanup to complete", async (t) => {
+  const root = await temporaryCheckout(t, "eve-selfmod-wait-cleanup-");
+  await writeFile(join(root, "agent", "instructions.md"), "baseline");
+  const restoring = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const target = targetFor();
+  const baseFetch = target.fetch;
+  target.fetch = async (path, options) => {
+    if (path.includes("/suspend?")) {
+      restoring.resolve();
+      await release.promise;
+    }
+    return baseFetch(path, options);
+  };
+
+  const run = withSelfModification(context(target), async (harness) => {
+    await harness.writeSource("instructions.md", "changed");
+  });
+  await restoring.promise;
+  let cleanupDone = false;
+  const waiting = waitForSelfModificationCleanup().then(() => {
+    cleanupDone = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(cleanupDone, false);
+  release.resolve();
+  await Promise.all([run, waiting]);
+  assert.equal(cleanupDone, true);
+});
+
+test("cleanup failure after source restore still releases checkout lock", async (t) => {
+  const root = await temporaryCheckout(t, "eve-selfmod-rebuild-failed-");
+  await writeFile(join(root, "agent", "instructions.md"), "baseline");
+  const target = targetFor();
+  const baseFetch = target.fetch;
+  target.fetch = async (path, options) => {
+    if (path.includes("/rebuild?force=1")) return new Response("gone", { status: 500 });
+    return baseFetch(path, options);
+  };
+  t.after(() => {
+    delete globalThis.__eveSelfModificationEvalIsolation?.failure;
+  });
+  await assert.rejects(
+    withSelfModification(context(target), async (harness) => {
+      await harness.writeSource("instructions.md", "changed");
+    }),
+    /rebuild.*failed: 500/,
+  );
+  assert.equal(await readFile(join(root, "agent", "instructions.md"), "utf8"), "baseline");
+  await assert.rejects(readFile(join(root, ".eve-self-modification-eval.lock", "owner.json")), {
+    code: "ENOENT",
+  });
+});
+
 test("cleanup failure retains a lock that identifies the source backup", async (t) => {
+  t.after(() => {
+    delete globalThis.__eveSelfModificationEvalIsolation?.failure;
+  });
   const root = await temporaryCheckout(t, "eve-selfmod-cleanup-failed-");
   await writeFile(join(root, "agent", "instructions.md"), "baseline");
   const target = targetFor();

@@ -7,20 +7,30 @@ import {
   readFile,
   readdir,
   readlink,
+  rename,
   rm,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import type { EveEvalContext, EveEvalLiveTurn, EveEvalSession, EveEvalTurn } from "eve/evals";
+import type {
+  EveEvalContext,
+  EveEvalLiveTurn,
+  EveEvalSession,
+  EveEvalTargetHandle,
+  EveEvalTurn,
+} from "eve/evals";
 
 const SELF_MODIFICATION_AGENT = "self__modify";
 const CLEANUP_TIMEOUT_MS = 30_000;
 const REBUILD_TIMEOUT_MS = 30_000;
 const REBUILD_POLL_INTERVAL_MS = 100;
 const LOCK_DIRECTORY = ".eve-self-modification-eval.lock";
+const BACKUP_DIRECTORY_PREFIX = "eve-selfmod-eval-";
+const PROJECT_FILES_BACKUP_DIR = "project-files";
+const PROJECT_FILES_MANIFEST = "manifest.json";
 // Each eval entry bundles its relative imports separately. Share the lock across those copies.
 const shared = globalThis as typeof globalThis & {
   __eveSelfModificationEvalIsolation?: { previousCleanup: Promise<void>; failure?: unknown };
@@ -28,6 +38,11 @@ const shared = globalThis as typeof globalThis & {
 const isolation = (shared.__eveSelfModificationEvalIsolation ??= {
   previousCleanup: Promise.resolve(),
 });
+
+/** Waits for any in-flight self-modification cleanup to finish before process teardown. */
+export async function waitForSelfModificationCleanup(): Promise<void> {
+  await isolation.previousCleanup;
+}
 
 export interface SelfModificationRun {
   readonly child: EveEvalTurn;
@@ -59,7 +74,7 @@ export async function withSelfModification(
         cause: isolation.failure,
       });
     }
-    checkoutLock = await acquireCheckoutLock(process.cwd());
+    checkoutLock = await acquireCheckoutLock(process.cwd(), t.target);
     const harness = await SelfModificationHarness.create(t, {
       onBackupCreated: checkoutLock.recordBackup,
     });
@@ -73,7 +88,7 @@ export async function withSelfModification(
       await harness.close();
     } catch (error) {
       isolation.failure = error;
-      retainCheckoutLock = true;
+      retainCheckoutLock = !harness.sourceRestored;
       if (failure !== undefined) {
         throw new AggregateError(
           [failure.error, error],
@@ -98,6 +113,11 @@ export class SelfModificationHarness {
   readonly #backupRoot: string;
   readonly #projectFiles: ReadonlyMap<string, Buffer | undefined>;
   readonly #turns = new Set<EveEvalLiveTurn>();
+  #sourceRestored = false;
+
+  get sourceRestored(): boolean {
+    return this.#sourceRestored;
+  }
 
   private constructor(
     t: EveEvalContext,
@@ -125,18 +145,13 @@ export class SelfModificationHarness {
         ? { sourceRoot: sourceRootOrOptions }
         : sourceRootOrOptions;
     const sourceRoot = options.sourceRoot ?? join(process.cwd(), "agent");
-    const backupRoot = await mkdtemp(join(tmpdir(), "eve-selfmod-eval-"));
+    const backupRoot = await mkdtemp(join(tmpdir(), BACKUP_DIRECTORY_PREFIX));
     try {
       await options.onBackupCreated?.(backupRoot);
       await cp(sourceRoot, join(backupRoot, "agent"), { recursive: true, verbatimSymlinks: true });
       const projectRoot = dirname(sourceRoot);
       const projectFiles = new Map<string, Buffer | undefined>();
-      for (const path of [
-        join(projectRoot, ".env.local"),
-        join(projectRoot, ".env.example"),
-        join(projectRoot, "package.json"),
-        resolve(projectRoot, "../../../pnpm-lock.yaml"),
-      ]) {
+      for (const path of projectFilePaths(projectRoot)) {
         projectFiles.set(
           path,
           await readFile(path).catch((error: NodeJS.ErrnoException) => {
@@ -145,6 +160,7 @@ export class SelfModificationHarness {
           }),
         );
       }
+      await writeProjectFilesBackup(backupRoot, projectFiles);
       return new SelfModificationHarness(t, sourceRoot, backupRoot, projectFiles);
     } catch (error) {
       await rm(backupRoot, { recursive: true, force: true });
@@ -292,7 +308,7 @@ export class SelfModificationHarness {
             body: JSON.stringify({ reason: "Self-modification eval cleanup" }),
           },
         );
-        if (!response.ok && response.status !== 409)
+        if (!response.ok && response.status !== 404 && response.status !== 409)
           throw new Error(`Failed to retire self-modification session: ${response.status}`);
       }),
     );
@@ -308,21 +324,20 @@ export class SelfModificationHarness {
 
     const lease = randomUUID();
     await this.#post(`suspend?lease=${lease}`, signal);
+    let resumeError: unknown;
     try {
-      await rm(this.#sourceRoot, { recursive: true, force: true });
-      await cp(join(this.#backupRoot, "agent"), this.#sourceRoot, {
-        recursive: true,
-        verbatimSymlinks: true,
-      });
-      for (const [path, content] of this.#projectFiles) {
-        if (content === undefined) await rm(path, { force: true });
-        else await writeFile(path, content);
-      }
+      await restoreBackupFiles(this.#sourceRoot, this.#backupRoot, this.#projectFiles);
+      this.#sourceRestored = true;
     } finally {
-      await this.#post(`resume?lease=${lease}`, signal);
+      try {
+        await this.#post(`resume?lease=${lease}`, signal);
+      } catch (error) {
+        resumeError = error;
+      }
     }
-    await this.#post("rebuild?force=1", signal);
     await rm(this.#backupRoot, { recursive: true, force: true });
+    if (resumeError !== undefined) throw resumeError;
+    await this.#post("rebuild?force=1", signal);
   }
 
   async #readChild(sessionId: string, message?: string): Promise<EveEvalTurn> {
@@ -368,30 +383,253 @@ export class SelfModificationHarness {
   }
 
   async #post(operation: string, signal: AbortSignal): Promise<Response> {
-    const response = await this.#t.target.fetch(`/eve/v1/dev/runtime-artifacts/${operation}`, {
-      method: "POST",
-      signal,
-    });
-    if (!response.ok) throw new Error(`Self-modification ${operation} failed: ${response.status}`);
-    return response;
+    return postRuntimeArtifacts(this.#t.target, operation, signal);
   }
 }
 
-async function acquireCheckoutLock(root: string): Promise<{
+async function postRuntimeArtifacts(
+  target: Pick<EveEvalTargetHandle, "fetch">,
+  operation: string,
+  signal: AbortSignal,
+): Promise<Response> {
+  const response = await target.fetch(`/eve/v1/dev/runtime-artifacts/${operation}`, {
+    method: "POST",
+    signal,
+  });
+  if (!response.ok) throw new Error(`Self-modification ${operation} failed: ${response.status}`);
+  return response;
+}
+
+function projectFilePaths(projectRoot: string): readonly string[] {
+  return [
+    join(projectRoot, ".env.local"),
+    join(projectRoot, ".env.example"),
+    join(projectRoot, "package.json"),
+    resolve(projectRoot, "../../../pnpm-lock.yaml"),
+  ];
+}
+
+interface ProjectFileBackupEntry {
+  readonly path: string;
+  readonly backupName: string | null;
+}
+
+async function writeProjectFilesBackup(
+  backupRoot: string,
+  projectFiles: ReadonlyMap<string, Buffer | undefined>,
+): Promise<void> {
+  const directory = join(backupRoot, PROJECT_FILES_BACKUP_DIR);
+  await mkdir(directory, { recursive: true });
+  const manifest: ProjectFileBackupEntry[] = [];
+  let index = 0;
+  for (const [path, content] of projectFiles) {
+    if (content === undefined) {
+      manifest.push({ path, backupName: null });
+    } else {
+      const backupName = `file-${index++}`;
+      await writeFile(join(directory, backupName), content);
+      manifest.push({ path, backupName });
+    }
+  }
+  await writeFile(
+    join(directory, PROJECT_FILES_MANIFEST),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+  );
+}
+
+async function readProjectFilesBackup(
+  backupRoot: string,
+  projectRoot: string,
+): Promise<ReadonlyMap<string, Buffer | undefined>> {
+  const allowedPaths = new Set(projectFilePaths(projectRoot).map((path) => resolve(path)));
+  const directory = join(backupRoot, PROJECT_FILES_BACKUP_DIR);
+  let raw: string;
+  try {
+    raw = await readFile(join(directory, PROJECT_FILES_MANIFEST), "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return new Map();
+    }
+    throw error;
+  }
+  const parsed: unknown = JSON.parse(raw);
+  if (!Array.isArray(parsed)) return new Map();
+  const projectFiles = new Map<string, Buffer | undefined>();
+  for (const entry of parsed) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const path =
+      "path" in entry && typeof entry.path === "string" ? resolve(entry.path) : undefined;
+    const backupName =
+      "backupName" in entry && (typeof entry.backupName === "string" || entry.backupName === null)
+        ? entry.backupName
+        : undefined;
+    if (path === undefined || backupName === undefined || !allowedPaths.has(path)) continue;
+    if (backupName === null) {
+      projectFiles.set(path, undefined);
+      continue;
+    }
+    if (backupName.includes("/") || backupName.includes("\\") || backupName.includes("..")) {
+      continue;
+    }
+    projectFiles.set(path, await readFile(join(directory, backupName)));
+  }
+  return projectFiles;
+}
+
+async function restoreBackupFiles(
+  sourceRoot: string,
+  backupRoot: string,
+  projectFiles: ReadonlyMap<string, Buffer | undefined>,
+): Promise<void> {
+  await rm(sourceRoot, { recursive: true, force: true });
+  await cp(join(backupRoot, "agent"), sourceRoot, {
+    recursive: true,
+    verbatimSymlinks: true,
+  });
+  for (const [path, content] of projectFiles) {
+    if (content === undefined) await rm(path, { force: true });
+    else await writeFile(path, content);
+  }
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return !(error instanceof Error && "code" in error && error.code === "ESRCH");
+  }
+}
+
+function isSafeBackupRoot(backupRoot: string): boolean {
+  const resolved = resolve(backupRoot);
+  return (
+    dirname(resolved) === resolve(tmpdir()) &&
+    basename(resolved).startsWith(BACKUP_DIRECTORY_PREFIX)
+  );
+}
+
+interface CheckoutLockOwner {
+  readonly pid?: unknown;
+  readonly backupRoot?: unknown;
+}
+
+async function readCheckoutLockOwner(
+  lockDirectory: string,
+): Promise<CheckoutLockOwner | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(join(lockDirectory, "owner.json"), "utf8"));
+    return typeof parsed === "object" && parsed !== null
+      ? (parsed as CheckoutLockOwner)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function directoryExists(path: string): Promise<boolean> {
+  try {
+    return (await lstat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function tryRecoverStaleCheckoutLock(
+  root: string,
+  lockDirectory: string,
+  target: Pick<EveEvalTargetHandle, "fetch">,
+): Promise<boolean> {
+  const owner = await readCheckoutLockOwner(lockDirectory);
+  if (
+    owner === undefined ||
+    typeof owner.pid !== "number" ||
+    !Number.isInteger(owner.pid) ||
+    owner.pid <= 0 ||
+    isProcessAlive(owner.pid)
+  ) {
+    return false;
+  }
+
+  const reclaimingDirectory = join(
+    root,
+    `${LOCK_DIRECTORY}.reclaiming-${process.pid}-${randomUUID()}`,
+  );
+  try {
+    await rename(lockDirectory, reclaimingDirectory);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return true;
+    }
+    throw error;
+  }
+
+  let recovered = false;
+  try {
+    const backupRoot =
+      typeof owner.backupRoot === "string" && isSafeBackupRoot(owner.backupRoot)
+        ? resolve(owner.backupRoot)
+        : undefined;
+    if (backupRoot !== undefined) {
+      if (await directoryExists(join(backupRoot, "agent"))) {
+        const sourceRoot = join(root, "agent");
+        const projectFiles = await readProjectFilesBackup(backupRoot, root);
+        const signal = AbortSignal.timeout(CLEANUP_TIMEOUT_MS);
+        const lease = randomUUID();
+        await postRuntimeArtifacts(target, `suspend?lease=${lease}`, signal);
+        let resumeError: unknown;
+        try {
+          await restoreBackupFiles(sourceRoot, backupRoot, projectFiles);
+        } finally {
+          try {
+            await postRuntimeArtifacts(target, `resume?lease=${lease}`, signal);
+          } catch (error) {
+            resumeError = error;
+          }
+        }
+        await rm(backupRoot, { recursive: true, force: true });
+        recovered = true;
+        if (resumeError !== undefined) throw resumeError;
+        await postRuntimeArtifacts(target, "rebuild?force=1", signal);
+        return true;
+      }
+      await rm(backupRoot, { recursive: true, force: true });
+    }
+    recovered = true;
+  } finally {
+    if (recovered) {
+      await rm(reclaimingDirectory, { recursive: true, force: true });
+    } else {
+      await rename(reclaimingDirectory, lockDirectory).catch(() => {});
+    }
+  }
+  return true;
+}
+
+async function acquireCheckoutLock(
+  root: string,
+  target: Pick<EveEvalTargetHandle, "fetch">,
+): Promise<{
   recordBackup: (backupRoot: string) => Promise<void>;
   release: () => Promise<void>;
 }> {
   const lockDirectory = join(root, LOCK_DIRECTORY);
   const owner = { pid: process.pid, startedAt: new Date().toISOString() };
-  try {
-    await mkdir(lockDirectory);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EEXIST") {
-      throw new Error(
-        `Another self-modification eval owns this checkout. Remove ${lockDirectory} only after confirming no eval or development server is mutating it.`,
-      );
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await mkdir(lockDirectory);
+      break;
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+        if (attempt === 0 && (await tryRecoverStaleCheckoutLock(root, lockDirectory, target))) {
+          continue;
+        }
+        throw new Error(
+          `Another self-modification eval owns this checkout. Remove ${lockDirectory} only after confirming no eval or development server is mutating it.`,
+        );
+      }
+      throw error;
     }
-    throw error;
   }
   const writeOwner = (backupRoot?: string) =>
     writeFile(
