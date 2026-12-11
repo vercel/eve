@@ -3162,6 +3162,85 @@
       ]
     },
     {
+      "name": "channel/web-sign-in-with-vercel",
+      "type": "registry:item",
+      "title": "Web Chat (Sign in with Vercel)",
+      "description": "The Sign in with Vercel authentication variant of channel/web. Installed by eve init and eve integration setup web when Sign in with Vercel is enabled.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "setup",
+              "web"
+            ]
+          },
+          "docs": "/docs/channels/eve#web-chat-with-sign-in-with-vercel",
+          "implementation": "native",
+          "hidden": true,
+          "requires": ">=0.66.1"
+        }
+      },
+      "dependencies": [
+        "better-auth@1.7.21"
+      ],
+      "files": [
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/agent/channels/eve.ts",
+          "type": "registry:file",
+          "target": "agent/channels/eve.ts"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/_components/authenticated-agent-chat.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/_components/authenticated-agent-chat.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/_components/web-chat-auth.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/_components/web-chat-auth.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/api/auth/[...all]/route.ts",
+          "type": "registry:file",
+          "target": "apps/web/app/api/auth/[...all]/route.ts"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/layout.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/layout.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/page.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/page.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/s/[sessionId]/page.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/s/[sessionId]/page.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/app/s/page.tsx",
+          "type": "registry:file",
+          "target": "apps/web/app/s/page.tsx"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/lib/auth-client.ts",
+          "type": "registry:file",
+          "target": "apps/web/lib/auth-client.ts"
+        },
+        {
+          "path": "registry/channel/web-sign-in-with-vercel/lib/auth.ts",
+          "type": "registry:file",
+          "target": "apps/web/lib/auth.ts"
+        }
+      ]
+    },
+    {
       "name": "channel/slack",
       "type": "registry:item",
       "title": "Slack",
