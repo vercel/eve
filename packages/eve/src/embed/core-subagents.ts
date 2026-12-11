@@ -333,19 +333,26 @@ async function unchargedTaskUsage(
   return total;
 }
 
-async function stopChild(child: CoreActorRuntime, childSessionId: string): Promise<boolean> {
-  const nestedStopped = await child.stopTasks(childSessionId);
-  const record = await child.getRecord(childSessionId);
-  if (
-    record !== undefined &&
-    (record.pendingInputs.length > 0 ||
-      record.ownerId !== undefined ||
-      activeTurnIdOf(storedProjection(record.state)) !== undefined)
-  ) {
-    const cancelled = await child.cancel(childSessionId);
-    if (cancelled?.status === "running") return false;
-  }
-  return nestedStopped;
+async function stopChild(
+  child: CoreActorRuntime,
+  childSessionId: string,
+  ownerContext?: unknown,
+): Promise<boolean> {
+  const stop = async (): Promise<boolean> => {
+    const nestedStopped = await child.stopTasks(childSessionId);
+    const record = await child.getRecord(childSessionId);
+    if (
+      record !== undefined &&
+      (record.pendingInputs.length > 0 ||
+        record.ownerId !== undefined ||
+        activeTurnIdOf(storedProjection(record.state)) !== undefined)
+    ) {
+      const cancelled = await child.cancel(childSessionId);
+      if (cancelled?.status === "running") return false;
+    }
+    return nestedStopped;
+  };
+  return ownerContext !== undefined ? await withoutActiveContextScope(stop, ownerContext) : await stop();
 }
 
 const untilSettledOrAborted = (work: Promise<unknown>, signal: AbortSignal | undefined) =>
@@ -664,7 +671,7 @@ export function createSubagentDriver(
       const cid = found?.state?.childSessionId || childIdOf(store.session().sessionId, callId);
       let usage: TokenUsage | undefined;
       if (child) {
-        await withoutActiveContextScope(() => stopChild(child, cid));
+        await stopChild(child, cid, runtime.ctx);
         usage = positiveUsageOf(await child.getRecord(cid));
       }
       await settleContinuationCall(runtime, store, callId, found?.toolName, err(CANCELLED), usage);
@@ -727,8 +734,8 @@ export function createSubagentDriver(
       }
 
       if (state.op === "cancel") {
-        await stopChild(child, childSessionId);
-        await running.get(childSessionId);
+        await stopChild(child, childSessionId, runtime.ctx);
+        await withoutActiveContextScope(() => running.get(childSessionId), runtime.ctx);
         const childTotal = positiveUsageOf(await child.getRecord(childSessionId));
         const delta = subtractUsage(childTotal, task.chargedUsage);
         if (childTotal !== undefined) {
@@ -808,7 +815,10 @@ export function createSubagentDriver(
 
       const abortSignal = runtime.config.abortSignal;
       const opts = host.childDriveOptions?.(parentId, abortSignal) ?? { abortSignal };
-      await untilSettledOrAborted(running.get(childSessionId) ?? Promise.resolve(), abortSignal);
+      await withoutActiveContextScope(
+        () => untilSettledOrAborted(running.get(childSessionId) ?? Promise.resolve(), abortSignal),
+        runtime.ctx,
+      );
       throwIfTurnAborted(abortSignal);
       const failed = state.op === "wait" ? (await host.readTasks(parentId))[taskId] : undefined;
       if (failed?.error !== undefined) {
