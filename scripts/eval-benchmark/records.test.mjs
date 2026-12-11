@@ -517,14 +517,17 @@ test("rejects artifacts that were not planned or ran at another commit", (t) => 
 
 function memoryStore() {
   const objects = new Map();
+  const contentTypes = new Map();
   const writes = [];
   return {
     objects,
+    contentTypes,
     writes,
-    async put(pathname, body) {
+    async put(pathname, body, contentType) {
       if (objects.has(pathname))
         throw new Error(`Vercel Blob: This blob already exists (${pathname}).`);
       objects.set(pathname, Buffer.from(body));
+      contentTypes.set(pathname, contentType);
       writes.push(pathname);
     },
     async read(pathname) {
@@ -556,6 +559,18 @@ function memoryStore() {
 
 test("publishes raw trees and records before the manifest, idempotently and immutably", async (t) => {
   const legsDir = legsDirectory(t);
+  mkdirSync(join(legsDir, "benchmark-leg-live__agent-tools__alpha__local__1", "probes"), {
+    recursive: true,
+  });
+  writeFileSync(
+    join(
+      legsDir,
+      "benchmark-leg-live__agent-tools__alpha__local__1",
+      "probes",
+      "server.cpuprofile",
+    ),
+    JSON.stringify({ nodes: [], startTime: 0, endTime: 1000, samples: [], timeDeltas: [] }),
+  );
   const legs = readLegs(plan, legsDir);
   const recordsJsonl = build(legsDir)
     .map((record) => `${JSON.stringify(record)}\n`)
@@ -581,6 +596,10 @@ test("publishes raw trees and records before the manifest, idempotently and immu
     ),
   );
   assert(store.objects.has("runs/123/1/raw/agent-tools/alpha/local/1/meta.json"));
+  assert.equal(
+    store.contentTypes.get("runs/123/1/raw/agent-tools/alpha/local/1/probes/server.cpuprofile"),
+    "application/json",
+  );
   assert(store.objects.has("runs/123/1/framework-records.jsonl"));
   const manifest = JSON.parse(store.objects.get("runs/123/1/manifest.json"));
   assert.equal(manifest.record_count, 6);
