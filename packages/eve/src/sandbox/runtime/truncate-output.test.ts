@@ -141,6 +141,15 @@ describe("truncateUtf8", () => {
     }
   });
 
+  it("keeps the last bytes when truncating from the tail", () => {
+    expect(truncateUtf8("abcdef", { maxBytes: 2, direction: "tail" })).toEqual({
+      text: "ef",
+      truncated: true,
+      originalBytes: 6,
+      keptBytes: 2,
+    });
+  });
+
   it("treats an exact-fit budget as untruncated", () => {
     const text = "€€";
     expect(truncateUtf8(text, { maxBytes: bytes(text), direction: "tail" })).toMatchObject({
