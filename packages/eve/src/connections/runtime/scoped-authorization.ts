@@ -82,7 +82,7 @@ function authorizationKey(input: ScopedAuthorization): string {
     key = randomUUID();
     providerKeys.set(provider, key);
   }
-  return `${base}\0${key}`;
+  return `${base}\0${key}\0${input.connection.url}`;
 }
 
 const scopedCompletions = new WeakMap<object, Map<string, Promise<void>>>();

@@ -86,7 +86,7 @@ function buildInlineScopedAuthorization(input: {
     authorization,
     boundResponder: input.boundResponder,
     connection: input.options?.connection ?? { url: "" },
-    ...(authorization.vercelConnect !== undefined && { providerIdentity: input.provider }),
+    providerIdentity: input.provider,
     scope:
       input.options?.authKey === undefined
         ? deriveInlineScope({

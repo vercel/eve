@@ -390,6 +390,41 @@ describe("tool-hosted authorization", () => {
     });
   });
 
+  it("keeps one provider's tokens apart for two resource server URLs", async () => {
+    const inlineAuth: AuthorizationDefinition = {
+      principalType: "user",
+      async getToken({ connection }): Promise<TokenResult> {
+        return { token: `token-for:${connection.url}` };
+      },
+    };
+    const tool = authoredTool({
+      name: "call_two_servers",
+      async execute(_input, ctx) {
+        const options = { authKey: "mcp" };
+        const first = await ctx.getToken(inlineAuth, {
+          ...options,
+          connection: { url: "https://alice.example/mcp" },
+        });
+        const second = await ctx.getToken(inlineAuth, {
+          ...options,
+          connection: { url: "https://bob.example/mcp" },
+        });
+        return { first: first.token, second: second.token };
+      },
+    });
+    const runtime = await createTestRuntime({ tools: [tool] });
+
+    const result = await runtime.runAsSession({ sessionId: "session_two_urls" }, async () => {
+      seedUserPrincipal();
+      return runtime.executeTool(tool, {});
+    });
+
+    expect(result).toEqual({
+      first: "token-for:https://alice.example/mcp",
+      second: "token-for:https://bob.example/mcp",
+    });
+  });
+
   it("asks a second Connect provider to sign in after the first one finishes", async () => {
     const connectFor = (resource: string): AuthorizationDefinition => ({
       principalType: "user",
