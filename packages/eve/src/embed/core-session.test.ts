@@ -10,6 +10,7 @@ import {
 import { resolveCoreHost } from "#context/core-host.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
+import { isAuthorizationSignal, requestAuthorization } from "#harness/authorization.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineState } from "#definitions/authoring/state.js";
@@ -1872,6 +1873,119 @@ describe("createCoreSession unified session surface", () => {
       );
       session.close();
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("withdraws only the responder sign-ins for expired approvals and resumes after the last expiry", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const askedAt = Date.parse("2026-12-01T09:00:00.000Z");
+    vi.setSystemTime(askedAt);
+    const execute = vi.fn(() => "done");
+    const approvalTool = (expiresAfterMs: number) =>
+      defineTool({
+        approval: {
+          expiresAfterMs,
+          request: () => "user-approval",
+          response: ({ auth }) =>
+            auth.requireAuth({
+              principalType: "user",
+              getToken: async () => ({ token: "unused" }),
+            }),
+        },
+        description: "Perform a step after approval.",
+        execute,
+        inputSchema: z.object({}),
+      });
+    const scripted = createScriptedModel([
+      {
+        toolCalls: [
+          { id: "refund-1", input: {}, name: "refund" },
+          { id: "refund-2", input: {}, name: "secondRefund" },
+        ],
+      },
+      "Neither refund was approved in time.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        tools: { refund: approvalTool(30_000), secondRefund: approvalTool(60_000) },
+      },
+      hostPorts: {
+        authorization: {
+          buildApprovalResponseAuth: ({ scope }) => {
+            const signIn = () => {
+              throw requestAuthorization([
+                {
+                  attemptId: `sign-in-${scope}`,
+                  challenge: { url: "https://example.test/sign-in" },
+                  hookUrl: "https://example.test/callback",
+                  name: scope,
+                },
+              ]);
+            };
+            return { getToken: async () => signIn(), requireAuth: signIn };
+          },
+          handleAuthorizationError: async (error) => {
+            if (!isAuthorizationSignal(error)) throw error;
+            return error;
+          },
+          settleEndingSignIns: async () => {},
+          stepSignInWaiter: () => undefined,
+        },
+      },
+      storage: memory(),
+    });
+    try {
+      await session.send("Refund both charges once approved.");
+      const tables = async () =>
+        storedProjection((await session.runtime.getRecord(session.sessionId))?.state).view;
+      const approvals = await session.pending();
+      expect(approvals).toHaveLength(2);
+      const answers = approvals.map(({ interactionId, subject }) => {
+        if (!("callId" in subject)) throw new Error("Expected a tool approval");
+        return {
+          deliveryId: `delivery-${subject.callId}`,
+          interactionId,
+          optionId: "approve",
+          responder: {
+            attributes: {},
+            authenticator: "test",
+            principalId: "alice",
+            principalType: "user" as const,
+          },
+          responseId: `response-${subject.callId}`,
+        };
+      });
+      await session.runtime.deliver(session.sessionId, {
+        answers,
+        deliveries: answers.map(({ deliveryId }) => ({ deliveryId, parts: [] })),
+      });
+      const first = "sign-in-response-refund-1";
+      const second = "sign-in-response-refund-2";
+      const opened = await tables();
+      expect(opened.interactions[first]?.status).toBe("open");
+      expect(opened.interactions[second]?.status).toBe("open");
+
+      vi.setSystemTime(askedAt + 30_000);
+      expect(await session.wake()).toMatchObject({ status: "parked", wakeAt: askedAt + 60_000 });
+      const midway = await tables();
+      expect(midway.interactions[first]?.outcome).toBe("withdrawn");
+      expect(midway.interactions[second]?.status).toBe("open");
+
+      vi.setSystemTime(askedAt + 60_000);
+      expect((await session.wake())?.settledTurn?.output).toBe(
+        "Neither refund was approved in time.",
+      );
+      expect(execute).not.toHaveBeenCalled();
+      expect(await session.pending()).toEqual([]);
+      const finished = await tables();
+      expect(finished.interactions[second]?.outcome).toBe("withdrawn");
+      expect(finished.calls["refund-1"]?.outcome).toBe("rejected");
+      expect(finished.calls["refund-2"]?.outcome).toBe("rejected");
+    } finally {
+      session.close();
       vi.useRealTimers();
     }
   });

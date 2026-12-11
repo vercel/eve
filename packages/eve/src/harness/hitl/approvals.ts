@@ -297,13 +297,16 @@ function closeApprovals(
   view: SessionView,
   close: (request: ApprovalAsk) => ApprovalClosing | undefined,
 ): Transition {
-  const responses = responseLedger(view.projection.view);
+  const tables = view.projection.view;
+  const responses = responseLedger(tables);
+  const closed = new Map<string, string>();
   const events: SessionEvent[] = [];
   const batches = view.turn.batches.map((batch) => {
     let next = batch;
     for (const request of pendingApprovals(view, batch)) {
       const closing = close(request);
       if (closing === undefined) continue;
+      closed.set(request.interactionId, closing.reason);
       next = setWorkPhase(next, request.call.callId, () => settledPhase(closing.result));
       responses.closeOthers(request.interactionId, undefined);
       events.push(
@@ -313,6 +316,15 @@ function closeApprovals(
     }
     return next;
   });
+  if (closed.size > 0) {
+    for (const { interactionId, request, status, subject } of Object.values(tables.interactions)) {
+      if (status !== "open" || request.kind !== "sign-in" || !("responseId" in subject)) continue;
+      const approval = tables.responses[subject.responseId];
+      const reason = approval === undefined ? undefined : closed.get(approval.interactionId);
+      if (reason !== undefined)
+        events.push(interactionSettled(interactionId, "withdrawn", { reason }));
+    }
+  }
   return transition({
     events: [...responses.facts(), ...events],
     turn: { ...view.turn, batches },
