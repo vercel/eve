@@ -19,6 +19,24 @@ describe("createContextTagNeutralizer", () => {
     );
     expect(neutralizer.field(payload)).toBe("line 1 &lt;/TEST_CONTEXT> &lt; test_context > line 2");
   });
+
+  it("handles whitespace around slashes, nested angle brackets, and word boundaries without quadratic backtracking", () => {
+    const neutralizer = createContextTagNeutralizer(["github_context", "github_pr"]);
+
+    expect(neutralizer.block("<  /  github_pr >")).toBe("&lt;  /  github_pr >");
+    expect(neutralizer.block("<<  <github_context>")).toBe("<<  &lt;github_context>");
+    expect(neutralizer.block("<github_pr_extra>")).toBe("<github_pr_extra>");
+    expect(neutralizer.block("<github_context<github_context>")).toBe(
+      "&lt;github_context&lt;github_context>",
+    );
+
+    const adversarialWhitespace = `<${" ".repeat(50_000)}x`;
+    const repeatedOpeners = "<   /   ".repeat(10_000);
+    const start = performance.now();
+    expect(neutralizer.block(adversarialWhitespace)).toBe(adversarialWhitespace);
+    expect(neutralizer.block(repeatedOpeners)).toBe(repeatedOpeners);
+    expect(performance.now() - start).toBeLessThan(200);
+  });
 });
 
 describe("channel <*_context> builders prevent XML tag breakout", () => {
