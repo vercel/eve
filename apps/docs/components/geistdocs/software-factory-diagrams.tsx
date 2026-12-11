@@ -184,7 +184,7 @@ function DiagramSvg({
             key={node.id}
             aria-label={`${node.title} — ${node.sub}`}
             aria-pressed={isSelected}
-            className="cursor-pointer outline-none"
+            className="group cursor-pointer outline-none"
             onClick={() => onSelect(node.id)}
             onKeyDown={(event) => {
               if (event.key === "Enter" || event.key === " ") {
@@ -219,6 +219,17 @@ function DiagramSvg({
                 />
               </>
             ) : null}
+            <rect
+              className="pointer-events-none opacity-0 group-focus-visible:opacity-100"
+              fill="none"
+              height={node.h + 6}
+              rx={7}
+              stroke="var(--ds-blue-700)"
+              strokeWidth={2}
+              width={node.w + 6}
+              x={node.x - 3}
+              y={node.y - 3}
+            />
             <rect
               fill={boxFill}
               height={node.h}
@@ -423,18 +434,65 @@ function PannableStage({
   );
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 function InteractiveDiagramCard({ config }: { config: ArchitectureDiagramConfig }): JSX.Element {
   const [selectedId, setSelectedId] = useState(config.defaultSelected);
   const [expanded, setExpanded] = useState(false);
   const [zoomed, setZoomed] = useState(false);
+  const expandButtonRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const wasExpandedRef = useRef(false);
 
   useEffect(() => {
-    if (!expanded) return;
+    if (!expanded) {
+      if (wasExpandedRef.current) {
+        wasExpandedRef.current = false;
+        expandButtonRef.current?.focus();
+      }
+      return;
+    }
+
+    wasExpandedRef.current = true;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    closeButtonRef.current?.focus();
+
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setExpanded(false);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setExpanded(false);
+        return;
+      }
+
+      if (event.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+
+      const focusables = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+      if (focusables.length === 0) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+
+      const first = focusables[0]!;
+      const last = focusables[focusables.length - 1]!;
+      const active = document.activeElement as HTMLElement | null;
+
+      if (event.shiftKey) {
+        if (!active || !dialog.contains(active) || active === first) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (!active || !dialog.contains(active) || active === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
+
     window.addEventListener("keydown", onKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
@@ -446,9 +504,9 @@ function InteractiveDiagramCard({ config }: { config: ArchitectureDiagramConfig 
   const viewBoxWidth = Number(config.viewBox.split(" ")[2] ?? 1396);
   const zoomedWidth = Math.round(viewBoxWidth * 0.92);
 
-  const inspector = (
+  const renderInspector = (live: boolean) => (
     <div
-      aria-live="polite"
+      aria-live={live ? "polite" : undefined}
       className="flex flex-wrap items-baseline justify-between gap-x-5 gap-y-1.5 border-t border-gray-alpha-400 bg-background-200 px-4 py-3"
     >
       <div className="min-w-0 max-w-2xl">
@@ -465,11 +523,13 @@ function InteractiveDiagramCard({ config }: { config: ArchitectureDiagramConfig 
     expanded && typeof document !== "undefined"
       ? createPortal(
           <div
+            ref={dialogRef}
             aria-label={config.ariaLabel}
             aria-modal="true"
             className="not-prose fixed inset-0 z-[9999] flex items-center justify-center bg-black/65 p-3 backdrop-blur-[2px] sm:p-6"
             onClick={() => setExpanded(false)}
             role="dialog"
+            tabIndex={-1}
           >
             <div
               className="flex max-h-[92vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-xl border border-gray-alpha-500 bg-background-100 shadow-2xl"
@@ -478,6 +538,7 @@ function InteractiveDiagramCard({ config }: { config: ArchitectureDiagramConfig 
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-alpha-400 bg-background-200 px-4 py-2.5">
                 <LegendItems items={config.legend} />
                 <button
+                  ref={closeButtonRef}
                   aria-label="Close expanded diagram"
                   className={cn(
                     "inline-flex shrink-0 items-center gap-1.5 rounded-md border border-gray-alpha-400 bg-background-100 px-2.5 py-1 font-mono text-[11px] text-gray-1000 hover:bg-gray-100",
@@ -503,7 +564,7 @@ function InteractiveDiagramCard({ config }: { config: ArchitectureDiagramConfig 
                   selectedId={selected.id}
                 />
               </PannableStage>
-              {inspector}
+              {renderInspector(true)}
             </div>
           </div>,
           document.body,
@@ -513,6 +574,7 @@ function InteractiveDiagramCard({ config }: { config: ArchitectureDiagramConfig 
   return (
     <>
       <figure
+        aria-hidden={expanded || undefined}
         aria-label={config.ariaLabel}
         className="not-prose my-6 w-full max-w-full min-w-0 overflow-hidden rounded-xl border border-gray-alpha-400 bg-background-100 xl:-mx-10 xl:w-[calc(100%+5rem)] xl:max-w-none"
       >
@@ -538,6 +600,7 @@ function InteractiveDiagramCard({ config }: { config: ArchitectureDiagramConfig 
               {zoomed ? "Fit width" : "Zoom"}
             </button>
             <button
+              ref={expandButtonRef}
               aria-label="Expand diagram"
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-md border border-gray-alpha-400 bg-background-100 px-2 py-1 font-mono text-[11px] text-gray-900 transition-colors hover:bg-gray-100 hover:text-gray-1000",
@@ -564,7 +627,7 @@ function InteractiveDiagramCard({ config }: { config: ArchitectureDiagramConfig 
             selectedId={selected.id}
           />
         </PannableStage>
-        {inspector}
+        {renderInspector(!expanded)}
       </figure>
       {modal}
     </>

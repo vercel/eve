@@ -1,6 +1,6 @@
 export interface ArchitectureLegendItem {
   readonly label: string;
-  readonly tone: "accent" | "sandbox" | "done" | "hitl" | "pg" | "stack";
+  readonly tone: "default" | "accent" | "sandbox" | "done" | "hitl" | "pg" | "stack";
   readonly dashed?: boolean;
 }
 
@@ -297,7 +297,7 @@ export const vercelCloudArchitecture: ArchitectureDiagramConfig = {
       label: "labels & notes",
       lx: 528,
       ly: 230,
-      tone: "default",
+      tone: "accent",
       dashed: true,
     },
     {
@@ -363,7 +363,8 @@ export const selfHostedArchitecture: ArchitectureDiagramConfig = {
     { label: "PostgreSQL state / queue", tone: "pg" },
     { label: "Sandbox tool", tone: "sandbox" },
     { label: "PR / review / merge", tone: "done" },
-    { label: "Operator / OTel export", tone: "hitl", dashed: true },
+    { label: "Operator control", tone: "hitl", dashed: true },
+    { label: "LLM / OTel export", tone: "default", dashed: true },
   ],
   zones: [
     { x: 16, y: 46, w: 212, h: 222, label: "Intake Sources", tone: "outer" },
@@ -480,7 +481,7 @@ export const selfHostedArchitecture: ArchitectureDiagramConfig = {
       h: 72,
       summary:
         "Stores workflow runs, step results, pending input, and streams in PostgreSQL while Graphile Worker queues jobs that resume runs.",
-      meta: "Configured via WORKFLOW_TARGET_WORLD",
+      meta: "Selected via workflow.world in agent.ts",
     },
     {
       id: "sh-llm",
