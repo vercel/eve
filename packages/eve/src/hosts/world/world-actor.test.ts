@@ -1,3 +1,5 @@
+import type { LanguageModelV3StreamPart } from "@ai-sdk/provider";
+import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
@@ -789,10 +791,9 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     expect(history).toHaveLength(200);
   });
 
-  it("overlaps Step 2 events.create with Step 1 streams.writeMulti and flushes live deltas safely before release", async () => {
+  it("overlaps Step 2 events.create with Step 1 streams.writeMulti and preserves all streamed facts", async () => {
     const { world } = createSimulatedWorld({ now: () => Date.now() });
     const baseWorld: WorldPort = world;
-    let writeMultiCount = 0;
     let step1WriteBlocked = false;
     let step2CommitDuringStep1Write = false;
     const unblockStep1Write = Promise.withResolvers<void>();
@@ -812,8 +813,8 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       streams: {
         ...baseWorld.streams,
         async writeMulti(runId, name, chunks) {
-          writeMultiCount += 1;
-          if (writeMultiCount === 2) {
+          const decoded = chunks.map((chunk) => new TextDecoder().decode(chunk.subarray(4)));
+          if (decoded.some((line) => line.includes('"call.settled"'))) {
             step1WriteBlocked = true;
             await unblockStep1Write.promise;
             step1WriteBlocked = false;
@@ -848,15 +849,26 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     const res = await rt.deliver("sess-w2-overlap", { message: "go" });
     expect(res.settledTurn?.output).toBe("pong");
     expect(step2CommitDuringStep1Write).toBe(true);
+    const factTypes: string[] = [];
+    for await (const entry of rt.lines("sess-w2-overlap", { follow: false })) {
+      if ("facts" in entry.line) {
+        for (const fact of entry.line.facts) {
+          factTypes.push((fact as { readonly type: string }).type);
+        }
+      }
+    }
+    expect(factTypes).toContain("call.requested");
+    expect(factTypes).toContain("call.settled");
+    expect(factTypes).toContain("turn.settled");
   });
 
-  it("overlaps queue hold with lease CAS, fails closed before onAccepted, releases unused holds, and retries cleanly with the same deliveryId", async () => {
+  it("overlaps queue hold on warm turns, rolls back pendingInputs on enqueue failure, and skips speculative enqueue for unverified cross-agentKey callers", async () => {
     const { queued, world } = createSimulatedWorld({ now: () => Date.now(), queueHold: true });
     const baseWorld: WorldPort = world;
 
+    let armOverlap = false;
     const eventsEntered = Promise.withResolvers<void>();
     const queueEntered = Promise.withResolvers<void>();
-    let firstStepStarted = false;
     let overlapped = false;
     let failQueue = false;
     let queueCalls = 0;
@@ -867,8 +879,8 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       events: {
         ...baseWorld.events,
         async create(runId, data, params) {
-          if (!firstStepStarted && data.eventType === "step_started") {
-            firstStepStarted = true;
+          if (armOverlap && data.eventType === "step_started") {
+            armOverlap = false;
             eventsEntered.resolve();
             await queueEntered.promise;
             overlapped = true;
@@ -879,16 +891,22 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       async queue(topic, message, opts) {
         queueCalls += 1;
         if (opts?.idempotencyKey !== undefined) idempotencyKeys.push(opts.idempotencyKey);
-        queueEntered.resolve();
-        if (queueCalls === 1) await eventsEntered.promise;
+        if (queueCalls === 2) {
+          queueEntered.resolve();
+          await eventsEntered.promise;
+        }
         if (failQueue) throw new Error("queue unavailable");
         return await baseWorld.queue(topic, message, opts);
       },
     };
 
+    let modelCalls = 0;
     const rt = createWorldAgentRuntime(
       {
-        model: createScriptedModel(["Turn 1", "Turn 2"]).model,
+        model: createScriptedModel(() => {
+          modelCalls += 1;
+          return `Turn ${modelCalls}`;
+        }).model,
         modelContextWindowTokens: 128_000,
         name: "overlap-hold",
       },
@@ -897,6 +915,10 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
 
     const r1 = await rt.deliver("sess-hold-overlap", { message: "first" });
     expect(r1.settledTurn?.output).toBe("Turn 1");
+
+    armOverlap = true;
+    const r2 = await rt.deliver("sess-hold-overlap", { message: "second" });
+    expect(r2.settledTurn?.output).toBe("Turn 2");
     expect(overlapped).toBe(true);
     expect(queued).toHaveLength(0);
 
@@ -905,10 +927,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     await expect(
       rt.deliver(
         "sess-hold-overlap",
-        {
-          deliveries: [{ deliveryId: "retry-same-id", parts: [{ kind: "text", text: "second" }] }],
-          message: "second",
-        },
+        { message: "third" },
         {
           onAccepted: () => {
             acceptedOnFailure = true;
@@ -917,19 +936,19 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       ),
     ).rejects.toThrow("queue unavailable");
     expect(acceptedOnFailure).toBe(false);
+    expect((await rt.getRecord("sess-hold-overlap"))?.pendingInputs).toEqual([]);
 
     failQueue = false;
-    const r2 = await rt.deliver("sess-hold-overlap", {
-      deliveries: [{ deliveryId: "retry-same-id", parts: [{ kind: "text", text: "second" }] }],
-      message: "second",
-    });
-    expect(r2.settledTurn?.output).toBe("Turn 2");
-    expect(idempotencyKeys).toHaveLength(5);
-    expect(idempotencyKeys[1]).toBe(idempotencyKeys[2]);
+    const r3 = await rt.deliver("sess-hold-overlap", { message: "third" });
+    expect(r3.settledTurn?.output).toBe("Turn 3");
+    expect(modelCalls).toBe(3);
+    expect(idempotencyKeys).toHaveLength(6);
     expect(idempotencyKeys[2]).toBe(idempotencyKeys[3]);
-    expect(idempotencyKeys[4]).not.toBe(idempotencyKeys[1]);
+    expect(idempotencyKeys[3]).toBe(idempotencyKeys[4]);
+    expect(idempotencyKeys[5]).not.toBe(idempotencyKeys[2]);
     expect(queued).toHaveLength(0);
 
+    const queueCallsBeforeIntrude = queueCalls;
     const wrongAgent = createWorldAgentRuntime(
       {
         model: createScriptedModel(["nope"]).model,
@@ -941,8 +960,166 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     await expect(wrongAgent.deliver("sess-hold-overlap", { message: "intrude" })).rejects.toThrow(
       /different agentKey/,
     );
-    await Promise.resolve();
+    expect(queueCalls).toBe(queueCallsBeforeIntrude);
     expect(queued).toHaveLength(0);
+  });
+
+  it("falls back cleanly to durable readStream without dropping lines when a slow consumer falls behind LocalLineFeed", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    let turnNumber = 0;
+    const rt = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(() => {
+          turnNumber += 1;
+          return `reply-${turnNumber}`;
+        }).model,
+        modelContextWindowTokens: 128_000,
+        name: "slow-consumer",
+      },
+      { world },
+    );
+
+    await rt.deliver("sess-slow-feed", { message: "t0" });
+    const abort = new AbortController();
+    const iterator = rt
+      .lines("sess-slow-feed", { follow: true, signal: abort.signal, startIndex: 0 })
+      [Symbol.asyncIterator]();
+    const first = await iterator.next();
+    expect(first.done).toBe(false);
+    expect(first.value?.seq).toBe(0);
+
+    for (let i = 1; i <= 80; i += 1) {
+      await rt.deliver("sess-slow-feed", { message: `t${i}` });
+    }
+    const totalExpected = (await rt.getRecord("sess-slow-feed"))!.nextLineSeq!;
+    expect(totalExpected).toBeGreaterThan(140);
+
+    const seenSeqs: number[] = [first.value!.seq];
+    while (seenSeqs.length < totalExpected) {
+      const next = await iterator.next();
+      expect(next.done).toBe(false);
+      seenSeqs.push(next.value!.seq);
+    }
+    abort.abort();
+    await iterator.return?.();
+
+    const replaySeqs: number[] = [];
+    for await (const entry of rt.lines("sess-slow-feed", { follow: false })) {
+      replaySeqs.push(entry.seq);
+    }
+    expect(seenSeqs).toEqual(replaySeqs);
+  });
+
+  it("switches a driving-worker live reader to the fenced World stream on uncommitted liveProgress deltas across takeover", async () => {
+    let clock = 10_000;
+    const { world } = createSimulatedWorld({ now: () => clock });
+    const baseWorld: WorldPort = world;
+    const deltaWriteEntered = Promise.withResolvers<void>();
+    const releaseDeltaWrite = Promise.withResolvers<void>();
+    const continueModelA = Promise.withResolvers<void>();
+    let blockedDelta = false;
+
+    const gatedWorld: WorldPort = {
+      ...baseWorld,
+      streams: {
+        ...baseWorld.streams,
+        async writeMulti(runId, name, chunks) {
+          const decoded = chunks.map((chunk) => new TextDecoder().decode(chunk.subarray(4)));
+          if (!blockedDelta && decoded.some((line) => line.includes("ZOMBIE-DELTA"))) {
+            blockedDelta = true;
+            deltaWriteEntered.resolve();
+            await releaseDeltaWrite.promise;
+          }
+          return await baseWorld.streams.writeMulti!(runId, name, chunks);
+        },
+      },
+    };
+
+    const rtA = createWorldAgentRuntime(
+      {
+        model: new MockLanguageModelV3({
+          doStream: async () => ({
+            stream: new ReadableStream<LanguageModelV3StreamPart>({
+              async start(controller) {
+                controller.enqueue({ type: "stream-start", warnings: [] });
+                controller.enqueue({ id: "t1", type: "text-start" });
+                controller.enqueue({ delta: "first ", id: "t1", type: "text-delta" });
+                await new Promise((resolve) => setTimeout(resolve, 20));
+                controller.enqueue({ delta: "ZOMBIE-DELTA", id: "t1", type: "text-delta" });
+                await continueModelA.promise;
+                controller.enqueue({ id: "t1", type: "text-end" });
+                controller.enqueue({
+                  finishReason: { raw: "stop", unified: "stop" },
+                  type: "finish",
+                  usage: {
+                    inputTokens: {
+                      cacheRead: 0,
+                      cacheWrite: 0,
+                      noCache: 1,
+                      total: 1,
+                    },
+                    outputTokens: { reasoning: 0, text: 1, total: 1 },
+                  },
+                });
+                controller.close();
+              },
+            }),
+          }),
+        }),
+        modelContextWindowTokens: 128_000,
+        name: "live-takeover",
+      },
+      { liveProgress: true, now: () => clock, world: gatedWorld },
+    );
+
+    const aAccepted = Promise.withResolvers<void>();
+    const deliveryA = rtA
+      .deliver("sess-live-takeover", { message: "go" }, { onAccepted: () => aAccepted.resolve() })
+      .catch(() => undefined);
+    await aAccepted.promise;
+
+    const readerAbort = new AbortController();
+    const readerSeen: string[] = [];
+    const readerSettled = Promise.withResolvers<void>();
+    const liveRead = (async () => {
+      for await (const entry of rtA.lines("sess-live-takeover", {
+        follow: true,
+        signal: readerAbort.signal,
+        startIndex: 0,
+      })) {
+        const raw = JSON.stringify(entry.line);
+        readerSeen.push(raw);
+        if (
+          raw.includes('"delivery.settled"') &&
+          readerSeen.some((seen) => seen.includes("B-settled"))
+        ) {
+          readerSettled.resolve();
+          readerAbort.abort();
+        }
+      }
+    })();
+
+    await deltaWriteEntered.promise;
+    clock += 60_000;
+    const rtB = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["B-settled"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "live-takeover",
+      },
+      { liveProgress: true, now: () => clock, world: gatedWorld },
+    );
+    const resB = await rtB.deliver("sess-live-takeover", { message: "follow-up" });
+    expect(resB.settledTurn?.output).toBe("B-settled");
+
+    releaseDeltaWrite.resolve();
+    continueModelA.resolve();
+    await deliveryA;
+    await readerSettled.promise;
+    await liveRead;
+
+    expect(readerSeen.join("\n")).toContain("B-settled");
+    expect(readerSeen.join("\n")).not.toContain("ZOMBIE-DELTA");
   });
 
   it("seeks readStream from fenced streamSeek, rejects post-takeover zombies, and ignores unfenced split-brain confirmations", async () => {

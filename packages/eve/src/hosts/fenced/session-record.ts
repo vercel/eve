@@ -603,12 +603,8 @@ export async function saveHistoryChunks(
     if (chunkId === undefined) {
       chunkId = `${digest}.${writeId}`;
       staged.push(chunkId);
-      if (storage.putImmutable !== undefined) {
-        await storage.putImmutable(chunkStorageKey(chunkId), payload);
-      } else {
-        const written = await storage.cas(chunkStorageKey(chunkId), null, payload);
-        if (!written.ok) throw new Error(`History chunk "${chunkId}" already exists.`);
-      }
+      const written = await storage.cas(chunkStorageKey(chunkId), null, payload);
+      if (!written.ok) throw new Error(`History chunk "${chunkId}" already exists.`);
       known.set(digest, chunkId);
     }
     chunkIds.push(chunkId);

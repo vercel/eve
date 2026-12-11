@@ -718,7 +718,11 @@ async function runSeed(seed: number, stats: Stats, verbose = false): Promise<See
     }
     if (seekedFollower === undefined && follower !== undefined && liveLines.length > 0) {
       const snap = await quietly(() => reader.getRecord(sessionId)).catch(() => undefined);
-      if (snap?.streamSeek !== undefined && snap.streamSeek.seq > 0) {
+      if (
+        snap?.streamSeek !== undefined &&
+        snap.streamSeek.seq > 0 &&
+        (await quietly(() => seekReader.runIdOf(sessionId)).catch(() => undefined)) !== undefined
+      ) {
         seekStart = snap.streamSeek.seq;
         seekedFollower = (async () => {
           try {

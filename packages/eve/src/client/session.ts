@@ -7,7 +7,7 @@ import {
   EVE_SESSION_ID_HEADER,
   EVE_STREAM_START_INDEX_HEADER,
 } from "#protocol/session-http.js";
-import { readMessageStreamVersion } from "#client/stream-version.js";
+import { cancelUnlockedStream } from "#client/ndjson.js";
 import {
   EVE_SESSION_ROUTE_PATH,
   createEveSessionRoutePath,
@@ -22,6 +22,7 @@ import {
   DEFAULT_STREAM_RECONNECT_POLICY,
   followStreamIterable,
   openStreamBody,
+  openedStreamFromResponse,
   sleep,
   type FollowedEvent,
   type OpenedStream,
@@ -87,6 +88,7 @@ export class ClientSession implements SessionHandle {
     input: SendTurnInput<TOutput> & CreateSessionOptions,
   ): Promise<{ readonly delivery: Delivery<TOutput>; readonly session: ClientSession }> {
     const startedAt = Date.now();
+    const canStreamInline = input.signal === undefined;
     const response = await postTurn(
       context,
       EVE_SESSION_ROUTE_PATH,
@@ -95,31 +97,12 @@ export class ClientSession implements SessionHandle {
       input.stubs,
       undefined,
       undefined,
-      { startIndex: 0 },
+      canStreamInline ? 0 : undefined,
     );
     const acceptedAt = Date.now();
-    const streaming = isNdjsonStreamResponse(response);
-    let sessionId: string;
-    let deliveryId: string | undefined;
-    let early: EarlyStream = NO_EARLY_STREAM;
-    try {
-      if (streaming) {
-        ({ sessionId, deliveryId } = readStreamingAcceptedHeaders(response));
-        if (deliveryId === undefined) {
-          throw new Error("Message route did not return a delivery id.");
-        }
-        inlinePostStream.set(context, true);
-        early = earlyStreamFromResponse(response);
-      } else {
-        if (inlinePostStream.get(context) === undefined) inlinePostStream.set(context, false);
-        ({ sessionId, deliveryId } = await readAcceptedMessage(response));
-      }
-    } catch (error) {
-      early.release();
-      if (streaming) response.body?.cancel().catch(() => {});
-      throw error;
-    }
-    early.releaseAfter(SEND_STREAM_HOLD_MS);
+    const { deliveryId, early, sessionId } = await acceptTurnResponse(context, response, {
+      rememberNonInline: canStreamInline,
+    });
     const session = new ClientSession(context, { sessionId, streamIndex: 0 });
     const receipt = { deliveryId, startedAt, notReadyMs: 0, acceptedAt };
 
@@ -203,12 +186,12 @@ export class ClientSession implements SessionHandle {
   ): Promise<Delivery<TOutput>> {
     const initialStreamIndex = this.#state.streamIndex;
     const path = createEveSessionRoutePath(this.#state.sessionId);
-    const knownInline = inlinePostStream.get(this.#context);
-    const shouldOpenEarly = opensStream && knownInline !== true;
+    const canStreamInline = opensStream && initialStreamIndex >= 0 && input.signal === undefined;
+    const shouldOpenEarly =
+      opensStream && (!canStreamInline || inlinePostStream.get(this.#context) !== true);
     let early: EarlyStream = NO_EARLY_STREAM;
-    let response: Response | undefined;
+    let response: Response;
     let timing: Omit<ClientSendReceipt, "deliveryId">;
-    let deliveryId: string | undefined;
     try {
       ({ response, timing } = await postSessionSend(
         this.#context,
@@ -222,43 +205,25 @@ export class ClientSession implements SessionHandle {
               early = this.#openEarlyStream(initialStreamIndex, input);
             }
           : undefined,
-        opensStream ? { startIndex: initialStreamIndex } : undefined,
+        canStreamInline ? initialStreamIndex : undefined,
       ));
-      const streaming = isNdjsonStreamResponse(response);
-      const accepted = streaming
-        ? readStreamingAcceptedHeaders(response, this.#state.sessionId)
-        : await readAcceptedMessage(response, this.#state.sessionId);
-      if (accepted.sessionId !== this.#state.sessionId) {
-        throw new Error("Message route returned a different session id.");
-      }
-      deliveryId = accepted.deliveryId;
-      if (deliveryId === undefined) {
-        throw new Error(
-          "Message route did not return a delivery id. Update the server before sending with this client.",
-        );
-      }
-      if (streaming) {
-        inlinePostStream.set(this.#context, true);
-        early.release();
-        early = earlyStreamFromResponse(response);
-      } else if (opensStream && knownInline === undefined) {
-        inlinePostStream.set(this.#context, false);
-      }
-      this.#state = { ...this.#state, inbox: accepted.inbox };
     } catch (error) {
       early.release();
-      if (response !== undefined && isNdjsonStreamResponse(response)) {
-        response.body?.cancel().catch(() => {});
-      }
       throw error;
     }
-    early.releaseAfter(SEND_STREAM_HOLD_MS);
+    const accepted = await acceptTurnResponse(this.#context, response, {
+      expectedSessionId: this.#state.sessionId,
+      fallbackInbox: this.#state.inbox,
+      priorEarly: early,
+      rememberNonInline: canStreamInline,
+    });
+    this.#state = { ...this.#state, inbox: accepted.inbox };
     return this.#messageResponse<TOutput>(
       input,
       initialStreamIndex,
-      deliveryId,
-      { ...timing, deliveryId },
-      early,
+      accepted.deliveryId,
+      { ...timing, deliveryId: accepted.deliveryId },
+      accepted.early,
     );
   }
 
@@ -360,11 +325,10 @@ export class ClientSession implements SessionHandle {
   #messageResponse<TOutput>(
     input: SendTurnPayload,
     initialStreamIndex: number,
-    deliveryId: string | undefined,
+    deliveryId: string,
     receipt: ClientSendReceipt,
     early: EarlyStream,
   ): Delivery<TOutput> {
-    if (deliveryId === undefined) throw new Error("Message route did not return a delivery id.");
     return new StreamDelivery<TOutput>({
       createStream: (read) =>
         this.#createEventStream(
@@ -475,7 +439,7 @@ async function postSessionSend(
   retrySessionNotReady: boolean,
   inbox?: string,
   onSent?: () => void,
-  stream?: { readonly startIndex?: number },
+  streamStartIndex?: number,
 ): Promise<{
   readonly response: Response;
   readonly timing: Omit<ClientSendReceipt, "deliveryId">;
@@ -494,7 +458,7 @@ async function postSessionSend(
         undefined,
         inbox,
         onSent,
-        stream,
+        streamStartIndex,
       );
       onSent = undefined;
       const timing = { startedAt, notReadyMs: attemptAt - startedAt, acceptedAt: Date.now() };
@@ -544,7 +508,7 @@ async function postTurn(
   stubs?: CreateSessionOptions["stubs"],
   inbox?: string,
   onSent?: () => void,
-  stream?: { readonly startIndex?: number },
+  streamStartIndex?: number,
 ): Promise<Response> {
   const body = createMessageBody(input, requireMessage);
   if (body === null) {
@@ -559,13 +523,11 @@ async function postTurn(
 
   const headers = await context.resolveHeaders(input.headers);
   headers.set("content-type", "application/json");
-  if (stream !== undefined) {
+  if (streamStartIndex !== undefined) {
     if (!headers.has("accept")) {
       headers.set("accept", "application/x-ndjson, application/json");
     }
-    if (stream.startIndex !== undefined) {
-      headers.set(EVE_STREAM_START_INDEX_HEADER, String(stream.startIndex));
-    }
+    headers.set(EVE_STREAM_START_INDEX_HEADER, String(streamStartIndex));
   }
   const sent = fetch(createClientUrl(context.baseUrl, path), {
     body: JSON.stringify(body),
@@ -589,18 +551,66 @@ function isNdjsonStreamResponse(response: Response): boolean {
     .includes("application/x-ndjson");
 }
 
-function readStreamingAcceptedHeaders(
+async function acceptTurnResponse(
+  context: ClientSessionContext,
   response: Response,
-  expected?: string,
-): {
-  readonly sessionId: string;
-  readonly deliveryId?: string;
+  options: {
+    readonly expectedSessionId?: string;
+    readonly fallbackInbox?: string;
+    readonly priorEarly?: EarlyStream;
+    readonly rememberNonInline: boolean;
+  },
+): Promise<{
+  readonly deliveryId: string;
+  readonly early: EarlyStream;
   readonly inbox?: string;
-} {
-  const sessionId = response.headers.get(EVE_SESSION_ID_HEADER)?.trim() || expected;
-  if (!sessionId) throw new Error("Message route did not return a session id.");
-  const deliveryId = response.headers.get(EVE_DELIVERY_ID_HEADER)?.trim() || undefined;
-  return { deliveryId, sessionId };
+  readonly sessionId: string;
+}> {
+  const streaming = isNdjsonStreamResponse(response);
+  let early = options.priorEarly ?? NO_EARLY_STREAM;
+  try {
+    const accepted = streaming
+      ? {
+          deliveryId: response.headers.get(EVE_DELIVERY_ID_HEADER)?.trim() || undefined,
+          inbox: options.fallbackInbox,
+          sessionId:
+            response.headers.get(EVE_SESSION_ID_HEADER)?.trim() || options.expectedSessionId,
+        }
+      : await readAcceptedMessage(response, options.expectedSessionId);
+    if (!accepted.sessionId) {
+      throw new Error("Message route did not return a session id.");
+    }
+    if (
+      options.expectedSessionId !== undefined &&
+      accepted.sessionId !== options.expectedSessionId
+    ) {
+      throw new Error("Message route returned a different session id.");
+    }
+    if (accepted.deliveryId === undefined) {
+      throw new Error(
+        "Message route did not return a delivery id. Update the server before sending with this client.",
+      );
+    }
+    if (streaming) {
+      const adopted = earlyStreamFromResponse(response);
+      inlinePostStream.set(context, true);
+      early.release();
+      early = adopted;
+    } else if (options.rememberNonInline && inlinePostStream.get(context) === undefined) {
+      inlinePostStream.set(context, false);
+    }
+    early.releaseAfter(SEND_STREAM_HOLD_MS);
+    return {
+      deliveryId: accepted.deliveryId,
+      early,
+      inbox: accepted.inbox,
+      sessionId: accepted.sessionId,
+    };
+  } catch (error) {
+    early.release();
+    if (streaming) cancelUnlockedStream(response.body);
+    throw error;
+  }
 }
 
 async function readAcceptedMessage(
@@ -656,27 +666,8 @@ interface EarlyStream {
 
 const NO_EARLY_STREAM: EarlyStream = { take: () => undefined, release() {}, releaseAfter() {} };
 
-function earlyStreamFromResponse(response: Response): EarlyStream {
-  if (!response.body) {
-    throw new ClientError(response.status, "Response body is null.", response.headers);
-  }
-  readMessageStreamVersion(response.headers);
-  let closed = false;
-  const close = () => {
-    if (closed) return;
-    closed = true;
-    response.body?.cancel().catch(() => {});
-  };
-  const opened: OpenedStream = {
-    body: response.body,
-    close,
-    headers: response.headers,
-    tailIndex: undefined,
-  };
-  let pending: PendingStream | undefined = {
-    cancel: close,
-    opened: Promise.resolve(opened),
-  };
+function holdEarlyStream(initial: PendingStream): EarlyStream {
+  let pending: PendingStream | undefined = initial;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const take = () => {
     const taken = pending;
@@ -696,31 +687,22 @@ function earlyStreamFromResponse(response: Response): EarlyStream {
   };
 }
 
+function earlyStreamFromResponse(response: Response): EarlyStream {
+  const opened = openedStreamFromResponse(response);
+  return holdEarlyStream({
+    cancel: opened.close,
+    opened: Promise.resolve(opened),
+  });
+}
+
 function earlyStream(open: (signal: AbortSignal) => Promise<OpenedStream>): EarlyStream {
   const controller = new AbortController();
   const opened = open(controller.signal).catch(() => undefined);
-  let pending: PendingStream | undefined = {
+  return holdEarlyStream({
     opened,
     cancel() {
       controller.abort();
       void opened.then((unused) => unused?.close());
     },
-  };
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const take = () => {
-    const taken = pending;
-    pending = undefined;
-    clearTimeout(timer);
-    return taken;
-  };
-  const release = () => take()?.cancel();
-  return {
-    take,
-    release,
-    releaseAfter(ms) {
-      if (pending === undefined) return;
-      timer = setTimeout(release, ms);
-      (timer as { unref?: () => void }).unref?.();
-    },
-  };
+  });
 }

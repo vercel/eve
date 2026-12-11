@@ -262,4 +262,56 @@ describe("a send's stream", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(cancelled).toHaveBeenCalled();
   });
+
+  it("skips inline POST negotiation for negative streamIndex or submission signal, and preserves inbox on inline POST", async () => {
+    const accepts: Array<string | null> = [];
+    const postTurn1 = turn(1, "INLINE", ["d-inline"]);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+      const headers = new Headers(init?.headers);
+      if (init?.method === "POST") {
+        accepts.push(headers.get("accept"));
+        if ((headers.get("accept") ?? "").includes("application/x-ndjson")) {
+          const body = postTurn1.map(encodeTestLine).join("");
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode(body));
+                controller.close();
+              },
+            }),
+            {
+              headers: {
+                "content-type": EVE_MESSAGE_STREAM_CONTENT_TYPE,
+                [EVE_DELIVERY_ID_HEADER]: "d-inline",
+                [EVE_SESSION_ID_HEADER]: "session_1",
+                [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+              },
+              status: 200,
+            },
+          );
+        }
+        return accepted();
+      }
+      return stream(turn(1, "FALLBACK", ["new-delivery"]));
+    });
+
+    const negSession = new ClientSession(
+      { baseUrl: "https://eve.test", resolveHeaders: async () => new Headers() },
+      { sessionId: "session_1", streamIndex: -1 },
+    );
+    await negSession.send("neg");
+    expect(accepts.at(-1)).toBeNull();
+
+    const sigController = new AbortController();
+    await session().send("with-signal", { signal: sigController.signal });
+    expect(accepts.at(-1)).toBeNull();
+
+    const inboxSession = new ClientSession(
+      { baseUrl: "https://eve.test", resolveHeaders: async () => new Headers() },
+      { inbox: "inbox_keep", sessionId: "session_1", streamIndex: 0 },
+    );
+    const inlineDelivery = await inboxSession.send("inline");
+    expect((await inlineDelivery.result()).reply).toBe("INLINE");
+    expect(inboxSession.state.inbox).toBe("inbox_keep");
+  });
 });

@@ -10,6 +10,7 @@ import { createQueueRoute, createRouteHandler } from "#framework/adapters/next/r
 import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
 import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";
+import { getRuntimeBackend } from "#hosts/runtime/internal.js";
 import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
 import { createRuntime } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
@@ -269,6 +270,20 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
       expect(snap.events.some((event) => event.type === "turn.settled")).toBe(true);
       expect(getChunksCalls).toBe(1);
 
+      getChunksCalls = 0;
+      const tailRes = await handle(
+        new Request(
+          `https://eve.local/eve/v1/session/${created.session.id}/stream?follow=false&startIndex=-2`,
+        ),
+      );
+      expect(tailRes.status).toBe(200);
+      expect(getChunksCalls).toBe(1);
+      const tailText = await tailRes.text();
+      expect(tailText).toContain("turn_1");
+      expect(tailText).toContain("delivery.settled");
+      expect(tailText).not.toContain("turn_0");
+      expect(tailText).not.toContain("Reply 1");
+
       const abortController = new AbortController();
       const responsePromise = handle(
         new Request(`https://eve.local/eve/v1/session/${created.session.id}`, {
@@ -305,10 +320,21 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
     }
   });
 
-  it("forwards agentKey in vercel() strategy and wakes keyed sessions via wakeDueSessions", async () => {
+  it("forwards agentKey in vercel() strategy across same-runtime isolation, cold queue wakes, and wakeDueSessions", async () => {
     let clock = 50_000;
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock);
-    const { world } = createSimulatedWorld({ now: () => clock });
+    const { queued, world } = createSimulatedWorld({ now: () => clock });
+    const baseWorld: WorldPort = world;
+    const queueCapableWorld: WorldPort = {
+      ...baseWorld,
+      createQueueHandler(_prefix, handler) {
+        return async (request) => {
+          const payload = await request.json();
+          await handler(payload, { deliveryCount: 1, invocationStartedAt: clock });
+          return new Response(null, { status: 204 });
+        };
+      },
+    };
     const makeRuntime = (
       responses: readonly (
         | string
@@ -332,36 +358,72 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
             ).model,
             modelContextWindowTokens: 128_000,
           }),
-        sessions: vercel({ world }),
+        sessions: vercel({ world: queueCapableWorld }),
       });
 
     const runtime = makeRuntime([
       { toolCall: { id: "nap-1", input: { seconds: 10 }, name: "sleep" } },
       "Resumed",
     ]);
-    const otherRuntime = makeRuntime(["Unauthorized"]);
-    const wakerRuntime = makeRuntime(["Resumed"]);
+    const coldQueueRuntime = makeRuntime(["Queue-resumed"]);
+    const wakerRuntime = makeRuntime(["Sweep-resumed"]);
 
     try {
       const running = runtime.run("sleep", { agentKey: "alpha", id: "s-keyed" });
-      for (let i = 0; i < 40; i += 1) {
-        const snap = await runtime.session("s-keyed").snapshot();
-        if (Object.values(snap.view.calls).some((c) => c.capability.name === "sleep")) break;
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
+      await expect
+        .poll(async () => {
+          const snap = await runtime.session("s-keyed").snapshot();
+          return Object.values(snap.view.calls).some((c) => c.capability.name === "sleep");
+        })
+        .toBe(true);
 
-      await expect(otherRuntime.run("wrong", { agentKey: "beta", id: "s-keyed" })).rejects.toThrow(
+      await expect(runtime.run("wrong", { agentKey: "beta", id: "s-keyed" })).rejects.toThrow(
         /different agentKey/,
       );
+      await expect(
+        getRuntimeBackend(runtime).session("s-keyed", { agentKey: "beta" }).snapshot(),
+      ).rejects.toThrow(/different agentKey/);
 
+      const coldProbeRuntime = makeRuntime(["Cold-ok"]);
+      try {
+        await expect(
+          coldProbeRuntime.run("wrong", { agentKey: "beta", id: "s-keyed" }),
+        ).rejects.toThrow(/different agentKey/);
+        const coldAlphaSnap = await getRuntimeBackend(coldProbeRuntime)
+          .session("s-keyed", { agentKey: "alpha" })
+          .snapshot();
+        expect(coldAlphaSnap.events.length).toBeGreaterThan(0);
+      } finally {
+        await coldProbeRuntime.close();
+      }
+
+      const alarmMsg = queued.find((entry) => entry.key?.startsWith("wake:"));
+      expect(alarmMsg).toBeDefined();
+      clock += 15_000;
+      const queueRes = await createQueueHandler(coldQueueRuntime)(
+        new Request("https://eve.local/.well-known/workflow/v1/flow", {
+          body: JSON.stringify(alarmMsg!.message),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }),
+      );
+      expect(queueRes.status).toBe(204);
+      expect((await running).text).toBe("Queue-resumed alpha");
+
+      const running2 = runtime.run("sleep-2", { agentKey: "gamma", id: "s-keyed-2" });
+      await expect
+        .poll(async () => {
+          const snap = await runtime.session("s-keyed-2").snapshot();
+          return Object.values(snap.view.calls).some((c) => c.capability.name === "sleep");
+        })
+        .toBe(true);
       clock += 15_000;
       const woken = await wakerRuntime.wakeDueSessions();
-      expect(woken).toContain("s-keyed");
-      const settled = await running;
-      expect(settled.text).toBe("Resumed alpha");
+      expect(woken).toContain("s-keyed-2");
+      expect((await running2).text).toBe("Sweep-resumed gamma");
     } finally {
       nowSpy.mockRestore();
-      await Promise.all([runtime.close(), otherRuntime.close(), wakerRuntime.close()]);
+      await Promise.all([runtime.close(), coldQueueRuntime.close(), wakerRuntime.close()]);
     }
   });
 });

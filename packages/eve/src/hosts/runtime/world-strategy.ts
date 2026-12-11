@@ -168,7 +168,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         const input = (message as { readonly input?: unknown } | null)?.input;
         if (!isWakeInput(input)) return undefined;
         const rootId = input.sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
-        let rt: WorldAgentRuntime = await cache.runtimeFor(rootId);
+        let rt: WorldAgentRuntime = await cache.runtimeFor(rootId, input.agentKey);
         for (const step of input.route ?? []) {
           const child = rt.subagent?.(step) as WorldAgentRuntime | undefined;
           if (child === undefined) return undefined;
@@ -271,9 +271,10 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       const openEventStream = (
         sessionId: string,
         streamOptions?: SessionStreamOptions,
+        agentKey?: string,
       ): AsyncIterable<SessionStreamEvent> => ({
         async *[Symbol.asyncIterator]() {
-          const rt = await cache.runtimeFor(sessionId);
+          const rt = await cache.runtimeFor(sessionId, agentKey);
           if (streamOptions?.follow !== false) {
             const exists = await waitForSession(rt, sessionId, streamOptions?.signal);
             if (!exists) return;
@@ -350,11 +351,11 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             sha256: ref.sha256,
           };
           const metaKey = `blobmeta:${ref.id}`;
-          const metaPayload = JSON.stringify(record);
-          if (handle.chunks.putImmutable !== undefined) {
-            await handle.chunks.putImmutable(metaKey, metaPayload);
-          } else {
-            await handle.chunks.cas(metaKey, null, metaPayload);
+          if (
+            options.blobs === undefined ||
+            (await handle.chunks.get(metaKey).catch(() => undefined)) === undefined
+          ) {
+            await handle.chunks.cas(metaKey, null, JSON.stringify(record));
           }
           return record;
         },
