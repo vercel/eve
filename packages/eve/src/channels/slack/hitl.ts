@@ -57,8 +57,7 @@ const CARD_BUTTON_LABEL_MAX_LENGTH = 24;
 const BUTTON_ACTION_ID_RE = /^(?:(?<kind>tool-approval):)?(?<requestId>.+):button:\d+$/u;
 const TOOL_INPUT_PREFIX = "*Tool input*\n```\n";
 const TOOL_INPUT_SUFFIX = "\n```";
-const TOOL_INPUT_PREVIEW_MAX_LENGTH = 1500;
-const TOOL_INPUT_VALUE_MAX_LENGTH = 500;
+const TOOL_INPUT_PREVIEW_MAX_LENGTH = 3000;
 const TOOL_INPUT_PREVIEW_MAX_FIELDS = 10;
 const APPROVAL_PAUSED_TEXT = "I've paused until someone approves or denies.";
 const ANSWERED_TEXT_PREFIX = ":white_check_mark: *";
@@ -191,7 +190,8 @@ function encodeHitlActionId(request: Interaction, route?: SlackHitlRoute): strin
  *   a "Use <label>" button that submits it.
  * - A tool approval whose call has input → one `container` holding the
  *   prompt, a bounded preview of the input, and the buttons, so what is
- *   being approved and the controls read as a single card.
+ *   being approved and the controls read as a single card. Short input
+ *   values show in full; only the longest share what is left of the budget.
  * - Anything else with options → Slack `card` blocks with action
  *   buttons. Best for visually distinct choices (allow / cancel /
  *   cancel).
@@ -489,22 +489,27 @@ function renderToolInputPreviewBlock(request: Interaction): BlockKitBlock | unde
   );
   if (entries.length === 0) return undefined;
 
-  const lines: RichTextElement[] = [];
-  let budget = TOOL_INPUT_PREVIEW_MAX_LENGTH;
-  let shown = 0;
-  for (const [name, value] of entries) {
-    if (shown === TOOL_INPUT_PREVIEW_MAX_FIELDS || budget <= name.length + "...".length) break;
-    budget -= name.length;
+  const fields = entries.slice(0, TOOL_INPUT_PREVIEW_MAX_FIELDS).map(([name, value]) => {
     const isText = typeof value === "string" && value.length > 0;
-    const raw = isText ? value : JSON.stringify(value);
-    const text = truncateWithEllipsis(raw, Math.min(TOOL_INPUT_VALUE_MAX_LENGTH, budget));
-    budget -= text.length;
-    if (shown > 0) lines.push(plainText("\n"));
-    lines.push({ ...plainText(name || '""'), style: { bold: true } }, plainText("  "));
+    return {
+      name: truncatePlainText(name || '""'),
+      isText,
+      raw: isText ? value : JSON.stringify(value),
+    };
+  });
+  const nameLength = fields.reduce((total, field) => total + field.name.length, 0);
+  const cap = fairShareCap(
+    fields.map((field) => field.raw.length),
+    TOOL_INPUT_PREVIEW_MAX_LENGTH - nameLength,
+  );
+  const lines: RichTextElement[] = [];
+  for (const [index, { name, isText, raw }] of fields.entries()) {
+    const text = truncateWithEllipsis(raw, Math.max(cap, "...".length));
+    if (index > 0) lines.push(plainText("\n"));
+    lines.push({ ...plainText(name), style: { bold: true } }, plainText("  "));
     lines.push(isText ? plainText(text) : { ...plainText(text), style: { code: true } });
-    shown += 1;
   }
-  const hidden = entries.length - shown;
+  const hidden = entries.length - fields.length;
   if (hidden > 0) {
     lines.push({
       ...plainText(`\n+${hidden} more field${hidden === 1 ? "" : "s"}`),
@@ -512,6 +517,17 @@ function renderToolInputPreviewBlock(request: Interaction): BlockKitBlock | unde
     });
   }
   return richText([{ type: "rich_text_section", elements: lines }]);
+}
+
+function fairShareCap(lengths: readonly number[], budget: number): number {
+  const sorted = lengths.toSorted((a, b) => a - b);
+  let remaining = budget;
+  for (const [index, length] of sorted.entries()) {
+    const share = Math.floor(remaining / (sorted.length - index));
+    if (length > share) return share;
+    remaining -= length;
+  }
+  return Number.POSITIVE_INFINITY;
 }
 
 function richText(elements: RichTextElement[]): BlockKitBlock {
