@@ -1,6 +1,6 @@
-import type { SandboxSession } from "#public/definitions/sandbox.js";
+import type { SandboxSession } from "#definitions/authoring/sandbox.js";
 import type { SandboxProviderRuntime } from "#sandbox/provider.js";
-import type { SandboxEnvironmentIdentity } from "#shared/sandbox-environment.js";
+import type { SandboxEnvironmentIdentity } from "#context/sandbox-environment.js";
 import type { SandboxDeleteOptions, SandboxPreparedArtifact } from "#shared/sandbox-provider.js";
 
 export type SandboxSessionEndReason = "completed" | "expired" | "failed";
@@ -79,15 +79,24 @@ interface RecordedSandboxProvider {
 type RecordedSandboxProviderLookup = (
   state: SandboxPreparedArtifact | null,
   artifact: SandboxPreparedArtifact | undefined,
-) => RecordedSandboxProvider | undefined;
+) => Promise<RecordedSandboxProvider | undefined>;
 
-const recordedSandboxProviderLookups = new WeakMap<object, RecordedSandboxProviderLookup>();
+type RecordedSandboxStopsIdleCheck = (state: SandboxPreparedArtifact | null) => boolean;
+
+const recordedSandboxProviderLookups = new WeakMap<
+  object,
+  {
+    readonly lookup: RecordedSandboxProviderLookup;
+    readonly stopsIdle: RecordedSandboxStopsIdleCheck;
+  }
+>();
 
 export function withRecordedSandboxProvider<Implementation extends object>(
   implementation: Implementation,
   lookup: RecordedSandboxProviderLookup,
+  stopsIdle: RecordedSandboxStopsIdleCheck,
 ): Implementation {
-  recordedSandboxProviderLookups.set(implementation, lookup);
+  recordedSandboxProviderLookups.set(implementation, { lookup, stopsIdle });
   return implementation;
 }
 
@@ -96,9 +105,9 @@ export async function resolveRecordedSandboxProvider(
   state: SandboxPreparedArtifact | null,
   loadArtifact: () => Promise<SandboxPreparedArtifact | undefined>,
 ): Promise<RecordedSandboxProvider | undefined> {
-  const lookup = recordedSandboxProviderLookups.get(provider.implementation);
-  if (lookup === undefined) return { implementation: provider.implementation, state };
-  return lookup(state, await loadArtifact());
+  const entry = recordedSandboxProviderLookups.get(provider.implementation);
+  if (entry === undefined) return { implementation: provider.implementation, state };
+  return await entry.lookup(state, await loadArtifact());
 }
 
 export function recordedSandboxStopsIdle(
@@ -106,9 +115,10 @@ export function recordedSandboxStopsIdle(
   recorded: SandboxSessionState | null | undefined,
 ): boolean {
   if (recorded === null || recorded === undefined) return true;
-  const lookup = recordedSandboxProviderLookups.get(provider.implementation);
-  const resolved = lookup === undefined ? provider : lookup(recorded.state, undefined);
-  return resolved === undefined || resolved.implementation.onSessionIdle !== undefined;
+  const entry = recordedSandboxProviderLookups.get(provider.implementation);
+  return entry === undefined
+    ? provider.implementation.onSessionIdle !== undefined
+    : entry.stopsIdle(recorded.state);
 }
 
 export type SandboxPreparation = (open: () => Promise<SandboxSession>) => Promise<void>;

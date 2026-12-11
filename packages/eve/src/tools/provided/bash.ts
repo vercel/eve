@@ -1,15 +1,17 @@
 import {
   BASH_MAX_YIELD_SECONDS,
   BASH_YIELD_SECONDS,
-  executeBashOnSandbox,
   resolveBashYieldSeconds,
   type BashInput,
-} from "#execution/sandbox/bash.js";
+} from "#sandbox/runtime/bash.js";
 import { frameworkTool, promotesToTask } from "./framework-tool.js";
-import { toolOutput, type ToolModelOutput } from "#tools/model-output.js";
+import { toolOutput } from "#tools/model-output-builders.js";
+import type { ToolModelOutput } from "#tools/model-output.js";
 import { toolLabel } from "#tools/tool-label.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import { defineJsonSchema } from "#tools/schema.js";
+
+export { BASH_MAX_YIELD_SECONDS, BASH_YIELD_SECONDS, resolveBashYieldSeconds };
 
 /** Input to the provided `bash` tool: the command to run and how long to wait for it. */
 export interface BashToolInput {
@@ -113,6 +115,7 @@ export function createBashTool(
           bashInput.timeout <= BASH_MAX_YIELD_SECONDS
             ? "kill"
             : "background";
+        const { executeBashOnSandbox } = await import("#sandbox/runtime/bash.js");
         return await executeBashOnSandbox(await ctx.getSandbox(), bashInput, {
           abortSignal: ctx.abortSignal,
           onTimeout,

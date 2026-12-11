@@ -8,11 +8,11 @@ import {
   validateVercelAccess,
   VERCEL_MODEL_CLIENT_ID,
   VERCEL_OAUTH_ISSUER,
-} from "#internal/model-auth/vercel.js";
-import { readVercelCliTeam } from "#internal/model-auth/vercel-cli.js";
-import { writeVercelSession } from "#internal/model-auth/store.js";
+} from "#models/auth/vercel.js";
+import { readVercelCliTeam } from "#models/auth/vercel-cli.js";
+import { writeVercelSession } from "#models/auth/store.js";
 import { withLoginProgress } from "./model-login-progress.js";
-import { rememberModelTeamSlug } from "#internal/model-auth/vercel-team.js";
+import { rememberModelTeamSlug } from "#models/auth/vercel-team.js";
 import { openUrl } from "#setup/primitives/open-url.js";
 import type { Prompter } from "#setup/prompter.js";
 

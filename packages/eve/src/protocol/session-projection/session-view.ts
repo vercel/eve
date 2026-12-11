@@ -62,6 +62,7 @@ export function snapshotOf(
       calls: table(view.calls),
       changes: table(view.changes),
       children: table(view.children),
+      data: immutable(view.data ?? []),
       deliveries: table(view.deliveries),
       interactions: table(view.interactions),
       parts: table(view.parts),

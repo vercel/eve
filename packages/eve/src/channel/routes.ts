@@ -6,8 +6,8 @@ import type { InvokeToolFn } from "#channel/invoke-tool.js";
 import type { Answer } from "#shared/input.js";
 import type { Session } from "#channel/session.js";
 import type { JsonObject } from "#shared/json.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
-import type { ChannelMethod } from "#public/definitions/channel.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { ChannelMethod } from "#shared/channel-route-method.js";
 import type { EmitChannelEventFn } from "#shared/channel-subscriptions.js";
 import type { AgentDescription, AgentSkillFileDescription } from "#channel/agent-description.js";
 

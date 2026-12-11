@@ -5,9 +5,9 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
-import { createSolidEveServiceDescriptor } from "../../src/internal/testing/scenario-apps/solid-eve-service.js";
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
-import { runPnpmCommand } from "../../src/internal/testing/run-pnpm-command.js";
+import { createSolidEveServiceDescriptor } from "#testing/scenario-apps/solid-eve-service.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
 const scenarioApp = useScenarioApp();
 const execFileAsync = promisify(execFile);

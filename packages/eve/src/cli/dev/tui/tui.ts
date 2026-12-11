@@ -19,10 +19,9 @@ import { resolveVercelDeployment } from "#setup/vercel-deployment.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { SessionHandle } from "#shared/session.js";
 
-import { createPromptCommandHandler } from "./prompt-command-handler.js";
-import { promptCommandsFor } from "./prompt-commands.js";
-import { formatRemoteAuthChallengeMessage } from "./remote-auth-result.js";
-import { probeMcpConnection } from "./mcp-connection-status.js";
+import { createPromptCommandHandler } from "./composer/prompt-command-handler.js";
+import { promptCommandsFor } from "./composer/prompt-commands.js";
+import { formatRemoteAuthChallengeMessage } from "#setup/remote-auth/remote-auth-result.js";
 import { EveTUIRunner, type EveTUIRunnerOptions } from "./runner.js";
 import { createDevDiagnostics } from "../diagnostics.js";
 import { inlineArgumentSuggestions, type DevelopmentTuiStartup } from "./startup.js";
@@ -35,10 +34,11 @@ export type { DevelopmentTuiTarget } from "./target.js";
 export interface RunDevelopmentTuiInput extends TuiDisplayOptions {
   readonly target: DevelopmentTuiTarget;
   readonly createSession?: () => Promise<SessionHandle>;
-  readonly initialAgentInfo?: AgentInfoResult;
   readonly readAgentInfo?: () => Promise<AgentInfoResult | undefined>;
+  readonly serverReady?: Promise<void>;
   readonly headers?: Readonly<Record<string, string>>;
   readonly initialInput?: string;
+  readonly initialSessionId?: string;
   readonly onboard?: boolean;
   readonly onOnboardingStep?: (input: EveCliSetupStepEvent) => void;
   readonly onOnboardingTerminal?: (input: EveCliSetupTerminalEvent) => void;
@@ -93,9 +93,11 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
   const {
     target,
     createSession,
-    initialAgentInfo,
+    readAgentInfo,
+    serverReady,
     headers,
     initialInput,
+    initialSessionId,
     onboard,
     onOnboardingStep,
     onOnboardingTerminal,
@@ -139,9 +141,9 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
   };
   if (createSession !== undefined) {
     options.createSession = createSession;
-    if (initialAgentInfo !== undefined) options.initialAgentInfo = initialAgentInfo;
     if (serverUrl !== "") options.serverUrl = serverUrl;
-    if (input.readAgentInfo !== undefined) options.readAgentInfo = input.readAgentInfo;
+    if (readAgentInfo !== undefined) options.readAgentInfo = readAgentInfo;
+    if (serverReady !== undefined) options.serverReady = serverReady;
   } else {
     options.client = client;
     options.serverUrl = serverUrl;
@@ -151,11 +153,11 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
   }
   if (prepared.kind === "local") {
     options.appRoot = prepared.target.workspaceRoot;
-    options.probeMcpConnection = probeMcpConnection;
   } else {
     options.remote = prepared.remote;
   }
   if (initialInput !== undefined) options.initialInput = initialInput;
+  if (initialSessionId !== undefined) options.initialSessionId = initialSessionId;
   if (startup !== undefined) {
     options.renderer = startup.renderer;
     options.startup = startup;

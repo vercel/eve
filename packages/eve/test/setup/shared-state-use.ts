@@ -1,2 +1,5 @@
-export const SHARED_STATE_USE =
-  /\bvi\.(?:mock|doMock|resetModules|stubGlobal|stubEnv|useFakeTimers|setSystemTime)\(|process\.env(?:\.\w+|\[[^\]]+\])\s*(?:=|\+=)|process\.chdir\(|\bstartInProcessHttpServer\(/;
+export const SHARED_STATE_USE_FORKS =
+  /\bvi\.(?:mock|doMock|resetModules)\(|process\.chdir\(|\b(?:startInProcessHttpServer|createInProcessEvalHarness|runEvalInMemory)\(|\bcaptureForeignOutput\s*:\s*true\b|\b(?:installInstrumentationRuntime|finalizeInstrumentationProviders)\(/;
+
+export const SHARED_STATE_USE_THREADS =
+  /\bvi\.(?:mock|doMock|resetModules|stubEnv)\(|process\.env(?:\.\w+|\[[^\]]+\])\s*(?:=|\+=)|process\.chdir\(|\b(?:startInProcessHttpServer|createInProcessEvalHarness|runEvalInMemory)\(|\bcaptureForeignOutput\s*:\s*true\b|\b(?:installInstrumentationRuntime|finalizeInstrumentationProviders)\(/;

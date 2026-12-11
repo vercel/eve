@@ -17,7 +17,7 @@ export function isStreamDisconnectError(error: unknown): boolean {
     error.message === "terminated" ||
     errorCode === "UND_ERR_SOCKET" ||
     (error instanceof TypeError &&
-      /^(?:failed to fetch|fetch failed|load failed|networkerror when attempting to fetch resource\.)$/i.test(
+      /^(?:failed to fetch|fetch failed|load failed|network error|networkerror when attempting to fetch resource\.)$/i.test(
         error.message,
       )) ||
     /abort|cancel|disconnect|premature close|socket|terminated/i.test(error.message)

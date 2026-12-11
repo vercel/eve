@@ -5,15 +5,15 @@ import {
   sessionCommandInboxWorkflow,
   sessionInboxForceClaimWorkflow,
   sessionInboxTakeoverWorkflow,
-} from "#internal/testing/session-inbox-workflow.js";
-import { sessionHookPumpWorkflow } from "#internal/testing/session-hook-pump-workflow.js";
-import { waitForHook, startSessionOwner } from "#internal/testing/workflow-test-helpers.js";
-import { getHookByToken, resumeHook, start } from "#internal/workflow/runtime.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+} from "#testing/session-inbox-workflow.js";
+import { sessionHookPumpWorkflow } from "#testing/workflow-fixtures/session-hook-pump-workflow.js";
+import { waitForHook, startSessionOwner } from "#testing/workflow-test-helpers.js";
+import { getHookByToken, resumeHook, start } from "#hosts/workflow/runtime/runtime.js";
+import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
   sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+} from "#shared/session-inbox-address.js";
 
 describe("session command inbox integration", () => {
   it("pumps a burst across aliases while the owner waits on an independent hook", async () => {

@@ -1,4 +1,5 @@
 import { normalizeAgentMessage } from "#execution/agent-sessions/message.js";
+import { principalOf } from "#execution/session/principal.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { RunHook } from "#execution/run-host.js";
 
@@ -13,12 +14,12 @@ import type {
   OpenedAgentSession,
 } from "#execution/agent-sessions/start.js";
 import type { RunUsageTally } from "#execution/agent-sessions/usage.js";
-import type { WorkflowToolRunContext } from "#execution/tools/workflow/ask.js";
+import type { WorkflowToolRunContext } from "#hosts/workflow/tools/ask.js";
 import type { RuntimeSubagentResult } from "#shared/action-types.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";
 import { normalizeRequestedOutputSchema } from "#subagents/invocation.js";
-import { serializeOutputSchema } from "#tools/schema-emission.js";
+import { serializeOutputSchema } from "#shared/schema-emission.js";
 import type {
   AgentMessageResult,
   AgentResponse,
@@ -67,7 +68,9 @@ interface AwaitedReply {
   readonly hook: RunHook<AgentTurnReply>;
   readonly reusable: boolean;
   readonly expectsData: boolean;
+  readonly principal: string;
   readonly settle: (end: AgentTurnEnd) => void;
+  turnCallId: string;
 }
 
 class RunAgentSession implements AgentSession {
@@ -122,15 +125,19 @@ class RunAgentSession implements AgentSession {
       : reuseLocal
         ? (this.#localHook ??= this.#run.host.createHook<AgentTurnReply>())
         : this.#run.host.createHook<AgentTurnReply>();
-    const reply = this.#awaitReply(hook, outputSchema !== undefined, replyId);
+    const reply = this.#awaitReply(hook, outputSchema !== undefined, replyId, {
+      callId: sender.from.callId,
+      principal: principalOf(auth.current),
+    });
     const sending: AgentSessionMessage = {
       auth,
+      callId: sender.from.callId,
       message,
       outputSchema,
       ...(replyId !== undefined && { replyId }),
       replyTo: hook.token,
     };
-    const delivery = this.#delivered.then(() => this.#deliver(sending, sender));
+    const delivery = this.#delivered.then(() => this.#deliver(sending, sender, reply));
     this.#delivered = delivery.catch(() => undefined);
     try {
       await delivery;
@@ -176,13 +183,22 @@ class RunAgentSession implements AgentSession {
     hook: RunHook<AgentTurnReply>,
     expectsData: boolean,
     replyId: string | undefined,
+    owner: { readonly callId: string; readonly principal: string },
   ): AwaitedReply {
     let settle: (end: AgentTurnEnd) => void = () => {};
     const ended = new Promise<AgentTurnEnd>((resolve) => {
       settle = resolve;
     });
     const reusable = replyId !== undefined;
-    const reply: AwaitedReply = { ended, expectsData, hook, reusable, settle };
+    const reply: AwaitedReply = {
+      ended,
+      expectsData,
+      hook,
+      principal: owner.principal,
+      reusable,
+      settle,
+      turnCallId: owner.callId,
+    };
     this.#awaited.push(reply);
     if (replyId !== undefined) {
       this.#localIterator ??= hook[Symbol.asyncIterator]();
@@ -311,8 +327,16 @@ class RunAgentSession implements AgentSession {
     }
   }
 
-  async #deliver(message: AgentSessionMessage, sender: AgentSessionSender): Promise<void> {
+  async #deliver(
+    message: AgentSessionMessage,
+    sender: AgentSessionSender,
+    reply: AwaitedReply,
+  ): Promise<void> {
     const { from } = sender;
+    const index = this.#awaited.indexOf(reply);
+    const prior = index > 0 ? this.#awaited[index - 1] : undefined;
+    reply.turnCallId =
+      prior !== undefined && prior.principal === reply.principal ? prior.turnCallId : from.callId;
     let receipt: AgentSessionReceipt;
     if (this.#opened === undefined) {
       const opening = this.#open(message, sender);
@@ -321,7 +345,12 @@ class RunAgentSession implements AgentSession {
       ({ receipt } = await opening);
     } else {
       const opened = await this.#opened;
-      receipt = await this.#run.host.agentSessions.send({ ...message, ...opened });
+      receipt = await this.#run.host.agentSessions.send({
+        ...message,
+        ...opened,
+        context: { ...opened.context, schedule: sender.context.schedule },
+        callId: reply.turnCallId,
+      });
       if (receipt.sessionId !== opened.address.sessionId) {
         const redirected = {
           ...opened,
@@ -359,6 +388,7 @@ class RunAgentSession implements AgentSession {
         key: this.#key,
         model: this.#options.model,
         name: this.#name,
+        ...(this.#options.reasoning !== undefined && { reasoning: this.#options.reasoning }),
         toolName: from.toolName,
       });
       opened = { address, context, key: this.#key };

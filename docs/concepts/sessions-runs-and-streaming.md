@@ -1,6 +1,11 @@
 ---
 title: "Sessions, Runs & Streaming"
 description: "The ID-addressed session contract: messages, controls, the NDJSON event stream, and reconnecting."
+related:
+  - /docs/concepts/execution-model-and-durability
+  - /docs/channels
+  - /docs/guides/client
+  - /docs/guides/frontend
 ---
 
 Every eve app serves the same stable HTTP API for [sessions](./execution-model-and-durability). The API returns a session handle, streams the session's events, and lets a reader reconnect from a cursor.
@@ -134,7 +139,9 @@ A read sees only recorded events. A hook runs after its line is written, so a bo
 
 `sessions.prewarm(sessionId)` prepares an idle session to move onto the current deployment without starting a model turn. It returns a `PrewarmSessionResult` whose `status` is `"ready"`, `"accepted"`, `"unsupported"`, or `"no_active_session"`.
 
-`sessions` operates on any session ID without channel auth, so check that a caller may read, end, or prewarm a session before passing an ID from a request. It's available only in code that runs inside the eve server.
+`sessions.emitData(sessionId, kind, value, options?)` appends a session-scoped `data.emitted` event to an active session's stream by ID without waiting behind an in-flight model step. Pass `{ id }` via `SessionEmitDataOptions` from `eve/server` to reconcile updates in place. It throws `SessionNotActiveError` (from `eve/sessions`) when the session is not active.
+
+`sessions` operates on any session ID without channel auth, so check that a caller may read, end, prewarm, or emit data to a session before passing an ID from a request. It's available only in code that runs inside the eve server.
 
 ## Inspect the agent over HTTP
 
@@ -173,10 +180,3 @@ Each new event line goes through these stages in order:
 Before the next model call, eve evaluates [dynamic values](../guides/dynamic-capabilities) from `defineDynamic`. Hooks and dynamic values read the current `ctx.channel.metadata`.
 
 Channels and hooks observe what was written and can't change it.
-
-## What to read next
-
-- [Execution model & durability](./execution-model-and-durability): how a session survives restarts and how parked work resumes.
-- [Channels](/docs/channels): how platform addresses map to sessions.
-- [Client SDK](/docs/guides/client): call these routes from scripts and server-side code.
-- [Frontend](/docs/guides/frontend): `useEveAgent` instead of raw routes.

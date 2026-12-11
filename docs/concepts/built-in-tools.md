@@ -1,6 +1,11 @@
 ---
 title: "Built-in Tools"
 description: "The default and opt-in tools eve provides, including bash, file tools, glob, grep, and sleep."
+related:
+  - /docs/tools
+  - /docs/guides/dynamic-capabilities
+  - /docs/sandbox
+  - /docs/subagents
 ---
 
 Built-in tools are framework tools eve provides: a default set every agent gets, and opt-in tools you add with one file. Each occupies the same `agent/tools/<name>.ts` slot you would author yourself, so an authored definition replaces it and `disableTool()` removes it. For custom tools, see [Tools](../tools).
@@ -385,6 +390,32 @@ export default agent({
 
 The model sees each key with its description and can choose only those keys. A call without `model` runs on the root agent's model, the same as the default tool; with a dynamic model such as `auto()`, the copy chooses again. `agent()` with no `models` is the default tool, with no `model` input. The selected model applies to every turn of the task's session. A continuation can omit `model` or repeat the original one; start a new task to use another. Copies and declared subagents never get this tool.
 
+Pass `models: "*"` to let the model choose any tool-capable AI Gateway model and an optional `reasoning` effort (`"none"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, or `"xhigh"`):
+
+```ts title="agent/tools/agent.ts"
+import { agent } from "eve/tools/agent";
+
+export default agent({ models: "*" });
+```
+
+Or pass a resolver `(selection, ctx) => ...` to wrap each resolved AI Gateway selection inside the child session (for example, with `defineModel()` or caller-specific `modelOptions`):
+
+```ts title="agent/tools/agent.ts"
+import { agent } from "eve/tools/agent";
+
+export default agent({
+  models: (selection, ctx) => ({
+    model: selection.model,
+    reasoning: selection.reasoning,
+    modelOptions: {
+      providerOptions: { gateway: { user: ctx.session.auth.current?.principalId ?? "anon" } },
+    },
+  }),
+});
+```
+
+With `models: "*"` or a resolver, `model` accepts an AI Gateway ID or model name (such as `"opus 5.5"`) and validates tool and reasoning support before starting the child session. Omitting `model` with `reasoning` runs the root model at that reasoning effort.
+
 An authored `agent/tools/agent.ts` replaces the framework tool. Re-export the default definition, export `agent({ models })`, export another tool such as `agentRouter()`, or disable the slot. `agentRouter()` runs each call as a [task](/docs/tools/workflows#run-calls-as-tasks-task), which adds `eve__task_wait` and `eve__task_cancel`:
 
 ```ts title="agent/tools/agent.ts"
@@ -407,10 +438,3 @@ export default workflow({
   tools: true,
 });
 ```
-
-## What to read next
-
-- [Tools](../tools): define your own tools, gate them on approval, and shape their output with `toModelOutput`
-- [Dynamic capabilities](../guides/dynamic-capabilities): generate the tool set per session with `defineDynamic`
-- [Sandbox](../sandbox): configure the sandbox used by shell and file tools
-- [Subagents](../subagents): declare specialists that the model can delegate to

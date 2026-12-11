@@ -82,4 +82,4 @@ export type {
   SessionHistoryToolPart,
   SessionHistoryUserMessage,
   SessionHistoryUserPart,
-} from "#shared/session-history.js";
+} from "#internal/session-history.js";

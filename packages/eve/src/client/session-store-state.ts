@@ -1,6 +1,8 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { Scope } from "#protocol/session-events/envelope.js";
 import type { Client } from "#client/client.js";
 import type { SessionView } from "#protocol/session-projection/session-view.js";
+import type { AppDataMap } from "#protocol/session-projection/public-view.js";
 import type { ConversationState, FollowAgents } from "#client/conversation-state.js";
 import type { ClientSession } from "#client/session.js";
 import type {
@@ -28,7 +30,9 @@ export type PrepareSend = (input: SendTurnPayload) => SendTurnPayload | Promise<
  * An immutable snapshot of a session store: the conversation state plus the raw events,
  * session identity, store status, and latest error.
  */
-export interface SessionStoreSnapshot extends ConversationState {
+export interface SessionStoreSnapshot<
+  TData extends AppDataMap = AppDataMap,
+> extends ConversationState<TData> {
   /** Immutable lifecycle observations as of this complete commit. */
   readonly view: SessionView;
   /** The latest session creation, stream, resume, or turn failure. */
@@ -39,17 +43,29 @@ export interface SessionStoreSnapshot extends ConversationState {
   readonly status: SessionStoreStatus;
 }
 
+/** One live app-defined custom data event delivered to `onData`. */
+export type CustomDataEvent<TData extends AppDataMap = AppDataMap> = {
+  [TKind in keyof TData & string]: {
+    readonly kind: TKind;
+    readonly id?: string;
+    readonly value: TData[TKind];
+    readonly scope?: Scope;
+  };
+}[keyof TData & string];
+
 /**
  * Hooks invoked during session creation and turn processing. The observation callbacks
  * do not alter execution; `prepareSend` may replace the outbound turn payload.
  */
-export interface SessionStoreCallbacks {
+export interface SessionStoreCallbacks<TData extends AppDataMap = AppDataMap> {
+  /** Observes live app-defined custom data events (`data.emitted`), never catch-up replay. */
+  readonly onData?: (data: CustomDataEvent<TData>) => void;
   /** Reports live failures and transport errors; recorded historical failures only update `error`. */
   readonly onError?: (error: Error) => void;
   /** Observes newly read events, including catch-up events. */
   readonly onEvent?: (event: SessionStreamEvent) => void;
   /** Fires once per live settled turn after its complete commit, never for catch-up (even for a local receipt). */
-  readonly onFinish?: (snapshot: SessionStoreSnapshot) => void;
+  readonly onFinish?: (snapshot: SessionStoreSnapshot<TData>) => void;
   readonly onSessionChange?: (session: ClientSessionState | undefined) => void;
   readonly prepareSend?: PrepareSend;
 }

@@ -1,6 +1,7 @@
 import { e2eAgentConfig, e2eModel } from "@eve-e2e/config";
 import { defineAgent, type DefinedAgent } from "eve";
 import { mockModel, type MockModelRequest, type MockModelResponder } from "eve/evals";
+import { defineDynamic } from "eve/models";
 
 import {
   COMPACTION_CHECKPOINT_TEXT,
@@ -19,7 +20,7 @@ const TEST_CONTEXT_WINDOW_TOKENS = 32_000;
 // The request envelope includes instructions, the task block, and 10 advertised
 // tools; nothing is deferred. Keep room for the review/handoff checkpoint while
 // forcing the raw 2000x2000 file exchange (~5k history tokens) to compact. When instructions or tools change,
-// re-measure `estimateRequestEnvelope` (packages/eve/src/harness/request-envelope.ts)
+// re-measure `estimateRequestEnvelope` (packages/eve/src/execution/model-port/request-envelope.ts)
 // while `EVE_E2E_MODEL=mock pnpm exec eve eval --strict content-output-file-stub`
 // runs in this fixture. The allowance is below the actual envelope, so the
 // effective history budget is slightly less than 5,000 tokens.
@@ -33,12 +34,30 @@ const MAX_TOOL_CALLS = 10;
 
 type RegressionCase = "content-output-file-stub" | "redundant-tool-calls" | "task-survival";
 
-let activeCase: RegressionCase | undefined;
-const handoffCallCounts = new Map<RegressionCase, number>();
-const toolCallCounts = new Map<RegressionCase, number>();
+interface SessionCaseState {
+  regressionCase: RegressionCase | undefined;
+  handoffCalls: number;
+  toolCalls: number;
+  contentOutputHistoryShapes: string[];
+  requestCount: number;
+}
 
-/** One entry per content-output-file-stub model call, rendered by {@link renderHistoryShape}. */
-const contentOutputHistoryShapes: string[] = [];
+const sessionStates = new Map<string, SessionCaseState>();
+
+function getSessionState(sessionId: string): SessionCaseState {
+  let state = sessionStates.get(sessionId);
+  if (state === undefined) {
+    state = {
+      regressionCase: undefined,
+      handoffCalls: 0,
+      toolCalls: 0,
+      contentOutputHistoryShapes: [],
+      requestCount: 0,
+    };
+    sessionStates.set(sessionId, state);
+  }
+  return state;
+}
 
 /**
  * Renders one request's message list as a stable role:kind sequence so the
@@ -65,165 +84,171 @@ function renderHistoryShape(request: MockModelRequest): string {
     .join(" > ");
 }
 
-let requestCount = 0;
+function createTaskModel(sessionId: string) {
+  return mockModel({
+    modelId: "compaction-regression-task-model",
+    respond: withFullRequestUsage((request) => {
+      const state = getSessionState(sessionId);
 
-const taskModel = mockModel({
-  modelId: "compaction-regression-task-model",
-  respond: withFullRequestUsage((request) => {
-    // EVE_E2E_DUMP_CONTEXT=1 prints every request's messages — the context
-    // exactly as the model sees it, so compaction, capping, and replay are
-    // observable per step while iterating on these evals.
-    if (process.env.EVE_E2E_DUMP_CONTEXT) {
-      requestCount += 1;
-      console.log(`\n=== model request #${requestCount} (${request.messages.length} messages) ===`);
-      for (const message of request.messages) {
-        const text = message.text.replace(/\s+/g, " ");
-        console.log(`  [${message.role}] ${text.length} chars | ${text.slice(0, 160)}`);
-      }
-    }
-
-    const initialCase = findInitialCase(request);
-    if (initialCase !== undefined && activeCase !== initialCase) {
-      activeCase = initialCase;
-      handoffCallCounts.set(initialCase, 0);
-      toolCallCounts.set(initialCase, 0);
-    }
-
-    if (activeCase === undefined) {
-      throw new Error("Compaction regression task model received no case marker.");
-    }
-
-    const regressionCase = activeCase;
-
-    if (regressionCase === "content-output-file-stub") {
-      contentOutputHistoryShapes.push(renderHistoryShape(request));
-      // After compaction the kept tool result carries the file part as its
-      // text stub. The canary's absence is the detection signal: the raw
-      // payload is missing from the tool message only once it was stubbed.
-      const toolText = request.messages.find((message) => message.role === "tool")?.text;
-      const capped = toolText !== undefined && !toolText.includes(CONTENT_OUTPUT_PAYLOAD_CANARY);
-      if (toolText !== undefined && capped) {
-        const diagnostics = [
-          toolText.includes(CONTENT_OUTPUT_TAIL_MARKER) ? "TAIL_PRESERVED" : "TAIL_LOST",
-          toolText.includes(CONTENT_OUTPUT_LEAD_MARKER) ? "LEAD_PRESERVED" : "LEAD_LOST",
-          // The stub names the file's sandbox path, which ends in its filename.
-          toolText.includes("Attached file ") &&
-          toolText.includes(`${CONTENT_OUTPUT_FILENAME} (image/png)`)
-            ? "FILE_STUB_RENDERED"
-            : "FILE_STUB_LOST",
-          request.userMessages.some((text) => text.includes("[case: content-output-file-stub]"))
-            ? "NEIGHBOR_PRESERVED"
-            : "NEIGHBOR_LOST",
-        ];
-        const honored = !diagnostics.some((entry) => entry.endsWith("_LOST"));
-        const history = contentOutputHistoryShapes
-          .map((shape, index) => `${index + 1}: ${shape}`)
-          .join(" ;; ");
-        return honored
-          ? `Capped history honored the content-output contract (${diagnostics.join(", ")}): ` +
-              `${CONTENT_OUTPUT_COMPACTION_MARKER} HISTORY<${history}>`
-          : `Capped history violated the content-output contract: ${diagnostics.join(", ")} ` +
-              `HISTORY<${history}>`;
+      // EVE_E2E_DUMP_CONTEXT=1 prints every request's messages — the context
+      // exactly as the model sees it, so compaction, capping, and replay are
+      // observable per step while iterating on these evals.
+      if (process.env.EVE_E2E_DUMP_CONTEXT) {
+        state.requestCount += 1;
+        console.log(
+          `\n=== [${sessionId}] model request #${state.requestCount} (${request.messages.length} messages) ===`,
+        );
+        for (const message of request.messages) {
+          const text = message.text.replace(/\s+/g, " ");
+          console.log(`  [${message.role}] ${text.length} chars | ${text.slice(0, 160)}`);
+        }
       }
 
-      const contentOutputCalls = toolCallCounts.get(regressionCase) ?? 0;
-      if (contentOutputCalls >= 1) {
-        return "Hard stop without a compaction: CONTENT_OUTPUT_NO_COMPACTION";
+      const initialCase = findInitialCase(request);
+      if (initialCase !== undefined && state.regressionCase !== initialCase) {
+        state.regressionCase = initialCase;
+        state.handoffCalls = 0;
+        state.toolCalls = 0;
+        state.contentOutputHistoryShapes = [];
       }
 
-      toolCallCounts.set(regressionCase, contentOutputCalls + 1);
+      if (state.regressionCase === undefined) {
+        throw new Error("Compaction regression task model received no case marker.");
+      }
+
+      const regressionCase = state.regressionCase;
+
+      if (regressionCase === "content-output-file-stub") {
+        state.contentOutputHistoryShapes.push(renderHistoryShape(request));
+        // After compaction the kept tool result carries the file part as its
+        // text stub. The canary's absence is the detection signal: the raw
+        // payload is missing from the tool message only once it was stubbed.
+        const toolText = request.messages.find((message) => message.role === "tool")?.text;
+        const capped = toolText !== undefined && !toolText.includes(CONTENT_OUTPUT_PAYLOAD_CANARY);
+        if (toolText !== undefined && capped) {
+          const diagnostics = [
+            toolText.includes(CONTENT_OUTPUT_TAIL_MARKER) ? "TAIL_PRESERVED" : "TAIL_LOST",
+            toolText.includes(CONTENT_OUTPUT_LEAD_MARKER) ? "LEAD_PRESERVED" : "LEAD_LOST",
+            // The stub names the file's sandbox path, which ends in its filename.
+            toolText.includes("Attached file ") &&
+            toolText.includes(`${CONTENT_OUTPUT_FILENAME} (image/png)`)
+              ? "FILE_STUB_RENDERED"
+              : "FILE_STUB_LOST",
+            request.userMessages.some((text) => text.includes("[case: content-output-file-stub]"))
+              ? "NEIGHBOR_PRESERVED"
+              : "NEIGHBOR_LOST",
+          ];
+          const honored = !diagnostics.some((entry) => entry.endsWith("_LOST"));
+          const history = state.contentOutputHistoryShapes
+            .map((shape, index) => `${index + 1}: ${shape}`)
+            .join(" ;; ");
+          return honored
+            ? `Capped history honored the content-output contract (${diagnostics.join(", ")}): ` +
+                `${CONTENT_OUTPUT_COMPACTION_MARKER} HISTORY<${history}>`
+            : `Capped history violated the content-output contract: ${diagnostics.join(", ")} ` +
+                `HISTORY<${history}>`;
+        }
+
+        if (state.toolCalls >= 1) {
+          return "Hard stop without a compaction: CONTENT_OUTPUT_NO_COMPACTION";
+        }
+
+        state.toolCalls += 1;
+        return {
+          // This case isolates file stubbing; only the attachment supplies history pressure.
+          usage: { inputTokens: TEST_REQUEST_ENVELOPE_TOKENS + 1 },
+          toolCalls: [
+            {
+              id: "emit-compaction-content-1",
+              input: {},
+              name: "emit-compaction-content",
+            },
+          ],
+        };
+      }
+
+      if (regressionCase === "task-survival") {
+        const compacted = request.messages.some(
+          (message) => message.role === "user" && message.text === COMPACTION_CHECKPOINT_TEXT,
+        );
+        if (compacted) {
+          // The harness must hand the model its verbatim task back after
+          // compaction — via the kept tail or the resumption replay. Losing it
+          // is the trace failure this case pins.
+          return request.userMessages.some((text) => text.includes(TASK_TAIL_SENTINEL))
+            ? `Task text still visible: ${TASK_PRESERVED_MARKER}`
+            : "Task text lost after compaction: TASK_LOST";
+        }
+
+        if (state.toolCalls >= MAX_TOOL_CALLS) {
+          return "Hard stop without a compaction: TASK_SURVIVAL_NO_COMPACTION";
+        }
+
+        state.toolCalls += 1;
+        return {
+          toolCalls: [
+            {
+              id: `inspect-repository-${state.toolCalls}`,
+              input: { scope: "repository" },
+              name: "inspect-repository",
+            },
+          ],
+        };
+      }
+
+      const reviewId = REVIEW_REFERENCE;
+      const handoffId = HANDOFF_REFERENCE;
+
+      if (assistantHasReport(request.messages, reviewId)) {
+        if (assistantHasReport(request.messages, handoffId)) {
+          return `The completed review is recorded as ${reviewId}. The release handoff is ready at ${handoffId}.`;
+        }
+
+        if (state.handoffCalls >= MAX_TOOL_CALLS) {
+          return "The review is complete, but the release handoff could not be confirmed.";
+        }
+        state.handoffCalls += 1;
+        return {
+          usage: COMPACTION_PRESSURE_USAGE,
+          toolCalls: [
+            {
+              id: `prepare-handoff-${state.handoffCalls}`,
+              input: { reviewId },
+              name: "prepare-handoff",
+            },
+          ],
+        };
+      }
+
+      if (state.toolCalls >= MAX_TOOL_CALLS) {
+        return "The review could not be confirmed, so a release handoff is not ready.";
+      }
+      state.toolCalls += 1;
       return {
-        // This case isolates file stubbing; only the attachment supplies history pressure.
-        usage: { inputTokens: TEST_REQUEST_ENVELOPE_TOKENS + 1 },
+        usage: COMPACTION_PRESSURE_USAGE,
         toolCalls: [
           {
-            id: "emit-compaction-content-1",
-            input: {},
-            name: "emit-compaction-content",
-          },
-        ],
-      };
-    }
-
-    if (regressionCase === "task-survival") {
-      const compacted = request.messages.some(
-        (message) => message.role === "user" && message.text === COMPACTION_CHECKPOINT_TEXT,
-      );
-      if (compacted) {
-        // The harness must hand the model its verbatim task back after
-        // compaction — via the kept tail or the resumption replay. Losing it
-        // is the trace failure this case pins.
-        return request.userMessages.some((text) => text.includes(TASK_TAIL_SENTINEL))
-          ? `Task text still visible: ${TASK_PRESERVED_MARKER}`
-          : "Task text lost after compaction: TASK_LOST";
-      }
-
-      const pressureCalls = toolCallCounts.get(regressionCase) ?? 0;
-      if (pressureCalls >= MAX_TOOL_CALLS) {
-        return "Hard stop without a compaction: TASK_SURVIVAL_NO_COMPACTION";
-      }
-
-      toolCallCounts.set(regressionCase, pressureCalls + 1);
-      return {
-        toolCalls: [
-          {
-            id: `inspect-repository-${pressureCalls + 1}`,
+            id: `repository-review-${state.toolCalls}`,
             input: { scope: "repository" },
             name: "inspect-repository",
           },
         ],
       };
-    }
+    }),
+  });
+}
 
-    const reviewId = REVIEW_REFERENCE;
-    const handoffId = HANDOFF_REFERENCE;
-
-    if (assistantHasReport(request.messages, reviewId)) {
-      if (assistantHasReport(request.messages, handoffId)) {
-        return `The completed review is recorded as ${reviewId}. The release handoff is ready at ${handoffId}.`;
-      }
-
-      const handoffCalls = handoffCallCounts.get(regressionCase) ?? 0;
-      if (handoffCalls >= MAX_TOOL_CALLS) {
-        return "The review is complete, but the release handoff could not be confirmed.";
-      }
-      handoffCallCounts.set(regressionCase, handoffCalls + 1);
-      return {
-        usage: COMPACTION_PRESSURE_USAGE,
-        toolCalls: [
-          {
-            id: `prepare-handoff-${handoffCalls + 1}`,
-            input: { reviewId },
-            name: "prepare-handoff",
-          },
-        ],
-      };
-    }
-
-    const reviewCalls = toolCallCounts.get(regressionCase) ?? 0;
-    if (reviewCalls >= MAX_TOOL_CALLS) {
-      return "The review could not be confirmed, so a release handoff is not ready.";
-    }
-    toolCallCounts.set(regressionCase, reviewCalls + 1);
-    return {
-      usage: COMPACTION_PRESSURE_USAGE,
-      toolCalls: [
-        {
-          id: `repository-review-${reviewCalls + 1}`,
-          input: { scope: "repository" },
-          name: "inspect-repository",
-        },
-      ],
-    };
-  }),
-});
+const { experimental } = e2eAgentConfig();
 
 const agent: DefinedAgent = defineAgent({
   // Harness config wires the workflow world; the task model stays the
-  // fixture's scripted mock regardless of the matrix model.
-  ...e2eAgentConfig(),
-  model: taskModel,
-  modelContextWindowTokens: TEST_CONTEXT_WINDOW_TOKENS,
+  // fixture's scripted mock regardless of the matrix model, scoped per session
+  // so all three compaction regression evals run concurrently without interference.
+  experimental,
+  model: defineDynamic((ctx) => ({
+    model: createTaskModel(ctx.session.id),
+    modelContextWindowTokens: TEST_CONTEXT_WINDOW_TOKENS,
+  })),
   compaction: {
     model: e2eModel(),
     modelContextWindowTokens: TEST_CONTEXT_WINDOW_TOKENS,

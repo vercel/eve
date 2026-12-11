@@ -1,6 +1,6 @@
 import { ContinuationHookTokensKey } from "#context/keys.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
-import { sessionCommandHookToken } from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 
 export function sessionHookTokens(input: {
   readonly serializedContext: Record<string, unknown>;

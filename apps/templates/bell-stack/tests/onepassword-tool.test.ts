@@ -58,6 +58,7 @@ describe("personal login tool orchestration", () => {
       }),
       abortSignal: new AbortController().signal,
       getSandbox: vi.fn(),
+      emitData: vi.fn(),
       to: vi.fn(),
       channel: { kind: "http", metadata: {} },
       getToken: vi.fn(async () => ({ token: "opaque-marker" })),

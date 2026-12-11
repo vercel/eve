@@ -1,4 +1,4 @@
-import { createLogger, formatError } from "#internal/logging.js";
+import { createLogger, formatError } from "#context/logging.js";
 import { contextStorage } from "#context/container.js";
 import type { TraceContext } from "#protocol/session-events/families/session.js";
 import type {

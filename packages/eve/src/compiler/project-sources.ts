@@ -264,16 +264,18 @@ function projectManifest(input: {
     logicalOverride?: string,
     mountId = input.mountId,
   ) => {
+    const baseBacking = {
+      externalDependencies: [...input.externalDependencies],
+      kind: "filesystem" as const,
+      mountId,
+      sourcePath: join(input.manifest.agentRoot, source.logicalPath),
+    };
+    const backing =
+      input.owner.kind === "extension" && input.extensionScope !== undefined
+        ? { ...baseBacking, extensionScope: input.extensionScope }
+        : baseBacking;
     input.candidates.push({
-      backing: {
-        externalDependencies: [...input.externalDependencies],
-        ...(input.owner.kind === "extension" && input.extensionScope !== undefined
-          ? { extensionScope: input.extensionScope }
-          : {}),
-        kind: "filesystem",
-        mountId,
-        sourcePath: join(input.manifest.agentRoot, source.logicalPath),
-      },
+      backing,
       exportName: source.exportName,
       form: "direct",
       layer: input.layer,
@@ -286,12 +288,19 @@ function projectManifest(input: {
 
   const pushResource = (source: Exclude<AgentSourceRef, ModuleSourceRef>) => {
     const logicalPath = toPath(source.logicalPath);
-    const projected = {
-      ...source,
-      ...(source.sourceKind === "skill-package" ? { name: toName(source.name) } : {}),
-      logicalPath,
-      sourceId: toId(source.sourceId),
-    };
+    const projected =
+      source.sourceKind === "skill-package"
+        ? {
+            ...source,
+            name: toName(source.name),
+            logicalPath,
+            sourceId: toId(source.sourceId),
+          }
+        : {
+            ...source,
+            logicalPath,
+            sourceId: toId(source.sourceId),
+          };
     const candidate: AgentResourceCandidate = {
       backing: {
         kind: "resource",

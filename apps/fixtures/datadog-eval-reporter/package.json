@@ -4,13 +4,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "eval": "eve eval --strict",
-    "e2e:postgres": "node ../../../scripts/run-e2e-postgres.mjs"
+    "eval": "eve eval --strict"
   },
   "dependencies": {
     "@eve-e2e/config": "workspace:*",
     "@workflow/world-postgres": "catalog:",
     "dd-trace": "6.24.0",
     "eve": "workspace:*"
+  },
+  "e2e": {
+    "ci": false
   }
 }

@@ -1,3 +1,4 @@
+import { isTurnSteered } from "#context/turn-authority.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ToolAuthOptions, ToolAuthProvider } from "#tools/definition.js";
 import type { AuthorizationDefinition, TokenResult } from "#shared/connection-types.js";
@@ -8,9 +9,11 @@ import {
 } from "#shared/validate-authorization.js";
 import {
   createAuthorizationExecution,
+  resolveScopedToken,
   type ScopedAuthorization,
-} from "#runtime/connections/scoped-authorization.js";
-import { holdCallerIdentity } from "#runtime/connections/identity-hold.js";
+} from "#connections/runtime/scoped-authorization.js";
+import { hasPendingAuthorizationResult } from "#execution/hitl/authorization-attempts.js";
+import { holdCallerIdentity, withModelCall } from "#connections/runtime/identity-hold.js";
 
 export function createAuthorizationContext(input: {
   readonly scope: string;
@@ -50,6 +53,24 @@ export function createAuthorizationContext(input: {
       return execution.requireAuth(scoped);
     },
     run: execution.run,
+  };
+}
+
+export function createPrewarmTokenResolver(input: { readonly scope: string }) {
+  const inlineAuthState: InlineAuthState = {};
+  return async (provider?: ToolAuthProvider, options?: ToolAuthOptions): Promise<void> => {
+    if (provider === undefined) return;
+    const scoped = buildInlineScopedAuthorization({
+      inlineAuthState,
+      options,
+      provider,
+      scope: input.scope,
+    });
+    if (hasPendingAuthorizationResult(scoped.scope, scoped.instanceId)) return;
+    if (scoped.authorization.principalType === "user" && isTurnSteered()) {
+      return;
+    }
+    await withModelCall(() => resolveScopedToken(scoped));
   };
 }
 

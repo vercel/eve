@@ -1,6 +1,10 @@
 ---
 title: "Targets"
 description: "Point evals at a local dev server or a deployment with the same eval files."
+related:
+  - /docs/evals/running
+  - /docs/schedules
+  - /docs/channels
 ---
 
 An eval target is the URL of the agent server an eval runs against. `eve eval` starts a local dev server, and `eve eval --url <url>` targets a running server or deployment. The same eval files work for both, so evals also serve as end-to-end tests in CI.
@@ -62,6 +66,8 @@ Set `EVE_EVAL_AUTH_TOKEN` to send that bearer token instead, for targets that do
     EVE_EVAL_OIDC_TOKEN: ${{ steps.oidc.outputs.token }}
 ```
 
+A GitHub Actions token expires about five minutes after it's minted. For the complete workflow, including token refresh with `targetAuth`, the Trusted Sources rule, and the agent's route auth, see [Evals in CI](./ci#run-evals-against-a-preview-deployment).
+
 `/eve/v1/info` requires an operator credential by default, such as Vercel OIDC or a credential that authenticates as `principalType: "service"`. The eve channel can instead grant `allowAgentInfo: true` to a specific eval caller. See [Agent info access](../guides/auth-and-route-protection#agent-info-access). A `403` stops the run before any eval starts.
 
 `t.target.fetch(path, init)` sends these same credentials.
@@ -87,9 +93,3 @@ export default defineEvalConfig({
 `eve eval` calls the token function before every request, including stream reads, approval responses, `t.target.fetch`, and the final [tool stubs](./tool-stubs) check. Return tokens for the same caller throughout the run. eve waits up to five seconds for each `targetAuth` resolver or token function call. Cache the token inside the function if minting one is slow.
 
 For `--url`, either `EVE_EVAL_AUTH_TOKEN` or `EVE_EVAL_OIDC_TOKEN` overrides `targetAuth`. If you also set `targetAuth`, eve prints a warning naming the environment variable it uses. Local runs ignore both environment variables. Requests using `targetAuth` or either override skip the Vercel lookup and don't follow redirects.
-
-## What to read next
-
-- [Running evals](./running): `--url` and the rest of the CLI in practice
-- [Schedules](../schedules): the surface `dispatchSchedule` drives
-- [Channels](/docs/channels): routes you can test with `target.fetch`

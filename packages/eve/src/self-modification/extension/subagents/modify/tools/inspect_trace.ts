@@ -1,6 +1,6 @@
 import { defineTool } from "eve/tools";
 
-import { analyzeLocalTrace } from "#tracing/local/trace-analysis.js";
+import { analyzeLocalTrace } from "#instrumentation/tracing/local/trace-analysis.js";
 
 import { defineLocalOnlyDynamic } from "../../../local-only.js";
 import {
@@ -54,13 +54,13 @@ const inspectTraceTool = defineTool({
               (field) => typeof fields[field] === "string",
             );
       const argumentsValue = fields?.arguments;
-      return {
+      const base = {
         ...boundedRecord(record),
         availableFields,
-        ...(record.category === "tool" && typeof argumentsValue === "string"
-          ? { argumentsPreview: boundedText(argumentsValue, MAX_ARGUMENT_PREVIEW) }
-          : {}),
       };
+      return record.category === "tool" && typeof argumentsValue === "string"
+        ? { ...base, argumentsPreview: boundedText(argumentsValue, MAX_ARGUMENT_PREVIEW) }
+        : base;
     });
     return {
       traceId,

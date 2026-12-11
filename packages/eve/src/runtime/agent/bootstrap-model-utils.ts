@@ -6,6 +6,8 @@ export type BootstrapGenerateOptions = Parameters<MockLanguageModelV3["doGenerat
 export type BootstrapPrompt = BootstrapGenerateOptions["prompt"];
 export type BootstrapGenerateResult = Awaited<ReturnType<MockLanguageModelV3["doGenerate"]>>;
 type BootstrapStreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;
+type BootstrapStreamPart =
+  BootstrapStreamResult["stream"] extends ReadableStream<infer TPart> ? TPart : never;
 
 const BOOTSTRAP_RESPONSE_TIMESTAMP = new Date("2026-03-16T00:00:00.000Z");
 
@@ -42,13 +44,13 @@ export function createBootstrapGenerateResult(input: {
       },
     },
     warnings: [],
-  } as unknown as BootstrapGenerateResult;
+  };
 }
 
 export function createBootstrapStreamResult(
   result: BootstrapGenerateResult,
 ): BootstrapStreamResult {
-  const parts: Record<string, unknown>[] = [
+  const parts: BootstrapStreamPart[] = [
     {
       type: "stream-start",
       warnings: result.warnings,
@@ -90,7 +92,7 @@ export function createBootstrapStreamResult(
         break;
       }
       case "tool-call":
-        parts.push(part as unknown as Record<string, unknown>);
+        parts.push(part);
         break;
       default:
         break;
@@ -104,7 +106,7 @@ export function createBootstrapStreamResult(
   });
 
   return {
-    stream: new ReadableStream({
+    stream: new ReadableStream<BootstrapStreamPart>({
       start(controller) {
         for (const part of parts) {
           controller.enqueue(part);
@@ -113,7 +115,7 @@ export function createBootstrapStreamResult(
         controller.close();
       },
     }),
-  } as unknown as BootstrapStreamResult;
+  };
 }
 
 export function estimateTokenCount(value: string): number {

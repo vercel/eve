@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 
 import { createDevDiagnostics } from "./diagnostics.js";
 

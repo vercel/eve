@@ -4,17 +4,17 @@ import { describe, expect, it } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
-import type { AgentSourceOwner } from "#compiler/source-graph.js";
+import type { AgentSourceOwner } from "#shared/agent-source.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import {
   textStreamResult,
   toolCallStreamResult,
   toolCallsStreamResult,
-} from "#internal/testing/approval-resume.js";
-import { createTestRuntime, type TestRuntime } from "#internal/testing/app-harness.js";
-import { defineAgent } from "#public/definitions/agent.js";
+} from "#testing/approval-resume.js";
+import { createTestRuntime, type TestRuntime } from "#testing/app-harness.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineSkill } from "#public/skills/index.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { setRuntimeSessionCompiledArtifacts } from "#runtime/sessions/runtime-session.js";
@@ -75,14 +75,18 @@ async function deployment(
     run: (fn) =>
       runtime.run(() => {
         const artifacts = runtime.session.compiledArtifacts!;
-        const bindings = { ...artifacts.manifest.bindings };
-        for (const { name, sourceId } of artifacts.manifest.skills) {
-          const owner = owners[name];
-          if (owner !== undefined) bindings[sourceId] = { ...bindings[sourceId]!, owner };
-        }
+        const graph = artifacts.graph!;
+        const root = graph.root;
+        const updatedSkills = root.agent.skills.map((skill) => {
+          const owner = owners[skill.name];
+          return owner === undefined ? skill : { ...skill, owner };
+        });
+        const updatedRoot = { ...root, agent: { ...root.agent, skills: updatedSkills } };
+        const nodesByNodeId = new Map(graph.nodesByNodeId);
+        nodesByNodeId.set(root.nodeId, updatedRoot);
         setRuntimeSessionCompiledArtifacts(runtime.session, {
           ...artifacts,
-          manifest: { ...artifacts.manifest, bindings },
+          graph: { nodesByNodeId, root: updatedRoot },
         });
         return fn();
       }),
@@ -100,7 +104,7 @@ async function conversation(
   fn: (say: (text: string) => Promise<{ readonly sessionId: string }>, runtime: Runtime) => unknown,
 ): Promise<void> {
   await first.run(async () => {
-    const runtime = createWorkflowRuntime({
+    const runtime = createTestInProcessRuntime({
       compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
     });
     const address = createChannelAddress({
@@ -163,7 +167,7 @@ describe("a skill a new deployment changed", () => {
     expect(notices(reloaded!)).toBe(1);
     expect(notices(after!.prompt)).toBe(1);
     for (const { prompt } of prompts) expect(prompt).not.toContain("Skill `bar` changed");
-  }, 90_000);
+  });
 
   it("notices updates from the same source and hides old notices when that source goes away", async () => {
     const names = ["guide", "review", "report"];
@@ -217,7 +221,7 @@ describe("a skill a new deployment changed", () => {
     expect(after!.prompt).toContain("Skill `review` changed");
     expect(after!.prompt).not.toContain("Skill `guide` changed");
     expect(after!.prompt).not.toContain("Skill `report` changed");
-  }, 90_000);
+  });
 
   it("says nothing about a skill the new deployment removed", async () => {
     const { model, prompts } = recordingModel((input) =>
@@ -234,7 +238,7 @@ describe("a skill a new deployment changed", () => {
 
     expect(prompts.at(-1)!.input).toBe("What next?");
     for (const { prompt } of prompts) expect(notices(prompt)).toBe(0);
-  }, 90_000);
+  });
 
   it("says nothing about a load that compaction already summarized", async () => {
     const { model, prompts } = recordingModel((input) =>
@@ -258,5 +262,5 @@ describe("a skill a new deployment changed", () => {
     expect(last.input).toBe("What next?");
     expect(last.prompt).not.toContain("Foo procedure v1.");
     expect(notices(last.prompt)).toBe(0);
-  }, 90_000);
+  });
 });

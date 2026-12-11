@@ -1,9 +1,9 @@
 // @linux-only: Vercel auth provisioning API calls (mocked)
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readVercelCliToken } from "#internal/model-auth/vercel-cli.js";
+import { readVercelCliToken } from "#models/auth/vercel-cli.js";
 import { provisionWebChatAuth } from "./provision-auth.js";
 
-vi.mock("#internal/model-auth/vercel-cli.js", () => ({ readVercelCliToken: vi.fn() }));
+vi.mock("#models/auth/vercel-cli.js", () => ({ readVercelCliToken: vi.fn() }));
 const project = { orgId: "team_test", projectId: "prj_123" };
 const app = {
   clientId: "cl_test",

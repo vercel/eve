@@ -1,0 +1,9 @@
+{
+  "id": "13-json-bounds-proto-guard",
+  "invariant": "Untrusted JSON payloads containing own __proto__ keys are rejected before consumption.",
+  "file": "packages/eve/src/shared/json-bounds.ts",
+  "find": "if (key === \"__proto__\") return \"prototype\";",
+  "replace": "if (false) return \"prototype\";",
+  "test": "src/shared/json-bounds.test.ts",
+  "filter": "rejects own __proto__ keys to block prototype pollution"
+}

@@ -1,14 +1,14 @@
 // @linux-only: login flow; key store mocked
 import { afterEach, expect, it, vi } from "vitest";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 const state = vi.hoisted(() => ({
   key: "",
   model: vi.fn(),
   selection: vi.fn(),
   defaults: vi.fn(),
 }));
-vi.mock("#internal/model-auth/store.js", async (original) => ({
-  ...(await original<typeof import("#internal/model-auth/store.js")>()),
+vi.mock("#models/auth/store.js", async (original) => ({
+  ...(await original<typeof import("#models/auth/store.js")>()),
   readModelSecret: async () => state.key,
   writeModelSecret: async (_name: string, key: string) => {
     state.key = key;

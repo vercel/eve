@@ -166,12 +166,12 @@ for (const kind of [
   });
 }
 
-async function publish() {
+async function publish(cwd = work) {
   return execFileAsync(
     process.execPath,
     [script, "--repo", "owner/repo", "--branch", "feature", "-m", "publish files"],
     {
-      cwd: work,
+      cwd,
       env: {
         ...ENV,
         GH_TOKEN: "not-used",
@@ -182,3 +182,34 @@ async function publish() {
     },
   );
 }
+
+test("resolves branch and default base in one GraphQL call and keeps shallow clones shallow without fetching tags", async () => {
+  await writeFile(join(work, "file.txt"), "second\n");
+  await git(work, "add", "file.txt");
+  await git(work, "commit", "--quiet", "-m", "second");
+  await git(work, "-c", "tag.gpgsign=false", "tag", "v0.1.0", "HEAD~1");
+  await git(work, "push", "--quiet", "--tags", "origin", "main");
+
+  const shallowWork = join(dir, "shallow");
+  await git(dir, "clone", "--quiet", "--depth", "1", "--no-tags", `file://${remote}`, shallowWork);
+  await git(shallowWork, "config", `url.${remote}.insteadOf`, "https://github.com/owner/repo");
+  await writeFile(join(shallowWork, "file.txt"), "shallow edit\n");
+  await git(shallowWork, "add", "file.txt");
+  const expectedTree = await git(shallowWork, "write-tree");
+
+  const { stdout } = await publish(shallowWork);
+
+  const requests = (await readFile(log, "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { method: string; pathname: string });
+  assert.deepEqual(
+    requests.map((entry) => `${entry.method} ${entry.pathname}`),
+    ["POST /graphql", "POST /repos/owner/repo/git/refs", "POST /graphql"],
+  );
+  assert.equal(await git(shallowWork, "rev-parse", "HEAD"), stdout.trim());
+  assert.equal(await git(shallowWork, "rev-parse", "HEAD^{tree}"), expectedTree);
+  assert.equal(await git(shallowWork, "rev-parse", "--is-shallow-repository"), "true");
+  assert.equal(await git(shallowWork, "tag", "-l"), "");
+});

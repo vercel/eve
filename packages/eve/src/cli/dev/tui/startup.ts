@@ -1,8 +1,8 @@
 import { LOGIN_CONNECTION_COMMAND_OPTIONS } from "#setup/flows/model-login-options.js";
 import { createDevDiagnostics, type DevDiagnostics } from "../diagnostics.js";
 
-import type { PromptArgumentSuggestion } from "./argument-typeahead.js";
-import type { ArgumentTypeaheadCommand } from "./prompt-commands.js";
+import type { PromptArgumentSuggestion } from "./composer/argument-typeahead.js";
+import type { ArgumentTypeaheadCommand } from "./composer/prompt-commands.js";
 import { TerminalRenderer } from "./terminal-renderer.js";
 import type { TuiDisplayOptions } from "./types.js";
 
@@ -36,19 +36,23 @@ export function inlineArgumentSuggestions(appRoot: string) {
       const catalog = await fetchGatewayCatalog().catch(() => undefined);
       return modelOptionsFromCatalog(catalog).map((option) => {
         const capabilities = gatewayModelCapabilities(catalog, option.value);
-        return {
+        const item: {
+          value: string;
+          label: string;
+          hint?: string;
+          next?: { value: string; label: string }[];
+        } = {
           value: option.value,
           label: option.value,
           hint: option.hint,
-          ...(capabilities?.reasoning
-            ? {
-                next: [
-                  { value: "default", label: "default" },
-                  ...capabilities.reasoningLevels.map((value) => ({ value, label: value })),
-                ],
-              }
-            : {}),
         };
+        if (capabilities?.reasoning) {
+          item.next = [
+            { value: "default", label: "default" },
+            ...capabilities.reasoningLevels.map((value) => ({ value, label: value })),
+          ];
+        }
+        return item;
       });
     }
     const { browseRegistryCatalog } = await import("#cli/commands/registry.js");

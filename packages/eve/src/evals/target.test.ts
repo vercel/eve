@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Client } from "#client/client.js";
 import { createEvalTargetHandle, resolveEvalTargetHandle, targetTools } from "#evals/target.js";
-import { createTestAgentInfoResult } from "#internal/testing/agent-info-fixture.js";
+import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
 
 afterEach(() => {
   vi.restoreAllMocks();

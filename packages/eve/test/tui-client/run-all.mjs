@@ -1,7 +1,13 @@
 import { readdir } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { availableParallelism } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
+
+const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const require = createRequire(import.meta.url);
+const tscBin = join(dirname(require.resolve("typescript/package.json")), "bin", "tsc");
 
 if (spawnSync("docker", ["buildx", "version"], { stdio: "ignore" }).status === 0) {
   const moduleUrl = new URL("../../../../scripts/resolve-sandbox-image.mjs", import.meta.url);
@@ -13,15 +19,16 @@ const root = dirname(fileURLToPath(import.meta.url));
 
 const SLOW_FIRST = [
   "tui-connection-auth-user.ts",
+  "tui-init-handoff.ts",
   "tui-packed-install-model.ts",
-  "tui-subagents-weather.ts",
 ];
 
 const tests = (await readdir(root))
   .filter((name) => name.startsWith("tui-") && name.endsWith(".ts"))
   .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 
-const concurrency = Math.max(1, Number(process.env.EVE_TUI_CONCURRENCY ?? 3) || 1);
+const defaultConcurrency = Math.min(6, Math.max(3, Math.floor(availableParallelism() / 2)));
+const concurrency = Math.max(1, Number(process.env.EVE_TUI_CONCURRENCY ?? defaultConcurrency) || 1);
 
 const PORT_BASE = Number(process.env.PORT ?? 3000);
 const PORTS_PER_SLOT = 20;
@@ -33,10 +40,16 @@ const PREBUILT_APPS = ["agent-tui-client"];
 
 const startedAt = Date.now();
 const buildArgs = [...PREBUILT_APPS.flatMap((app) => ["--filter", app]), "run", "build"];
-console.log(`[tui] prebuilding ${PREBUILT_APPS.join(", ")} ...`);
-const prebuild = spawnSync("pnpm", buildArgs, { stdio: "inherit" });
-if (prebuild.status !== 0) {
-  process.exit(prebuild.status ?? 1);
+console.log(`[tui] typechecking and prebuilding ${PREBUILT_APPS.join(", ")} ...`);
+const [typecheckExit, prebuildExit] = await Promise.all([
+  spawnInherited(process.execPath, [tscBin, "-p", "tsconfig.tui.json", "--noEmit"], packageRoot),
+  spawnInherited("pnpm", buildArgs, packageRoot, { shell: process.platform === "win32" }),
+]);
+if (typecheckExit !== 0) {
+  process.exit(typecheckExit);
+}
+if (prebuildExit !== 0) {
+  process.exit(prebuildExit);
 }
 
 const results = [];
@@ -127,6 +140,14 @@ function runNode(file, env, buffered) {
 function rank(name) {
   const index = SLOW_FIRST.indexOf(name);
   return index === -1 ? SLOW_FIRST.length : index;
+}
+
+function spawnInherited(command, args, cwd, options = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { cwd, stdio: "inherit", ...options });
+    child.once("error", () => resolve(1));
+    child.once("close", (code, signal) => resolve(signal !== null ? 1 : (code ?? 1)));
+  });
 }
 
 function seconds(ms) {

@@ -1,17 +1,17 @@
 import { join } from "node:path";
 
 import { compileAgentInWorkspace } from "#compiler/compile-agent.js";
-import type { ApplicationBuildWorkspace } from "#internal/application/build-workspace.js";
+import type { ApplicationBuildWorkspace } from "#internal/nitro/host/build-workspace.js";
 import {
   type BuiltInWorkflowWorldTarget,
   writeCompiledArtifactsData,
   writeCompiledArtifactsFiles,
-} from "#internal/application/compiled-artifacts.js";
+} from "#internal/nitro/host/compiled-artifacts.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import { buildWorkspaceExtensions } from "#internal/nitro/host/workspace-extensions.js";
-import { createScheduleRegistrations } from "#runtime/schedules/register.js";
-import { resolveSchedules } from "#runtime/schedules/resolve-schedule.js";
+import { createScheduleRegistrations } from "#schedules/runtime/register.js";
+import { resolveSchedules } from "#schedules/runtime/resolve-schedule.js";
 
 export async function prepareProductionApplicationHost(
   workspace: ApplicationBuildWorkspace,
@@ -24,7 +24,7 @@ export async function prepareProductionApplicationHost(
     },
     startPath: workspace.appRoot,
   });
-  const schedules = await resolveSchedules({ manifest: compileResult.manifest });
+  const schedules = resolveSchedules({ graph: compileResult.graph });
 
   const compiledArtifacts = await writeCompiledArtifactsFiles({
     compileResult,

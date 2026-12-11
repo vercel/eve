@@ -1,6 +1,11 @@
 ---
 title: "MCP Connections"
 description: "Connect an eve agent to a remote MCP server, authorize it with Vercel Connect or static credentials, and control which tools the model can discover."
+related:
+  - /docs/connections
+  - /docs/connections/openapi
+  - /docs/guides/auth-and-route-protection
+  - /docs/concepts/security-model
 ---
 
 An MCP connection gives your agent the tools of a remote MCP server you don't author. It lives in one file under `agent/connections/`. The server publishes its tools, and the model finds them with `eve__search` and calls them with `eve__tool`.
@@ -32,6 +37,7 @@ The [shared connection options](../connections#options) apply, with `tools` as t
 | -------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `protocolVersionDiscovery` | `true`  | Set `false` for a server that needs the `initialize` handshake. See [protocol discovery](#configure-protocol-discovery). |
 | `forwardPrincipal`         | `false` | Send the turn's user to another eve agent. See [Forward the caller](#forward-the-caller-to-an-eve-agent).                |
+| `listingTimeoutMs`         | `10000` | How long to wait for the server to list its tools or events, up to `120000`. Raise it for a server that starts slowly.   |
 | `experimental.events`      | None    | Run your code when the server sends an event. See [Events](#events-experimental).                                        |
 
 ## Use Vercel Connect for OAuth
@@ -252,10 +258,4 @@ Authenticate the connection as this deployment with a fixed service credential, 
 | The model does not find the remote tool    | Improve the connection `description`, then check `tools.allow` / `tools.block`.                                                            |
 | OAuth works locally but fails after deploy | Attach the Connect connector to the deployed Vercel project and verify the UID in `connect("...")`.                                        |
 | The server rejects requests                | Confirm the MCP URL, transport support, auth scheme, required headers, and application-provided arguments.                                 |
-
-## What to read next
-
-- [Connections](../connections): shared auth, headers, approval, and per-caller patterns.
-- [OpenAPI connections](./openapi): use one when the service publishes an HTTP API contract and you want one tool per operation.
-- [Authentication](../guides/auth-and-route-protection): establish the caller identity required by user-scoped auth.
-- [Security model](../concepts/security-model): how connection credentials stay out of the model's reach.
+| `did not list its tools within 10s`        | The server answered `tools/list` too slowly, often while it cold-starts. Raise `listingTimeoutMs`.                                         |

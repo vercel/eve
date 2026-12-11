@@ -1,8 +1,17 @@
-const WORKFLOW_TEST_USE =
-  /workflow-test-world|workflow-test-helpers|workflow-tool-fixtures|stamped-workflow-body|session-test-helpers|entry-test-helpers|test-session-hosts|definition-session|createWorkflowRuntime|createWorkflowToolRuntime|defineWorkflowTool|workflow-tool-run-harness|channel-conformance|durable-session-workflow|interrupted-session|rate-limit-workflow|remote-reply-workflow|session-hook-pump-workflow|session-inbox-workflow|nonturn-retry-steps|session-state-step|local-world-database|currentTestWorld|openTestWorld|\bgetWorld\(|\bgetRun\(|installWorkflowWorld|createLocalWorld|@workflow\/world|internal\/workflow\/runtime|eve\/workflow|eve\/experimental\/workflow|workflow\/api|workflow\/runtime|["']use (?:workflow|step)["']/;
+const WORKFLOW_MODULE =
+  "(?:workflow-test-world|workflow-test-helpers|session-test-helpers|test-session-hosts|durable-session-workflow|rate-limit-workflow|remote-reply-workflow|session-hook-pump-workflow|session-inbox-workflow|install-workflow-world|@workflow\\/world|eve\\/workflow|eve\\/experimental\\/workflow|workflow\\/api|workflow\\/runtime(?:[\"']|\\/(?:runtime|workflow-runtime|workflow-reference))|execution\\/workflow-runtime)";
 
-const WORKFLOW_TEST_FILE = /(?:conformance(?:-[\w-]+)?\.integration\.test\.ts$|\/session-host\/)/;
+const WORKFLOW_IMPORT = new RegExp(
+  `(?:(?:^|\\n)import\\s+(?:[^;]*?\\bfrom\\s+)?|(?<!\\btypeof\\s+)\\bimport\\s*\\(\\s*)["'][^"']*${WORKFLOW_MODULE}[^"']*["']`,
+);
+
+const WORKFLOW_MOCKED_RUNTIME = /\bvi\.mock\(\s*["']#hosts\/workflow\/runtime\/runtime\.js["']/;
+
+const WORKFLOW_TEST_FILE =
+  /(?:channel-conformance\/(?:conformance-workflow|harness)\.integration\.test\.ts$|\/session-host\/(?:workflow|differential-workflow)\.integration\.test\.ts$)/;
 
 export function isWorkflowIntegrationTest(file: string, source: string): boolean {
-  return WORKFLOW_TEST_FILE.test(file) || WORKFLOW_TEST_USE.test(source);
+  if (WORKFLOW_TEST_FILE.test(file)) return true;
+  if (WORKFLOW_MOCKED_RUNTIME.test(source)) return false;
+  return WORKFLOW_IMPORT.test(source);
 }

@@ -1,18 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { ChannelSetupLog } from "#setup/cli/index.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { parseCreatedLinqConnector, provisionLinqConnector } from "./connect.js";
-
-function log(): ChannelSetupLog {
-  return {
-    message: vi.fn(),
-    info: vi.fn(),
-    success: vi.fn(),
-    warning: vi.fn(),
-    error: vi.fn(),
-    commandOutput: vi.fn(),
-  };
-}
 
 const createdConnector = {
   id: "scl_linq",
@@ -46,7 +35,7 @@ describe("Linq Connect provisioning", () => {
 
     await provisionLinqConnector({
       existingAccount: { apiToken: "linq-token", phoneNumbers: ["+14155550123"] },
-      log: log(),
+      log: createFakePrompter().prompter.log,
       project: { orgId: "team_123", projectId: "prj_123" },
       projectRoot: "/project",
       slug: "agent",

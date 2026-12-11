@@ -6,9 +6,9 @@ import { describe, expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { createTestKernel } from "#internal/testing/kernel.js";
-import { mockSandbox } from "#internal/testing/mocks/mock-sandbox.js";
-import { foldingHandler, withOpenTurn } from "#internal/testing/session-machine.js";
+import { createTestKernel } from "#testing/kernel.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { foldingHandler, withOpenTurn } from "#testing/session-machine.js";
 
 const usage = {
   inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1, total: 1 },

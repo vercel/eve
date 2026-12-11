@@ -1,6 +1,6 @@
 {
   "name": "eve",
-  "version": "1.9.0",
+  "version": "1.11.0",
   "private": false,
   "description": "Filesystem-first framework for durable backend AI agents. Run `eve init <name> --non-interactive` first to create a new project (scaffolds config, AGENTS.md, and bundled docs).",
   "keywords": [
@@ -73,24 +73,24 @@
       "default": "./dist/src/public/sessions/index.js"
     },
     "./react": {
-      "types": "./dist/src/react/index.d.ts",
-      "import": "./dist/src/react/index.js",
-      "default": "./dist/src/react/index.js"
+      "types": "./dist/src/public/react/index.d.ts",
+      "import": "./dist/src/public/react/index.js",
+      "default": "./dist/src/public/react/index.js"
     },
     "./vue": {
-      "types": "./dist/src/vue/index.d.ts",
-      "import": "./dist/src/vue/index.js",
-      "default": "./dist/src/vue/index.js"
+      "types": "./dist/src/public/vue/index.d.ts",
+      "import": "./dist/src/public/vue/index.js",
+      "default": "./dist/src/public/vue/index.js"
     },
     "./svelte": {
-      "types": "./dist/src/svelte/index.d.ts",
-      "import": "./dist/src/svelte/index.js",
-      "default": "./dist/src/svelte/index.js"
+      "types": "./dist/src/public/svelte/index.d.ts",
+      "import": "./dist/src/public/svelte/index.js",
+      "default": "./dist/src/public/svelte/index.js"
     },
     "./solid": {
-      "types": "./dist/src/solid/index.d.ts",
-      "import": "./dist/src/solid/index.js",
-      "default": "./dist/src/solid/index.js"
+      "types": "./dist/src/public/solid/index.d.ts",
+      "import": "./dist/src/public/solid/index.js",
+      "default": "./dist/src/public/solid/index.js"
     },
     "./next": {
       "types": "./dist/src/public/next/index.d.ts",
@@ -340,20 +340,20 @@
       "default": "./dist/src/public/context/index.js"
     },
     "./internal/workflow-step-execution": {
-      "types": "./dist/src/execution/tools/workflow/step-execution.d.ts",
-      "import": "./dist/src/execution/tools/workflow/step-execution.js",
-      "default": "./dist/src/execution/tools/workflow/step-execution.js"
+      "types": "./dist/src/public/internal/workflow-step-execution.d.ts",
+      "import": "./dist/src/public/internal/workflow-step-execution.js",
+      "default": "./dist/src/public/internal/workflow-step-execution.js"
     },
     "./internal/programmatic-source-loader": {
-      "types": "./dist/src/internal/programmatic-source-loader.d.ts",
-      "import": "./dist/src/internal/programmatic-source-loader.js",
-      "default": "./dist/src/internal/programmatic-source-loader.js"
+      "types": "./dist/src/public/internal/programmatic-source-loader.d.ts",
+      "import": "./dist/src/public/internal/programmatic-source-loader.js",
+      "default": "./dist/src/public/internal/programmatic-source-loader.js"
     },
     "./internal/mount-state": {
-      "eve-source": "./src/internal/mount-state.ts",
-      "types": "./dist/src/internal/mount-state.d.ts",
-      "import": "./dist/src/internal/mount-state.js",
-      "default": "./dist/src/internal/mount-state.js"
+      "eve-source": "./src/public/internal/mount-state.ts",
+      "types": "./dist/src/public/internal/mount-state.d.ts",
+      "import": "./dist/src/public/internal/mount-state.js",
+      "default": "./dist/src/public/internal/mount-state.js"
     },
     "./local-dev": {
       "types": "./dist/src/public/local-dev.d.ts",
@@ -587,34 +587,34 @@
       "default": "./dist/src/self-modification/sandbox.js"
     },
     "./internal/legacy-events": {
-      "eve-source": "./src/internal/legacy-events.ts",
-      "types": "./dist/src/internal/legacy-events.d.ts",
-      "import": "./dist/src/internal/legacy-events.js",
-      "default": "./dist/src/internal/legacy-events.js"
+      "eve-source": "./src/backcompat/v26/legacy-events.ts",
+      "types": "./dist/src/backcompat/v26/legacy-events.d.ts",
+      "import": "./dist/src/backcompat/v26/legacy-events.js",
+      "default": "./dist/src/backcompat/v26/legacy-events.js"
     },
     "./internal/scaffold": {
-      "eve-source": "./src/internal/scaffold.ts",
-      "types": "./dist/src/internal/scaffold.d.ts",
-      "import": "./dist/src/internal/scaffold.js",
-      "default": "./dist/src/internal/scaffold.js"
+      "eve-source": "./src/public/internal/scaffold.ts",
+      "types": "./dist/src/public/internal/scaffold.d.ts",
+      "import": "./dist/src/public/internal/scaffold.js",
+      "default": "./dist/src/public/internal/scaffold.js"
     },
     "./internal/channels": {
-      "eve-source": "./src/internal/channels.ts",
-      "types": "./dist/src/internal/channels.d.ts",
-      "import": "./dist/src/internal/channels.js",
-      "default": "./dist/src/internal/channels.js"
+      "eve-source": "./src/public/internal/channels.ts",
+      "types": "./dist/src/public/internal/channels.d.ts",
+      "import": "./dist/src/public/internal/channels.js",
+      "default": "./dist/src/public/internal/channels.js"
     },
     "./internal/git": {
-      "eve-source": "./dist/src/internal/git.js",
-      "types": "./dist/src/internal/git.d.ts",
-      "import": "./dist/src/internal/git.js",
-      "default": "./dist/src/internal/git.js"
+      "eve-source": "./dist/src/public/internal/git.js",
+      "types": "./dist/src/public/internal/git.d.ts",
+      "import": "./dist/src/public/internal/git.js",
+      "default": "./dist/src/public/internal/git.js"
     },
     "./internal/tools/bash": {
-      "eve-source": "./src/internal/tools/bash.ts",
-      "types": "./dist/src/internal/tools/bash.d.ts",
-      "import": "./dist/src/internal/tools/bash.js",
-      "default": "./dist/src/internal/tools/bash.js"
+      "eve-source": "./src/public/internal/tools/bash.ts",
+      "types": "./dist/src/public/internal/tools/bash.d.ts",
+      "import": "./dist/src/public/internal/tools/bash.js",
+      "default": "./dist/src/public/internal/tools/bash.js"
     },
     "./tools/agent_router": {
       "types": "./dist/src/public/tools/agent-router.d.ts",
@@ -671,27 +671,39 @@
   },
   "scripts": {
     "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
-    "build": "pnpm run check:bin-runtime-dependencies && node ./scripts/build-js.mjs && node ./scripts/copy-docs.mjs && node ./scripts/stamp-version-tokens.mjs && node ../../scripts/copy-package-license.mjs . && node ../../scripts/stage-package.mjs . && node ./scripts/prune-declarations.mjs .package",
+    "build": "node ./scripts/build.mjs",
     "build:compiled": "node ./scripts/vendor-compiled.mjs",
     "build:js": "node ./scripts/build-js.mjs",
+    "build:runtime": "node ./scripts/build-runtime.mjs",
     "build:types": "tsc -p tsconfig.build.json",
     "check:bin-runtime-dependencies": "node ./scripts/check-bin-runtime-dependencies.mjs",
     "dev": "pnpm run build:compiled && node ./scripts/copy-runtime-assets.mjs && tsc -p tsconfig.dev.json --watch --preserveWatchOutput",
+    "pack:tarball": "pnpm pack --config.ignore-scripts=true --out eve.tgz",
     "prepack": "pnpm --workspace-root build:eve && node ../../scripts/stage-package.mjs . && node ./scripts/prune-declarations.mjs .package",
     "test:webchat": "vitest run --config vitest.browser.config.ts",
     "test:build": "vitest run --config vitest.build.config.ts",
-    "test:build:1": "vitest run --config vitest.build.config.ts --shard=1/3",
-    "test:build:2": "vitest run --config vitest.build.config.ts --shard=2/3",
-    "test:build:3": "vitest run --config vitest.build.config.ts --shard=3/3",
+    "test:build:fixtures": "vitest run --config vitest.build.config.ts --project framework-fixtures",
+    "test:build:1": "vitest run --config vitest.build.config.ts --project framework-builds --project production-build --project packaging --shard=1/4",
+    "test:build:2": "vitest run --config vitest.build.config.ts --project framework-builds --project production-build --project packaging --shard=2/4",
+    "test:build:3": "vitest run --config vitest.build.config.ts --project framework-builds --project production-build --project packaging --shard=3/4",
+    "test:build:4": "vitest run --config vitest.build.config.ts --project framework-builds --project production-build --project packaging --shard=4/4",
     "test:integration": "vitest run --config vitest.integration.config.ts",
+    "test:integration:wf:1": "vitest run --config vitest.integration.config.ts --project integration-workflow-shared --project integration-workflow-isolated --shard=1/2",
+    "test:integration:wf:2": "vitest run --config vitest.integration.config.ts --project integration-workflow-shared --project integration-workflow-isolated --shard=2/2",
+    "test:integration:1": "EVE_INTEGRATION_SHARD=1/4 vitest run --config vitest.integration.config.ts --project integration-fast-shared --project integration-fast-isolated",
+    "test:integration:2": "EVE_INTEGRATION_SHARD=2/4 vitest run --config vitest.integration.config.ts --project integration-fast-shared --project integration-fast-isolated",
+    "test:integration:3": "EVE_INTEGRATION_SHARD=3/4 vitest run --config vitest.integration.config.ts --project integration-fast-shared --project integration-fast-isolated",
+    "test:integration:4": "EVE_INTEGRATION_SHARD=4/4 vitest run --config vitest.integration.config.ts --project integration-fast-shared --project integration-fast-isolated",
     "test:public-types": "vitest run --config vitest.public-types.config.ts",
     "test:scenario": "vitest run --config vitest.scenario.config.ts",
     "test:unit": "vitest run --config vitest.unit.config.ts",
+    "test:unit:1": "vitest run --config vitest.unit.config.ts --shard=1/2",
+    "test:unit:2": "vitest run --config vitest.unit.config.ts --shard=2/2",
     "test:watch": "vitest --config vitest.unit.config.ts",
     "typecheck": "pnpm run check:web-template && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.channel-packages.json",
     "generate:web-template": "node src/setup/build.ts --write",
     "check:web-template": "node src/setup/build.ts --check",
-    "test:tui": "tsc -p tsconfig.tui.json --noEmit && node test/tui-client/run-all.mjs"
+    "test:tui": "node test/tui-client/run-all.mjs"
   },
   "dependencies": {
     "nitro": "3.0.261103-rc",

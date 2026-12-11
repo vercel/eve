@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import type { Storage } from "./storage.js";
 import { getVercelOidcToken } from "@vercel/oidc";
@@ -71,16 +72,14 @@ export class PostgresStore implements Storage {
     );
   }
   async observe(observation: Observation): Promise<void> {
+    await this.observeMany([observation]);
+  }
+  async observeMany(observations: readonly Observation[]): Promise<void> {
+    if (!observations.length) return;
     await this.init();
     await this.sql.query(
-      `INSERT INTO eve_evolution_records(namespace,key,value,expires_at) VALUES($1,$2,$3,to_timestamp($5/1000.0)+$4*interval '1 day') ON CONFLICT DO NOTHING`,
-      [
-        this.scope,
-        `observation:${observation.id}`,
-        JSON.stringify(observation),
-        this.retentionDays,
-        observation.at,
-      ],
+      `INSERT INTO eve_evolution_records(namespace,key,value,expires_at) SELECT $1,'observation:'||(v->>'id'),v,to_timestamp((v->>'at')::double precision/1000.0)+$2*interval '1 day' FROM jsonb_array_elements($3::jsonb) AS v ON CONFLICT DO NOTHING`,
+      [this.scope, this.retentionDays, JSON.stringify(observations)],
     );
   }
   async list<T>(prefix: string, limit = 100): Promise<T[]> {
@@ -96,13 +95,22 @@ export class PostgresStore implements Storage {
   async observations(
     from: number,
     to: number,
-  ): Promise<{ values: Observation[]; complete: boolean }> {
+  ): Promise<{ values: Observation[]; complete: boolean; reasons?: string[] }> {
     await this.init();
     const { rows } = await this.sql.query(
-      `SELECT value FROM eve_evolution_records WHERE namespace=$1 AND key LIKE 'observation:%' AND expires_at>clock_timestamp() AND (value->>'at')::double precision >= $2 AND (value->>'at')::double precision < $3 ORDER BY (value->>'at')::double precision LIMIT 10001`,
+      `SELECT value FROM eve_evolution_records WHERE namespace=$1 AND key LIKE 'observation:%' AND expires_at>clock_timestamp() AND (value->>'at')::double precision >= $2 AND (value->>'at')::double precision < $3 ORDER BY (value->>'at')::double precision DESC LIMIT 10001`,
       [this.scope, from, to],
     );
-    return { values: rows.slice(0, 10000).map((r) => r.value), complete: rows.length <= 10000 };
+    const values: Observation[] = rows.slice(0, 10000).map((r) => r.value);
+    values.reverse();
+    if (rows.length <= 10000) return { values, complete: true };
+    return {
+      values,
+      complete: false,
+      reasons: [
+        `Turn telemetry read the newest 10000 observations; those before ${new Date(values[0]!.at).toISOString()} were not read`,
+      ],
+    };
   }
   async acquire(owner: string, leaseMs = 3_600_000): Promise<Active | null> {
     await this.init();
@@ -178,6 +186,21 @@ export class PostgresStore implements Storage {
           lease: { owner: row.lease_owner, fence: Number(row.fence), until: Number(row.until) },
         }
       : null;
+  }
+  async secret(): Promise<string> {
+    await this.init();
+    await this.sql.query(
+      `INSERT INTO eve_evolution_records(namespace,key,value,expires_at) VALUES($1,'privacy:secret',$2,NULL) ON CONFLICT DO NOTHING`,
+      [this.scope, JSON.stringify({ version: 1, key: randomBytes(32).toString("hex") })],
+    );
+    const { rows } = await this.sql.query(
+      "SELECT value FROM eve_evolution_records WHERE namespace=$1 AND key='privacy:secret'",
+      [this.scope],
+    );
+    const key = rows[0]?.value?.key;
+    if (typeof key !== "string" || key.length < 32)
+      throw new Error("Unsupported or corrupt self-improvement pseudonymization key");
+    return key;
   }
   async purge(): Promise<number> {
     await this.init();
