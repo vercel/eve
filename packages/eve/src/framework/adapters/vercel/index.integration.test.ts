@@ -230,4 +230,104 @@ describe("withEve", () => {
       ],
     });
   });
+
+  it("merges options.service onto a standalone generated eve service while leaving peer services untouched", async () => {
+    const root = await mkdtemp(join(tmpdir(), "eve-vercel-config-standalone-service-"));
+    await writeFile(join(root, "package.json"), JSON.stringify({ dependencies: { eve: "*" } }));
+    await mkdir(join(root, "agent"), { recursive: true });
+    const backendBinding = [
+      { env: "BACKEND_URL", format: "url", service: "api", type: "service" },
+    ] as const;
+
+    const config = await withEve(
+      {
+        routes: [{ destination: { service: "web", type: "service" }, src: "^(.*)$" }],
+        services: {
+          api: { entrypoint: "main:app", root: "apps/api" },
+          web: { bindings: backendBinding, framework: "nextjs", root: "apps/web" },
+        },
+      },
+      {
+        root,
+        service: {
+          bindings: backendBinding,
+          maxDuration: 60,
+          memory: 2048,
+        },
+      },
+    );
+
+    expect(config.services.web).toEqual({
+      bindings: backendBinding,
+      framework: "nextjs",
+      root: "apps/web",
+    });
+    expect(config.services.api).toEqual({
+      entrypoint: "main:app",
+      root: "apps/api",
+    });
+    expect(config.services.eve).toMatchObject({
+      bindings: backendBinding,
+      framework: "eve",
+      maxDuration: 60,
+      memory: 2048,
+      outputDirectory: ".vercel/output",
+      root: ".eve/vercel-services/eve",
+    });
+  });
+
+  it("customizes multi-agent services via an options.service callback", async () => {
+    const root = await createWorkspace();
+    const backendBinding = [
+      { env: "BACKEND_URL", format: "url", service: "api", type: "service" },
+    ] as const;
+
+    const config = await withEve(
+      {
+        services: {
+          api: { entrypoint: "main:app", root: "apps/api" },
+          web: { framework: "nextjs", root: "apps/web" },
+        },
+      },
+      {
+        root,
+        service: ({ name, serviceName }) => {
+          if (name === "support") {
+            return { bindings: backendBinding, memory: 2048, xService: serviceName };
+          }
+          return undefined;
+        },
+      },
+    );
+
+    expect(config.services.web).toEqual({ framework: "nextjs", root: "apps/web" });
+    expect(config.services.api).toEqual({ entrypoint: "main:app", root: "apps/api" });
+    expect(config.services["eve-support"]).toMatchObject({
+      bindings: backendBinding,
+      framework: "eve",
+      memory: 2048,
+      xService: "eve-support",
+    });
+    expect(config.services["eve-research"]).not.toHaveProperty("bindings");
+    expect(config.services["eve-research"]).not.toHaveProperty("memory");
+  });
+
+  it("rejects withEve-owned fields in options.service before writing service directories", async () => {
+    const root = await createWorkspace();
+
+    await expect(
+      withEve(
+        { services: { web: { framework: "nextjs", root: "apps/web" } } },
+        {
+          root,
+          service: { framework: "nextjs" } as never,
+        },
+      ),
+    ).rejects.toThrow(
+      'withEve options.service cannot set "framework" on generated eve service "eve-research"; withEve owns this field.',
+    );
+
+    await expect(access(join(root, ".eve", "vercel-services"))).rejects.toThrow();
+    await expect(access(join(root, ".eve", "agent-summary.json"))).rejects.toThrow();
+  });
 });

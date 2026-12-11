@@ -44,14 +44,39 @@ const PORTABILITY_CASES: readonly PortabilityCase[] = [
   {
     descriptor: {
       files: {
-        "agent/vercel.ts": `import { withEve, type EveVercelConfig } from "eve/vercel";
+        "agent/vercel.ts": `import {
+  withEve,
+  type EveVercelAgentServiceContext,
+  type EveVercelAgentServiceOverrides,
+  type EveVercelConfig,
+  type WithEveOptions,
+} from "eve/vercel";
 
 const config = {
   routes: [{ destination: { service: "web", type: "service" }, src: "^(.*)$" }],
   services: { web: { framework: "nextjs", root: "apps/web" } },
 } satisfies EveVercelConfig;
 
-export default withEve(config);
+const staticOptions = {
+  service: {
+    bindings: [{ type: "service", service: "api", format: "url", env: "BACKEND_URL" }],
+    memory: 2048,
+  },
+} satisfies WithEveOptions;
+
+const callbackOptions = {
+  service: ({ name, serviceName }: EveVercelAgentServiceContext): EveVercelAgentServiceOverrides | undefined =>
+    name === "support" ? { maxDuration: 60, memory: 2048, xService: serviceName } : undefined,
+} satisfies WithEveOptions;
+
+const invalidOverride: EveVercelAgentServiceOverrides = {
+  // @ts-expect-error withEve owns framework
+  framework: "nextjs",
+};
+void invalidOverride;
+void callbackOptions;
+
+export default withEve(config, staticOptions);
 `,
       },
       name: "vercel-composer-public-api-portability",
