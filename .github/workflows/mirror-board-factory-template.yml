@@ -1,0 +1,114 @@
+name: Mirror board factory template
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/templates/eve-board-factory-template/**
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Compute the diff against vercel/board without creating commits or a PR"
+        required: false
+        type: boolean
+        default: false
+
+# Queue runs so concurrent pushes to main do not race on the mirror branch or PR.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  mirror:
+    name: Mirror to vercel/board
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+
+      # Mint a short-lived GitHub App installation token scoped to vercel/board
+      # (contents: write, pull_requests: write) via gh-sts. The matching policy
+      # in vercel/infra pins this repository/owner ID, this workflow file at
+      # refs/heads/main, and push/workflow_dispatch only, so PRs and branches
+      # cannot mint a token. The token is revoked at the end of this job.
+      - name: Mint scoped GitHub token via gh-sts
+        id: gh-sts
+        if: ${{ inputs.dry_run != true }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          GH_STS_POLICY: vercel-eve-mirror-board-factory-template
+          TARGET_OWNER: vercel
+          TARGET_REPO: board
+        with:
+          script: |
+            const audience = "gh-sts.vercel-infra.com";
+            const policy = process.env.GH_STS_POLICY;
+            const owner = process.env.TARGET_OWNER;
+            const repo = process.env.TARGET_REPO;
+            const permissions = { contents: "write", pull_requests: "write" };
+
+            const idToken = await core.getIDToken(audience);
+            const res = await fetch(`https://${audience}/token`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${idToken}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({ policy, owner, repo, permissions }),
+            });
+            const text = await res.text();
+            let body;
+            try {
+              body = JSON.parse(text);
+            } catch {}
+            if (!res.ok || typeof body?.token !== "string") {
+              const detail = body ? `${body.code}: ${body.error}` : text.slice(0, 500);
+              throw new Error(`gh-sts token exchange failed (HTTP ${res.status}) ${detail}`);
+            }
+            core.setSecret(body.token);
+            if (body.policy !== policy || body.owner !== owner || body.repo !== repo) {
+              throw new Error(
+                `gh-sts returned a token for ${body.policy} (${body.owner}/${body.repo}), expected ${policy} (${owner}/${repo})`,
+              );
+            }
+            core.setOutput("token", body.token);
+            core.info(
+              `Minted ${JSON.stringify(body.permissions)} token for ${owner}/${repo} via policy ${policy}, expires ${body.expires_at}`,
+            );
+
+      - name: Mirror template to vercel/board
+        env:
+          MIRROR_SOURCE_REPO: ${{ github.repository }}
+          MIRROR_SOURCE_SHA: ${{ github.sha }}
+          MIRROR_SOURCE_DIR: apps/templates/eve-board-factory-template
+          MIRROR_TARGET_REPO: vercel/board
+          MIRROR_TARGET_DIR: templates/factory
+          MIRROR_BASE_BRANCH: main
+          MIRROR_BRANCH: mirror/eve-board-factory-template
+          MIRROR_DRY_RUN: ${{ inputs.dry_run == true && 'true' || 'false' }}
+          MIRROR_GITHUB_TOKEN: ${{ inputs.dry_run == true && github.token || steps.gh-sts.outputs.token }}
+        run: node .github/scripts/mirror-template.mjs
+
+      - name: Revoke gh-sts token
+        if: always() && steps.gh-sts.outputs.token != ''
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{ steps.gh-sts.outputs.token }}
+          script: |
+            await github.request("DELETE /installation/token");
+            core.info("Revoked the gh-sts installation token.");
