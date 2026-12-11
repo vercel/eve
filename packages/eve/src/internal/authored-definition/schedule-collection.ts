@@ -3,12 +3,9 @@ import {
   expectObjectRecord,
   expectOnlyKnownKeys,
 } from "#internal/authored-module.js";
-import type {
-  DynamicSchedulesDefinition,
-  ScheduleProvider,
-} from "#public/schedules/subscription.js";
+import type { DynamicSchedulesDefinition, ScheduleProvider } from "#schedules/subscription.js";
 import { isScheduleCollectionDefinition } from "#shared/schedule-collection-definition.js";
-import { getStandardSchemaProperties } from "#tools/schema-emission.js";
+import { getStandardSchemaProperties } from "#shared/schema-emission.js";
 
 const SCHEDULE_OPERATIONS = [
   "create",

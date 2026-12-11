@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { EveProjectContext } from "#internal/project-context.js";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import { InteractionRequired, select } from "#setup/ask.js";
 import { ensureVercelProject } from "#setup/flows/ensure-vercel-project.js";
 import { runIntegrationSetup } from "#setup/integrations/runner.js";

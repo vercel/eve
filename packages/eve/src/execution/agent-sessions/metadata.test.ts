@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
 import { ParentSessionKey } from "#context/keys.js";
-import { DefinitionsStateKey } from "#definitions/state.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
+import { DefinitionsStateKey } from "#definitions/cached-slot.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 
 describe("a compiled agent's delegates", () => {

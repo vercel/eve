@@ -31,7 +31,7 @@ import type { Runtime } from "#channel/types.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { resolveVercelOidcCurrentProject } from "#channel/auth/vercel-oidc-project.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
-import { isAgentTraceContext } from "#tracing/eve/agent-trace-context.js";
+import { isAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import {
   dispatchChannelRequest,
   dispatchChannelWebSocketRequest,
@@ -46,7 +46,7 @@ vi.mock("#internal/vercel/project-link.js", () => ({
   readVercelProjectLink: vi.fn(),
 }));
 
-vi.mock("#internal/workflow/runtime.js", () => ({
+vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   getWorld: async () => ({ getDeploymentId: async () => "dpl_test" }),
 }));
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { discoverE2eFixtures, isRealModelEval } from "./discover-e2e-fixtures.mjs";
+import { discoverE2eFixtures, isRealModelEval, isRedeployEval } from "./discover-e2e-fixtures.mjs";
 
 const registry = {
   models: [{ name: "model-a", id: "provider/model-a" }],
@@ -412,4 +412,297 @@ test("a world task must be defined by exactly the fixtures that world runs", () 
       ),
     /fixtures\/other\/package\.json defines "e2e:pg", but the "postgres" world does not run this fixture/u,
   );
+});
+
+test("packModelSuiteShards conserves every leg, isolates optional legs, and omits empty shards", () => {
+  const twoModels = {
+    ...registry,
+    models: [...registry.models, { name: "model-b", id: "provider/model-b" }],
+  };
+  const result = discover(
+    { e2e: { modelMatrix: "full", optionalModels: ["model-b"] } },
+    [
+      {
+        name: "second",
+        dir: "fixtures/second",
+        packageJson: { e2e: { modelMatrix: "full", optionalModels: ["model-b"] } },
+        evals: ["one", "two"],
+        realModelEvals: ["one", "two"],
+      },
+      {
+        name: "mock-only",
+        dir: "fixtures/mock-only",
+        evals: ["m1", "m2"],
+        realModelEvals: [],
+      },
+    ],
+    ["a", "b"],
+    twoModels,
+    ["a"],
+  );
+
+  const shards = JSON.parse(result.lines.match(/^model_shards=(.*)$/m)[1]);
+  const requiredShards = JSON.parse(result.lines.match(/^model_shards_required=(.*)$/m)[1]);
+  const optionalShards = JSON.parse(result.lines.match(/^model_shards_optional=(.*)$/m)[1]);
+  assert.equal(optionalShards.length, 1);
+  assert.ok(requiredShards.every((shard) => !shard.optional));
+  assert.ok(optionalShards.every((shard) => shard.optional));
+  assert.deepEqual([...requiredShards, ...optionalShards], shards);
+  for (const shard of shards) {
+    assert.ok(shard.legs.length > 0);
+    assert.ok(shard.legs.every((leg) => leg.optional === shard.optional));
+  }
+
+  const key = (leg) => `${leg.name}:${leg.model_name}:${leg.shard ?? ""}`;
+  const legs = JSON.parse(result.lines.match(/^model_matrix=(.*)$/m)[1]);
+  assert.deepEqual(
+    shards
+      .flatMap((shard) => shard.legs)
+      .map(key)
+      .sort(),
+    legs.map(key).sort(),
+  );
+});
+
+test("packModelSuiteShards enforces leg.dir anti-affinity across required shards", () => {
+  const selfModShards = [
+    { name: "repair", evals: ["e1"] },
+    { name: "edit-order-total", evals: ["e2"] },
+    { name: "edit-identity", evals: ["e3"] },
+    { name: "registry-browser", evals: ["e4"] },
+    { name: "registry-slack", evals: ["e5"] },
+    { name: "create-shipping", evals: ["e6"] },
+    { name: "create-triage", evals: ["e7"] },
+  ];
+  const twoModels = {
+    ...registry,
+    models: [...registry.models, { name: "model-b", id: "provider/model-b" }],
+  };
+  const result = discover(
+    {},
+    [
+      {
+        name: "agent-self-modification",
+        dir: "e2e/fixtures/agent-self-modification",
+        packageJson: { e2e: { worlds: [], modelShards: selfModShards } },
+        evals: ["e1", "e2", "e3", "e4", "e5", "e6", "e7"],
+        realModelEvals: ["e1", "e2", "e3", "e4", "e5", "e6", "e7"],
+      },
+      {
+        name: "agent-tasks",
+        dir: "e2e/fixtures/agent-tasks",
+        packageJson: { e2e: { worlds: [], modelMatrix: "full" } },
+        evals: ["t1", "t2", "t3"],
+        realModelEvals: ["t1", "t2", "t3"],
+      },
+      {
+        name: "agent-compaction-regressions",
+        dir: "e2e/fixtures/agent-compaction-regressions",
+        packageJson: { e2e: { worlds: [], modelMatrix: "full" } },
+        evals: ["c1", "c2", "c3"],
+        realModelEvals: ["c1", "c2", "c3"],
+      },
+      {
+        name: "agent-prompt-cache",
+        dir: "e2e/fixtures/agent-prompt-cache",
+        packageJson: { e2e: { worlds: [] } },
+        evals: ["p1", "p2"],
+        realModelEvals: ["p1", "p2"],
+      },
+      {
+        name: "agent-subagents",
+        dir: "e2e/fixtures/agent-subagents",
+        packageJson: { e2e: { worlds: [], modelMatrix: "full" } },
+        evals: ["s1", "s2", "s3", "s4"],
+        realModelEvals: ["s1", "s2", "s3", "s4"],
+      },
+    ],
+    undefined,
+    twoModels,
+  );
+
+  const requiredShards = JSON.parse(result.lines.match(/^model_shards_required=(.*)$/m)[1]);
+  assert.equal(requiredShards.length, 12);
+  for (const shard of requiredShards) {
+    const dirs = shard.legs.map((leg) => leg.dir);
+    assert.equal(
+      new Set(dirs).size,
+      dirs.length,
+      `shard ${shard.shard_id} has duplicate leg.dir: ${dirs.join(", ")}`,
+    );
+  }
+});
+
+test("e2e.paths gates fixtures on pull_request and includes them on schedule or absent diff", () => {
+  const baseFixtures = [
+    withEvals({
+      name: "always-on",
+      dir: "e2e/fixtures/always-on",
+      packageJson: { name: "always-on" },
+    }),
+    withEvals({
+      name: "gated",
+      dir: "e2e/fixtures/gated",
+      packageJson: {
+        name: "gated",
+        e2e: {
+          worlds: [],
+          paths: ["packages/eve/src/self-modification/", "apps/docs/registry.json"],
+        },
+      },
+      evals: ["one"],
+      realModelEvals: ["one"],
+    }),
+  ];
+
+  const nonMatchingPr = discoverE2eFixtures({
+    registry,
+    fixtures: baseFixtures,
+    eventName: "pull_request",
+    changedFiles: ["packages/eve/src/kernel/decide.ts", "apps/docs/registry.json.bak"],
+  });
+  assert.deepEqual(
+    nonMatchingPr.modelMatrix.map((leg) => leg.name),
+    ["always-on"],
+  );
+
+  const matchingDirPr = discoverE2eFixtures({
+    registry,
+    fixtures: baseFixtures,
+    eventName: "pull_request",
+    changedFiles: ["packages/eve/src/self-modification/index.ts"],
+  });
+  assert.deepEqual(
+    matchingDirPr.modelMatrix.map((leg) => leg.name),
+    ["always-on", "gated"],
+  );
+
+  const matchingExactFilePr = discoverE2eFixtures({
+    registry,
+    fixtures: baseFixtures,
+    eventName: "pull_request",
+    changedFiles: ["apps/docs/registry.json"],
+  });
+  assert.deepEqual(
+    matchingExactFilePr.modelMatrix.map((leg) => leg.name),
+    ["always-on", "gated"],
+  );
+
+  const nightly = discoverE2eFixtures({
+    registry,
+    fixtures: baseFixtures,
+    eventName: "schedule",
+    changedFiles: ["packages/eve/src/kernel/decide.ts"],
+  });
+  assert.deepEqual(
+    nightly.modelMatrix.map((leg) => leg.name),
+    ["always-on", "gated"],
+  );
+
+  const missingDiffPr = discoverE2eFixtures({
+    registry,
+    fixtures: baseFixtures,
+    eventName: "pull_request",
+    changedFiles: undefined,
+  });
+  assert.deepEqual(
+    missingDiffPr.modelMatrix.map((leg) => leg.name),
+    ["always-on", "gated"],
+  );
+
+  assert.throws(() => discover({ e2e: { paths: [] } }), /e2e\.paths must be a non-empty array/u);
+});
+
+test("e2e.ci false excludes a fixture from model and world suites and rejects world tasks", () => {
+  const tasked = {
+    ...registry,
+    worlds: [{ name: "vercel" }, { name: "postgres", package: "world-postgres", task: "e2e:pg" }],
+  };
+  const result = discover(
+    { scripts: { "e2e:pg": "node run.mjs" } },
+    [
+      {
+        name: "manual-only",
+        dir: "apps/fixtures/manual-only",
+        packageJson: { e2e: { ci: false } },
+      },
+    ],
+    undefined,
+    tasked,
+  );
+  assert.deepEqual(
+    result.modelMatrix.map((leg) => leg.name),
+    ["fixture"],
+  );
+  assert.deepEqual(
+    worldMatrix(result, "postgres").map((leg) => leg.name),
+    ["fixture"],
+  );
+  assert.deepEqual(
+    worldMatrix(result, "vercel").map((leg) => leg.name),
+    ["fixture"],
+  );
+  assert.throws(
+    () =>
+      discover(
+        { scripts: { "e2e:pg": "node run.mjs" } },
+        [
+          {
+            name: "manual-only",
+            dir: "apps/fixtures/manual-only",
+            packageJson: { e2e: { ci: false }, scripts: { "e2e:pg": "node run.mjs" } },
+          },
+        ],
+        undefined,
+        tasked,
+      ),
+    /defines "e2e:pg", but the "postgres" world does not run this fixture/u,
+  );
+});
+
+test("the Vercel matrix keeps stress standalone, weights redeploys, emits has_redeploy, and emits unique artifact IDs", () => {
+  const result = discover({}, [
+    { name: "agent-workflow-stress", dir: "fixtures/stress" },
+    { name: "shard-01", dir: "fixtures/shard-01", redeployEvals: ["world"] },
+    ...["a", "b", "c", "d", "x", "y"].map((name) => ({ name, dir: `fixtures/${name}` })),
+  ]);
+  const shards = JSON.parse(result.lines.match(/^world_shards_vercel=(.*)$/m)[1]);
+  const requiredShards = JSON.parse(result.lines.match(/^world_shards_required_vercel=(.*)$/m)[1]);
+  const stressShards = JSON.parse(result.lines.match(/^world_shards_stress_vercel=(.*)$/m)[1]);
+  const stressShard = shards.find((shard) => shard.is_stress);
+  assert.deepEqual(
+    stressShard?.fixtures.map((fixture) => fixture.name),
+    ["agent-workflow-stress"],
+  );
+  assert.deepEqual(stressShards, [stressShard]);
+  assert.deepEqual(
+    requiredShards,
+    shards.filter((shard) => !shard.is_stress),
+  );
+  assert.ok(requiredShards.every((shard) => !shard.is_stress));
+  assert.ok(shards.some((shard) => shard.shard_id === "shard-01" && shard.fixtures.length > 1));
+  const redeployShard = shards.find((shard) => shard.label === "shard-01");
+  assert.deepEqual(
+    redeployShard?.fixtures.map((fixture) => ({
+      name: fixture.name,
+      has_redeploy: fixture.has_redeploy,
+    })),
+    [{ name: "shard-01", has_redeploy: true }],
+  );
+  const nonRedeployFixtures = shards
+    .flatMap((shard) => shard.fixtures)
+    .filter((fixture) => fixture.name !== "shard-01");
+  assert.ok(nonRedeployFixtures.length > 0);
+  assert.ok(nonRedeployFixtures.every((fixture) => fixture.has_redeploy === false));
+  assert.equal(new Set(shards.map((shard) => shard.shard_id)).size, shards.length);
+
+  const allPackedNames = shards.flatMap((shard) => shard.fixtures.map((fixture) => fixture.name));
+  assert.deepEqual(
+    allPackedNames.sort(),
+    worldMatrix(result, "vercel")
+      .map((leg) => leg.name)
+      .sort(),
+  );
+  assert.equal(isRedeployEval('defineEval({ tags: ["redeploy"] })'), true);
+  assert.equal(isRedeployEval('defineEval({ tags: ["real-model"] })'), false);
 });

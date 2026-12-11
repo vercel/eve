@@ -35,21 +35,21 @@ About snapshots:
 
 ## Options
 
-| Option                                              | Default      | Purpose                                                                                          |
-| --------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------ |
-| `agent`                                             | none         | Named agent mounted at `/eve/<name>/v1/*`. Don't combine with `baseUrl`                          |
-| `baseUrl`                                           | `""`         | Where the eve routes are mounted: a same-origin prefix or another origin                         |
-| `auth`, `headers`                                   | none         | Credentials and headers. Function values are resolved before every request, including reconnects |
-| `session`                                           | none         | An existing `ClientSession` to bind. It stays owned by your code                                 |
-| `initialSession`                                    | none         | A saved session cursor to restore                                                                |
-| `initialEvents`                                     | `[]`         | Saved events to render before catch-up. See [Resume a saved session](#resume-a-saved-session)    |
-| `resume`                                            | `false`      | Replay the session after mount and follow a running turn. Needs `initialSession` or `session`    |
-| `prewarm`                                           | `false`      | Create or prepare the session before the first send. See [Prewarming](#prewarming)               |
-| `optimistic`                                        | `true`       | Show submitted messages before eve confirms them                                                 |
-| `followAgents`                                      | `false`      | Follow child sessions. See [Child agents](#child-agents)                                         |
-| `followWhile`                                       | `() => true` | Keep the stream open only while this returns true. See [Stream lifetime](#stream-lifetime)       |
-| `prepareSend`                                       | none         | Adjust each turn just before it is sent, for example to add `clientContext`                      |
-| `onEvent`, `onError`, `onFinish`, `onSessionChange` | none         | See [Lifecycle callbacks](#lifecycle-callbacks)                                                  |
+| Option                                                        | Default      | Purpose                                                                                          |
+| ------------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------ |
+| `agent`                                                       | none         | Named agent mounted at `/eve/<name>/v1/*`. Don't combine with `baseUrl`                          |
+| `baseUrl`                                                     | `""`         | Where the eve routes are mounted: a same-origin prefix or another origin                         |
+| `auth`, `headers`                                             | none         | Credentials and headers. Function values are resolved before every request, including reconnects |
+| `session`                                                     | none         | An existing `ClientSession` to bind. It stays owned by your code                                 |
+| `initialSession`                                              | none         | A saved session cursor to restore                                                                |
+| `initialEvents`                                               | `[]`         | Saved events to render before catch-up. See [Resume a saved session](#resume-a-saved-session)    |
+| `resume`                                                      | `false`      | Replay the session after mount and follow a running turn. Needs `initialSession` or `session`    |
+| `prewarm`                                                     | `false`      | Create or prepare the session before the first send. See [Prewarming](#prewarming)               |
+| `optimistic`                                                  | `true`       | Show submitted messages before eve confirms them                                                 |
+| `followAgents`                                                | `false`      | Follow child sessions. See [Child agents](#child-agents)                                         |
+| `followWhile`                                                 | `() => true` | Keep the stream open only while this returns true. See [Stream lifetime](#stream-lifetime)       |
+| `prepareSend`                                                 | none         | Adjust each turn just before it is sent, for example to add `clientContext`                      |
+| `onData`, `onEvent`, `onError`, `onFinish`, `onSessionChange` | none         | See [Lifecycle callbacks](#lifecycle-callbacks). Pass `useEveAgent<MyData>()` to type `onData`   |
 
 `agent`, `baseUrl`, `session`, `initialEvents`, `initialSession`, `auth`, `headers`, `optimistic`, `followAgents`, and `resume` are read once, when the hook creates its store. Remount the component, for example with `key={chat.id}`, to change them. React reads `prewarm`, `followWhile`, and the callbacks on every render. Vue, Svelte, and Solid read `prewarm` when the binding is created and `followWhile` from their options object.
 
@@ -76,6 +76,7 @@ About snapshots:
 | `file`        | An attachment a person sent. `url` can be absent                                                         |
 | `tool`        | A call the turn made                                                                                     |
 | `interaction` | Something the turn asked a person that no call carries: a sign-in, the budget prompt, or a free question |
+| `data`        | Turn-scoped custom data emitted via `ctx.emitData()`, carrying `kind`, `value`, and optional `id`        |
 
 - **Keys:** assistant text and reasoning parts carry a stable `id` that survives appends and completion. Use `part.id` as the React key. Older events without an ID get a best-effort fallback. User text parts may not have an ID.
 - **Steps:** each assistant part carries its turn's `stepIndex`.

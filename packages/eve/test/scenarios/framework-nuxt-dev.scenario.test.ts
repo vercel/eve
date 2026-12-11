@@ -3,14 +3,14 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { createNuxtEveServiceDescriptor } from "../../src/internal/testing/scenario-apps/nuxt-eve-service.js";
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
+import { createNuxtEveServiceDescriptor } from "#testing/scenario-apps/nuxt-eve-service.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
 import {
   fetchStatus,
   findFreePort,
   stopChildProcess,
   waitForCondition,
-} from "#internal/testing/dev-server-harness.js";
+} from "#testing/dev-server-harness.js";
 
 const scenarioApp = useScenarioApp();
 

@@ -4,13 +4,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { compileAgent } from "../../src/compiler/compile-agent.js";
-import { prewarmAppSandboxes } from "../../src/execution/sandbox/prewarm.js";
+import { prewarmAppSandboxes } from "../../src/runtime/sandbox/prewarm.js";
 import { runVercelBuildPrewarm } from "../../src/internal/nitro/host/vercel-build-prewarm.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "../../src/runtime/graph.js";
-import { populatedPaths } from "../../src/internal/testing/sandbox-provider-harness.js";
+import { populatedPaths } from "#testing/sandbox/sandbox-provider-harness.js";
 import type { SandboxPrepareContext } from "../../src/sandbox/provider.js";
 import type { SandboxPreparedArtifactEntry } from "../../src/shared/sandbox-prepared-artifacts.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 

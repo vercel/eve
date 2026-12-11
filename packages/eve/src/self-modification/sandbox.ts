@@ -1,8 +1,8 @@
 import { getLocalDevCapability } from "eve/local-dev";
 
-import { defineSandbox } from "#public/definitions/sandbox.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { HostSandbox } from "#sandbox/providers/host.js";
-import { bindSandboxEnvironment, type SandboxSelector } from "#shared/sandbox-environment.js";
+import { bindSandboxEnvironment, type SandboxSelector } from "#context/sandbox-environment.js";
 
 import { resolveSelfModificationConfig, type SelfModificationConfig } from "./config.js";
 import { createDisabledSelfModificationSandbox } from "./disabled-sandbox.js";

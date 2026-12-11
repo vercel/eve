@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { defaultEveAudience } from "#eve-channel/audience.js";
-import type { AudienceContext } from "#shared/conversation-context.js";
+import type { AudienceContext } from "#context/conversation-context.js";
 
 function input(principalType: string | null): Omit<AudienceContext<undefined>, "state"> {
   return {

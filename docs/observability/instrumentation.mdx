@@ -1,6 +1,11 @@
 ---
 title: "Instrumentation"
 description: "Configure lifecycle instrumentation, handle runtime events, and control the content each destination receives."
+related:
+  - /docs/observability/otel
+  - /docs/observability/agent-runs
+  - /docs/guides/dev-tui
+  - /docs/guides/hooks
 ---
 
 An instrumentation file is a file under `agent/instrumentation/` that receives eve runtime events, such as a tool call starting or a turn ending. To export traces instead, use the [built-in OpenTelemetry APIs](./otel).
@@ -166,10 +171,3 @@ async function sendAuditRecord(record: unknown): Promise<void> {
 ```
 
 When the destination needs no content in one direction, set `recordInputs: false` or `recordOutputs: false` instead.
-
-## What to read next
-
-- [OpenTelemetry](/docs/observability/otel): configure process-wide settings and third-party destinations.
-- [Agent Runs](/docs/observability/agent-runs): configure Vercel's built-in trace destination.
-- [Local development](../guides/dev-tui): inspect local traces in the TUI
-- [Hooks](../guides/hooks): react to runtime events outside the instrumentation lifecycle

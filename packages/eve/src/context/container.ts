@@ -1,8 +1,7 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-
 import { type ContextAccessor, type ContextKey, resolveKey } from "#context/key.js";
 import { LocalDevRequestKey, type LocalDevRequestProvenance } from "#context/keys.js";
 import { eveGlobal } from "#shared/eve-global.js";
+import { nodeBuiltin } from "#shared/node-runtime.js";
 
 export interface AlsContext extends ContextAccessor {
   readonly localDevRequest?: LocalDevRequestProvenance;
@@ -92,10 +91,119 @@ interface ContextScope {
   readonly values?: ReadonlyMap<symbol, unknown>;
 }
 
-const storage = eveGlobal("eve.context-storage", () => new AsyncLocalStorage<ContextScope>());
+interface ScopeStorage<T> {
+  getStore(): T | undefined;
+  run<R>(store: T, fn: () => R): R;
+  suspend?<R>(fn: () => R): R;
+}
+
+interface AsyncContextGlobals {
+  readonly AsyncLocalStorage?: new <T>() => ScopeStorage<T>;
+  readonly AsyncContext?: {
+    readonly Variable: new <T>() => { get(): T | undefined; run<R>(value: T, fn: () => R): R };
+  };
+}
+
+function scopesConflict(incoming: unknown, active: unknown): boolean {
+  const a = incoming as {
+    readonly context?: unknown;
+    readonly values?: ReadonlyMap<symbol, unknown>;
+  };
+  const b = active as {
+    readonly context?: unknown;
+    readonly values?: ReadonlyMap<symbol, unknown>;
+  };
+  if (a?.context !== undefined && b?.context !== undefined && a.context !== b.context) {
+    return true;
+  }
+  if (a?.values !== undefined && b?.values !== undefined) {
+    for (const [key, value] of a.values) {
+      if (b.values.has(key) && b.values.get(key) !== value) return true;
+    }
+  }
+  return false;
+}
+
+export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
+  const stack: { active: boolean; readonly id: number; readonly store: T; pending: boolean }[] = [];
+  let nextId = 0;
+  return {
+    getStore: () => stack.at(-1)?.store,
+    run(store, fn) {
+      if (stack.some((entry) => entry.pending && scopesConflict(store, entry.store))) {
+        throw new Error(
+          "Concurrent async context scopes require native AsyncLocalStorage or TC39 AsyncContext.",
+        );
+      }
+      const frame = { active: true, id: (nextId += 1), pending: false, store };
+      stack.push(frame);
+      const pop = () => {
+        frame.active = false;
+        frame.pending = false;
+        const index = stack.lastIndexOf(frame);
+        if (index !== -1) stack.splice(index, 1);
+      };
+      try {
+        const result = fn();
+        frame.pending = result instanceof Promise;
+        return frame.pending
+          ? ((result as Promise<unknown>).finally(pop) as typeof result)
+          : result;
+      } finally {
+        if (!frame.pending) pop();
+      }
+    },
+    suspend(fn) {
+      const saved = stack.splice(0, stack.length);
+      const restore = () => {
+        for (const frame of saved) {
+          if (frame.active) stack.push(frame);
+        }
+      };
+      let asyncResult = false;
+      try {
+        const result = fn();
+        asyncResult = result instanceof Promise;
+        return asyncResult
+          ? ((result as Promise<unknown>).finally(restore) as typeof result)
+          : result;
+      } finally {
+        if (!asyncResult) restore();
+      }
+    },
+  };
+}
+
+export const hasNativeAsyncContext: boolean = (() => {
+  const globals = globalThis as AsyncContextGlobals;
+  return (
+    (globals.AsyncLocalStorage ?? nodeBuiltin("node:async_hooks")?.AsyncLocalStorage) !==
+      undefined || globals.AsyncContext !== undefined
+  );
+})();
+
+function createScopeStorage<T>(): ScopeStorage<T> {
+  const globals = globalThis as AsyncContextGlobals;
+  const NativeStorage =
+    globals.AsyncLocalStorage ?? nodeBuiltin("node:async_hooks")?.AsyncLocalStorage;
+  if (NativeStorage !== undefined) return new NativeStorage<T>();
+  if (globals.AsyncContext !== undefined) {
+    const variable = new globals.AsyncContext.Variable<T>();
+    return { getStore: () => variable.get(), run: (store, fn) => variable.run(store, fn) };
+  }
+  return createFallbackScopeStorage<T>();
+}
+
+const storage = eveGlobal("eve.context-storage", () => createScopeStorage<ContextScope>());
 export const contextStorage = {
   getStore: (): AlsContext | undefined => storage.getStore()?.context,
-  run: <T>(context: AlsContext, fn: () => T): T => storage.run({ context }, fn),
+  run: <T>(context: AlsContext, fn: () => T): T => {
+    const parent = storage.getStore();
+    return storage.run(
+      parent?.values === undefined ? { context } : { context, values: parent.values },
+      fn,
+    );
+  },
 };
 
 export function contextScopeValue<T>(key: symbol): T | undefined {
@@ -107,6 +215,10 @@ export function withContextScopeValue<T>(key: symbol, value: unknown, fn: () => 
   const values = new Map(parent?.values);
   values.set(key, value);
   return storage.run({ context: parent?.context, values }, fn);
+}
+
+export function withoutActiveContextScope<T>(fn: () => T): T {
+  return storage.suspend !== undefined ? storage.suspend(fn) : fn();
 }
 
 export function loadContext(): AlsContext {

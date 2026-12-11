@@ -10,7 +10,7 @@ import {
   EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
   EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
   parseExtensionCompatibilityManifest,
-} from "#compiler/extension-compatibility.js";
+} from "#shared/extension-compatibility.js";
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,

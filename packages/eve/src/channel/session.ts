@@ -1,8 +1,14 @@
 import type { RemoteChildBinding } from "#execution/child-binding.js";
-import type { SessionStreamTailInfo } from "#execution/session-line-store.js";
+import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import type { SessionReader } from "#shared/session.js";
 import type { Delivery } from "#shared/delivery.js";
 import { commandDelivery } from "#channel/delivery.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
+import type { JsonValue } from "#protocol/session-events/envelope.js";
+import {
+  validateCustomDataPayload,
+  type EmitDataOptions,
+} from "#protocol/session-events/families/data.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { ContextAccessor } from "#context/key.js";
@@ -36,13 +42,20 @@ import {
 } from "#context/keys.js";
 import { type Answer, type StrictAnswers, parseAnswers } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
-import { toChannelLocalContinuationToken } from "#shared/continuation-token.js";
-import { attachClientContext, readClientContext } from "#internal/client-context.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
+import { toChannelLocalContinuationToken } from "#channel/continuation-token.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
 
 /** Immutable-ID handle for one exact durable session. */
 export interface Session extends SessionReader {
   send(message: MessageContent, options: SessionSendOptions): Promise<Delivery>;
+  /**
+   * Posts `text` as the agent's reply without calling the model. It runs as its own turn once the
+   * session is idle: the session's channel delivers it like a model reply, and later turns see it
+   * in history. Its delivery records `reply: true`, so hooks and channels can tell it from a
+   * person's message. Throws `SessionNotActiveError` when the session is not active.
+   */
+  reply(text: string, options: SessionReplyOptions): Promise<Delivery>;
   respond<const TAnswers extends readonly Answer[]>(
     answers: StrictAnswers<TAnswers>,
     options: SessionRespondOptions,
@@ -54,6 +67,11 @@ export interface Session extends SessionReader {
   compact(options?: SessionControlOptions): Promise<Delivery>;
   /** Retires this session without creating a replacement or changing this handle's ID. */
   end(options?: SessionControlOptions & { readonly reason?: string }): Promise<Delivery>;
+  /**
+   * Appends a session-scoped app-defined custom data event to this session's stream. Throws
+   * `SessionNotActiveError` when the session is not active.
+   */
+  emitData(kind: string, value: JsonValue, options?: Pick<EmitDataOptions, "id">): Promise<void>;
   /**
    * Opens the recorded stream. Following it throws `SessionStrandedError`
    * while its owner is stranded; `follow: false` reads recorded history up to
@@ -138,6 +156,9 @@ export function toSessionSendOptions(options: SessionSendOptions): SessionSendOp
 /** Options for answering pending input requests through a fixed session handle. */
 export type SessionRespondOptions = SessionDeliveryOptions;
 
+/** Options for `Session.reply()`: who sent the reply, and its delivery identity. */
+export type SessionReplyOptions = Pick<SessionSendOptions, "auth" | "idempotencyKey">;
+
 interface InternalSessionDeliveryOptions extends SessionDeliveryOptions {
   readonly inbox?: string;
   readonly callback?: SessionCallback;
@@ -186,6 +207,27 @@ export function createSession(
         command: caller === undefined ? commandWithoutCaller : { ...commandWithoutCaller, caller },
         sessionId: id,
         inbox: (options as InternalSessionDeliveryOptions).inbox,
+      });
+      return commandDelivery(runtime, result, delivery.deliveryId);
+    },
+    async reply(text, options) {
+      validateDeliveryIdempotencyKey(options.idempotencyKey);
+      if (typeof text !== "string" || text.trim().length === 0) {
+        throw new Error("reply() requires nonempty text.");
+      }
+      const delivery = createDelivery(metadata);
+      const result = await runtime.dispatchSession({
+        command: {
+          idempotencyKey: options.idempotencyKey,
+          auth: options.auth,
+          delivery,
+          kind: "send",
+          payload: { message: text },
+          reply: true,
+          requestId: metadata.requestId,
+          turnPolicy: "queue",
+        },
+        sessionId: id,
       });
       return commandDelivery(runtime, result, delivery.deliveryId);
     },
@@ -249,6 +291,9 @@ export function createSession(
       const command = controlCommand({ kind: "reset" as const, reason: options?.reason }, options);
       const result = await runtime.dispatchSession({ command, sessionId: id });
       return commandDelivery(runtime, result, command.deliveryId, { follow: false });
+    },
+    emitData(kind: string, value: JsonValue, options?: Pick<EmitDataOptions, "id">) {
+      return emitSessionData(runtime, id, kind, value, options);
     },
     stream(options?: SessionStreamOptions) {
       return {
@@ -364,4 +409,21 @@ export function sessionCallbackToTurnCaller(
         replyTo: { kind: "callback", token: callback.token, url: callback.url },
         subagentName: callback.subagentName,
       };
+}
+
+export async function emitSessionData(
+  runtime: Pick<Runtime, "dispatchSession">,
+  sessionId: string,
+  kind: string,
+  value: JsonValue,
+  options?: Pick<EmitDataOptions, "id">,
+): Promise<void> {
+  const data = validateCustomDataPayload(kind, value, options);
+  const result = await runtime.dispatchSession({
+    command: { kind: "emit-data", data },
+    sessionId,
+  });
+  if (result.status !== "accepted") {
+    throw new SessionNotActiveError();
+  }
 }

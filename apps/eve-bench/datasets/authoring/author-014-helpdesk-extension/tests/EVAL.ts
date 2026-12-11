@@ -59,9 +59,9 @@ test("keeps searching and creating tickets but cannot delete them", () => {
 });
 
 test("asks for approval before closing a ticket", async () => {
-  expect(compiledTools().get(mounted("close_ticket"))?.requiresApproval).toBe(true);
+  expect((await compiledTools()).get(mounted("close_ticket"))?.approval).toBeDefined();
 
-  const close = await load(toolSource(mounted("close_ticket")));
+  const close = await load(await toolSource(mounted("close_ticket")));
   const policy = typeof close.approval === "function" ? close.approval : close.approval?.request;
   expect(typeof policy).toBe("function");
   const toolInput = { ticketId: "T-7", resolution: "Refund issued." };
@@ -162,20 +162,33 @@ function eveInfo(): any {
   ));
 }
 
-/** The root agent's compiled tools, which record whether each one can ask for approval. */
-// oxlint-disable-next-line typescript/no-explicit-any -- the manifest is eve-internal.
-function compiledTools(): Map<string, any> {
-  const manifest = readJson(eveInfo().artifacts.compiledManifest);
-  // oxlint-disable-next-line typescript/no-explicit-any -- the manifest is eve-internal.
-  return new Map(manifest.tools.map((tool: any) => [tool.name, tool]));
+// oxlint-disable-next-line typescript/no-explicit-any -- the compiled agent entry is eve-internal.
+let compiled: Promise<{ bindings: any; tools: Map<string, any> }> | undefined;
+
+/** The root agent as eve compiled it: its tools and the source bound to each one. */
+function compiledAgent() {
+  return (compiled ??= (async () => {
+    const mod = await import(pathToFileURL(resolve(eveInfo().artifacts.agentEntry)).href);
+    const entry = mod.agentEntry ?? mod.default;
+    const graph = await entry.buildGraph();
+    return {
+      bindings: entry.hostMetadata.nodes.__root__.bindings,
+      // oxlint-disable-next-line typescript/no-explicit-any -- the compiled graph is eve-internal.
+      tools: new Map(graph.root.agent.tools.map((tool: any) => [tool.name, tool])),
+    };
+  })());
+}
+
+/** The root agent's compiled tools; a tool that can ask for approval carries its policy. */
+// oxlint-disable-next-line typescript/no-explicit-any -- the compiled graph is eve-internal.
+async function compiledTools(): Promise<Map<string, any>> {
+  return (await compiledAgent()).tools;
 }
 
 /** The file eve loads for a tool, wherever the agent put its override. */
-function toolSource(name: string): string {
-  const manifest = readJson(eveInfo().artifacts.compiledManifest);
-  // oxlint-disable-next-line typescript/no-explicit-any -- the manifest is eve-internal.
-  const tool = manifest.tools.find((candidate: any) => candidate.name === name);
-  const path = manifest.bindings?.[tool?.sourceId]?.backing?.sourcePath;
+async function toolSource(name: string): Promise<string> {
+  const { bindings, tools } = await compiledAgent();
+  const path = bindings[tools.get(name)?.sourceId]?.backing?.sourcePath;
   if (typeof path !== "string") throw new Error(`eve has no source for ${name}.`);
   return path;
 }
@@ -217,10 +230,10 @@ async function runCall(name: string, input: unknown): Promise<unknown> {
   ];
   for (const tool of eveInfo().tools as string[]) {
     if (!tool.startsWith(`${mount().namespace}__`)) continue;
-    registry?.set(await load(toolSource(tool)), { kind: "tool", names: new Set([tool]) });
+    registry?.set(await load(await toolSource(tool)), { kind: "tool", names: new Set([tool]) });
   }
 
-  const tool = await load(toolSource(name));
+  const tool = await load(await toolSource(name));
   const output = await runTool(tool, input);
 
   const { emptySessionView, foldEvents } = await importProjectEve("./events");

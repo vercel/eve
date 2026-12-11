@@ -8,11 +8,12 @@ import { loadAgentRoster, type AgentRoster } from "#execution/agent-sessions/ros
 import type { SubagentStartTarget } from "#execution/agent-sessions/target.js";
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
 import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
+import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SubagentParentContext } from "#subagents/invocation.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import { buildSubagentRunInput } from "#subagents/tool.js";
-import { resolveConversationId } from "#shared/conversation-identity.js";
+import { resolveConversationId } from "#context/conversation-identity.js";
 import { stubToolPath } from "#tool-stubs/target.js";
 
 export type AgentSessionAddress =
@@ -49,6 +50,7 @@ export interface AgentSessionReceipt {
 
 export interface AgentSessionMessage {
   readonly auth: SessionAuth;
+  readonly callId?: string;
   readonly message: MessageContent<string | URL>;
   readonly outputSchema?: JsonObject;
   readonly replyId?: string;
@@ -60,6 +62,7 @@ export type AgentSessionOpenInput = AgentSessionMessage & {
   readonly key: string;
   readonly model?: AgentSessionModelSelection;
   readonly name: string;
+  readonly reasoning?: AgentReasoningDefinition;
   readonly toolName?: string;
 };
 
@@ -76,8 +79,11 @@ export type RemoteAgentSession = OpenedAgentSession & {
   readonly address: Extract<AgentSessionAddress, { readonly kind: "remote" }>;
 };
 
+export type AgentSessionSendInput = AgentSessionMessage &
+  OpenedAgentSession & { readonly callId?: string };
+
 export function localAgentSendCommand(
-  input: AgentSessionMessage & LocalAgentSession,
+  input: AgentSessionMessage & LocalAgentSession & { readonly callId?: string },
   deliveryId: string,
 ) {
   const { address, context } = input;
@@ -85,7 +91,7 @@ export function localAgentSendCommand(
     auth: input.auth.current,
     schedule: context.schedule,
     caller: {
-      callId: context.parent.callId,
+      callId: input.callId ?? context.parent.callId,
       ...(input.replyId !== undefined && { replyId: input.replyId }),
       replyTo: { kind: "hook", token: input.replyTo },
       subagentName: address.name,
@@ -199,15 +205,29 @@ export async function resolveAgentSessionStart(
     action,
     context.parent.rootSessionId === context.parent.sessionId,
   );
-  if (input.model !== undefined && target.kind === "remote") {
-    throw new NonRetryableError(
-      `ctx.agent("${input.name}", { model }) cannot override a remote agent's model. Configure the model on the receiving agent.`,
-    );
+  if (target.kind === "remote") {
+    if (input.model !== undefined) {
+      throw new NonRetryableError(
+        `ctx.agent("${input.name}", { model }) cannot override a remote agent's model. Configure the model on the receiving agent.`,
+      );
+    }
+    if (input.reasoning !== undefined) {
+      throw new NonRetryableError(
+        `ctx.agent("${input.name}", { reasoning }) cannot override a remote agent's reasoning effort. Configure reasoning on the receiving agent.`,
+      );
+    }
   }
   const runtimeOverrides =
-    input.model === undefined
+    input.model === undefined && input.reasoning === undefined
       ? undefined
-      : await roster.runtimeOverrides(input.name, input.model, input.toolName);
+      : await roster.runtimeOverrides(
+          input.name,
+          {
+            ...(input.model !== undefined && { model: input.model }),
+            ...(input.reasoning !== undefined && { reasoning: input.reasoning }),
+          },
+          input.toolName,
+        );
   return {
     agentName: action.name,
     auth: input.auth,

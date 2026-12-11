@@ -10,7 +10,6 @@ Without per-deployment routing, eve treats the world as running one eve version 
 | Local world with `eve start`                                                          | After any upgrade that changes the eve version.                                                                                                                                                                                |
 | Postgres with [deployment routing](/docs/guides/deployment/postgres-multi-deployment) | eve skips the version check. Keep each deployment running until its runs end; Postgres doesn't report a deployment with no workers as missing.                                                                                 |
 | Postgres without deployment routing and other worlds without routing                  | Same as the local world. Serve one world from one eve version at a time.                                                                                                                                                       |
-| `eve dev`                                                                             | After an eve version change. A session from an earlier `eve dev` run on the same version stays dormant until you restart with [`--resume`](/docs/reference/cli#local-workflow-recovery).                                       |
 
 eve ends a stranded session without running any of its code. When it ends depends on the kind of run:
 
@@ -104,7 +103,7 @@ A stranded root session ends on its next channel message, an explicit end, or it
 
 The timeout is the session's own timer, which keeps running after the upgrade. A stranded session ends at most `sessionTimeoutMs` after its last turn ended (30 days by default), and possibly sooner. The timeout retires the stranded session without starting a fresh one. The next message to the address starts an ordinary session. With `sessionTimeoutMs: false`, a stranded session stays until a message or `end()`.
 
-Ending a root session doesn't immediately cancel its subagent sessions and workflow tool runs. Each is retired when a delivery for it reaches the current deployment, and the runtime logs identify the stranded run. A run that never receives a delivery, such as one in a dormant `eve dev` generation, can stay active. Cancel it in your Workflow world if needed. Cancellation doesn't run authored cleanup or hooks, undo side effects, or stop independent external jobs. Results and approvals don't carry over to a replacement session.
+Ending a root session doesn't immediately cancel its subagent sessions and workflow tool runs. Each is retired when a delivery for it reaches the current deployment, and the runtime logs identify the stranded run. A run that never receives a delivery can stay active. Cancel it in your Workflow world if needed. Cancellation doesn't run authored cleanup or hooks, undo side effects, or stop independent external jobs. Results and approvals don't carry over to a replacement session.
 
 Runs that recorded no eve version are treated as stranded.
 

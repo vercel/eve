@@ -1,0 +1,209 @@
+import type { JSONValue } from "ai";
+
+import { z } from "#compiled/zod/index.js";
+import { createLogger } from "#context/logging.js";
+import { loadContext } from "#context/container.js";
+import { ContextKey } from "#context/key.js";
+import { SandboxKey } from "#context/keys.js";
+import type { ToolModelOutputPart } from "#tools/definition.js";
+import {
+  defaultToolModelOutput,
+  WARN_ONCE,
+  type ToolModelOutputContext,
+  type WarnOnceContext,
+} from "#tools/model-output.js";
+import { formatValidationError } from "#shared/validation.js";
+import { withToolOutputSerializationError } from "#shared/tool-output-serialization.js";
+
+export type ToolModelOutputValue =
+  | { readonly type: "json"; readonly value: JSONValue }
+  | { readonly type: "text"; readonly value: string }
+  | { readonly type: "error-text"; readonly value: string }
+  | { readonly type: "content"; readonly value: ToolModelOutputValuePart[] };
+
+type ToolModelOutputValuePart =
+  | Extract<ToolModelOutputPart, { readonly type: "text" }>
+  | {
+      readonly type: "file";
+      readonly data:
+        | { readonly type: "data"; readonly data: string }
+        | { readonly type: "url"; readonly url: URL };
+      readonly mediaType: string;
+      readonly filename?: string;
+    };
+
+export interface ToolModelOutputContextOptions {
+  readonly sandboxOutlivesCall?: boolean;
+}
+
+export function toolModelOutputContext(
+  toolName: string,
+  callId: string,
+  options: ToolModelOutputContextOptions = {},
+): ToolModelOutputContext & WarnOnceContext {
+  const sandboxOutlivesCall = options.sandboxOutlivesCall ?? true;
+  return {
+    callId,
+    defaultModelOutput: defaultToolModelOutput,
+    getSandbox: async () =>
+      sandboxOutlivesCall ? ((await loadContext().get(SandboxKey)?.get()) ?? undefined) : undefined,
+    toolName,
+    [WARN_ONCE]: (id, message, fields) => {
+      const context = loadContext();
+      const seen = context.get(WarnedKey) ?? [];
+      if (seen.includes(id)) return;
+      context.set(WarnedKey, [...seen, id]);
+      log.warn(message, { toolName, ...fields });
+    },
+  };
+}
+
+const log = createLogger("harness.tool-model-output");
+
+const WarnedKey = new ContextKey<readonly string[]>("eve.toolModelOutput.warned");
+
+const CONTENT_FILE_WARN_BYTES = 3 * 1024 * 1024;
+
+const UNSUPPORTED_FILE_DATA_TAGS = new Set(["reference", "text"]);
+
+const toolModelOutputPartSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("text"), text: z.string() }),
+  z.object({
+    type: z.literal("file"),
+    data: z.discriminatedUnion("type", [
+      z.object({ type: z.literal("data"), data: z.string() }),
+      z.object({ type: z.literal("url"), url: z.string() }),
+    ]),
+    mediaType: z.string().min(1),
+    filename: z.string().optional(),
+  }),
+]);
+
+const toolModelOutputSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("text"), value: z.string() }),
+  z.object({ type: z.literal("error-text"), value: z.string() }),
+  z.object({ type: z.literal("json"), value: z.unknown() }),
+  z.object({ type: z.literal("content"), value: z.array(toolModelOutputPartSchema).min(1) }),
+]);
+
+export { normalizeToolJsonOutput } from "#shared/tool-output-serialization.js";
+import { normalizeToolJsonOutput } from "#shared/tool-output-serialization.js";
+
+export function normalizeToolModelOutput(input: {
+  readonly output: unknown;
+  readonly toolCallId?: string;
+  readonly toolName: string;
+}): ToolModelOutputValue {
+  return withToolOutputSerializationError(
+    {
+      boundary: "toModelOutput",
+      toolCallId: input.toolCallId,
+      toolName: input.toolName,
+    },
+    () => {
+      assertSupportedFilePartData(input.output);
+
+      const parsed = toolModelOutputSchema.safeParse(input.output);
+      if (!parsed.success) {
+        throw new TypeError(formatValidationError(parsed.error));
+      }
+
+      const output = parsed.data;
+      if (output.type === "json") {
+        return {
+          type: "json",
+          value: normalizeToolJsonOutput({
+            boundary: "toModelOutput",
+            output: output.value,
+            toolCallId: input.toolCallId,
+            toolName: input.toolName,
+          }) as JSONValue,
+        };
+      }
+      if (output.type === "content") {
+        return {
+          type: "content",
+          value: output.value.map((part) => normalizeContentPart(part, input.toolName)),
+        };
+      }
+      return output;
+    },
+  );
+}
+
+function normalizeContentPart(
+  part: z.infer<typeof toolModelOutputPartSchema>,
+  toolName: string,
+): ToolModelOutputValuePart {
+  if (part.type === "text") return part;
+  if (part.data.type === "data") {
+    warnOversizedFilePayload(part.data.data, part.mediaType, toolName);
+    return { ...part, data: part.data };
+  }
+  return { ...part, data: { type: "url", url: parseFileUrl(part.data.url) } };
+}
+
+function parseFileUrl(value: string): URL {
+  const url = URL.canParse(value) ? new URL(value) : undefined;
+  if (url?.protocol !== "https:") {
+    const received = url === undefined ? "a value that is not a URL" : `a ${url.protocol} URL`;
+    throw new TypeError(
+      `Expected file content part url to be an https: URL, received ${received}.`,
+    );
+  }
+  return url;
+}
+
+function assertSupportedFilePartData(output: unknown): void {
+  if (output === null || typeof output !== "object") return;
+  const candidate = output as { readonly type?: unknown; readonly value?: unknown };
+  if (candidate.type !== "content" || !Array.isArray(candidate.value)) return;
+
+  for (const part of candidate.value) {
+    if (part === null || typeof part !== "object") continue;
+    const filePart = part as { readonly type?: unknown; readonly data?: unknown };
+    if (filePart.type !== "file") continue;
+
+    const data = filePart.data;
+    const taggedPayload =
+      data !== null && typeof data === "object"
+        ? (data as { readonly data?: unknown }).data
+        : undefined;
+    if (isBinaryPayload(data) || isBinaryPayload(taggedPayload)) {
+      throw new TypeError(
+        "Expected file content part data to be a base64 string, received raw bytes. " +
+          "Base64-encode binary payloads before returning them from toModelOutput.",
+      );
+    }
+
+    const tag =
+      data !== null && typeof data === "object"
+        ? (data as { readonly type?: unknown }).type
+        : undefined;
+    if (typeof tag === "string" && UNSUPPORTED_FILE_DATA_TAGS.has(tag)) {
+      throw new TypeError(
+        `File content part data tag "${tag}" is not supported yet; ` +
+          'use { type: "data" } with a base64 string or { type: "url" } with an https: URL.',
+      );
+    }
+  }
+}
+
+function warnOversizedFilePayload(base64: string, mediaType: string, toolName: string): void {
+  const estimatedBytes = Math.floor((base64.length * 3) / 4);
+  if (estimatedBytes <= CONTENT_FILE_WARN_BYTES) return;
+  log.warn(
+    "content-part file payload exceeds the inline size guideline — it is persisted in " +
+      "history and re-sent on every subsequent model call",
+    {
+      estimatedBytes,
+      mediaType,
+      toolName,
+      warnBytes: CONTENT_FILE_WARN_BYTES,
+    },
+  );
+}
+
+function isBinaryPayload(value: unknown): value is Uint8Array | ArrayBuffer {
+  return value instanceof Uint8Array || value instanceof ArrayBuffer;
+}

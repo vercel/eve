@@ -24,7 +24,8 @@ const run = (command, args, cwd) =>
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
-const npm = (args, cwd = directory) => run("npx", ["--yes", "npm@11.6.2", ...args], cwd);
+const npm = (args, cwd = directory) =>
+  run(process.platform === "win32" ? "npm.cmd" : "npm", args, cwd);
 let passed = false;
 try {
   const tarball = path.join(directory, "self-improvement.tgz");
@@ -90,7 +91,6 @@ export default selfImprovement({
   repository: { owner: "fixture", name: "agent" },
   owner: { authenticator: "fixture", principalId: "fixture" },
   models: { analyst: "openai/gpt-6.1-sol-fast", maintainer: "openai/gpt-6.1-sol" },
-  cron: "0 0 31 2 *",
 });\n`,
   );
   await writeFile(
@@ -119,15 +119,19 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
       include: ["agent/**/*.ts", "public-api.ts"],
     }),
   );
-  npm(["install", "--package-lock-only", "--ignore-scripts"]);
-  npm(["ci", "--ignore-scripts"]);
+  npm(["install", "--package-lock-only", "--ignore-scripts", "--prefer-offline", "--no-fund"]);
+  npm(["ci", "--ignore-scripts", "--prefer-offline", "--no-fund"]);
   const consumer = createRequire(path.join(directory, "package.json"));
   assert.throws(
     () => consumer.resolve("pg"),
     { code: "MODULE_NOT_FOUND" },
     "Blob installation pulled in the optional Postgres driver",
   );
-  npm(["exec", "--", "tsc", "--noEmit"]);
+  run(
+    path.join(directory, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc"),
+    ["--noEmit"],
+    directory,
+  );
   const audit = JSON.parse(npm(["audit", "--audit-level=high", "--omit=dev", "--json"]));
   assert.equal(
     audit.metadata.vulnerabilities.high + audit.metadata.vulnerabilities.critical,
@@ -153,9 +157,9 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
     "self-improvement__doctor",
     "self-improvement__status",
     "self-improvement__coordinator",
-    "self-improvement__daily",
   ])
     assert.ok(text.includes(contribution), `Packed consumer omitted ${contribution}`);
+  assert.ok(!text.includes("self-improvement__daily"), "Packed consumer must not ship a schedule");
   assert.ok(
     text.includes("maintainer") && text.includes("analyst"),
     "Packed consumer omitted nested hosted agents",
@@ -189,7 +193,7 @@ await closeStores();`,
         ? "hosted"
         : "unavailable: offline compilation only; output is not deployable",
       contributions:
-        "tools, schedule, coordinator, analyst, maintainer, instrumentation and callback types",
+        "tools, coordinator, analyst, maintainer, instrumentation and callback types; no schedule",
     }),
   );
   passed = true;

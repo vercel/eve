@@ -1,6 +1,6 @@
 import { StreamDelivery } from "#client/delivery.js";
 import { deliveryEvents } from "#client/delivery-events.js";
-import { SessionNotActiveError } from "#channel/session-not-active-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { Runtime, SessionCommand, SessionCommandResult } from "#channel/types.js";
 import type { Delivery } from "#shared/delivery.js";
 

@@ -3,4 +3,4 @@ export {
   type ExtensionHandle,
   type MountedExtension,
   type NoConfigExtensionHandle,
-} from "#public/definitions/extension.js";
+} from "#definitions/authoring/extension.js";

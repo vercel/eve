@@ -1,9 +1,9 @@
 import type { MessageFilePart, MessagePart } from "#shared/message-content.js";
-import type { SessionHistoryMessage } from "#shared/session-history.js";
+import type { SessionHistoryMessage } from "#internal/session-history.js";
 import { describe, expect, it } from "vitest";
 
 import { prepareSessionHistory, serializeFilePartsInMessage } from "#channel/send-input.js";
-import { readFileData } from "#internal/attachments/data.js";
+import { readFileData } from "#attachments/data.js";
 
 describe("serializeFilePartsInMessage", () => {
   it("carries bytes, URLs, and data URL objects across a JSON boundary intact", () => {

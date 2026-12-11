@@ -47,9 +47,10 @@ describe("Vercel API failure classification", () => {
     expect(isForbiddenApiFailure(result.failure)).toBe(true);
   });
 
-  it("classifies the Vercel CLI's stderr-only not-found errors", () => {
-    expect(isNotFoundApiFailure(failure({ stderr: "Error: Project not found. (404)" }))).toBe(true);
-  });
+  it.each(["Error: Project not found. (404)", "Error: 404"])(
+    "classifies the Vercel CLI's stderr-only not-found error %s",
+    (stderr) => expect(isNotFoundApiFailure(failure({ stderr }))).toBe(true),
+  );
 
   it("does not infer an HTTP status from the process exit code or command text", () => {
     const operational = failure({
@@ -62,9 +63,10 @@ describe("Vercel API failure classification", () => {
     expect(isForbiddenApiFailure(failure({ stderr: "Project association failed." }))).toBe(false);
   });
 
-  it("recognizes an explicit SSO diagnostic from stderr", () => {
-    expect(
-      isForbiddenApiFailure(failure({ stderr: "This team requires SAML Single Sign-On." })),
-    ).toBe(true);
-  });
+  it.each([
+    "This team requires SAML Single Sign-On.",
+    "Error: request_failed\nError: team_unauthorized",
+  ])("classifies the Vercel CLI's stderr-only team access error %s", (stderr) =>
+    expect(isForbiddenApiFailure(failure({ stderr }))).toBe(true),
+  );
 });

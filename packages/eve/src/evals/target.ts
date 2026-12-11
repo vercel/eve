@@ -6,7 +6,7 @@ import { createEveDevDispatchSchedulePath } from "#protocol/routes.js";
 import {
   formatAgentInfoForbiddenMessage,
   isAgentInfoForbidden,
-} from "#shared/agent-info-access.js";
+} from "#client/agent-info-access.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { stripNpmPackageScope } from "#shared/package-name.js";
 import { EvalSessionManager } from "#evals/session-manager.js";

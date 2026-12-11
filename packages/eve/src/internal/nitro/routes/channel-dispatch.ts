@@ -6,7 +6,7 @@ import {
   trace as otelTrace,
   type SpanContext,
 } from "#compiled/@opentelemetry/api/index.js";
-import type { RouteContext } from "#public/definitions/channel.js";
+import type { RouteContext } from "#definitions/authoring/channel.js";
 import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { RouteHandlerArgs, WebSocketRouteHooks } from "#channel/routes.js";
@@ -16,8 +16,8 @@ import {
   createResolvedAgentDescriptionRouteArgs,
 } from "#channel/agent-description.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
-import { createLogger, logError } from "#internal/logging.js";
-import { readTrustedDevelopmentClientAddress } from "#internal/nitro/dev-client-address.js";
+import { createLogger, logError } from "#context/logging.js";
+import { readTrustedDevelopmentClientAddress } from "#internal/http/dev-client-address.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import {
   type NitroArtifactsConfig,
@@ -29,7 +29,7 @@ import { createRouteInvokeTool } from "#internal/nitro/routes/route-invoke-tool.
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { withVercelOidcProjectResolver } from "#channel/auth/vercel-oidc-project.js";
 import { withLocalDevRequestScope } from "#runtime/local-dev-capability.js";
-import { getWorld } from "#internal/workflow/runtime.js";
+import { getWorld } from "#hosts/workflow/world.js";
 
 const log = createLogger("channel.dispatch");
 
@@ -244,7 +244,7 @@ async function buildRouteArgs(input: {
   const inProcessSource = inProcessGraph?.getAgent().compiled?.compiledArtifactsSource;
   const hasPureMemorySkills =
     inProcessSource?.kind === "memory" &&
-    inProcessSource.manifest.workspaceResourceRoot.contentHash === undefined;
+    inProcessSource.graph.root.agent.workspaceResourceRoot.contentHash === undefined;
   const agent = hasPureMemorySkills
     ? createResolvedAgentDescriptionRouteArgs(() => {
         const current = inProcessGraph!.getAgent();

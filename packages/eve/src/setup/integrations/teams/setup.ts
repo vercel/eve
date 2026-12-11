@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { text } from "#setup/ask.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
 import { runVercel, runVercelCaptureStdout } from "#setup/primitives/run-vercel.js";
+import { connectChannelTemplate } from "#setup/scaffold/index.js";
 import { writeTextFile } from "#setup/scaffold/files.js";
 
 import { provisionTeamsConnector } from "./connect.js";
@@ -27,13 +28,12 @@ const defaultDeps: TeamsSetupDeps = {
 };
 
 function connectTemplate(uid: string): string {
-  return `import { connectTeamsCredentials } from "@vercel/connect/eve";
-import { teamsChannel } from "eve/channels/teams";
-
-export default teamsChannel({
-  credentials: connectTeamsCredentials(${JSON.stringify(uid)}),
-});
-`;
+  return connectChannelTemplate({
+    channel: "teams",
+    channelExport: "teamsChannel",
+    credentialsExport: "connectTeamsCredentials",
+    connectorUid: uid,
+  });
 }
 
 interface TeamsSetupPlan {

@@ -1,6 +1,10 @@
 ---
 title: "Judge"
 description: "Grade evals with decision models using criteria, typed questions, or batches, and set thresholds on each assertion."
+related:
+  - /docs/evals/assertions
+  - /docs/evals/reporters
+  - /docs/evals/targets
 ---
 
 `t.judge(...)` asks a separate judge model to grade your agent's response. Use it when a fixed [assertion](./assertions) can't describe a good response. It calls [`decide` from `eve/ai`](../guides/decide#decide-inside-a-tool) and defaults to `typesafe-ai/jev`, TypeSafe AI's [Jev decision model](https://vercel.com/i/what-is-jev).
@@ -161,9 +165,3 @@ Missing credentials, invalid answers, unsupported question types, and provider e
 Reports name judge assertions `judge.boolean`, `judge.score`, and `judge.choice`, plus the question key in a batch. Failure details show the graded value, the question, and the raw answer. Assertion metadata holds the normalized score, model id, token usage, warnings, and any provider and response metadata. A batch's usage is marked as shared, not charged per question. Decision models don't promise a written rationale.
 
 Set thresholds against your own examples. For factuality, summaries, or SQL equivalence, write an explicit question and include the reference in shared state. [Braintrust reporting](./reporters) accepts judge scores.
-
-## What to read next
-
-- [Assertions](./assertions): deterministic run-level and value assertions
-- [Reporters](./reporters): publish scores and inspect results
-- [Targets](./targets): local and remote eval targets

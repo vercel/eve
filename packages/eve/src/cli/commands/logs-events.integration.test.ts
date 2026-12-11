@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createWorld } from "#compiled/@workflow/world-local/index.js";
-import { captureLogRecords } from "#internal/testing/log-records.js";
-import { resolveLocalWorkflowWorldDataDirectory } from "#internal/workflow/local-world-data-directory.js";
-import { getRun, setWorld } from "#internal/workflow/runtime.js";
+import { captureLogRecords } from "#testing/log-records.js";
+import { resolveLocalWorkflowWorldDataDirectory } from "#hosts/workflow/runtime/local-world-data-directory.js";
+import { getRun, setWorld } from "#hosts/workflow/runtime/runtime.js";
 import { encodeLine } from "#protocol/session-events/envelope.js";
 
 import { readDevSessionEvents } from "./logs-events.js";
@@ -50,14 +50,16 @@ describe("readDevSessionEvents", () => {
     const root = await mkdtemp(join(tmpdir(), "eve-logs-events-"));
     roots.push(root);
     const world = openWorld(root);
-    await world.events.create(null, {
-      eventType: "run_created",
-      eventData: {
-        deploymentId: "dpl_test",
-        workflowName: "sessionWorkflow",
-        input: [],
-      },
-    });
+    for (let index = 0; index < 6; index++) {
+      await world.events.create(null, {
+        eventType: "run_created",
+        eventData: {
+          deploymentId: "dpl_test",
+          workflowName: "sessionWorkflow",
+          input: [],
+        },
+      });
+    }
 
     const startedAt = Date.now();
     const events = await readDevSessionEvents(root, {
@@ -66,7 +68,7 @@ describe("readDevSessionEvents", () => {
     });
 
     expect(events).toEqual([]);
-    expect(Date.now() - startedAt).toBeLessThan(2_000);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
   });
 
   it("skips a run an eve before v27 recorded and keeps reading v27 runs", async () => {

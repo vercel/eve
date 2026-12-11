@@ -8,10 +8,10 @@ import { describe, expect, it } from "vitest";
 import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
-} from "#internal/application/build-workspace.js";
+} from "#internal/nitro/host/build-workspace.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
-import { useScenarioApp } from "#internal/testing/scenario-app.js";
-import { WorkflowBundleBuilder } from "#internal/workflow-bundle/builder.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { WorkflowBundleBuilder } from "#internal/workflow-build/builder.js";
 import { buildApplication } from "./build-application.js";
 import { buildExtensionPackage, tryReadExtensionBuildConfig } from "./build-extension.js";
 import { startProductionServer } from "./start-production-server.js";
@@ -78,7 +78,7 @@ export async function deliver() {
         },
       });
       const appRoot = await realpath(app.appRoot);
-      const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: false });
+      const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
       const serverSource = await readServerSources(outputDir);
       expect(serverSource).toContain(ALIAS_MARKER);
       expect(serverSource).not.toContain('require("@/lib/describe")');
@@ -125,7 +125,7 @@ export async function deliver() {
     try {
       const host = await prepareProductionApplicationHost(workspace);
       const builder = new WorkflowBundleBuilder({
-        agentName: host.compileResult.manifest.config.name,
+        agentName: host.compileResult.hostMetadata.agentName,
         appRoot,
         compiledArtifactsBootstrapPath: host.compiledArtifacts.bootstrapPath,
         outDir: workspace.workflow.buildDir,

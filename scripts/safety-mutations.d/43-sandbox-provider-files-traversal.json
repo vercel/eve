@@ -1,0 +1,9 @@
+{
+  "id": "43-sandbox-provider-files-traversal",
+  "invariant": "createSandboxProviderFiles rejects relative and absolute paths that escape the authored sandbox root.",
+  "file": "packages/eve/src/sandbox/runtime/provider-files.ts",
+  "find": "    throw new Error(`Sandbox provider file path escapes the authored sandbox root: ${path}`);",
+  "replace": "    return candidate;",
+  "test": "src/sandbox/runtime/provider-files.test.ts",
+  "filter": "rejects paths that escape the authored sandbox root"
+}

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   createScheduleRegistrations,
   ScheduleRegistrationError,
-} from "../src/runtime/schedules/register.js";
+} from "../src/schedules/runtime/register.js";
 
 describe("schedule registration", () => {
   it("creates stable Nitro registration inputs from resolved schedules", () => {

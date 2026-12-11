@@ -1,7 +1,7 @@
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import type { SessionContext } from "#context/session-context.js";
-import { bindSandboxAbortSignal } from "#execution/sandbox/abort-bound-session.js";
-import type { SandboxEnvironment } from "#shared/sandbox-environment.js";
+import { resolvedCoreHost } from "#context/core-host.js";
+import type { SandboxEnvironment } from "#context/sandbox-environment.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 
 type BaseToolContext = SessionContext & {
@@ -17,13 +17,13 @@ export function buildBaseToolContext(input: {
   const callbackContext = buildCallbackContext();
   const signal = input.options.abortSignal ?? new AbortController().signal;
 
-  const getSandbox = (async (environment?: SandboxEnvironment) =>
-    bindSandboxAbortSignal(
-      await (environment === undefined
-        ? callbackContext.getSandbox()
-        : callbackContext.getSandbox(environment)),
-      signal,
-    )) as SessionContext["getSandbox"];
+  const getSandbox = (async (environment?: SandboxEnvironment) => {
+    const session = await (environment === undefined
+      ? callbackContext.getSandbox()
+      : callbackContext.getSandbox(environment));
+    const bind = resolvedCoreHost().attachments.bindSandboxAbortSignal;
+    return bind === undefined ? session : bind(session, signal);
+  }) as SessionContext["getSandbox"];
 
   return {
     ...callbackContext,

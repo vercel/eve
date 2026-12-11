@@ -6,21 +6,18 @@ import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { textStreamResult, toolCallsStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestInProcessRuntime } from "#internal/testing/in-process-runtime.js";
-import { createStatefulMcpServer } from "#internal/testing/stateful-mcp-server.js";
-import {
-  deployServiceBody,
-  deployServiceWorkflow,
-} from "#internal/testing/workflow-tool-fixtures.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
+import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { createStatefulMcpServer } from "#testing/stateful-mcp-server.js";
+import { deployServiceBody, deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { schemaViolation } from "#protocol/session-events/schemas.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
-import { defineOpenAPIConnection } from "#public/definitions/connections/openapi.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+import { defineOpenAPIConnection } from "#definitions/authoring/connections/openapi.js";
 import agentTool from "#public/tools/agent.js";
 import { workflow } from "#public/tools/workflow.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";

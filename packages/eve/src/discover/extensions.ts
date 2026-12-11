@@ -5,7 +5,7 @@ import {
   EXTENSION_COMPATIBILITY_MANIFEST_FILENAME,
   parseExtensionCompatibilityManifest,
   UnsupportedExtensionManifestVersionError,
-} from "#compiler/extension-compatibility.js";
+} from "#shared/extension-compatibility.js";
 import { createDiscoverErrorDiagnostic, type DiscoverDiagnostic } from "#discover/diagnostics.js";
 import { parseExtensionMountSpecifier } from "#discover/extension-specifier.js";
 import { SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS } from "#discover/filesystem.js";
@@ -328,19 +328,22 @@ export async function locateExtensionMountPackage(input: {
     };
   }
 
+  const baseLocation = {
+    namespace,
+    specifier,
+    packageName,
+    packageRoot,
+    builtIn: builtInExtension !== null,
+    distRoot: resolve(packageRoot, extension.dist),
+    optionalDependencies: collectOptionalPackageDependencies(pkg),
+  };
+  const location =
+    extension.source === undefined
+      ? baseLocation
+      : { ...baseLocation, authoredSourceRoot: resolve(packageRoot, extension.source) };
+
   return {
-    location: {
-      namespace,
-      specifier,
-      packageName,
-      packageRoot,
-      ...(extension.source === undefined
-        ? {}
-        : { authoredSourceRoot: resolve(packageRoot, extension.source) }),
-      builtIn: builtInExtension !== null,
-      distRoot: resolve(packageRoot, extension.dist),
-      optionalDependencies: collectOptionalPackageDependencies(pkg),
-    },
+    location,
     diagnostics: [],
   };
 }

@@ -4,14 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createWorkflowRuntime } from "#execution/workflow-runtime.js";
+import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { createStatefulMcpServer } from "#internal/testing/stateful-mcp-server.js";
-import { defineAgent } from "#public/definitions/agent.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { createStatefulMcpServer } from "#testing/stateful-mcp-server.js";
+import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineInstructions } from "#public/instructions/index.js";
-import { defineMcpClientConnection } from "#public/definitions/connections/mcp.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { defineTool } from "#tools/definition.js";
 import { offloadContent } from "#tools/offload-content.js";
@@ -66,7 +66,7 @@ async function runTurn(input: {
     ...(input.tools !== undefined && { tools: input.tools }),
   });
   await test.run(async () => {
-    const runtime = createWorkflowRuntime({
+    const runtime = createTestInProcessRuntime({
       compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
     });
     const address = createChannelAddress({

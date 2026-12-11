@@ -1,13 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-import { captureLogRecords } from "#internal/testing/log-records.js";
+import { captureLogRecords } from "#testing/log-records.js";
 
 const mocks = vi.hoisted(() => ({
   loadResolvedCompiledScheduleByTaskName: vi.fn(),
   resolveNitroCompiledArtifactsSource: vi.fn(),
 }));
 
-vi.mock("#runtime/schedules/resolve-schedule.js", () => ({
+vi.mock("#schedules/runtime/resolve-schedule.js", () => ({
   loadResolvedCompiledScheduleByTaskName: mocks.loadResolvedCompiledScheduleByTaskName,
 }));
 vi.mock("#internal/nitro/routes/runtime-artifacts.js", () => ({

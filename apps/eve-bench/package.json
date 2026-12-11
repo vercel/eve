@@ -22,7 +22,7 @@
     "capable-kit": "0.0.1-alpha.8",
     "log-update": "6.1.0",
     "smol-toml": "1.9.1",
-    "tar": "7.5.23",
+    "tar": "7.5.24",
     "zod": "catalog:"
   },
   "devDependencies": {

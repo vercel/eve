@@ -1,4 +1,4 @@
-import { formatError } from "#internal/logging.js";
+import { formatError } from "#context/logging.js";
 import type { JsonObject } from "#shared/json.js";
 
 export function formatCapabilityError(

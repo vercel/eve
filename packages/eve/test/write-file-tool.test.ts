@@ -2,12 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import { stubSpawnProcess } from "./_helpers/sandbox-session-stub.js";
 
-import { toolModelOutputContext } from "../src/harness/tool-model-output.js";
+import { toolModelOutputContext } from "../src/execution/tool-port/tool-model-output.js";
 import type { SandboxSession } from "../src/shared/sandbox-session.js";
 import {
   executeWriteFileOnSandbox,
   type WriteFileResult,
-} from "../src/execution/sandbox/write-file.js";
+} from "../src/sandbox/runtime/write-file.js";
 import { writeFile } from "../src/tools/provided/write-file.js";
 
 const HOME_PROBE_COMMAND = `printf '%s\\n' "$HOME"`;

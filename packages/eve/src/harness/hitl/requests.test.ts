@@ -83,7 +83,7 @@ describe("holdsHitlRequests", () => {
     expect(holdsHitlRequests(state)).toBe(true);
     const saved = saveTransition(
       { state },
-      transition({ events: [], turn: { remembered: {}, suspended: [] } }),
+      transition({ events: [], turn: { batches: [], remembered: {} } }),
     );
     const cleaned = writeHitlState(saved, {}, emptySessionView());
     expect(holdsHitlRequests(cleaned.state)).toBe(true);

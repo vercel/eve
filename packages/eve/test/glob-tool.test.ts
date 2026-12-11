@@ -7,8 +7,8 @@ import { stubSpawnProcess } from "./_helpers/sandbox-session-stub.js";
 
 import { ContextContainer, contextStorage } from "../src/context/container.js";
 import { SandboxKey } from "../src/context/keys.js";
-import { executeGlobOnSandbox, type GlobResult } from "../src/execution/sandbox/glob-tool.js";
-import { toolModelOutputContext } from "../src/harness/tool-model-output.js";
+import { executeGlobOnSandbox, type GlobResult } from "../src/sandbox/runtime/glob-tool.js";
+import { toolModelOutputContext } from "../src/execution/tool-port/tool-model-output.js";
 import { glob } from "../src/tools/provided/glob.js";
 import type { SandboxAccess } from "../src/sandbox/state.js";
 import type { SandboxSession } from "../src/shared/sandbox-session.js";

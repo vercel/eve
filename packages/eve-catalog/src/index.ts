@@ -50,6 +50,13 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: true, registry: true, gallery: true },
   },
   {
+    slug: "assistant-ui",
+    name: "assistant-ui",
+    kind: "channel",
+    tagline: "Build a customizable React chat UI backed by your eve agent.",
+    surfaces: { scaffoldable: false, registry: false, gallery: true },
+  },
+  {
     slug: "slack",
     name: "Slack",
     kind: "channel",
@@ -429,7 +436,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     name: "DataForSEO",
     kind: "connection",
     tagline: "Run SEO, keyword, and SERP data lookups through DataForSEO's MCP server.",
-    surfaces: { scaffoldable: false, registry: true, gallery: false },
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
     connection: {
       description:
         "DataForSEO: run SEO, keyword, and SERP data lookups through DataForSEO's MCP server.",
@@ -989,6 +996,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
       description:
         "Tinybird: query pipes and data sources, and run SQL. A token grants one Workspace, so add a connection per Workspace.",
       mcp: { url: "https://mcp.tinybird.co" },
+    },
+  },
+  {
+    slug: "tinyfish",
+    name: "TinyFish",
+    kind: "connection",
+    tagline:
+      "Search the web, fetch content, and run browser automation through TinyFish's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "TinyFish: search the web, fetch page content, and run browser automation and research.",
+      mcp: { url: "https://agent.tinyfish.ai/mcp" },
     },
   },
   {

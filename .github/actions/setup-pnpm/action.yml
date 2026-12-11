@@ -11,6 +11,7 @@ runs:
   steps:
     - name: Read the pnpm version and home
       id: pnpm
+      if: runner.os != 'Windows'
       shell: bash
       run: |
         node -e '
@@ -34,30 +35,30 @@ runs:
         path: ~/setup-pnpm
         key: setup-pnpm-${{ runner.os }}-${{ steps.pnpm.outputs.version }}
 
-    # On Windows, the bootstrap-and-self-update takes 19-37 s. When
-    # package.json pins the version below, the job downloads pnpm's standalone
-    # Windows build from its GitHub release instead, checked against its
-    # SHA-256. Another version falls back to pnpm/action-setup until the pin is
-    # updated (`sha256sum pnpm-win32-x64.zip` of the release asset).
+    # On Windows, the bootstrap-and-self-update takes 19-37 s. Read
+    # packageManager directly in pwsh (avoiding Git Bash + node boot) and
+    # download pnpm's standalone Windows build when package.json pins the
+    # version below, checked against its SHA-256. Another version falls back to
+    # pnpm/action-setup until the pin is updated (`sha256sum pnpm-win32-x64.zip`).
     - name: Download standalone pnpm
       id: standalone
       if: runner.os == 'Windows'
       shell: pwsh
       env:
-        PACKAGE_MANAGER: ${{ steps.pnpm.outputs.version }}
-        PINNED_VERSION: "12.21.0"
-        PINNED_SHA256: "4fb64bb37e46c788309e0fd4ea93beb512546fdc7348121194fb704fbb72c09c"
-        # The directory pnpm/action-setup uses as PNPM_HOME, so pnpm resolves
-        # the same store path and the jobs' store caches still match.
-        PNPM_HOME_DIR: ${{ steps.pnpm.outputs.home }}
+        PINNED_VERSION: "12.28.0"
+        PINNED_SHA256: "5082ff8539cf12b5a47e860c70e474659c9947c0ef73a57dcc8f4dd1ea85c61a"
       run: |
-        if ($env:PACKAGE_MANAGER -ne "pnpm@$env:PINNED_VERSION") {
-          Write-Output "package.json wants $env:PACKAGE_MANAGER, not the pinned pnpm@$env:PINNED_VERSION; using pnpm/action-setup."
+        $ErrorActionPreference = "Stop"
+        $packageManager = (Get-Content -Raw package.json | ConvertFrom-Json).packageManager
+        if ($packageManager -ne "pnpm@$env:PINNED_VERSION") {
+          Write-Output "package.json wants $packageManager, not the pinned pnpm@$env:PINNED_VERSION; using pnpm/action-setup."
           Add-Content $env:GITHUB_OUTPUT "installed=false"
           exit 0
         }
         $ProgressPreference = "SilentlyContinue"
-        $dir = $env:PNPM_HOME_DIR
+        # The directory pnpm/action-setup uses as PNPM_HOME, so pnpm resolves
+        # the same store path and the jobs' store caches still match.
+        $dir = Join-Path $HOME "setup-pnpm\node_modules\.bin"
         $zip = Join-Path $env:RUNNER_TEMP "pnpm-win32-x64.zip"
         Invoke-WebRequest -Uri "https://github.com/pnpm/pnpm/releases/download/v$env:PINNED_VERSION/pnpm-win32-x64.zip" -OutFile $zip
         $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()

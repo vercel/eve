@@ -1,7 +1,7 @@
 import { scopeApprovalEvaluation } from "#approval/evaluation.js";
 import { resolveApprovalPolicy, type Approval, type ApprovalPrompt } from "#approval/definition.js";
 import { requesterOnlyResponse } from "#approval/requester-only.js";
-import type { ToolEntry } from "#definitions/definition.js";
+import type { ToolEntry } from "#definitions/harness/stack.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import {
@@ -181,6 +181,6 @@ function subscribeDescription(): string {
     "Subscribe to future events from a channel or an MCP connection for `ttlMs` milliseconds, or pass `null` to keep the subscription until stopped.",
     `Find the source, the event name and the event's \`input\` with ${SEARCH_TOOL_NAME} first, for example { query: "subscriptions__<source>__" } or words such as "check suite"; an event the source does not emit is rejected with the closest names.`,
     "Channel events arrive in this conversation as queued messages after the current turn.",
-    "Subscribing again with the same source, event, and input returns the existing subscription.",
+    "Subscribing again from this session with the same source, event, and input returns the existing subscription.",
   ].join(" ");
 }

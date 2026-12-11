@@ -65,6 +65,16 @@ export const traceAuditProcessor: SpanProcessor = {
   async shutdown() {},
 };
 
+async function flushRegisteredTracerProvider(): Promise<void> {
+  const otelGlobal = (globalThis as Record<symbol, unknown>)[
+    Symbol.for("opentelemetry.js.api.1")
+  ] as { trace?: { getDelegate?: () => unknown; forceFlush?: () => Promise<void> } } | undefined;
+  const provider = (otelGlobal?.trace?.getDelegate?.() ?? otelGlobal?.trace) as
+    | { forceFlush?: () => Promise<void> }
+    | undefined;
+  await provider?.forceFlush?.();
+}
+
 export async function inspectTrace(runId: string) {
   const owned = runs.get(runId) ?? [];
   // The tool's own span is durable and starts only when the call completes, so
@@ -80,8 +90,10 @@ export async function inspectTrace(runId: string) {
     .reverse()
     .find((span) => span.name === "agent.step" && modelOf(span) !== undefined);
   const model = step === undefined ? undefined : modelOf(step);
-  // Streaming tool calls can execute before the model's terminal callback.
+  // PrivateSpanFilteringProcessor buffers child spans until their parent ends
+  // or forceFlush() drains them; flush here because agent.step is still open.
   if (model !== undefined) {
+    await flushRegisteredTracerProvider();
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([

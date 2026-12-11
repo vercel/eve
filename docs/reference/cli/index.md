@@ -1,6 +1,10 @@
 ---
 title: "CLI"
 description: "Complete reference for eve CLI commands to initialize, run, inspect, test, evaluate, and deploy durable AI agents."
+related:
+  - /docs/reference/agent-files
+  - /docs/observability/instrumentation
+  - /docs/guides/deployment
 ---
 
 The `eve` CLI scaffolds, runs, inspects, and deploys agents. Run it from the application root or any directory beneath it. Running `eve` with no command runs `eve init` outside an eve project and `eve dev` inside one.
@@ -138,7 +142,7 @@ eve link
 eve link --non-interactive --project <name-or-id> [--team <team-id-or-slug>]
 ```
 
-Links the current directory to a Vercel project. After you select a team, create a project named for the agent or link an existing one. The picker shows recent projects; type a name and choose **Search for `'<name>'`** to search the rest of the team's projects. eve verifies the linked project ID, then pulls the project's environment so an AI Gateway credential (`VERCEL_OIDC_TOKEN` or `AI_GATEWAY_API_KEY`) lands in `.env.local`. Running it again re-links with fresh pickers.
+Links the current directory to a Vercel project. After you select a team, create a project named for the agent or link an existing one. The picker shows recent projects; type a name and choose **Search for `'<name>'`** to search the rest of the team's projects. eve verifies the linked project ID, then pulls the project's environment so an AI Gateway credential (`VERCEL_OIDC_TOKEN` or `AI_GATEWAY_API_KEY`) lands in `.env.local`. Running it again re-links with fresh pickers. A pulled `VERCEL_OIDC_TOKEN` expires and refreshes only with a Vercel CLI login and this project link, so set `AI_GATEWAY_API_KEY` in CI or on a self-hosted server.
 
 For CI or an agent, pass `--non-interactive` and `--project`. Like `vercel link`, `--project` accepts a Vercel project name or ID, and `--team` accepts a team ID or slug. This mode never opens a picker or browser. A running `eve dev` reloads env files automatically after the pull.
 
@@ -167,7 +171,7 @@ Runs the given evals, or all discovered evals when you omit ids. Ids match exact
 | `1`       | An eval failed: a failed check, an execution error, or a `--strict` miss |
 | `2`       | Configuration error                                                      |
 
-Without `--url`, `eve eval` starts its own local server on a free port with state under `.eve/eval-servers/<run id>/`, removed after the run unless you pass `--keep-state`. A kept directory, including Workflow data in `.workflow-data/`, stays until a later `eve eval` in the same app cleans it up. The server runs beside an `eve dev` session for the same agent without touching it.
+Without `--url`, `eve eval` starts its own local server on a free port with state under `.eve/eval-servers/<run id>/`, removed after the run unless you pass `--keep-state`. A kept directory stays until a later `eve eval` in the same app cleans it up. The server runs beside an `eve dev` session for the same agent without touching it.
 
 | Flag                     | Type   | Default | Description                                                    |
 | ------------------------ | ------ | ------- | -------------------------------------------------------------- |
@@ -194,9 +198,3 @@ See [Evals](/docs/evals) for authoring evals.
 3. `eve dev` while iterating locally.
 4. `eve build` before shipping.
 5. `eve start` to smoke-test the built output locally.
-
-## What to read next
-
-- [Agent Files](/docs/reference/agent-files): what `eve info` discovers
-- [Instrumentation](/docs/observability/instrumentation): tracing and the error catalog
-- [Deployment](/docs/guides/deployment): `eve build` and `eve start` in production
