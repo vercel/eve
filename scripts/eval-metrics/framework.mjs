@@ -24,11 +24,7 @@ import {
   timestamp,
   unavailable,
 } from "./measurements/events.mjs";
-import {
-  clipIntervals,
-  coveredLengthBetween,
-  subtractIntervals,
-} from "./measurements/intervals.mjs";
+import { coveredLengthBetween } from "./measurements/intervals.mjs";
 import { hopStart, toolBatches } from "./measurements/marks.mjs";
 
 const spans = (tools) => tools.map((tool) => ({ startAt: tool.start.t, endAt: tool.end.t }));
@@ -60,15 +56,20 @@ function batchEnd(batch) {
 }
 
 /**
- * Server-clock phase occurrences with both exact wall durations (matching
- * durable-harness /compare) and their disjoint time windows for CPU attribution.
+ * Server-clock parts, from the root sessions' marks.
  *
  * @param {{ sessionId: string, events: object[], index: ReturnType<typeof import("./measurements/session.mjs").indexSession>, marks: ReturnType<typeof import("./measurements/marks.mjs").sessionMarks>, timeline: { compactions: object } }[]} roots
  * @param {Map<string, object[]>} bySession every captured session's events
  */
-export function collectServerPhaseOccurrences(roots, bySession) {
+export function serverOverheads(roots, bySession) {
   const broken = unreadable(roots);
-  if (broken !== undefined) return { status: "broken", measurement: broken };
+  if (broken !== undefined) {
+    return Object.fromEntries(
+      ["pre_model_ms", "model_start_ms", "tool_hop_ms", "finalize_ms", "agent_start_ms"].map(
+        (name) => [`overhead.${name}`, broken],
+      ),
+    );
+  }
   const preModel = [];
   const modelStart = [];
   const toolHop = [];
@@ -88,24 +89,18 @@ export function collectServerPhaseOccurrences(roots, bySession) {
       const requestedAt = timestamp(run.requested);
       const startedAt = timestamp(run.started);
       if (requestedAt === undefined || startedAt === undefined) continue;
-      modelStart.push({
-        wallMs: startedAt - requestedAt - compactionTime(compactions, requestedAt, startedAt),
-        windows: subtractIntervals([{ startAt: requestedAt, endAt: startedAt }], compactions),
-      });
+      modelStart.push(
+        startedAt - requestedAt - compactionTime(compactions, requestedAt, startedAt),
+      );
     }
     for (const turn of marks.turns.values()) {
       const [first] = turn.steps;
       if (first !== undefined)
-        preModel.push({
-          wallMs:
-            first.request.t -
+        preModel.push(
+          first.request.t -
             turn.started.t -
             compactionTime(compactions, turn.started.t, first.request.t),
-          windows: subtractIntervals(
-            [{ startAt: turn.started.t, endAt: first.request.t }],
-            compactions,
-          ),
-        });
+        );
 
       // A tool that ends its turn finishes the turn's work, so finalization
       // starts at the later of the last model.done and the last tool.end.
@@ -113,13 +108,8 @@ export function collectServerPhaseOccurrences(roots, bySession) {
         ...turn.steps.map((step) => step.done?.t),
         ...turn.tools.map((tool) => tool.end?.t),
       ].filter((t) => t !== undefined);
-      if (turn.idle !== undefined && workEnds.length > 0) {
-        const startAt = Math.max(...workEnds);
-        finalize.push({
-          wallMs: turn.idle.t - startAt,
-          windows: turn.idle.t > startAt ? [{ startAt, endAt: turn.idle.t }] : [],
-        });
-      }
+      if (turn.idle !== undefined && workEnds.length > 0)
+        finalize.push(turn.idle.t - Math.max(...workEnds));
 
       for (const batch of toolBatches(turn)) {
         const end = batchEnd(batch);
@@ -127,18 +117,12 @@ export function collectServerPhaseOccurrences(roots, bySession) {
         const hop = hopStart(turn, batch);
         const next = turn.steps.find((step) => step.request.t >= end);
         if (hop === undefined || next === undefined) continue;
-        const batchSpans = spans(batch);
-        toolHop.push({
-          wallMs:
-            next.request.t -
+        toolHop.push(
+          next.request.t -
             hop -
             toolTime(batch) -
-            compactionTime(compactions, hop, next.request.t, batchSpans),
-          windows: subtractIntervals(
-            [{ startAt: hop, endAt: next.request.t }],
-            [...batchSpans, ...compactions],
-          ),
-        });
+            compactionTime(compactions, hop, next.request.t, spans(batch)),
+        );
       }
     }
 
@@ -157,57 +141,20 @@ export function collectServerPhaseOccurrences(roots, bySession) {
         .map(timestamp)
         .filter((t) => t !== undefined);
       if (childStarts.length === 0) missingChild = true;
-      else {
-        const endAt = Math.min(...childStarts);
-        agentStart.push({
-          wallMs: endAt - call.start.t,
-          windows: endAt > call.start.t ? [{ startAt: call.start.t, endAt }] : [],
-        });
-      }
+      else agentStart.push(Math.min(...childStarts) - call.start.t);
     }
   }
   return {
-    status: "ready",
-    predatesModelStart,
-    missingChild,
-    phases: {
-      pre_model: preModel,
-      model_start: modelStart,
-      tool_hop: toolHop,
-      finalize,
-      agent_start: agentStart,
-    },
-  };
-}
-
-/**
- * Server-clock parts, from the root sessions' marks.
- *
- * @param {{ sessionId: string, events: object[], index: ReturnType<typeof import("./measurements/session.mjs").indexSession>, marks: ReturnType<typeof import("./measurements/marks.mjs").sessionMarks>, timeline: { compactions: object } }[]} roots
- * @param {Map<string, object[]>} bySession every captured session's events
- */
-export function serverOverheads(roots, bySession) {
-  const collected = collectServerPhaseOccurrences(roots, bySession);
-  if (collected.status !== "ready") {
-    return Object.fromEntries(
-      ["pre_model_ms", "model_start_ms", "tool_hop_ms", "finalize_ms", "agent_start_ms"].map(
-        (name) => [`overhead.${name}`, collected.measurement],
-      ),
-    );
-  }
-  const { phases, predatesModelStart, missingChild } = collected;
-  const walls = (list) => list.map((item) => item.wallMs);
-  return {
-    "overhead.pre_model_ms": perOccurrence(walls(phases.pre_model), "no-model-steps"),
+    "overhead.pre_model_ms": perOccurrence(preModel, "no-model-steps"),
     "overhead.model_start_ms": predatesModelStart
       ? unavailable("predates-model-start")
-      : perOccurrence(walls(phases.model_start), "no-model-steps"),
-    "overhead.tool_hop_ms": perOccurrence(walls(phases.tool_hop), "no-tool-hops"),
-    "overhead.finalize_ms": perOccurrence(walls(phases.finalize), "no-finished-turns"),
+      : perOccurrence(modelStart, "no-model-steps"),
+    "overhead.tool_hop_ms": perOccurrence(toolHop, "no-tool-hops"),
+    "overhead.finalize_ms": perOccurrence(finalize, "no-finished-turns"),
     "overhead.agent_start_ms":
-      phases.agent_start.length === 0 && missingChild
+      agentStart.length === 0 && missingChild
         ? unavailable("missing-child-session")
-        : perOccurrence(walls(phases.agent_start), "no-agent-starts"),
+        : perOccurrence(agentStart, "no-agent-starts"),
   };
 }
 
@@ -220,17 +167,20 @@ const CLIENT_METRICS = [
 ];
 
 /**
- * Client-clock phase occurrences with both exact wall durations and disjoint
- * server-timeline windows for CPU attribution.
+ * Headline metrics on the eval client's clock, as /compare measures them from
+ * the page. `sent` is the accepted attempt of a send; time spent retrying
+ * `409 session_not_ready` before it is `session.not_ready_ms` and in no other
+ * number. A session created with its first message has no prewarm, so that
+ * turn's numbers include creating it. Server times map onto the client clock
+ * with the smallest delivery lag (`arrival − meta.at`) the session's marks had.
  *
  * @param {ReturnType<typeof readClock>} clock
- * @param {{ sessionId: string, marks: object, timeline: { compactions: object } }[]} roots
+ * @param {{ sessionId: string, marks: object }[]} roots
  */
-export function collectClientPhaseOccurrences(clock, roots) {
-  if (clock === undefined)
-    return { status: "broken", measurement: unavailable("missing-client-clock") };
+export function clientOverheads(clock, roots) {
+  if (clock === undefined) return everyClientMetric(unavailable("missing-client-clock"));
   const broken = unreadable(roots);
-  if (broken !== undefined) return { status: "broken", measurement: broken };
+  if (broken !== undefined) return everyClientMetric(broken);
 
   const firstOutput = [];
   const turnOverhead = [];
@@ -240,15 +190,8 @@ export function collectClientPhaseOccurrences(clock, roots) {
   for (const { sessionId, marks, timeline } of roots) {
     const sends = clock.sends.get(sessionId) ?? [];
     for (const send of sends) {
-      if (send.kind === "prewarm" || send.kind === "create") {
-        create.push({
-          wallMs: send.acceptedAt - send.startedAt,
-          windows:
-            send.acceptedAt > send.startedAt
-              ? [{ startAt: send.startedAt, endAt: send.acceptedAt }]
-              : [],
-        });
-      }
+      if (send.kind === "prewarm" || send.kind === "create")
+        create.push(send.acceptedAt - send.startedAt);
       if (send.kind === "message") notReady.push(send.notReadyMs);
     }
     const arrival = (event) => clock.arrivals.get(eventKey(sessionId, event));
@@ -282,39 +225,11 @@ export function collectClientPhaseOccurrences(clock, roots) {
     }
   }
   return {
-    status: "ready",
-    notReady,
-    phases: {
-      first_output: firstOutput,
-      turn: turnOverhead,
-      tool_call: toolCall,
-      session_create: create,
-    },
-  };
-}
-
-/**
- * Headline metrics on the eval client's clock, as /compare measures them from
- * the page. `sent` is the accepted attempt of a send; time spent retrying
- * `409 session_not_ready` before it is `session.not_ready_ms` and in no other
- * number. A session created with its first message has no prewarm, so that
- * turn's numbers include creating it. Server times map onto the client clock
- * with the smallest delivery lag (`arrival − meta.at`) the session's marks had.
- *
- * @param {ReturnType<typeof readClock>} clock
- * @param {{ sessionId: string, marks: object }[]} roots
- */
-export function clientOverheads(clock, roots) {
-  const collected = collectClientPhaseOccurrences(clock, roots);
-  if (collected.status !== "ready") return everyClientMetric(collected.measurement);
-  const { phases, notReady } = collected;
-  const walls = (list) => list.map((item) => item.wallMs);
-  return {
-    "overhead.first_output_ms": perOccurrence(walls(phases.first_output), "no-sent-turns"),
-    "overhead.turn_ms": perOccurrence(walls(phases.turn), "no-sent-turns"),
-    "overhead.tool_call_ms": perOccurrence(walls(phases.tool_call), "no-tool-hops"),
+    "overhead.first_output_ms": perOccurrence(firstOutput, "no-sent-turns"),
+    "overhead.turn_ms": perOccurrence(turnOverhead, "no-sent-turns"),
+    "overhead.tool_call_ms": perOccurrence(toolCall, "no-tool-hops"),
     "session.not_ready_ms": perOccurrence(notReady, "no-message-sends"),
-    "session.create_ms": perOccurrence(walls(phases.session_create), "no-created-sessions"),
+    "session.create_ms": perOccurrence(create, "no-created-sessions"),
   };
 }
 
@@ -356,22 +271,12 @@ function measureTurn(turn, sent, { arrival, offset, compactions }) {
         .filter(({ step }) => step.firstToken !== undefined || step.done !== undefined)
         .at(-1) ?? before.at(-1);
     const modelMs = visibleModelMs(call, firstOut.at);
-    if (modelMs !== undefined) {
-      result.firstOutput = {
-        wallMs:
-          firstOut.at -
-          sent -
-          modelMs -
-          compactionTime(compactions, turn.started.t, call.step.request.t),
-        windows: subtractIntervals(
-          [{ startAt: sent, endAt: firstOut.at }],
-          [
-            { startAt: call.step.request.t, endAt: call.step.request.t + modelMs },
-            ...clipIntervals(compactions, turn.started.t, call.step.request.t),
-          ],
-        ),
-      };
-    }
+    if (modelMs !== undefined)
+      result.firstOutput =
+        firstOut.at -
+        sent -
+        modelMs -
+        compactionTime(compactions, turn.started.t, call.step.request.t);
   }
 
   if (idleAt !== undefined && calls.length > 0 && calls.every(({ step }) => step.done)) {
@@ -380,18 +285,11 @@ function measureTurn(turn, sent, { arrival, offset, compactions }) {
       (tool) => tool.end !== undefined && inWindow(arrival(tool.start.via)),
     );
     const models = calls.map(({ step }) => ({ startAt: step.request.t, endAt: step.done.t }));
-    const toolSpans = spans(tools);
     const compactionMs = compactionTime(compactions, turn.started.t, turn.idle.t, [
       ...models,
-      ...toolSpans,
+      ...spans(tools),
     ]);
-    result.turn = {
-      wallMs: idleAt - sent - modelSum - toolTime(tools) - compactionMs,
-      windows: subtractIntervals(
-        [{ startAt: sent, endAt: idleAt }],
-        [...models, ...toolSpans, ...clipIntervals(compactions, turn.started.t, turn.idle.t)],
-      ),
-    };
+    result.turn = idleAt - sent - modelSum - toolTime(tools) - compactionMs;
   }
 
   for (const batch of toolBatches(turn)) {
@@ -409,25 +307,12 @@ function measureTurn(turn, sent, { arrival, offset, compactions }) {
     const nextModelMs = visibleModelMs(next, nextOut.at);
     if (nextModelMs === undefined) continue;
     const hop = hopStart(turn, batch);
-    const batchSpans = spans(batch);
-    const compactionMs = compactionTime(compactions, hop ?? end, next.step.request.t, batchSpans);
-    const wallMs =
+    const compactionMs = compactionTime(compactions, hop ?? end, next.step.request.t, spans(batch));
+    result.tools.push(
       hop === undefined
         ? nextOut.at - (end + offset) - nextModelMs - compactionMs
-        : nextOut.at - (hop + offset) - toolTime(batch) - nextModelMs - compactionMs;
-    const startServerAt = hop ?? end;
-    const endServerAt = nextOut.at - offset;
-    result.tools.push({
-      wallMs,
-      windows: subtractIntervals(
-        [{ startAt: startServerAt, endAt: endServerAt }],
-        [
-          ...(hop === undefined ? [] : batchSpans),
-          { startAt: next.step.request.t, endAt: next.step.request.t + nextModelMs },
-          ...clipIntervals(compactions, startServerAt, next.step.request.t),
-        ],
-      ),
-    });
+        : nextOut.at - (hop + offset) - toolTime(batch) - nextModelMs - compactionMs,
+    );
   }
   return result;
 }

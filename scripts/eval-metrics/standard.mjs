@@ -45,21 +45,7 @@ import {
   selectEvents,
   unavailable,
 } from "./measurements/events.mjs";
-import {
-  CPU_METRICS,
-  cpuAttributionMetrics,
-  readCpuProfileProbe,
-  slackNewThreadOccurrences,
-} from "./cpu-profile.mjs";
-import {
-  clientOverheads,
-  collectClientPhaseOccurrences,
-  collectServerPhaseOccurrences,
-  durability,
-  median,
-  readClock,
-  serverOverheads,
-} from "./framework.mjs";
+import { clientOverheads, durability, median, readClock, serverOverheads } from "./framework.mjs";
 import { coveredLengthBetween, pairIntervals } from "./measurements/intervals.mjs";
 import { sessionMarks } from "./measurements/marks.mjs";
 import { indexSession, sessionFailures } from "./measurements/session.mjs";
@@ -140,65 +126,27 @@ export const STANDARD_METRICS = Object.freeze({
   "reliability.turn_failures": model("count", "lower"),
   "reliability.session_failures": model("count", "lower"),
   "reliability.truncations": model("count", "lower"),
-  ...CPU_METRICS,
 });
 
 const TOOL_CAPABILITIES = new Set(["tool", "control"]);
 
 /**
  * @param {object} evalArtifact parsed eval detail JSON
- * @param {{
- *   world?: Map<string, { events: object[] }>,
- *   cpuProfile?: ReturnType<typeof readCpuProfileProbe>,
- * }} [probes] the leg's world and CPU profile probes; absent when the leg exported none
+ * @param {{ world?: Map<string, { events: object[] }> }} [probes] the leg's
+ *   world probe, by session id; absent when the leg exported none
  * @returns {{
  *   metrics_version: number,
  *   metrics: Record<string, import("./measurements/events.mjs").Measurement>,
  *   failures: { type: string, code: string, count: number }[],
  * }}
  */
-export function deriveAttemptMetrics(evalArtifact, { world, cpuProfile } = {}) {
+export function deriveAttemptMetrics(evalArtifact, { world } = {}) {
   const logged = slackNewThread(evalArtifact);
-  const derived = deriveSessionMetrics(evalArtifact, {
-    world,
-    cpuProfile,
-    slackMetric: logged["overhead.slack_new_thread_ms"],
-  });
+  const derived = deriveSessionMetrics(evalArtifact, { world });
   return { ...derived, metrics: { ...derived.metrics, ...logged } };
 }
 
-/**
- * Collect per-phase `{ wallMs, windows }` occurrences for one eval artifact,
- * shared with leg-level top-N CPU frame aggregation.
- */
-export function collectAttemptPhaseOccurrences(evalArtifact) {
-  const logged = slackNewThread(evalArtifact);
-  const prepared = prepareAttempt(evalArtifact);
-  if (prepared.status !== "ready") return new Map();
-  const { capture, roots, clock } = prepared;
-  const serverPhases = collectServerPhaseOccurrences(roots, capture.bySession);
-  const clientPhases = collectClientPhaseOccurrences(clock, roots);
-  const slack = slackNewThreadOccurrences(roots, logged["overhead.slack_new_thread_ms"]);
-
-  const byPhase = new Map();
-  if (serverPhases.status === "ready") {
-    for (const [name, list] of Object.entries(serverPhases.phases)) {
-      if (name === "model_start" && serverPhases.predatesModelStart) continue;
-      byPhase.set(name, list);
-    }
-  }
-  if (clientPhases.status === "ready") {
-    for (const [name, list] of Object.entries(clientPhases.phases)) {
-      byPhase.set(name, list);
-    }
-  }
-  if (slack.status === "ready") {
-    byPhase.set("slack_new_thread", slack.occurrences);
-  }
-  return byPhase;
-}
-
-function prepareAttempt(evalArtifact) {
+function deriveSessionMetrics(evalArtifact, { world }) {
   const sessions = Array.isArray(evalArtifact?.result?.sessions)
     ? evalArtifact.result.sessions.filter((session) => typeof session?.sessionId === "string")
     : undefined;
@@ -206,24 +154,20 @@ function prepareAttempt(evalArtifact) {
   try {
     capture = captureSessions(sessions);
   } catch (error) {
-    return {
-      status: "failed",
-      measurement: unavailable(
+    return everyMetric(
+      unavailable(
         error instanceof UnsupportedCaptureError ? error.reason : "invalid-session-capture",
       ),
-    };
+    );
   }
-  if (capture === undefined)
-    return { status: "failed", measurement: unavailable("missing-session-capture") };
-  if (capture.bySession.size === 0)
-    return { status: "failed", measurement: notApplicable("no-sessions") };
+  if (capture === undefined) return everyMetric(unavailable("missing-session-capture"));
+  if (capture.bySession.size === 0) return everyMetric(notApplicable("no-sessions"));
 
   const indexes = new Map(
     [...capture.bySession].map(([sessionId, events]) => [sessionId, indexSession(events)]),
   );
   const rootIds = rootSessionIds(capture, indexes);
-  if (rootIds.length === 0)
-    return { status: "failed", measurement: unavailable("missing-root-session") };
+  if (rootIds.length === 0) return everyMetric(unavailable("missing-root-session"));
   const clock = readClock(sessions);
   const roots = rootIds.map((sessionId) => {
     const events = capture.bySession.get(sessionId);
@@ -233,15 +177,6 @@ function prepareAttempt(evalArtifact) {
     const marks = sessionMarks(events, { index, arrival });
     return { sessionId, events, index, marks, timeline: sessionTimeline(events, index, marks) };
   });
-  return { status: "ready", capture, indexes, clock, roots };
-}
-
-function deriveSessionMetrics(evalArtifact, { world, cpuProfile, slackMetric }) {
-  const prepared = prepareAttempt(evalArtifact);
-  if (prepared.status !== "ready") return everyMetric(prepared.measurement);
-  const { capture, indexes, clock, roots } = prepared;
-  const serverPhases = collectServerPhaseOccurrences(roots, capture.bySession);
-  const clientPhases = collectClientPhaseOccurrences(clock, roots);
 
   const metrics = {
     ...latencyAndAttribution(evalArtifact, roots),
@@ -252,7 +187,6 @@ function deriveSessionMetrics(evalArtifact, { world, cpuProfile, slackMetric }) 
     ...costAndTokens(evalArtifact, roots),
     ...efficiency(roots),
     ...reliability(capture, indexes),
-    ...cpuAttributionMetrics({ cpuProfile, serverPhases, clientPhases, slackMetric, roots }),
   };
   return { metrics_version: METRICS_VERSION, metrics, failures: failureCodes(capture, indexes) };
 }
@@ -630,24 +564,20 @@ export function listEvalArtifacts(runDirectory) {
     .sort();
 }
 
-// `node scripts/eval-metrics/standard.mjs <.eve/evals/<timestamp>> [probes-dir]` prints each
+// `node scripts/eval-metrics/standard.mjs <.eve/evals/<timestamp>>` prints each
 // eval's outcome and metrics, then per-metric coverage across the run.
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const runDirectory = process.argv[2];
-  const probesDirectory = process.argv[3];
   if (runDirectory === undefined) {
-    console.error(
-      "Usage: node scripts/eval-metrics/standard.mjs <.eve/evals/<timestamp>> [probes-dir]",
-    );
+    console.error("Usage: node scripts/eval-metrics/standard.mjs <.eve/evals/<timestamp>>");
     process.exit(1);
   }
   const { classifyOutcome } = await import("./gaps.mjs");
-  const cpuProfile = readCpuProfileProbe(probesDirectory);
   const coverage = new Map(Object.keys(STANDARD_METRICS).map((key) => [key, 0]));
   const artifacts = listEvalArtifacts(runDirectory);
   for (const path of artifacts) {
     const artifact = JSON.parse(readFileSync(path, "utf8"));
-    const { metrics } = deriveAttemptMetrics(artifact, { cpuProfile });
+    const { metrics } = deriveAttemptMetrics(artifact);
     console.log(`${artifact.id}: ${JSON.stringify(classifyOutcome(artifact))}`);
     for (const [key, m] of Object.entries(metrics)) {
       if (m.status === "measured") coverage.set(key, coverage.get(key) + 1);

@@ -164,8 +164,8 @@ async function downloadLegs({ store, prefix, legs, legsDir }) {
     if (!leg.uploaded) continue;
     const legPrefix = `${prefix}/${legArtifactPath(leg)}/`;
     for (const pathname of await store.list(legPrefix)) {
-      // Records read JSON artifacts and CPU profiles: meta, expected, eval details, world probes, cpu profiles.
-      if (!pathname.endsWith(".json") && !pathname.endsWith(".cpuprofile")) continue;
+      // Records read only JSON: meta, expected, eval details, world probes.
+      if (!pathname.endsWith(".json")) continue;
       files.push({
         pathname,
         path: join(

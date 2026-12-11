@@ -7,9 +7,9 @@ import { buildFrameworkRecords } from "./framework-records.mjs";
 import { publishRun } from "./publish.mjs";
 import { listRuns, rederiveRun } from "./rederive-runs.mjs";
 import { METRICS_VERSION, STANDARD_METRICS } from "../eval-metrics/standard.mjs";
-import { buildRecords, readLegs, writeCpuTopFrames } from "./records.mjs";
 import { CPU_PROFILE_FILE, CPU_PROFILE_META_FILE } from "./cpu-profile-preload.mjs";
-import { CPU_TOP_FRAMES_FILE } from "../eval-metrics/cpu-profile.mjs";
+import { CPU_TOP_FRAMES_FILE } from "./cpu-profile-summary.mjs";
+import { buildRecords, readLegs, writeCpuProfileSummaries } from "./records.mjs";
 
 const SHA = "a".repeat(40);
 const plan = {
@@ -762,68 +762,50 @@ test("a re-derivation that changes which attempts a run holds writes nothing", a
   assert.equal(store.writes.length, writes);
 });
 
-test("derives per-phase CPU metrics, writes cpu-top-frames.json, publishes, and re-derives with .cpuprofile", async (t) => {
+test("derives and publishes leg-level probes/cpu-top-frames.json alongside server.cpuprofile", async (t) => {
   const legsDir = legsDirectory(t);
   const legPath = join(legsDir, "benchmark-leg-live__agent-tools__alpha__local__1");
-  const evalDest = join(legPath, "run", "evals", "static-tools", "ends-turn-function.json");
-  copyFileSync(
-    new URL("../eval-metrics/fixtures/agent-tools-ends-turn-function.json", import.meta.url),
-    evalDest,
-  );
-  const artifact = JSON.parse(readFileSync(evalDest, "utf8"));
-  const startWallMs = Date.parse(artifact.startedAt) - 50;
-  const endWallMs = Date.parse(artifact.completedAt) + 50;
-  const durationMs = endWallMs - startWallMs;
-
   const probesDir = join(legPath, "probes");
   mkdirSync(probesDir, { recursive: true });
-  const monoBaseUs = 5_000_000;
-  const nodes = [
-    {
-      id: 1,
-      callFrame: {
-        functionName: "(root)",
-        scriptId: "0",
-        url: "",
-        lineNumber: -1,
-        columnNumber: -1,
-      },
-    },
-    {
-      id: 2,
-      callFrame: {
-        functionName: "(idle)",
-        scriptId: "0",
-        url: "",
-        lineNumber: -1,
-        columnNumber: -1,
-      },
-    },
-    {
-      id: 3,
-      callFrame: {
-        functionName: "runTurnStep",
-        scriptId: "1",
-        url: "/workspace/.output/server/_chunks/runtime.mjs",
-        lineNumber: 12,
-        columnNumber: 3,
-      },
-    },
-  ];
-  const samples = [];
-  const timeDeltas = [];
-  for (let ms = 0; ms < durationMs; ms += 5) {
-    samples.push(ms % 10 === 0 ? 3 : 2);
-    timeDeltas.push(ms === 0 ? 0 : 5000);
-  }
   writeFileSync(
     join(probesDir, CPU_PROFILE_FILE),
     JSON.stringify({
-      nodes,
-      startTime: monoBaseUs,
-      endTime: monoBaseUs + durationMs * 1000,
-      samples,
-      timeDeltas,
+      nodes: [
+        {
+          id: 1,
+          callFrame: {
+            functionName: "(root)",
+            scriptId: "0",
+            url: "",
+            lineNumber: -1,
+            columnNumber: -1,
+          },
+        },
+        {
+          id: 2,
+          callFrame: {
+            functionName: "(idle)",
+            scriptId: "0",
+            url: "",
+            lineNumber: -1,
+            columnNumber: -1,
+          },
+        },
+        {
+          id: 3,
+          callFrame: {
+            functionName: "runTurnStep",
+            scriptId: "1",
+            url: "/workspace/.output/server/_chunks/runtime.mjs",
+            lineNumber: 12,
+            columnNumber: 3,
+          },
+        },
+      ],
+      startTime: 100_000,
+      endTime: 105_000,
+      samples: [3, 3, 2],
+      timeDeltas: [1000, 2000, 2000],
     }),
   );
   writeFileSync(
@@ -831,75 +813,46 @@ test("derives per-phase CPU metrics, writes cpu-top-frames.json, publishes, and 
     JSON.stringify({
       schemaVersion: 1,
       profileFile: CPU_PROFILE_FILE,
-      samplingIntervalUs: 5000,
+      samplingIntervalUs: 1000,
       pid: 99,
-      startAnchor: { wallMs: startWallMs, monoUs: monoBaseUs },
-      endAnchor: { wallMs: endWallMs, monoUs: monoBaseUs + durationMs * 1000 },
-      startTimeUs: monoBaseUs,
-      endTimeUs: monoBaseUs + durationMs * 1000,
-      startWallMs,
-      endWallMs,
-      sampleCount: samples.length,
+      startTimeUs: 100_000,
+      endTimeUs: 105_000,
+      startWallMs: 1_700_000_000_000,
+      endWallMs: 1_700_000_000_005,
+      sampleCount: 3,
     }),
   );
 
   const legs = readLegs(plan, legsDir);
-  const { records, cpuTopFrames } = buildRecords({
-    plan,
-    legs,
-    githubRunId: "456",
-    runAttempt: 1,
-  });
-  assert.equal(cpuTopFrames.length, 1);
-  writeCpuTopFrames(cpuTopFrames);
+  assert.equal(writeCpuProfileSummaries(plan, legs), 1);
 
-  const [captured] = records;
-  assert.equal(captured.metrics["cpu.pre_model_ms"].status, "measured");
-  assert.equal(captured.metrics["idle.pre_model_share"].status, "measured");
-  assert.equal(captured.metrics["cpu.turn_ms"].status, "measured");
-  assert.equal(captured.metrics["cpu.session_create_ms"].status, "measured");
-
-  const writtenFrames = JSON.parse(readFileSync(join(probesDir, CPU_TOP_FRAMES_FILE), "utf8"));
-  assert.equal(writtenFrames.schema_version, 1);
-  assert.equal(writtenFrames.leg_id, "live__agent-tools__alpha__local__1");
-  assert.equal(writtenFrames.overall[0].function_name, "runTurnStep");
-  assert.equal(writtenFrames.phases.pre_model.median_coverage, 1);
-  assert.equal(writtenFrames.phases.turn.median_coverage, 1);
+  const written = JSON.parse(readFileSync(join(probesDir, CPU_TOP_FRAMES_FILE), "utf8"));
+  assert.equal(written.schema_version, 1);
+  assert.equal(written.leg_id, "live__agent-tools__alpha__local__1");
+  assert.equal(written.total_cpu_ms, 3);
+  assert.equal(written.total_idle_ms, 2);
+  assert.equal(written.top_frames[0].function_name, "runTurnStep");
+  assert.equal(written.top_frames[0].url, ".output/server/_chunks/runtime.mjs");
 
   const store = memoryStore();
+  const recordsJsonl = build(legsDir)
+    .map((record) => `${JSON.stringify(record)}\n`)
+    .join("");
   await publishRun({
     plan,
     legs,
-    recordsJsonl: records
-      .map((record) => `${JSON.stringify({ ...record, metrics_version: METRICS_VERSION - 1 })}\n`)
-      .join(""),
+    recordsJsonl,
     frameworkRecordsJsonl: "",
-    githubRunId: "456",
+    githubRunId: "123",
     runAttempt: 1,
     eveVersion: "0.71.2",
     store,
   });
-  const basePrefix = "runs/456/1/raw/agent-tools/alpha/local/1/probes";
-  assert(store.objects.has(`${basePrefix}/${CPU_PROFILE_FILE}`));
-  assert(store.objects.has(`${basePrefix}/${CPU_PROFILE_META_FILE}`));
-  assert(store.objects.has(`${basePrefix}/${CPU_TOP_FRAMES_FILE}`));
-
-  // Force manifest metrics_version behind current so rederiveRun re-derives using downloaded .cpuprofile
-  const manifest = JSON.parse(store.objects.get("runs/456/1/manifest.json"));
-  manifest.metrics.metrics_version = METRICS_VERSION - 1;
-  store.objects.set("runs/456/1/manifest.json", Buffer.from(JSON.stringify(manifest)));
-
-  const rederived = await rederiveRun({ store, prefix: "runs/456/1" });
-  assert.equal(rederived.status, "rederived");
-  const rewrittenRecords = store.objects
-    .get("runs/456/1/records.jsonl")
-    .toString("utf8")
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line));
-  assert.deepEqual(rewrittenRecords[0].metrics["cpu.turn_ms"], captured.metrics["cpu.turn_ms"]);
+  const basePrefix = "runs/123/1/raw/agent-tools/alpha/local/1/probes";
+  assert.equal(store.contentTypes.get(`${basePrefix}/${CPU_PROFILE_FILE}`), "application/json");
+  assert.equal(store.contentTypes.get(`${basePrefix}/${CPU_TOP_FRAMES_FILE}`), "application/json");
   assert.deepEqual(
-    rewrittenRecords[0].metrics["idle.turn_share"],
-    captured.metrics["idle.turn_share"],
+    JSON.parse(store.objects.get(`${basePrefix}/${CPU_TOP_FRAMES_FILE}`).toString("utf8")),
+    written,
   );
 });

@@ -1,12 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  clipIntervals,
-  coveredLengthBetween,
-  pairIntervals,
-  subtractIntervals,
-  unionIntervals,
-} from "./measurements/intervals.mjs";
+import { coveredLengthBetween, pairIntervals, unionIntervals } from "./measurements/intervals.mjs";
 
 const event = (type, id, second, data = {}) => ({
   type,
@@ -82,39 +76,4 @@ test("unions overlapping intervals and measures coverage within and outside boun
     2.5,
   );
   assert.equal(coveredLengthBetween([]), 0);
-});
-
-test("clips and subtracts interval sets into sorted disjoint windows", () => {
-  assert.deepEqual(
-    clipIntervals(
-      [
-        { startAt: 0, endAt: 5 },
-        { startAt: 4, endAt: 10 },
-        { startAt: 12, endAt: 15 },
-      ],
-      3,
-      13,
-    ),
-    [
-      { startAt: 3, endAt: 10 },
-      { startAt: 12, endAt: 13 },
-    ],
-  );
-  assert.deepEqual(clipIntervals([{ startAt: 0, endAt: 5 }], 5, 5), []);
-  assert.deepEqual(
-    subtractIntervals(
-      [{ startAt: 0, endAt: 20 }],
-      [
-        { startAt: 3, endAt: 6 },
-        { startAt: 5, endAt: 8 },
-        { startAt: 12, endAt: 15 },
-      ],
-    ),
-    [
-      { startAt: 0, endAt: 3 },
-      { startAt: 8, endAt: 12 },
-      { startAt: 15, endAt: 20 },
-    ],
-  );
-  assert.deepEqual(subtractIntervals([{ startAt: 5, endAt: 5 }], [{ startAt: 0, endAt: 10 }]), []);
 });
