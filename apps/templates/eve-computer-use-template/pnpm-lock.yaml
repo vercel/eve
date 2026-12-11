@@ -187,7 +187,7 @@ importers:
     dependencies:
       '@agent-browser/eve':
         specifier: 0.44.0
-        version: 0.44.0(@vercel/sandbox@3.9.0)(eve@1.2.0(ai@7.0.137(zod@4.6.7))(just-bash@3.6.0)(next@16.4.6(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))
+        version: 0.44.0(@vercel/sandbox@3.9.0)(eve@1.11.0(ai@7.0.137(zod@4.6.7))(just-bash@3.6.0)(next@16.4.6(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))
       '@ui-sdk/core':
         specifier: 0.1.0-beta.10
         version: 0.1.0-beta.10
@@ -207,8 +207,8 @@ importers:
         specifier: 7.0.137
         version: 7.0.137(zod@4.6.7)
       eve:
-        specifier: 1.2.0
-        version: 1.2.0(ai@7.0.137(zod@4.6.7))(just-bash@3.6.0)(next@16.4.6(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
+        specifier: 1.11.0
+        version: 1.11.0(ai@7.0.137(zod@4.6.7))(just-bash@3.6.0)(next@16.4.6(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
       geist:
         specifier: 1.7.2
         version: 1.7.2(next@16.4.6(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))
@@ -924,8 +924,8 @@ packages:
     resolution: {integrity: sha512-jKG29hxqGrL9ktunIwmt9aHbP3n995DGUY1KyXS7iGYFoD/yDdpc2CjJt6remFI3x2H1JOmBBMo0KXxjEQ2G6g==}
     hasBin: true
 
-  eve@1.2.0:
-    resolution: {integrity: sha512-l051+5qaf5pv/FS5JxZMQRAIhA5YdBmDwyPcucbJKyjgYQJMphpzfX95Xb0MmYDI0oSYUSOdtTOxpCgBq4A9gQ==}
+  eve@1.11.0:
+    resolution: {integrity: sha512-VCFts88nu+mev4BKAD/pwG2wrrrZedDjBLd3UVK8RCMwYhegh5RngPTcC9r1k/n63zR0CeB/ookWywvHTkeiBw==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -940,6 +940,7 @@ packages:
       just-bash: ^3.6.0
       next: ^16.0.0
       react: ^19.0.0
+      solid-js: ^2.0.0
       svelte: ^5.0.0
       vite: ^8.3.3
       vue: ^3.5.0
@@ -963,6 +964,8 @@ packages:
       next:
         optional: true
       react:
+        optional: true
+      solid-js:
         optional: true
       svelte:
         optional: true
@@ -1355,10 +1358,10 @@ ignoredOptionalDependencies:
 
 snapshots:
 
-  '@agent-browser/eve@0.44.0(@vercel/sandbox@3.9.0)(eve@1.2.0(ai@7.0.137(zod@4.6.7))(just-bash@3.6.0)(next@16.4.6(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))':
+  '@agent-browser/eve@0.44.0(@vercel/sandbox@3.9.0)(eve@1.11.0(ai@7.0.137(zod@4.6.7))(just-bash@3.6.0)(next@16.4.6(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))':
     dependencies:
       '@agent-browser/sandbox': 0.44.0(@vercel/sandbox@3.9.0)
-      eve: 1.2.0(ai@7.0.137(zod@4.6.7))(just-bash@3.6.0)(next@16.4.6(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
+      eve: 1.11.0(ai@7.0.137(zod@4.6.7))(just-bash@3.6.0)(next@16.4.6(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
       zod: 4.4.3
     transitivePeerDependencies:
       - '@vercel/sandbox'
@@ -1830,7 +1833,7 @@ snapshots:
       crossws: 0.4.17(srvx@1.0.8)
       srvx: 1.0.8
 
-  eve@1.2.0(ai@7.0.137(zod@4.6.7))(just-bash@3.6.0)(next@16.4.6(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8):
+  eve@1.11.0(ai@7.0.137(zod@4.6.7))(just-bash@3.6.0)(next@16.4.6(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8):
     dependencies:
       ai: 7.0.137(zod@4.6.7)
       nitro: 3.0.261103-rc
