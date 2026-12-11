@@ -202,3 +202,5 @@ and inspection. Channel-local addresses remain behind authored channel APIs.
 ## Changelog
 
 The repository's `CHANGELOG.md` contains the full release history. For the installed package, see [Release notes](#release-notes).
+
+<!-- Combined benchmark package build (#7566 + #7707 + #7706). -->
