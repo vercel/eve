@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import {
   isScopedAuthorizationRequiredError,
   type ScopedAuthorization,
@@ -67,6 +69,19 @@ function inFlightTokenMap(ctx: AlsContext): InFlightTokenMap {
 
 function inFlightTokenKey(cacheScope: string, key: string): string {
   return `${cacheScope}\0${key}`;
+}
+
+const tokenCacheIdentities = new WeakMap<object, string>();
+
+function tokenCacheScope(input: ScopedAuthorization): string {
+  const base = input.instanceId ?? input.scope;
+  if (input.tokenCacheIdentity === undefined) return base;
+  let identity = tokenCacheIdentities.get(input.tokenCacheIdentity);
+  if (identity === undefined) {
+    identity = randomUUID();
+    tokenCacheIdentities.set(input.tokenCacheIdentity, identity);
+  }
+  return `${base}\0${identity}`;
 }
 
 const scopedCompletions = new WeakMap<object, Map<string, Promise<void>>>();
@@ -249,8 +264,8 @@ async function* handleIterable(output: AsyncIterable<unknown>): AsyncIterable<un
 }
 
 export async function resolveScopedToken(input: ScopedAuthorization): Promise<TokenResult> {
-  const { scope, authorization, connection } = input;
-  const cacheScope = input.instanceId ?? scope;
+  const { authorization, connection } = input;
+  const cacheScope = tokenCacheScope(input);
 
   const ctx = contextStorage.getStore();
   const principal = resolveScopedPrincipal(input, ctx);
@@ -295,8 +310,8 @@ export async function resolveScopedToken(input: ScopedAuthorization): Promise<To
 }
 
 export async function evictScopedToken(input: ScopedAuthorization): Promise<void> {
-  const { scope, authorization, connection } = input;
-  const cacheScope = input.instanceId ?? scope;
+  const { authorization, connection } = input;
+  const cacheScope = tokenCacheScope(input);
   const ctx = contextStorage.getStore();
   if (ctx === undefined) return;
   let principal;
@@ -359,7 +374,7 @@ export async function completeScopedAuthorization(
         resume: result.resume,
         callback: result.callback,
       });
-      const cacheScope = input.instanceId ?? scope;
+      const cacheScope = tokenCacheScope(input);
       const cacheKey = principalKey(principal);
       ctx
         .get(ConnectionAuthorizationInFlightTokensKey)

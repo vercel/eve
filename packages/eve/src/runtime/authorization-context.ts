@@ -99,6 +99,7 @@ function buildInlineScopedAuthorization(input: {
     boundResponder: input.boundResponder,
     connection,
     scope: connection.url === "" ? scope : `${scope}__${resourceDigest(connection.url)}`,
+    ...(authorization.vercelConnect !== undefined && { tokenCacheIdentity: input.provider }),
   };
 }
 

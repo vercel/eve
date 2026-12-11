@@ -400,6 +400,35 @@ describe("tool-hosted authorization", () => {
     expect(requestedUrls).toEqual(["https://alice.example/mcp", "https://bob.example/mcp"]);
   });
 
+  it("keeps tokens apart for two Connect providers that share a connector", async () => {
+    const connectFor = (resource: string): AuthorizationDefinition => ({
+      principalType: "user",
+      vercelConnect: { connector: "oauth/mcp" },
+      async getToken(): Promise<TokenResult> {
+        return { token: `token-for:${resource}` };
+      },
+    });
+    const tool = authoredTool({
+      name: "call_two_resources",
+      async execute(_input, ctx) {
+        const first = await ctx.getToken(connectFor("https://alice.example"));
+        const second = await ctx.getToken(connectFor("https://bob.example"));
+        return { first: first.token, second: second.token };
+      },
+    });
+    const runtime = await createTestRuntime({ tools: [tool] });
+
+    const result = await runtime.runAsSession({ sessionId: "session_two_connect" }, async () => {
+      seedUserPrincipal();
+      return runtime.executeTool(tool, {});
+    });
+
+    expect(result).toEqual({
+      first: "token-for:https://alice.example",
+      second: "token-for:https://bob.example",
+    });
+  });
+
   it("resumes one resource server's sign-in after reading another server's token", async () => {
     const challenges: { name: string; instanceId?: string }[] = [];
     const inlineAuth: AuthorizationDefinition = {
