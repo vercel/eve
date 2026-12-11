@@ -1914,6 +1914,9 @@ importers:
       '@clack/core':
         specifier: 1.6.0
         version: 1.6.0
+      '@electric-sql/pglite':
+        specifier: 0.5.16
+        version: 0.5.16
       '@eve/catalog':
         specifier: workspace:*
         version: link:../eve-catalog
@@ -1962,6 +1965,9 @@ importers:
       '@types/json-schema':
         specifier: 7.0.15
         version: 7.0.15
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
       '@types/react':
         specifier: 'catalog:'
         version: 19.3.0
@@ -2013,6 +2019,9 @@ importers:
       '@workflow/world-local':
         specifier: 5.6.6
         version: 5.6.6(@opentelemetry/api@1.9.1)
+      '@workflow/world-postgres':
+        specifier: 'catalog:'
+        version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
       '@workflow/world-vercel':
         specifier: 5.10.1
         version: 5.10.1(@opentelemetry/api@1.9.1)
@@ -2067,6 +2076,9 @@ importers:
       next:
         specifier: 'catalog:'
         version: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
       picocolors:
         specifier: 'catalog:'
         version: 1.1.1

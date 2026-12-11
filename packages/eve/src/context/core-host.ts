@@ -1,3 +1,4 @@
+import { eveGlobal } from "#shared/eve-global.js";
 import { readStampedPackageVersion } from "#shared/stamped-package-version.js";
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import type { LanguageModel, ModelMessage, ToolSet, UserContent } from "ai";
@@ -210,13 +211,16 @@ interface ScopedHostState {
   readonly resolved: ResolvedCoreHost;
 }
 
-const CORE_HOST_SCOPE = Symbol.for("eve.core-host");
+const CORE_HOST_REALM = import.meta.url.endsWith(".ts") ? ":src" : "";
+const CORE_HOST_SCOPE = Symbol.for(`eve.core-host${CORE_HOST_REALM}`);
 
-let activeHost: CoreHost = {};
-let resolvedHost: ResolvedCoreHost = {
-  ...DEFAULT_CORE_HOST,
-  attachments: UNREGISTERED_ATTACHMENTS,
-};
+const hostState = eveGlobal(`eve.core-host-state${CORE_HOST_REALM}`, () => ({
+  active: {} as CoreHost,
+  resolved: {
+    ...DEFAULT_CORE_HOST,
+    attachments: UNREGISTERED_ATTACHMENTS,
+  } as ResolvedCoreHost,
+}));
 
 export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
   return {
@@ -234,16 +238,16 @@ export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
 }
 
 export function registerCoreHost(patch: Partial<CoreHost>): void {
-  activeHost = {
-    ...activeHost,
+  hostState.active = {
+    ...hostState.active,
     ...patch,
     ...(patch.telemetry !== undefined && {
-      telemetry: { ...activeHost.telemetry, ...patch.telemetry },
+      telemetry: { ...hostState.active.telemetry, ...patch.telemetry },
     }),
   };
-  resolvedHost = {
-    ...resolveCoreHost(activeHost),
-    ...(activeHost.attachments === undefined && { attachments: UNREGISTERED_ATTACHMENTS }),
+  hostState.resolved = {
+    ...resolveCoreHost(hostState.active),
+    ...(hostState.active.attachments === undefined && { attachments: UNREGISTERED_ATTACHMENTS }),
   };
 }
 
@@ -258,11 +262,11 @@ export function withCoreHost<T>(host: HostPorts, run: () => T): T {
 }
 
 export function coreHost(): CoreHost {
-  return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.raw ?? activeHost;
+  return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.raw ?? hostState.active;
 }
 
 export function resolvedCoreHost(): ResolvedCoreHost {
-  return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.resolved ?? resolvedHost;
+  return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.resolved ?? hostState.resolved;
 }
 
 export function coreAttachments(): AttachmentStager {

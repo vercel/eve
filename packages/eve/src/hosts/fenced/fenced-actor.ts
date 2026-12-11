@@ -563,35 +563,9 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           for (const [publication, messages] of flushed)
             await observe(sessionId, publication, messages, context);
         }
-        const beforeReactJson = JSON.stringify(snapshot.serializedContext);
-        const afterReact = await snapshot.react(events.flat()).catch((error: unknown) => {
+        await snapshot.react(events.flat()).catch((error: unknown) => {
           log.warn("the harness event handlers failed", { error, sessionId });
-          return undefined;
         });
-        if (afterReact !== undefined && JSON.stringify(afterReact) !== beforeReactJson) {
-          const outcome = await casSessionRecord<"saved" | "stale">(
-            config.storage,
-            sessionId,
-            (latest) =>
-              latest !== undefined && latest.fence === fence
-                ? {
-                    kind: "write",
-                    record: { ...latest, serializedContext: afterReact, updatedAt: now() },
-                    result: "saved",
-                  }
-                : { kind: "done", result: "stale" },
-          ).catch((error: unknown) => {
-            log.warn("failed to persist harness event handler state", { error, fence, sessionId });
-            return "failed" as const;
-          });
-          if (outcome === "saved") record = { ...record, serializedContext: afterReact };
-          else if (outcome === "stale") {
-            log.warn("dropped harness event handler state update after lease fence advanced", {
-              fence,
-              sessionId,
-            });
-          }
-        }
       });
       return committing;
     };

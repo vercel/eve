@@ -13,6 +13,7 @@ import { withUsageInEffect } from "#harness/usage-sink.js";
 import { createLogger } from "#context/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isNonEmptyString } from "#shared/guards.js";
+import { eveGlobal } from "#shared/eve-global.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
 import { REACTIONS_STATE_KEY, type Continuation, type SessionEndRequest } from "./continuation.js";
 import { sessionFrameOf } from "./frame.js";
@@ -98,11 +99,14 @@ type Reader = Pick<ContextReader, "get">;
 
 export const DefinitionsStateKey = new ContextKey<DefinitionsState>(REACTIONS_STATE_KEY);
 const EMPTY_STATE: DefinitionsState = { latest: {}, slots: {} };
-const liveSessions = new Map<
-  string,
-  Map<string, { readonly digest: string; readonly live: unknown }>
->();
-const stepSlotMemo = new WeakMap<StepWhere, Map<string, Promise<Kept | undefined>>>();
+const liveSessions = eveGlobal(
+  "eve.cached-slot.live-sessions",
+  () => new Map<string, Map<string, { readonly digest: string; readonly live: unknown }>>(),
+);
+const stepSlotMemo = eveGlobal(
+  "eve.cached-slot.step-slot-memo",
+  () => new WeakMap<StepWhere, Map<string, Promise<Kept | undefined>>>(),
+);
 
 export const readDefinitionsState = (ctx: Reader): DefinitionsState =>
   ctx.get(DefinitionsStateKey) ?? EMPTY_STATE;
