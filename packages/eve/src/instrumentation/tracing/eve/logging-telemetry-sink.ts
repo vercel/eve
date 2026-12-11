@@ -17,6 +17,22 @@ function isFormattedError(
   return isObject(value) && typeof value.errorId === "string" && typeof value.message === "string";
 }
 
+function formatSpanEventFieldValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value === "symbol") return value.toString();
+  if (typeof value === "function") return `[Function ${value.name || "anonymous"}]`;
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized !== undefined) return serialized;
+  } catch {}
+  try {
+    return String(value);
+  } catch {
+    return "[unserializable]";
+  }
+}
+
 function boundSpanEventFields(
   fields: Readonly<Record<string, unknown>>,
 ): Record<string, string | number | boolean> {
@@ -25,13 +41,16 @@ function boundSpanEventFields(
   let count = 0;
   for (const [key, value] of Object.entries(rendered)) {
     if (count >= MAX_SPAN_EVENT_FIELDS) break;
-    if (value === null) continue;
+    if (value === null || value === undefined) continue;
     if (typeof value === "string") {
       out[key] = truncateTelemetryText(value, MAX_SPAN_EVENT_FIELD_CHARS);
     } else if (typeof value === "number" || typeof value === "boolean") {
       out[key] = value;
     } else {
-      out[key] = truncateTelemetryText(JSON.stringify(value), MAX_SPAN_EVENT_FIELD_CHARS);
+      out[key] = truncateTelemetryText(
+        formatSpanEventFieldValue(value),
+        MAX_SPAN_EVENT_FIELD_CHARS,
+      );
     }
     count += 1;
   }

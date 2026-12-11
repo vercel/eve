@@ -370,6 +370,7 @@ export async function dispatchSlackEvent(input: {
         ? input.envelope.team_id
         : undefined;
   const waitUntilTasks: Promise<unknown>[] = [];
+  const targetSendCounts = new Map<string, number>();
   const sourceFor = (target: SlackSessionTarget) => input.from(slackSessionToken(target));
   const ctx: SlackInboundEventContext = {
     cancel: ({ target, turnId }) => sourceFor(target).cancel({ turnId }),
@@ -396,10 +397,14 @@ export async function dispatchSlackEvent(input: {
         teamId,
       };
       const sendOptions = toSessionSendOptions(options);
-      const idempotencyKey =
-        sendOptions.idempotencyKey !== undefined
-          ? sendOptions.idempotencyKey
-          : input.envelope.event_id || undefined;
+      let idempotencyKey = sendOptions.idempotencyKey;
+      if (idempotencyKey === undefined && input.envelope.event_id) {
+        const targetKey = `${options.target.channelId}:${options.target.threadTs ?? ""}`;
+        const sendIndex = targetSendCounts.get(targetKey) ?? 0;
+        targetSendCounts.set(targetKey, sendIndex + 1);
+        idempotencyKey =
+          sendIndex === 0 ? input.envelope.event_id : `${input.envelope.event_id}:${sendIndex}`;
+      }
       return await receiveOnSlack(
         {
           ...sendOptions,

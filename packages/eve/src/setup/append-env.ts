@@ -1,4 +1,4 @@
-import { chmod, lstat, readFile, realpath } from "node:fs/promises";
+import { lstat, readFile, realpath } from "node:fs/promises";
 import { parseEnv } from "node:util";
 
 import { atomicWriteFile } from "#shared/atomic-write-file.js";
@@ -149,10 +149,7 @@ export async function appendEnv(
   }
 
   const { targetPath, mode } = await resolveAtomicEnvTarget(envPath);
-  await atomicWriteFile(targetPath, content);
-  if (mode !== undefined && process.platform !== "win32") {
-    await chmod(targetPath, mode);
-  }
+  await atomicWriteFile(targetPath, content, { mode: mode ?? 0o600 });
 
   return { written, skipped };
 }

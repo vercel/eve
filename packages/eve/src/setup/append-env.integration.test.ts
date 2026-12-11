@@ -50,4 +50,17 @@ describe("appendEnv", () => {
     expect((await lstat(linkPath)).isSymbolicLink()).toBe(true);
     expect(await readFile(targetPath, "utf8")).toBe("BASE=1\nTOKEN=secret\n");
   });
+
+  it("creates new env files with owner-only permissions on POSIX", async () => {
+    const root = await makeRoot();
+    const envPath = join(root, ".env.local");
+
+    const result = await appendEnv(envPath, { SECRET_TOKEN: "top-secret" });
+
+    expect(result).toEqual({ written: ["SECRET_TOKEN"], skipped: [] });
+    expect(await readFile(envPath, "utf8")).toBe("SECRET_TOKEN=top-secret\n");
+    if (process.platform !== "win32") {
+      expect((await stat(envPath)).mode & 0o777).toBe(0o600);
+    }
+  });
 });

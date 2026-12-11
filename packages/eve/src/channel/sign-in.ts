@@ -71,7 +71,11 @@ export interface SignInSurface {
   postChallenge(signIn: SignIn): Promise<string | undefined>;
   deliverPrivately?(signIn: SignIn): Promise<boolean>;
   post(text: string): Promise<string | undefined>;
-  postStatus?(signIn: SignIn, delivered: boolean): Promise<string | undefined>;
+  postStatus?(
+    signIn: SignIn,
+    delivered: boolean,
+    alreadyPosted?: boolean,
+  ): Promise<string | undefined>;
   edit?(messageId: string, text: string): Promise<void>;
   typing?(status: string): Promise<void>;
   readonly posted: {
@@ -87,7 +91,9 @@ export interface SignInSurface {
 export async function showSignInPrompt(signIn: SignIn, surface: SignInSurface): Promise<void> {
   if (signIn.waitsOn !== undefined) return;
   if (signIn.responseId !== undefined && surface.includeResponders !== true) return;
-  if (signIn.responseId === undefined && surface.posted.get(signIn.name) !== undefined) return;
+  const alreadyPosted =
+    signIn.responseId === undefined && surface.posted.get(signIn.name) !== undefined;
+  if (alreadyPosted && surface.includeResponders !== true) return;
   let posted: string | undefined;
   if (surface.private) {
     posted = await surface.postChallenge(signIn);
@@ -95,14 +101,16 @@ export async function showSignInPrompt(signIn: SignIn, surface: SignInSurface): 
     const delivered = (await surface.deliverPrivately?.(signIn)) === true;
     posted =
       surface.postStatus === undefined
-        ? await surface.post(
-            delivered
-              ? `Authorization required for ${signIn.displayName}. I sent you the sign-in details privately.`
-              : `Authorization required for ${signIn.displayName}. Continue in a direct message with this agent.`,
-          )
-        : await surface.postStatus(signIn, delivered);
+        ? alreadyPosted
+          ? undefined
+          : await surface.post(
+              delivered
+                ? `Authorization required for ${signIn.displayName}. I sent you the sign-in details privately.`
+                : `Authorization required for ${signIn.displayName}. Continue in a direct message with this agent.`,
+            )
+        : await surface.postStatus(signIn, delivered, alreadyPosted);
   }
-  if (signIn.responseId === undefined) {
+  if (signIn.responseId === undefined && !alreadyPosted) {
     const record = posted ?? (surface.postUnrecordedEnding === false ? undefined : "");
     if (record !== undefined) surface.posted.set(signIn.name, record);
   }

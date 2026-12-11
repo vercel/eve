@@ -116,5 +116,8 @@
     "packages/eve/src/tools/provided/sleep.ts": 1,
     "packages/eve/src/tools/provided/workflow.ts": 1
   },
-  "rule93_unexportedPublicFiles": []
+  "rule93_unexportedPublicFiles": [
+    "packages/eve/src/public/channels/slack/defaults.ts",
+    "packages/eve/src/public/channels/slack/renderers.ts"
+  ]
 }

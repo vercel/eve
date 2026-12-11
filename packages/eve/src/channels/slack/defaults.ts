@@ -297,11 +297,11 @@ function slackSignInSurface(channel: SlackEventContext): SignInSurface {
       };
       return true;
     },
-    async postStatus(event, delivered) {
+    async postStatus(event, delivered, alreadyPosted = false) {
       if (delivered) return undefined;
       const recipientUserId = slackUserIdForPrincipal(channel.state, event.principalId) ?? null;
       let publicTs: string | undefined;
-      if (event.responseId === undefined) {
+      if (event.responseId === undefined && !alreadyPosted) {
         try {
           const sent = await channel.thread.post(
             buildAuthRequiredPublicText({ displayName: event.displayName, recipientUserId }),

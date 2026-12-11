@@ -60,4 +60,31 @@ describe("eveLoggingTelemetrySink", () => {
     expect(typeof attrs["nested"]).toBe("string");
     expect((attrs["nested"] as string).length).toBeLessThanOrEqual(1024);
   });
+
+  it("never throws when logging circular objects, bigints, symbols, or functions on an active span", () => {
+    const span = provider.getTracer("logging-sink-test").startSpan("unserializable-span");
+    const circular: Record<string, unknown> = { ok: true };
+    circular["self"] = circular;
+
+    expect(() =>
+      apiContext.with(apiTrace.setSpan(apiContext.active(), span), () => {
+        eveLoggingTelemetrySink.recordErrorOnActiveSpan("unserializable fields", {
+          bigintValue: 123n,
+          circular,
+          fn: function sampleHandler() {},
+          sym: Symbol("marker"),
+        });
+      }),
+    ).not.toThrow();
+    span.end();
+
+    const [finished] = exporter.getFinishedSpans();
+    const [event] = finished?.events ?? [];
+    expect(event).toBeDefined();
+    const attrs = event!.attributes ?? {};
+    expect(attrs["bigintValue"]).toBe("123");
+    expect(attrs["sym"]).toBe("Symbol(marker)");
+    expect(attrs["fn"]).toBe("[Function sampleHandler]");
+    expect(typeof attrs["circular"]).toBe("string");
+  });
 });

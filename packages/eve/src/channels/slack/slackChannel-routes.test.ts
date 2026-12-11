@@ -2032,4 +2032,43 @@ describe("slackChannel Slackbot system notices", () => {
     expect(response.status).toBe(413);
     expect(send).not.toHaveBeenCalled();
   });
+
+  it("assigns distinct deterministic idempotency keys when onEvent sends multiple times to one target", async () => {
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onEvent: async (ctx) => {
+        const target = { channelId: "C01", threadTs: "1700000000.000700" };
+        await ctx.send("first", { auth: null, target });
+        await ctx.send("second", { auth: null, target });
+      },
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const body = JSON.stringify({
+      authorizations: [{ user_id: "UBOT" }],
+      event: {
+        channel: "C01",
+        item: { channel: "C01", ts: "1700000000.000700", type: "message" },
+        reaction: "eyes",
+        type: "reaction_added",
+        user: "U01",
+      },
+      event_id: "EvMultiSend",
+      team_id: "T01",
+      type: "event_callback",
+    });
+
+    const response = await firePost(channel, signed(body), send);
+    expect(response.status).toBe(200);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenNthCalledWith(
+      1,
+      "C01:1700000000.000700",
+      expect.objectContaining({ idempotencyKey: "EvMultiSend" }),
+    );
+    expect(send).toHaveBeenNthCalledWith(
+      2,
+      "C01:1700000000.000700",
+      expect.objectContaining({ idempotencyKey: "EvMultiSend:1" }),
+    );
+  });
 });

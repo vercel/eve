@@ -20,12 +20,15 @@ export type RemoteAgentStreamHeadersResolver = (input: {
   readonly url: string;
 }) => Promise<Record<string, string>>;
 
-const agentInfoRouteResponseKey = Symbol("eve.route.agentInfoRouteResponse");
-const homeRouteMetadataKey = Symbol("eve.route.homeRouteMetadata");
-const routeChannelNameKey = Symbol("eve.route.channelName");
-const remoteAgentStreamHeadersResolverKey = Symbol("eve.route.remoteAgentStreamHeadersResolver");
-const routeSessionCreatorKey = Symbol("eve.route.sessionCreator");
-const skillFileSourceKey = Symbol("eve.route.skillFileSource");
+const agentInfoRouteResponseKey = Symbol.for("eve.route.agentInfoRouteResponse");
+const homeRouteMetadataKey = Symbol.for("eve.route.homeRouteMetadata");
+const routeChannelNameKey = Symbol.for("eve.route.channelName");
+const remoteAgentStreamHeadersResolverKey = Symbol.for(
+  "eve.route.remoteAgentStreamHeadersResolver",
+);
+const routeSessionCreatorKey = Symbol.for("eve.route.sessionCreator");
+const skillFileSourceKey = Symbol.for("eve.route.skillFileSource");
+const LEGACY_ROUTE_SESSION_CREATOR_KEY = "__eveRouteSessionCreator";
 
 type InternalRouteArgs = RouteHandlerArgs & {
   [agentInfoRouteResponseKey]?: AgentInfoRouteResponse;
@@ -93,7 +96,10 @@ export function attachRouteSessionCreator<TArgs extends RouteHandlerArgs>(
 }
 
 export function readRouteSessionCreator(args: RouteHandlerArgs): RouteSessionCreator | undefined {
-  return (args as InternalRouteArgs)[routeSessionCreatorKey];
+  const creator = (args as InternalRouteArgs)[routeSessionCreatorKey];
+  if (creator !== undefined) return creator;
+  const legacy = Reflect.get(args, LEGACY_ROUTE_SESSION_CREATOR_KEY);
+  return typeof legacy === "function" ? (legacy as RouteSessionCreator) : undefined;
 }
 
 export function attachRemoteAgentStreamHeadersResolver<TArgs extends RouteHandlerArgs>(
