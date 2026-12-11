@@ -12,12 +12,6 @@ import type {
   SessionStateValues,
   WithSessionStateDelta,
 } from "#execution/session/state-delta.js";
-import {
-  packSerializedContext,
-  packSessionState,
-  unpackSerializedContext,
-  unpackSessionState,
-} from "#execution/session/compact-state-leaves.js";
 import { freeze, isDraftable, produce } from "#compiled/immer/index.js";
 import {
   applyValueDelta,
@@ -83,30 +77,10 @@ export async function withSessionStateDelta(
   input: StepValues,
   work: (step: Entered<StepValues>) => Promise<Partial<SessionStateValues>>,
 ): Promise<SessionStateTransition> {
-  const rawBase = Object.fromEntries(
+  const base = Object.fromEntries(
     SESSION_VALUE_KEYS.map((key) => [key, snapshotMutableParts(input[key])]),
   );
-  const unpackedContext =
-    input.serializedContext === undefined
-      ? undefined
-      : unpackSerializedContext(input.serializedContext);
-  const unpackedState =
-    input.sessionState === undefined ? undefined : unpackSessionState(input.sessionState);
-  const unpackedInput: StepValues =
-    unpackedContext === input.serializedContext && unpackedState === input.sessionState
-      ? input
-      : {
-          ...input,
-          ...(unpackedContext !== undefined && { serializedContext: unpackedContext }),
-          ...(unpackedState !== undefined && { sessionState: unpackedState }),
-        };
-  const base = {
-    serializedContext:
-      unpackedContext === input.serializedContext ? rawBase.serializedContext : unpackedContext,
-    sessionState: unpackedState === input.sessionState ? rawBase.sessionState : unpackedState,
-    history: rawBase.history,
-  };
-  const step = enterSessionStep(unpackedInput);
+  const step = enterSessionStep(input);
   const { sessionWritable } = step;
   if (sessionWritable !== undefined && base.sessionState !== undefined) {
     const checkpoint = base.sessionState as DurableSessionState;
@@ -133,22 +107,9 @@ export async function withSessionStateDelta(
   for (const key of SESSION_VALUE_KEYS) {
     const delta = next[key] === undefined ? undefined : diffValue(base[key], next[key]);
     if (delta === undefined) continue;
-    if (!byReference) {
-      stateDelta[key] = delta;
-      continue;
-    }
-    const packedNext =
-      key === "serializedContext"
-        ? packSerializedContext(next.serializedContext!)
-        : key === "sessionState"
-          ? packSessionState(next.sessionState!)
-          : next.history;
-    const packedDelta =
-      packedNext === next[key] && rawBase[key] === base[key]
-        ? delta
-        : diffValue(rawBase[key], packedNext);
-    if (packedDelta === undefined) continue;
-    stateDelta[key] = { kind: "value", value: nextVersion(input[key], packedDelta) };
+    stateDelta[key] = byReference
+      ? { kind: "value", value: nextVersion(input[key], delta) }
+      : delta;
   }
   return { ...result, stateDelta };
 }
