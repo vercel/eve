@@ -105,6 +105,14 @@ describe("truncateOutputWithMetadata", () => {
     { text: "abc", budget: 0, output: "", truncated: true, originalBytes: 3, keptBytes: 0 },
     { text: "abc", budget: 2, output: "ab", truncated: true, originalBytes: 3, keptBytes: 2 },
     { text: "éa", budget: 1, output: "", truncated: true, originalBytes: 3, keptBytes: 0 },
+    {
+      text: "\uFEFFx",
+      budget: 3,
+      output: "\uFEFF",
+      truncated: true,
+      originalBytes: 4,
+      keptBytes: 3,
+    },
     { text: "Aé界😀Z", budget: 2, output: "A", truncated: true, originalBytes: 11, keptBytes: 1 },
     { text: "Aé界😀Z", budget: 5, output: "Aé", truncated: true, originalBytes: 11, keptBytes: 3 },
     {
