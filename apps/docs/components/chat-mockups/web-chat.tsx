@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { Attachment, DeviceFrame, StatusBar, ThreadFrame } from "./shared";
 import type { ChatLine, ChatMockupProps } from "./types";
 
@@ -61,16 +61,20 @@ const Lines = ({ business, lines }: { business: string; lines: ChatLine[] }) =>
     }
     const sent = line.from === "customer";
     if ("attachment" in line) {
+      const style: CSSProperties = {
+        alignSelf: sent ? "flex-end" : "flex-start",
+        borderRadius: 12,
+      };
+      if (line.attachment === "photo") {
+        style.width = 120;
+        style.height = 150;
+      }
       return (
         <Attachment
           background={sent ? WEB.sent : WEB.received}
           key={index}
           kind={line.attachment}
-          style={{
-            alignSelf: sent ? "flex-end" : "flex-start",
-            borderRadius: 12,
-            ...(line.attachment === "photo" ? { width: 120, height: 150 } : {}),
-          }}
+          style={style}
         />
       );
     }
