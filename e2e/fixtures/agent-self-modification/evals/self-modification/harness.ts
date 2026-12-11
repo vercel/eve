@@ -28,9 +28,11 @@ const CLEANUP_TIMEOUT_MS = 30_000;
 const REBUILD_TIMEOUT_MS = 30_000;
 const REBUILD_POLL_INTERVAL_MS = 100;
 const LOCK_DIRECTORY = ".eve-self-modification-eval.lock";
+const OWNER_FILE = "owner.json";
+const RECLAIM_LOCK_FILE = "reclaim.lock";
 const BACKUP_DIRECTORY_PREFIX = "eve-selfmod-eval-";
 const PROJECT_FILES_BACKUP_DIR = "project-files";
-const PROJECT_FILES_MANIFEST = "manifest.json";
+const BACKUP_COMPLETE_MARKER = "complete";
 // Each eval entry bundles its relative imports separately. Share the lock across those copies.
 const shared = globalThis as typeof globalThis & {
   __eveSelfModificationEvalIsolation?: { previousCleanup: Promise<void>; failure?: unknown };
@@ -42,6 +44,37 @@ const isolation = (shared.__eveSelfModificationEvalIsolation ??= {
 /** Waits for any in-flight self-modification cleanup to finish before process teardown. */
 export async function waitForSelfModificationCleanup(): Promise<void> {
   await isolation.previousCleanup;
+}
+
+/** Recovers a stale dead-PID checkout lock directly on disk before the dev server boots. */
+export async function recoverStaleCheckoutLock(root: string = process.cwd()): Promise<void> {
+  const lockDirectory = join(root, LOCK_DIRECTORY);
+  const owner = createCheckoutLockOwner();
+  const claimed = await claimStaleCheckoutLock(lockDirectory, owner);
+  if (claimed === undefined) return;
+  let retainLock = claimed.backup.kind === "complete";
+  try {
+    await finishClaimedBackupRecovery(root, lockDirectory, owner, claimed.backup, undefined, () => {
+      retainLock = false;
+    });
+  } finally {
+    if (!retainLock) await rm(lockDirectory, { recursive: true, force: true });
+  }
+}
+
+/** Restores any backup retained by this process after the dev server has closed. */
+export async function cleanupRetainedCheckoutLock(root: string = process.cwd()): Promise<void> {
+  const lockDirectory = join(root, LOCK_DIRECTORY);
+  const owner = await readCheckoutLockOwner(lockDirectory);
+  if (owner?.pid !== process.pid) return;
+  const backup = await inspectBackupRoot(owner.backupRoot);
+  if (backup.kind === "invalid") return;
+  if (backup.kind === "complete") {
+    await restoreAndRebuild(join(root, "agent"), backup.path);
+  } else if (backup.kind === "incomplete") {
+    await rm(backup.path, { recursive: true, force: true });
+  }
+  await rm(lockDirectory, { recursive: true, force: true });
 }
 
 export interface SelfModificationRun {
@@ -111,7 +144,6 @@ export class SelfModificationHarness {
   readonly #t: EveEvalContext;
   readonly #sourceRoot: string;
   readonly #backupRoot: string;
-  readonly #projectFiles: ReadonlyMap<string, Buffer | undefined>;
   readonly #turns = new Set<EveEvalLiveTurn>();
   #sourceRestored = false;
 
@@ -119,16 +151,10 @@ export class SelfModificationHarness {
     return this.#sourceRestored;
   }
 
-  private constructor(
-    t: EveEvalContext,
-    sourceRoot: string,
-    backupRoot: string,
-    projectFiles: ReadonlyMap<string, Buffer | undefined>,
-  ) {
+  private constructor(t: EveEvalContext, sourceRoot: string, backupRoot: string) {
     this.#t = t;
     this.#sourceRoot = sourceRoot;
     this.#backupRoot = backupRoot;
-    this.#projectFiles = projectFiles;
   }
 
   static async create(
@@ -147,21 +173,11 @@ export class SelfModificationHarness {
     const sourceRoot = options.sourceRoot ?? join(process.cwd(), "agent");
     const backupRoot = await mkdtemp(join(tmpdir(), BACKUP_DIRECTORY_PREFIX));
     try {
-      await options.onBackupCreated?.(backupRoot);
       await cp(sourceRoot, join(backupRoot, "agent"), { recursive: true, verbatimSymlinks: true });
-      const projectRoot = dirname(sourceRoot);
-      const projectFiles = new Map<string, Buffer | undefined>();
-      for (const path of projectFilePaths(projectRoot)) {
-        projectFiles.set(
-          path,
-          await readFile(path).catch((error: NodeJS.ErrnoException) => {
-            if (error.code === "ENOENT") return undefined;
-            throw error;
-          }),
-        );
-      }
-      await writeProjectFilesBackup(backupRoot, projectFiles);
-      return new SelfModificationHarness(t, sourceRoot, backupRoot, projectFiles);
+      await backupProjectFiles(backupRoot, dirname(sourceRoot));
+      await writeFile(join(backupRoot, BACKUP_COMPLETE_MARKER), "ok\n");
+      await options.onBackupCreated?.(backupRoot);
+      return new SelfModificationHarness(t, sourceRoot, backupRoot);
     } catch (error) {
       await rm(backupRoot, { recursive: true, force: true });
       throw error;
@@ -218,7 +234,11 @@ export class SelfModificationHarness {
   }
 
   async apply(): Promise<void> {
-    const response = await this.#post("rebuild?force=1", this.#t.abortSignal);
+    const response = await postRuntimeArtifacts(
+      this.#t.target,
+      "rebuild?force=1",
+      this.#t.abortSignal,
+    );
     const body = (await response.json()) as { revision?: unknown };
     if (typeof body.revision !== "string" || body.revision.length === 0) {
       throw new Error("Self-modification rebuild did not return a runtime revision.");
@@ -322,22 +342,13 @@ export class SelfModificationHarness {
       );
     }
 
-    const lease = randomUUID();
-    await this.#post(`suspend?lease=${lease}`, signal);
-    let resumeError: unknown;
-    try {
-      await restoreBackupFiles(this.#sourceRoot, this.#backupRoot, this.#projectFiles);
-      this.#sourceRestored = true;
-    } finally {
-      try {
-        await this.#post(`resume?lease=${lease}`, signal);
-      } catch (error) {
-        resumeError = error;
-      }
-    }
-    await rm(this.#backupRoot, { recursive: true, force: true });
-    if (resumeError !== undefined) throw resumeError;
-    await this.#post("rebuild?force=1", signal);
+    await restoreAndRebuild(this.#sourceRoot, this.#backupRoot, {
+      onRestored: () => {
+        this.#sourceRestored = true;
+      },
+      signal,
+      target: this.#t.target,
+    });
   }
 
   async #readChild(sessionId: string, message?: string): Promise<EveEvalTurn> {
@@ -381,10 +392,6 @@ export class SelfModificationHarness {
     }
     return join(this.#sourceRoot, sourcePath);
   }
-
-  async #post(operation: string, signal: AbortSignal): Promise<Response> {
-    return postRuntimeArtifacts(this.#t.target, operation, signal);
-  }
 }
 
 async function postRuntimeArtifacts(
@@ -400,96 +407,88 @@ async function postRuntimeArtifacts(
   return response;
 }
 
-function projectFilePaths(projectRoot: string): readonly string[] {
+function projectFileBackups(
+  projectRoot: string,
+): readonly { readonly name: string; readonly path: string }[] {
   return [
-    join(projectRoot, ".env.local"),
-    join(projectRoot, ".env.example"),
-    join(projectRoot, "package.json"),
-    resolve(projectRoot, "../../../pnpm-lock.yaml"),
+    { name: ".env.local", path: join(projectRoot, ".env.local") },
+    { name: ".env.example", path: join(projectRoot, ".env.example") },
+    { name: "package.json", path: join(projectRoot, "package.json") },
+    { name: "pnpm-lock.yaml", path: resolve(projectRoot, "../../../pnpm-lock.yaml") },
   ];
 }
 
-interface ProjectFileBackupEntry {
-  readonly path: string;
-  readonly backupName: string | null;
-}
-
-async function writeProjectFilesBackup(
-  backupRoot: string,
-  projectFiles: ReadonlyMap<string, Buffer | undefined>,
-): Promise<void> {
+async function backupProjectFiles(backupRoot: string, projectRoot: string): Promise<void> {
   const directory = join(backupRoot, PROJECT_FILES_BACKUP_DIR);
   await mkdir(directory, { recursive: true });
-  const manifest: ProjectFileBackupEntry[] = [];
-  let index = 0;
-  for (const [path, content] of projectFiles) {
-    if (content === undefined) {
-      manifest.push({ path, backupName: null });
-    } else {
-      const backupName = `file-${index++}`;
-      await writeFile(join(directory, backupName), content);
-      manifest.push({ path, backupName });
-    }
+  for (const { name, path } of projectFileBackups(projectRoot)) {
+    const content = await readFile(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (content !== undefined) await writeFile(join(directory, name), content);
   }
-  await writeFile(
-    join(directory, PROJECT_FILES_MANIFEST),
-    `${JSON.stringify(manifest, null, 2)}\n`,
-  );
 }
 
-async function readProjectFilesBackup(
-  backupRoot: string,
-  projectRoot: string,
-): Promise<ReadonlyMap<string, Buffer | undefined>> {
-  const allowedPaths = new Set(projectFilePaths(projectRoot).map((path) => resolve(path)));
-  const directory = join(backupRoot, PROJECT_FILES_BACKUP_DIR);
-  let raw: string;
-  try {
-    raw = await readFile(join(directory, PROJECT_FILES_MANIFEST), "utf8");
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return new Map();
-    }
-    throw error;
-  }
-  const parsed: unknown = JSON.parse(raw);
-  if (!Array.isArray(parsed)) return new Map();
-  const projectFiles = new Map<string, Buffer | undefined>();
-  for (const entry of parsed) {
-    if (typeof entry !== "object" || entry === null) continue;
-    const path =
-      "path" in entry && typeof entry.path === "string" ? resolve(entry.path) : undefined;
-    const backupName =
-      "backupName" in entry && (typeof entry.backupName === "string" || entry.backupName === null)
-        ? entry.backupName
-        : undefined;
-    if (path === undefined || backupName === undefined || !allowedPaths.has(path)) continue;
-    if (backupName === null) {
-      projectFiles.set(path, undefined);
-      continue;
-    }
-    if (backupName.includes("/") || backupName.includes("\\") || backupName.includes("..")) {
-      continue;
-    }
-    projectFiles.set(path, await readFile(join(directory, backupName)));
-  }
-  return projectFiles;
-}
-
-async function restoreBackupFiles(
-  sourceRoot: string,
-  backupRoot: string,
-  projectFiles: ReadonlyMap<string, Buffer | undefined>,
-): Promise<void> {
+async function restoreBackupFiles(sourceRoot: string, backupRoot: string): Promise<void> {
   await rm(sourceRoot, { recursive: true, force: true });
   await cp(join(backupRoot, "agent"), sourceRoot, {
     recursive: true,
     verbatimSymlinks: true,
   });
-  for (const [path, content] of projectFiles) {
+  const directory = join(backupRoot, PROJECT_FILES_BACKUP_DIR);
+  for (const { name, path } of projectFileBackups(dirname(sourceRoot))) {
+    const content = await readFile(join(directory, name)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
     if (content === undefined) await rm(path, { force: true });
     else await writeFile(path, content);
   }
+}
+
+async function removeBackupRoot(backupRoot: string): Promise<void> {
+  await rm(join(backupRoot, BACKUP_COMPLETE_MARKER), { force: true });
+  await rm(backupRoot, { recursive: true, force: true });
+}
+
+async function restoreAndRebuild(
+  sourceRoot: string,
+  backupRoot: string,
+  options: {
+    readonly onRestored?: () => void;
+    readonly signal?: AbortSignal;
+    readonly target?: Pick<EveEvalTargetHandle, "fetch">;
+  } = {},
+): Promise<void> {
+  const { onRestored, target } = options;
+  if (target === undefined) {
+    await restoreBackupFiles(sourceRoot, backupRoot);
+    onRestored?.();
+    await removeBackupRoot(backupRoot);
+    return;
+  }
+  const signal = options.signal ?? AbortSignal.timeout(CLEANUP_TIMEOUT_MS);
+  const lease = randomUUID();
+  await postRuntimeArtifacts(target, `suspend?lease=${lease}`, signal);
+  let resumeError: unknown;
+  try {
+    await restoreBackupFiles(sourceRoot, backupRoot);
+    onRestored?.();
+  } finally {
+    try {
+      await postRuntimeArtifacts(target, `resume?lease=${lease}`, signal);
+    } catch (error) {
+      resumeError = error;
+    }
+  }
+  await removeBackupRoot(backupRoot);
+  if (resumeError !== undefined) throw resumeError;
+  await postRuntimeArtifacts(target, "rebuild?force=1", signal);
+}
+
+function isErrno(error: unknown, code: string): boolean {
+  return error instanceof Error && "code" in error && error.code === code;
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -497,7 +496,7 @@ function isProcessAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return !(error instanceof Error && "code" in error && error.code === "ESRCH");
+    return !isErrno(error, "ESRCH");
   }
 }
 
@@ -509,25 +508,62 @@ function isSafeBackupRoot(backupRoot: string): boolean {
   );
 }
 
-interface CheckoutLockOwner {
+interface CheckoutLockOwnerRecord {
+  readonly pid: number;
+  readonly startedAt: string;
+  readonly backupRoot?: string;
+}
+
+interface ParsedCheckoutLockOwner {
   readonly pid?: unknown;
+  readonly startedAt?: unknown;
   readonly backupRoot?: unknown;
+}
+
+function createCheckoutLockOwner(): { readonly pid: number; readonly startedAt: string } {
+  return { pid: process.pid, startedAt: new Date().toISOString() };
+}
+
+function isDeadLockOwner(
+  owner: ParsedCheckoutLockOwner | undefined,
+): owner is ParsedCheckoutLockOwner & { readonly pid: number } {
+  return (
+    owner !== undefined &&
+    typeof owner.pid === "number" &&
+    Number.isInteger(owner.pid) &&
+    owner.pid > 0 &&
+    !isProcessAlive(owner.pid)
+  );
 }
 
 async function readCheckoutLockOwner(
   lockDirectory: string,
-): Promise<CheckoutLockOwner | undefined> {
+): Promise<ParsedCheckoutLockOwner | undefined> {
   try {
-    const parsed: unknown = JSON.parse(await readFile(join(lockDirectory, "owner.json"), "utf8"));
+    const parsed: unknown = JSON.parse(await readFile(join(lockDirectory, OWNER_FILE), "utf8"));
     return typeof parsed === "object" && parsed !== null
-      ? (parsed as CheckoutLockOwner)
+      ? (parsed as ParsedCheckoutLockOwner)
       : undefined;
   } catch {
     return undefined;
   }
 }
 
-async function directoryExists(path: string): Promise<boolean> {
+async function writeCheckoutLockOwner(
+  lockDirectory: string,
+  owner: CheckoutLockOwnerRecord,
+): Promise<void> {
+  const tempPath = join(lockDirectory, `${OWNER_FILE}.${process.pid}.${randomUUID()}.tmp`);
+  await writeFile(tempPath, `${JSON.stringify(owner, null, 2)}\n`);
+  try {
+    await rename(tempPath, join(lockDirectory, OWNER_FILE));
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function isRealDirectory(path: string): Promise<boolean> {
   try {
     return (await lstat(path)).isDirectory();
   } catch {
@@ -535,75 +571,129 @@ async function directoryExists(path: string): Promise<boolean> {
   }
 }
 
-async function tryRecoverStaleCheckoutLock(
-  root: string,
-  lockDirectory: string,
-  target: Pick<EveEvalTargetHandle, "fetch">,
-): Promise<boolean> {
-  const owner = await readCheckoutLockOwner(lockDirectory);
-  if (
-    owner === undefined ||
-    typeof owner.pid !== "number" ||
-    !Number.isInteger(owner.pid) ||
-    owner.pid <= 0 ||
-    isProcessAlive(owner.pid)
-  ) {
+async function isRegularFile(path: string): Promise<boolean> {
+  try {
+    return (await lstat(path)).isFile();
+  } catch {
     return false;
   }
+}
 
-  const reclaimingDirectory = join(
-    root,
-    `${LOCK_DIRECTORY}.reclaiming-${process.pid}-${randomUUID()}`,
-  );
+type BackupInspection =
+  | { readonly kind: "none" }
+  | { readonly kind: "invalid" }
+  | { readonly kind: "missing" }
+  | { readonly kind: "incomplete"; readonly path: string }
+  | { readonly kind: "complete"; readonly path: string };
+
+async function inspectBackupRoot(backupRoot: unknown): Promise<BackupInspection> {
+  if (backupRoot === undefined) return { kind: "none" };
+  if (typeof backupRoot !== "string" || !isSafeBackupRoot(backupRoot)) {
+    return { kind: "invalid" };
+  }
+  const resolved = resolve(backupRoot);
+  let stats: Awaited<ReturnType<typeof lstat>>;
   try {
-    await rename(lockDirectory, reclaimingDirectory);
+    stats = await lstat(resolved);
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return true;
-    }
+    if (isErrno(error, "ENOENT")) return { kind: "missing" };
     throw error;
   }
+  if (!stats.isDirectory()) return { kind: "invalid" };
+  const complete =
+    (await isRegularFile(join(resolved, BACKUP_COMPLETE_MARKER))) &&
+    (await isRealDirectory(join(resolved, "agent"))) &&
+    (await isRealDirectory(join(resolved, PROJECT_FILES_BACKUP_DIR)));
+  return complete ? { kind: "complete", path: resolved } : { kind: "incomplete", path: resolved };
+}
 
-  let recovered = false;
-  try {
-    const backupRoot =
-      typeof owner.backupRoot === "string" && isSafeBackupRoot(owner.backupRoot)
-        ? resolve(owner.backupRoot)
-        : undefined;
-    if (backupRoot !== undefined) {
-      if (await directoryExists(join(backupRoot, "agent"))) {
-        const sourceRoot = join(root, "agent");
-        const projectFiles = await readProjectFilesBackup(backupRoot, root);
-        const signal = AbortSignal.timeout(CLEANUP_TIMEOUT_MS);
-        const lease = randomUUID();
-        await postRuntimeArtifacts(target, `suspend?lease=${lease}`, signal);
-        let resumeError: unknown;
-        try {
-          await restoreBackupFiles(sourceRoot, backupRoot, projectFiles);
-        } finally {
-          try {
-            await postRuntimeArtifacts(target, `resume?lease=${lease}`, signal);
-          } catch (error) {
-            resumeError = error;
-          }
-        }
-        await rm(backupRoot, { recursive: true, force: true });
-        recovered = true;
-        if (resumeError !== undefined) throw resumeError;
-        await postRuntimeArtifacts(target, "rebuild?force=1", signal);
-        return true;
+async function acquireReclaimLock(reclaimLockPath: string, pid: number): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await writeFile(reclaimLockPath, `${pid}\n`, { flag: "wx" });
+      return true;
+    } catch (error) {
+      if (isErrno(error, "ENOENT")) return false;
+      if (!isErrno(error, "EEXIST")) throw error;
+      if (attempt > 0) return false;
+      const raw = await readFile(reclaimLockPath, "utf8").catch(() => "");
+      const holderPid = Number.parseInt(raw.trim(), 10);
+      if (!Number.isInteger(holderPid) || holderPid <= 0 || isProcessAlive(holderPid)) {
+        return false;
       }
-      await rm(backupRoot, { recursive: true, force: true });
-    }
-    recovered = true;
-  } finally {
-    if (recovered) {
-      await rm(reclaimingDirectory, { recursive: true, force: true });
-    } else {
-      await rename(reclaimingDirectory, lockDirectory).catch(() => {});
+      const stalePath = `${reclaimLockPath}.stale-${pid}-${randomUUID()}`;
+      try {
+        await rename(reclaimLockPath, stalePath);
+      } catch (renameError) {
+        if (isErrno(renameError, "ENOENT")) return false;
+        throw renameError;
+      }
+      await rm(stalePath, { force: true }).catch(() => {});
     }
   }
-  return true;
+  return false;
+}
+
+async function claimStaleCheckoutLock(
+  lockDirectory: string,
+  newOwner: { readonly pid: number; readonly startedAt: string },
+): Promise<{ readonly backup: BackupInspection } | undefined> {
+  const owner = await readCheckoutLockOwner(lockDirectory);
+  if (!isDeadLockOwner(owner)) return undefined;
+
+  const reclaimLockPath = join(lockDirectory, RECLAIM_LOCK_FILE);
+  if (!(await acquireReclaimLock(reclaimLockPath, newOwner.pid))) return undefined;
+
+  try {
+    const current = await readCheckoutLockOwner(lockDirectory);
+    if (
+      !isDeadLockOwner(current) ||
+      current.pid !== owner.pid ||
+      current.startedAt !== owner.startedAt
+    ) {
+      return undefined;
+    }
+    const backup = await inspectBackupRoot(current.backupRoot);
+    if (backup.kind === "invalid") return undefined;
+    const retainedBackupRoot =
+      backup.kind === "complete" || backup.kind === "incomplete" ? backup.path : undefined;
+    await writeCheckoutLockOwner(lockDirectory, {
+      ...newOwner,
+      backupRoot: retainedBackupRoot,
+    });
+    return { backup };
+  } finally {
+    await rm(reclaimLockPath, { force: true }).catch(() => {});
+  }
+}
+
+async function finishClaimedBackupRecovery(
+  root: string,
+  lockDirectory: string,
+  owner: { readonly pid: number; readonly startedAt: string },
+  backup: BackupInspection,
+  target: Pick<EveEvalTargetHandle, "fetch"> | undefined,
+  onRestored?: () => void,
+): Promise<void> {
+  if (backup.kind === "complete") {
+    let restored = false;
+    try {
+      await restoreAndRebuild(join(root, "agent"), backup.path, {
+        onRestored: () => {
+          restored = true;
+          onRestored?.();
+        },
+        target,
+      });
+    } finally {
+      if (restored) await writeCheckoutLockOwner(lockDirectory, owner).catch(() => {});
+    }
+    return;
+  }
+  if (backup.kind === "incomplete") {
+    await rm(backup.path, { recursive: true, force: true });
+    await writeCheckoutLockOwner(lockDirectory, owner);
+  }
 }
 
 async function acquireCheckoutLock(
@@ -614,33 +704,36 @@ async function acquireCheckoutLock(
   release: () => Promise<void>;
 }> {
   const lockDirectory = join(root, LOCK_DIRECTORY);
-  const owner = { pid: process.pid, startedAt: new Date().toISOString() };
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  const owner = createCheckoutLockOwner();
+  const writeOwner = (backupRoot?: string) =>
+    writeCheckoutLockOwner(lockDirectory, { ...owner, backupRoot });
+
+  try {
+    await mkdir(lockDirectory);
     try {
-      await mkdir(lockDirectory);
-      break;
+      await writeOwner();
     } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "EEXIST") {
-        if (attempt === 0 && (await tryRecoverStaleCheckoutLock(root, lockDirectory, target))) {
-          continue;
-        }
-        throw new Error(
-          `Another self-modification eval owns this checkout. Remove ${lockDirectory} only after confirming no eval or development server is mutating it.`,
-        );
-      }
+      await rm(lockDirectory, { recursive: true, force: true });
       throw error;
     }
-  }
-  const writeOwner = (backupRoot?: string) =>
-    writeFile(
-      join(lockDirectory, "owner.json"),
-      `${JSON.stringify({ ...owner, backupRoot }, null, 2)}\n`,
-    );
-  try {
-    await writeOwner();
   } catch (error) {
-    await rm(lockDirectory, { recursive: true, force: true });
-    throw error;
+    if (!isErrno(error, "EEXIST")) throw error;
+    const claimed = await claimStaleCheckoutLock(lockDirectory, owner);
+    if (claimed === undefined) {
+      throw new Error(
+        `Another self-modification eval owns this checkout. Remove ${lockDirectory} only after confirming no eval or development server is mutating it.`,
+      );
+    }
+    let restored = claimed.backup.kind !== "complete";
+    try {
+      await finishClaimedBackupRecovery(root, lockDirectory, owner, claimed.backup, target, () => {
+        restored = true;
+      });
+    } catch (recoveryError) {
+      isolation.failure = recoveryError;
+      if (restored) await rm(lockDirectory, { recursive: true, force: true }).catch(() => {});
+      throw recoveryError;
+    }
   }
   return {
     recordBackup: writeOwner,

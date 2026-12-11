@@ -236,7 +236,7 @@ describe("configured external dependencies", () => {
     );
     await symlink(EVE_PACKAGE_ROOT, join(appRoot, "node_modules", "eve"), "dir");
     outputDir = await buildApplication(appRoot, DEPLOYABLE_BUILD_OPTIONS);
-  }, 120_000);
+  });
 
   afterEach(() => {
     vi.unstubAllEnvs();

@@ -45,8 +45,25 @@ function hasToolAfterLastUser(request: MockModelRequest): boolean {
   return roles.lastIndexOf("tool") > roles.lastIndexOf("user");
 }
 
-function shimSleep(ms: number): Promise<void> {
-  return getInProcessWorkflowShim()!.sleep(ms);
+function shimSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal === undefined) return getInProcessWorkflowShim()!.sleep(ms);
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    getInProcessWorkflowShim()!
+      .sleep(ms)
+      .then(
+        () => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+  });
 }
 
 describe("agent-workflow-tools behavioral defineEval suite (in-process over createAgent)", () => {
@@ -240,12 +257,7 @@ describe("agent-workflow-tools behavioral defineEval suite (in-process over crea
           description: "Long-running canary task.",
           inputSchema: z.strictObject({ service: z.string() }),
           task: async ({ service }, ctx) => {
-            const stopped = new Promise<never>((_, reject) =>
-              ctx.abortSignal.addEventListener("abort", () => reject(ctx.abortSignal.reason), {
-                once: true,
-              }),
-            );
-            await Promise.race([shimSleep(5_000), stopped]);
+            await shimSleep(5_000, ctx.abortSignal);
             return { service, status: "done" };
           },
         }),
@@ -336,12 +348,7 @@ describe("agent-workflow-tools behavioral defineEval suite (in-process over crea
         hold_deploy: defineWorkflowTool({
           description: "Waits until aborted or cancelled.",
           execute: async ({ service }, ctx) => {
-            const stopped = new Promise<never>((_, reject) =>
-              ctx.abortSignal.addEventListener("abort", () => reject(ctx.abortSignal.reason), {
-                once: true,
-              }),
-            );
-            await Promise.race([shimSleep(60_000), stopped]);
+            await shimSleep(60_000, ctx.abortSignal);
             return { held: service };
           },
           inputSchema: z.strictObject({ service: z.string() }),
@@ -357,7 +364,7 @@ describe("agent-workflow-tools behavioral defineEval suite (in-process over crea
               ],
               prompt: `Lapsing ${service}?`,
             });
-            const answer = await Promise.race([pending, shimSleep(200)]);
+            const answer = await Promise.race([pending, shimSleep(500)]);
             return { lapsed: answer === undefined, service };
           },
           inputSchema: z.strictObject({ service: z.string() }),
