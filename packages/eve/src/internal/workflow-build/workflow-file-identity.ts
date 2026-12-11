@@ -1,3 +1,21 @@
+import { posix, win32 } from "node:path";
+
+export function workflowTransformFilename(
+  projectRoot: string,
+  absolutePath: string,
+  packageRoot: string,
+): string {
+  const file = absolutePath.replaceAll("\\", "/");
+  const path = /^(?:[a-z]:\/|\/\/)/i.test(file) ? win32 : posix;
+  const packagePath = path.relative(packageRoot, file).replaceAll("\\", "/");
+  const prefix = path === win32 ? /^(?:dist\/)?src\//i : /^(?:dist\/)?src\//;
+  if (prefix.test(packagePath)) return packagePath.replace(prefix, (match) => match.toLowerCase());
+
+  const relative = path.relative(projectRoot.replaceAll("\\", "/"), file).replaceAll("\\", "/");
+  if (path.isAbsolute(relative) || relative.includes(":")) return path.basename(file);
+  return relative.replace(/^(?:\.\.\/)+/, "") || ".";
+}
+
 const LEGACY_WORKFLOW_FILES = new Map([
   ["hosts/workflow/agent-sessions/steps", "execution/agent-sessions/steps"],
   ["hosts/workflow/code-mode/agent-call", "execution/code-mode/agent-call"],

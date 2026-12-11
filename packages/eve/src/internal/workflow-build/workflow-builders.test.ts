@@ -10,12 +10,24 @@ import {
   resolvePackageSourceFilePath,
 } from "#internal/application/package.js";
 
+import { workflowTransformFilename } from "#internal/workflow-build/workflow-file-identity.js";
 import { applyWorkflowTransform } from "./workflow-builders.js";
 import {
   findWorkflowDirectiveFunctions,
   transformWorkflowDirectives,
 } from "./workflow-transformer.js";
 import { withWorkflowStepAuthorization } from "#hosts/workflow/tools/step-execution.js";
+
+describe("workflow transform filenames", () => {
+  it.each([
+    ["D:/app", "c:/NODE_MODULES/EVE/DIST/SRC/jobs/Run.js", "dist/src/jobs/Run.js"],
+    ["C:\\Projects\\App\\", "c:/projects/app/jobs/Run.ts", "jobs/Run.ts"],
+    ["C:\\Projects\\App", "D:\\shared\\jobs\\Run.ts", "Run.ts"],
+    ["/repo/apps/app", "/repo/packages/jobs/Run.ts", "packages/jobs/Run.ts"],
+  ])("keeps host paths out of fallback IDs for %s and %s", (root, file, filename) => {
+    expect(workflowTransformFilename(root, file, "C:/node_modules/eve")).toBe(filename);
+  });
+});
 
 describe("applyWorkflowTransform", () => {
   it.each([
@@ -169,6 +181,26 @@ describe("applyWorkflowTransform", () => {
       `executeSleepTool.workflowId = "workflow//${packageInfo.name}@${packageInfo.version}//executeSleepTool";`,
     );
     expect(transformed.code).not.toContain("__private_workflows.set");
+  });
+
+  it("keeps compiled framework step proxies and registrations on the legacy source ID", async () => {
+    const root = resolvePackageRoot();
+    const path = resolve(root, "dist/src/hosts/workflow/tasks/steps.js");
+    const source = `
+      export async function runTask() { "use step"; }
+      export async function taskWorkflow() { "use workflow"; return runTask(); }
+    `;
+    const filename = workflowTransformFilename(root, path, root);
+    const id = "step//./src/execution/tasks/steps//runTask";
+    const driver = await applyWorkflowTransform(filename, source, "workflow", path, root);
+    const steps = await applyWorkflowTransform(filename, source, "step", path, root);
+    const manifestPath = "dist/src/execution/tasks/steps.js";
+    expect(driver.workflowManifest.workflows?.[manifestPath]?.taskWorkflow).toEqual({
+      workflowId: "workflow//./dist/src/execution/tasks/steps//taskWorkflow",
+    });
+    expect(driver.workflowManifest.steps?.[manifestPath]?.runTask).toEqual({ stepId: id });
+    expect(driver.code).toContain(`globalThis[Symbol.for("WORKFLOW_USE_STEP")]("${id}")`);
+    expect(steps.code).toContain(`registerStepFunction("${id}", runTask)`);
   });
 
   it("registers step functions in step mode", async () => {
