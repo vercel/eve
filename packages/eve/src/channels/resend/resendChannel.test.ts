@@ -278,4 +278,18 @@ describe("resendChannel", () => {
     expect(response.status).toBe(401);
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it("verifies Resend signatures with RESEND_WEBHOOK_SECRET when no credentials are set", async () => {
+    vi.stubEnv("RESEND_WEBHOOK_SECRET", SECRET);
+    try {
+      const { channel } = setup({ credentials: { apiKey: "re_test" } });
+      const { response, send } = await post(channel, webhook("alice@example.com"));
+
+      expect(response.status).toBe(202);
+      expect(send).toHaveBeenCalledOnce();
+      expect(oidcVerify).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
