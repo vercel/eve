@@ -56,6 +56,7 @@ const CONNECT_SERVICES: Readonly<Record<string, string>> = {
   vercel: "vercel",
   jira: "mcp.atlassian.com/v2/mcp",
   linear: "mcp.linear.app",
+  gitlab: "gitlab.com/api/v4/mcp",
   sent: "mcp.sent.dm",
   notion: "mcp.notion.com",
   datadog: "mcp.datadoghq.com",

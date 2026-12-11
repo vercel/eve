@@ -3142,6 +3142,54 @@ vercel env pull
 
 Each user signs in to their own Fireflies account, and write tools act as that user. The Fred session tools appear only when the user keeps the Fred permissions on the Fireflies consent screen, and Fred calls count against Fred usage limits. Available tools vary by Fireflies plan and feature rollout. See the [Fireflies MCP tools reference](https://docs.fireflies.ai/mcp-tools/overview) and [Connections docs](/docs/connections).`,
   },
+  gitlab: {
+    logo: "gitlab",
+    docsHref: "https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_server/",
+    keywords: [
+      "mcp",
+      "git",
+      "merge requests",
+      "issues",
+      "ci/cd",
+      "pipelines",
+      "devops",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { service: "gitlab.com/api/v4/mcp", name: "gitlab" } },
+    quickStart: `Create \`agent/connections/gitlab.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/gitlab.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://gitlab.com/api/v4/mcp",
+  description:
+    "GitLab: search and manage projects, work items, merge requests, repositories, and CI/CD pipelines.",
+  auth: connect("gitlab"),
+  approval: ({ toolAnnotations }) =>
+    toolAnnotations?.readOnlyHint === true && toolAnnotations.destructiveHint !== true
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+The approval policy uses the \`readOnlyHint\` and \`destructiveHint\` annotations that GitLab declares on each tool, the same annotations GitLab's own read-only mode uses. Read-only tools run without an approval prompt. Every tool that creates, updates, or deletes GitLab data requires user approval, and so does any tool without annotations.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create gitlab.com/api/v4/mcp --name gitlab
+vercel env pull
+\`\`\`
+
+Connect registers itself through GitLab's OAuth dynamic client registration, and each user signs in with their own GitLab account. Tokens carry the \`mcp\` scope, and every tool call runs with that user's project and group permissions. On GitLab.com, a top-level group Owner must allow MCP client access for the group. For GitLab Self-Managed or GitLab Dedicated, replace \`gitlab.com\` in the URL and the Connect service with your instance host.
+
+To limit the toolsets the server returns, add an \`X-Gitlab-Enabled-Mcp-Server-Toolsets\` header such as \`core,work_items\` with \`headers\`. See the [GitLab MCP server docs](https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_server/) and [Connections docs](/docs/connections).`,
+  },
   "hugging-face": {
     logo: "hugging-face",
     docsHref: "/docs/connections/mcp",

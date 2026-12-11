@@ -1500,6 +1500,39 @@
       ]
     },
     {
+      "name": "connection/gitlab",
+      "type": "registry:item",
+      "title": "GitLab",
+      "description": "Work with GitLab projects, issues, merge requests, and pipelines through GitLab's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "gitlab",
+              "gitlab.com/api/v4/mcp",
+              "gitlab"
+            ]
+          },
+          "requires": ">=0.79.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/gitlab.ts",
+          "type": "registry:file",
+          "target": "agent/connections/gitlab.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/hugging-face",
       "type": "registry:item",
       "title": "Hugging Face",
