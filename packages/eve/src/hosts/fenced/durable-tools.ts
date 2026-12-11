@@ -134,7 +134,7 @@ export function createBuiltinDurableDriver(
         const interrupted: JsonValue = { interrupted: true };
         const projected: ToolResultPart["output"] =
           definition !== undefined
-            ? await toolCallModelOutput(definition, interrupted, callId)
+            ? await toolCallModelOutput(runtime.ctx, definition, interrupted, callId)
             : { type: "json", value: interrupted };
         await settleContinuationCall(
           runtime,
