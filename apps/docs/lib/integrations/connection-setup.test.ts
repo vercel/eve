@@ -10,6 +10,7 @@ import {
 import { getIntegration } from "./data";
 import { integrationMarkdown } from "./discovery";
 import inkboxConnection from "../../registry/connections/inkbox";
+import jiraConnection from "../../registry/connections/jira";
 import sentConnection from "../../registry/connections/sent";
 import tinyfish from "../../registry/connections/tinyfish";
 
@@ -288,6 +289,53 @@ describe("DataForSEO connection setup", () => {
     expect(markdown).toContain(source.trim());
     expect(markdown).toContain("DATAFORSEO_USERNAME");
     expect(markdown).toContain("DATAFORSEO_PASSWORD");
+  });
+});
+
+describe("Jira connection setup", () => {
+  it("matches the installed file, registers the v2 MCP server, and gates writes and Rovo-credit tools", () => {
+    const integration = getIntegration("jira")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/jira.ts", import.meta.url),
+      "utf8",
+    );
+    const policy = jiraConnection.approval;
+
+    expect(markdown).toContain("eve add connection/jira");
+    expect(markdown).toContain("vercel connect create mcp.atlassian.com/v2/mcp --name jira");
+    expect(markdown).toContain(source.trim());
+    expect(source).toContain('url: "https://mcp.atlassian.com/v2/mcp"');
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function") throw new Error("Jira must define an approval policy.");
+    const approvalFor = (toolName: string) => policy({ toolName } as Parameters<typeof policy>[0]);
+
+    for (const toolName of [
+      "getAccessibleAtlassianResources",
+      "discover",
+      "executeRead",
+      "getJiraIssue",
+      "searchJiraIssuesUsingJql",
+      "getConfluenceContent",
+      "jira__searchConfluence",
+    ]) {
+      expect(approvalFor(toolName)).toBe("not-applicable");
+    }
+    for (const toolName of [
+      "executeWrite",
+      "executeDestructive",
+      "createJiraIssue",
+      "editJiraIssue",
+      "transitionJiraIssue",
+      "addOrEditJiraIssueComment",
+      "updateConfluenceContent",
+      "search",
+      "getTeamworkGraphContext",
+      "jira__futureTool",
+    ]) {
+      expect(approvalFor(toolName)).toBe("user-approval");
+    }
   });
 });
 

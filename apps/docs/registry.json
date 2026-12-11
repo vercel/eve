@@ -1498,6 +1498,39 @@
       ]
     },
     {
+      "name": "connection/jira",
+      "type": "registry:item",
+      "title": "Jira",
+      "description": "Search, read, and update Jira work items and Confluence pages through Atlassian's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "jira",
+              "mcp.atlassian.com/v2/mcp",
+              "jira"
+            ]
+          },
+          "requires": ">=0.29.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/jira.ts",
+          "type": "registry:file",
+          "target": "agent/connections/jira.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/local-falcon",
       "type": "registry:item",
       "title": "Local Falcon",

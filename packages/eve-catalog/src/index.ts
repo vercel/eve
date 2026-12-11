@@ -720,6 +720,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "jira",
+    name: "Jira",
+    kind: "connection",
+    tagline:
+      "Search, read, and update Jira work items and Confluence pages through Atlassian's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Jira and Confluence: search, read, create, and update work items and pages through Atlassian's remote MCP server.",
+      mcp: { url: "https://mcp.atlassian.com/v2/mcp" },
+    },
+  },
+  {
     slug: "local-falcon",
     name: "Local Falcon",
     kind: "connection",
