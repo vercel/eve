@@ -7,8 +7,10 @@
 //   model_shards           Packed model-suite legs for e2e-local; optional legs are isolated.
 //   model_shards_required  Required packed model-suite shards for e2e-local.
 //   model_shards_optional  Optional packed model-suite shards for e2e-local.
-//   world_matrix_<world>   Flat mock-model legs, one per fixture that runs in the world.
-//   world_shards_<world>   Packed fixture legs for worlds that do not use a Turbo task.
+//   world_matrix_<world>          Flat mock-model legs, one per fixture that runs in the world.
+//   world_shards_<world>          Packed fixture legs for worlds that do not use a Turbo task.
+//   world_shards_required_<world> Non-stress packed fixture legs for worlds without a Turbo task.
+//   world_shards_stress_<world>   Standalone stress shard(s) for worlds without a Turbo task.
 //
 // See e2e/README.md for fixture selection and packing rules.
 import { spawnSync } from "node:child_process";
@@ -114,7 +116,11 @@ export function discoverE2eFixtures({ registry, fixtures, eventName, changedFile
     outputs.push(`world_matrix_${world.name}=${JSON.stringify(legs)}`);
     if (world.task === undefined) {
       const packed = packWorldSuiteShards(legs, fixturesByName);
+      const requiredShards = packed.filter((shard) => !shard.is_stress);
+      const stressShards = packed.filter((shard) => shard.is_stress);
       outputs.push(`world_shards_${world.name}=${JSON.stringify(packed)}`);
+      outputs.push(`world_shards_required_${world.name}=${JSON.stringify(requiredShards)}`);
+      outputs.push(`world_shards_stress_${world.name}=${JSON.stringify(stressShards)}`);
     }
   }
   return {

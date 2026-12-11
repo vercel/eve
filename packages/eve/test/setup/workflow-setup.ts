@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterAll } from "vitest";
 
 import { resolvePackageRoot } from "#internal/application/package.js";
-import { openTestWorld } from "#testing/workflow-test-world.js";
+import { openTestWorld, resetWorkflowProcessCaches } from "#testing/workflow-test-world.js";
 import { resolveWorkflowTestOutputDirectory } from "#testing/workflow-vitest-plugin.js";
 import {
   deriveEveWorkflowQueueNamespace,
@@ -13,7 +13,6 @@ import {
 import { resolveLocalWorkflowWorldDataDirectory } from "#hosts/workflow/runtime/local-world-data-directory.js";
 
 import { WORKFLOW_TEST_AGENT_NAME } from "./workflow-global-setup.js";
-import { resetWorkflowProcessCaches } from "./workflow-process-caches.js";
 
 const packageRoot = resolvePackageRoot();
 const poolId = process.env.VITEST_POOL_ID ?? "0";

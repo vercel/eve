@@ -4,8 +4,9 @@ import { describe, expect, it } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import { executeReadFileOnSandbox } from "#sandbox/runtime/read-file.js";
+import { createConnectionSession } from "#sandbox/runtime/session.js";
 import { stageToolResultMedia } from "#execution/attachments/staging.js";
-import { decodeSandboxRef } from "#shared/attachments/sandbox-refs.js";
+import { decodeSandboxRef, INLINE_PDF_MAX_BYTES } from "#shared/attachments/sandbox-refs.js";
 import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { readFile } from "#tools/provided/read-file.js";
@@ -253,6 +254,60 @@ describe("read_file PDFs", () => {
     await expect(
       executeReadFileOnSandbox(sandbox.session, { filePath: "/workspace/big.pdf" }),
     ).rejects.toThrow("read_file shows PDFs up to 20 MiB");
+  });
+});
+
+describe("read_file size limit", () => {
+  function endlessFileSession() {
+    const chunk = new Uint8Array(64 * 1024);
+    let delivered = 0;
+    let canceled = false;
+    const session = createConnectionSession({
+      readFile: async () =>
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            delivered += chunk.byteLength;
+            controller.enqueue(chunk);
+          },
+          cancel() {
+            canceled = true;
+          },
+        }),
+      removePath: async () => {},
+      spawn: async () => {
+        throw new Error("spawn is not used");
+      },
+      stop: async () => {},
+      writeFiles: async () => {},
+    });
+    return {
+      session,
+      stats: () => ({ canceled, delivered }),
+    };
+  }
+
+  it("stops reading an endless file at the size limit instead of buffering all of it", async () => {
+    const { session, stats } = endlessFileSession();
+
+    await expect(executeReadFileOnSandbox(session, { filePath: "/dev/zero" })).rejects.toThrow(
+      `read_file reads files up to ${INLINE_PDF_MAX_BYTES / (1024 * 1024)} MiB`,
+    );
+
+    expect(stats().canceled).toBe(true);
+    expect(stats().delivered).toBeLessThan(INLINE_PDF_MAX_BYTES + 1024 * 1024);
+  });
+
+  it("still reads a text file at exactly the size limit", async () => {
+    const sandbox = mockSandbox();
+    await sandbox.session.writeBinaryFile({
+      content: Buffer.alloc(INLINE_PDF_MAX_BYTES, "a"),
+      path: "/workspace/at-limit.log",
+    });
+
+    const output = await executeReadFileOnSandbox(sandbox.session, {
+      filePath: "/workspace/at-limit.log",
+    });
+    expect(output.totalLines).toBe(1);
   });
 });
 

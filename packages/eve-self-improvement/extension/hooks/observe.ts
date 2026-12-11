@@ -148,6 +148,7 @@ export default defineHook({
       try {
         const started = observed.startedAt ? Date.parse(observed.startedAt) : undefined;
         const ended = observed.endedAt ? Date.parse(observed.endedAt) : ctx.now.getTime();
+        await ensurePseudonymKey(extension.config);
         const classified = classifyCall(extension.config, {
           name: observed.name,
           outcome: event.data.outcome,
@@ -162,7 +163,6 @@ export default defineHook({
           delegated: delegated !== undefined,
         });
         if (classified.failed) warnClassifier();
-        await ensurePseudonymKey(extension.config);
         sample = pseudonymizeObservation(extension.config, {
           id: `${ctx.session.id}:${ctx.occurrence.idempotencyKey}`,
           at: ended,
