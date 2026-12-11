@@ -98,7 +98,7 @@ This template ships with a simple mock commerce system and helpdesk/CRM backed b
 - **Store policy:** Update the cancel and return eligibility rules in `agent/lib/policy.ts` (supports sync or `async` checks).
 - **Demo UI & backing store:** Delete `agent/channels/home.ts` and `agent/lib/dashboard.ts` to remove `/dashboard`, and delete `agent/lib/demo-store.ts` once your adapters point at real backends.
 
-In production, `/dashboard` and `/dashboard/*` require `DASHBOARD_SECRET` (HTTP Basic Auth password, `Authorization: Bearer`, or `x-dashboard-secret`) and `POST /eve/v1/orders/events` requires `ORDER_WEBHOOK_SECRET` (`x-order-webhook-secret` or `Authorization: Bearer`); both fail closed outside `eve dev`. Dashboard updates also accept only same-origin JSON requests, so a page on another site can't use a signed-in operator's browser to change or reset the store.
+In production, `/dashboard` and `/dashboard/*` require `DASHBOARD_SECRET` (HTTP Basic Auth password, `Authorization: Bearer`, or `x-dashboard-secret`) and `POST /eve/v1/orders/events` requires `ORDER_WEBHOOK_SECRET` (`x-order-webhook-secret` or `Authorization: Bearer`) plus a stable `eventId` per event, so retried webhooks are deduplicated; both fail closed outside `eve dev`. Dashboard updates also accept only same-origin JSON requests, so a page on another site can't use a signed-in operator's browser to change or reset the store.
 
 ## Functionality out of the box
 

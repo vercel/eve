@@ -317,34 +317,30 @@ export default defineChannel({
         return Response.json({ error: "Reply message is required" }, { status: 400 });
       }
 
-      const ticket = await addSpecialistReply(params.ticketId, parsed.data.message);
+      const existing = await getTicket(params.ticketId);
+      if (!existing) {
+        return Response.json({ error: `Ticket ${params.ticketId} not found` }, { status: 404 });
+      }
+
+      // Queue the reply before recording it, so a reply the customer's session refused never
+      // shows as sent or switches on takeover.
+      try {
+        await attachSession(existing.sessionId).reply(parsed.data.message, {
+          auth: null,
+          idempotencyKey: `ticket-reply:${randomUUID()}`,
+        });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "Could not reach the session.";
+        return Response.json({ error: `Reply not sent: ${reason}` }, { status: 502 });
+      }
+
+      const ticket = await addSpecialistReply(existing.ticketId, parsed.data.message);
       if (!ticket) {
         return Response.json({ error: `Ticket ${params.ticketId} not found` }, { status: 404 });
       }
 
-      const latestReply = ticket.replies[ticket.replies.length - 1];
-      const replyKey = latestReply?.id ?? randomUUID();
-
-      let deliveredToSession = false;
-      let deliveryNote: string | null = null;
-
-      if (ticket.sessionId) {
-        try {
-          await attachSession(ticket.sessionId).reply(parsed.data.message, {
-            auth: null,
-            idempotencyKey: `ticket-reply:${replyKey}`,
-          });
-          deliveredToSession = true;
-        } catch (error) {
-          deliveryNote =
-            error instanceof Error ? error.message : "Could not deliver reply to session.";
-        }
-      }
-
       return Response.json({
         ok: true,
-        deliveredToSession,
-        deliveryNote,
         ticket: {
           ticketId: ticket.ticketId,
           status: ticket.status,

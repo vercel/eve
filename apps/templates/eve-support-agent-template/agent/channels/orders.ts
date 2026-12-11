@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { defineChannel, POST } from "eve/channels";
-import type { Session } from "eve/sessions";
+import { SessionNotActiveError, type Session } from "eve/sessions";
 import { z } from "zod";
 
 import { isLocalDev, requireDashboardMutation, timingSafeMatch } from "../lib/dashboard-auth.js";
@@ -17,8 +17,10 @@ const orderUpdateFieldsSchema = z.object({
   eventId: z.string().min(1).max(128).optional(),
 });
 
+// Webhook senders retry, so each event needs a stable ID for eve and Session.reply() to dedupe.
 const orderEventPayloadSchema = orderUpdateFieldsSchema.extend({
   orderId: z.string().min(1).max(32),
+  eventId: z.string().min(1).max(128),
 });
 
 function checkWebhookAuth(
@@ -84,7 +86,7 @@ async function applyAndEmitOrderEvent(
   };
   if (input.eta !== undefined) eventData.eta = input.eta;
 
-  const eventId = input.eventId ?? randomUUID();
+  const eventId = input.eventId;
   const notifiedSubscribers = await emit(
     "order.updated",
     { orderId },
@@ -98,16 +100,26 @@ async function applyAndEmitOrderEvent(
     const takeoverSessionIds = await getOrderTakeoverSessionIds(orderId);
     if (takeoverSessionIds.length > 0) {
       const mechanicalMessage = formatOrderUpdateMessage(eventData);
-      await Promise.all(
+      const results = await Promise.allSettled(
         takeoverSessionIds.map((sessionId) =>
-          attachSession(sessionId)
-            .reply(mechanicalMessage, {
-              auth: null,
-              idempotencyKey: `order-update:${orderId}:${eventId}`,
-            })
-            .catch(() => {}),
+          attachSession(sessionId).reply(mechanicalMessage, {
+            auth: null,
+            idempotencyKey: `order-update:${orderId}:${eventId}`,
+          }),
         ),
       );
+      // An ended session has no one to notify; any other failure asks the sender to retry.
+      const failed = results.some(
+        (result) =>
+          result.status === "rejected" &&
+          !(SessionNotActiveError.is(result.reason) && !result.reason.retryable),
+      );
+      if (failed) {
+        return Response.json(
+          { error: "Order update recorded, but a takeover notice failed. Retry the event." },
+          { status: 502 },
+        );
+      }
     }
   }
 
@@ -197,7 +209,7 @@ export default defineChannel({
         }
 
         return applyAndEmitOrderEvent(
-          { orderId: params.orderId, ...parsed.data },
+          { ...parsed.data, orderId: params.orderId, eventId: parsed.data.eventId ?? randomUUID() },
           experimental.subscriptions.emit,
           attachSession,
         );

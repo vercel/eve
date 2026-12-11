@@ -33,6 +33,18 @@ export interface EscalationTicket {
   replies: TicketReply[];
 }
 
+// Knowing an order ID and email only verifies the order, so a ticket moves to a new chat only
+// when the channel identifies the same caller; otherwise it stays with the original chat.
+function isSameCaller(a: TicketCaller | undefined, b: TicketCaller | undefined): boolean {
+  if (!a || !b) return false;
+  if (a.email && b.email && a.email.toLowerCase() === b.email.toLowerCase()) return true;
+  const phoneA = a.phone?.replace(/\D/g, "");
+  if (phoneA && phoneA === b.phone?.replace(/\D/g, "")) return true;
+  return Boolean(
+    a.principalId && a.issuer && a.principalId === b.principalId && a.issuer === b.issuer,
+  );
+}
+
 export async function listTickets(): Promise<EscalationTicket[]> {
   const snapshot = await loadDemoStore();
   return Object.values(snapshot.tickets).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -63,7 +75,7 @@ export async function upsertTicket(input: {
     const key = normalizedOrderId ?? `general:${input.sessionId}`;
     const existing = snapshot.tickets[key];
     if (existing && existing.status !== "resolved") {
-      if (existing.sessionId !== input.sessionId) {
+      if (existing.sessionId !== input.sessionId && isSameCaller(existing.caller, input.caller)) {
         const updated: EscalationTicket = {
           ...existing,
           sessionId: input.sessionId,
