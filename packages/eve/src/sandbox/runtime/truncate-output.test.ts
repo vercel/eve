@@ -5,6 +5,7 @@ import {
   MAX_OUTPUT_BYTES,
   MAX_OUTPUT_LINES,
   truncateHead,
+  truncateOutputWithMetadata,
   truncateTail,
 } from "#sandbox/runtime/truncate-output.js";
 
@@ -95,5 +96,42 @@ describe("truncateHead", () => {
     const lines = result.output.split("\n");
     expect(lines[0]?.length).toBeLessThanOrEqual(MAX_LINE_LENGTH + 20);
     expect(lines[0]).toContain("[truncated]");
+  });
+});
+
+describe("truncateOutputWithMetadata", () => {
+  it.each([
+    { text: "", budget: 0, output: "", truncated: false, originalBytes: 0, keptBytes: 0 },
+    { text: "abc", budget: 0, output: "", truncated: true, originalBytes: 3, keptBytes: 0 },
+    { text: "abc", budget: 2, output: "ab", truncated: true, originalBytes: 3, keptBytes: 2 },
+    { text: "éa", budget: 1, output: "", truncated: true, originalBytes: 3, keptBytes: 0 },
+    { text: "Aé界😀Z", budget: 2, output: "A", truncated: true, originalBytes: 11, keptBytes: 1 },
+    { text: "Aé界😀Z", budget: 5, output: "Aé", truncated: true, originalBytes: 11, keptBytes: 3 },
+    {
+      text: "Aé界😀Z",
+      budget: 9,
+      output: "Aé界",
+      truncated: true,
+      originalBytes: 11,
+      keptBytes: 6,
+    },
+    {
+      text: "Aé界😀Z",
+      budget: 10,
+      output: "Aé界😀",
+      truncated: true,
+      originalBytes: 11,
+      keptBytes: 10,
+    },
+    {
+      text: "Aé界😀Z",
+      budget: 11,
+      output: "Aé界😀Z",
+      truncated: false,
+      originalBytes: 11,
+      keptBytes: 11,
+    },
+  ])("handles $text with a $budget-byte budget", ({ text, budget, ...expected }) => {
+    expect(truncateOutputWithMetadata(text, budget)).toEqual(expected);
   });
 });
