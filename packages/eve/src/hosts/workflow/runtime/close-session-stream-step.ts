@@ -12,3 +12,4 @@ export async function closeSessionStreamStep(input: {
     }
   } catch {}
 }
+closeSessionStreamStep.maxRetries = 0;

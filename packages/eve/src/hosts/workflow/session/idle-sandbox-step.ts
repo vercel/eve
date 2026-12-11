@@ -47,6 +47,7 @@ export async function stopIdleSessionSandboxStep(
   "use step";
   return await withSessionStateDelta(input, stopIdleSessionSandbox);
 }
+stopIdleSessionSandboxStep.maxRetries = 0;
 
 async function stopIdleSessionSandbox(
   input: IdleSandboxInput,

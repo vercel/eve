@@ -49,7 +49,7 @@ export function createAgentSessions(
       if (typeof name !== "string" || name.trim() === "") {
         throw new TypeError("ctx.agent() requires a non-empty agent name.");
       }
-      const key = `${run.from.runId}:${String(handles)}`;
+      const key = `${run.from.runId}:${String(handles)}:${name}`;
       handles += 1;
       const instance = new RunAgentSession({ key, name, options, run, sessions, usage });
       instances.push(instance);

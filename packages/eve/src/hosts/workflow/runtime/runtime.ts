@@ -8,22 +8,42 @@ export type {
   WorkflowMetadata,
 } from "#compiled/@workflow/core/runtime/start.js";
 
+function withDefaultSpeculativeDecisions(options: unknown): unknown {
+  if (
+    (options as { readonly allowSpeculativeDecisions?: unknown } | undefined)
+      ?.allowSpeculativeDecisions !== undefined
+  ) {
+    return options;
+  }
+  const env = process.env.WORKFLOW_ALLOW_SPECULATIVE_DECISIONS;
+  if (env === "0" || env === "false") {
+    return options;
+  }
+  return options === undefined
+    ? { allowSpeculativeDecisions: true }
+    : { ...(options as Record<string, unknown>), allowSpeculativeDecisions: true };
+}
+
 export const start: typeof workflowRuntime.start = (async (
   workflow: (...args: unknown[]) => Promise<unknown>,
-  args?: unknown[],
+  argsOrOptions?: unknown,
   options?: unknown,
 ) => {
   const shim = activeInProcessWorkflowShim();
   if (shim !== undefined) {
-    return await shim.start(workflow, args);
+    return await shim.start(workflow, Array.isArray(argsOrOptions) ? argsOrOptions : undefined);
   }
-  return await (
-    workflowRuntime.start as (
-      workflow: (...args: unknown[]) => Promise<unknown>,
-      args?: unknown[],
-      options?: unknown,
-    ) => Promise<unknown>
-  )(workflow, args, options);
+  const runtimeStart = workflowRuntime.start as (...args: unknown[]) => Promise<unknown>;
+  if (Array.isArray(argsOrOptions)) {
+    return await runtimeStart(workflow, argsOrOptions, withDefaultSpeculativeDecisions(options));
+  }
+  if (typeof argsOrOptions === "object" && argsOrOptions !== null) {
+    return await runtimeStart(workflow, withDefaultSpeculativeDecisions(argsOrOptions));
+  }
+  const resolved = withDefaultSpeculativeDecisions(options);
+  return resolved === undefined
+    ? await runtimeStart(workflow)
+    : await runtimeStart(workflow, [], resolved);
 }) as typeof workflowRuntime.start;
 
 export function setWorld(world: unknown): void {

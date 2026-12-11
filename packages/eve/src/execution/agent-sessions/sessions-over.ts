@@ -12,6 +12,7 @@ import {
   localAgentSendCommand,
   prepareLocalAgentSession,
   resolveAgentSessionStart,
+  type AgentSessionMessage,
   type LocalAgentSession,
   type OpenedAgentSession,
   type PreparedLocalAgentSession,
@@ -40,10 +41,22 @@ export interface RemoteAgentAccess {
   callbackBaseUrl(): string;
 }
 
+export interface AgentSessionSendDeliveryDetail {
+  readonly callId?: string;
+  readonly message: AgentSessionMessage["message"];
+  readonly outputSchema?: AgentSessionMessage["outputSchema"];
+  readonly replyId?: string;
+  readonly replyTo: string;
+}
+
 export interface AgentSessionsHost {
   readonly local: LocalAgentSessions;
   readonly remote: RemoteAgentAccess | undefined;
-  deliveryId(kind: "cancel" | "reset" | "send", sessionId: string): string;
+  deliveryId(
+    kind: "cancel" | "reset" | "send",
+    sessionId: string,
+    send?: AgentSessionSendDeliveryDetail,
+  ): string;
 }
 
 export function agentSessionsOver(host: AgentSessionsHost): RunAgentSessions {
@@ -93,7 +106,13 @@ export function agentSessionsOver(host: AgentSessionsHost): RunAgentSessions {
     },
     async send(input) {
       const { address } = input;
-      const deliveryId = host.deliveryId("send", address.sessionId);
+      const deliveryId = host.deliveryId("send", address.sessionId, {
+        callId: input.callId,
+        message: input.message,
+        outputSchema: input.outputSchema,
+        replyId: input.replyId,
+        replyTo: input.replyTo,
+      });
       if (address.kind === "remote") {
         return await sendRemoteSessionMessage({ ...input, address }, deliveryId);
       }

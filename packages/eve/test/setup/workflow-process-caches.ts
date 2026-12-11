@@ -20,8 +20,11 @@ const WARNED_ONCE = [
   "@workflow/core//envWarnings",
   "@workflow/core//eventLimitWarnings",
   "@workflow/core//latestNoOpWarning",
+  "@workflow/core//repeatedStepWarnings",
+  "@workflow/core//retryExhaustionWarnings",
   "@workflow/core//traceModeWarnings",
   "@workflow/core//undeclaredQueueAuthModeWarning",
+  "@workflow/world//warnedEnvValues",
   "@workflow/world-local//buildTargetWarnings",
 ] as const;
 
@@ -32,6 +35,8 @@ export function resetWorkflowProcessCaches(): void {
     port.inFlight = undefined;
   }
   clearCollections(singleton("@workflow/core//stepSingleFlight", 2));
+  clearCollections(singleton("@workflow/core//sentNearDueTimerKeys", 1));
+  clearCollections(singleton("@workflow/core//startHookHolderWakes", 1));
   clearCollections(
     (globalThis as Record<symbol, unknown>)[Symbol.for("@workflow/core//localAbortDelivery")],
   );

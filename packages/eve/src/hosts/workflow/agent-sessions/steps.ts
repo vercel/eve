@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { getStepMetadata, getWorkflowMetadata } from "#compiled/@workflow/core/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import {
@@ -50,9 +51,16 @@ const WORKFLOW_LOCAL_SESSIONS: LocalAgentSessions = {
   },
 };
 
+function payloadDigest(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("base64url").slice(0, 16);
+}
+
 const workflowAgentSessions = agentSessionsOver({
-  deliveryId: (kind, sessionId) =>
-    `agent-session:${getWorkflowMetadata().workflowRunId}:${getStepMetadata().stepId}:${sessionId}:${kind}`,
+  deliveryId: (kind, sessionId, send) => {
+    const base = `agent-session:${getWorkflowMetadata().workflowRunId}:${getStepMetadata().stepId}:${sessionId}:${kind}`;
+    if (send === undefined) return base;
+    return `${base}:${payloadDigest(send)}`;
+  },
   local: WORKFLOW_LOCAL_SESSIONS,
   remote: { callbackBaseUrl: () => resolveWorkflowCallbackBaseUrl(getWorkflowMetadata().url) },
 });
@@ -62,7 +70,17 @@ export async function openAgentSessionStep(
 ): Promise<StartedAgentSession> {
   "use step";
 
-  return await workflowAgentSessions.open(input);
+  const openDigest = payloadDigest({
+    callId: input.callId,
+    message: input.message,
+    model: input.model,
+    name: input.name,
+    outputSchema: input.outputSchema,
+    reasoning: input.reasoning,
+    replyId: input.replyId,
+    replyTo: input.replyTo,
+  });
+  return await workflowAgentSessions.open({ ...input, key: `${input.key}:${openDigest}` });
 }
 
 export async function sendAgentSessionMessageStep(

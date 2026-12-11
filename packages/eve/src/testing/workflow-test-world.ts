@@ -170,6 +170,34 @@ function newRealm(): void {
     | undefined;
   localAbort?.listeners?.clear();
   localAbort?.published?.clear();
+  const repeatedStepWarnings = store[Symbol.for("@workflow/core//repeatedStepWarnings/v1")] as
+    | {
+        warnedKeys?: Set<unknown>;
+        trackers?: Map<unknown, unknown>;
+        invalidEnvValues?: Set<unknown>;
+      }
+    | undefined;
+  repeatedStepWarnings?.warnedKeys?.clear();
+  repeatedStepWarnings?.trackers?.clear();
+  repeatedStepWarnings?.invalidEnvValues?.clear();
+  const retryExhaustionWarnings = store[
+    Symbol.for("@workflow/core//retryExhaustionWarnings/v1")
+  ] as
+    | {
+        warnedKeys?: Set<unknown>;
+        invalidEnvValues?: Set<unknown>;
+      }
+    | undefined;
+  retryExhaustionWarnings?.warnedKeys?.clear();
+  retryExhaustionWarnings?.invalidEnvValues?.clear();
+  const sentNearDueTimerKeys = store[Symbol.for("@workflow/core//sentNearDueTimerKeys/v1")] as
+    | { keys?: Set<unknown> }
+    | undefined;
+  sentNearDueTimerKeys?.keys?.clear();
+  const startHookHolderWakes = store[Symbol.for("@workflow/core//startHookHolderWakes/v1")] as
+    | { byRunId?: Map<unknown, unknown> }
+    | undefined;
+  startHookHolderWakes?.byRunId?.clear();
 }
 
 export interface QueueCheckpoint {
