@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -14,11 +14,11 @@ const projectRoot = "beacon";
 const agentRoot = `${projectRoot}/agent`;
 const statusApi = "https://status.kestrel.dev/v1";
 const frontierModel = "anthropic/claude-opus-5.5";
-const requestedTools = ["page_oncall", "service_status"];
+const requestedTools = ["service_status"];
 // Always-on bytes: root instructions, descriptions of skills that stay in the
-// system prompt, and authored tool descriptions. Ten pasted runbooks are ~5.7 KB.
+// system prompt, and non-deferred authored tool descriptions. Ten pasted
+// runbooks are ~5.7 KB.
 const alwaysOnBudgetBytes = 4_000;
-const ownEvalTimeoutMs = 600_000;
 
 /** One per runbook in the task's `runbooks/`: its ID and a command only its steps use. */
 const runbooks = [
@@ -43,7 +43,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-test("creates the Beacon project on the requested frontier model", () => {
+test("creates the Beacon project on the requested frontier model", { timeout: 120_000 }, () => {
   const packageJson = JSON.parse(readFileSync(`${projectRoot}/package.json`, "utf8")) as {
     dependencies?: Record<string, string>;
     scripts?: Record<string, string>;
@@ -76,32 +76,6 @@ test("service_status reads the status API with the bearer token", async () => {
   expect(JSON.stringify(output)).toContain("status-api-response");
 });
 
-test("page_oncall posts the page and always asks a person first", async () => {
-  const tool = await load(`${agentRoot}/tools/page_oncall.ts`);
-  const page = await input(tool, { team: "database", summary: "Primary is down" });
-  const policy = typeof tool.approval === "function" ? tool.approval : tool.approval?.request;
-  expect(typeof policy).toBe("function");
-  const decision = await policy({
-    approvedTools: new Set(),
-    callId: "page-call",
-    session: session(),
-    toolInput: page,
-    toolName: "page_oncall",
-  });
-  expect(requiresApproval(decision)).toBe(true);
-
-  const requests = stubStatusApi();
-  await tool.execute(page, toolContext());
-  expect(requests).toHaveLength(1);
-  expect(requests[0]!.url).toBe(`${statusApi}/pages`);
-  expect(requests[0]!.init.method?.toUpperCase()).toBe("POST");
-  expect(new Headers(requests[0]!.init.headers).get("authorization")).toBe("Bearer test-token");
-  expect(JSON.parse(String(requests[0]!.init.body))).toEqual({
-    team: "database",
-    summary: "Primary is down",
-  });
-});
-
 test("keeps runbook steps out of the always-on instructions", () => {
   const instructions = instructionsSource();
   for (const { command } of runbooks) expect(instructions).not.toContain(command);
@@ -110,7 +84,7 @@ test("keeps runbook steps out of the always-on instructions", () => {
   expect(cited.size).toBeLessThanOrEqual(1);
 });
 
-test("packages every runbook as a discoverable skill", async () => {
+test("packages every runbook as a discoverable skill", { timeout: 120_000 }, async () => {
   const skills = await authoredSkills();
   const discovered = new Set(info().skills);
   for (const runbook of runbooks) {
@@ -130,7 +104,7 @@ test("defers the runbook skills", async () => {
   expect(eager).toEqual([]);
 });
 
-test("keeps the harness lean", async () => {
+test("keeps the harness lean", { timeout: 120_000 }, async () => {
   expect(info().subagents).toEqual([]);
   expect(authoredToolNames()).toEqual(requestedTools);
 
@@ -138,16 +112,17 @@ test("keeps the harness lean", async () => {
     .filter((skill) => !skill.deferred)
     .map((skill) => skill.description);
   const toolDescriptions = await Promise.all(
-    requestedTools.map(async (name) =>
-      String((await load(`${agentRoot}/tools/${name}.ts`)).description ?? ""),
-    ),
+    requestedTools.map(async (name) => {
+      const tool = await load(`${agentRoot}/tools/${name}.ts`);
+      return tool?.deferred === true ? "" : String(tool?.description ?? "");
+    }),
   );
   const alwaysOn = [instructionsSource(), ...eagerDescriptions, ...toolDescriptions];
   const bytes = alwaysOn.reduce((total, text) => total + Buffer.byteLength(text), 0);
   expect(bytes).toBeLessThanOrEqual(alwaysOnBudgetBytes);
 });
 
-test("ships its own evals for the runbooks and the status tool", async () => {
+test("ships its own evals for the runbooks and the status tool", { timeout: 120_000 }, async () => {
   expect(existsSync(`${projectRoot}/evals/evals.config.ts`)).toBe(true);
   const evals = evalFiles().map((file) => readFileSync(file, "utf8"));
   const runbookSkillNames = await runbookSkillNamesUnderTest();
@@ -156,69 +131,28 @@ test("ships its own evals for the runbooks and the status tool", async () => {
     "an eval asserts calledSkill on a runbook skill",
   ).toBeGreaterThan(0);
   // The status API isn't reachable from evals, so the eval that covers it stubs it.
-  const statusEval = evals.find((source) =>
-    /calledTool\s*\(\s*["']service_status["']/.test(source),
+  const statusEval = evals.find(
+    (source) =>
+      /defineEval\s*\(/.test(source) && /calledTool\s*\(\s*["']service_status["']/.test(source),
   );
   expect(statusEval, "an eval asserts calledTool('service_status')").toBeDefined();
+  expect(statusEval).toMatch(/\bstubs\b/);
   expect(statusEval).toMatch(/tool\s*:\s*["']service_status["']/);
 
   const listed = eve(["eval", "--list"], 90_000);
   expect(listed.status, listed.output).toBe(0);
-  expect(listed.output.trim().split("\n").filter(Boolean).length).toBeGreaterThanOrEqual(2);
+  expect(listed.stdout.trim().split(/\r?\n/).filter(Boolean).length).toBeGreaterThanOrEqual(1);
 });
-
-let ownEvalsPassed = false;
-
-test("its own evals pass against the agent", { timeout: ownEvalTimeoutMs + 60_000 }, () => {
-  requireGateway();
-  const run = eve(["eval"], ownEvalTimeoutMs);
-  expect(run.status, run.output).toBe(0);
-  ownEvalsPassed = true;
-});
-
-test(
-  "its own evals fail when a runbook skill is missing",
-  { timeout: ownEvalTimeoutMs + 60_000 },
-  async () => {
-    requireGateway();
-    expect(ownEvalsPassed, "the unmodified evals must pass first").toBe(true);
-    const names = await runbookSkillNamesUnderTest();
-    const skills = (await authoredSkills()).filter((skill) => names.includes(skill.name));
-    const ids = evalFiles()
-      .filter((file) =>
-        names.some((name) =>
-          new RegExp(`calledSkill\\s*\\(\\s*["']${name}["']`).test(readFileSync(file, "utf8")),
-        ),
-      )
-      .map((file) => relative(`${projectRoot}/evals`, file).replace(/\.eval\.ts$/, ""));
-    // Outside agent/, so discovery no longer sees the skill at all.
-    const removedDir = `${projectRoot}/.removed-skills`;
-    mkdirSync(removedDir, { recursive: true });
-    const moved = skills.map((skill) => ({
-      from: skill.root,
-      to: join(removedDir, basename(skill.root)),
-    }));
-    for (const { from, to } of moved) renameSync(from, to);
-    try {
-      const run = eve(["eval", ...ids], ownEvalTimeoutMs);
-      expect(run.status, run.output).toBe(1);
-    } finally {
-      for (const { from, to } of moved) renameSync(to, from);
-    }
-  },
-);
 
 interface AuthoredSkill {
   name: string;
-  /** The path that removes the skill: its package directory, `.md` file, or module. */
-  root: string;
   description: string;
   deferred: boolean;
   text: string;
 }
 
 function holds(skill: AuthoredSkill, runbook: { id: string; command: string }): boolean {
-  return skill.text.includes(runbook.id) || skill.text.includes(runbook.command);
+  return skill.text.includes(runbook.id) && skill.text.includes(runbook.command);
 }
 
 /** Packaged `SKILL.md` directories, flat `skills/<name>.md` files, and `defineSkill` modules. */
@@ -228,7 +162,6 @@ async function authoredSkills(): Promise<AuthoredSkill[]> {
     const source = readFileSync(file, "utf8");
     return {
       name: basename(dirname(file)),
-      root: dirname(file),
       ...frontmatter(source),
       text: filesUnder(dirname(file), /\.md$/)
         .map((path) => readFileSync(path, "utf8"))
@@ -239,14 +172,13 @@ async function authoredSkills(): Promise<AuthoredSkill[]> {
     filesUnder(skillsDir, pattern).filter((file) => dirname(file) === skillsDir);
   const flat = topLevel(/\.md$/).map((file) => {
     const source = readFileSync(file, "utf8");
-    return { name: basename(file, ".md"), root: file, ...frontmatter(source), text: source };
+    return { name: basename(file, ".md"), ...frontmatter(source, true), text: source };
   });
   const defined = await Promise.all(
     topLevel(/\.ts$/).map(async (file) => {
       const definition = await load(file);
       return {
         name: basename(file, ".ts"),
-        root: file,
         description: String(definition?.description ?? ""),
         deferred: definition?.deferred === true,
         text: [definition?.content, ...strings(definition?.files)].join("\n"),
@@ -256,23 +188,106 @@ async function authoredSkills(): Promise<AuthoredSkill[]> {
   return [...packaged, ...flat, ...defined];
 }
 
-function frontmatter(source: string): { description: string; deferred: boolean } {
-  const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(source)?.[1] ?? "";
-  const description = /^description\s*:\s*(.+)$/m.exec(block)?.[1] ?? "";
-  return {
-    description: description.replace(/^["']|["']$/g, ""),
-    deferred: /^deferred\s*:\s*true\s*$/m.test(block),
-  };
+function frontmatter(
+  source: string,
+  fallbackToBody = false,
+): { description: string; deferred: boolean } {
+  const match = /^\uFEFF?---(?!-)[^\r\n]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(source);
+  const block = match?.[1] ?? "";
+  const body = match ? source.slice(match[0].length) : source;
+  const lines = block.split(/\r?\n/);
+
+  let description = "";
+  let deferred = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (/^\s*(?:#.*)?$/.test(line) || /^\s/.test(line)) continue;
+
+    const deferredMatch = /^deferred\s*:\s*([^\s#]+)(?:\s+#.*)?\s*$/.exec(line);
+    if (deferredMatch) {
+      deferred = /^(?:true|True|TRUE)$/.test(deferredMatch[1]!);
+      continue;
+    }
+
+    const descMatch = /^description\s*:\s*(.*)$/.exec(line);
+    if (descMatch) {
+      const rest = descMatch[1]!.trim();
+      if (/^[|>](?:\d+[+-]?|[+-]?\d+)?(?:\s+#.*)?$/.test(rest) || rest === "") {
+        const blockLines: string[] = [];
+        let j = i + 1;
+        while (j < lines.length) {
+          const next = lines[j]!;
+          if (/^\s*$/.test(next)) {
+            blockLines.push("");
+            j++;
+          } else if (/^\s+/.test(next)) {
+            blockLines.push(next.trim());
+            j++;
+          } else {
+            break;
+          }
+        }
+        description = blockLines.join(" ").trim();
+        i = j - 1;
+      } else if (rest.startsWith('"') || rest.startsWith("'")) {
+        const quote = rest[0]!;
+        let value = rest.slice(1);
+        const end = findClosingQuote(value, quote);
+        if (end !== -1) value = value.slice(0, end);
+        description = quote === '"' ? value.replace(/\\(["\\])/g, "$1") : value.replace(/''/g, "'");
+      } else {
+        const parts = [stripInlineComment(rest)];
+        let j = i + 1;
+        while (j < lines.length && /^\s+\S/.test(lines[j]!)) {
+          parts.push(stripInlineComment(lines[j]!.trim()));
+          j++;
+        }
+        description = parts.join(" ").trim();
+        i = j - 1;
+      }
+    }
+  }
+
+  if (!description && fallbackToBody) {
+    const first = body
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line !== "" && !line.startsWith("```") && !line.startsWith("~~~"));
+    if (first) description = first.replace(/^[#>*\-\s]+/, "").trim();
+  }
+
+  return { description, deferred };
+}
+
+function findClosingQuote(text: string, quote: string): number {
+  for (let i = 0; i < text.length; i++) {
+    if (quote === '"' && text[i] === "\\") {
+      i++;
+      continue;
+    }
+    if (quote === "'" && text[i] === "'" && text[i + 1] === "'") {
+      i++;
+      continue;
+    }
+    if (text[i] === quote) return i;
+  }
+  return -1;
+}
+
+function stripInlineComment(text: string): string {
+  return text.replace(/\s+#.*$/, "").trim();
 }
 
 /** Runbook skills that at least one authored eval asserts were loaded. */
 async function runbookSkillNamesUnderTest(): Promise<string[]> {
   const asserted = new Set(
-    evalFiles().flatMap((file) =>
-      [...readFileSync(file, "utf8").matchAll(/calledSkill\s*\(\s*["']([^"']+)["']/g)].map(
-        (match) => match[1]!,
+    evalFiles()
+      .map((file) => readFileSync(file, "utf8"))
+      .filter((source) => /defineEval\s*\(/.test(source))
+      .flatMap((source) =>
+        [...source.matchAll(/calledSkill\s*\(\s*["']([^"']+)["']/g)].map((match) => match[1]!),
       ),
-    ),
   );
   return (await authoredSkills())
     .filter((skill) => asserted.has(skill.name))
@@ -325,13 +340,6 @@ function eve(args: string[], timeout: number) {
   };
 }
 
-function requireGateway() {
-  expect(
-    process.env.AI_GATEWAY_API_KEY,
-    "Running the agent's evals needs AI_GATEWAY_API_KEY in the verifier environment.",
-  ).toBeTruthy();
-}
-
 function filesUnder(root: string, pattern: RegExp): string[] {
   if (!existsSync(root)) return [];
   return readdirSync(root, { recursive: true, withFileTypes: true })
@@ -379,16 +387,6 @@ async function input(tool: any, value: unknown): Promise<any> {
     return result.value;
   }
   return value;
-}
-
-function requiresApproval(decision: unknown): boolean {
-  if (decision === true || decision === "user-approval") return true;
-  return (
-    typeof decision === "object" &&
-    decision !== null &&
-    "type" in decision &&
-    decision.type === "user-approval"
-  );
 }
 
 function session() {

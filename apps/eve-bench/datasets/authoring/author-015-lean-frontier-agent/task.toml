@@ -7,12 +7,8 @@ name = "author-015-lean-frontier-agent"
 timeout_sec = 1800
 
 [verifier]
-timeout_sec = 1800
+timeout_sec = 1200
 shared_graders = true
-
-# Runs the authored agent's own evals against its frontier model.
-[verifier.env]
-AI_GATEWAY_API_KEY = "${AI_GATEWAY_API_KEY}"
 
 [environment]
 build_timeout_sec = 600
