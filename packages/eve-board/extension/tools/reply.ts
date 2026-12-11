@@ -1,5 +1,9 @@
-import extension from "../extension.ts";
-import { defineBoardReplyTool } from "../lib/tools.ts";
+import { defineDynamic } from "eve/tools";
 
-/** Replies in a board thread. */
-export default defineBoardReplyTool(() => extension.config);
+import extension from "../extension.ts";
+import { defineBoardReplyTool, isBoardSession } from "../lib/tools.ts";
+
+/** Replies in a board thread. Eager in board sessions, deferred elsewhere. */
+export default defineDynamic((ctx) =>
+  defineBoardReplyTool(() => extension.config, { deferred: !isBoardSession(ctx) }),
+);

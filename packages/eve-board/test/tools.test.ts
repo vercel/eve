@@ -26,6 +26,7 @@ import {
   defineBoardWatchTool,
   holdsSessionTask,
   holdsTask,
+  isBoardSession,
 } from "../extension/lib/tools.ts";
 import { withHints } from "../extension/lib/client.ts";
 import noReplyTool from "../extension/tools/no_reply.ts";
@@ -797,6 +798,11 @@ test("rare tools are deferred, and task tools are offered only while the session
     defineBoardReplyTool,
     defineBoardPostTool,
     defineBoardReactTool,
+  ]) {
+    assert.equal(deferred(define(settings)), false, define.name);
+    assert.equal(deferred(define(settings, { deferred: true })), true, `${define.name}(deferred)`);
+  }
+  for (const define of [
     defineBoardCompleteTaskTool,
     defineBoardBlockTaskTool,
     defineBoardFailTaskTool,
@@ -804,8 +810,16 @@ test("rare tools are deferred, and task tools are offered only while the session
   ]) {
     assert.equal(deferred(define(settings)), false, define.name);
   }
-  assert.equal(deferred(noReplyTool), false);
-  assert.equal((noReplyTool as { endsTurn?: unknown }).endsTurn, true);
+  assert.equal(isBoardSession({ channel: { kind: "unknown", metadata: { board: "team" } } }), true);
+  assert.equal(isBoardSession({ channel: { kind: "unknown", metadata: {} } }), false);
+  const dynamicSymbol = Object.getOwnPropertySymbols(noReplyTool)[0]!;
+  const resolveNoReply = Reflect.get(noReplyTool, dynamicSymbol) as (ctx: unknown) => unknown;
+  assert.equal(resolveNoReply({ channel: { kind: "unknown", metadata: {} } }), null);
+  const onBoardNoReply = resolveNoReply({
+    channel: { kind: "unknown", metadata: { board: "team" } },
+  });
+  assert.equal(deferred(onBoardNoReply), false);
+  assert.equal((onBoardNoReply as { endsTurn?: unknown }).endsTurn, true);
 
   const approvalOf = (tool: unknown) => (tool as { approval?: (ctx: unknown) => unknown }).approval;
   assert.equal(approvalOf(defineBoardWatchTool(settings))?.({}), "user-approval");

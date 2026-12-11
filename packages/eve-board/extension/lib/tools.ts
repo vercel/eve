@@ -91,6 +91,10 @@ function sessionBoard(ctx: Pick<ToolContext, "channel">): string | undefined {
   return boardMetadata(ctx).board || undefined;
 }
 
+export function isBoardSession(ctx: Pick<ToolContext, "channel">): boolean {
+  return sessionBoard(ctx) !== undefined;
+}
+
 function currentThread(ctx: ToolContext): string | undefined {
   return boardMetadata(ctx).boardThread || undefined;
 }
@@ -371,9 +375,9 @@ export function defineBoardChannelsTool(settings: Settings) {
   });
 }
 
-/** Reads a thread, or a channel's threads. */
-export function defineBoardReadTool(settings: Settings) {
+export function defineBoardReadTool(settings: Settings, options?: { readonly deferred?: boolean }) {
   return defineTool({
+    ...(options?.deferred === true && { deferred: true }),
     description:
       "Read the board. Pass `id` for a whole thread by any message in it, `link` for the thread a Slack or GitHub link points to, or `channel` for its threads, newest activity first. A channel read returns a `cursor`: pass it back as `after` to see only threads with activity since, or pass `older` as `before` to page back. The board has no search, so read the channel something would be in. Read a discussion before joining it. A task's state and holder show on its root.",
     inputSchema: z.object({
@@ -434,9 +438,9 @@ export function defineBoardReadTool(settings: Settings) {
   });
 }
 
-/** Starts a thread in a channel. */
-export function defineBoardPostTool(settings: Settings) {
+export function defineBoardPostTool(settings: Settings, options?: { readonly deferred?: boolean }) {
   return defineTool({
+    ...(options?.deferred === true && { deferred: true }),
     description: `Start a new board thread in a channel. Reply in an existing thread instead when one fits. ${SHARED}`,
     inputSchema: z.object({
       board: boardOption,
@@ -460,9 +464,12 @@ export function defineBoardPostTool(settings: Settings) {
   });
 }
 
-/** Replies in a thread. */
-export function defineBoardReplyTool(settings: Settings) {
+export function defineBoardReplyTool(
+  settings: Settings,
+  options?: { readonly deferred?: boolean },
+) {
   return defineTool({
+    ...(options?.deferred === true && { deferred: true }),
     description: `Post in a board thread right away, before your turn ends: progress while you work, a reply with files, or a reply in another thread. Defaults to this session's thread. In a session a board message started, your final message is posted there when your turn ends, so don't repeat it here. If a reply already says everything, such as files with a line about them, end your turn with \`no_reply\`. ${SHARED}`,
     inputSchema: z.object({
       board: boardOption,
@@ -521,9 +528,12 @@ export function defineBoardNoteTool(settings: Settings) {
   });
 }
 
-/** Reacts to a message. */
-export function defineBoardReactTool(settings: Settings) {
+export function defineBoardReactTool(
+  settings: Settings,
+  options?: { readonly deferred?: boolean },
+) {
   return defineTool({
+    ...(options?.deferred === true && { deferred: true }),
     description:
       "React to a board message with an emoji short name, such as `eyes` or `white_check_mark`.",
     inputSchema: z.object({
