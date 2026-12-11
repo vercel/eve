@@ -131,6 +131,20 @@ const SectionHeading = ({ children }: { children: React.ReactNode }) => (
   <h2 className="text-gray-1000 text-heading-24">{children}</h2>
 );
 
+const DeployWithVercelButton = ({ href }: { href: string }) => (
+  <a
+    className="inline-flex w-fit items-center gap-2 rounded-full bg-gray-1000 px-4 py-2 font-medium text-background-100 text-sm transition-colors hover:bg-gray-900"
+    href={href}
+    rel="noreferrer"
+    target="_blank"
+  >
+    <svg aria-hidden className="size-3.5 shrink-0 fill-current" viewBox="0 0 76 65">
+      <path d="M37.5274 0L75.0548 65H0L37.5274 0Z" />
+    </svg>
+    Deploy with Vercel
+  </a>
+);
+
 const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
   const { slug } = await params;
   const page = getBuildPage(slug);
@@ -183,6 +197,20 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
           </h1>
           <p className="text-gray-900 text-lg">{page.description}</p>
         </div>
+        {page.deployUrl ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <DeployWithVercelButton href={page.deployUrl} />
+            <a
+              className="inline-flex items-center gap-1 rounded-full border px-4 py-2 font-medium text-gray-1000 text-sm transition-colors hover:bg-gray-100"
+              href={page.template.sourceUrl}
+              rel="noreferrer"
+              target="_blank"
+            >
+              View source
+              <ArrowUpRightIcon aria-hidden className="size-3.5" />
+            </a>
+          </div>
+        ) : null}
         <Markdown>{`\`\`\`bash\n${page.quickstart}\n\`\`\``}</Markdown>
         <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
           <Link
@@ -192,15 +220,17 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
             Full setup guide
             <ArrowRightIcon aria-hidden className="size-3.5" />
           </Link>
-          <a
-            className="inline-flex items-center gap-1 text-gray-900 transition-colors hover:text-gray-1000"
-            href={page.template.sourceUrl}
-            rel="noreferrer"
-            target="_blank"
-          >
-            View source
-            <ArrowUpRightIcon aria-hidden className="size-3.5" />
-          </a>
+          {page.deployUrl ? null : (
+            <a
+              className="inline-flex items-center gap-1 text-gray-900 transition-colors hover:text-gray-1000"
+              href={page.template.sourceUrl}
+              rel="noreferrer"
+              target="_blank"
+            >
+              View source
+              <ArrowUpRightIcon aria-hidden className="size-3.5" />
+            </a>
+          )}
           {page.channels.map(({ integration }) => (
             <Link
               className="inline-flex items-center gap-1 text-gray-900 transition-colors hover:text-gray-1000"
@@ -293,6 +323,17 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
 
       <section className="flex scroll-mt-20 flex-col border-b pt-10" id="get-started">
         <SectionHeading>Get started</SectionHeading>
+        {page.deployUrl ? (
+          <div className="mt-4 flex flex-col gap-3 rounded-lg border bg-background-100 p-5 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-gray-900 text-sm">
+              Deploy the pre-wired {page.channel.label} template to Vercel in one click, or follow
+              the local setup steps below.
+            </p>
+            <span className="shrink-0">
+              <DeployWithVercelButton href={page.deployUrl} />
+            </span>
+          </div>
+        ) : null}
         <ol className="flex flex-col">
           {page.steps.map((step, index) => (
             <li
