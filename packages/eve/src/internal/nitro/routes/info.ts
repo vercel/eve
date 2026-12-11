@@ -1,27 +1,76 @@
-import {
-  developmentModelBrokerAvailable,
-  readDevelopmentModelCredential,
-} from "#models/auth/development-broker-client.js";
+import type { AgentInfoResult } from "#client/agent-info-schema.js";
 import type { ChatGptAuthState } from "#models/openai/chatgpt/token-broker.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
-import { resolveGatewayModelCredential } from "#models/auth/gateway-credential.js";
 import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
-import { hasEnvValue } from "#internal/resolve-model-endpoint-status.js";
-import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
-import { loadAgentInfoData } from "#internal/nitro/routes/agent-info/load-agent-info-data.js";
-import type { GatewayCredentialPresence } from "#internal/resolve-model-endpoint-status.js";
+import {
+  hasEnvValue,
+  resolveModelEndpointStatus,
+  type GatewayCredentialPresence,
+} from "#internal/resolve-model-endpoint-status.js";
 import {
   resolveNitroCompiledArtifactsSource,
   type NitroArtifactsConfig,
 } from "#internal/nitro/routes/runtime-artifacts.js";
-import { getDefaultCodexTokenBroker } from "#models/openai/chatgpt/token-broker.js";
+import { readBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 import type { ModelRouting } from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { isChatGptModelRouting } from "#shared/chatgpt-model.js";
 
-export async function createAgentInfoPayload(input: NitroArtifactsConfig) {
+function toChatGptEndpoint(state: ChatGptAuthState | undefined) {
+  if (state === undefined) return undefined;
+  const endpoint = { state: state.kind };
+  if (state.kind === "ready" && state.accountLabel !== undefined) {
+    return { ...endpoint, accountLabel: state.accountLabel };
+  }
+  return endpoint;
+}
+
+export async function createAgentInfoPayload(
+  input: NitroArtifactsConfig,
+): Promise<AgentInfoResult> {
+  const compiledArtifactsSource = resolveNitroCompiledArtifactsSource(input);
+  if (compiledArtifactsSource.kind === "bundled") {
+    const bundled = readBundledCompiledArtifacts();
+    if (bundled?.loadAgentInfo !== undefined) {
+      const precomputed = await bundled.loadAgentInfo();
+      const routing = precomputed.modelRouting;
+      const model = precomputed.baseResponse.agent.model;
+      if (routing === undefined || model.id === undefined) {
+        return {
+          ...precomputed.baseResponse,
+          capabilities: { devRoutes: input.kind === "development" },
+          mode: input.kind,
+        };
+      }
+      const [gatewayCredentials, chatgptAuth] = await Promise.all([
+        resolveGatewayCredentialPresence(routing),
+        isChatGptModelRouting(routing) ? resolveChatGptAuthState() : Promise.resolve(undefined),
+      ]);
+      return {
+        ...precomputed.baseResponse,
+        agent: {
+          ...precomputed.baseResponse.agent,
+          model: {
+            ...model,
+            endpoint: resolveModelEndpointStatus(
+              routing,
+              gatewayCredentials,
+              toChatGptEndpoint(chatgptAuth),
+            ),
+          },
+        },
+        capabilities: { devRoutes: input.kind === "development" },
+        mode: input.kind,
+      };
+    }
+  }
+
+  const [{ loadAgentInfoData }, { buildAgentInfoResponse }] = await Promise.all([
+    import("#internal/nitro/routes/agent-info/load-agent-info-data.js"),
+    import("#internal/nitro/routes/agent-info/build-agent-info-response.js"),
+  ]);
   const data = await loadAgentInfoData({
-    compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input),
+    compiledArtifactsSource,
   });
 
   const rootConfig = data.graph.root.agent.config;
@@ -46,7 +95,12 @@ export async function createAgentInfoPayload(input: NitroArtifactsConfig) {
 }
 
 async function resolveChatGptAuthState(): Promise<ChatGptAuthState> {
-  if (!developmentModelBrokerAvailable()) return getDefaultCodexTokenBroker().refreshState();
+  const { developmentModelBrokerAvailable, readDevelopmentModelCredential } =
+    await import("#models/auth/development-broker-client.js");
+  if (!developmentModelBrokerAvailable()) {
+    const { getDefaultCodexTokenBroker } = await import("#models/openai/chatgpt/token-broker.js");
+    return getDefaultCodexTokenBroker().refreshState();
+  }
   try {
     const credential = await readDevelopmentModelCredential("chatgpt");
     return { kind: "ready", accountLabel: credential?.accountLabel };
@@ -60,6 +114,11 @@ async function resolveGatewayCredentialPresence(
 ): Promise<GatewayCredentialPresence> {
   if (routing.kind === "gateway" && isEveDevEnvironment()) {
     try {
+      const [{ readDevelopmentModelCredential }, { resolveGatewayModelCredential }] =
+        await Promise.all([
+          import("#models/auth/development-broker-client.js"),
+          import("#models/auth/gateway-credential.js"),
+        ]);
       const credential =
         (await readDevelopmentModelCredential("gateway")) ??
         (await resolveGatewayModelCredential());

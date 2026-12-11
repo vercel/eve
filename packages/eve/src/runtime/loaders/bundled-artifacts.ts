@@ -1,5 +1,7 @@
 import { join, resolve } from "node:path";
 
+import type { AgentInfoResult } from "#client/agent-info-schema.js";
+import type { ModelRouting } from "#shared/agent-definition.js";
 import type { CompileMetadata } from "#shared/compile-artifact.js";
 import type { BundledAgentEntry, HostBuildMetadata } from "#shared/host-metadata.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
@@ -48,11 +50,17 @@ export function resolveRuntimeCompilerArtifactPaths(
   };
 }
 
+export interface BundledAgentInfoArtifact {
+  readonly baseResponse: AgentInfoResult;
+  readonly modelRouting?: ModelRouting;
+}
+
 export interface BundledCompiledArtifacts {
   readonly agentEntry?: BundledAgentEntry;
   readonly graph?: ResolvedAgentGraphBundle;
   readonly hostMetadata?: HostBuildMetadata;
   readonly loadAgentEntry?: () => Promise<BundledAgentEntry>;
+  readonly loadAgentInfo?: () => Promise<BundledAgentInfoArtifact>;
   readonly loadRootChannels?: () => Promise<readonly ResolvedChannelDefinition[]>;
   readonly metadata?: CompileMetadata;
   readonly modelMetadata?: ModelMetadata;
@@ -69,6 +77,7 @@ export function installBundledCompiledArtifacts(input: BundledCompiledArtifacts)
     graph: input.graph,
     hostMetadata: input.hostMetadata,
     loadAgentEntry: input.loadAgentEntry,
+    loadAgentInfo: input.loadAgentInfo,
     loadRootChannels: input.loadRootChannels,
     metadata: input.metadata,
     modelMetadata: input.modelMetadata,

@@ -1,14 +1,11 @@
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";
 import { readInProcessRun } from "#execution/hosts.js";
-import { getRun } from "#hosts/workflow/world.js";
-import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
-import { admitToSession } from "#eve-channel/session-access.js";
+import type * as EveChannelRequestModule from "#eve-channel/request.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { handleExpiredLegacyAuthorization } from "#backcompat/v26/legacy-session/authorization.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { SessionAuthContext, SessionParent, SessionTraceSeed } from "#channel/types.js";
 import { internalSession, type Session } from "#channel/session.js";
-import { resolveForwardedPrincipal } from "#channel/forwarded-principal.js";
 import { createRemoteAgentRouteUrl } from "#subagents/remote-route-url.js";
 import { createLogger, logError } from "#context/logging.js";
 import {
@@ -64,21 +61,6 @@ import {
   PUT,
   type RouteContext,
 } from "#definitions/authoring/channel.js";
-import {
-  checkUploadPolicy,
-  createSessionStreamResponse,
-  deriveOperationContinuationToken,
-  parseCancelTurnBody,
-  parseCreateBody,
-  parseIncludeTailIndex,
-  parseOptionalJsonRequest,
-  parseResetBody,
-  parseSessionControlBody,
-  parseSessionMessageBody,
-  parseStartIndex,
-  rememberCurrentSession,
-  requireSessionId,
-} from "#eve-channel/request.js";
 import { prepareSessionHistory } from "#channel/send-input.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
 import { attachClientContext } from "#shared/client-context.js";
@@ -93,6 +75,7 @@ import {
   findRemoteAgentBinding,
   healthResponse,
   markBuiltInHealthHandler,
+  markBuiltInInfoHandler,
   type RemoteAgentBinding,
   resolveOnMessage,
   sessionCommandErrorResponse,
@@ -189,14 +172,21 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
   const localDevConfigured = (Array.isArray(input.auth) ? input.auth : [input.auth]).some(
     isLocalDevAuth,
   );
-  const admit = (
+  let requestModulePromise: Promise<typeof EveChannelRequestModule> | undefined;
+  const loadRequestModule = () =>
+    (requestModulePromise ??= import("#eve-channel/request.js").catch((error) => {
+      requestModulePromise = undefined;
+      throw error;
+    }));
+  const admit = async (
     request: Request,
     sessionId: string,
     caller: EveAuthResult,
     unavailable: () => Response,
     forwarded?: SessionAuthContext,
-  ) =>
-    admitToSession({
+  ) => {
+    const { admitToSession } = await import("#eve-channel/session-access.js");
+    return await admitToSession({
       caller: sessionAuthFromResult(caller),
       forwarded,
       request,
@@ -204,6 +194,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       sessionId,
       unavailable,
     });
+  };
   const openSession = async (
     request: Request,
     params: Readonly<Record<string, string>>,
@@ -211,6 +202,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
   ) => {
     const authResult = await routeAuth(request, input.auth);
     if (authResult instanceof Response) return authResult;
+    const { requireSessionId } = await loadRequestModule();
     const sessionId = requireSessionId(params);
     if (sessionId instanceof Response) return sessionId;
     const denied = await admit(request, sessionId, authResult, unavailable);
@@ -234,26 +226,29 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         markBuiltInHealthHandler(async () => healthResponse()),
       ),
 
-      GET(EVE_INFO_ROUTE_PATH, async (req, args) => {
-        const authResult = await routeAuth(req, input.auth);
-        if (authResult instanceof Response) return authResult;
-        if (!(await canReadAgentInfo(req, authResult, localDevConfigured))) {
-          return Response.json(
-            { code: AGENT_INFO_FORBIDDEN_CODE, error: AGENT_INFO_FORBIDDEN_MESSAGE, ok: false },
-            { status: 403 },
-          );
-        }
+      GET(
+        EVE_INFO_ROUTE_PATH,
+        markBuiltInInfoHandler(async (req, args) => {
+          const authResult = await routeAuth(req, input.auth);
+          if (authResult instanceof Response) return authResult;
+          if (!(await canReadAgentInfo(req, authResult, localDevConfigured))) {
+            return Response.json(
+              { code: AGENT_INFO_FORBIDDEN_CODE, error: AGENT_INFO_FORBIDDEN_MESSAGE, ok: false },
+              { status: 403 },
+            );
+          }
 
-        const respond = readAgentInfoRouteResponse(args);
-        if (respond === undefined) {
-          return Response.json(
-            { error: "Agent info route requires internal channel dispatch context.", ok: false },
-            { status: 500 },
-          );
-        }
+          const respond = readAgentInfoRouteResponse(args);
+          if (respond === undefined) {
+            return Response.json(
+              { error: "Agent info route requires internal channel dispatch context.", ok: false },
+              { status: 500 },
+            );
+          }
 
-        return await respond();
-      }),
+          return await respond();
+        }),
+      ),
 
       GET(
         `${EVE_ROUTE_PREFIX}/connections/:name/callback/:token`,
@@ -283,6 +278,13 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         if (authResult instanceof Response) return authResult;
         const auth = sessionAuthFromResult(authResult);
 
+        const {
+          checkUploadPolicy,
+          deriveOperationContinuationToken,
+          parseCreateBody,
+          parseOptionalJsonRequest,
+          rememberCurrentSession,
+        } = await loadRequestModule();
         const payload = await parseOptionalJsonRequest(req);
         if (payload instanceof Response) return payload;
         if (payload.stubs !== undefined && authResult.allowToolStubs !== true) {
@@ -291,6 +293,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
             { status: 403 },
           );
         }
+        const { resolveForwardedPrincipal } = await import("#channel/forwarded-principal.js");
         const forwarded = await resolveForwardedPrincipal({
           trustedForwarders: input.trustedForwarders,
           forwarder: auth,
@@ -530,6 +533,12 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         const authResult = await routeAuth(req, input.auth);
         if (authResult instanceof Response) return authResult;
 
+        const {
+          checkUploadPolicy,
+          parseOptionalJsonRequest,
+          parseSessionMessageBody,
+          requireSessionId,
+        } = await loadRequestModule();
         const sessionId = requireSessionId(params);
         if (sessionId instanceof Response) return sessionId;
         const payload = await parseOptionalJsonRequest(req);
@@ -554,6 +563,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
             );
           }
         }
+        const { resolveForwardedPrincipal } = await import("#channel/forwarded-principal.js");
         const forwarded = await resolveForwardedPrincipal({
           trustedForwarders: input.trustedForwarders,
           forwarder: sessionAuthFromResult(authResult),
@@ -639,6 +649,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         const opened = await openSession(req, params, sessionNotActiveResponse);
         if (opened instanceof Response) return opened;
         const { authResult, sessionId } = opened;
+        const { parseCancelTurnBody } = await loadRequestModule();
         const body = await parseCancelTurnBody(req);
         if (body instanceof Response) return body;
         let result: Awaited<ReturnType<Session["cancel"]>>;
@@ -663,6 +674,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         const opened = await openSession(req, params, sessionNotActiveResponse);
         if (opened instanceof Response) return opened;
         const { authResult, sessionId } = opened;
+        const { parseSessionControlBody } = await loadRequestModule();
         const body = await parseSessionControlBody(req);
         if (body instanceof Response) return body;
         let result: Awaited<ReturnType<Session["compact"]>>;
@@ -686,6 +698,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         const opened = await openSession(req, params, sessionNotActiveResponse);
         if (opened instanceof Response) return opened;
         const { authResult, sessionId } = opened;
+        const { parseSessionControlBody } = await loadRequestModule();
         const body = await parseSessionControlBody(req);
         if (body instanceof Response) return body;
         let result: Awaited<ReturnType<Session["clear"]>>;
@@ -710,6 +723,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           const opened = await openSession(req, params, sessionNotActiveResponse);
           if (opened instanceof Response) return opened;
           const { authResult, sessionId } = opened;
+          const { parseResetBody } = await loadRequestModule();
           const body = await parseResetBody(req);
           if (body instanceof Response) return body;
           let result: Awaited<ReturnType<Session["end"]>>;
@@ -740,12 +754,16 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
             { status: 403 },
           );
         }
+        const { requireSessionId } = await loadRequestModule();
         const sessionId = requireSessionId(params);
         if (sessionId instanceof Response) return sessionId;
         const denied = await admit(req, sessionId, authResult, sessionNotFoundResponse);
         if (denied !== undefined) return denied;
         try {
-          if (readInProcessRun(sessionId) === undefined && !(await getRun(sessionId).exists)) {
+          if (
+            readInProcessRun(sessionId) === undefined &&
+            !(await (await import("#hosts/workflow/world.js")).getRun(sessionId).exists)
+          ) {
             return sessionNotFoundResponse();
           }
           const { readMatchedStubRules, readStubFailure } =
@@ -771,6 +789,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       GET(EVE_SESSION_STREAM_ROUTE_PATTERN, async (req, { attachSession, params }) => {
         const opened = await openSession(req, params, sessionNotFoundResponse);
         if (opened instanceof Response) return opened;
+        const { createSessionStreamResponse } = await loadRequestModule();
         return await createSessionStreamResponse(req, attachSession(opened.sessionId));
       }),
 
@@ -809,6 +828,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         );
         if (denied !== undefined) return denied;
 
+        const { parseIncludeTailIndex, parseStartIndex } = await loadRequestModule();
         const startIndex = parseStartIndex(req);
         if (startIndex instanceof Response) return startIndex;
         const includeTailIndex = parseIncludeTailIndex(req);
@@ -882,6 +902,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           redirect: "manual",
           signal: req.signal,
         });
+        const { proxyStreamResponse } = await import("#eve-channel/stream-headers.js");
         return proxyStreamResponse(upstream);
       }),
     ],

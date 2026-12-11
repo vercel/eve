@@ -27,7 +27,6 @@ import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { withVercelOidcProjectResolver } from "#channel/auth/vercel-oidc-project.js";
 import { withLocalDevRequestScope } from "#runtime/local-dev-capability.js";
-import { getWorld } from "#hosts/workflow/world.js";
 
 const log = createLogger("channel.dispatch");
 
@@ -325,6 +324,7 @@ export async function resolveAcceptedDeploymentId(
   if (config.kind === "development") {
     return undefined;
   }
+  const { getWorld } = await import("#hosts/workflow/world.js");
   return validateDeploymentId(await (await getWorld()).getDeploymentId());
 }
 

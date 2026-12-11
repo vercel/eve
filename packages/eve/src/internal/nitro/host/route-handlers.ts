@@ -45,6 +45,7 @@ export function renderChannelHandler(input: {
   readonly builtInHealth?: boolean;
   readonly cors?: NormalizedChannelCorsOptions;
   readonly routeKey: string;
+  readonly skipWorkflowWorld?: boolean;
   readonly websocketRouteKey?: string;
 }): string {
   const guard = headGuard(input.allow);
@@ -77,7 +78,11 @@ export function renderChannelHandler(input: {
       `};`,
     ].join("\n");
   }
-  const dispatch = `Promise.all([ensureWorkflowWorldInstalled(), loadChannelDispatch()]).then(([, mod]) => mod.dispatchChannelRequest(event, ${JSON.stringify(input.routeKey)}, config))`;
+  const skipWorkflowWorld =
+    input.skipWorkflowWorld === true && input.websocketRouteKey === undefined;
+  const dispatch = skipWorkflowWorld
+    ? `loadChannelDispatch().then((mod) => mod.dispatchChannelRequest(event, ${JSON.stringify(input.routeKey)}, config))`
+    : `Promise.all([ensureWorkflowWorldInstalled(), loadChannelDispatch()]).then(([, mod]) => mod.dispatchChannelRequest(event, ${JSON.stringify(input.routeKey)}, config))`;
   const body = [
     ...(input.cors === undefined
       ? []
@@ -92,7 +97,11 @@ export function renderChannelHandler(input: {
       ? `async (event) => ${dispatch}`
       : [`async (event) => {`, ...body, `  return ${dispatch};`, `}`].join("\n");
   const dispatchLoader = [
-    `import { ensureWorkflowWorldInstalled } from ${importSourceModule("src/hosts/workflow/world-lifecycle.ts")};`,
+    ...(skipWorkflowWorld
+      ? []
+      : [
+          `import { ensureWorkflowWorldInstalled } from ${importSourceModule("src/hosts/workflow/world-lifecycle.ts")};`,
+        ]),
     `let channelDispatchModule;`,
     `const loadChannelDispatch = () => (channelDispatchModule ??= import(${importSourceModule("src/internal/nitro/routes/channel-dispatch.ts")}));`,
   ];

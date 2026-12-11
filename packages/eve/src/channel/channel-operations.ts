@@ -13,7 +13,7 @@ import type {
   TurnPolicy,
   SessionControlOptions,
 } from "#channel/types.js";
-import { type Answer, parseAnswers, type StrictAnswers } from "#shared/input.js";
+import type { Answer, StrictAnswers } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
 import { attachInputText } from "#shared/input-text.js";
@@ -210,6 +210,7 @@ export function createChannelOperations<TState = undefined>(input: {
           if (answers.length === 0) {
             throw new Error("respond() requires at least one answer.");
           }
+          const { parseAnswers } = await import("#shared/input.js");
           const validatedAnswers = parseAnswers(answers);
           return await bound.deliver(
             {

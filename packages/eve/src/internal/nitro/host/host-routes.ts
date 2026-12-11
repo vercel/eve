@@ -5,7 +5,7 @@ import { dirname, join, relative } from "node:path";
 import type { NitroEventHandler } from "nitro/types";
 
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
-import { isBuiltInHealthHandler } from "#eve-channel/support.js";
+import { isBuiltInHealthHandler, isBuiltInInfoHandler } from "#eve-channel/support.js";
 import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
 import type { ChannelRoutePlan } from "#shared/host-metadata.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
@@ -47,6 +47,7 @@ type HostRoute =
       readonly method: ChannelRouteMethod;
       readonly path: string;
       readonly builtInHealth?: boolean;
+      readonly skipWorkflowWorld?: boolean;
       readonly cors?: NormalizedChannelCorsOptions;
       readonly allow?: readonly string[];
     }
@@ -101,12 +102,21 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
   const rootAgent = graph.root.agent;
   const agentName = rootAgent.config?.name ?? "agent";
   const development = input.mode === "development";
+  const rootChannels = Array.isArray(graph.root.channels) ? graph.root.channels : [];
   const builtInHealthKeys = new Set(
-    (Array.isArray(graph.root.channels) ? graph.root.channels : [])
+    rootChannels
       .filter(
         (channel) =>
           (channel.method.toUpperCase() === "GET" || channel.method.toUpperCase() === "HEAD") &&
           isBuiltInHealthHandler(channel.handler),
+      )
+      .map((channel) => `${channel.method.toUpperCase()} ${channel.urlPath}`),
+  );
+  const builtInInfoKeys = new Set(
+    rootChannels
+      .filter(
+        (channel) =>
+          channel.method.toUpperCase() === "GET" && isBuiltInInfoHandler(channel.handler),
       )
       .map((channel) => `${channel.method.toUpperCase()} ${channel.urlPath}`),
   );
@@ -115,6 +125,7 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
       const routeKey = `${route.method} ${route.urlPath}`;
       return {
         ...(builtInHealthKeys.has(routeKey) && { builtInHealth: true }),
+        ...(builtInInfoKeys.has(routeKey) && { skipWorkflowWorld: true }),
         cors: route.cors,
         kind: "channel",
         method: route.method,
@@ -307,6 +318,7 @@ export async function renderHostRoutes(
             ...(route.builtInHealth === true && { builtInHealth: true }),
             cors: route.cors,
             routeKey,
+            ...(route.skipWorkflowWorld === true && { skipWorkflowWorld: true }),
             ...(websocketRouteKey !== undefined && { websocketRouteKey }),
           }),
           { method: route.method, route: route.path },
