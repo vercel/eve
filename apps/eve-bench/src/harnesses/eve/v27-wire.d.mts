@@ -34,5 +34,6 @@ export function v27Compaction(events: readonly WireEvent[]):
       latencyMs: number[];
       postCompaction: { steps: number; inputTokens: number; cachedTokens: number };
       overflowErrors: number;
+      malformedEvents: number;
     }
   | undefined;

@@ -67,6 +67,12 @@ export interface CompactionMetrics {
   };
   /** Model retries and failed context changes that report the request exceeded the context window. */
   readonly overflowErrors: number;
+  /**
+   * Events the metrics reader skipped because a field it needs was missing or invalid. The other
+   * counters still cover every valid event; a non-zero value means they may undercount. Absent in
+   * results recorded before it existed.
+   */
+  readonly malformedEvents?: number;
 }
 
 /** Model ids the agent's steps actually ran on: the root session and each delegate's child sessions. */

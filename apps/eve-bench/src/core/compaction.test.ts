@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { renderCompactionTable, summarizeCompaction } from "./compaction.ts";
+import { countMalformedEvents, renderCompactionTable, summarizeCompaction } from "./compaction.ts";
 import type { ComparisonColumn } from "./dimension-tables.ts";
 import type { CompactionMetrics, JobResult, TrialResult } from "./result.ts";
 
@@ -136,4 +136,30 @@ test("the compaction table still reports failures when every measured attempt fa
     column("eve@4fcc198", [trial(1, metrics({ failed: 1, overflowErrors: 2 }), "failed")]),
   ]);
   assert.match(String(table), /\| `eve@4fcc198` \| — \| — \| — \| — \| 2 \| 1 \|/u);
+});
+
+test("the compaction table is one sentence when attempts report compaction but none compacted", () => {
+  const sentence = renderCompactionTable([
+    column("eve", [trial(1, metrics()), trial(2, metrics())]),
+    column("pi", [trial(1)]),
+  ]);
+  assert.match(String(sentence), /^Compaction did not run in any compared attempt/u);
+  assert.doesNotMatch(String(sentence), /\|/u);
+});
+
+test("the compaction table keeps its rows when any harness failed, overflowed or compacted", () => {
+  for (const overrides of [{ failed: 1 }, { overflowErrors: 1 }, { count: 1 }]) {
+    const table = renderCompactionTable([column("eve", [trial(1, metrics(overrides))])]);
+    assert.match(String(table), /\| Harness \|/u);
+  }
+});
+
+test("the compaction table says when skipped malformed events may have undercounted", () => {
+  const table = String(
+    renderCompactionTable([column("eve", [trial(1, metrics({ malformedEvents: 2 }))])]),
+  );
+  assert.match(table, /\| Harness \|/u);
+  assert.match(table, /2 events were skipped as malformed/u);
+  assert.equal(countMalformedEvents([trial(1, metrics({ malformedEvents: 3 }))]), 3);
+  assert.equal(countMalformedEvents([trial(1, metrics()), trial(2)]), 0);
 });

@@ -434,6 +434,7 @@ test("runner records compaction metrics in result.json, also when the run fails"
     latencyMs: [0],
     postCompaction: { steps: 0, inputTokens: 0, cachedTokens: 0 },
     overflowErrors: 0,
+    malformedEvents: 0,
   };
   const settled = await runRunner([...compactionFacts, ...settledTurn("t0", "Done").slice(1)], {
     wireVersion: 27,

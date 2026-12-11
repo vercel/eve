@@ -210,7 +210,10 @@ test("compaction metrics are parsed whole and dropped when any required field is
     overflowErrors: 0,
   };
   assert.deepEqual(parseAgentTelemetry({ compaction }).compaction, compaction);
+  const withMalformed = { ...compaction, malformedEvents: 2 };
+  assert.deepEqual(parseAgentTelemetry({ compaction: withMalformed }).compaction, withMalformed);
   const invalid = [
+    { ...compaction, malformedEvents: -1 },
     { ...compaction, count: -1 },
     { ...compaction, failed: 1.5 },
     { ...compaction, triggerTokens: [1.5] },

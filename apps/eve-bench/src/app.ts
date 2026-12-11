@@ -89,6 +89,7 @@ export const trialResultSchema: z.ZodType<TrialResult> = z.object({
         cachedTokens: z.number().int().nonnegative(),
       }),
       overflowErrors: z.number().int().nonnegative(),
+      malformedEvents: z.number().int().nonnegative().optional(),
     })
     .optional(),
   models: z

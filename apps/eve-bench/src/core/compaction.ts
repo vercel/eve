@@ -79,10 +79,25 @@ const NOTES = [
   "Cache reuse is cache-read tokens over prompt tokens across the 5 model steps after each compaction.",
 ];
 
+const NOT_TRIGGERED =
+  "Compaction did not run in any compared attempt, so the context stayed under the trigger and there are no compaction metrics to compare.";
+
+/** Events the harness skipped as malformed, over every measured attempt that reports compaction. */
+export function countMalformedEvents(trials: readonly TrialResult[]): number {
+  return trials
+    .filter(isMeasured)
+    .reduce((total, trial) => total + (trial.compaction?.malformedEvents ?? 0), 0);
+}
+
+const malformedNote = (total: number) =>
+  `${total} event${total === 1 ? " was" : "s were"} skipped as malformed, so the compaction counts above may be too low.`;
+
 /**
  * One row per compared column: compactions per trial, the median trigger size and latency, how
  * much of the prompt the cache served right after a compaction, and the overflow and failure
  * totals. Omitted when no column reports compaction, as in results recorded before it existed.
+ * When columns report it but none compacted, failed or overflowed, one sentence says so instead of
+ * a table of zeros.
  */
 export function renderCompactionTable(
   columns: readonly ComparisonColumn[],
@@ -96,6 +111,14 @@ export function renderCompactionTable(
     )
   )
     return undefined;
+  const malformedTotal = columns.reduce(
+    (total, column) => total + countMalformedEvents(column.result.trials),
+    0,
+  );
+  const idle = summaries.every(
+    (summary) => !summary.compactionsPerTrial && !summary.overflowErrors && !summary.failed,
+  );
+  if (idle && malformedTotal === 0) return NOT_TRIGGERED;
   const rows = columns.map((column, index) => {
     const summary = summaries[index]!;
     const perTrial = summary.compactionsPerTrial;
@@ -117,8 +140,9 @@ export function renderCompactionTable(
       summary.failed === null ? MISSING : String(summary.failed),
     ];
   });
+  const notes = malformedTotal > 0 ? [...NOTES, malformedNote(malformedTotal)] : NOTES;
   if (format === "console")
-    return [renderReportTable(HEADERS, rows, "console"), "", ...NOTES.flatMap((note) => [note, ""])]
+    return [renderReportTable(HEADERS, rows, "console"), "", ...notes.flatMap((note) => [note, ""])]
       .join("\n")
       .trimEnd();
   const escape = (value: string) => escapeReportText(value, "markdown");
@@ -127,6 +151,6 @@ export function renderCompactionTable(
     "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ...rows.map(([label, ...rest]) => `| \`${escape(label!)}\` | ${rest.join(" | ")} |`),
     "",
-    NOTES.map((note) => `_${note}_`).join("\n\n"),
+    notes.map((note) => `_${note}_`).join("\n\n"),
   ].join("\n");
 }
