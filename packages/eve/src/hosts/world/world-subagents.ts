@@ -2,8 +2,10 @@ import { contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { SessionIdKey } from "#context/keys.js";
 import {
+  composeModelResolver,
   createCoreAgent,
   type CoreAgentInput,
+  type CoreModelResolver,
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
@@ -50,7 +52,9 @@ const unchargedUsageCollectors = new WeakMap<
 export type WorldAgentOptions = Omit<
   WorldActorConfig,
   "agent" | "resolveModel" | "tools" | "onDetachedSettled"
->;
+> & {
+  readonly resolveModel?: CoreModelResolver;
+};
 
 export type WorldAgentRuntime = WorldActorRuntime & CoreActorRuntime;
 
@@ -157,7 +161,7 @@ export function createWorldAgentRuntime(
 ): WorldAgentRuntime {
   const core = createCoreAgent(agent);
   const continuations: ContinuationDriver[] = [...(options.continuations ?? [])];
-  const durable = extractBuiltinDurableBodies(agent.tools);
+  const durable = extractBuiltinDurableBodies(core.tools);
   if (Object.keys(durable).length > 0) {
     continuations.push(createBuiltinDurableDriver(durable, { now: options.now }));
   }
@@ -218,7 +222,7 @@ export function createWorldAgentRuntime(
     onDetachedSettled: async (result) => {
       if (result.exit?.kind === "ended") await stopIfEnded(result.sessionId);
     },
-    resolveModel: core.resolveModel,
+    resolveModel: composeModelResolver(core.resolveModel, options.resolveModel),
     rootSessionIdOf: options.rootSessionIdOf ?? rootSessionIdOf,
     tools: core.tools,
   });

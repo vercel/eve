@@ -1,6 +1,10 @@
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, describe, expect, it } from "vitest";
 
+import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
+import { postgres } from "#hosts/runtime/node-strategies.js";
+import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import {
   normalizePostgresClient,
   type DrizzlePostgresLike,
@@ -116,6 +120,23 @@ describe("normalizePostgresClient & universal postgres() strategy", () => {
       await storage.deletePrefix?.("line:s1:");
       expect(await storage.list("line:s1:")).toEqual([]);
       expect(await storage.list("line:s2:")).toEqual(["line:s2:0001"]);
+
+      const rt = createRuntime({
+        agent: defineAgent({
+          instructions: "Acknowledge driver.",
+          model: createScriptedModel([`OK via ${label}`]).model,
+          modelContextWindowTokens: 128_000,
+        }),
+        sessions: postgres(client, { listen: false, table: `${table}_rt` }),
+      });
+
+      try {
+        const res = await rt.run("ping", { id: `sess-${label}` });
+        expect(res.status).toBe("completed");
+        expect(res.text).toBe(`OK via ${label}`);
+      } finally {
+        await rt.close();
+      }
     },
   );
 

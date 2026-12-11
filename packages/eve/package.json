@@ -47,6 +47,14 @@
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "imports": {
+    "#hosts/runtime/load-agent-modules.js": {
+      "eve-source": "./src/hosts/runtime/load-agent-modules.ts",
+      "default": "./dist/src/hosts/runtime/load-agent-modules.dist.js"
+    },
+    "#hosts/workflow/default-world-modules.js": {
+      "eve-source": "./src/hosts/workflow/default-world-modules.ts",
+      "default": "./dist/src/hosts/workflow/default-world-modules.dist.js"
+    },
     "#compiled/*": {
       "eve-source": "./.generated/compiled/*",
       "default": "./dist/src/compiled/*"

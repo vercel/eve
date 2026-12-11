@@ -1,5 +1,9 @@
 const distSourceUrl = new URL("../", import.meta.url).href;
 const COMPILED_PREFIX = "#compiled/";
+const EXACT_DIST_IMPORTS: Readonly<Record<string, string>> = {
+  "#hosts/runtime/load-agent-modules.js": "hosts/runtime/load-agent-modules.dist.js",
+  "#hosts/workflow/default-world-modules.js": "hosts/workflow/default-world-modules.dist.js",
+};
 
 export function resolveEveDistImport(
   specifier: string,
@@ -21,6 +25,8 @@ export function resolveEveDistImport(
   if (specifier.startsWith(COMPILED_PREFIX)) {
     return new URL(`compiled/${specifier.slice(COMPILED_PREFIX.length)}`, root).href;
   }
+  const exact = EXACT_DIST_IMPORTS[specifier];
+  if (exact !== undefined) return new URL(exact, root).href;
   if (specifier.endsWith(".js") && specifier[1] !== "/") {
     return new URL(specifier.slice(1), root).href;
   }

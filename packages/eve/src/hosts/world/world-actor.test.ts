@@ -5,7 +5,10 @@ import { positiveUsageOf } from "#embed/core-subagents.js";
 import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
 import { createWorldAgentRuntime } from "#hosts/world/world-subagents.js";
+import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { defineState } from "#definitions/authoring/state.js";
+import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { vercel } from "#hosts/runtime/world-strategy.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { createSimulatedWorld } from "#testing/simulated-world.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -689,5 +692,47 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     expect(await rtA.scanDueAlarms(clock)).toEqual(["sess-a"]);
     expect(await rtB.scanDueAlarms(clock)).toEqual(["sess-b"]);
     expect(await rtUnkeyed.scanDueAlarms(clock)).toEqual(["sess-u"]);
+  });
+
+  it("avoids redundant events.list and hooks.getByToken RPCs on cold Turn 1 delivery.stream()", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    let eventsListCalls = 0;
+    let hooksGetByTokenCalls = 0;
+    const countedWorld = {
+      ...world,
+      events: {
+        ...world.events,
+        list: (...args: Parameters<typeof world.events.list>) => {
+          eventsListCalls += 1;
+          return world.events.list(...args);
+        },
+      },
+      hooks: {
+        ...world.hooks,
+        getByToken: (...args: Parameters<typeof world.hooks.getByToken>) => {
+          hooksGetByTokenCalls += 1;
+          return world.hooks.getByToken(...args);
+        },
+      },
+    };
+    const rt = createRuntime({
+      agent: defineAgent({
+        instructions: "Echo.",
+        model: createScriptedModel(["Fast reply."]).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: vercel({ world: countedWorld }),
+    });
+    try {
+      const delivery = await rt.session("s-world-cold-rpc").send("Hi");
+      const seen: string[] = [];
+      for await (const event of delivery.stream()) seen.push(event.type);
+      expect(seen).toContain("delivery.admitted");
+      expect(seen).toContain("turn.settled");
+      expect(eventsListCalls).toBe(0);
+      expect(hooksGetByTokenCalls).toBe(1);
+    } finally {
+      await rt.close();
+    }
   });
 });

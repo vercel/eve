@@ -9,12 +9,25 @@ const parent = `${root}cli/run.js`;
 describe("resolveEveDistImport", () => {
   it("mirrors the default targets of eve's package imports", () => {
     expect(packageJson.imports).toEqual({
+      "#hosts/runtime/load-agent-modules.js": {
+        "eve-source": "./src/hosts/runtime/load-agent-modules.ts",
+        default: "./dist/src/hosts/runtime/load-agent-modules.dist.js",
+      },
+      "#hosts/workflow/default-world-modules.js": {
+        "eve-source": "./src/hosts/workflow/default-world-modules.ts",
+        default: "./dist/src/hosts/workflow/default-world-modules.dist.js",
+      },
       "#compiled/*": { "eve-source": "./.generated/compiled/*", default: "./dist/src/compiled/*" },
       "#*.js": { "eve-source": "./src/*.ts", default: "./dist/src/*.js" },
     });
   });
 
   it.each([
+    ["#hosts/runtime/load-agent-modules.js", `${root}hosts/runtime/load-agent-modules.dist.js`],
+    [
+      "#hosts/workflow/default-world-modules.js",
+      `${root}hosts/workflow/default-world-modules.dist.js`,
+    ],
     ["#compiled/zod/index.js", `${root}compiled/zod/index.js`],
     ["#compiled/@vercel/oidc/index.js", `${root}compiled/@vercel/oidc/index.js`],
     ["#context/logging.js", `${root}context/logging.js`],

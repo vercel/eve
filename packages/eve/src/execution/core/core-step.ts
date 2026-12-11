@@ -3,8 +3,21 @@ import {
   contextStorage,
   runWithIsolatedAsyncContext,
 } from "#context/container.js";
+import { ContextKey } from "#context/key.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import { CapabilitiesKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import {
+  AuthKey,
+  CapabilitiesKey,
+  InitiatorAuthKey,
+  SessionIdKey,
+  SessionKey,
+  SteeredByKey,
+} from "#context/keys.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
+
+export const AnswerRespondersKey = new ContextKey<
+  Readonly<Record<string, SessionAuthContext | null>>
+>("eve.answerResponders");
 import { runInReadOnlyState } from "#context/read-only-state.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
 import { harnessContext } from "#definitions/harness/context.js";
@@ -39,14 +52,22 @@ import {
   fail,
   interruptStartedCalls,
 } from "#harness/session-machine/transitions.js";
-import { turnPosition } from "#harness/session-machine/view.js";
+import { isBetweenTurns, turnPosition } from "#harness/session-machine/view.js";
+import { announceWaiting } from "#harness/session-machine/waiting.js";
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
+import {
+  principalOf,
+  resolvePostDeliverPrincipal,
+  resolvePreDeliverPrincipal,
+} from "#kernel/principal.js";
 import {
   MAX_TURN_INTERRUPTIONS,
   turnInterruptions,
   withTurnInterruptions,
 } from "#kernel/session-state.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
+import { copyView } from "#protocol/session-projection/fold.js";
+import { openRequests } from "#protocol/session-projection/reader.js";
 import type {
   HarnessSession,
   HarnessStepInput,
@@ -143,10 +164,6 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
     if (input.capabilities !== undefined) {
       ctx.set(CapabilitiesKey, input.capabilities);
     }
-    ctx.setVirtualContext(SessionKey, {
-      auth: { current: null, initiator: null },
-      sessionId: input.session.sessionId,
-    } as never);
 
     const publish = async (
       publication: SessionPublication,
@@ -182,11 +199,132 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
     const step = createKernel(kernelConfig);
 
     let session = input.session;
+    let effectiveInput = input.input;
     let slice!: Awaited<ReturnType<typeof runSlice>>;
     let cancelled = false as boolean;
 
     await contextStorage.run(ctx, async () => {
       enterSessionProjection(ctx, session.state);
+      const beforeView = copyView(currentProjection(ctx).view);
+      const proj = currentProjection(ctx);
+      const prevAuth = ctx.get(AuthKey);
+      const prevSteered = ctx.get(SteeredByKey);
+      const hadInit = ctx.has(InitiatorAuthKey);
+      const between = isBetweenTurns(proj);
+      const openIds = new Set(openRequests(proj.view).map((r) => r.interactionId));
+      const rawAnswers = effectiveInput?.answers;
+      let hasMatchingAnswers = false;
+      let hasConvertedStaleAnswers = false;
+      let ignoredDroppedAnswerDelivery = false;
+      if (rawAnswers !== undefined && rawAnswers.length > 0 && effectiveInput !== undefined) {
+        const explicitResponder = effectiveInput.auth;
+        const matched = rawAnswers.filter((a) => openIds.has(a.interactionId));
+        const stale = rawAnswers.filter((a) => !openIds.has(a.interactionId));
+        hasMatchingAnswers = matched.length > 0;
+        if (stale.length > 0) {
+          const keptStale = stale.filter((a) => {
+            if (proj.view.interactions[a.interactionId] === undefined) return false;
+            const responder = a.responder !== undefined ? a.responder : (explicitResponder ?? null);
+            if (between) {
+              return (
+                (explicitResponder !== undefined &&
+                  principalOf(responder) === principalOf(explicitResponder)) ||
+                (explicitResponder === undefined && (prevAuth === undefined || prevAuth === null))
+              );
+            }
+            return responder !== null && principalOf(responder) === principalOf(prevAuth);
+          });
+          hasConvertedStaleAnswers = !hasMatchingAnswers && keptStale.length > 0;
+          const nextAnswers = [...matched, ...keptStale];
+          if (nextAnswers.length > 0) {
+            effectiveInput = { ...effectiveInput, answers: nextAnswers };
+          } else {
+            const { answers: _dropped, ...rest } = effectiveInput;
+            effectiveInput = rest;
+            ignoredDroppedAnswerDelivery =
+              rest.message === undefined &&
+              (rest.context === undefined || rest.context.length === 0) &&
+              (rest.runtimeActionResults === undefined || rest.runtimeActionResults.length === 0) &&
+              (rest.history === undefined || rest.history.length === 0);
+          }
+        }
+      }
+      const hasAnswers = hasMatchingAnswers;
+      const hasMsg =
+        hasConvertedStaleAnswers ||
+        effectiveInput?.message !== undefined ||
+        (effectiveInput?.context !== undefined && effectiveInput.context.length > 0);
+      const base = {
+        deliveryAuth: effectiveInput?.auth,
+        deliverySteeredBy: undefined,
+        hasDelivery:
+          effectiveInput !== undefined &&
+          (hasMsg || hasAnswers || (effectiveInput.deliveries?.length ?? 0) > 0),
+        principalPolicy: effectiveInput?.principalPolicy ?? ("match" as const),
+        previousAuth: prevAuth,
+        previousSteeredBy: prevSteered,
+        sessionStarted: turnPosition(proj).sessionStarted,
+        startedBetweenTurns: between,
+      };
+      const pre = resolvePreDeliverPrincipal({
+        ...base,
+        hasMessagePayload: hasMsg,
+        hasOpenApproval:
+          !between && openRequests(proj.view).some((r) => r.request.kind === "approval"),
+      });
+      if (effectiveInput?.initiator !== undefined && !hadInit) {
+        ctx.set(InitiatorAuthKey, effectiveInput.initiator);
+      } else if (pre.setInitiator !== undefined && !hadInit) {
+        ctx.set(InitiatorAuthKey, pre.setInitiator);
+      }
+      const preAuth = pre.turnAuth === undefined ? prevAuth : pre.turnAuth;
+      const post = resolvePostDeliverPrincipal({
+        ...base,
+        currentAuth: preAuth,
+        deferCallerSteeredClear: pre.deferCallerSteeredClear,
+        hadInitiator: hadInit,
+        hasAnswers,
+        ignoredActiveDelivery: false,
+        resolvedHasMessage: hasMsg,
+      });
+      if (post.clearInitiator) ctx.delete(InitiatorAuthKey);
+      const auth = post.turnAuth === undefined ? (preAuth ?? null) : post.turnAuth;
+      ctx.set(AuthKey, auth);
+      const steered = post.steeredBy ?? pre.steeredBy ?? effectiveInput?.steeredBy;
+      if (steered !== undefined) {
+        if (steered.length === 0) ctx.delete(SteeredByKey);
+        else ctx.set(SteeredByKey, steered);
+      }
+      const currentSteeredBy = ctx.get(SteeredByKey);
+      ctx.setVirtualContext(SessionKey, {
+        auth: {
+          current: auth,
+          initiator: ctx.has(InitiatorAuthKey) ? (ctx.get(InitiatorAuthKey) ?? null) : auth,
+          ...(currentSteeredBy !== undefined &&
+            currentSteeredBy.length > 0 && { steeredBy: currentSteeredBy }),
+        },
+        sessionId: input.session.sessionId,
+      } as never);
+      if (hasAnswers && effectiveInput?.answers !== undefined) {
+        const explicitResponder = effectiveInput.auth;
+        if (explicitResponder !== undefined) {
+          effectiveInput = {
+            ...effectiveInput,
+            answers: effectiveInput.answers.map((a) =>
+              a.responder === undefined ? { ...a, responder: explicitResponder } : a,
+            ),
+          };
+        }
+        const prevMap = ctx.get(AnswerRespondersKey) ?? {};
+        const entries = Object.entries(prevMap);
+        for (const a of effectiveInput.answers!) {
+          entries.push([
+            a.responseId,
+            a.responder !== undefined ? a.responder : (explicitResponder ?? null),
+          ]);
+        }
+        ctx.set(AnswerRespondersKey, Object.fromEntries(entries.slice(-32)));
+      }
       const cancelContinuations = async (from: HarnessSession): Promise<HarnessSession> => {
         if (!input.continuations?.length) return from;
         const pending = sessionView(currentProjection(ctx), from.state).turn.continuations ?? [];
@@ -284,9 +422,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         };
         return;
       }
-      if (input.input?.deliveries !== undefined && input.input.deliveries.length > 0) {
+      if (effectiveInput?.deliveries !== undefined && effectiveInput.deliveries.length > 0) {
         const projection = currentProjection(ctx);
-        const fresh = input.input.deliveries.filter(
+        const fresh = effectiveInput.deliveries.filter(
           (d) => projection.view.deliveries[d.deliveryId] === undefined,
         );
         if (fresh.length > 0) {
@@ -294,13 +432,21 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             session,
             unchangedBy(
               admitDeliveries(
-                fresh.map((d) => ({ deliveryId: d.deliveryId })),
+                fresh.map((d) => ({
+                  deliveryId: d.deliveryId,
+                  ...(ignoredDroppedAnswerDelivery && {
+                    ignored: { reason: "unknown-or-unauthorized-response" },
+                  }),
+                })),
                 turnPosition(projection).sessionStarted ? {} : { start: {} },
               ),
               sessionView(projection, session.state).turn,
             ),
             publish,
           );
+        }
+        if (ignoredDroppedAnswerDelivery) {
+          effectiveInput = undefined;
         }
       }
       const stopWith = async (stop: CoreStop, from: HarnessSession) => {
@@ -327,10 +473,10 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       recordAppliedSession(ctx, session);
       const sliceOf = () =>
         runSlice({
-          initialInput: input.input,
+          initialInput: effectiveInput,
           initialSession:
-            input.input?.outputSchema !== undefined
-              ? { ...session, outputSchema: input.input.outputSchema }
+            effectiveInput?.outputSchema !== undefined
+              ? { ...session, outputSchema: effectiveInput.outputSchema }
               : session,
           maxSteps: input.maxSteps ?? DEFAULT_MAX_CORE_STEPS,
           runStep: ({ session: current, stepInput }) => step(current, stepInput),
@@ -348,7 +494,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         if (!isTurnCancellation(error) && input.abortSignal?.aborted !== true) throw error;
         cancelled = true;
         const applied = appliedSession<HarnessSession>(ctx) ?? session;
-        const message = normalizeMessage(input.input?.message);
+        const message = normalizeMessage(effectiveInput?.message);
         await stopWith(
           "cancel",
           message === undefined || applied.history.length > session.history.length
@@ -357,6 +503,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                 append: [createUserMessage("user", userContentOf(message))],
               }),
         );
+      }
+      const announced = announceWaiting(beforeView, currentProjection(ctx).view);
+      if (announced.length > 0) {
+        await publish(announced);
+        slice = { ...slice, session: saveSessionProjection(slice.session, ctx) };
       }
     });
 
