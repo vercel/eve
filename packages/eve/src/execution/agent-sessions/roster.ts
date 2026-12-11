@@ -17,7 +17,10 @@ import {
   InvalidRuntimeModelSelectionError,
   resolveRuntimeModelSelection,
 } from "#runtime/agent/resolve-model.js";
-import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import {
+  type CompiledBundle,
+  resolveSessionAgent,
+} from "#runtime/sessions/runtime-context-keys.js";
 import type { RuntimeAgentDispatchRequest } from "#shared/action-types.js";
 import {
   EXPLICIT_REASONING_LEVELS,
@@ -58,7 +61,6 @@ export interface AgentRoster {
 }
 
 export async function loadAgentRoster(context: AgentSessionContext): Promise<AgentRoster> {
-  const { resolveSessionAgent } = await import("#runtime/sessions/runtime-context-keys.js");
   return (await resolveSessionAgent(ownerReference(context))).roster(context.dynamicSelections);
 }
 

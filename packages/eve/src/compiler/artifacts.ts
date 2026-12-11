@@ -34,6 +34,11 @@ import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared
 
 const COMPILER_DIAGNOSTICS_ARTIFACT_KIND = "eve-compiler-diagnostics";
 const COMPILER_DIAGNOSTICS_ARTIFACT_VERSION = 2;
+const MODEL_METADATA_UNAVAILABLE_MESSAGE =
+  "The AI Gateway model catalog was unavailable, so this build has no model metadata. " +
+  "Runtime model selections that omit modelContextWindowTokens, such as dynamic models and " +
+  "ctx.agent() model overrides, fail until you rebuild with network access to " +
+  "ai-gateway.vercel.sh or set modelContextWindowTokens on each selection.";
 
 export { resolveCompilerArtifactPaths, type CompilerArtifactPaths };
 
@@ -117,9 +122,6 @@ export async function writeCompilerArtifacts(input: {
     projectDiscoverDiagnostic(d, ROOT_COMPILED_AGENT_NODE_ID),
   );
   const modelCatalog = createCompiledRuntimeModelCatalogLoader(input.manifest.appRoot);
-  const loadModelMetadata = (): Promise<ModelMetadata> => modelCatalog.loadModelMetadata();
-  const prefetchModelMetadata =
-    input.writeToDisk !== false ? modelCatalog.loadModelMetadata() : undefined;
   const built = await buildAgentGraphFromSource(input.manifest, {
     developmentExtensions: input.developmentExtensions,
     diagnostics,
@@ -127,16 +129,11 @@ export async function writeCompilerArtifacts(input: {
   });
   let modelMetadata: ModelMetadata | undefined;
   if (input.writeToDisk !== false) {
-    await prefetchModelMetadata;
     modelMetadata = await modelCatalog.loadModelMetadata();
     if (modelMetadata.fetchedAt === null) {
       diagnostics.push({
         code: "compile/model-metadata-unavailable",
-        message:
-          "The AI Gateway model catalog was unavailable, so this build has no model metadata. " +
-          "Runtime model selections that omit modelContextWindowTokens, such as dynamic models and " +
-          "ctx.agent() model overrides, fail until you rebuild with network access to " +
-          "ai-gateway.vercel.sh or set modelContextWindowTokens on each selection.",
+        message: MODEL_METADATA_UNAVAILABLE_MESSAGE,
         severity: "warning",
         sources: [{ nodeId: ROOT_COMPILED_AGENT_NODE_ID, sourcePath: paths.modelMetadataPath }],
       });
@@ -149,6 +146,17 @@ export async function writeCompilerArtifacts(input: {
         updatedSummary;
     }
   }
+  let memoizedModelMetadata: Promise<ModelMetadata> | undefined =
+    modelMetadata === undefined ? undefined : Promise.resolve(modelMetadata);
+  const loadModelMetadata = (): Promise<ModelMetadata> =>
+    (memoizedModelMetadata ??= modelCatalog.loadModelMetadata().then((resolved) => {
+      if (input.writeToDisk === false && resolved.fetchedAt === null) {
+        console.warn(
+          `Warning [compile/model-metadata-unavailable]: ${MODEL_METADATA_UNAVAILABLE_MESSAGE}\n  source: ${paths.modelMetadataPath}`,
+        );
+      }
+      return resolved;
+    }));
   const nodes = [...built.graph.nodesByNodeId.values()];
   const shouldMaterialize =
     input.writeToDisk !== false ||

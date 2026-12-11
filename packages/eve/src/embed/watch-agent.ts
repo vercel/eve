@@ -144,8 +144,8 @@ export async function watchAgent(
   }
   releaseCurrent = holdSessionAgent(current);
   inflight = Promise.resolve(current);
-  initialized = true;
   await watcherReady;
+  initialized = true;
   if (pendingReloadPath !== undefined && !paused && !closed) {
     const path = pendingReloadPath;
     pendingReloadPath = undefined;

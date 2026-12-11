@@ -116,14 +116,12 @@ export async function startInProcessDev(
     { watchAgent },
     { installInProcessLocalDevCapability },
     { defaultDevelopmentExtensions },
-    ,
     authoredInstrumentationEntries,
   ] = await Promise.all([
     import("#shared/workflow-sandbox.js"),
     import("#embed/watch-agent.js"),
     import("#runtime/local-dev-capability.js"),
     import("#compiler/development-extensions.js"),
-    loadDevelopmentEnvironmentFiles(options.appRoot),
     options.instrumentation === true
       ? listAuthoredInstrumentationFiles(agentRoot)
       : Promise.resolve<readonly string[]>([]),
@@ -134,6 +132,11 @@ export async function startInProcessDev(
   const restoreWorkflowSandbox = installWorkflowSandboxLoader(
     () => import("#compiled/run/index.js"),
   );
+  await loadDevelopmentEnvironmentFiles(options.appRoot);
+  if (options.isClosed?.() === true) {
+    restoreWorkflowSandbox();
+    throw new Error("In-process development server was closed during startup.");
+  }
   const restoreEnv = patchEnv({
     EVE_DEV: "1",
     [DEVELOPMENT_WORKER_APP_ROOT_ENV]: options.appRoot,
@@ -814,60 +817,59 @@ async function loadInProcessInstrumentation(
   agentName: string,
   prelistedEntries?: readonly string[],
 ): Promise<void> {
-  const providersPromise = import("#instrumentation/providers.js");
-  const dir = join(agentRoot, "instrumentation");
-  const entries = prelistedEntries ?? (await listAuthoredInstrumentationFiles(agentRoot));
-  const nativeAttempts = await Promise.all(
-    entries.map(async (name) => {
-      const entryPath = join(dir, name);
-      const slot = name.replace(INSTRUMENTATION_EXT, "");
-      try {
-        const mod = (await import(pathToFileURL(entryPath).href)) as Record<string, unknown>;
-        return { entryPath, mod, slot };
-      } catch (error) {
-        const code = (error as { code?: unknown })?.code;
-        if (code !== "ERR_MODULE_NOT_FOUND" && code !== "ERR_UNKNOWN_FILE_EXTENSION") throw error;
-        return { entryPath, mod: undefined, slot };
-      }
-    }),
-  );
-  const fallbackEntries = nativeAttempts.filter((entry) => entry.mod === undefined);
-  const loadedFallbackByPath = new Map<string, Record<string, unknown>>();
-  if (fallbackEntries.length > 0) {
-    const [{ loadAuthoredModuleNamespace }, { createAuthoredModuleGraph }] = await Promise.all([
-      import("#internal/authored-module-loader.js"),
-      import("#internal/authored-module-graph.js"),
-    ]);
-    const graph =
-      fallbackEntries.length > 1
-        ? createAuthoredModuleGraph(
-            fallbackEntries.map((entry) => entry.entryPath),
-            { appRoot },
-          )
-        : undefined;
-    const loaded = await Promise.all(
-      fallbackEntries.map(async (entry) => ({
-        entryPath: entry.entryPath,
-        mod: (await loadAuthoredModuleNamespace(entry.entryPath, {
-          appRoot,
-          ...(graph !== undefined && { graph }),
-        })) as Record<string, unknown>,
-      })),
-    );
-    for (const item of loaded) {
-      loadedFallbackByPath.set(item.entryPath, item.mod);
-    }
-  }
-  const {
-    finalizeInstrumentationProviders,
-    registerInstrumentationProvider,
-    seedInstrumentationProviders,
-  } = await providersPromise;
+  const [
+    {
+      finalizeInstrumentationProviders,
+      registerInstrumentationProvider,
+      seedInstrumentationProviders,
+    },
+    entries,
+  ] = await Promise.all([
+    import("#instrumentation/providers.js"),
+    prelistedEntries !== undefined
+      ? Promise.resolve(prelistedEntries)
+      : listAuthoredInstrumentationFiles(agentRoot),
+  ]);
   seedInstrumentationProviders();
-  for (const entry of nativeAttempts) {
-    const mod = entry.mod ?? loadedFallbackByPath.get(entry.entryPath);
-    if (mod?.default !== undefined) {
-      await registerInstrumentationProvider({ agentName, slot: entry.slot, value: mod.default });
+  const dir = join(agentRoot, "instrumentation");
+  const entryPaths = entries.map((name) => join(dir, name));
+  let fallbackLoader:
+    | {
+        readonly graph?: import("#internal/authored-module-graph.js").AuthoredModuleGraph;
+        readonly loadAuthoredModuleNamespace: typeof import("#internal/authored-module-loader.js").loadAuthoredModuleNamespace;
+      }
+    | undefined;
+  for (let i = 0; i < entries.length; i += 1) {
+    const name = entries[i]!;
+    const entryPath = entryPaths[i]!;
+    const slot = name.replace(INSTRUMENTATION_EXT, "");
+    let mod: Record<string, unknown>;
+    try {
+      mod = (await import(pathToFileURL(entryPath).href)) as Record<string, unknown>;
+    } catch (error) {
+      const code = (error as { code?: unknown })?.code;
+      if (code !== "ERR_MODULE_NOT_FOUND" && code !== "ERR_UNKNOWN_FILE_EXTENSION") throw error;
+      if (fallbackLoader === undefined) {
+        const [{ loadAuthoredModuleNamespace }, { createAuthoredModuleGraph }] = await Promise.all([
+          import("#internal/authored-module-loader.js"),
+          import("#internal/authored-module-graph.js"),
+        ]);
+        const remainingPaths = entryPaths.slice(i);
+        fallbackLoader = {
+          graph:
+            remainingPaths.length > 1
+              ? createAuthoredModuleGraph(remainingPaths, { appRoot })
+              : undefined,
+          loadAuthoredModuleNamespace,
+        };
+      }
+      mod = (await fallbackLoader.loadAuthoredModuleNamespace(entryPath, {
+        appRoot,
+        ...(fallbackLoader.graph !== undefined && { graph: fallbackLoader.graph }),
+      })) as Record<string, unknown>;
+    }
+    if (mod.default !== undefined) {
+      await registerInstrumentationProvider({ agentName, slot, value: mod.default });
     }
   }
   finalizeInstrumentationProviders({ serviceName: agentName });

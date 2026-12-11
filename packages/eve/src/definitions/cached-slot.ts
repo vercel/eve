@@ -2,7 +2,7 @@ import type { ModelMessage } from "ai";
 
 import { sandboxOf } from "#context/build-callback-context.js";
 import type { AlsContext, ContextContainer } from "#context/container.js";
-import type { ContextReader } from "#context/key.js";
+import { ContextKey, type ContextReader } from "#context/key.js";
 import { HistoryStateKey, SessionIdKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import type { DynamicContext } from "#dynamic/definition.js";
@@ -14,13 +14,7 @@ import { createLogger } from "#context/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isNonEmptyString } from "#shared/guards.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
-import {
-  DefinitionsStateKey,
-  readDefinitionsState,
-  type DefinitionsState,
-  type PendingIntent,
-  type Slot,
-} from "./definitions-state.js";
+import { REACTIONS_STATE_KEY, type Continuation, type SessionEndRequest } from "./continuation.js";
 import { sessionFrameOf } from "./frame.js";
 import {
   chooseModel,
@@ -49,19 +43,38 @@ import { reportEffectFailure } from "#compiler/stack/intents.js";
 import { digestOf, MEMOS_CAP, memoBytes } from "./memo-version.js";
 import { openMemos } from "./memos.js";
 
-export {
-  DefinitionsStateKey,
-  digestOf,
-  MEMOS_CAP,
-  memoBytes,
-  readDefinitionsState,
-  type DefinitionsState,
-  type PendingIntent,
-  type Slot,
-};
+export { digestOf, MEMOS_CAP, memoBytes };
 
 const log = createLogger("definitions");
 const neverAborted = new AbortController().signal;
+
+export type Slot = {
+  readonly value: JsonValue;
+  readonly digest: string;
+  readonly since: number;
+  readonly live?: true;
+};
+export type PendingIntent = {
+  readonly reactionId: string;
+  readonly occurrence: string;
+  readonly type: "cancel" | "fail";
+  readonly reason?: string;
+  readonly turnId?: string;
+};
+export type DefinitionsState = {
+  readonly slots: Readonly<Record<string, Slot>>;
+  readonly memos?: Readonly<Record<string, Readonly<Record<string, JsonValue>>>>;
+  readonly discarded?: readonly string[];
+  readonly latest: Readonly<Record<string, number>>;
+  readonly at?: string;
+  readonly revision?: string;
+  readonly intents?: readonly PendingIntent[];
+  readonly continuation?: Continuation;
+  readonly sessionEnd?: SessionEndRequest;
+  readonly cancelledTurnId?: string;
+  readonly cancelledBy?: string;
+  readonly cancelledOpening?: { readonly by: string; readonly deliveryIds: readonly string[] };
+};
 export type Kept = { readonly value: JsonValue; readonly live?: unknown };
 export interface InternalContext extends DynamicContext {
   readonly abortSignal: AbortSignal;
@@ -83,12 +96,16 @@ export type LayerRegistryEntry = Pick<HarnessLayer, "id" | "label">;
 
 type Reader = Pick<ContextReader, "get">;
 
+export const DefinitionsStateKey = new ContextKey<DefinitionsState>(REACTIONS_STATE_KEY);
+const EMPTY_STATE: DefinitionsState = { latest: {}, slots: {} };
 const liveSessions = new Map<
   string,
   Map<string, { readonly digest: string; readonly live: unknown }>
 >();
 const stepSlotMemo = new WeakMap<StepWhere, Map<string, Promise<Kept | undefined>>>();
 
+export const readDefinitionsState = (ctx: Reader): DefinitionsState =>
+  ctx.get(DefinitionsStateKey) ?? EMPTY_STATE;
 export const writeDefinitionsState = (ctx: AlsContext, state: DefinitionsState): void =>
   void ctx.set(DefinitionsStateKey, state);
 export const discardedByDeployment = (ctx: Reader, scope: string) =>

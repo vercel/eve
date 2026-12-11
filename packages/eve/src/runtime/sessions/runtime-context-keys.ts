@@ -3,6 +3,7 @@ import { getAdapterKind } from "#channel/adapter.js";
 import { ContextKey } from "#context/key.js";
 import { CHANNEL_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import { deserializeRuntimeAdapter } from "#runtime/channels/registry.js";
+import { loadCompiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import {
   type CompiledBundle,
   compiledBundleOf,
@@ -53,14 +54,11 @@ export const ChannelKey = new ContextKey<ChannelAdapter>(CHANNEL_CONTEXT_KEY_NAM
 
 export async function resolveSessionAgent(reference: SessionAgentReference): Promise<SessionAgent> {
   switch (reference.kind) {
-    case "bundle": {
-      const { loadCompiledSessionAgent } =
-        await import("#runtime/sessions/compiled-session-agent.js");
+    case "bundle":
       return await loadCompiledSessionAgent({
         compiledArtifactsSource: reference.source,
         nodeId: reference.nodeId,
       });
-    }
     case "runtime":
       return resolveHeldSessionAgent(reference.id);
   }

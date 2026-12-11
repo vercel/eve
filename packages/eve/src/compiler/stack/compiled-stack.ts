@@ -10,7 +10,13 @@ import {
   type RuntimeModelSelectionDefaults,
 } from "#runtime/agent/resolve-model.js";
 import { compiledBundleOf, type CompiledBundle } from "#runtime/sessions/session-agent-key.js";
-import type { PublicAgentDynamicModelResult } from "#shared/agent-definition.js";
+import type { SessionAgentSettings } from "#runtime/sessions/session-agent.js";
+import type {
+  AgentReasoningDefinition,
+  AgentWorkflowRetentionDefinition,
+  PublicAgentDynamicModelResult,
+  SessionUsageLimit,
+} from "#shared/agent-definition.js";
 import { parseJsonValue } from "#shared/json.js";
 import type {
   AgentToolModelResolver,
@@ -262,4 +268,35 @@ export function buildAgentStack(contents: AgentLayers): HarnessStack {
   };
 }
 
-export { settingsOf, type AgentSettingsFields } from "./settings.js";
+export interface AgentSettingsFields {
+  readonly compactionModel?: RuntimeModelReference;
+  readonly compactionThresholdPercent?: number;
+  readonly sessionTimeoutMs?: number | false;
+  readonly sessionUsage?: () => SessionUsageLimit | false | undefined;
+  readonly modelCallsPerStep?: number;
+  readonly reasoning?: AgentReasoningDefinition;
+  readonly retention?: AgentWorkflowRetentionDefinition;
+}
+
+export function settingsOf(fields: AgentSettingsFields): SessionAgentSettings {
+  let sessionUsage: { readonly limit: SessionUsageLimit | undefined } | undefined;
+  return {
+    compaction: {
+      model: fields.compactionModel,
+      thresholdPercent: fields.compactionThresholdPercent,
+    },
+    limits: {
+      sessionTimeoutMs: fields.sessionTimeoutMs,
+      get sessionUsage() {
+        if (sessionUsage === undefined) {
+          const limit = fields.sessionUsage?.();
+          sessionUsage = { limit: limit === false ? () => false : limit };
+        }
+        return sessionUsage.limit;
+      },
+    },
+    modelCallsPerStep: fields.modelCallsPerStep,
+    reasoning: fields.reasoning,
+    retention: fields.retention,
+  };
+}

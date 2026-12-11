@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { compiledDelegates } from "#execution/agent-sessions/metadata.js";
 import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
@@ -7,14 +8,32 @@ import {
   registerCodeWorkflow,
   type CodeWorkflowFunction as WorkflowFunction,
 } from "#hosts/local/code-workflows.js";
+import { memoryLayer, memoryToolsLayer } from "#memory/definition.js";
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
 import { createAgentNodeBundle, type AgentGraph, type AgentNodeBundle } from "#runtime/graph.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { type SessionAgent, type SessionAgentSettings } from "#runtime/sessions/session-agent.js";
+import { declared, type ResolvedScheduleCollection } from "#runtime/types.js";
+import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js";
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
-import type { AgentLayers } from "./compiled-stack.js";
-import { settingsOf } from "./settings.js";
+import {
+  buildAgentStack,
+  loadDynamicModelLayer,
+  resolveEveDynamicModel,
+  settingsOf,
+  staticModelLayer,
+  type AgentLayers,
+} from "./compiled-stack.js";
+import { connectionLayer } from "./connections.js";
+import { defaultEveHarness } from "#execution/core/default-harness.js";
+import { defineHarness } from "#shared/harness-definition.js";
+import { stackOf, type HarnessLayer } from "#definitions/harness/stack.js";
+import { hookLayer } from "./hooks.js";
+import { dynamicInstructionsLayer } from "./instructions.js";
 import { createSessionAgent } from "#definitions/session-agent.js";
+import { skillLayer } from "./skills.js";
+import { subagentLayer } from "./subagents.js";
+import { toolLayer, toolsLayer } from "./tools.js";
 
 const agents = new WeakMap<CompiledBundle, SessionAgent>();
 const graphAgents = new WeakMap<AgentGraph, Map<string, SessionAgent>>();
@@ -95,13 +114,7 @@ function createSessionAgentFromBundle(
       return node.connections.length === 0 && !hasDynamic ? undefined : node.connections;
     },
     delegates: (ctx) => compiledDelegates(bundle, ctx),
-    harness: async () => {
-      const [{ buildCompiledAgentHarness }, { memoryLayer, memoryToolsLayer }] = await Promise.all([
-        import("./compiled-agent-harness.js"),
-        import("#memory/definition.js"),
-      ]);
-      return await buildCompiledAgentHarness(bundle, { memoryLayer, memoryToolsLayer });
-    },
+    harness: async () => buildAgentStack(await agentContentsOf(bundle)),
     id: () => bundle.turnAgent.id,
     name: () => bundle.resolvedAgent.config?.name,
     nodeId: () => bundle.nodeId,
@@ -165,7 +178,85 @@ function compiledSettings(bundle: CompiledBundle): SessionAgentSettings {
 }
 
 export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLayers> {
-  const [{ agentContentsOf: loadAgentContents }, { memoryLayer, memoryToolsLayer }] =
-    await Promise.all([import("./compiled-agent-harness.js"), import("#memory/definition.js")]);
-  return await loadAgentContents(bundle, { memoryLayer, memoryToolsLayer });
+  const agent = bundle.resolvedAgent;
+  const model = await loadDynamicModelLayer(bundle);
+  const staticModel = staticModelLayer(bundle);
+  const compaction = agent.config?.experimental?.compaction;
+  const harness = stackOf(
+    [
+      ...(compaction === undefined
+        ? []
+        : [
+            {
+              harness: defineHarness({ compact: compaction }),
+              label: agent.config?.source?.logicalPath ?? "agent.ts",
+            },
+          ]),
+      { harness: defaultEveHarness, label: "eve" },
+    ],
+    (result) => resolveEveDynamicModel(result, bundle),
+  );
+  return {
+    connections: declared(agent, "connection").map(connectionLayer),
+    harness,
+    files: {
+      dynamicSubagents: bundle.subagentRegistry.dynamicResolvers.map(subagentLayer),
+      hooks: declared(agent, "hook").map(hookLayer),
+      memory: [
+        ...declared(agent, "memory").map(memoryLayer),
+        ...declared(agent, "memory")
+          .filter((memory) => memory.offersTools === true)
+          .map(memoryToolsLayer),
+      ],
+      scheduleTools: scheduleToolsLayers(
+        declared(agent, "schedules").filter((collection) => collection.offersTools === true),
+      ),
+    },
+    instructions: declared(agent, "instructions").map(dynamicInstructionsLayer),
+    model: [staticModel, model].filter((layer) => layer !== undefined),
+    skills: declared(agent, "skill").map(skillLayer),
+    tools: declared(agent, "tool").map(toolLayer),
+  };
+}
+
+function scheduleToolsLayers(
+  collections: readonly ResolvedScheduleCollection[],
+): readonly HarnessLayer[] {
+  const scoped = new Map<string, ResolvedScheduleCollection[]>();
+  const layers: HarnessLayer[] = [];
+  for (const collection of collections) {
+    const slug = scheduleCollectionToolSlot(collection);
+    const source = { logicalPath: `tools/${slug}.ts`, slug };
+    if (collection.namedScope === undefined) {
+      layers.push(
+        toolsLayer(source, async () => {
+          const { scheduleCollectionTools } = await import("#schedules/tools/collection.js");
+          return scheduleCollectionTools(collection.definition, collection.name);
+        }),
+      );
+      continue;
+    }
+    const scopes = scoped.get(slug);
+    if (scopes !== undefined) {
+      scopes.push(collection);
+      continue;
+    }
+    const opened = [collection];
+    scoped.set(slug, opened);
+    layers.push(
+      toolsLayer(source, async () => {
+        const { scheduleScopesTools } = await import("#schedules/tools/collection.js");
+        return scheduleScopesTools(
+          opened.map((scope) => ({
+            collection: scope.name,
+            definition: scope.definition,
+            scope: scope.namedScope!.name,
+            description: scope.namedScope!.description,
+          })),
+          slug,
+        );
+      }),
+    );
+  }
+  return layers;
 }
