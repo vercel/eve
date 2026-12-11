@@ -2,6 +2,7 @@
   "RateLimitMaxWaitError",
   "RateLimitOptions",
   "SubscriptionKeyIndex",
+  "listSubscriptionKeyTokens",
   "rateLimit",
   "setSubscriptionKeyIndex"
 ]
