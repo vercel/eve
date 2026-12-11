@@ -10,7 +10,11 @@ import { nextMaxOutputTokensOverride } from "#execution/model-port/call/recovery
 import { retryTransientError } from "#execution/model-port/call/retry.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import { stripInlineImages } from "#harness/strip-inline-images.js";
-import { defineHarness, type HarnessCallRequest } from "#shared/harness-definition.js";
+import {
+  defineHarness,
+  isModelCallError,
+  type HarnessCallRequest,
+} from "#shared/harness-definition.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 
 const log = createLogger("harness.tool-loop");
@@ -41,8 +45,10 @@ export const defaultRecoveryLayers = [
         try {
           return await below();
         } catch (error) {
-          if (ctx.purpose !== "turn" || ctx.hasEmittedOutput || !isContextOverflowError(error))
-            throw error;
+          const isOverflow = isModelCallError(error)
+            ? error.reason.kind === "context_overflow"
+            : isContextOverflowError(error);
+          if (ctx.purpose !== "turn" || ctx.hasEmittedOutput || !isOverflow) throw error;
           if (!(await ctx.compact({ overflow: true }))) throw error;
           return await below();
         }
@@ -53,6 +59,7 @@ export const defaultRecoveryLayers = [
         try {
           return await below();
         } catch (error) {
+          if (isModelCallError(error) && error.reason.kind !== "request_rejected") throw error;
           if (!isImageRejectionError(error)) throw error;
           log.warn(
             ctx.purpose === "compaction"
@@ -72,19 +79,20 @@ export const defaultRecoveryLayers = [
           try {
             return await below(override);
           } catch (error) {
+            const emptyInfo = readEmptyResponseInfo(error);
             if (
               ctx.purpose !== "turn" ||
-              !(error instanceof EmptyModelResponseError) ||
+              emptyInfo === undefined ||
               attempt >= DEFAULT_MAX_EMPTY_RESPONSE_RETRIES
             )
               throw error;
             log.warn("empty model response; reissuing the model call", {
               attempt: attempt + 1,
-              finishReason: error.finishReason,
+              finishReason: emptyInfo.finishReason,
               sessionId: ctx.sessionId,
               turnId: ctx.turnId,
             });
-            const nudge = buildEmptyResponseNudge(error);
+            const nudge = buildEmptyResponseNudge(emptyInfo);
             const messages = ctx.request.messages ?? [];
             const next: {
               instructions?: readonly string[];
@@ -92,7 +100,7 @@ export const defaultRecoveryLayers = [
               reasoning?: HarnessCallRequest["reasoning"];
               retryReason: "empty-response";
             } = { retryReason: "empty-response" };
-            if (error.finishReason === "length") next.reasoning = "low";
+            if (emptyInfo.finishReason === "length") next.reasoning = "low";
             if (awaitsProviderToolResult(messages)) {
               next.instructions = [...(ctx.request.instructions ?? []), nudge];
             } else {
@@ -116,6 +124,7 @@ export const defaultRecoveryLayers = [
               cap !== ctx.request.maxOutputTokens ? { maxOutputTokens: cap } : undefined,
             );
           } catch (error) {
+            if (isModelCallError(error) && error.reason.kind !== "request_rejected") throw error;
             const adjustment = nextMaxOutputTokensOverride(
               error,
               cap,
@@ -160,7 +169,12 @@ export const defaultRecoveryLayers = [
                 : undefined,
             );
           } catch (error) {
-            if (ctx.request.retryReason === "empty-response") throw error;
+            if (
+              ctx.request.retryReason === "empty-response" ||
+              (isModelCallError(error) && error.reason.kind !== "request_rejected")
+            ) {
+              throw error;
+            }
             const upstreamTypes = extractUnsupportedProviderToolTypes(error);
             const nextDisabled = new Set(disabled);
             for (const type of upstreamTypes) {
@@ -219,7 +233,26 @@ function buildDisabledToolNote(toolNames: readonly string[]): string {
   );
 }
 
-function buildEmptyResponseNudge(error: EmptyModelResponseError): string {
+interface EmptyResponseInfo {
+  readonly finishReason?: string;
+  readonly reasoningTail?: string;
+}
+
+function readEmptyResponseInfo(error: unknown): EmptyResponseInfo | undefined {
+  if (isModelCallError(error) && error.reason.kind === "empty_response") {
+    const raw = error.cause instanceof EmptyModelResponseError ? error.cause : undefined;
+    return {
+      finishReason: error.reason.finishReason ?? raw?.finishReason,
+      reasoningTail: raw?.reasoningTail,
+    };
+  }
+  if (error instanceof EmptyModelResponseError) {
+    return { finishReason: error.finishReason, reasoningTail: error.reasoningTail };
+  }
+  return undefined;
+}
+
+function buildEmptyResponseNudge(error: EmptyResponseInfo): string {
   const tail = error.reasoningTail?.trim();
   if (!tail) return EMPTY_RESPONSE_NUDGE;
   const lead =

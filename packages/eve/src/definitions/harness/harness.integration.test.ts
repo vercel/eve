@@ -20,7 +20,7 @@ import { captureLogRecords } from "#testing/log-records.js";
 import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
-import { defineHarness } from "#shared/harness-definition.js";
+import { defineHarness, isModelCallError } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 
 installWorkflowSandboxRuntime();
@@ -806,5 +806,62 @@ describe("defineHarness stages end-to-end", () => {
     expect(deniedRuns).toBe(0);
     expect(innerContinuations.every((count) => count === 0)).toBe(true);
     expect(JSON.stringify(calls[1]?.prompt)).toContain("Tests failed; fix the bug.");
+  });
+
+  it("exposes structured ModelCallError via isModelCallError() to user call() fallback harnesses", async () => {
+    const primaryCalls: LanguageModelV4CallOptions[] = [];
+    const fallbackCalls: LanguageModelV4CallOptions[] = [];
+    const primary = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async (options) => {
+          primaryCalls.push(options);
+          throw Object.assign(new Error("Too many requests"), {
+            isRetryable: true,
+            name: "AI_APICallError",
+            responseHeaders: { "retry-after-ms": "1250" },
+            statusCode: 429,
+          });
+        },
+        modelId: "primary-model",
+        provider: "anthropic",
+      }),
+    );
+    const fallback = captureModel(fallbackCalls, () => textStreamResult("from fallback model"));
+    const observedReasons: unknown[] = [];
+
+    const reply = await sendCoreTurn(
+      {
+        agent: {
+          harness: defineHarness({
+            async call(ctx, below) {
+              try {
+                return await below();
+              } catch (err) {
+                if (!isModelCallError(err)) throw err;
+                observedReasons.push({ reason: err.reason, retryable: err.retryable });
+                switch (err.reason.kind) {
+                  case "rate_limit":
+                  case "transient":
+                    if (ctx.hasEmittedOutput) throw err;
+                    return await below({ model: fallback });
+                  default:
+                    throw err;
+                }
+              }
+            },
+            extends: false,
+          }),
+          model: primary,
+        },
+      },
+      "hello with fallback",
+    );
+
+    expect(reply).toBe("from fallback model");
+    expect(primaryCalls).toHaveLength(1);
+    expect(fallbackCalls).toHaveLength(1);
+    expect(observedReasons).toEqual([
+      { reason: { kind: "rate_limit", retryAfterMs: 1_250, status: 429 }, retryable: true },
+    ]);
   });
 });

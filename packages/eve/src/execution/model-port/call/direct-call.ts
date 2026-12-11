@@ -230,7 +230,7 @@ export async function createDirectModelCaller(
           }),
         };
       },
-      { renew },
+      { abortSignal: config.abortSignal, renew },
     );
     return runCallStage(
       stack,
