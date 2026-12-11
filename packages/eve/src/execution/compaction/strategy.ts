@@ -1,3 +1,4 @@
+import type { SessionContext } from "#context/session-context.js";
 import type { SystemModelMessage, ToolSet } from "ai";
 
 import type { HarnessModelMessage } from "#harness/messages.js";
@@ -27,6 +28,7 @@ export interface StrategyRun extends Pick<
     readonly threshold?: number;
   };
   readonly estimateRatio: number;
+  readonly getSandbox?: SessionContext["getSandbox"];
   readonly summaryRatio: number;
   readonly model: Pick<CompactionContext["model"], "contextWindowTokens" | "maxOutputTokens">;
   readonly recompacting: boolean;
@@ -52,6 +54,14 @@ export async function compactionContext(
       estimate: (messages: readonly StoredHistoryMessage[]) =>
         estimateTokens(messages as HarnessModelMessage[]) * run.estimateRatio,
       fixedTokens: run.fixedTokens * run.estimateRatio,
+      getSandbox:
+        run.getSandbox ??
+        ((async () => {
+          throw new Error(
+            "eve sandbox runtime access is unavailable in the current async context. " +
+              "Call ctx.getSandbox() only from authored runtime functions such as tools, hooks, dynamic values, compaction strategies, and channel events.",
+          );
+        }) as SessionContext["getSandbox"]),
       get history() {
         return (history ??= cloneValue(input.history) as StoredHistoryMessage[]);
       },

@@ -1,4 +1,5 @@
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
+import type { Harness } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
@@ -233,6 +234,10 @@ export interface AgentExperimentalDefinition {
    */
   readonly compaction?: CompactionStrategy;
   /**
+   * Custom harness stack authored with `defineHarness()` from `eve/experimental/harness`.
+   */
+  readonly harness?: Harness;
+  /**
    * Durable Workflow runtime configuration.
    */
   readonly workflow?: AgentWorkflowDefinition;
@@ -342,9 +347,10 @@ export type AgentToolExposure = boolean | "deferred";
 
 export type InternalAgentExperimentalDefinition = Omit<
   AgentExperimentalDefinition,
-  "compaction"
+  "compaction" | "harness"
 > & {
   readonly compaction?: true;
+  readonly harness?: true;
 };
 
 export type InternalAgentDefinition = {

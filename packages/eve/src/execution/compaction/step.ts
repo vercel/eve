@@ -1,3 +1,4 @@
+import { sandboxOf } from "#context/build-callback-context.js";
 import type { LanguageModel, ModelMessage } from "ai";
 
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
@@ -241,6 +242,7 @@ export async function decideHistory(
     defaultOptions,
     estimateRatio: estimateScale(compaction),
     fixedTokens,
+    getSandbox: sandboxOf(runtime.ctx),
     identity,
     overflow: run.overflow,
     requested: run.requested,

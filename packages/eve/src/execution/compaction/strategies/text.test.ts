@@ -59,6 +59,9 @@ function context(kind: Kind, recompacting = false, tokens = 100_000) {
       call,
       estimate: estimateTokens,
       fixedTokens: 0,
+      getSandbox: (async () => {
+        throw new Error("No sandbox in unit test");
+      }) as CompactionContext["getSandbox"],
       history: [],
       model: { contextWindowTokens: 100_000, modelId: "gpt-5", provider: "openai.responses" },
       overflow: kind === "overflow",

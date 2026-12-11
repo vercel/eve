@@ -20,7 +20,7 @@ import { captureLogRecords } from "#testing/log-records.js";
 import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
-import { defineHarness } from "#shared/harness-definition.js";
+import { defineHarness } from "#public/experimental/harness/index.js";
 import { defineTool } from "#tools/definition.js";
 
 installWorkflowSandboxRuntime();
@@ -230,6 +230,86 @@ describe("defineHarness stages end-to-end", () => {
       "Translated experimental.compaction checkpoint.",
     );
     expect(JSON.stringify(calls[1]?.prompt)).not.toContain("verbose tool output");
+  });
+
+  it("runs defineAgent experimental.harness with instructions, compact ctx.getSandbox(), and on observers", async () => {
+    const calls: LanguageModelV4CallOptions[] = [];
+    const settledRuns: string[] = [];
+    let sandboxSeenInObserver = false;
+    const model = captureModel(calls, (_options, index) =>
+      index === 0
+        ? toolCallStreamResult({ input: "{}", toolCallId: "c1", toolName: "edit_transcript" })
+        : textStreamResult("after sandbox transcript edit"),
+    );
+
+    const runtime = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          defaultTools: false,
+          experimental: {
+            harness: defineHarness({
+              instructions: () => ["Minimal Freehand-style runtime prompt."],
+              compact: async (ctx) => {
+                const sandbox = await ctx.getSandbox();
+                const edited = await sandbox.readTextFile({
+                  path: "/tmp/freehand/transcript.json",
+                });
+                if (edited === null) return undefined;
+                await sandbox.removePath({ force: true, path: "/tmp/freehand/transcript.json" });
+                return JSON.parse(edited);
+              },
+              on: {
+                "model.settled": async (event, ctx) => {
+                  settledRuns.push(event.data.outcome);
+                  const sandbox = await ctx.getSandbox();
+                  sandboxSeenInObserver = typeof sandbox.readTextFile === "function";
+                },
+              },
+            }),
+          },
+          model: defineDynamicModel(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "hosted-define-harness",
+      },
+      instructions: "Prescriptive default instructions that should be replaced.",
+      tools: {
+        edit_transcript: defineTool({
+          description: "Rewrite the editable transcript file in the sandbox.",
+          execute: async (_input, ctx) => {
+            const sandbox = await ctx.getSandbox();
+            await sandbox.writeTextFile({
+              content: JSON.stringify([
+                {
+                  content: "Model-edited sandbox transcript checkpoint.",
+                  kind: "user",
+                  role: "user",
+                },
+              ]),
+              path: "/tmp/freehand/transcript.json",
+            });
+            return "transcript rewritten";
+          },
+          inputSchema: {},
+        }),
+      },
+    });
+
+    await runtime.run(async () => {
+      const reply = await runSingleTurn("turn one", "http:hosted-define-harness");
+      expect(reply).toBe("after sandbox transcript edit");
+    });
+
+    expect(calls).toHaveLength(2);
+    expect(JSON.stringify(calls[0]?.prompt)).toContain("Minimal Freehand-style runtime prompt.");
+    expect(JSON.stringify(calls[0]?.prompt)).not.toContain(
+      "Prescriptive default instructions that should be replaced.",
+    );
+    expect(JSON.stringify(calls[1]?.prompt)).toContain(
+      "Model-edited sandbox transcript checkpoint.",
+    );
+    expect(JSON.stringify(calls[1]?.prompt)).not.toContain("transcript rewritten");
+    expect(settledRuns).toEqual(["completed", "completed"]);
+    expect(sandboxSeenInObserver).toBe(true);
   });
 
   it("shapes instructions, tools (filter + add + defer), context, and request", async () => {

@@ -64,6 +64,7 @@ Without a strategy, eve runs the same compaction as `below()` and `defaultCompac
 ## What a strategy reads
 
 - `ctx.history` is a copy of the stored history that the strategy may change.
+- `ctx.getSandbox()` resolves the session's sandbox, starting it on first use, so a strategy can read or write files (such as an editable session transcript) alongside compaction.
 - `ctx.call({ messages, model?, system?, providerOptions?, tools?, promptCache? })` calls a model and returns `{ messages, text, finishReason }`, where `finishReason` is `"length"` when the model ran out of output tokens. eve sends exactly `messages`, with no recalled memory, client context or announcements. `system` defaults to the agent's instructions, and `model` to the turn's model. The call declares no tools unless `tools` is `"turn"`, which sends the turn's tools. It doesn't use the turn's prompt cache unless `promptCache` is `"turn"`, which sends the turn's cache key and keeps the provider caching options of the turn. eve bills the call to the compaction. A request longer than the model's context window rejects with `CompactionOverflowError`, which a strategy can catch before it drops part of what it sent and calls again.
 - `ctx.requested` and `ctx.overflow` say why eve asks when it isn't an ordinary model call. Both are `false` for an ordinary call, and never both `true`.
 - `ctx.model` is the session model's `provider` and `modelId` as the AI SDK names them, with its `contextWindowTokens` and `maxOutputTokens`.

@@ -1,3 +1,4 @@
+import type { SessionContext } from "#context/session-context.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
@@ -73,6 +74,11 @@ export interface CompactionContext {
    * request longer than the model's context window throws `CompactionOverflowError`.
    */
   call(request: CompactionCallRequest): Promise<CompactionCallResult>;
+  /**
+   * Resolves the session's sandbox, starting it on first use. Throws when no sandbox is available
+   * in the current runtime context.
+   */
+  readonly getSandbox: SessionContext["getSandbox"];
   readonly abortSignal: AbortSignal;
 }
 

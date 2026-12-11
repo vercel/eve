@@ -176,6 +176,9 @@ function context(overrides: Partial<CompactionContext> & { window?: number | nul
     call,
     estimate: estimateTokens,
     fixedTokens: 0,
+    getSandbox: (async () => {
+      throw new Error("No sandbox in unit test");
+    }) as CompactionContext["getSandbox"],
     history,
     model: {
       modelId: "gpt-5",
