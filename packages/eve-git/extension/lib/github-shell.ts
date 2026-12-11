@@ -154,7 +154,6 @@ const inFlightAppTokens = new Map<string, Promise<string>>();
 const tokenFetcherIds = new WeakMap<object, number>();
 let nextTokenFetcherId = 1;
 const EXECUTABLES = new Set(["gh", "git", "gh-signed-commit"]);
-const SIGNED_COMMIT_VALUE_FLAGS = new Set(["--repo", "--branch", "--base", "--merge", "-m", "-b"]);
 const GITHUB_UNAUTHORIZED = /HTTP 401\b|Bad credentials|Authentication failed for|failed: 401\b/u;
 const GITHUB_USERNAME_UNAVAILABLE =
   /could not read Username for 'https:\/\/github\.com(?:\/[^'\r\n]*)?'/iu;
@@ -232,7 +231,7 @@ export async function executeGitHubShell(
     if (argv[0] === "gh-signed-commit") {
       const repositoryRoot = await validateRepositoryRoot(opened, dir);
       if ("root" in repositoryRoot) dir = repositoryRoot.root;
-      else if (!repositoryRoot.outsideWorkTree || !hasSignedCommitMergeFlag(argv)) {
+      else if (!repositoryRoot.outsideWorkTree || !argv.some((v, i) => i % 2 && v === "--merge")) {
         throw new GitHubCommandInputError(repositoryRoot.refused);
       }
     }
@@ -606,15 +605,6 @@ function declaredTarget(value: string | undefined): {
   }
   const [, owner, name] = match;
   return { owner: owner!, repository: name ? `${owner}/${name}` : null, name: name ?? null };
-}
-
-function hasSignedCommitMergeFlag(argv: readonly string[]): boolean {
-  for (let index = 1; index < argv.length; index += 1) {
-    const flag = argv[index]!;
-    if (flag === "--merge") return true;
-    if (SIGNED_COMMIT_VALUE_FLAGS.has(flag)) index += 1;
-  }
-  return false;
 }
 
 function executablePath(executable: string): string {

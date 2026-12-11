@@ -16,8 +16,6 @@ Configure `github` to get GitHub tokens through Vercel Connect instead. The exte
 
 `gh-signed-commit` also creates signed merge commits. Pass `--merge <ref>` to merge `<ref>` into `--branch` on GitHub, without a clone or with a shallow one. When the merge conflicts, run `git merge <ref>` locally, resolve and stage the files with `git add`, and run `gh-signed-commit --repo owner/name --branch <branch>`. On a temporary branch, it publishes a commit that restores the conflicting paths to the merge base, GitHub's two-parent merge commit, and a commit with your resolution. It then fast-forwards `<branch>` to the result, so the branch only ever points at your resolution, and leaves it unchanged when any step fails.
 
-Pass `-s` (`--signoff`) on repositories that require a DCO `Signed-off-by` trailer. `gh-signed-commit` stages the commit on a temporary branch, reads the author GitHub recorded, writes the matching `Signed-off-by` trailer before fast-forwarding `<branch>`, and rejects any manual `Signed-off-by` that does not match that author before the branch changes.
-
 | Option                 | Required      | Effect                                                                                     |
 | ---------------------- | ------------- | ------------------------------------------------------------------------------------------ |
 | `github.connector`     | With `github` | Connector that mints a GitHub token                                                        |
