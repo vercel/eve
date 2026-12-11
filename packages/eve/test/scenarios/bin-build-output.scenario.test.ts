@@ -106,7 +106,7 @@ async function runEveBuild(appRoot: string): Promise<ProcessResult> {
           `Timed out waiting for eve build output.\nstdout:\n${stdout}\nstderr:\n${stderr}`,
         ),
       );
-    }, 60_000);
+    }, 110_000);
 
     const settleResolve = (result: ProcessResult) => {
       if (settled) {

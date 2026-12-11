@@ -4,6 +4,7 @@ import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { preserveCancelledTurnMessage } from "#execution/cancelled-turn-message.js";
+import { ContextContainer } from "#context/container.js";
 import { takeDeferredMessage } from "#harness/hitl/index.js";
 import { eventsOf } from "#harness/publication.js";
 import { cascade } from "#harness/session-machine/cascade.js";
@@ -262,7 +263,11 @@ describe("a provider result that can no longer come", () => {
       await run.runStep(first.session, { message: steer }),
     );
     const held = takeDeferredMessage(stopped.session);
-    const cancelled = await preserveCancelledTurnMessage(held.session, { message: held.message });
+    const cancelled = await preserveCancelledTurnMessage(
+      held.session,
+      { message: held.message },
+      new ContextContainer(),
+    );
 
     await untilStopped(run.runStep, await run.runStep(cancelled, { message: followUp }));
 

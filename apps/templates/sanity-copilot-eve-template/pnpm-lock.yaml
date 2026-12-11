@@ -193,13 +193,13 @@ importers:
         version: 2.8.2
       '@vercel/connect':
         specifier: 2.9.3
-        version: 2.9.3(ai@7.0.173(zod@4.6.7))(eve@1.2.0(ai@7.0.173(zod@4.6.7)))
+        version: 2.9.3(ai@7.0.173(zod@4.6.7))(eve@1.11.0(ai@7.0.173(zod@4.6.7)))
       ai:
         specifier: 7.0.173
         version: 7.0.173(zod@4.6.7)
       eve:
-        specifier: 1.2.0
-        version: 1.2.0(ai@7.0.173(zod@4.6.7))
+        specifier: 1.11.0
+        version: 1.11.0(ai@7.0.173(zod@4.6.7))
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -719,8 +719,8 @@ packages:
     resolution: {integrity: sha512-xUtoPkMggbz0MPyPiIWr1Kp4aeWJjDZ6SMvURhimjdZgsRuDplF5/s9hcgGhyXMhs+6vpnuoiZ2kFiu3FMnS8Q==}
     engines: {node: '>=18'}
 
-  eve@1.2.0:
-    resolution: {integrity: sha512-l051+5qaf5pv/FS5JxZMQRAIhA5YdBmDwyPcucbJKyjgYQJMphpzfX95Xb0MmYDI0oSYUSOdtTOxpCgBq4A9gQ==}
+  eve@1.11.0:
+    resolution: {integrity: sha512-VCFts88nu+mev4BKAD/pwG2wrrrZedDjBLd3UVK8RCMwYhegh5RngPTcC9r1k/n63zR0CeB/ookWywvHTkeiBw==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -735,6 +735,7 @@ packages:
       just-bash: ^3.6.0
       next: ^16.0.0
       react: ^19.0.0
+      solid-js: ^2.0.0
       svelte: ^5.0.0
       vite: ^8.3.3
       vue: ^3.5.0
@@ -758,6 +759,8 @@ packages:
       next:
         optional: true
       react:
+        optional: true
+      solid-js:
         optional: true
       svelte:
         optional: true
@@ -1435,12 +1438,12 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/connect@2.9.3(ai@7.0.173(zod@4.6.7))(eve@1.2.0(ai@7.0.173(zod@4.6.7)))':
+  '@vercel/connect@2.9.3(ai@7.0.173(zod@4.6.7))(eve@1.11.0(ai@7.0.173(zod@4.6.7)))':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
       ai: 7.0.173(zod@4.6.7)
-      eve: 1.2.0(ai@7.0.173(zod@4.6.7))
+      eve: 1.11.0(ai@7.0.173(zod@4.6.7))
 
   '@vercel/oidc@3.2.0': {}
 
@@ -1519,7 +1522,7 @@ snapshots:
 
   environment@1.1.0: {}
 
-  eve@1.2.0(ai@7.0.173(zod@4.6.7)):
+  eve@1.11.0(ai@7.0.173(zod@4.6.7)):
     dependencies:
       ai: 7.0.173(zod@4.6.7)
       nitro: 3.0.261103-rc

@@ -263,14 +263,17 @@ function scheduleTools(
     });
     return tool as DynamicToolEntry;
   };
-  const takeApproved = (key: string) => ({
-    approved: loadContext().get(PreparedWritesKey)?.[key],
-    forget: () => {
-      const snapshots = { ...loadContext().get(PreparedWritesKey) };
-      delete snapshots[key];
-      loadContext().set(PreparedWritesKey, snapshots);
-    },
-  });
+  const takeApproved = (key: string) => {
+    const ctx = loadContext();
+    return {
+      approved: ctx.get(PreparedWritesKey)?.[key],
+      forget: () => {
+        const snapshots = { ...ctx.get(PreparedWritesKey) };
+        delete snapshots[key];
+        ctx.set(PreparedWritesKey, snapshots);
+      },
+    };
+  };
   return {
     [`${prefix}create`]: define(
       "Create schedule",
@@ -414,7 +417,8 @@ function writeApproval<TWrite extends PreparedScheduleWrite, TPayload>(
       try {
         const prepared = await prepare(context.toolInput);
         const key = keyFor(context.callId);
-        const previous = loadContext().get(PreparedWritesKey) ?? {};
+        const ctx = loadContext();
+        const previous = ctx.get(PreparedWritesKey) ?? {};
         if (isApprovalRecheck(context)) {
           if (previous[key] === undefined || !isDeepStrictEqual(previous[key], prepared))
             return {
@@ -433,7 +437,7 @@ function writeApproval<TWrite extends PreparedScheduleWrite, TPayload>(
           };
           while (Buffer.byteLength(JSON.stringify(snapshots)) > 512 * 1024)
             delete snapshots[Object.keys(snapshots)[0]!];
-          loadContext().set(PreparedWritesKey, snapshots);
+          ctx.set(PreparedWritesKey, snapshots);
         }
         const payload = payloadFor(prepared);
         const policy = policyOf(context.toolInput);

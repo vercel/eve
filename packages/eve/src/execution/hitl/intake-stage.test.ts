@@ -118,6 +118,7 @@ async function createIntakeHarness(options: {
   const { runtime, store } = createStepRuntimeAndStore({
     config: {
       capabilities: { requestInput: false },
+      ctx,
       resolveModel: core.resolveModel,
       ...(options.sessionUsageLimit !== undefined && {
         sessionUsageLimit: options.sessionUsageLimit,

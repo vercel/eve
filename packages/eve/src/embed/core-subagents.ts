@@ -1,7 +1,6 @@
 import type { ToolResultPart } from "ai";
 
-import { contextStorage, withoutActiveContextScope } from "#context/container.js";
-import { SessionIdKey } from "#context/keys.js";
+import { withoutActiveContextScope } from "#context/container.js";
 import {
   composeModelResolver,
   CORE_SUBAGENT_TOOL_NAME,
@@ -1036,8 +1035,6 @@ export function createSubagentDriver(
         typeof target === "string" &&
         typeof prompt === "string"
       ) {
-        const parentId = contextStorage.getStore()?.get(SessionIdKey);
-        if (!parentId) throw new Error("Cannot start a core subagent without a parent sessionId.");
         state = {
           prompt,
           target,

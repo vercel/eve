@@ -56,7 +56,7 @@ async function settleHistory(
   if (!hasUnansweredToolCall(messages)) {
     const taskContext = await resolvedCoreHost().backgroundTasks.appendTaskContext({
       messages,
-      outputContext: toolModelOutputContext,
+      outputContext: (toolName, callId) => toolModelOutputContext(step.ctx, toolName, callId),
       session,
       tools: () => stepCatalog(step),
     });

@@ -169,6 +169,7 @@ export interface KernelConfig {
   readonly capabilities?: SessionCapabilities;
   readonly checkpoint?: (session: HarnessSession) => Promise<void>;
   readonly continuations?: readonly import("#execution/core/continuation-driver.js").ContinuationDriver[];
+  readonly ctx: import("#context/container.js").AlsContext;
   readonly now?: () => number;
   readonly environment?: string;
   readonly eveVersion?: string;
@@ -182,6 +183,7 @@ export interface KernelConfig {
   ) => Promise<StepResult>;
   readonly controlDelivery?: ControlDelivery;
   readonly deferCallerSteeredClear?: boolean;
+  readonly eagerToolExecution?: boolean;
   readonly handleEvent?: HandleEventFn;
   readonly hostPorts?: import("#context/core-host.js").HostPorts;
   readonly instrumentation?: SessionInstrumentation;

@@ -6,8 +6,8 @@ import type { ToolContext } from "#tools/definition.js";
 import type { ToolSchema } from "#tools/schema.js";
 
 import { editFile, type EditFileToolEdit, type EditFileToolOutput } from "./edit-file.js";
-import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import { bufferToStream } from "#sandbox/runtime/stream-utils.js";
+import { toolOutputContext } from "#testing/tool-output-context.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
@@ -110,7 +110,7 @@ describe("edit_file", () => {
     );
     expect(output).toEqual({ path: "src/app.ts", replacements: 2 });
     expect(
-      await editFile.toModelOutput?.(output, toolModelOutputContext("edit_file", "call_1")),
+      await editFile.toModelOutput?.(output, toolOutputContext("edit_file", "call_1")),
     ).toEqual({
       type: "text",
       value: "Successfully replaced 2 block(s) in src/app.ts.",

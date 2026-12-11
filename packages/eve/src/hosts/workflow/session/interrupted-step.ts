@@ -233,7 +233,7 @@ export async function recoverInterruptedStep(input: {
     const hasFiles =
       rawImported.some(hasUserFileParts) || hasMessageFileParts(input.stepInput?.message);
     session = await withAttachmentStagingScope(ctx, session, hasFiles, async (current) => {
-      const imported = await stageHistoryAttachments(rawImported);
+      const imported = await stageHistoryAttachments(rawImported, ctx);
       const hasUserMessage =
         normalizeMessage(input.stepInput?.message) !== undefined &&
         frameworkMessageKindForStepInput(input.stepInput) === undefined;
@@ -247,7 +247,7 @@ export async function recoverInterruptedStep(input: {
         prefix.push({ content: TOOL_RESULT_BOUNDARY, role: "assistant" });
       }
       const withImported = prefix.length > 0 ? changeHistory(current, { append: prefix }) : current;
-      return await preserveCancelledTurnMessage(withImported, input.stepInput);
+      return await preserveCancelledTurnMessage(withImported, input.stepInput, ctx);
     });
     if (settledTurn.text !== undefined) {
       session = changeHistory(session, {

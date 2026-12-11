@@ -38,7 +38,6 @@ export type CreateRuntime = (config: {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
   readonly nodeId?: string;
 }) => Runtime;
-
 export interface RuntimeAgentIdentity {
   readonly id: string;
   readonly name?: string;

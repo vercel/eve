@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
+import { toolOutputContext } from "#testing/tool-output-context.js";
 import { grep } from "#tools/provided/grep.js";
 
 describe("grep.toModelOutput", () => {
@@ -14,7 +14,7 @@ describe("grep.toModelOutput", () => {
           path: "/workspace",
           truncated: false,
         },
-        toolModelOutputContext("grep", "call_1"),
+        toolOutputContext("grep", "call_1"),
       ),
     ).toEqual({ type: "text", value: "/workspace/a.ts:1:hello" });
 
@@ -27,7 +27,7 @@ describe("grep.toModelOutput", () => {
       truncated: false,
     };
     expect(
-      await grep.toModelOutput?.(wrapped as never, toolModelOutputContext("grep", "call_2")),
+      await grep.toModelOutput?.(wrapped as never, toolOutputContext("grep", "call_2")),
     ).toEqual({ type: "json", value: wrapped });
   });
 });

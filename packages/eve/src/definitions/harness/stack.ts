@@ -139,7 +139,7 @@ export type StepInfo = {
 };
 export type StepSource = {
   readonly config: { readonly abortSignal?: AbortSignal; readonly tools: HarnessToolMap };
-  readonly ctx: ContextReader;
+  readonly ctx: ContextAccessor;
   readonly finalReplyOnly: boolean;
   readonly endsTurn?: boolean;
   readonly session: Pick<HarnessSession, "rootSessionId"> & {

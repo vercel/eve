@@ -1,0 +1,41 @@
+{
+  "name": "eve-board-factory-template",
+  "version": "0.41.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "eve build && next build",
+    "vercel-build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "test:smoke": "pnpm test"
+  },
+  "dependencies": {
+    "@agent-browser/eve": "0.43.0",
+    "@chat-adapter/github": "^4.45.0",
+    "@chat-adapter/slack": "^4.45.0",
+    "@vercel/board": "0.74.1",
+    "@vercel/connect": "^2.9.4",
+    "@vercel/oidc": "^4.0.9",
+    "@vercel/sandbox": "^4.0.0",
+    "ai": "^7.0.176",
+    "chat": "^4.45.0",
+    "eve": "1.11.0",
+    "geist": "^1.9.2",
+    "lucide-react": "^1.74.0",
+    "next": "^16.4.6",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "just-bash": "^3.6.1",
+    "typescript": "^7.0.2"
+  },
+  "packageManager": "pnpm@12.28.0"
+}

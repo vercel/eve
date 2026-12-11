@@ -108,12 +108,12 @@ describe("loadContext", () => {
 });
 
 describe("ContextContainer", () => {
-  it("returns undefined for unset keys via tryGetContext", () => {
+  it("returns undefined for unset keys via get", () => {
     const ctx = new ContextContainer();
     expect(ctx.get(SessionKey)).toBeUndefined();
   });
 
-  it("throws for unset keys via getContext", () => {
+  it("throws for unset keys via require", () => {
     const ctx = new ContextContainer();
     expect(() => ctx.require(SessionKey)).toThrow('Context key "eve.session" is not set.');
   });
