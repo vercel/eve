@@ -23,6 +23,7 @@ export interface SessionAgentSettings {
     readonly model?: RuntimeModelReference;
     readonly thresholdPercent?: number;
   };
+  readonly eagerToolExecution?: boolean;
   readonly reasoning?: AgentReasoningDefinition;
   readonly limits?: {
     readonly sessionTimeoutMs?: number | false;

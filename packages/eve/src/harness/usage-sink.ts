@@ -15,7 +15,12 @@ interface UsageSink {
   readonly pending: Promise<unknown>[];
 }
 
-const USAGE_CALL_ID = Symbol.for("eve.usageCallId");
+interface UsageCallScope {
+  readonly callId: string;
+  readonly publish?: Publish;
+}
+
+const USAGE_CALL = Symbol.for("eve.usageCall");
 const USAGE_IN_EFFECT = Symbol.for("eve.usageInEffect");
 
 const sinks = new WeakMap<AlsContext, UsageSink>();
@@ -46,8 +51,12 @@ export async function withUsageSink<T>(
   return result;
 }
 
-export function withUsageCall<T>(callId: string, fn: () => T): T {
-  return activeSink() === undefined ? fn() : withContextScopeValue(USAGE_CALL_ID, callId, fn);
+export function withUsageCall<T>(callId: string, fn: () => T, publish?: Publish): T {
+  const sink = activeSink();
+  if (sink === undefined) return fn();
+  const scope: UsageCallScope =
+    publish === undefined || publish === sink.publish ? { callId } : { callId, publish };
+  return withContextScopeValue(USAGE_CALL, scope, fn);
 }
 
 export function withUsageInEffect<T>(fn: () => T): T {
@@ -61,9 +70,11 @@ export async function recordUsage(
   const sink = activeSink();
   if (sink === undefined) return;
   const inEffect = contextScopeValue<true>(USAGE_IN_EFFECT) === true;
-  const callId = inEffect ? undefined : contextScopeValue<string>(USAGE_CALL_ID);
+  const callScope = inEffect ? undefined : contextScopeValue<UsageCallScope>(USAGE_CALL);
+  const callId = callScope?.callId;
+  const publish = callScope?.publish ?? sink.publish;
   const counted = usageOf(usage);
-  const published = sink.publish(
+  const published = publish(
     recordUsageFact({ callId, kind: options.kind ?? "auxiliary", usage: counted }),
   );
   if (!inEffect) return await published;

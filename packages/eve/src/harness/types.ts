@@ -183,6 +183,7 @@ export interface KernelConfig {
   ) => Promise<StepResult>;
   readonly controlDelivery?: ControlDelivery;
   readonly deferCallerSteeredClear?: boolean;
+  readonly eagerToolExecution?: boolean;
   readonly handleEvent?: HandleEventFn;
   readonly hostPorts?: import("#context/core-host.js").HostPorts;
   readonly instrumentation?: SessionInstrumentation;
