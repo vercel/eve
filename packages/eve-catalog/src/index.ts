@@ -586,6 +586,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "brightdata",
+    name: "Bright Data",
+    kind: "connection",
+    tagline: "Search the web and fetch page content through Bright Data's hosted MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Bright Data: search Google and Bing and fetch any public web page as Markdown, text, or HTML.",
+      mcp: { url: "https://mcp.brightdata.com/mcp?tools=search_engine,web_fetch" },
+    },
+  },
+  {
     slug: "candid",
     name: "Candid",
     kind: "connection",

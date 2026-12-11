@@ -2880,6 +2880,41 @@ Each user signs in with their own Attio account, and every call runs with that u
     keywords: ["mcp", "finance", "expenses", "cards", "spend", "oauth", "connect"],
     authModes: ["user"],
   },
+  brightdata: {
+    logo: "brightdata",
+    docsHref: "https://docs.brightdata.com/products/mcp-server/overview",
+    keywords: ["mcp", "web search", "serp", "web scraping", "fetch", "crawl", "oauth", "connect"],
+    authModes: ["user"],
+    connectors: {
+      user: { uid: "brightdata/brightdata", service: "brightdata", name: "brightdata" },
+    },
+    quickStart: `Create \`agent/connections/brightdata.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/brightdata.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.brightdata.com/mcp?tools=search_engine,web_fetch",
+  description:
+    "Bright Data: search Google and Bing and fetch any public web page as Markdown, text, or HTML.",
+  auth: connect("brightdata"),
+  tools: { allow: ["search_engine", "web_fetch"] },
+});
+\`\`\`
+
+The URL query and tool allowlist pin the connection to Bright Data's search and page fetch tools (\`search_engine\` and \`web_fetch\`). Pre-built scrapers, dataset queries, and browser automation stay out of the default surface.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create brightdata --name brightdata --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Bright Data account with OAuth. Each search or fetch costs one credit from the account's monthly free tier, and later requests bill at pay-as-you-go rates. Add \`approval: always()\` from \`eve/tools/approval\` if you want user confirmation before each billed request. To expose scrapers or browser automation, add their tool names to both the \`tools\` query and \`tools.allow\`, and gate them with an approval policy. See the [Bright Data MCP docs](https://docs.brightdata.com/products/mcp-server/overview) and [Connections docs](/docs/connections).`,
+  },
   candid: {
     logo: "candid",
     docsHref: "/docs/connections/mcp",
