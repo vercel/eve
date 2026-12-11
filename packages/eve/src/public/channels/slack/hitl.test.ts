@@ -5,13 +5,9 @@ import {
   answerLabelOf,
   buildAnsweredBlocks,
   buildFreeformModalView,
-  buildToolInputModalView,
   decodeFreeformHitlActionId,
   decodeHitlActionId,
-  decodeHitlResponse,
-  decodeViewInputActionId,
   HITL_FREEFORM_ACTION_PREFIX,
-  HITL_VIEW_INPUT_ACTION_PREFIX,
   HITL_FREEFORM_MODAL_ACTION_ID,
   HITL_FREEFORM_MODAL_BLOCK_ID,
   HITL_FREEFORM_MODAL_CALLBACK_ID,
@@ -442,85 +438,6 @@ describe("renderInteractionBlocks", () => {
     expect(task.length).toBe(notes.length);
     expect(task.length).toBeGreaterThan(1400);
     expect(texts.join("").length).toBeLessThanOrEqual(3000 + 20);
-  });
-
-  it("adds a View full input button only when the preview shortens the input", () => {
-    const approval = (input: Record<string, string>) =>
-      renderInteractionBlocks(
-        makeRequest({
-          call: { callId: "call_1", name: "workflows_update", input },
-          display: "confirmation",
-          kind: "approval",
-          prompt: "Approve updating workflow?",
-          interactionId: "approval_1",
-          options: [
-            { id: "approve", label: "Approve", style: "primary" },
-            { id: "deny", label: "Deny", style: "danger" },
-          ],
-        }),
-      ) as [{ child_blocks: [unknown, { elements: { action_id: string; value: string }[] }] }];
-    const buttons = (input: Record<string, string>) => approval(input)[0].child_blocks[1].elements;
-
-    expect(buttons({ task: "short" })).toHaveLength(2);
-    expect(
-      buttons(Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`f${i}`, "y"]))),
-    ).toHaveLength(3);
-    const [, , view] = buttons({ task: "t".repeat(5000) });
-    expect(view).toEqual({
-      type: "button",
-      text: { type: "plain_text", text: "View full input", emoji: false },
-      action_id: `${HITL_VIEW_INPUT_ACTION_PREFIX}tool-approval:approval_1`,
-      value: "approval_1",
-    });
-    expect(decodeViewInputActionId(view!.action_id)).toEqual({
-      button: false,
-      kind: "tool-approval",
-      requestId: "approval_1",
-    });
-    expect(decodeHitlResponse({ actionId: view!.action_id, value: view!.value })).toBeNull();
-  });
-
-  it("shows the complete tool input in the modal, literally and split into sections", () => {
-    const task = `<!here> *not bold* ${"t".repeat(7000)} 😀`;
-    const view = buildToolInputModalView(
-      makeRequest({
-        call: { callId: "call_1", name: "workflows_update", input: { task, retries: { max: 2 } } },
-        display: "confirmation",
-        kind: "approval",
-        prompt: "Approve?",
-        options: [{ id: "approve", label: "Approve" }],
-      }),
-    ) as {
-      title: { text: string };
-      blocks: { type: string; text?: { type: string; text: string } }[];
-    };
-
-    const plain = view.blocks
-      .filter((block) => block.text?.type === "plain_text")
-      .map((block) => block.text!.text);
-    expect(view.title.text.length).toBeLessThanOrEqual(24);
-    expect(plain.every((text) => text.length <= SLACK_SECTION_TEXT_MAX_LENGTH)).toBe(true);
-    expect(plain.slice(0, -1).join("")).toBe(task);
-    expect(plain.at(-1)).toBe('{\n  "max": 2\n}');
-    expect(view.blocks.filter((block) => block.text?.type === "mrkdwn")).toEqual([
-      { type: "section", text: { type: "mrkdwn", text: "*task*" } },
-      { type: "section", text: { type: "mrkdwn", text: "*retries*" } },
-    ]);
-  });
-
-  it("bounds the modal to Slack's 100 blocks", () => {
-    const view = buildToolInputModalView(
-      makeRequest({
-        call: { callId: "call_1", name: "big", input: { blob: "b".repeat(400_000) } },
-        display: "confirmation",
-        kind: "approval",
-        prompt: "Approve?",
-        options: [{ id: "approve", label: "Approve" }],
-      }),
-    ) as { blocks: unknown[] };
-
-    expect(view.blocks).toHaveLength(100);
-    expect(JSON.stringify(view.blocks.at(-1))).toContain("too long to show here");
   });
 
   it("renders model-supplied prompts and tool input literally", () => {

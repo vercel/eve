@@ -355,8 +355,8 @@ describe("Slack input request cards", () => {
 
     const posts = calls("thread.post");
     expect(posts).toHaveLength(3);
-    for (const post of posts) expect(JSON.stringify(blocksOf(post)).length).toBeLessThan(4500);
-    expect(eveActionIds(posts.map((post) => post.body))).toHaveLength(9);
+    for (const post of posts) expect(JSON.stringify(blocksOf(post)).length).toBeLessThan(4000);
+    expect(eveActionIds(posts.map((post) => post.body))).toHaveLength(6);
   });
 
   it("posts relabeled controls nested in a renderer's blocks, and they decode to the request", async () => {

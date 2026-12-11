@@ -29,8 +29,6 @@ export const HITL_FREEFORM_MODAL_BLOCK_ID = "eve_freeform_block";
 
 export const HITL_FREEFORM_MODAL_ACTION_ID = "eve_freeform_text";
 
-export const HITL_VIEW_INPUT_ACTION_PREFIX = "eve_input_view:";
-
 const USE_BLOCK_PREFIX = "eve_use:";
 const USE_LABEL_PREFIX = "Use ";
 
@@ -61,9 +59,6 @@ const TOOL_INPUT_PREFIX = "*Tool input*\n```\n";
 const TOOL_INPUT_SUFFIX = "\n```";
 const TOOL_INPUT_PREVIEW_MAX_LENGTH = 3000;
 const TOOL_INPUT_PREVIEW_MAX_FIELDS = 10;
-const VIEW_INPUT_LABEL = "View full input";
-const TOOL_INPUT_MODAL_TITLE = "Tool input";
-const SLACK_MODAL_MAX_BLOCKS = 100;
 const APPROVAL_PAUSED_TEXT = "I've paused until someone approves or denies.";
 const ANSWERED_TEXT_PREFIX = ":white_check_mark: *";
 const ANSWERED_TEXT_SUFFIX = "*";
@@ -197,8 +192,6 @@ function encodeHitlActionId(request: Interaction, route?: SlackHitlRoute): strin
  *   prompt, a bounded preview of the input, and the buttons, so what is
  *   being approved and the controls read as a single card. Short input
  *   values show in full; only the longest share what is left of the budget.
- *   When the preview shortens anything, a "View full input" button opens
- *   the complete input in a modal.
  * - Anything else with options → Slack `card` blocks with action
  *   buttons. Best for visually distinct choices (allow / cancel /
  *   cancel).
@@ -258,10 +251,10 @@ export function renderInteractionBlocks(
   }
 
   if (options && options.length > 0) {
-    const preview = renderToolInputPreview(request);
-    return preview === undefined
+    const input = renderToolInputPreviewBlock(request);
+    return input === undefined
       ? [renderInteractionCardBlock(request, actionId)]
-      : [renderApprovalContainerBlock(request, actionId, preview)];
+      : [renderApprovalContainerBlock(request, actionId, input)];
   }
 
   if (acceptsFreeform) {
@@ -358,86 +351,6 @@ export function decodeFreeformHitlActionId(actionId: string): DecodedHitlActionI
   );
 }
 
-export function isViewInputAction(actionId: string): boolean {
-  return actionId.startsWith(HITL_VIEW_INPUT_ACTION_PREFIX);
-}
-
-export function decodeViewInputActionId(actionId: string): DecodedHitlActionId | null {
-  if (!isViewInputAction(actionId)) return null;
-  return decodeHitlActionId(
-    `${ANSWER_ACTION_PREFIX}${actionId.slice(HITL_VIEW_INPUT_ACTION_PREFIX.length)}`,
-  );
-}
-
-export function buildToolInputModalView(
-  request: Interaction | null | undefined,
-): Record<string, unknown> {
-  const blocks =
-    request === null
-      ? [plainSection("Loading…")]
-      : request === undefined
-        ? [plainSection("This request is no longer available.")]
-        : toolInputModalBlocks(request);
-  return {
-    type: "modal",
-    title: { type: "plain_text", text: TOOL_INPUT_MODAL_TITLE },
-    close: { type: "plain_text", text: "Close" },
-    blocks,
-  };
-}
-
-function toolInputModalBlocks(request: Interaction): BlockKitBlock[] {
-  const input = request.call?.input;
-  const fields: [string | undefined, unknown][] =
-    typeof input === "object" && input !== null && !Array.isArray(input)
-      ? Object.entries(input as Record<string, unknown>).filter(([, value]) => value !== undefined)
-      : [[undefined, input ?? null]];
-  const blocks: BlockKitBlock[] = [];
-  if (request.call?.name) {
-    blocks.push({
-      type: "context",
-      elements: [{ type: "plain_text", text: truncatePlainText(request.call.name), emoji: false }],
-    });
-  }
-  for (const [name, value] of fields) {
-    if (name !== undefined) {
-      blocks.push({
-        type: "section",
-        text: { type: "mrkdwn", text: `*${truncateSectionText(escapeSlackText(name || '""'))}*` },
-      });
-    }
-    const text = typeof value === "string" ? value || '""' : JSON.stringify(value, null, 2);
-    for (const part of splitText(text, SLACK_SECTION_TEXT_MAX_LENGTH))
-      blocks.push(plainSection(part));
-  }
-  if (blocks.length <= SLACK_MODAL_MAX_BLOCKS) return blocks;
-  return [
-    ...blocks.slice(0, SLACK_MODAL_MAX_BLOCKS - 1),
-    {
-      type: "context",
-      elements: [{ type: "plain_text", text: "The rest of the input is too long to show here." }],
-    },
-  ];
-}
-
-function plainSection(text: string): BlockKitBlock {
-  return { type: "section", expand: true, text: { type: "plain_text", text, emoji: false } };
-}
-
-function splitText(text: string, size: number): string[] {
-  const parts: string[] = [];
-  let part = "";
-  for (const char of text) {
-    if (part.length + char.length > size) {
-      parts.push(part);
-      part = "";
-    }
-    part += char;
-  }
-  parts.push(part);
-  return parts;
-}
-
 function buildCardButton(
   opt: CardButtonOption,
   actionId: string,
@@ -489,7 +402,7 @@ function renderInteractionCardBlock(
 function renderApprovalContainerBlock(
   request: Interaction,
   actionId: string,
-  preview: ToolInputPreview,
+  input: BlockKitBlock,
 ): BlockKitBlock {
   const buttons = cardButtonOptions(request).map((opt, index) =>
     buildCardButton(opt, actionId, index),
@@ -498,14 +411,6 @@ function renderApprovalContainerBlock(
     ...buttons.filter((button) => button.style === "primary"),
     ...buttons.filter((button) => button.style !== "primary"),
   ];
-  if (preview.shortened) {
-    primaryFirst.push({
-      type: "button",
-      text: { type: "plain_text", text: VIEW_INPUT_LABEL, emoji: false },
-      action_id: actionId.replace(ANSWER_ACTION_PREFIX, HITL_VIEW_INPUT_ACTION_PREFIX),
-      value: request.interactionId,
-    });
-  }
   const prompt = request.request.prompt.replace(/\s+/gu, " ").trim();
   return {
     type: "container",
@@ -515,7 +420,7 @@ function renderApprovalContainerBlock(
     },
     subtitle: { type: "mrkdwn", text: APPROVAL_PAUSED_TEXT },
     has_header_divider: true,
-    child_blocks: [preview.block, { type: "actions", elements: primaryFirst }],
+    child_blocks: [input, { type: "actions", elements: primaryFirst }],
   };
 }
 
@@ -568,12 +473,7 @@ function renderInteractionDetailBlocks(request: Interaction): BlockKitBlock[] {
 
 type RichTextElement = Record<string, unknown>;
 
-interface ToolInputPreview {
-  readonly block: BlockKitBlock;
-  readonly shortened: boolean;
-}
-
-function renderToolInputPreview(request: Interaction): ToolInputPreview | undefined {
+function renderToolInputPreviewBlock(request: Interaction): BlockKitBlock | undefined {
   if (!isApprovalRequest(request)) return undefined;
   const input = request.call?.input;
   if (input === undefined || input === null) return undefined;
@@ -581,10 +481,7 @@ function renderToolInputPreview(request: Interaction): ToolInputPreview | undefi
   if (typeof input !== "object" || Array.isArray(input)) {
     const json = JSON.stringify(input, null, 2);
     const text = truncateWithEllipsis(json, TOOL_INPUT_PREVIEW_MAX_LENGTH);
-    return {
-      block: richText([{ type: "rich_text_preformatted", elements: [plainText(text)] }]),
-      shortened: text !== json,
-    };
+    return richText([{ type: "rich_text_preformatted", elements: [plainText(text)] }]);
   }
 
   const entries = Object.entries(input as Record<string, unknown>).filter(
@@ -606,10 +503,8 @@ function renderToolInputPreview(request: Interaction): ToolInputPreview | undefi
     TOOL_INPUT_PREVIEW_MAX_LENGTH - nameLength,
   );
   const lines: RichTextElement[] = [];
-  let shortened = false;
   for (const [index, { name, isText, raw }] of fields.entries()) {
     const text = truncateWithEllipsis(raw, Math.max(cap, "...".length));
-    shortened ||= text !== raw;
     if (index > 0) lines.push(plainText("\n"));
     lines.push({ ...plainText(name), style: { bold: true } }, plainText("  "));
     lines.push(isText ? plainText(text) : { ...plainText(text), style: { code: true } });
@@ -621,10 +516,7 @@ function renderToolInputPreview(request: Interaction): ToolInputPreview | undefi
       style: { italic: true },
     });
   }
-  return {
-    block: richText([{ type: "rich_text_section", elements: lines }]),
-    shortened: shortened || hidden > 0,
-  };
+  return richText([{ type: "rich_text_section", elements: lines }]);
 }
 
 function fairShareCap(lengths: readonly number[], budget: number): number {
