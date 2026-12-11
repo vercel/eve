@@ -58,6 +58,7 @@ const CONNECT_SERVICES: Readonly<Record<string, string>> = {
   linear: "mcp.linear.app",
   sent: "mcp.sent.dm",
   notion: "mcp.notion.com",
+  "incident-io": "mcp.incident.io/mcp",
   datadog: "mcp.datadoghq.com",
   honeycomb: "mcp.honeycomb.io",
   context: "mcp.context.dev",

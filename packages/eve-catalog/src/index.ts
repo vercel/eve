@@ -733,6 +733,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "incident-io",
+    name: "incident.io",
+    kind: "connection",
+    tagline:
+      "Query incidents, alerts, and on-call, and manage incident response through incident.io's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "incident.io: query incidents, alerts, on-call schedules, escalations, and investigations, and manage incident response.",
+      mcp: { url: "https://mcp.incident.io/mcp" },
+    },
+  },
+  {
     slug: "inkbox",
     name: "Inkbox",
     kind: "connection",

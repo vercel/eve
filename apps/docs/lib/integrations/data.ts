@@ -3148,6 +3148,144 @@ Each user signs in to their own Fireflies account, and write tools act as that u
     keywords: ["mcp", "models", "datasets", "spaces", "gradio", "ai", "oauth", "connect"],
     authModes: ["user"],
   },
+  "incident-io": {
+    logo: "incident-io",
+    docsHref: "https://docs.incident.io/ai/remote-mcp",
+    keywords: [
+      "mcp",
+      "incidents",
+      "on-call",
+      "alerts",
+      "escalations",
+      "status pages",
+      "sre",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { service: "mcp.incident.io/mcp", name: "incident-io" } },
+    quickStart: `Create \`agent/connections/incident-io.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/incident-io.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "action_list",
+  "alert_list",
+  "alert_note_list",
+  "alert_show",
+  "alert_source_list",
+  "alert_stats",
+  "alert_tag_list",
+  "api_operation_list",
+  "api_operation_read",
+  "api_operation_show",
+  "catalog_entry_list",
+  "catalog_entry_show",
+  "catalog_type_list",
+  "change_event_list",
+  "change_event_show",
+  "chat_thread_list",
+  "chat_thread_show",
+  "cover_request_list",
+  "custom_field_values",
+  "dashboard_describe",
+  "dashboard_query",
+  "dashboard_search",
+  "dependent_resource_list",
+  "document_search",
+  "document_show",
+  "duration_metrics_stats",
+  "escalation_list",
+  "escalation_path_list",
+  "escalation_path_show",
+  "escalation_show",
+  "escalation_stats",
+  "external_service_list",
+  "external_service_status",
+  "follow_up_list",
+  "follow_up_stats",
+  "glossary_list",
+  "help_query",
+  "identity_show",
+  "incident_list",
+  "incident_show",
+  "incident_stats",
+  "incident_update_list",
+  "insights_chart_data_show",
+  "insights_chart_explore_url",
+  "insights_chart_options",
+  "insights_dashboard_list",
+  "insights_dashboard_show",
+  "investigation_sync",
+  "log_filter",
+  "log_query",
+  "maintenance_window_alerts",
+  "maintenance_window_list",
+  "memory_recall",
+  "metric_query",
+  "nexus_health_show",
+  "notification_pause_list",
+  "notification_rule_list",
+  "post_incident_task_list",
+  "postmortem_destination_list",
+  "postmortem_list",
+  "postmortem_show",
+  "postmortem_template_list",
+  "read_images",
+  "resource_list",
+  "resource_show",
+  "schedule_list",
+  "schedule_show",
+  "skill_list",
+  "skill_show",
+  "span_query",
+  "span_view",
+  "status_page_draft_show",
+  "suggestion_list",
+  "team_list",
+  "team_show",
+  "telemetry_guidance_show",
+  "telemetry_inspect",
+  "time_spent_stats",
+  "trace_get",
+  "user_list",
+  "workflow_list",
+  "workflow_run_list",
+  "workflow_show",
+  "workflow_step_list",
+  "workflow_step_show",
+  "workflow_trigger_list",
+  "workflow_trigger_show",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://mcp.incident.io/mcp",
+  description:
+    "incident.io: query incidents, alerts, on-call schedules, escalations, and investigations, and manage incident response.",
+  auth: connect("incident-io"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Reads, searches, stats, telemetry queries, and read-only public API calls run without an approval prompt. Creating or updating incidents, actions, and follow-ups, paging or acknowledging escalations, changing schedules and maintenance windows, drafting or publishing status page updates, running workflows, starting or steering investigations, \`api_operation_write\`, and any tool incident.io adds later require user approval.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create mcp.incident.io/mcp --name incident-io
+vercel env pull
+\`\`\`
+
+An incident.io admin must turn on the remote MCP server under **Settings → MCP**, and allow the Vercel Connect redirect domain under **Settings → MCP server → Allowed redirect domains**. The remote MCP server is available on Team, Pro, and Enterprise plans. Each user signs in with their own incident.io account and chooses read-only or read-and-write access on the consent screen. Connections last 28 days before the user must approve them again.
+
+For an automated agent without Vercel Connect, replace \`auth: connect("incident-io")\` with \`headers\` that send \`Authorization: Bearer <key>\` from an \`INCIDENT_IO_API_KEY\` environment variable, using a scoped incident.io API key. See the [incident.io remote MCP docs](https://docs.incident.io/ai/remote-mcp) and [Connections docs](/docs/connections).`,
+  },
   inkbox: {
     logo: "inkbox",
     docsHref: "https://inkbox.ai/docs/integrations/vercel-eve",
