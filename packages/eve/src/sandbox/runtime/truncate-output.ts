@@ -14,6 +14,34 @@ interface TruncationResult {
   readonly outputLines: number;
 }
 
+interface OutputTruncation {
+  readonly output: string;
+  readonly truncated: boolean;
+  readonly originalBytes: number;
+  readonly keptBytes: number;
+}
+
+export function truncateOutputWithMetadata(text: string, maxBytes: number): OutputTruncation {
+  if (!Number.isInteger(maxBytes) || maxBytes < 0) {
+    throw new RangeError("maxBytes must be a non-negative integer.");
+  }
+
+  const originalBytes = Buffer.byteLength(text);
+  if (originalBytes <= maxBytes) {
+    return { output: text, truncated: false, originalBytes, keptBytes: originalBytes };
+  }
+
+  let keptBytes = 0;
+  let end = 0;
+  for (const character of text) {
+    const characterBytes = Buffer.byteLength(character);
+    if (keptBytes + characterBytes > maxBytes) break;
+    keptBytes += characterBytes;
+    end += character.length;
+  }
+  return { output: text.slice(0, end), truncated: true, originalBytes, keptBytes };
+}
+
 export function truncateHead(text: string): TruncationResult {
   return truncateByDirection(text, "head");
 }

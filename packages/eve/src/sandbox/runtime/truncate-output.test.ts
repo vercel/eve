@@ -5,6 +5,7 @@ import {
   MAX_OUTPUT_BYTES,
   MAX_OUTPUT_LINES,
   truncateHead,
+  truncateOutputWithMetadata,
   truncateTail,
 } from "#sandbox/runtime/truncate-output.js";
 
@@ -96,4 +97,51 @@ describe("truncateHead", () => {
     expect(lines[0]?.length).toBeLessThanOrEqual(MAX_LINE_LENGTH + 20);
     expect(lines[0]).toContain("[truncated]");
   });
+});
+
+describe("truncateOutputWithMetadata", () => {
+  it.each([
+    { text: "", budget: 0, output: "", originalBytes: 0, keptBytes: 0, truncated: false },
+    { text: "x", budget: 0, output: "", originalBytes: 1, keptBytes: 0, truncated: true },
+    { text: "🙂x", budget: 3, output: "", originalBytes: 5, keptBytes: 0, truncated: true },
+    { text: "a¢€🙂z", budget: 2, output: "a", originalBytes: 11, keptBytes: 1, truncated: true },
+    { text: "a¢€🙂z", budget: 5, output: "a¢", originalBytes: 11, keptBytes: 3, truncated: true },
+    { text: "a¢€🙂z", budget: 9, output: "a¢€", originalBytes: 11, keptBytes: 6, truncated: true },
+    {
+      text: "a¢€🙂z",
+      budget: 10,
+      output: "a¢€🙂",
+      originalBytes: 11,
+      keptBytes: 10,
+      truncated: true,
+    },
+    {
+      text: "a¢€🙂z",
+      budget: 11,
+      output: "a¢€🙂z",
+      originalBytes: 11,
+      keptBytes: 11,
+      truncated: false,
+    },
+    {
+      text: "\uFEFFé\n",
+      budget: 20,
+      output: "\uFEFFé\n",
+      originalBytes: 6,
+      keptBytes: 6,
+      truncated: false,
+    },
+  ])(
+    "reports the retained UTF-8 prefix of $text with a $budget-byte budget",
+    ({ text, budget, ...expected }) => {
+      expect(truncateOutputWithMetadata(text, budget)).toEqual(expected);
+    },
+  );
+
+  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    "rejects an invalid byte budget of %s",
+    (budget) => {
+      expect(() => truncateOutputWithMetadata("test", budget)).toThrow(RangeError);
+    },
+  );
 });
