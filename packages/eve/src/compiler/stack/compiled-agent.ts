@@ -9,6 +9,7 @@ import {
   type CodeWorkflowFunction as WorkflowFunction,
 } from "#hosts/local/code-workflows.js";
 import { memoryLayer, memoryToolsLayer } from "#memory/definition.js";
+export { memoryLayer, memoryToolsLayer };
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
 import { createAgentNodeBundle, type AgentGraph, type AgentNodeBundle } from "#runtime/graph.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";

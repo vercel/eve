@@ -1,0 +1,187 @@
+import { PGlite } from "@electric-sql/pglite";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { z } from "#compiled/zod/index.js";
+
+import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
+import { postgres } from "#hosts/runtime/node-strategies.js";
+import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
+import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import { defineTool } from "#tools/definition.js";
+
+const pglite = await PGlite.create();
+
+afterAll(async () => {
+  await pglite.close();
+});
+
+describe("postgres() parity with world(): LISTEN/NOTIFY, wake webhooks, and >64KB blob spill", () => {
+  it("wakes cross-replica live stream({ follow: true }) subscribers via Postgres LISTEN/NOTIFY", async () => {
+    const table = "eve_pg_pubsub_live";
+    const makeAgent = (reply: string) =>
+      defineAgent({
+        instructions: "Reply briefly.",
+        model: createScriptedModel([reply]).model,
+        modelContextWindowTokens: 128_000,
+      });
+
+    const replicaA = createRuntime({
+      agent: makeAgent("unused"),
+      sessions: postgres(pglite, { listen: { channel: "eve_test_live" }, table }),
+    });
+    const replicaB = createRuntime({
+      agent: makeAgent("Hello from replica B!"),
+      sessions: postgres(pglite, { listen: { channel: "eve_test_live" }, table }),
+    });
+
+    const controller = new AbortController();
+    const seen: string[] = [];
+    const streaming = (async () => {
+      for await (const event of replicaA.session("pg-live-1").stream({
+        follow: true,
+        signal: controller.signal,
+      })) {
+        seen.push(event.type);
+        if (event.type === "turn.settled") controller.abort();
+      }
+    })();
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const res = await (await replicaB.session("pg-live-1").send("Ping replica B")).result();
+    expect(res.reply).toBe("Hello from replica B!");
+
+    await streaming;
+    expect(seen).toContain("delivery.admitted");
+    expect(seen).toContain("turn.settled");
+
+    await replicaA.close();
+    await replicaB.close();
+  });
+
+  it("wakes sleeping Postgres sessions via createQueueHandler() and enforces wakeSecret", async () => {
+    let clock = 50_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const table = "eve_pg_wake_queue";
+    const runtime = createRuntime({
+      agent: defineAgent({
+        instructions: "Sleep then finish.",
+        model: createScriptedModel([
+          { toolCall: { id: "nap-pg", input: { seconds: 10 }, name: "sleep" } },
+          "Woke from Postgres queue!",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: postgres(pglite, { listen: false, table, wakeSecret: "top-secret-token" }),
+    });
+    try {
+      const delivery = await runtime.session("pg-sleep-1").send("Take a nap");
+      const settledPromise = delivery.result();
+
+      for (let i = 0; i < 40; i += 1) {
+        const snap = await runtime.session("pg-sleep-1").snapshot();
+        if (Object.values(snap.view.calls).some((c) => c.capability.name === "sleep")) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+
+      const queue = createQueueHandler(runtime);
+      const unauth = await queue(
+        new Request("https://eve.local/api/wake", {
+          body: JSON.stringify({ sweep: true }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }),
+      );
+      expect(unauth.status).toBe(401);
+
+      clock += 15_000;
+      const ok = await queue(
+        new Request("https://eve.local/api/wake", {
+          body: JSON.stringify({ sweep: true }),
+          headers: {
+            authorization: "Bearer top-secret-token",
+            "content-type": "application/json",
+          },
+          method: "POST",
+        }),
+      );
+      expect(ok.status).toBe(200);
+      expect(await ok.json()).toEqual({ ok: true, woken: ["pg-sleep-1"] });
+
+      const settled = await settledPromise;
+      expect(settled.reply).toBe("Woke from Postgres queue!");
+    } finally {
+      await runtime.close();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("spills >64 KB tool outputs into chunked encrypted blob rows and restores them on another replica", async () => {
+    const table = "eve_pg_blob_spill";
+    const key = new Uint8Array(32).fill(11);
+    const bigPayload = `BIG-BLOB-MARKER-${"X".repeat(90_000)}`;
+    let sawPayloadLength = 0;
+
+    const makeAgent = () => {
+      let step = 0;
+      return defineAgent({
+        instructions: "Read large payload.",
+        model: createScriptedModel((options) => {
+          step += 1;
+          if (step === 1) {
+            return { toolCall: { id: "big-1", input: {}, name: "fetch_large" } };
+          }
+          const promptJson = JSON.stringify(options.prompt);
+          if (promptJson.includes("BIG-BLOB-MARKER-")) sawPayloadLength = promptJson.length;
+          return `Restored large payload (${bigPayload.length} chars).`;
+        }).model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          fetch_large: defineTool({
+            description: "Returns a >64KB payload.",
+            execute: async () => ({ body: bigPayload }),
+            inputSchema: z.object({}),
+          }),
+        },
+      });
+    };
+
+    const rt1 = createRuntime({
+      agent: makeAgent(),
+      sessions: postgres(pglite, {
+        encryption: { key },
+        listen: false,
+        spillThresholdBytes: 32 * 1024,
+        table,
+      }),
+    });
+
+    const res = await (await rt1.session("pg-blob-1").send("Fetch large")).result();
+    expect(res.reply).toBe(`Restored large payload (${bigPayload.length} chars).`);
+    expect(sawPayloadLength).toBeGreaterThan(90_000);
+
+    const rows = await pglite.query<{ key: string; value: string }>(
+      `SELECT key, value FROM "${table}"`,
+    );
+    const blobRows = rows.rows.filter((row) => row.key.startsWith("blob:"));
+    expect(blobRows.length).toBeGreaterThan(1);
+    for (const row of rows.rows) {
+      expect(row.value).not.toContain("BIG-BLOB-MARKER-");
+      expect(row.value.startsWith("enc1:")).toBe(true);
+    }
+
+    const rt2 = createRuntime({
+      agent: makeAgent(),
+      sessions: postgres(pglite, {
+        encryption: { key },
+        listen: false,
+        spillThresholdBytes: 32 * 1024,
+        table,
+      }),
+    });
+    const snap = await rt2.session("pg-blob-1").snapshot();
+    expect(snap.events.length).toBeGreaterThan(0);
+
+    await rt1.close();
+    await rt2.close();
+  });
+});

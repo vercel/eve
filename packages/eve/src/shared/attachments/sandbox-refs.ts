@@ -14,7 +14,7 @@ const INLINE_IMAGE_MAX_BYTES = 3 * 1024 * 1024;
 
 const INLINE_IMAGE_MAX_SIDE_PX = 8000;
 
-const INLINE_PDF_MAX_BYTES = 20 * 1024 * 1024;
+export const INLINE_PDF_MAX_BYTES = 20 * 1024 * 1024;
 
 export interface SandboxRef extends MediaMetadata {
   readonly path: string;

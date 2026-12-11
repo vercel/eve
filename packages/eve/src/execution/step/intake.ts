@@ -1,4 +1,6 @@
+import { loadContext } from "#context/container.js";
 import { coreAttachments } from "#context/core-host.js";
+import { UploadPolicyKey } from "#context/keys.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import { forgetFinishedRuns, runtimeResultCalls } from "#execution/tool-port/coordination.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
@@ -144,6 +146,9 @@ export async function prepareTurnInput(
   input: HarnessStepInput | undefined,
   options: { readonly consumedMessage: boolean },
 ): Promise<TurnInput> {
+  if (input?.uploadPolicy !== undefined) {
+    loadContext().setVirtualContext(UploadPolicyKey, input.uploadPolicy);
+  }
   const turnId = activeTurnId(store.position());
   const session = store.session();
   const storedClientContext = getTurnClientContextState(session.state, turnId);

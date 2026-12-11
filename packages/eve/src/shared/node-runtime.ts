@@ -21,3 +21,26 @@ export function nodeBuiltin<const Id extends keyof OptionalNodeBuiltins>(
     ? undefined
     : (process.getBuiltinModule?.(id as string) as OptionalNodeBuiltins[Id] | undefined);
 }
+
+export function requireEveInternal<T>(subpath: string, callerUrl: string, feature: string): T {
+  const nodeModule = nodeBuiltin("node:module");
+  if (nodeModule === undefined) {
+    throw new Error(`${feature} requires a Node.js runtime.`);
+  }
+  const hash = "#";
+  const specifier = `${hash}${subpath}`;
+  const localReq = nodeModule.createRequire(callerUrl);
+  try {
+    return localReq(specifier) as T;
+  } catch (localError) {
+    const code = (localError as { readonly code?: unknown } | null)?.code;
+    if (code !== "ERR_PACKAGE_IMPORT_NOT_DEFINED" && code !== "MODULE_NOT_FOUND") {
+      throw localError;
+    }
+    const cwd = nodeCwd();
+    const searchPaths = cwd === undefined ? undefined : [cwd];
+    const pkgName = "eve";
+    const resolvedEve = localReq.resolve(pkgName, searchPaths ? { paths: searchPaths } : undefined);
+    return nodeModule.createRequire(resolvedEve)(specifier) as T;
+  }
+}

@@ -1,6 +1,8 @@
 import type { MessageContent } from "#shared/message-content.js";
 import { type SessionHistoryMessage, validateSessionHistory } from "#internal/session-history.js";
 
+export type { SessionHistoryMessage };
+
 import type { SendPayload } from "#channel/routes.js";
 import { serializeUrlFilePart } from "#attachments/url-refs.js";
 

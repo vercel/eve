@@ -3,7 +3,6 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import { JsonLd } from "@/components/geistdocs/json-ld";
-import { eveOnX } from "@/lib/challenge/submission";
 import { canonicalAlternates, canonicalRoutes } from "@/lib/geistdocs/canonical";
 import { pageTitleMetadata } from "@/lib/geistdocs/metadata-title";
 import { challengeStructuredData } from "@/lib/geistdocs/structured-data";
@@ -13,17 +12,18 @@ import {
   challengeDeadline,
   challengeHeadline,
   challengeTitle,
+  eveOnX,
   winnerCount,
 } from "./challenge-details";
 import { GlyphField } from "./glyph-field";
 import { HarnessLoop } from "./harness-loop-view";
-import { PostBuilder } from "./post-builder";
 
 const credits = "$100 in Vercel AI Gateway credits";
 const swag = "limited-edition eve swag";
 const prizes = `${credits} and ${swag}`;
-const buildLead = "Build an agent with eve.";
-const description = `${buildLead} Submit your project for a chance to win ${prizes}.`;
+const closingMessage =
+  "Thank you for your submissions. Stay tuned as we will be announcing winners shortly.";
+const description = `Submissions for the ${challengeTitle} are closed. ${closingMessage}`;
 const title = pageTitleMetadata(challengeTitle);
 
 export const metadata: Metadata = {
@@ -52,36 +52,14 @@ const brief = [
       <li>Creativity</li>
     </ul>,
   ],
-  ["Deadline", <span className={briefValue}>{challengeDeadline}</span>],
+  [
+    "Status",
+    <>
+      <span className={briefValue}>Submissions closed</span>
+      <span className="block pt-1 text-copy-14 text-gray-900">Closed {challengeDeadline}</span>
+    </>,
+  ],
 ] as const;
-
-const steps = [
-  {
-    id: "what-to-build",
-    title: "What to build",
-    detail:
-      "Pick a task and build an agent that can do it. For example, turn Slack threads into a weekly brief or give someone a voice interface to ask questions. You can also build an extension, integration, or app with eve. Publish your code in a public repository.",
-  },
-  {
-    id: "demo",
-    title: "Record a demo",
-    detail:
-      "Optionally showcase your project by recording a quick video. Projects with a video will be prioritized in judging.",
-  },
-  {
-    id: "submit",
-    title: "Submit your project",
-    detail: (
-      <>
-        Follow and tag{" "}
-        <a className="font-medium text-gray-1000 underline underline-offset-4" href={eveOnX}>
-          @eve on X
-        </a>
-        . Mention the {challengeHeadline} in your public post.
-      </>
-    ),
-  },
-];
 
 const templates = [
   {
@@ -111,16 +89,8 @@ const templates = [
 
 const faqs = [
   [
-    "What counts as an entry?",
-    `Any project built with the eve framework counts, including agents, extensions, integrations, and applications. Follow @eve on X, then publish a public post that tags @eve and mentions the ${challengeHeadline}. Include a short description of your project and a link to its public code repository.`,
-  ],
-  [
-    "Do I need to record a video?",
-    "No. However, if you include a YouTube demo the eve team can watch, your entry gets priority in review. Show what your project does and how it works.",
-  ],
-  [
     "How are winners chosen?",
-    "The eve team will be reviewing entries and taking into consideration technical complexity, usefulness, and creativity.",
+    "The eve team is reviewing entries and taking into consideration technical complexity, usefulness, and creativity.",
   ],
   [
     "How will winners hear from the eve team?",
@@ -155,18 +125,9 @@ const secondaryAction =
 
 const challengeFaqEntries = [
   {
-    question: "What counts as an entry?",
-    answer: `Any project built with the eve framework counts, including agents, extensions, integrations, and applications. Follow @eve on X, then publish a public post that tags @eve and mentions the ${challengeHeadline}. Include a short description of your project and a link to its public code repository.`,
-  },
-  {
-    question: "Do I need to record a video?",
-    answer:
-      "No. However, if you include a YouTube demo the eve team can watch, your entry gets priority in review. Show what your project does and how it works.",
-  },
-  {
     question: "How are winners chosen?",
     answer:
-      "The eve team will be reviewing entries and taking into consideration technical complexity, usefulness, and creativity.",
+      "The eve team is reviewing entries and taking into consideration technical complexity, usefulness, and creativity.",
   },
   {
     question: "How will winners hear from the eve team?",
@@ -210,24 +171,26 @@ export default function ChallengePage() {
             <HarnessLoop />
           </div>
           <div className="relative -mt-8 min-w-0 sm:-mt-12 lg:col-start-1 lg:row-start-1 lg:mt-0">
+            <p className="inline-flex items-center rounded-full border border-gray-400 bg-background-100 px-3 py-1 text-label-13 font-medium text-gray-900">
+              Submissions closed
+            </p>
             <h1
-              className="max-w-[11ch] text-balance text-heading-48 text-gray-1000 sm:text-heading-56 lg:mt-4 xl:text-heading-64"
+              className="mt-4 max-w-[11ch] text-balance text-heading-48 text-gray-1000 sm:text-heading-56 xl:text-heading-64"
               id="challenge-title"
             >
               <span className="sr-only">eve </span>
               {challengeHeadline}
             </h1>
             <p className="mt-5 max-w-[36rem] text-pretty text-copy-18 text-gray-900">
-              {buildLead} Give it a real task to do. Agents, extensions, integrations, and apps
-              built with eve are all welcome.
+              {closingMessage}
             </p>
             <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-              <a className={primaryAction} href="#submit">
-                Submit your project
+              <a className={primaryAction} href={eveOnX}>
+                Follow @eve on X <ArrowUpRight aria-hidden size={16} />
               </a>
-              <a className={secondaryAction} href="#what-to-build">
-                What to build <ArrowRight aria-hidden size={16} />
-              </a>
+              <Link className={secondaryAction} href="/docs/getting-started" prefetch={true}>
+                Get started with eve <ArrowRight aria-hidden size={16} />
+              </Link>
             </div>
           </div>
         </div>
@@ -248,58 +211,7 @@ export default function ChallengePage() {
         </div>
       </section>
 
-      <section aria-labelledby="how-to-enter" className={`${container} py-16 sm:py-24`}>
-        <h2 className={heading} id="how-to-enter">
-          How to enter
-        </h2>
-        <p className="mt-3 text-pretty text-copy-16 text-gray-900">
-          Submit before {challengeDeadline}. The eve team will monitor public posts on X that tag
-          @eve and mention the {challengeHeadline}.
-        </p>
-        <ol className="mt-10 border-t border-gray-400">
-          {steps.map((step, index) => (
-            <li
-              className="grid scroll-mt-24 gap-x-6 gap-y-3 border-b border-gray-400 py-7 sm:grid-cols-[3rem_minmax(0,1fr)] lg:grid-cols-[3rem_minmax(0,18rem)_minmax(0,1fr)] lg:gap-x-10"
-              id={step.id}
-              key={step.id}
-            >
-              <span aria-hidden="true" className="font-mono text-copy-14 text-gray-900">
-                {index + 1}
-              </span>
-              <h3 className="text-heading-24 text-gray-1000">{step.title}</h3>
-              <div className="max-w-[62ch] min-w-0 text-pretty text-copy-16 text-gray-900 sm:col-start-2 lg:col-start-3">
-                <p>{step.detail}</p>
-                {step.id === "what-to-build" && (
-                  <p className="mt-3">
-                    <a
-                      className="font-medium text-gray-1000 underline underline-offset-4"
-                      href="#inspiration"
-                    >
-                      Explore example projects
-                    </a>{" "}
-                    or{" "}
-                    <Link
-                      className="font-medium text-gray-1000 underline underline-offset-4"
-                      href="/docs/getting-started#create-a-project"
-                      prefetch={true}
-                    >
-                      create your first eve project
-                    </Link>
-                    .
-                  </p>
-                )}
-              </div>
-              {step.id === "submit" && (
-                <div className="@container mx-auto mt-6 w-full max-w-[60rem] sm:col-span-full">
-                  <PostBuilder />
-                </div>
-              )}
-            </li>
-          ))}
-        </ol>
-      </section>
-
-      <section aria-labelledby="inspiration" className={`${container} pb-16 sm:pb-24`}>
+      <section aria-labelledby="inspiration" className={`${container} py-16 sm:py-24`}>
         <h2 className={heading} id="inspiration">
           Looking for inspiration?
         </h2>

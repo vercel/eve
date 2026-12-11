@@ -502,7 +502,11 @@ async function withdrawSteeredSignIns(
 
 function hasTurnInput(input: HarnessStepInput | undefined): boolean {
   if (input === undefined) return false;
-  return input.message !== undefined || (input.answers?.length ?? 0) > 0;
+  return (
+    input.message !== undefined ||
+    (input.answers?.length ?? 0) > 0 ||
+    (input.context?.length ?? 0) > 0
+  );
 }
 
 function hasRunnableInput(input: HarnessStepInput | undefined, consumedMessage: boolean): boolean {
