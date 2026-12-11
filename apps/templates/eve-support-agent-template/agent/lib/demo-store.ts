@@ -15,7 +15,7 @@ import type { Customer, Order, OrderStatus } from "./orders.js";
 export interface DemoOrderOverride {
   status?: OrderStatus;
   lastScan?: string;
-  eta?: string;
+  eta?: string | null;
   delayedBusinessDays?: number;
   daysSinceDelivery?: number;
   cancellationReason?: string;

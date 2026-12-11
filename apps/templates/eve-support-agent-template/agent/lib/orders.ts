@@ -70,7 +70,16 @@ function resolveDemoOrder(orderId: string, snapshot: DemoStoreSnapshot): Order |
   const normalized = normalizeOrderId(orderId);
   const seed = DEMO_ORDERS.find((order) => order.id === normalized);
   if (!seed) return undefined;
-  return { ...seed, ...snapshot.orderOverrides[normalized] };
+  const override = snapshot.orderOverrides[normalized];
+  if (!override) return { ...seed };
+  const { eta, ...rest } = override;
+  const merged: Order = { ...seed, ...rest };
+  if (eta === null) {
+    delete merged.eta;
+  } else if (eta !== undefined) {
+    merged.eta = eta;
+  }
+  return merged;
 }
 
 export async function findCustomerById(customerId: string): Promise<Customer | undefined> {
@@ -128,7 +137,7 @@ export async function cancelOrder(orderId: string, reason: string): Promise<Orde
   return patchDemoOrder(orderId, {
     status: "cancelled",
     lastScan: "Cancelled before shipment",
-    eta: undefined,
+    eta: null,
     cancellationReason: reason,
   });
 }
@@ -162,6 +171,7 @@ export async function recordCarrierUpdate(
   }
   if (update.status === "delivered") {
     patch.daysSinceDelivery = 0;
+    if (update.eta === undefined) patch.eta = null;
   }
   return patchDemoOrder(orderId, patch);
 }
