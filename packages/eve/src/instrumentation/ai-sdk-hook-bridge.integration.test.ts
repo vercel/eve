@@ -1,7 +1,7 @@
 // @linux-only: AI SDK retry telemetry
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { APICallError, generateText } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
@@ -52,7 +52,7 @@ describe("AI SDK model-call retry telemetry", () => {
       principalType: "anonymous",
     });
     let providerAttempts = 0;
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doGenerate: async () => {
         providerAttempts += 1;
         if (providerAttempts === 1) {
@@ -148,7 +148,7 @@ describe("AI SDK provider metadata under a content-free trace policy", () => {
       routing: { clientSessionId: "conversation-1", finalProvider: "anthropic", secret: "x" },
       secret: "hidden",
     };
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doGenerate: async () => ({
         content: [{ text: "Done.", type: "text" }],
         finishReason: { raw: undefined, unified: "stop" },

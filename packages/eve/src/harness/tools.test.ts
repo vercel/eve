@@ -1,7 +1,7 @@
 import "#runtime/register-eve-host.js";
 import { mintClearance } from "#harness/clearance.js";
 import { asSchema, type JSONSchema7, jsonSchema, type LanguageModel } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -44,7 +44,7 @@ function getJsonSchema(tool: unknown): unknown {
 }
 
 function directModel(provider: string): LanguageModel {
-  return new MockLanguageModelV3({ provider });
+  return new MockLanguageModelV4({ provider });
 }
 
 function describeTool(definition: HarnessToolDefinition): string {

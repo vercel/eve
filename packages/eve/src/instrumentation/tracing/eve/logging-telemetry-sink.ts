@@ -7,10 +7,35 @@ import type { TelemetryHost } from "#context/core-host.js";
 import { inspectError, renderLogFields } from "#context/logging.js";
 import { isObject } from "#shared/guards.js";
 
+const MAX_SPAN_EVENT_MESSAGE_CHARS = 512;
+const MAX_SPAN_EVENT_FIELDS = 32;
+const MAX_SPAN_EVENT_FIELD_CHARS = 1024;
+
 function isFormattedError(
   value: unknown,
 ): value is { message: string; name?: string; detail?: string } {
   return isObject(value) && typeof value.errorId === "string" && typeof value.message === "string";
+}
+
+function boundSpanEventFields(
+  fields: Readonly<Record<string, unknown>>,
+): Record<string, string | number | boolean> {
+  const rendered = renderLogFields(fields);
+  const out: Record<string, string | number | boolean> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(rendered)) {
+    if (count >= MAX_SPAN_EVENT_FIELDS) break;
+    if (value === null) continue;
+    if (typeof value === "string") {
+      out[key] = truncateTelemetryText(value, MAX_SPAN_EVENT_FIELD_CHARS);
+    } else if (typeof value === "number" || typeof value === "boolean") {
+      out[key] = value;
+    } else {
+      out[key] = truncateTelemetryText(JSON.stringify(value), MAX_SPAN_EVENT_FIELD_CHARS);
+    }
+    count += 1;
+  }
+  return out;
 }
 
 export function recordErrorOnSpan(span: Span, error: unknown): void {
@@ -58,8 +83,8 @@ export const eveLoggingTelemetrySink: TelemetryHost = {
     }
 
     span.addEvent(
-      message,
-      fields ? (renderLogFields(fields) as Record<string, string>) : undefined,
+      truncateTelemetryText(message, MAX_SPAN_EVENT_MESSAGE_CHARS),
+      fields ? boundSpanEventFields(fields) : undefined,
     );
   },
 };

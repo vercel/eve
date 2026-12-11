@@ -28,7 +28,7 @@ import {
   askDayAndTimeWorkflow,
   askRetroDayWorkflow,
 } from "#testing/channel-conformance/question-workflows.js";
-import { conformanceHost, type ConformanceHost, type ConformanceHostKind } from "./hosts.js";
+import { conformanceHost, type ConformanceHost, type TestHostKind } from "./hosts.js";
 import {
   type ConnectionAuthorizationChallenge,
   ConnectionAuthorizationRequiredError,
@@ -238,7 +238,7 @@ const CLIENT_PERSON = {
 
 export interface ConversationOptions {
   readonly limits?: AgentLimitsDefinition;
-  readonly host?: ConformanceHostKind;
+  readonly host?: TestHostKind;
   readonly waitTimeoutMs?: number;
   readonly proactive?: {
     readonly auth: SessionAuthContext | null;

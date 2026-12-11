@@ -2,7 +2,7 @@
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import type { DeliverPayload, SessionAuthContext, SessionParent } from "#channel/types.js";
 import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
-import { startTestSession, type TestSessionHostKind } from "#testing/test-session-hosts.js";
+import { startTestSession, type TestHostKind } from "#testing/test-session-hosts.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { APICallError, simulateReadableStream, type LanguageModel } from "ai";
@@ -364,7 +364,7 @@ async function withSession(
     readonly hooks?: Readonly<Record<string, HookDefinition>>;
     readonly parent?: SessionParent;
     readonly sessionUsage?: SessionUsageLimit;
-    readonly host?: TestSessionHostKind;
+    readonly host?: TestHostKind;
   },
   body: (session: Session) => Promise<void>,
 ) {
