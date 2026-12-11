@@ -596,6 +596,12 @@ export function resolveDynamicConnectionValue(
   return buildConnectionFromProtocol(protocol, value, source, { dynamic: true, message });
 }
 
+function cloneChannelAdapterWithKind<
+  T extends NonNullable<ReturnType<typeof normalizeChannelDefinition>["adapter"]>,
+>(adapter: T, kind: string): T {
+  return Object.assign(Object.create(Object.getPrototypeOf(adapter)), adapter, { kind }) as T;
+}
+
 function channelRouteFromNormalized(
   descriptor: ChannelRouteDescriptor,
   channelDef: ReturnType<typeof normalizeChannelDefinition>,
@@ -606,9 +612,10 @@ function channelRouteFromNormalized(
   );
   const channelKind = `channel:${descriptor.name}`;
   setChannelInstrumentationKind(channelDef, channelKind);
-  if (channelDef.adapter && channelDef.adapter.kind !== HTTP_ADAPTER_KIND) {
-    (channelDef.adapter as { kind: string }).kind = channelKind;
-  }
+  const adapter =
+    channelDef.adapter && channelDef.adapter.kind !== HTTP_ADAPTER_KIND
+      ? cloneChannelAdapterWithKind(channelDef.adapter, channelKind)
+      : channelDef.adapter;
   const httpRoute =
     matched !== undefined && descriptor.method !== "WEBSOCKET" && isHttpRouteDefinition(matched)
       ? matched
@@ -620,7 +627,7 @@ function channelRouteFromNormalized(
       ? matched
       : undefined;
   return {
-    adapter: channelDef.adapter,
+    adapter,
     ...(descriptor.adapterKind !== undefined && { adapterKind: descriptor.adapterKind }),
     cors: descriptor.cors,
     definition: channelDef,

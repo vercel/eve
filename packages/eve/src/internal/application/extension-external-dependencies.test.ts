@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { tryResolveExtensionExternalDependency } from "#internal/nitro/host/extension-external-dependencies.js";
+import { tryResolveExtensionExternalDependency } from "#internal/application/package.js";
 
 describe("tryResolveExtensionExternalDependency", () => {
   it("resolves package entries from mounted extension packages", () => {
