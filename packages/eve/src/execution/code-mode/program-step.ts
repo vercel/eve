@@ -324,7 +324,7 @@ export async function runProgramStep(
     }
 
     try {
-      return toJsonValue(await programSearch(catalog.callable, input));
+      return toJsonValue(await programSearch(catalog.callable, input, runtime.ctx));
     } catch (error) {
       throw new ProgramCallError(toErrorMessage(error));
     }

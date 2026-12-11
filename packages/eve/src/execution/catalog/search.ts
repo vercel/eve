@@ -140,7 +140,7 @@ export function createSearchTool(input: {
 }): HarnessToolDefinition {
   return {
     description: searchDescription(input.reach),
-    execute: (rawInput: unknown, options) => search(input, rawInput as SearchInput, options.ctx),
+    execute: (rawInput: unknown, options) => search(input, rawInput as SearchInput, options?.ctx),
     frameworkTool: true,
     inputSchema: SEARCH_INPUT_SCHEMA,
     label: SEARCH_LABEL,
