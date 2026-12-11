@@ -4,7 +4,7 @@ import {
   openTurn,
   type SessionStore,
   type StepRuntime,
-} from "#execution/step-session.js";
+} from "#execution/core/step-session.js";
 import { committedMessages } from "#harness/session-machine/commit.js";
 import { postReply } from "#harness/session-machine/content.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";

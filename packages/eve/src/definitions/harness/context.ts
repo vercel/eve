@@ -8,7 +8,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { type HarnessModelMessage, turnAnchorOf } from "#harness/messages.js";
 import { currentView } from "#harness/session-machine/current.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import type { HarnessContext, HarnessTool, HarnessTools } from "#shared/harness-definition.js";
 import type { ToolContext, ToolDefinition } from "#tools/definition.js";
 import { serializeInputSchema, toInputSchema, toOutputSchema } from "#tools/schema.js";
@@ -195,6 +195,7 @@ export function coreToolDefinition(
         execute(toolInput, {
           ...buildBaseToolContext({ options, toolName: name }),
           channel: { kind: "unknown", metadata: {} },
+          emitData: deny("custom data emission"),
           getToken: async () => deny("OAuth token")(),
           messages: options.messages,
           requireAuth: deny("OAuth authorization"),

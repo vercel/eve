@@ -15,6 +15,7 @@ export {
 export {
   DEFAULT_SLACK_CONNECTOR_SLUG,
   SLACK_CHANNEL_DEFAULT_ROUTE,
+  connectChannelTemplate,
   deriveSlackConnectorSlug,
   ensureChannel,
   hasVercelHostFramework,

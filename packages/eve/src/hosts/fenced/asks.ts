@@ -1,5 +1,5 @@
-import { continuationsOfKind } from "#execution/continuation-driver.js";
-import type { SessionStore } from "#execution/step-session.js";
+import { continuationsOfKind } from "#execution/core/continuation-driver.js";
+import type { SessionStore } from "#execution/core/step-session.js";
 import {
   acceptAnswers,
   askInteractions,

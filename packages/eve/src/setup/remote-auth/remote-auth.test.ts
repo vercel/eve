@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import pc from "picocolors";
 
 import { createFakePrompter } from "#testing/fake-prompter.js";
-import { resolveTestVercelTarget } from "#testing/verified-vercel-target.js";
+import { resolveTestVercelTarget } from "#testing/auth-oidc/verified-vercel-target.js";
 
 import { runRemoteAuthFlow, type RemoteAuthFlowDeps } from "./remote-auth.js";
 import { formatRemoteAuthChallengeMessage } from "./remote-auth-result.js";

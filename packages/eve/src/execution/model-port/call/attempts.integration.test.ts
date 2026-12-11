@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AgentSessionRuntimeOverridesKey, SandboxKey } from "#context/keys.js";
 import { createTestKernel } from "#testing/kernel.js";
-import { pngBytes } from "#testing/media-fixtures.js";
+import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import type { HarnessSession } from "#harness/types.js";
 import { eachEvent } from "#testing/session-machine.js";

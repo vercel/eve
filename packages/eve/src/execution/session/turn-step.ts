@@ -13,15 +13,21 @@ import { channelOf } from "#definitions/frame.js";
 import { bindTurnCallerContext } from "#hosts/workflow/subagents/parent-notification.js";
 import type { Commit, HandleEventFn } from "#harness/types.js";
 import { deriveSessionTitle } from "#execution/eve-workflow-attributes.js";
-import type { EveAttributeValue } from "#runtime/attributes/normalize.js";
+import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
-import { startSessionPrewarmers } from "#context/prewarm.js";
+import { startSessionPrewarmers } from "#execution/session/step-scope/prewarm.js";
 import { readSessionSchedule, turnCapabilities } from "#context/session-schedule.js";
-import { runStep, withContextScope } from "#context/run-step.js";
-import { sessionProvider } from "#context/providers/session.js";
-import { ConnectionRegistryKey, connectionProvider } from "#context/providers/connection.js";
-import { sandboxProvider, sessionSandboxIdleTimeoutMs } from "#context/providers/sandbox.js";
+import { runStep, withContextScope } from "#execution/session/step-scope/run-step.js";
+import { sessionProvider } from "#execution/session/step-scope/providers/session.js";
+import {
+  ConnectionRegistryKey,
+  connectionProvider,
+} from "#execution/session/step-scope/providers/connection.js";
+import {
+  sandboxProvider,
+  sessionSandboxIdleTimeoutMs,
+} from "#execution/session/step-scope/providers/sandbox.js";
 import { markSandboxRunning } from "#sandbox/state.js";
 import {
   AuthKey,
@@ -128,7 +134,7 @@ import {
   readDurableSession,
 } from "#execution/durable-session-store.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
-import { clearSession, createKernel } from "#execution/kernel-host.js";
+import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { compactHistory } from "#execution/compaction/control.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
@@ -141,8 +147,8 @@ import { hasDelegatedSessionContext } from "#execution/delegated-session-context
 import { reconcileSessionContinuationToken } from "#execution/reconcile-session-continuation-token.js";
 import { hydrateDurableSession } from "#execution/session.js";
 import { toolStubPlayback, type ToolStubHost } from "#execution/tool-stub-host.js";
-import { ToolStubPlaybackKey } from "#context/providers/tool-stubs-key.js";
-import { canContinueModelCallBatch, runSlice } from "#execution/model-call-batching.js";
+import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
+import { canContinueModelCallBatch, runSlice } from "#execution/core/model-call-batching.js";
 import {
   createCancelledModelCallBatchResult,
   type CompletedModelCallCheckpoint,

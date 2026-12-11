@@ -1,5 +1,5 @@
 import * as runtime from "#hosts/workflow/sdk-runtime.js";
-import { getInProcessWorkflowShim } from "#shared/in-process-workflow-shim.js";
+import { getInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 
 /** The lifecycle state of a workflow run. */
 export type WorkflowRunStatus = "pending" | "running" | "completed" | "failed" | "cancelled";

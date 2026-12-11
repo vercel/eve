@@ -1,7 +1,7 @@
 import pc from "#compiled/picocolors/index.js";
 
-import { sliceVisible, visibleLength } from "#setup/cli/terminal-text.js";
-import { LiveRegion } from "#setup/cli/live-region.js";
+import { sliceVisible, visibleLength } from "#shared/terminal-text.js";
+import { LiveRegion } from "#shared/live-region.js";
 import { sanitizeForTerminal } from "#cli/ui/output.js";
 import {
   PROGRESS_PULSE_DURATION_MS,

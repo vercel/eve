@@ -7,7 +7,7 @@ import {
 } from "#hosts/workflow/session/timeout-steps.js";
 import { sessionTimeoutWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 
 const cancelRunMock = vi.fn();
@@ -40,6 +40,7 @@ function singleDeploymentWorld(ownerEveVersion = resolveInstalledPackageInfo().v
 }
 
 beforeEach(() => {
+  vi.stubEnv("WORKFLOW_ALLOW_SPECULATIVE_DECISIONS", "");
   getHookByTokenMock.mockImplementation(async (token: string) => {
     if (!token.startsWith(sessionInboxHookToken(""))) throw new HookNotFoundError(token);
     return { runId: "session-1", specVersion: 6, token };
@@ -69,6 +70,7 @@ describe("session timeout steps", () => {
     await expect(startSessionTimeoutStep(input)).resolves.toEqual({ runId: "timer-run" });
     expect(startMock).toHaveBeenCalledWith(sessionTimeoutWorkflowReference, [input], {
       allowReservedAttributes: true,
+      allowSpeculativeDecisions: true,
       attributes: { "$eve.version": resolveInstalledPackageInfo().version },
       deploymentId: "dpl_current",
     });

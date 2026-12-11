@@ -12,3 +12,9 @@ export interface ChannelContinuationOps {
 export interface ChannelContext extends ChannelContinuationOps {
   readonly session: Pick<SessionInfo, "id" | "auth">;
 }
+
+export interface ChannelInstrumentationProjection {
+  readonly channelType?: string;
+  readonly kind: string;
+  readonly metadata: Readonly<Record<string, unknown>>;
+}

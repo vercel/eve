@@ -10,7 +10,10 @@ import type {
   WorkflowStepToolContext,
   WorkflowToolContext,
 } from "#tools/workflow-definition.js";
-import { ensureTestWorkflowId, stampedWorkflowBody } from "#testing/stamped-workflow-body.js";
+import {
+  ensureTestWorkflowId,
+  stampedWorkflowBody,
+} from "#testing/workflow-fixtures/stamped-workflow-body.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
 import { defineChannel, POST } from "#channels/index.js";
 import {

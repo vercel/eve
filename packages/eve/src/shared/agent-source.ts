@@ -67,3 +67,5 @@ export type AgentSourceCompositionEntry =
 export interface AgentSourceComposition {
   readonly entries: readonly AgentSourceCompositionEntry[];
 }
+
+export type ProgrammaticModuleNamespace = Readonly<Record<string, unknown>>;

@@ -2,7 +2,7 @@ import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import { readInboxHandle, type InboxHook } from "#hosts/workflow/session-inbox/handle.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
-import { isSessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { isSessionInboxHookToken } from "#shared/session-inbox-address.js";
 import {
   findRetiredOwnerRun,
   routesToOwnerDeployment,

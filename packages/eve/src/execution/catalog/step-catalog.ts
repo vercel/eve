@@ -6,13 +6,13 @@ import {
   withAgentApprovalOnEntries,
 } from "#approval/agent.js";
 import { normalizeApprovalStatus } from "#approval/status.js";
-import { connectionToolName } from "#connections/ownership.js";
+import { connectionToolName } from "#shared/connection-ownership.js";
 import { dynamicConnectionVersions } from "#definitions/cached-slot.js";
 import type { ToolTable } from "#definitions/harness/stack.js";
 
 import type { ContextReader } from "#context/key.js";
 import { ToolStubsKey } from "#context/keys.js";
-import { ConnectionRegistryKey } from "#context/providers/connection-key.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
 import { isProgramTool, startsTasks } from "#execution/tasks/tool-entry-point.js";
 import { runEntryCall } from "#harness/execute-call.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";

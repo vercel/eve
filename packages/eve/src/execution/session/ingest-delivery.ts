@@ -1,4 +1,4 @@
-import { answerFromText } from "#channel/resolve-text.js";
+import { answerFromText } from "#shared/resolve-text.js";
 import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";

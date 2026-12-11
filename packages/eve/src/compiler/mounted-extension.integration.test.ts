@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { compileAgent } from "#compiler/compile-agent.js";
-import type { BundledAgentEntry, HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { BundledAgentEntry, HostBuildMetadata } from "#shared/host-metadata.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
 import { loadAgent } from "#embed/load-agent.js";

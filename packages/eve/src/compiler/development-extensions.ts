@@ -6,7 +6,7 @@ import type {
   ExtensionMountMetadata,
   HostBuildMetadata,
   HostNodeMetadata,
-} from "#compiler/host-metadata.js";
+} from "#shared/host-metadata.js";
 import type { AgentModuleCandidate, ProgrammaticModuleNamespace } from "#compiler/source-graph.js";
 import {
   discoverBundledExtension,

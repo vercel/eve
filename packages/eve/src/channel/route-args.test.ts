@@ -9,7 +9,7 @@ import {
   readRouteChannelName,
   readRouteSessionCreator,
   readSkillFileSource,
-} from "#internal/nitro/routes/channel-route-context.js";
+} from "#channel/route-context.js";
 
 function runtimeWith(createSession: Runtime["createSession"]): Runtime {
   return new Proxy<Runtime>(Object.create(null), {

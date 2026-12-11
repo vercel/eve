@@ -101,7 +101,10 @@ function errorChainContainsStatus(error: unknown, expectedStatus: number): boole
   return false;
 }
 
-function readVercelRateLimitRetryAfter(error: unknown): Date | undefined {
+const VERCEL_RETRY_HINT_PATTERN = /\bRetry:\s*wait\s+about\s+(\d+)\s+seconds?\b/i;
+const MAX_RETRY_HINT_SECONDS = 3_600;
+
+export function readVercelRateLimitRetryAfter(error: unknown): Date | undefined {
   for (const candidate of walkCauseChain(error)) {
     if (readErrorStatus(candidate) !== 429 || !isObject(candidate)) continue;
     for (const headers of [
@@ -112,8 +115,20 @@ function readVercelRateLimitRetryAfter(error: unknown): Date | undefined {
       const retryAfter = parseRetryAfter(readRetryAfterHeader(headers));
       if (retryAfter !== undefined) return retryAfter;
     }
+    const hintRetryAfter = parseRetryAfterHint(readErrorText(candidate));
+    if (hintRetryAfter !== undefined) return hintRetryAfter;
   }
   return undefined;
+}
+
+function parseRetryAfterHint(text: string): Date | undefined {
+  const match = VERCEL_RETRY_HINT_PATTERN.exec(text);
+  if (match === null) return undefined;
+  const seconds = Number(match[1]);
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > MAX_RETRY_HINT_SECONDS) {
+    return undefined;
+  }
+  return new Date(Date.now() + seconds * 1_000);
 }
 
 function readRetryAfterHeader(headers: unknown): unknown {

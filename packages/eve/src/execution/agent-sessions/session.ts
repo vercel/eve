@@ -19,7 +19,7 @@ import type { RuntimeSubagentResult } from "#shared/action-types.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";
 import { normalizeRequestedOutputSchema } from "#subagents/invocation.js";
-import { serializeOutputSchema } from "#tools/schema-emission.js";
+import { serializeOutputSchema } from "#shared/schema-emission.js";
 import type {
   AgentMessageResult,
   AgentResponse,
@@ -49,7 +49,7 @@ export function createAgentSessions(
       if (typeof name !== "string" || name.trim() === "") {
         throw new TypeError("ctx.agent() requires a non-empty agent name.");
       }
-      const key = `${run.from.runId}:${String(handles)}`;
+      const key = `${run.from.runId}:${String(handles)}:${name}`;
       handles += 1;
       const instance = new RunAgentSession({ key, name, options, run, sessions, usage });
       instances.push(instance);

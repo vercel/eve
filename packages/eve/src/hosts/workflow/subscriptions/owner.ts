@@ -9,6 +9,7 @@ import {
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { compiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { indexedActiveKeys } from "#hosts/workflow/subscriptions/key-index.js";
 import { findOwnerHook, resumeKey, resumeOwner } from "#hosts/workflow/subscriptions/hooks.js";
 import {
   readPublishedOutcome,
@@ -17,9 +18,11 @@ import {
 import {
   SUBSCRIPTION_OUTCOME_NAMESPACE,
   sourceRef,
+  subscriptionKeyHookToken,
   type OpenedSubscription,
   type SubscriptionBinding,
   type SubscriptionEvent,
+  type SubscriptionKeyMessage,
   type SubscriptionOccurrence,
   type SubscriptionOutcome,
   type SubscriptionSourceRef,
@@ -98,15 +101,24 @@ async function eventFrom(
 
 export async function emitSubscriptionEvent(
   channelName: string,
-  key: string,
+  keys: readonly string[],
   occurrence: SubscriptionOccurrence,
   source: RuntimeCompiledArtifactsSource,
 ): Promise<boolean> {
-  const runId = await resumeKey({ kind: "channel", name: channelName }, key, {
+  if (keys.length === 0) return false;
+  const keySource = { kind: "channel", name: channelName } as const;
+  const tokens = new Map(keys.map((key) => [subscriptionKeyHookToken(keySource, key), key]));
+  const active = await indexedActiveKeys([...tokens.keys()]);
+  const live =
+    active === undefined ? [...tokens.values()] : active.flatMap((t) => tokens.get(t) ?? []);
+  if (live.length === 0) return false;
+  let event: Promise<SubscriptionEvent> | undefined;
+  const message = async (): Promise<SubscriptionKeyMessage> => ({
     kind: "emit",
-    event: await eventFrom(occurrence, source),
+    event: await (event ??= eventFrom(occurrence, source)),
   });
-  return runId !== undefined;
+  const resumed = await Promise.all(live.map((key) => resumeKey(keySource, key, message)));
+  return resumed.some((runId) => runId !== undefined);
 }
 
 export async function deliverSubscriptionEvent(

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { startInProcessTestSession } from "#testing/in-process-session-host.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { defineTool } from "#tools/definition.js";
 import { always } from "#tools/approval/policies.js";
 import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";

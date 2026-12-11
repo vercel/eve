@@ -10,6 +10,12 @@ function safetyMutationPlugin(spec) {
   return {
     name: "eve:safety-mutation",
     enforce: "pre",
+    api: { vitest: { ignoreFsModuleCache: true } },
+    configureVitest({ defineCacheKeyGenerator }) {
+      defineCacheKeyGenerator(({ id }) =>
+        path.resolve(id.split("?", 1)[0]) === target ? false : undefined,
+      );
+    },
     transform(code, id) {
       if (path.resolve(id.split("?", 1)[0]) !== target) return null;
       const occurrences = code.split(spec.find).length - 1;
@@ -25,13 +31,30 @@ function safetyMutationPlugin(spec) {
 }
 
 const mutation = process.env.EVE_SAFETY_MUTATION;
+const cachePath = process.env.EVE_SAFETY_MUTATION_CACHE_DIR;
+
+const cacheOptions =
+  cachePath !== undefined && cachePath !== ""
+    ? { fsModuleCache: true, fsModuleCachePath: cachePath }
+    : { fsModuleCache: false };
+
+function singleFileMutationConfig(spec) {
+  const baseProject = unitConfig.test?.projects?.[0]?.test ?? unitConfig.test;
+  return {
+    ...unitConfig,
+    plugins: [...(unitConfig.plugins ?? []), safetyMutationPlugin(spec)],
+    test: {
+      ...baseProject,
+      ...cacheOptions,
+      include: spec.test ? [spec.test] : ["src/**/*.test.ts", "test/**/*.test.ts"],
+      isolate: false,
+    },
+  };
+}
 
 export default mutation === undefined || mutation === ""
-  ? unitConfig
-  : {
+  ? {
       ...unitConfig,
-      plugins: [...(unitConfig.plugins ?? []), safetyMutationPlugin(JSON.parse(mutation))],
-      // Vitest keys its on-disk transform cache by plugin name, not by this plugin's options, so
-      // a mutated run must neither read a cached module nor leave a sabotaged one behind.
-      test: { ...unitConfig.test, fsModuleCache: false },
-    };
+      test: { ...unitConfig.test, ...cacheOptions },
+    }
+  : singleFileMutationConfig(JSON.parse(mutation));

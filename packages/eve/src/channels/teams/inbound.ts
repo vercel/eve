@@ -104,10 +104,6 @@ export function parseTeamsActivity(value: unknown): TeamsActivity | null {
   return null;
 }
 
-export function isTeamsPersonalMessage(activity: TeamsMessageActivity): boolean {
-  return activity.scope === "personal";
-}
-
 export function teamsThreadRootActivityId(
   activity: TeamsMessageActivity | TeamsInvokeActivity,
 ): string | null {

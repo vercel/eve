@@ -9,16 +9,13 @@ import { compileAgent } from "../../src/compiler/compile-agent.js";
 import {
   EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
   EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
-} from "../../src/compiler/extension-compatibility.js";
+} from "../../src/shared/extension-compatibility.js";
 import { loadAgent } from "../../src/embed/load-agent.js";
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
 } from "../../src/internal/nitro/host/build-extension.js";
-import {
-  useTemporaryAppRoots,
-  useTemporaryDirectories,
-} from "../../src/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots, useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
 const createScratchDirectory = useTemporaryDirectories();

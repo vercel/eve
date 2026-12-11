@@ -93,7 +93,7 @@ export function webChatDriver(): ClientDriver {
     capabilities: ["attachments", "buttons", "text-replies"],
     surface: "private",
     async open(host, wait) {
-      const assets = await (bundled ??= bundleTemplate());
+      const assets = await bundleTemplate();
       const tab = await (shared ??= openTab(host, assets).catch((error: unknown) => {
         shared = undefined;
         throw error;
@@ -299,7 +299,14 @@ async function installTemplate(): Promise<string> {
   return appRoot;
 }
 
-export async function bundleTemplate(): Promise<string> {
+export function bundleTemplate(): Promise<string> {
+  return (bundled ??= buildTemplate().catch((error: unknown) => {
+    bundled = undefined;
+    throw error;
+  }));
+}
+
+async function buildTemplate(): Promise<string> {
   const { build, defaultClientConditions } = await import("vite");
   const appRoot = await installTemplate();
   const outDir = await mkdtemp(join(tmpdir(), "eve-web-chat-"));
@@ -335,7 +342,7 @@ export async function bundleTemplate(): Promise<string> {
       alias: [
         { find: /^@\//u, replacement: `${appRoot}/` },
         { find: /^eve\/client$/u, replacement: join(EVE_SOURCE_ROOT, "client/index.ts") },
-        { find: /^eve\/react$/u, replacement: join(EVE_SOURCE_ROOT, "react/index.ts") },
+        { find: /^eve\/react$/u, replacement: join(EVE_SOURCE_ROOT, "public/react/index.ts") },
         { find: /^eve\/events$/u, replacement: join(EVE_SOURCE_ROOT, "public/events/index.ts") },
       ],
       conditions: [...defaultClientConditions, "eve-source"],

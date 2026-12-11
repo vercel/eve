@@ -5,7 +5,7 @@ import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 
 export async function compiledSessionAgent(bundle: AgentNodeBundle): Promise<SessionAgent> {
-  const { fromCompiledBundle } = await import("#definitions/compiled-agent.js");
+  const { fromCompiledBundle } = await import("#compiler/stack/compiled-agent.js");
   return fromCompiledBundle(bundle);
 }
 

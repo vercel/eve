@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { compileFromMemory } from "../src/testing/compile-from-memory.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { defineSchedule } from "../src/definitions/authoring/schedule.js";
 import { resolveSchedules } from "../src/schedules/runtime/resolve-schedule.js";
 

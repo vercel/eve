@@ -2,7 +2,7 @@ import type { LanguageModel } from "ai";
 
 import { z } from "#compiled/zod/index.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
-import { defaultEveHarness } from "#execution/default-harness.js";
+import { defaultEveHarness } from "#execution/core/default-harness.js";
 import {
   section,
   SECTION_ORDER,

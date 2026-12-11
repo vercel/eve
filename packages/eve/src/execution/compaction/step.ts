@@ -26,12 +26,12 @@ import {
   isUserModelMessage,
   validateHarnessModelMessages,
 } from "#harness/messages.js";
-import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/step-session.js";
-import { agentSettings } from "#execution/effective-agent-config.js";
+import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
+import { agentSettings } from "#execution/core/effective-agent-config.js";
 import { compactionConfig } from "#execution/compaction/config.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
 import type { CredentialedModel } from "#execution/model-port/call/credential.js";
-import { createDirectModelCaller } from "#execution/model-port/call/run.js";
+import { createDirectModelCaller } from "#execution/model-port/call/direct-call.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { estimateRatio, estimateScale, getInputTokenCount } from "#execution/compaction/engine.js";
 import type { Usage } from "#protocol/session-events/envelope.js";

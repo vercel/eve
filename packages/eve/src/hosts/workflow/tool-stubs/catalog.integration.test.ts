@@ -3,7 +3,7 @@ import { mintClearance } from "#harness/clearance.js";
 import { describe, expect, it } from "vitest";
 
 import { SessionKey, ToolStubsKey } from "#context/keys.js";
-import { ToolStubPlaybackKey } from "#context/providers/tool-stubs-key.js";
+import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
 import { toolStubPlayback } from "#execution/tool-stub-host.js";
 import { createInProcessToolStubs } from "#hosts/local/tool-stubs.js";
 import { invokeTool, isRunnableTool } from "#harness/tools.js";

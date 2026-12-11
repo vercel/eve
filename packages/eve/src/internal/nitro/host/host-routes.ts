@@ -6,7 +6,7 @@ import type { NitroEventHandler } from "nitro/types";
 
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
-import type { ChannelRoutePlan } from "#compiler/host-metadata.js";
+import type { ChannelRoutePlan } from "#shared/host-metadata.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import { declared } from "#runtime/types.js";
 import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
@@ -34,7 +34,7 @@ import {
   EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH,
   hasVercelScheduleCollections,
 } from "#schedules/internal/consumer-route.js";
-import type { WorkflowArtifacts } from "#hosts/workflow/build.js";
+import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
 import { deriveEveWorkflowQueuePrefix } from "#hosts/workflow/queue.js";
 

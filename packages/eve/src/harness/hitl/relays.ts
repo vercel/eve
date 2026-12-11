@@ -1,5 +1,5 @@
 import type { RelayRoute } from "#shared/session-types.js";
-import type { RemoteAgentBinding } from "#eve-channel/support.js";
+import type { RemoteAgentBinding } from "#shared/session-types.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 import { isSessionInboxAddress } from "#shared/session-inbox-address.js";

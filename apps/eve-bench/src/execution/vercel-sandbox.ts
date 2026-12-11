@@ -178,7 +178,7 @@ interface SandboxJob {
 type TrialDiagnostics = NonNullable<JobResult["trials"][number]["diagnostics"]>;
 const MAX_TRIAL_ARCHIVE_BYTES = 64 * 1024 * 1024;
 const MAX_CONCURRENT_ARCHIVE_DOWNLOADS = 2;
-const DEFAULT_PNPM_SPEC = "pnpm@12.21.0";
+const DEFAULT_PNPM_SPEC = "pnpm@12.28.0";
 const TRIAL_ARCHIVE_PATH = "/tmp/eve-bench-trial.tgz";
 /** Verbatim stderr of a crashed worker, written next to agent.log inside the trial directory. */
 export const WORKER_STDERR_FILE = "worker-stderr.log";

@@ -5,7 +5,7 @@ import { ContextContainer } from "#context/container.js";
 import { DisabledProviderToolsKey, ModelMaxOutputTokensKey } from "#context/keys.js";
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
 import { EmptyModelResponseError } from "#execution/model-port/call/errors.js";
-import { defaultEveHarness } from "#execution/default-harness.js";
+import { defaultEveHarness } from "#execution/core/default-harness.js";
 import {
   defineHarness,
   defineInternalHarness,

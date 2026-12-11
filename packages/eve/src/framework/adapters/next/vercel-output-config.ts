@@ -1,18 +1,18 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { assembleEveVercelServices } from "#internal/vercel/assemble-eve-services.js";
+import { assembleEveVercelServices } from "#framework/adapters/vercel/assemble-eve-services.js";
 import {
   findConfiguredEveServiceEntry,
   resolveServicePrefix,
-} from "#internal/vercel/vercel-service-config-operations.js";
+} from "#framework/adapters/vercel/vercel-service-config-operations.js";
 import {
   createServiceConfigRecord,
   hasServices,
   parseVercelServicesConfig,
   type VercelServiceConfig,
   type VercelServicesConfig,
-} from "#internal/vercel/vercel-services-config.js";
+} from "#framework/adapters/vercel/vercel-services-config.js";
 import {
   findClosestLinkedVercelDirectory,
   findClosestVercelOutputDirectory,

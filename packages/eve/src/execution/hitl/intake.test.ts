@@ -15,7 +15,7 @@ import { applyHumanDecisions } from "#execution/hitl/intake.js";
 import { eventsOf } from "#harness/publication.js";
 import type { ApprovedCall, Batch } from "#harness/session-machine/state.js";
 import type { SessionView } from "#harness/session-machine/view.js";
-import type { SessionStore, StepRuntime } from "#execution/step-session.js";
+import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { HarnessSession, KernelConfig } from "#harness/types.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
@@ -26,7 +26,7 @@ import {
   BUILTIN_DURABLE_CONTINUATION_KIND,
   createBuiltinDurableDriver,
 } from "#hosts/fenced/durable-tools.js";
-import { createDurableSleepTool } from "#testing/durable-sleep-tool.js";
+import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 
 const catalog = vi.hoisted(() => ({ tools: new Map<string, unknown>() }));
 

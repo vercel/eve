@@ -9,11 +9,6 @@ import {
 } from "#protocol/session-projection/ui-selectors.js";
 import type { CallRow, InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
-
-type RenderCard = Omit<TaskCard, "view" | "calls"> & {
-  readonly view: SessionView;
-  readonly calls: readonly CallRow[];
-};
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import { firstSentence, normalizePresentationText } from "#shared/presentation-text.js";
 import { contextStorage } from "#context/container.js";
@@ -29,11 +24,16 @@ import type {
   SlackChannelInternalEvents,
   SlackChannelState,
   SlackEventContext,
-} from "#channels/slack/slackChannel.js";
+} from "#channels/slack/types.js";
 import { normalizeChannelAudience } from "#shared/channel-audience.js";
 import { displayName } from "#protocol/session-projection/display-name.js";
 import { formatDuration } from "#shared/format-duration.js";
 import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
+
+type RenderCard = Omit<TaskCard, "view" | "calls"> & {
+  readonly view: SessionView;
+  readonly calls: readonly CallRow[];
+};
 
 const log = createLogger("slack.task-card");
 

@@ -2,15 +2,15 @@ import { PassThrough } from "node:stream";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { createTestAgentInfoResult } from "#testing/agent-info-fixture.js";
+import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
 import type { SessionHandle } from "#shared/session.js";
 
 import type { CommandLifecycle } from "../../shutdown.js";
-import type { AgentTUIConversationView } from "./conversation-view.js";
-import { interruptedError } from "./errors.js";
+import type { AgentTUIConversationView } from "./transcript/conversation-view.js";
+import { interruptedError } from "./session/errors.js";
 import { EveTUIRunner, type AgentTUIAgentHeader, type AgentTUIRenderer } from "./runner.js";
 import { TerminalRenderer } from "./terminal-renderer.js";
-import { createStubSessionHandle, replyEvents } from "./test/stub-session.js";
+import { createStubSessionHandle, replyEvents } from "#testing/tui/stub-session.js";
 
 function sampleAgentInfo(name = "weather-agent") {
   return createTestAgentInfoResult({

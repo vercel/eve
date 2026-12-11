@@ -1,7 +1,7 @@
 import { join } from "node:path";
 
-import { extensionOverridePaths, type ExtensionMountMetadata } from "#compiler/host-metadata.js";
-import type { GeneratedCompiledArtifactsFiles } from "#internal/application/compiled-artifacts.js";
+import { extensionOverridePaths, type ExtensionMountMetadata } from "#shared/host-metadata.js";
+import type { GeneratedCompiledArtifactsFiles } from "#internal/nitro/host/compiled-artifacts.js";
 import { findAuthoredPackageRoot } from "#internal/authored-package-boundary.js";
 import { resolveAuthoredTsConfigPath } from "#internal/bundler/authored-plugins.js";
 import {

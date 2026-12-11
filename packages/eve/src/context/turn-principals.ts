@@ -1,4 +1,4 @@
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import { contextStorage } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SessionKey } from "#context/keys.js";
 

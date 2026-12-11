@@ -27,7 +27,7 @@ import type {
 } from "#schedules/subscription.js";
 import { projectScheduleRecord } from "#schedules/runtime/record.js";
 import { byPrincipal } from "#schedules/scope.js";
-import type { ScheduleProviderContext } from "#schedules/runtime/provider-types.js";
+import type { ScheduleProviderContext } from "#schedules/provider-types.js";
 import {
   createScheduleCollectionPayload,
   validateSchedulePayload,

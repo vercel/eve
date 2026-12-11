@@ -12,12 +12,12 @@ import {
 import { noDevelopmentExtensions } from "#compiler/development-extensions.js";
 import { createInProcessDevelopmentServer } from "#cli/dev/in-process-dev.js";
 import type { DevelopmentServer } from "#internal/nitro/host.js";
-import { createEvalClient } from "#evals/cli/eval-client.js";
+import { createEvalClient } from "#cli/eval/eval-client.js";
 import {
   createEvalStateDirectory,
   removeEvalStateDirectory,
-} from "#evals/cli/eval-state-directory.js";
-import { filterEvalsByTags } from "#evals/cli/filter.js";
+} from "#cli/eval/eval-state-directory.js";
+import { filterEvalsByTags } from "#cli/eval/filter.js";
 import {
   discoverAndImportEvals,
   discoverEvalConfig,

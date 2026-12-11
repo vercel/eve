@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
-import type { ScheduleProviderContext } from "#schedules/runtime/provider-types.js";
+import type { ScheduleProviderContext } from "#schedules/provider-types.js";
 
 const context = (
   operationId: string,

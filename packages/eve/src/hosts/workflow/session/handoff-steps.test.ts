@@ -21,7 +21,7 @@ import { captureLogRecords } from "#testing/log-records.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { AgentSandbox, SessionAgent } from "#runtime/sessions/session-agent.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
-import { sessionInboxHookToken } from "#execution/session-inbox/address.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 
 const cancelRunMock = vi.fn();
 const deserializeContextMock = vi.fn();
@@ -289,6 +289,10 @@ describe("startSuccessorStep", () => {
     vi.clearAllMocks();
     getWorldMock.mockResolvedValue(forcingWorld);
     readDurableSessionMock.mockReturnValue({ state: undefined });
+  });
+
+  it("sets maxRetries=0 so speculative run-ahead does not start a successor before its event writes commit", () => {
+    expect(startSuccessorStep.maxRetries).toBe(0);
   });
 
   it.each([

@@ -1,6 +1,6 @@
 import { dirname, join } from "node:path";
 
-import type { ExtensionMountMetadata, HostBuildMetadata } from "#compiler/host-metadata.js";
+import type { ExtensionMountMetadata, HostBuildMetadata } from "#shared/host-metadata.js";
 import {
   canonicalizePath,
   EXTENSION_CHUNK_DIRECTORY,

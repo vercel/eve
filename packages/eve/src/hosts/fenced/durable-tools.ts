@@ -16,13 +16,13 @@ import {
   replaceContinuation,
   settleContinuationCall,
   type ContinuationDriver,
-} from "#execution/continuation-driver.js";
+} from "#execution/core/continuation-driver.js";
 import {
   parkSession,
   stepSourceOf,
   type SessionStore,
   type StepRuntime,
-} from "#execution/step-session.js";
+} from "#execution/core/step-session.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import type { StepResult } from "#harness/types.js";
 import type { ContinuationWait, ToolContinuation } from "#kernel/continuation.js";

@@ -17,14 +17,17 @@ import {
 } from "#sandbox/runtime/truncate-output.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
-import {
-  BASH_MAX_YIELD_SECONDS,
-  BASH_YIELD_SECONDS,
-  resolveBashYieldSeconds,
-} from "#tools/provided/bash.js";
 import { canPromoteToTask, promoteToTask } from "#tools/task-handoff.js";
 
-export { BASH_MAX_YIELD_SECONDS, BASH_YIELD_SECONDS, resolveBashYieldSeconds };
+export const BASH_YIELD_SECONDS = 120;
+export const BASH_MAX_YIELD_SECONDS = 120;
+
+export function resolveBashYieldSeconds(yieldSeconds: number | undefined): number {
+  if (yieldSeconds === undefined || !Number.isFinite(yieldSeconds)) {
+    return BASH_YIELD_SECONDS;
+  }
+  return Math.min(Math.max(yieldSeconds, 1), BASH_MAX_YIELD_SECONDS);
+}
 
 const JOB_ROOT = "/tmp/.eve/jobs";
 const MAX_LOG_COMMAND_LENGTH = 240;

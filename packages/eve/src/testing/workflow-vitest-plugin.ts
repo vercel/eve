@@ -2,7 +2,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { exactRegex } from "#internal/bundler/filters.js";
-import { applyWorkflowTransform } from "#hosts/workflow/bundle/workflow-builders.js";
+import { applyWorkflowTransform } from "#internal/workflow-build/workflow-builders.js";
 
 const WORKFLOW_TEST_OUTPUT_DIR = ".workflow-vitest";
 const PACKAGE_ROOT = fileURLToPath(new URL("../..", import.meta.url))

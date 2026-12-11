@@ -1,10 +1,10 @@
 import { contextStorage, loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { type JsonValue, parseJsonValue } from "#shared/json.js";
-import { SERIALIZED_INSTRUMENTATION_STATE_KEYS } from "#shared/serialized-observability-state.js";
+import { SERIALIZED_INSTRUMENTATION_STATE_KEYS } from "#instrumentation/serialized-state.js";
 import { isDeeplyFrozenData } from "#shared/value-delta.js";
 
-export { preserveSerializedInstrumentationState } from "#shared/serialized-observability-state.js";
+export { preserveSerializedInstrumentationState } from "#instrumentation/serialized-state.js";
 
 interface InstrumentationStateRecord {
   abandoned?: true;

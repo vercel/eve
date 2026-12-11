@@ -1,5 +1,18 @@
 # @eve/board
 
+## 0.5.1
+
+Released 2026-12-10 · [Compare with 0.5.0](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.5.0...%40eve%2Fboard%400.5.1)
+
+### Bug Fixes
+
+- Keep a `boards` map without `"*"` limited to the boards it lists instead of silently discovering every accessible team board.
+  Add `"*": true` (or a `"*"` object) to opt in to discovery next to listed boards, and note that `boards: {}` now fails config validation because it lists no board. ([#7473](https://github.com/vercel/eve/pull/7473))
+
+### Dependencies
+
+- Updated eve to 1.11.0.
+
 ## 0.5.0
 
 Released 2026-12-04 · [Compare with 0.4.0](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.4.0...%40eve%2Fboard%400.5.0)

@@ -168,8 +168,6 @@ export type DiscordCommandResult = {
   readonly turnPolicy?: TurnPolicy;
 } | null;
 
-/** Sync or async {@link DiscordCommandResult}. */
-
 /** Result of {@link DiscordChannelConfig.onAnswers}: `{ auth }` to accept the answer, or `null` to drop it. */
 export type DiscordAnswerResult = { readonly auth: SessionAuthContext | null } | null;
 

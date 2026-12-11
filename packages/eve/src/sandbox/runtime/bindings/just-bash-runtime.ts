@@ -11,7 +11,7 @@ import type {
   JustBashSandboxCreateOptions,
 } from "#sandbox/contracts/just-bash-sandbox.js";
 import { SANDBOX_AGENT_ENV, type SandboxConnection } from "#public/sandbox/provider.js";
-import { WORKSPACE_ROOT } from "#runtime/workspace/types.js";
+import { WORKSPACE_ROOT } from "#sandbox/workspace-types.js";
 import { isObject } from "#shared/guards.js";
 
 const LOCAL_SANDBOX_METADATA_VERSION = 1;

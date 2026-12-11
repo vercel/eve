@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
-import { defaultEveHarness } from "#execution/default-harness.js";
+import { defaultEveHarness } from "#execution/core/default-harness.js";
 import type { HarnessCallRequest, InternalHarnessCallContext } from "#shared/harness-definition.js";
 import { sleep } from "#shared/wait-with-signal.js";
 import { EmptyModelResponseError } from "./errors.js";

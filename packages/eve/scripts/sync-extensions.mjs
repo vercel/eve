@@ -1,33 +1,41 @@
-import { cp, mkdir, readFile, readdir, rm } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { access, cp, mkdir, readFile, readdir, rm } from "node:fs/promises";
+import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { acquireLock, releaseLock } from "./vendor-compiled/_shared.mjs";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
+const { eve } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8"));
 
-export const builtInExtensions = [
-  {
-    name: "code",
-    source: join(packageRoot, "..", "eve-code", "extension"),
-    target: join(packageRoot, "src", "extensions", "code", "extension"),
-  },
-  {
-    name: "git",
-    source: join(packageRoot, "..", "eve-git", "extension"),
-    target: join(packageRoot, "src", "extensions", "git", "extension"),
-  },
-  {
-    name: "custom-skills",
-    source: join(packageRoot, "..", "eve-custom-skills", "extension"),
-    target: join(packageRoot, "src", "extensions", "custom-skills", "extension"),
-  },
-  {
-    name: "computer-use",
-    source: join(packageRoot, "..", "eve-computer-use", "extension"),
-    target: join(packageRoot, "src", "computer-use", "extension"),
-  },
+export const builtInExtensions = Object.entries(eve.builtInExtensions ?? {})
+  .filter(([, { dist }]) => !dist.startsWith("./dist/src/self-modification/"))
+  .map(([subpath, { dist }]) => {
+    const name = basename(subpath);
+    const source = join(packageRoot, "..", `eve-${name}`, "extension");
+    if (!existsSync(source)) {
+      throw new Error(`Missing source directory for built-in extension "${subpath}" at ${source}.`);
+    }
+    return {
+      name,
+      source,
+      target: join(packageRoot, dist.replace(/^\.\/dist\//u, "")),
+    };
+  });
+
+export const buildPrerequisitePaths = [
+  join(packageRoot, ".generated", "compiled"),
+  ...builtInExtensions.map(({ target }) => target),
 ];
+
+export async function hasBuildPrerequisites() {
+  try {
+    await Promise.all(buildPrerequisitePaths.map((path) => access(path)));
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export async function syncExtensions() {
   for (const extension of builtInExtensions) await syncExtension(extension);
@@ -67,6 +75,6 @@ async function listFiles(root) {
     .sort();
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   await syncExtensions();
 }

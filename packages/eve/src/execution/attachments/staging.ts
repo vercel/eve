@@ -10,24 +10,24 @@ import { contextStorage, loadContext } from "#context/container.js";
 import { SandboxKey, SessionIdKey } from "#context/keys.js";
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
-import { isUnresolvedFileData, readFileData } from "#internal/attachments/data.js";
-import { EveAttachmentError } from "#internal/attachments/errors.js";
+import { isUnresolvedFileData, readFileData } from "#attachments/data.js";
+import { EveAttachmentError } from "#attachments/errors.js";
 import { createLogger } from "#context/logging.js";
-import { maxBytesOf } from "#internal/attachments/limited-read.js";
+import { maxBytesOf } from "#attachments/limited-read.js";
 import { verifyMediaType } from "#shared/attachments/media-metadata.js";
-import { readMediaMetadata } from "#internal/attachments/read-media-metadata.js";
+import { readMediaMetadata } from "#attachments/read-media-metadata.js";
 import {
   DEFAULT_UPLOAD_POLICY,
   isMediaTypeAllowed,
   type UploadPolicy,
 } from "#channel/upload-policy.js";
-import { createPublicDownloads, type PublicDownloads } from "#internal/attachments/public-link.js";
-import { deserializeUrlFilePart, isSerializedUrlFilePart } from "#internal/attachments/url-refs.js";
+import { createPublicDownloads, type PublicDownloads } from "#attachments/public-link.js";
+import { deserializeUrlFilePart, isSerializedUrlFilePart } from "#attachments/url-refs.js";
 import {
   cacheRefBytes,
   readCachedRefBytes,
   readThroughRefCache,
-} from "#internal/attachments/sandbox-ref-cache.js";
+} from "#attachments/sandbox-ref-cache.js";
 import {
   decodeSandboxRef,
   encodeSandboxRef,

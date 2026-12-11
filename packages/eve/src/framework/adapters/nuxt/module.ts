@@ -3,8 +3,8 @@ import { resolve } from "node:path";
 
 import { addImports, defineNuxtModule, extendRouteRules } from "@nuxt/kit";
 
-import { attachDevelopmentProxyPeerHeader } from "#internal/nitro/dev-client-address.js";
-import type { VercelServicesConfig } from "#internal/vercel/vercel-services-config.js";
+import { attachDevelopmentProxyPeerHeader } from "#internal/http/dev-client-address.js";
+import type { VercelServicesConfig } from "#framework/adapters/vercel/vercel-services-config.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { joinEveRoutePath } from "#shared/eve-route-path.js";
 import {
@@ -14,11 +14,15 @@ import {
   resolveEveAgentDevServer,
   resolveEveAgents,
 } from "#framework/eve-integration.js";
-import { resolveDevServerTimeout, type EveFrameworkHost } from "#framework/eve-server.js";
-
-import { resolveProductionTarget } from "./production-origin.js";
+import {
+  resolveDevServerTimeout,
+  resolveHostProductionOrigin,
+  type EveFrameworkHost,
+} from "#framework/eve-server.js";
 
 const EVE_NUXT_HOST: EveFrameworkHost = { label: "Nuxt", slug: "nuxt" };
+const EVE_NUXT_PRODUCTION_ORIGIN_ENV = "EVE_NUXT_PRODUCTION_ORIGIN";
+const EVE_NUXT_PRODUCTION_PORT_ENV = "EVE_NUXT_PRODUCTION_PORT";
 
 /**
  * Options for the eve Nuxt module.
@@ -124,7 +128,15 @@ const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
             }
             target = `${handle.origin}${EVE_ROUTE_PREFIX}`;
           } else {
-            target = resolveProductionTarget({ portOffset: index, publicPrefix });
+            const resolved = resolveHostProductionOrigin({
+              originEnv: EVE_NUXT_PRODUCTION_ORIGIN_ENV,
+              portEnv: EVE_NUXT_PRODUCTION_PORT_ENV,
+              portOffset: index,
+            });
+            target =
+              resolved.kind === "configured"
+                ? `${resolved.origin}${publicPrefix}`
+                : `${resolved.origin}${EVE_ROUTE_PREFIX}`;
           }
           extendRouteRules(`${publicPrefix}/**`, { proxy: `${target}/**` });
         }),

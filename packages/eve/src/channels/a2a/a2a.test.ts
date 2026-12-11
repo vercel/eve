@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
-import { attachRouteSessionCreator } from "#internal/nitro/routes/channel-route-context.js";
+import { attachRouteSessionCreator } from "#channel/route-context.js";
 import { httpBasic, none } from "#channels/auth.js";
 import { A2A_AGENT_CARD_PATH, a2aChannel } from "#channels/a2a/index.js";
 import { mergeUploadPolicy } from "#channel/upload-policy.js";
