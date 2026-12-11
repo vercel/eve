@@ -291,6 +291,10 @@ describe("startSuccessorStep", () => {
     readDurableSessionMock.mockReturnValue({ state: undefined });
   });
 
+  it("sets maxRetries=0 so speculative run-ahead does not start a successor before its event writes commit", () => {
+    expect(startSuccessorStep.maxRetries).toBe(0);
+  });
+
   it.each([
     ["force-claim", { hookRetention: { active: true } }],
     ["hook retention", { hookForceClaim: true }],

@@ -26,18 +26,18 @@ export async function completeWorkflowStepAuthorization(
     return await completeScopedAuthorization(scoped);
   }
 
-  const { stepId, attempt } = getStepMetadata();
-  const namespace = `eve.authorization.${stepId}.${result.attemptId}`;
-  if (attempt > 1) {
-    const stream = getRun(getWorkflowMetadata().workflowRunId).getReadable({ namespace });
-    try {
-      if ((await stream.getTailIndex()) >= 0) {
-        consumeAuthorizationResult(scoped.scope, scoped.instanceId);
-        return true;
-      }
-    } finally {
-      await stream.cancel().catch(() => {});
+  const namespace =
+    result.attemptId === undefined
+      ? `eve.authorization.${getStepMetadata().stepId}.${scoped.instanceId ?? scoped.scope}`
+      : `eve.authorization.${result.attemptId}`;
+  const stream = getRun(getWorkflowMetadata().workflowRunId).getReadable({ namespace });
+  try {
+    if ((await stream.getTailIndex()) >= 0) {
+      consumeAuthorizationResult(scoped.scope, scoped.instanceId);
+      return true;
     }
+  } finally {
+    await stream.cancel().catch(() => {});
   }
 
   if (!(await completeScopedAuthorization(scoped))) {

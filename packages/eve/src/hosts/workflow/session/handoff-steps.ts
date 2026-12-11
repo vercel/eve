@@ -102,6 +102,7 @@ export async function startSuccessorStep(input: SuccessorStartInput): Promise<Su
   );
   return { kind: "started", runId: run.runId };
 }
+startSuccessorStep.maxRetries = 0;
 
 export async function hasRunEndedStep(input: { readonly runId: string }): Promise<boolean> {
   "use step";
