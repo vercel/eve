@@ -66,6 +66,15 @@ describe("truncateOutputWithMetadata", () => {
       keptBytes: 5,
     },
     {
+      name: "a leading BOM and newline in the retained prefix",
+      text: "\uFEFFa\n😀",
+      budget: 5,
+      output: "\uFEFFa\n",
+      truncated: true,
+      originalBytes: 9,
+      keptBytes: 5,
+    },
+    {
       name: "after a four-byte code point",
       text: "é中😀a",
       budget: 9,
