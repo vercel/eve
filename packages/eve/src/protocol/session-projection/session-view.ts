@@ -50,7 +50,18 @@ function table<TRow extends object>(
   let out: Record<string, TRow> | undefined;
   for (const id in rows) {
     if (!Object.hasOwn(rows, id)) continue;
-    (out ??= {})[id] = immutable(rows[id]!);
+    const row = immutable(rows[id]!);
+    out ??= {};
+    if (id === "__proto__") {
+      Object.defineProperty(out, id, {
+        configurable: true,
+        enumerable: true,
+        value: row,
+        writable: true,
+      });
+    } else {
+      out[id] = row;
+    }
   }
   return out === undefined ? EMPTY_TABLE : Object.freeze(out);
 }

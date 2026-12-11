@@ -330,7 +330,7 @@ function foldLifecycle(
   const rawData = fact.data as Record<string, unknown>;
   const omit = rule.omit;
   const rename = rule.rename;
-  const data: Record<string, unknown> = {};
+  const data = Object.create(null) as Record<string, unknown>;
   for (const key in rawData) {
     if (!Object.hasOwn(rawData, key)) continue;
     if (FOLD_FIELDS.has(key) || (omit !== undefined && omit.includes(key))) continue;
