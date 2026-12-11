@@ -157,10 +157,7 @@ export function registerRemoteCommands(input: {
     .option("--json", "Output as JSON")
     .action(
       async (options: { header?: DevelopmentRequestHeaders; json?: boolean; url: string }) => {
-        const target = resolveDevelopmentUrlTarget(
-          { header: options.header, url: options.url },
-          undefined,
-        )!;
+        const target = resolveDevelopmentUrlTarget({ header: options.header, url: options.url })!;
         const { inspectVerifiedRemoteAgent } = await import("#setup/verified-remote-agent.js");
         const inspection = await inspectVerifiedRemoteAgent({
           headers: target.headers,
@@ -194,7 +191,7 @@ export function registerRemoteCommands(input: {
       prompt: string | undefined,
       options: DevelopmentCliOptions & { print?: boolean; url: string },
     ) => {
-      const remoteTarget = resolveDevelopmentUrlTarget(options, undefined)!;
+      const remoteTarget = resolveDevelopmentUrlTarget(options)!;
       if (options.print === true) {
         if (options.input !== undefined) {
           throw new InvalidArgumentError(

@@ -10,6 +10,7 @@ import {
   INACTIVE_REQUEST_NOTICE,
   respondOrRetireInactivePrompt,
 } from "#channel/inactive-prompt.js";
+import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
 import { createLogger, logError } from "#context/logging.js";
@@ -324,7 +325,13 @@ export function discordChannel(config: DiscordChannelConfig = {}): DiscordChanne
       POST<DiscordChannelState>(
         config.route ?? "/eve/v1/discord",
         async (req, { from, resolveSession, waitUntil }) => {
-          const body = await verifyDiscordInbound(req, config.credentials);
+          let body: string | null;
+          try {
+            body = await verifyDiscordInbound(req, config.credentials);
+          } catch (error) {
+            if (!(error instanceof WebhookBodyTooLargeError)) throw error;
+            return Response.json({ error: "Body exceeds 1 MB." }, { status: 413 });
+          }
           if (body === null) return new Response("unauthorized", { status: 401 });
 
           let raw: JsonObject;

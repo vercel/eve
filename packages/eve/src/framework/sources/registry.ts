@@ -1,9 +1,9 @@
-import type {
-  AgentModuleBacking,
-  AgentModuleCandidate,
-  ProgrammaticModuleNamespace,
-} from "#compiler/source-graph.js";
-import { memoizeModuleNamespaceFactories } from "#compiler/source-graph.js";
+import {
+  memoizeModuleNamespaceFactories,
+  type AgentModuleBacking,
+  type AgentModuleCandidate,
+  type ProgrammaticModuleNamespace,
+} from "#shared/agent-source.js";
 import { DEFAULT_TOOL_MODULES, DEFAULT_TOOLS } from "#framework/sources/default-tools.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 

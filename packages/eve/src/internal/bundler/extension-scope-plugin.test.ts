@@ -42,6 +42,25 @@ describe("createExtensionScopePlugin (path containment)", () => {
     ).toThrow("Ambiguous extension scope");
   });
 
+  it("parses eve-mount when followed by extra query params or a hash", () => {
+    const plugin = createExtensionScopePlugin([
+      ...SCOPES,
+      { ...SCOPES[0]!, mountId: "subagents/research/extensions/crm" },
+    ])!;
+    expect(
+      plugin.resolveId.handler(
+        "eve/context",
+        "/pkg/crm/extension/tools/budget.ts?eve-mount=subagents%2Fresearch%2Fextensions%2Fcrm&v=1",
+      ),
+    ).toBe("\0eve-ext-scope:context:subagents%2Fresearch%2Fextensions%2Fcrm");
+    expect(
+      plugin.resolveId.handler(
+        "eve/context",
+        "/pkg/crm/extension/tools/budget.ts?v=1&eve-mount=subagents%2Fresearch%2Fextensions%2Fcrm#section",
+      ),
+    ).toBe("\0eve-ext-scope:context:subagents%2Fresearch%2Fextensions%2Fcrm");
+  });
+
   it("scopes a shared chunk emitted beside the source root to its tagged mount", () => {
     const plugin = createExtensionScopePlugin([
       ...SCOPES,

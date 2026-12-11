@@ -65,29 +65,6 @@ export async function readFirstTurnReply(run: WorkflowRunHandle): Promise<string
   }
 }
 
-export function containsEventSequence(
-  events: readonly SessionEvent[],
-  types: readonly SessionEvent["type"][],
-): boolean {
-  if (types.length === 0) {
-    return true;
-  }
-
-  let cursor = 0;
-
-  for (const event of events) {
-    if (event.type === types[cursor]) {
-      cursor += 1;
-
-      if (cursor === types.length) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-}
-
 export function filterEventsByType<T extends SessionEvent["type"]>(
   events: readonly SessionEvent[],
   type: T,
@@ -154,14 +131,6 @@ export function stampTestEvent(event: SessionEvent, index = 0): SessionStreamEve
 export function stampTestEvents(events: readonly SessionEvent[]): SessionStreamEvent[] {
   return events.map((event, index) => stampTestEvent(event, index));
 }
-
-export const TEST_USAGE = {
-  cacheReadTokens: 800,
-  cacheWriteTokens: 0,
-  costUsd: 0.0042,
-  inputTokens: 1200,
-  outputTokens: 150,
-};
 
 export function encodeTestLine(event: SessionEvent): string {
   return linesOf([event], new Date(Date.UTC(2026, 0, 1)).toISOString())

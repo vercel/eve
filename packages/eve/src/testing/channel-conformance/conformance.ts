@@ -13,7 +13,7 @@ import {
   withChannelConversation,
 } from "#testing/channel-conformance/harness.js";
 import { chatSdkDriver, chatSdkTextDriver } from "#testing/channel-conformance/chat-sdk-driver.js";
-import type { ConformanceHostKind } from "#testing/channel-conformance/hosts.js";
+import type { TestHostKind } from "#testing/test-host-kind.js";
 import { discordDriver } from "#testing/channel-conformance/discord-driver.js";
 import { githubDriver } from "#testing/channel-conformance/github-driver.js";
 import { linearDriver } from "#testing/channel-conformance/linear-driver.js";
@@ -344,7 +344,7 @@ const WORKFLOW_CHANNEL = "web-chat";
 
 function describeConformanceForHost(
   entries: readonly ConformanceChannel[],
-  host: ConformanceHostKind,
+  host: TestHostKind,
   channel?: string,
   filterRule?: (rule: string) => boolean,
 ): void {

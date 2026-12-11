@@ -78,17 +78,16 @@ export interface SignInSurface {
     get(name: string): string | undefined;
     set(name: string, messageId: string | undefined): void;
   };
+  readonly formatEnded?: (signIn: SignIn, data: InteractionSettledData) => string;
+  readonly includeResponders?: boolean;
+  readonly postUnrecordedEnding?: boolean;
+  settlePrivate?(signIn: SignIn, text: string): Promise<void>;
 }
 
-export async function showSignIn(
-  view: SessionView,
-  interactionId: string,
-  surface: SignInSurface,
-): Promise<void> {
-  const signIn = signInOf(view, interactionId);
-  if (signIn === undefined || signIn.responseId !== undefined || signIn.waitsOn !== undefined)
-    return;
-  if (surface.posted.get(signIn.name) !== undefined) return;
+export async function showSignInPrompt(signIn: SignIn, surface: SignInSurface): Promise<void> {
+  if (signIn.waitsOn !== undefined) return;
+  if (signIn.responseId !== undefined && surface.includeResponders !== true) return;
+  if (signIn.responseId === undefined && surface.posted.get(signIn.name) !== undefined) return;
   let posted: string | undefined;
   if (surface.private) {
     posted = await surface.postChallenge(signIn);
@@ -103,7 +102,48 @@ export async function showSignIn(
           )
         : await surface.postStatus(signIn, delivered);
   }
-  surface.posted.set(signIn.name, posted ?? "");
+  if (signIn.responseId === undefined) {
+    const record = posted ?? (surface.postUnrecordedEnding === false ? undefined : "");
+    if (record !== undefined) surface.posted.set(signIn.name, record);
+  }
+}
+
+export async function showSignIn(
+  view: SessionView,
+  interactionId: string,
+  surface: SignInSurface,
+): Promise<void> {
+  const signIn = signInOf(view, interactionId);
+  if (signIn === undefined) return;
+  await showSignInPrompt(signIn, surface);
+}
+
+export async function settleSignInPrompt(
+  signIn: SignIn,
+  data: InteractionSettledData,
+  surface: SignInSurface,
+): Promise<void> {
+  if (signIn.waitsOn !== undefined) return;
+  if (signIn.responseId !== undefined && surface.includeResponders !== true) return;
+  const text =
+    surface.formatEnded?.(signIn, data) ??
+    signInEndedText({ ...signIn, outcome: data.outcome, reason: data.reason });
+  if (
+    data.outcome === "accepted" &&
+    signIn.responseId === undefined &&
+    surface.settlePrivate !== undefined
+  ) {
+    await surface.typing?.(`Connected to ${signIn.displayName}. Resuming...`);
+  }
+  await surface.settlePrivate?.(signIn, text);
+  const posted = signIn.responseId === undefined ? surface.posted.get(signIn.name) : undefined;
+  if (posted === undefined) return;
+  surface.posted.set(signIn.name, undefined);
+  if (posted !== "" && surface.edit !== undefined) await surface.edit(posted, text);
+  else if (surface.postUnrecordedEnding !== false) await surface.post(text);
+  if (data.outcome === "accepted" && surface.settlePrivate === undefined) {
+    await surface.typing?.("Connected. Resuming...");
+  }
 }
 
 export async function settleSignIn(
@@ -112,15 +152,8 @@ export async function settleSignIn(
   surface: SignInSurface,
 ): Promise<void> {
   const signIn = signInOf(view, data.interactionId);
-  if (signIn === undefined || signIn.responseId !== undefined || signIn.waitsOn !== undefined)
-    return;
-  const posted = surface.posted.get(signIn.name);
-  if (posted === undefined) return;
-  surface.posted.set(signIn.name, undefined);
-  const text = signInEndedText({ ...signIn, outcome: data.outcome, reason: data.reason });
-  if (posted !== "" && surface.edit !== undefined) await surface.edit(posted, text);
-  else await surface.post(text);
-  if (data.outcome === "accepted") await surface.typing?.("Connected. Resuming...");
+  if (signIn === undefined) return;
+  await settleSignInPrompt(signIn, data, surface);
 }
 
 export function postedIn<K extends string>(

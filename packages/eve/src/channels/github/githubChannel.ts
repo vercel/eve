@@ -495,23 +495,23 @@ export function githubChannel(config: GitHubChannelConfig = {}): GitHubChannel {
         );
       }
 
-      const repositoryId =
-        receiveTarget.repositoryId ??
-        (
-          await getGitHubRepository({
-            api: config.api,
-            credentials: config.credentials,
-            installationId: receiveTarget.installationId,
-            owner,
-            repo,
-          })
-        ).id;
+      const repositoryInfo =
+        receiveTarget.repositoryId !== undefined
+          ? { id: receiveTarget.repositoryId, private: undefined }
+          : await getGitHubRepository({
+              api: config.api,
+              credentials: config.credentials,
+              installationId: receiveTarget.installationId,
+              owner,
+              repo,
+            });
 
       const state = stateFromReceiveTarget({
         target: receiveTarget,
         owner,
         repo,
-        repositoryId,
+        repositoryId: repositoryInfo.id,
+        repositoryPrivate: repositoryInfo.private,
       });
 
       if (receiveTarget.initialMessage !== undefined) {

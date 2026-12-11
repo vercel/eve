@@ -1,0 +1,63 @@
+import { context as apiContext, trace as apiTrace } from "@opentelemetry/api";
+import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
+import {
+  BasicTracerProvider,
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
+} from "@opentelemetry/sdk-trace-base";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { eveLoggingTelemetrySink } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
+
+describe("eveLoggingTelemetrySink", () => {
+  let exporter: InMemorySpanExporter;
+  let manager: AsyncLocalStorageContextManager;
+  let provider: BasicTracerProvider;
+
+  beforeEach(() => {
+    exporter = new InMemorySpanExporter();
+    provider = new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    });
+    manager = new AsyncLocalStorageContextManager().enable();
+    apiContext.setGlobalContextManager(manager);
+  });
+
+  afterEach(async () => {
+    apiContext.disable();
+    manager.disable();
+    await provider.shutdown();
+  });
+
+  it("bounds span event message length, field count, and serialized field sizes", () => {
+    const span = provider.getTracer("logging-sink-test").startSpan("test-span");
+    const fields: Record<string, unknown> = {
+      count: 42,
+      nested: { payload: "n".repeat(2_000) },
+      ok: true,
+      oversized: "x".repeat(2_000),
+    };
+    for (let i = 0; i < 40; i += 1) {
+      fields[`extra_${i}`] = `value_${i}`;
+    }
+
+    apiContext.with(apiTrace.setSpan(apiContext.active(), span), () => {
+      eveLoggingTelemetrySink.recordErrorOnActiveSpan("m".repeat(1_000), fields);
+    });
+    span.end();
+
+    const [finished] = exporter.getFinishedSpans();
+    const [event] = finished?.events ?? [];
+    expect(event).toBeDefined();
+    expect(event!.name.length).toBeLessThanOrEqual(512);
+
+    const attrs = event!.attributes ?? {};
+    expect(Object.keys(attrs)).toHaveLength(32);
+    expect(attrs["count"]).toBe(42);
+    expect(attrs["ok"]).toBe(true);
+    expect(typeof attrs["oversized"]).toBe("string");
+    expect((attrs["oversized"] as string).length).toBeLessThanOrEqual(1024);
+    expect(typeof attrs["nested"]).toBe("string");
+    expect((attrs["nested"] as string).length).toBeLessThanOrEqual(1024);
+  });
+});

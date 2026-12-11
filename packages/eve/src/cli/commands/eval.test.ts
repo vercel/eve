@@ -111,7 +111,6 @@ describe("runEvalCommand local server state", () => {
 
   beforeEach(() => {
     process.exitCode = undefined;
-    vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
     discoverAndImportEvals.mockResolvedValueOnce([createEval("weather")]);
   });
 
@@ -122,17 +121,22 @@ describe("runEvalCommand local server state", () => {
     vi.clearAllMocks();
   });
 
-  it("removes the eval server's state when the run ends", async () => {
-    await runEvalCommand([], {}, createLogger(), "/app");
+  it("removes the eval server's state and returns exit code without calling process.exit", async () => {
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation(() => undefined as never);
 
+    const exitCode = await runEvalCommand([], {}, createLogger(), "/app");
+
+    expect(exitCode).toBe(0);
+    expect(exitSpy).not.toHaveBeenCalled();
     expect(removeEvalStateDirectory).toHaveBeenCalledWith("/app/.eve/eval-servers/run_1");
   });
 
   it("keeps the eval server's state with --keep-state and says where", async () => {
     const logger = createLogger();
 
-    await runEvalCommand([], { keepState: true }, logger, "/app");
+    const exitCode = await runEvalCommand([], { keepState: true }, logger, "/app");
 
+    expect(exitCode).toBe(0);
     expect(removeEvalStateDirectory).not.toHaveBeenCalled();
     expect(logger.error).toHaveBeenCalledWith(
       "Kept the eval server's state in .eve/eval-servers/run_1.",
@@ -143,8 +147,14 @@ describe("runEvalCommand local server state", () => {
   it("warns that --keep-state does nothing against a remote server", async () => {
     const logger = createLogger();
 
-    await runEvalCommand([], { keepState: true, url: "https://agent.example" }, logger, "/app");
+    const exitCode = await runEvalCommand(
+      [],
+      { keepState: true, url: "https://agent.example" },
+      logger,
+      "/app",
+    );
 
+    expect(exitCode).toBe(0);
     expect(logger.error).toHaveBeenCalledWith(
       "--keep-state has no effect with --url: the remote server keeps its own state.",
     );

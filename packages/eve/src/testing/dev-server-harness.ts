@@ -1,16 +1,11 @@
-import { spawn, spawnSync, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
+import { spawn, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
 import { request as requestHttp, type Agent } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { existsSync, watch as watchFileSystem } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 
-import {
-  EVE_DEV_RUNTIME_ARTIFACTS_REBUILD_ROUTE_PATH,
-  EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH,
-  EVE_INFO_ROUTE_PATH,
-} from "#protocol/routes.js";
-import type { AgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
+import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
 
 export const DEV_SERVER_SCENARIO_TIMEOUT_MS = 360_000;
 
@@ -170,38 +165,6 @@ export async function stopChildProcess(child: ChildProcess): Promise<void> {
   });
 }
 
-export async function runEveDevToExit(
-  appRoot: string,
-  options: StartEveDevOptions = {},
-): Promise<{ readonly code: number | null; readonly output: string }> {
-  const child = spawnEveDev(appRoot, options);
-  let output = "";
-
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    output += chunk;
-  });
-  child.stderr.on("data", (chunk: string) => {
-    output += chunk;
-  });
-
-  try {
-    return await withinDeadline(
-      new Promise<{ readonly code: number | null; readonly output: string }>((resolve, reject) => {
-        child.once("error", reject);
-        child.once("exit", (code) => resolve({ code, output }));
-      }),
-      `Timed out waiting for eve dev to exit.\n\noutput:\n${output}`,
-      120_000,
-    );
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill("SIGKILL");
-    }
-  }
-}
-
 function spawnEveDev(
   appRoot: string,
   options: StartEveDevOptions,
@@ -229,14 +192,6 @@ function spawnEveDev(
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
-}
-
-export function isBunAvailable(): boolean {
-  try {
-    return spawnSync("bun", ["--version"], { stdio: "ignore" }).status === 0;
-  } catch {
-    return false;
-  }
 }
 
 export function hasUnsupportedWindowsEsmImport(text: string): boolean {
@@ -357,30 +312,6 @@ export async function fetchText(serverUrl: string, path: string): Promise<string
     throw new Error(`Expected ${path} to succeed, received ${String(response.status)}.`);
   }
   return await response.text();
-}
-
-export async function fetchAgentInfo(serverUrl: string): Promise<AgentInfoResponse> {
-  const response = await fetch(new URL(EVE_INFO_ROUTE_PATH, serverUrl));
-  if (!response.ok) {
-    throw new Error(`Expected agent info to succeed, received ${String(response.status)}.`);
-  }
-  return (await response.json()) as AgentInfoResponse;
-}
-
-export async function forceDevelopmentRebuild(serverUrl: string, agent?: Agent): Promise<void> {
-  const rebuildUrl = new URL(EVE_DEV_RUNTIME_ARTIFACTS_REBUILD_ROUTE_PATH, serverUrl);
-  rebuildUrl.searchParams.set("force", "1");
-  if (agent !== undefined) {
-    const response = await requestWithAgent(rebuildUrl.href, agent);
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw new Error(`Development rebuild failed with status ${String(response.statusCode)}.`);
-    }
-    return;
-  }
-  const response = await fetch(rebuildUrl);
-  if (!response.ok) {
-    throw new Error(`Development rebuild failed with status ${String(response.status)}.`);
-  }
 }
 
 export async function readDevelopmentRevision(serverUrl: string): Promise<string> {

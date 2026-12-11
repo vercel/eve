@@ -1,5 +1,5 @@
 import type { LanguageModel } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConversationIdKey } from "#context/keys.js";
@@ -42,7 +42,7 @@ describe("prepareStepRequest", () => {
       });
       expect(
         prepare(
-          new MockLanguageModelV3({
+          new MockLanguageModelV4({
             modelId: "anthropic/claude-sonnet-4-5",
             provider: "gateway.language-model",
           }),
@@ -58,7 +58,7 @@ describe("prepareStepRequest", () => {
       });
       expect(
         prepare(
-          new MockLanguageModelV3({
+          new MockLanguageModelV4({
             modelId: "claude-sonnet-4-5",
             provider: "anthropic.messages",
           }),
@@ -120,7 +120,7 @@ describe("prepareStepRequest", () => {
   });
 
   it("marks an opaque Bedrock profile with the authored Anthropic cache TTL", () => {
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       modelId: "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc",
       provider: "amazon-bedrock",
     });
@@ -136,7 +136,7 @@ describe("prepareStepRequest", () => {
   });
 
   it("gives a direct OpenAI model only a prompt cache key", () => {
-    const model = new MockLanguageModelV3({ modelId: "gpt-5", provider: "openai.chat" });
+    const model = new MockLanguageModelV4({ modelId: "gpt-5", provider: "openai.chat" });
     const prepared = prepareStepRequest({
       messages: [{ content: "hi", role: "user" }],
       profile: resolveModelProfile(model),

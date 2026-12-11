@@ -1,3 +1,4 @@
+import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
 import { createLogger } from "#context/logging.js";
 import type { DiscordChannelCredentials } from "#channels/discord/discordChannel.js";
 import { verifyDiscordRequest } from "#channels/discord/verify.js";
@@ -14,6 +15,7 @@ export async function verifyDiscordInbound(
       webhookVerifier: credentials?.webhookVerifier,
     });
   } catch (error) {
+    if (error instanceof WebhookBodyTooLargeError) throw error;
     log.warn("discord inbound verification failed", { error });
     return null;
   }

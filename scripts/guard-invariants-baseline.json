@@ -67,14 +67,12 @@
     "packages/eve/src/tools": 2
   },
   "rule90_tuiOutboundByFile": {
-    "packages/eve/src/cli/dev/tui/composer/prompt-command-handler.ts": 4,
     "packages/eve/src/cli/dev/tui/runner.ts": 1,
     "packages/eve/src/cli/dev/tui/session/agent-header.ts": 1,
     "packages/eve/src/cli/dev/tui/session/dev-rebuild-status.ts": 1,
     "packages/eve/src/cli/dev/tui/session/errors.ts": 1,
     "packages/eve/src/cli/dev/tui/session/log-capture.ts": 1,
     "packages/eve/src/cli/dev/tui/setup/registry-result-message.ts": 1,
-    "packages/eve/src/cli/dev/tui/setup/setup-commands.ts": 7,
     "packages/eve/src/cli/dev/tui/setup/setup-issues.ts": 1,
     "packages/eve/src/cli/dev/tui/startup.ts": 1,
     "packages/eve/src/cli/dev/tui/tui.ts": 3
@@ -118,8 +116,5 @@
     "packages/eve/src/tools/provided/sleep.ts": 1,
     "packages/eve/src/tools/provided/workflow.ts": 1
   },
-  "rule93_unexportedPublicFiles": [
-    "packages/eve/src/public/channels/slack/defaults.ts",
-    "packages/eve/src/public/channels/slack/renderers.ts"
-  ]
+  "rule93_unexportedPublicFiles": []
 }
