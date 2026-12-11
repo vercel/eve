@@ -186,11 +186,23 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
     let currentHistory: readonly import("ai").ModelMessage[] = input.session.history;
     let lifecycleScope: StepLifecycleScope | undefined;
 
+    const flushPendingData = async (messages?: readonly import("ai").ModelMessage[]) => {
+      const pendingData = ctx.get(PendingDataPublicationsKey);
+      if (pendingData === undefined || pendingData.length === 0) return;
+      const queued = pendingData.splice(0);
+      if (currentProjection(ctx).view.session.status === "ended") return;
+      for (const { data, scope } of queued) {
+        const dataEvent = foldPublication(ctx, commitDataFact(data, scope));
+        await input.onEvent?.(dataEvent, messages);
+      }
+    };
+
     const publish = async (
       publication: SessionPublication,
       messages?: readonly import("ai").ModelMessage[],
     ) => {
       if (messages !== undefined) currentHistory = messages;
+      await flushPendingData(messages);
       const materialized = foldPublication(ctx, publication);
       await input.onEvent?.(materialized, messages);
       if (stepLifecycle?.onPublish !== undefined) {
@@ -209,16 +221,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           publication: materialized,
           view: currentProjection(ctx).view,
         });
-        const pendingData = ctx.get(PendingDataPublicationsKey);
-        if (pendingData !== undefined && pendingData.length > 0) {
-          const queued = pendingData.splice(0);
-          if (currentProjection(ctx).view.session.status !== "ended") {
-            for (const { data, scope } of queued) {
-              const dataEvent = foldPublication(ctx, commitDataFact(data, scope));
-              await input.onEvent?.(dataEvent, messages);
-            }
-          }
-        }
+        await flushPendingData(messages);
         if (canCancel) throwIfTurnAborted(hookCancellation.signal);
       }
     };

@@ -15,6 +15,10 @@ import { getRuntimeBackend } from "#hosts/runtime/internal.js";
 import { postgres, sqlite } from "#hosts/runtime/node-strategies.js";
 import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
 import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import {
+  createUIMessageHandler,
+  toUIMessageStreamResponse,
+} from "#hosts/runtime/ui-message-stream.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { sha256Hex, type BlobRef, type PlatformBlobStore } from "#hosts/storage/blobs.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
@@ -24,6 +28,7 @@ import {
   defineOpenAPIConnection,
 } from "#public/connections/index.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
+import { defineTool } from "#tools/definition.js";
 
 const dirs: string[] = [];
 const mktemp = (prefix: string) => {
@@ -165,7 +170,7 @@ describe("embedded runtime security and correctness hardening", () => {
     }
   });
 
-  it("blocks all internal URI schemes on createFetchHandler", async () => {
+  it("blocks all internal URI schemes on createFetchHandler and createUIMessageHandler", async () => {
     const rt = createRuntime({
       agent: defineAgent({
         model: createScriptedModel(["ok"]).model,
@@ -174,6 +179,7 @@ describe("embedded runtime security and correctness hardening", () => {
       sessions: memory(),
     });
     const fetchHandler = createFetchHandler(rt, { public: true });
+    const uiRoute = createUIMessageHandler(rt, { public: true });
 
     const forbiddenUris = [
       "eve-blob://attachment/s1/eve-blob-1?bytes=4&sha256=aaaa",
@@ -193,6 +199,24 @@ describe("embedded runtime security and correctness hardening", () => {
         }),
       );
       expect(r1.status, uri).toBe(400);
+
+      const r2 = await uiRoute(
+        new Request("https://eve.test/api/chat", {
+          body: JSON.stringify({
+            id: "s1",
+            messages: [
+              {
+                id: "m1",
+                parts: [{ mediaType: "text/plain", type: "file", url: uri }],
+                role: "user",
+              },
+            ],
+          }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }),
+      );
+      expect(r2.status, uri).toBe(400);
     }
 
     await rt.close();
@@ -455,6 +479,151 @@ describe("embedded runtime security and correctness hardening", () => {
     );
     expect(multiRes.status).toBe(400);
     expect(authCalls).toBe(1);
+
+    await rt.close();
+  });
+
+  it("forwards auth in createUIMessageHandler, masks internal stream errors, and populates knownCalls on GET resume", async () => {
+    const seenPrincipals: Array<string | null> = [];
+    const whoamiTool = defineTool({
+      description: "Reads caller principal",
+      execute: async (_args, ctx) => {
+        seenPrincipals.push(ctx.session.auth.current?.principalId ?? null);
+        return { principal: ctx.session.auth.current?.principalId ?? null };
+      },
+      inputSchema: z.object({}),
+    });
+    const approveTool = defineTool({
+      approval: () => "user-approval",
+      description: "Needs approval",
+      execute: async ({ amount }, ctx) => {
+        seenPrincipals.push(ctx.session.auth.current?.principalId ?? null);
+        await new Promise((r) => setTimeout(r, 80));
+        return { approved: amount };
+      },
+      inputSchema: z.object({ amount: z.number() }),
+    });
+
+    const rt = createRuntime({
+      agent: defineAgent({
+        model: createScriptedModel([
+          { toolCall: { id: "c-who", input: {}, name: "whoami" } },
+          "Checked caller",
+          { toolCall: { id: "c-app-1", input: { amount: 42 }, name: "approve_op" } },
+          "Approved 42",
+          { toolCall: { id: "c-app-2", input: { amount: 99 }, name: "approve_op" } },
+          "Approved 99",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        tools: { approve_op: approveTool, whoami: whoamiTool },
+      }),
+      sessions: memory(),
+    });
+
+    const uiRoute = createUIMessageHandler(rt, {
+      authorize: () => ({ id: "user-42", name: "Alice" }),
+      canAccessSession: "any",
+    });
+
+    const r1 = await uiRoute(
+      new Request("https://eve.test/api/chat", {
+        body: JSON.stringify({
+          id: "ui-auth-1",
+          messages: [{ id: "u1", parts: [{ text: "who am i", type: "text" }], role: "user" }],
+        }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+    );
+    expect(r1.status).toBe(200);
+    await r1.text();
+    expect(seenPrincipals).toEqual(["user-42"]);
+
+    const r2 = await uiRoute(
+      new Request("https://eve.test/api/chat", {
+        body: JSON.stringify({
+          id: "ui-auth-1",
+          messages: [{ id: "u2", parts: [{ text: "run op 1", type: "text" }], role: "user" }],
+        }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+    );
+    expect(r2.status).toBe(200);
+    await r2.text();
+
+    const snap1 = await rt.session("ui-auth-1").snapshot();
+    const approval1 = snap1.pending[0]!;
+    expect(approval1.request.kind).toBe("approval");
+
+    const r3 = await uiRoute(
+      new Request("https://eve.test/api/chat", {
+        body: JSON.stringify({
+          answers: [{ interactionId: approval1.interactionId, optionId: "approve" }],
+          id: "ui-auth-1",
+        }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+    );
+    expect(r3.status).toBe(200);
+    await r3.text();
+    expect(seenPrincipals).toEqual(["user-42", "user-42"]);
+
+    const r4 = await uiRoute(
+      new Request("https://eve.test/api/chat", {
+        body: JSON.stringify({
+          id: "ui-auth-1",
+          messages: [{ id: "u3", parts: [{ text: "run op 2", type: "text" }], role: "user" }],
+        }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+    );
+    expect(r4.status).toBe(200);
+    await r4.text();
+
+    const snap2 = await rt.session("ui-auth-1").snapshot();
+    const approval2 = snap2.pending[0]!;
+    expect(approval2.request.kind).toBe("approval");
+
+    const approvalDelivery = await rt
+      .session("ui-auth-1")
+      .respond([{ interactionId: approval2.interactionId, optionId: "approve" }], {
+        auth: {
+          attributes: {},
+          authenticator: "runtime",
+          principalId: "user-42",
+          principalType: "user",
+          subject: "user-42",
+        },
+      });
+    for (let i = 0; i < 40; i += 1) {
+      const mid = await rt.session("ui-auth-1").snapshot();
+      if (mid.pending.length === 0) break;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const getRes = await uiRoute(new Request("https://eve.test/api/chat?id=ui-auth-1"));
+    expect(getRes.status).toBe(200);
+    const getText = await getRes.text();
+    await approvalDelivery.result();
+    expect(getText).toContain("tool-input-available");
+    expect(getText).toContain("tool-output-available");
+    expect(getText.indexOf("tool-input-available")).toBeLessThan(
+      getText.indexOf("tool-output-available"),
+    );
+    expect(vercel({ dataDir: mktemp("eve-kind-") }).kind).toBe("vercel");
+
+    const failingStream = {
+      async *[Symbol.asyncIterator]() {
+        yield* [];
+        throw new Error("FATAL: pg_internal secret password leak");
+      },
+    };
+    const errRes = toUIMessageStreamResponse(failingStream);
+    const errBody = await errRes.text();
+    expect(errBody).toContain("Stream failed.");
+    expect(errBody).not.toContain("pg_internal");
 
     await rt.close();
   });
