@@ -27,6 +27,7 @@ import {
 } from "#hosts/workflow/runtime/workflow-runtime.js";
 import {
   sessionTimeoutWorkflowReference,
+  toolStubPlaybackWorkflowReference,
   workflowEntryReference,
   workflowToolRunWorkflowReference,
 } from "#hosts/workflow/runtime/workflow-references.js";
@@ -105,6 +106,10 @@ describe("workflowEntryReference", () => {
       `workflow//${packageInfo.name}//workflowToolRunWorkflow`,
     );
     expect(workflowToolRunWorkflowReference.workflowId).not.toContain("@");
+    expect(toolStubPlaybackWorkflowReference.workflowId).toBe(
+      `workflow//${packageInfo.name}//toolStubPlaybackWorkflow`,
+    );
+    expect(toolStubPlaybackWorkflowReference.workflowId).not.toContain("@");
   });
 });
 

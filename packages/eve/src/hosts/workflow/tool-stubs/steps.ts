@@ -1,11 +1,32 @@
+import {
+  EntityConflictError,
+  HookConflictError,
+  HookNotFoundError,
+  RunExpiredError,
+  WorkflowRunNotFoundError,
+} from "#compiled/@workflow/errors/index.js";
 import { resumeSessionInbox } from "#hosts/workflow/session-inbox/resume.js";
-import { getWritable } from "#compiled/@workflow/core/index.js";
 import {
   readInProcessMatchedStubRules,
   readInProcessStubFailure,
 } from "#tool-stubs/in-process-state.js";
-import { getRun, resumeHook } from "#hosts/workflow/runtime/runtime.js";
-import type { StubRequest } from "#hosts/workflow/tool-stubs/playback.js";
+import {
+  cancelRun,
+  getHookByToken,
+  getRun,
+  getWorld,
+  resumeHook,
+} from "#hosts/workflow/runtime/runtime.js";
+import { toolStubPlaybackWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
+import {
+  hasRunEnded,
+  startWorkflowOnCurrentDeployment,
+} from "#hosts/workflow/runtime/workflow-runtime.js";
+import type {
+  StubRequest,
+  ToolStubPlaybackWorkflowInput,
+} from "#hosts/workflow/tool-stubs/workflow.js";
+import { walkCauseChain } from "#shared/errors.js";
 import {
   STUB_FAILURE_NAMESPACE,
   STUB_MATCHES_NAMESPACE,
@@ -15,38 +36,126 @@ import {
   type StubScope,
 } from "#tool-stubs/types.js";
 
+async function writeRunStream<T>(sessionId: string, namespace: string, value: T): Promise<void> {
+  const ops: Promise<unknown>[] = [];
+  const writer = getRun(sessionId).getWritable<T>({ namespace, ops }).getWriter();
+  try {
+    await writer.write(value);
+  } finally {
+    writer.releaseLock();
+    await Promise.all(ops);
+  }
+}
+
+export async function startStubPlaybackStep(
+  input: ToolStubPlaybackWorkflowInput,
+): Promise<{ readonly runId: string }> {
+  "use step";
+  const startOptions = {
+    hook: { token: input.token, metadata: { sessionId: input.sessionId } },
+  };
+  try {
+    const run = await startWorkflowOnCurrentDeployment(
+      toolStubPlaybackWorkflowReference,
+      [input],
+      startOptions,
+    );
+    return { runId: run.runId };
+  } catch (error) {
+    if (!isHookConflict(error)) throw error;
+    if (!(await releaseOrphanedStubPlayback(input.token, input.sessionId))) throw error;
+    const run = await startWorkflowOnCurrentDeployment(
+      toolStubPlaybackWorkflowReference,
+      [input],
+      startOptions,
+    );
+    return { runId: run.runId };
+  }
+}
+
+function isHookConflict(error: unknown): boolean {
+  for (const candidate of walkCauseChain(error)) {
+    if (HookConflictError.is(candidate)) return true;
+  }
+  return false;
+}
+
+async function releaseOrphanedStubPlayback(
+  token: string,
+  sessionId: string,
+): Promise<boolean> {
+  let existing;
+  try {
+    existing = await getHookByToken(token);
+  } catch (error) {
+    return isInactivePlaybackTarget(error);
+  }
+  let ownerSessionId: unknown;
+  try {
+    const metadata = await existing.metadata;
+    ownerSessionId =
+      typeof metadata === "object" && metadata !== null
+        ? (metadata as { readonly sessionId?: unknown }).sessionId
+        : undefined;
+  } catch {
+    return false;
+  }
+  if (typeof ownerSessionId !== "string" || ownerSessionId === sessionId) return false;
+  if (!(await hasRunEnded(ownerSessionId))) return false;
+  try {
+    await cancelRun(await getWorld(), existing.runId, {
+      cancelReason: "Owner tool stub session ended.",
+    });
+  } catch (error) {
+    if (!isInactivePlaybackTarget(error)) throw error;
+  }
+  return true;
+}
+
+export async function stopStubPlaybackStep(input: { readonly runId: string }): Promise<void> {
+  "use step";
+  try {
+    await cancelRun(await getWorld(), input.runId, {
+      cancelReason: "Tool stub session ended.",
+    });
+  } catch (error) {
+    if (!isInactivePlaybackTarget(error)) throw error;
+  }
+}
+
+function isInactivePlaybackTarget(error: unknown): boolean {
+  for (const candidate of walkCauseChain(error)) {
+    if (
+      HookNotFoundError.is(candidate) ||
+      WorkflowRunNotFoundError.is(candidate) ||
+      RunExpiredError.is(candidate) ||
+      EntityConflictError.is(candidate)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function publishStubResultStep(input: {
+  readonly sessionId: string;
   readonly callId: string;
   readonly result: StubResult;
   readonly matchedRuleId?: string;
 }): Promise<void> {
   "use step";
   if (input.matchedRuleId !== undefined) {
-    const writer = getWritable<string>({ namespace: STUB_MATCHES_NAMESPACE }).getWriter();
-    try {
-      await writer.write(input.matchedRuleId);
-    } finally {
-      writer.releaseLock();
-    }
+    await writeRunStream(input.sessionId, STUB_MATCHES_NAMESPACE, input.matchedRuleId);
   }
-  const writer = getWritable<StubResult>({
-    namespace: stubResponseNamespace(input.callId),
-  }).getWriter();
-  try {
-    await writer.write(input.result);
-  } finally {
-    writer.releaseLock();
-  }
+  await writeRunStream(input.sessionId, stubResponseNamespace(input.callId), input.result);
 }
 
-export async function publishStubFailureStep(error: string): Promise<void> {
+export async function publishStubFailureStep(input: {
+  readonly sessionId: string;
+  readonly error: string;
+}): Promise<void> {
   "use step";
-  const writer = getWritable<string>({ namespace: STUB_FAILURE_NAMESPACE }).getWriter();
-  try {
-    await writer.write(error);
-  } finally {
-    writer.releaseLock();
-  }
+  await writeRunStream(input.sessionId, STUB_FAILURE_NAMESPACE, input.error);
 }
 
 export async function callToolStubStep(scope: StubScope, call: StubCall): Promise<StubResult> {
