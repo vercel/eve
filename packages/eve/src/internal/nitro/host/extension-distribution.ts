@@ -46,7 +46,7 @@ export async function emitExtensionDistribution(input: {
   );
   await copyDistributionDataFiles({
     files: sourceFiles,
-    moduleLogicalPaths: new Set(moduleFiles.map((file) => file.logicalPath)),
+    moduleLogicalPaths: new Set(candidateModuleFiles.map((file) => file.logicalPath)),
     stagedDistRoot: input.stagedDistRoot,
   });
   const entries = await createDistributionEntries({ ...input, moduleFiles });
