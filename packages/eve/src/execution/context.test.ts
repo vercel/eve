@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { ChannelAdapter } from "#channel/adapter.js";
-import { ensureContext, getContext, setContext } from "#context/accessors.js";
 import { ContextContainer, loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import {
@@ -206,27 +205,27 @@ const TestCodecKey = new ContextKey<{ value: string }>("test.context.codec", {
 });
 
 describe("durable authored context", () => {
-  it("ensureContext initializes once and does not overwrite an existing value", async () => {
+  it("ensure initializes once and does not overwrite an existing value", async () => {
     const ctx = createSeedContext();
     const session = createStubSession();
     ctx.set(TestCounterKey, { count: 4 });
 
     await runStep(ctx, session, async () => {
-      const existing = ensureContext(TestCounterKey, () => ({ count: 0 }));
+      const existing = loadContext().ensure(TestCounterKey, () => ({ count: 0 }));
       expect(existing).toEqual({ count: 4 });
-      expect(getContext(TestCounterKey)).toEqual({ count: 4 });
+      expect(loadContext().get(TestCounterKey)).toEqual({ count: 4 });
       return { outcome: { kind: "idle" }, session };
     });
   });
 
-  it("setContext accepts an updater function", async () => {
+  it("set accepts an updater function", async () => {
     const ctx = createSeedContext();
     const session = createStubSession();
     ctx.set(TestCounterKey, { count: 7 });
 
     await runStep(ctx, session, async () => {
-      setContext(TestCounterKey, (current) => ({ count: (current?.count ?? 0) + 1 }));
-      expect(getContext(TestCounterKey)).toEqual({ count: 8 });
+      loadContext().set(TestCounterKey, (current) => ({ count: (current?.count ?? 0) + 1 }));
+      expect(loadContext().get(TestCounterKey)).toEqual({ count: 8 });
       return { outcome: { kind: "idle" }, session };
     });
 
@@ -238,7 +237,7 @@ describe("durable authored context", () => {
     const session = createStubSession();
 
     await runStep(ctx, session, async () => {
-      setContext(TestCodecKey, { value: "world" });
+      loadContext().set(TestCodecKey, { value: "world" });
       return { outcome: { kind: "idle" }, session };
     });
 

@@ -394,7 +394,11 @@ async function executeHarnessCalls(
     {
       abortSignal: options.abortSignal,
       approvalMemory: humanInputContext(store).approvalMemory,
+      beforeToolStart: async () => {
+        await runtime.config.checkpoint?.(store.session());
+      },
       continuations: runtime.config.continuations,
+      ctx: runtime.ctx,
       event,
       messages: store.session().history,
       mode: "evaluate",

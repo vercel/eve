@@ -7,6 +7,8 @@ import type {
   TypedToolResult,
 } from "ai";
 
+import { hasNativeAsyncContext } from "#context/container.js";
+
 import {
   createInvalidToolCallInputError,
   createRejectedToolCallError,
@@ -57,7 +59,10 @@ interface PendingEmission {
   deltaChars: number;
   deltaParts?: string[];
   event: SessionEvent;
+  messages?: readonly ModelMessage[];
   publication?: SessionPublication;
+  reject?: (error: unknown) => void;
+  resolve?: () => void;
   sourceEvents: number;
 }
 
@@ -73,9 +78,32 @@ interface StreamActionEmissionOptions {
   readonly sessionCall: (callId: string) => CallRow | undefined;
   readonly tools: HarnessToolLookup;
   readonly interruptSignal?: AbortSignal;
+  readonly onToolCall?: (toolCall: TypedToolCall<ToolSet>, publish: HarnessEmitFn) => void;
 }
 
 function createCoalescingEmitter(emitFn: HarnessEmitFn) {
+  if (!hasNativeAsyncContext) {
+    let failed = false;
+    let failure: unknown;
+    const emit = async (publication: SessionPublication, messages?: readonly ModelMessage[]) => {
+      if (failed) throw failure;
+      try {
+        await emitFn(publication, messages);
+      } catch (error) {
+        failed = true;
+        failure = error;
+        throw error;
+      }
+    };
+    return {
+      emit,
+      emitAndAwait: emit,
+      failureSignal: undefined,
+      async drain() {
+        if (failed) throw failure;
+      },
+    };
+  }
   const pending: PendingEmission[] = [];
   const capacityWaiters = new Set<() => void>();
   const idleWaiters = new Set<() => void>();
@@ -110,13 +138,17 @@ function createCoalescingEmitter(emitFn: HarnessEmitFn) {
                   ...next.event,
                   data: { ...next.event.data, delta: next.deltaParts.join("") },
                 }) as Progress),
+          next.messages,
         );
+        next.resolve?.();
       } catch (error) {
         if (!failed) {
           failure = error;
           failed = true;
           failureController.abort(error);
         }
+        next.reject?.(error);
+        for (const dropped of pending) dropped.reject?.(error);
         pending.length = 0;
         pendingChars = 0;
         pendingCount = 0;
@@ -166,8 +198,33 @@ function createCoalescingEmitter(emitFn: HarnessEmitFn) {
     if (failed) throw failure;
   };
 
+  const emitAndAwait = async (
+    publication: SessionPublication,
+    messages?: readonly ModelMessage[],
+  ) => {
+    if (failed) throw failure;
+    const events = eventsOf(publication);
+    const event = events[0];
+    if (event === undefined) return;
+    const settled = new Promise<void>((resolve, reject) => {
+      pending.push({
+        deltaChars: 0,
+        event,
+        ...(messages !== undefined && { messages }),
+        publication,
+        reject,
+        resolve,
+        sourceEvents: events.length,
+      });
+    });
+    pendingCount += events.length;
+    void pump();
+    await settled;
+  };
+
   return {
     emit,
+    emitAndAwait,
     failureSignal: failureController.signal,
     async drain() {
       void pump();
@@ -185,6 +242,12 @@ export async function emitStreamContent(
   options?: StreamActionEmissionOptions,
 ): Promise<EmittedStreamContent> {
   const emitter = createCoalescingEmitter(emitFn);
+  let drain: Promise<void> | undefined;
+  const coordinatedPublish: HarnessEmitFn = async (publication, messages) => {
+    if (drain === undefined) return await emitter.emitAndAwait(publication, messages);
+    await drain;
+    return await emitFn(publication, messages);
+  };
   const runId = state.runId ?? `${state.turnId}.run`;
   const scope = { runId, turnId: state.turnId };
   const pendingProvider = new Map<string, RuntimeActionRequestProjection>();
@@ -218,8 +281,12 @@ export async function emitStreamContent(
     await emitPendingProviders();
   };
 
-  const observeProvider = (action: RuntimeActionRequestProjection) => {
+  const observeProvider = async (action: RuntimeActionRequestProjection) => {
     pendingProvider.set(action.action.callId, action);
+    if (!hasNativeAsyncContext) {
+      await emitPendingProviders();
+      return;
+    }
     if (providerTimer !== undefined) return;
     providerTimer = setTimeout(() => {
       providerTimer = undefined;
@@ -316,7 +383,7 @@ export async function emitStreamContent(
     if (resolved.toolError !== undefined) return emitInvalidCall(resolved.toolError);
     await flushPart("text");
     actionInputs.set(resolved.request.action.callId, resolved.request.action.input);
-    observeProvider(resolved.request);
+    await observeProvider(resolved.request);
   };
 
   const settleProviderCall = async (
@@ -360,6 +427,7 @@ export async function emitStreamContent(
           owner: { runId },
         }),
       );
+      options.onToolCall?.(toolCall, coordinatedPublish);
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
       await emitInvalidCall(createInvalidToolCallInputError(toolCall, error));
@@ -368,7 +436,11 @@ export async function emitStreamContent(
 
   try {
     try {
-      for await (const part of interruptStreamOnFailure(fullStream, emitter.failureSignal)) {
+      const stream =
+        emitter.failureSignal !== undefined
+          ? interruptStreamOnFailure(fullStream, emitter.failureSignal)
+          : fullStream;
+      for await (const part of stream) {
         if (streamError !== undefined) continue;
         switch (part.type) {
           case "reasoning-delta":
@@ -502,7 +574,9 @@ export async function emitStreamContent(
       pendingProvider.clear();
       await providerFlush;
     } finally {
-      await emitter.drain();
+      drain = emitter.drain();
+      drain.catch(() => {});
+      await drain;
     }
   }
 }

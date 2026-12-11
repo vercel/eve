@@ -1,5 +1,6 @@
 import { type LanguageModel, type ModelMessage, streamText, type ToolSet } from "ai";
 
+import { withoutActiveContextScope } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { runCallStage, sessionHarness } from "#definitions/harness/stack.js";
 import {
@@ -7,6 +8,7 @@ import {
   resolveModelProfile,
 } from "#execution/model-port/model-profile.js";
 import { resolveCallProviderOptions } from "#execution/model-port/provider-safety.js";
+import { suspendAcrossStreamReads } from "#execution/model-port/stream/interruptible-stream.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
@@ -110,6 +112,7 @@ export async function createDirectModelCaller(
     const mergedOpts = resolveCallProviderOptions({
       agentTag,
       auth: runtime.ctx.get(AuthKey) ?? null,
+      ctx: runtime.ctx,
       overrides: providerOptions,
       profile,
       promptCache: promptCache === "turn" ? undefined : "none",
@@ -144,6 +147,7 @@ export async function createDirectModelCaller(
             override,
             override.messages ?? rest.messages,
             profile,
+            runtime.ctx,
           );
           const system = compactionInstructions(rest.system, extraSystemNote);
           const maxOutputTokens = (lastMaxOutputTokens = resolveMaxOutputTokens(
@@ -186,16 +190,19 @@ export async function createDirectModelCaller(
                     ),
                   ),
           });
-          for await (const part of stream.fullStream) {
+          for await (const part of suspendAcrossStreamReads(stream.fullStream)) {
             if (part.type === "error") throw normalizeModelStreamError(part.error);
           }
-          const [text, finishReason, usage, providerMetadata, response] = await Promise.all([
-            stream.text,
-            stream.finishReason,
-            stream.usage,
-            stream.providerMetadata,
-            stream.response,
-          ]);
+          const [text, finishReason, usage, providerMetadata, response] =
+            await withoutActiveContextScope(() =>
+              Promise.all([
+                stream.text,
+                stream.finishReason,
+                stream.usage,
+                stream.providerMetadata,
+                stream.response,
+              ]),
+            );
           return {
             finishReason,
             messages: response.messages,

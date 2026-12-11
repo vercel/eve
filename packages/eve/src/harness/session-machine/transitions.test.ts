@@ -213,6 +213,7 @@ describe("requireSignIn", () => {
         ],
       },
       0,
+      undefined,
     );
     expect(result.admit).toEqual(["requester"]);
     expect(result.refused).toEqual([

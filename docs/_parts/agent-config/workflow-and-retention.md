@@ -125,6 +125,25 @@ Confirm support with your World provider. See
 
 > ⚠️ **At `0`, ended session transcripts become unreadable.** Deletion races reads of finished runs, including a [stranded session](/docs/concepts/execution-model-and-durability#what-a-replacement-session-receives) that eve ends before starting its replacement. Depending on the World, reading deleted session history returns an empty stream or fails with `410` (`code: "session_expired"` over HTTP). Persist anything you need to keep from inside a tool, or set `retention: "default"` before those sessions start to keep transcripts readable independently of tracing.
 
+## Eager tool execution
+
+By default, eve waits for the model stream to finish before starting inline tool calls. Set `experimental.eagerToolExecution: true` to start auto-approved inline tool calls as each `tool-call` part arrives in the stream, overlapping earlier calls with remaining model output:
+
+```ts title="agent/agent.ts"
+import { defineAgent } from "eve";
+
+export default defineAgent({
+  model: "anthropic/claude-opus-5.5",
+  experimental: {
+    eagerToolExecution: true,
+  },
+});
+```
+
+Tools that require human approval, are denied by policy, declare `endsTurn`, or run as workflow tools continue waiting for stream completion. Inline tools that can promote to background tasks (such as `bash`) also run eagerly; if one promotes, it hands off after stream completion or is cancelled if the stream fails or ends early. This option is experimental and may change or disappear in any release.
+
+Because eager calls start before the provider sends a finish reason, auto-approved inline tools emitted before a response ends early (`length`, `content-filter`, or a mid-stream error) may already have run. On a mid-stream failure before any eager call starts, eve retries normally. Once an eager call has started, eve settles in-flight calls (cancelling any tasks they promoted), appends an interrupted-attempt note listing the executed call names, truncated inputs, and completion status (without raw tool outputs) to session history so retries and follow-up turns do not repeat completed side effects, and only suppresses automatic retries if settlement itself fails or an eager call triggered an authorization pause.
+
 ## Other defineAgent fields
 
 All other `defineAgent` fields are optional. For the exported types, see the [TypeScript API Reference](/docs/reference/typescript-api).
@@ -134,7 +153,7 @@ All other `defineAgent` fields are optional. For the exported types, see the [Ty
 | `reasoning`    | `AgentReasoningDefinition`            | provider default | Provider-agnostic reasoning effort forwarded to the agent's turn model calls.                                                                                                                                                                                                                                       |
 | `modelOptions` | `AgentModelOptionsDefinition`         | none             | Provider option overrides forwarded to the model call, [`promptCache`](#prompt-caching) settings, and the [`gatewayAgentTag`](#attribute-ai-gateway-spend-per-agent) opt-in.                                                                                                                                        |
 | `limits`       | `AgentLimitsDefinition`               | field-specific   | eve's [runtime limits](#runtime-limits).                                                                                                                                                                                                                                                                            |
-| `experimental` | `AgentExperimentalDefinition`         | unset            | Unstable opt-ins: [`compaction`](/docs/experimental/compaction), [`workflow.world`](#workflow-world), [`workflow.modelCallsPerStep`](#workflow-checkpoint-batching), and [`workflow.retention`](#run-data-retention).                                                                                               |
+| `experimental` | `AgentExperimentalDefinition`         | unset            | Unstable opt-ins: [`compaction`](/docs/experimental/compaction), [`eagerToolExecution`](#eager-tool-execution), [`workflow.world`](#workflow-world), [`workflow.modelCallsPerStep`](#workflow-checkpoint-batching), and [`workflow.retention`](#run-data-retention).                                                |
 | `build`        | `{ externalDependencies?: string[] }` | none             | Hosted-build packaging controls. `externalDependencies` keeps listed packages unbundled and includes them in the hosted output.                                                                                                                                                                                     |
 | `tool`         | `boolean \| "deferred"`               | `true`           | Exposes this agent to its parent model as a tool. `"deferred"` hides it from the tool list until the model finds it with `eve__search` and calls it with `eve__tool`. On the root agent, controls the built-in `agent` tool. With `false`, authored workflow tools can still call a subagent through `ctx.agent()`. |
 

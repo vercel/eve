@@ -709,6 +709,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "fireflies",
+    name: "Fireflies",
+    kind: "connection",
+    tagline:
+      "Search meetings and read transcripts, summaries, and action items through Fireflies' MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Fireflies: search meetings and read transcripts, summaries, action items, soundbites, and meeting analytics.",
+      mcp: { url: "https://api.fireflies.ai/mcp" },
+    },
+  },
+  {
     slug: "hugging-face",
     name: "Hugging Face",
     kind: "connection",

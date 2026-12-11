@@ -3,6 +3,7 @@ import type { ModelMessage, TelemetryOptions } from "ai";
 
 import type { SessionAuthContext } from "#shared/session-types.js";
 
+import type { AlsContext } from "#context/container.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import {
   executeCalls,
@@ -87,7 +88,9 @@ export function signInReports(input: {
 export async function runApprovedCalls(input: {
   readonly allowTaskPromotion?: boolean;
   readonly approvals: readonly ApprovedCall[];
+  readonly beforeToolStart?: () => Promise<void>;
   readonly continuations?: readonly ContinuationDriver[];
+  readonly ctx: AlsContext;
   readonly event?: StepCoordinates;
   readonly excludedTools?: readonly string[];
   readonly tools: HarnessToolLookup;
@@ -122,7 +125,9 @@ export async function runApprovedCalls(input: {
       abortSignal: input.abortSignal,
       allowTaskPromotion: input.allowTaskPromotion === true,
       approvalMemory: input.approvalMemory,
+      ...(input.beforeToolStart !== undefined && { beforeToolStart: input.beforeToolStart }),
       ...(input.continuations !== undefined && { continuations: input.continuations }),
+      ctx: input.ctx,
       ...(input.event !== undefined && { event: input.event }),
       ...(input.excludedTools !== undefined && { excludedTools: input.excludedTools }),
       messages: input.messages,

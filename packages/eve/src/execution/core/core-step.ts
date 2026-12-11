@@ -1,6 +1,7 @@
 import {
   ContextContainer,
   contextStorage,
+  isActiveContext,
   runWithIsolatedAsyncContext,
 } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
@@ -168,7 +169,6 @@ async function settleInterruptedCalls(
 export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult> {
   const hostPorts = input.hostPorts ?? EMPTY_HOST_PORTS;
   const stepLifecycle = hostPorts.stepLifecycle;
-  let inExecute = false;
   const execute = async (): Promise<CoreStepResult> => {
     const ctx = await hydrateCoreContext(input.serializedContext);
     ctx.set(SessionIdKey, input.session.sessionId);
@@ -230,7 +230,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
     };
     const snapshot = (session: HarnessSession): CoreSnapshot => ({
       react: (facts) =>
-        reactTo(ctx, input.agent, facts, session.history, !inExecute, input.priority),
+        reactTo(ctx, input.agent, facts, session.history, !isActiveContext(ctx), input.priority),
       serializedContext: serializeCoreContext(ctx),
       session: dropClosedRecords(saveSessionProjection(session, ctx), currentProjection(ctx)),
     });
@@ -247,6 +247,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       capabilities: input.capabilities,
       checkpoint: runCheckpoint,
       continuations: input.continuations,
+      ctx,
+      eagerToolExecution: input.agent.settings.eagerToolExecution === true,
       externalUsage: input.externalUsage,
       handleEvent: publish,
       hostPorts,
@@ -623,7 +625,6 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           await endNow(slice.session, { hook: endRequest.hook }, slice.stepsRun);
         }
       };
-
       let idleWakeAt: number | undefined;
       try {
         await runBody();
@@ -657,17 +658,10 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       stepsRun: slice.stepsRun,
     };
   };
-  return runWithIsolatedAsyncContext(
-    async () => {
-      inExecute = true;
-      try {
-        return await withCoreHost(hostPorts, execute);
-      } finally {
-        inExecute = false;
-      }
-    },
-    { priority: input.priority, signal: input.abortSignal },
-  );
+  return runWithIsolatedAsyncContext(() => withCoreHost(hostPorts, execute), {
+    priority: input.priority,
+    signal: input.abortSignal,
+  });
 }
 
 async function reactTo(

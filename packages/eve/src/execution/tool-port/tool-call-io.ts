@@ -1,6 +1,7 @@
 import { asSchema, TypeValidationError } from "ai";
 
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { ContextAccessor } from "#context/key.js";
 import {
   authorizationPendingModelText,
   isAuthorizationPendingModelOutput,
@@ -72,6 +73,7 @@ function isIssue(value: unknown): value is StandardSchemaV1.Issue {
 }
 
 export async function toolCallModelOutput(
+  ctx: Pick<ContextAccessor, "get" | "set">,
   definition: Pick<HarnessToolDefinition, "name" | "toModelOutput">,
   output: unknown,
   toolCallId: string,
@@ -84,7 +86,7 @@ export async function toolCallModelOutput(
     return normalizeToolModelOutput({
       output: await definition.toModelOutput(
         output,
-        toolModelOutputContext(definition.name, toolCallId, contextOptions),
+        toolModelOutputContext(ctx, definition.name, toolCallId, contextOptions),
       ),
       toolCallId,
       toolName: definition.name,

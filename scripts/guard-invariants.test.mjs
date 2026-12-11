@@ -31,6 +31,7 @@ import {
   checkRule73,
   checkRule90,
   checkRule91,
+  checkRule94,
   checkWorkflowBoundary,
   WORKFLOW_ENTRY_CALLERS,
 } from "./guard-syntax-rules.mjs";
@@ -889,4 +890,40 @@ test("rule 93 validates public exports, build excludes, and CI extension cache p
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("rule 94 counts ambient ALS calls and ignores comments, strings, tests, and allowlisted boundary files", () => {
+  const state = { ambientContextByFile: new Map() };
+  checkRule94(
+    makeFile(
+      "packages/eve/src/execution/sample.ts",
+      `// loadContext() contextStorage.getStore()
+       const s = "withContextScopeValue(k, v, fn) contextScopeValue(k)";
+       const a = loadContext();
+       const b = contextStorage.getStore();
+       const c = withContextScopeValue(k, v, () => contextScopeValue(k));
+       other.getStore();`,
+    ),
+    state,
+  );
+  assert.equal(state.ambientContextByFile.get("packages/eve/src/execution/sample.ts"), 4);
+
+  checkRule94(
+    makeFile(
+      "packages/eve/src/execution/sample.test.ts",
+      `loadContext(); contextStorage.getStore();`,
+    ),
+    state,
+  );
+  checkRule94(
+    makeFile("packages/eve/src/context/container.ts", `loadContext(); contextStorage.getStore();`),
+    state,
+  );
+  checkRule94(makeFile("packages/eve/src/definitions/authoring/state.ts", `loadContext();`), state);
+  checkRule94(
+    makeFile("packages/eve/src/context/workflow-step.ts", `contextScopeValue(k);`),
+    state,
+  );
+  checkRule94(makeFile("packages/eve/src/testing/helper.ts", `contextStorage.getStore();`), state);
+  assert.equal(state.ambientContextByFile.size, 1);
 });

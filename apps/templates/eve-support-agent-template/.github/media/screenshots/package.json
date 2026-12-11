@@ -1,0 +1,13 @@
+{
+  "name": "eve-support-agent-template-screenshots",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "screenshots": "node screenshots.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2",
+    "sharp": "0.35.6",
+    "tsx": "4.23.15"
+  }
+}

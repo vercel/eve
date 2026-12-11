@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ContextContainer } from "#context/container.js";
 import { createPresentedRuntimeActionRequestFromToolCall } from "#execution/tool-port/action-presentation.js";
 import {
   assertUniqueCoordinationCallIds,
@@ -345,6 +346,7 @@ describe("runtime results", () => {
         },
       ],
       tools,
+      new ContextContainer(),
     );
 
     expect(JSON.stringify(settled?.part.output)).toContain("deployed to https://api.example");

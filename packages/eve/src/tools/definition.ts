@@ -11,6 +11,7 @@ import type { Approval } from "#approval/definition.js";
 import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 import type { SessionAuthContext } from "#channel/types.js";
+import type { AlsContext } from "#context/container.js";
 import type { SessionContext } from "#context/session-context.js";
 import { stampDefinitionKey } from "#internal/authored-definition/source-identity.js";
 import type { JsonObject } from "#shared/json.js";
@@ -34,7 +35,9 @@ export type {
 } from "#tools/model-output.js";
 
 export type ToolExecuteOptions = Omit<ToolExecutionOptions<unknown>, "context"> & {
+  readonly allowTaskPromotion?: boolean;
   readonly approval?: { readonly responder: SessionAuthContext };
+  readonly ctx?: AlsContext;
 };
 
 export type ToolExecuteFn<TInput = unknown, TOutput = unknown> = (
