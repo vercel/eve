@@ -206,7 +206,7 @@
       "steps": [
         {
           "title": "Set up the template",
-          "markdown": "Copy the template and start it locally:\n\n```bash\nnpx degit {template} support-agent\ncd support-agent\npnpm install\npnpm dev\n```\n\nOpen `/dashboard` next to the `eve dev` terminal to see the demo orders and the escalation queue."
+          "markdown": "Copy the template and start it locally:\n\n```bash\ngit clone --depth 1 https://github.com/vercel/eve.git\ncd eve/{template}\npnpm install\npnpm dev\n```\n\nOpen `/dashboard` next to the `eve dev` terminal to see the demo orders and the escalation queue."
         },
         {
           "title": "Add the {channel} channel",

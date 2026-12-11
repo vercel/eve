@@ -171,7 +171,7 @@ export interface BuildTemplate {
   /** Repository-relative template directory, such as `apps/templates/x`. */
   path: string;
   sourceUrl: string;
-  degitSource: string;
+  cloneUrl: string;
 }
 
 export interface BuildPage {
@@ -275,7 +275,7 @@ const templateOf = ({ name, path }: UseCaseData["template"]): BuildTemplate => (
   name,
   path,
   sourceUrl: `https://github.com/${repository}/tree/main/${path}`,
-  degitSource: `${repository}/${path}`,
+  cloneUrl: `https://github.com/${repository}.git`,
 });
 
 export const buildPages: BuildPage[] = useCasesSchema
@@ -325,7 +325,7 @@ export const buildPages: BuildPage[] = useCasesSchema
       });
       const [primary] = channels as [BuildChannel, ...BuildChannel[]];
       const fill = (text: string, label = target.label) =>
-        text.replaceAll("{channel}", label).replaceAll("{template}", template.degitSource);
+        text.replaceAll("{channel}", label).replaceAll("{template}", template.path);
       const conversation = (id: string): ChatConversation => {
         const found = useCase.conversations[id];
         if (!found)
@@ -408,8 +408,8 @@ export const buildPages: BuildPage[] = useCasesSchema
         },
         channels,
         quickstart: [
-          `npx degit ${template.degitSource} ${useCase.slug}`,
-          `cd ${useCase.slug} && pnpm install`,
+          `git clone --depth 1 ${template.cloneUrl}`,
+          `cd eve/${template.path} && pnpm install`,
           ...(hasChannelVariant
             ? []
             : channels.map((channel) => `pnpm dlx eve add ${channel.registryItem}`)),
