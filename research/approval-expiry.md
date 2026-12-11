@@ -86,8 +86,8 @@ interaction row.startedAt ──────────────────
   and wake the session when it is due. The Workflow and local hosts hold paused turns in
   `SessionExecution.resume()`, which now races the inbox against `host.until(wakeAt)` (a durable
   Workflow `sleep` in production) and runs one more step when it fires.
-- **Settlement reuses existing shapes.** The `expired` interaction outcome already exists in the
-  protocol. Denial reuses the same `call.settled` and tool-result shape as a person's denial.
+- **Settlement reuses existing facts.** The `expired` interaction outcome already exists in the
+  protocol. The rejected `call.settled` fact and the model-facing tool result carry the same structured denial payload.
 
 ## Invariants
 

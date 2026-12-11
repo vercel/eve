@@ -24,10 +24,9 @@ import type { ResponderCheck } from "./responders.js";
 
 import {
   APPROVAL_EXPIRED_MESSAGE,
-  type ApprovalTerminalStatus,
+  approvalDenial,
   failedCall,
   resolveApprovalOutcome,
-  TOOL_EXECUTION_DENIED_MESSAGE,
   unavailableToolMessage,
 } from "#harness/approval-outcome.js";
 
@@ -267,7 +266,7 @@ export function settleApprovals(
       if (status === "ignored") decide(request, "withdrawn", SUPERSEDED_BY_MESSAGE);
       else decide(request, status === "invalid" ? "invalid" : "declined");
       next = setWorkPhase(next, callId, () => settledPhase({ reason, type: "execution-denied" }));
-      events.push(deniedCall(request, status, reason));
+      events.push(deniedCall(request, approvalDenial(request.interactionId, status, reason)));
     }
     return next;
   });
@@ -279,28 +278,12 @@ export function settleApprovals(
   });
 }
 
-function deniedCall(
-  request: ApprovalAsk,
-  status: ApprovalTerminalStatus,
-  reason: string | undefined,
-): SessionEvent {
+function deniedCall(request: ApprovalAsk, output: ReturnType<typeof approvalDenial>): SessionEvent {
   const { callId, toolName } = request.call;
-  const settled = callSettledFrom(
-    {
-      callId,
-      isError: true,
-      kind: "tool-result",
-      output: {
-        approval: { interactionId: request.interactionId, status },
-        code: "TOOL_EXECUTION_DENIED",
-        message: reason ?? TOOL_EXECUTION_DENIED_MESSAGE,
-        tool: { result: "not_run" },
-      },
-      toolName,
-    },
-    { rejected: true },
+  return callSettledFrom(
+    { callId, isError: true, kind: "tool-result", output, toolName },
+    { cause: { interactionId: request.interactionId }, rejected: true },
   );
-  return { ...settled, data: { ...settled.data, cause: { interactionId: request.interactionId } } };
 }
 
 interface ApprovalClosing {
@@ -343,16 +326,16 @@ export function expireApprovals(view: SessionView, now: number): Transition {
     ),
   );
   const reason = APPROVAL_EXPIRED_MESSAGE;
-  return closeApprovals(view, (request) =>
-    expired.has(request.interactionId)
-      ? {
-          outcome: "expired",
-          reason,
-          result: { reason, type: "execution-denied" },
-          settled: deniedCall(request, "expired", reason),
-        }
-      : undefined,
-  );
+  return closeApprovals(view, (request) => {
+    if (!expired.has(request.interactionId)) return undefined;
+    const output = approvalDenial(request.interactionId, "expired", reason);
+    return {
+      outcome: "expired",
+      reason,
+      result: { type: "error-json", value: output },
+      settled: deniedCall(request, output),
+    };
+  });
 }
 
 export function withdrawUnavailable(

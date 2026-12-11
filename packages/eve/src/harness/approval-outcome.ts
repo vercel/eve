@@ -10,6 +10,19 @@ const TOOL_EXECUTION_INVALID_APPROVAL_MESSAGE = "Invalid approval response.";
 
 export type ApprovalTerminalStatus = "approved" | "denied" | "expired" | "ignored" | "invalid";
 
+export function approvalDenial(
+  interactionId: string,
+  status: ApprovalTerminalStatus,
+  message = TOOL_EXECUTION_DENIED_MESSAGE,
+) {
+  return {
+    approval: { interactionId, status },
+    code: "TOOL_EXECUTION_DENIED",
+    message,
+    tool: { result: "not_run" },
+  };
+}
+
 export function resolveApprovalOutcome(response: ResponseValue | undefined): {
   readonly approved: boolean;
   readonly reason: string | undefined;

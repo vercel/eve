@@ -1851,7 +1851,25 @@ describe("createCoreSession unified session surface", () => {
         outcome: "expired",
         status: "settled",
       });
-      expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain("approval request expired");
+      expect(scripted.calls[1]?.prompt).toContainEqual(
+        expect.objectContaining({
+          role: "tool",
+          content: expect.arrayContaining([
+            expect.objectContaining({
+              toolCallId: "refund-1",
+              output: {
+                type: "error-json",
+                value: {
+                  approval: { interactionId: open!.interactionId, status: "expired" },
+                  code: "TOOL_EXECUTION_DENIED",
+                  message: "The approval request expired, so the call didn't run.",
+                  tool: { result: "not_run" },
+                },
+              },
+            }),
+          ]),
+        }),
+      );
       session.close();
     } finally {
       vi.useRealTimers();
