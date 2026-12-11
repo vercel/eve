@@ -5,7 +5,7 @@ import { aiSdkContentSerializer } from "./adapters/serialization.js";
 import { createScopes, type LiveOperation } from "./core/scopes.js";
 import { currentAgentHandoff } from "./core/delegation.js";
 import { intersectCapture } from "./core/activation.js";
-import { traceSnapshot } from "./core/snapshot.js";
+import { asTraceSnapshot } from "./core/snapshot.js";
 import {
   operationHandle,
   wrappedOperation,
@@ -182,18 +182,22 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
 
   function persistence(key: string, entry: () => LiveTurn | undefined) {
     let queue = Promise.resolve();
+    let pendingFlush: Promise<void> | undefined;
     return () => {
       const turn = entry();
       if (checkpointer === undefined || turn === undefined || turn.retired) return queue;
+      if (pendingFlush !== undefined) return pendingFlush;
       turn.writes++;
-      queue = queue.then(async () => {
+      const flush = queue.then(async () => {
+        pendingFlush = undefined;
         try {
+          if (turn.retired) return;
           if (turn.root.settled) {
             live.delete(key);
             await checkpointer.delete(key);
           } else {
             const revision = randomUUID();
-            await checkpointer.set(key, traceSnapshot({ ...turn.root.record(), revision }));
+            await checkpointer.set(key, asTraceSnapshot({ ...turn.root.record(), revision }));
             turn.revision = revision;
             if (turn.revisions.size < REVISIONS_PER_TURN) turn.revisions.add(revision);
           }
@@ -203,7 +207,9 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
           turn.writes--;
         }
       });
-      return queue;
+      pendingFlush = flush;
+      queue = flush;
+      return flush;
     };
   }
 
@@ -400,7 +406,7 @@ export function createAgentRun(input: AgentRunOptions): AgentRun {
         options: { modelId: data.modelId, provider: data.provider, purpose: data.purpose },
       },
     });
-    return operationHandle(live, live.record().data, input.onError);
+    return operationHandle(live, live.data, input.onError);
   }
 
   const run: AgentRun = {

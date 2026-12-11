@@ -643,4 +643,66 @@ describe("turn content", () => {
     expect(invocation.attributes["agent.trace.content.output"]).toBe(true);
     expect(invocation.attributes["gen_ai.input.messages"]).toContain("Alice's long email thread.");
   });
+
+  it("coalesces concurrent tool checkpoints while persisting trailing updates", async () => {
+    const entries = new Map<string, string>();
+    let setCalls = 0;
+    let releaseBlockedSet: (() => void) | undefined;
+    let signalSetBlocked: (() => void) | undefined;
+    let setBlocked: Promise<void> | undefined;
+    let blockNextSet = false;
+    const checkpointer: TraceCheckpointer = {
+      get: (key) => {
+        const value = entries.get(key);
+        return value === undefined ? undefined : JSON.parse(value);
+      },
+      set: async (key, value) => {
+        setCalls += 1;
+        if (blockNextSet) {
+          blockNextSet = false;
+          signalSetBlocked?.();
+          await new Promise<void>((resolve) => {
+            releaseBlockedSet = resolve;
+          });
+        }
+        entries.set(key, JSON.stringify(value));
+      },
+      delete: (key) => void entries.delete(key),
+    };
+    const exporter = new InMemorySpanExporter();
+    const first = worker(checkpointer, exporter);
+    const turn = await first.turn({ agentName: "support", identity, sequence: 0 });
+    const attempt = await turn.attempt({ stepIndex: 0, attempt: 0 });
+    const callsBeforeTools = setCalls;
+
+    const tools = await Promise.all(
+      Array.from({ length: 10 }, (_, index) =>
+        attempt.tool({ callId: `call-${index}`, name: "lookup" }),
+      ),
+    );
+    expect(setCalls - callsBeforeTools).toBeLessThan(10);
+
+    blockNextSet = true;
+    setBlocked = new Promise<void>((resolve) => {
+      signalSetBlocked = resolve;
+    });
+    const firstCompletion = tools[0]!.complete({ outcome: "completed", output: "zero" });
+    await setBlocked;
+    const secondCompletion = tools[1]!.complete({ outcome: "completed", output: "one" });
+    releaseBlockedSet!();
+    await Promise.all([firstCompletion, secondCompletion]);
+
+    const second = worker(checkpointer, exporter);
+    const resumed = (await second.resume({ identity }))!;
+    expect(resumed.findTool("call-0")).toBeUndefined();
+    expect(resumed.findTool("call-1")).toBeUndefined();
+    for (let index = 2; index < 10; index += 1) {
+      const tool = resumed.findTool(`call-${index}`);
+      expect(tool).toBeDefined();
+      await tool!.complete({ outcome: "completed", output: `out-${index}` });
+    }
+    await resumed.findAttempt({ stepIndex: 0, attempt: 0 })!.complete();
+    await resumed.complete();
+    expect(entries.size).toBe(0);
+  });
 });
