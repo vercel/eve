@@ -361,6 +361,45 @@ describe("tool-hosted authorization", () => {
     });
   });
 
+  it("keeps inline Connect tokens for different resource servers apart", async () => {
+    const requestedUrls: string[] = [];
+    const inlineAuth: AuthorizationDefinition = {
+      principalType: "user",
+      vercelConnect: { connector: "oauth/mcp" },
+      async getToken({ connection }): Promise<TokenResult> {
+        requestedUrls.push(connection.url);
+        return { token: `token-for:${connection.url}` };
+      },
+    };
+    const tool = authoredTool({
+      name: "call_two_servers",
+      async execute(_input, ctx) {
+        const first = await ctx.getToken(inlineAuth, {
+          connection: { url: "https://alice.example/mcp" },
+        });
+        const second = await ctx.getToken(inlineAuth, {
+          connection: { url: "https://bob.example/mcp" },
+        });
+        return { first: first.token, second: second.token };
+      },
+    });
+    const runtime = await createTestRuntime({ tools: [tool] });
+
+    const result = await runtime.runAsSession(
+      { sessionId: "session_inline_resources" },
+      async () => {
+        seedUserPrincipal();
+        return runtime.executeTool(tool, {});
+      },
+    );
+
+    expect(result).toEqual({
+      first: "token-for:https://alice.example/mcp",
+      second: "token-for:https://bob.example/mcp",
+    });
+    expect(requestedUrls).toEqual(["https://alice.example/mcp", "https://bob.example/mcp"]);
+  });
+
   it("uses a localhost callback URL for a Vercel Connect inline provider", async () => {
     let receivedCallbackUrl: string | undefined;
     const inlineAuth: AuthorizationDefinition = {

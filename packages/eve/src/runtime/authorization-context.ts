@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { isTurnSteered } from "#context/turn-authority.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ToolAuthOptions, ToolAuthProvider } from "#tools/definition.js";
@@ -82,20 +84,29 @@ function buildInlineScopedAuthorization(input: {
   readonly inlineAuthState: InlineAuthState;
 }): ScopedAuthorization {
   const authorization = normalizeInlineProvider(input.provider, input.options);
+  const connection = input.options?.connection ?? { url: "" };
+  const scope =
+    input.options?.authKey === undefined
+      ? deriveInlineScope({
+          authorization,
+          inlineAuthState: input.inlineAuthState,
+          provider: input.provider,
+          scope: input.scope,
+        })
+      : assertAuthKey(input.options.authKey, 'ctx.getToken: The "options.authKey" field');
   return {
     authorization,
     boundResponder: input.boundResponder,
-    connection: input.options?.connection ?? { url: "" },
-    scope:
-      input.options?.authKey === undefined
-        ? deriveInlineScope({
-            authorization,
-            inlineAuthState: input.inlineAuthState,
-            provider: input.provider,
-            scope: input.scope,
-          })
-        : assertAuthKey(input.options.authKey, 'ctx.getToken: The "options.authKey" field'),
+    connection,
+    ...(connection.url !== "" && { instanceId: inlineInstanceId(scope, connection.url) }),
+    scope,
   };
+}
+
+function inlineInstanceId(scope: string, url: string): string {
+  return `inline:${createHash("sha256")
+    .update(JSON.stringify([scope, url]))
+    .digest("base64url")}`;
 }
 
 function normalizeInlineProvider(
