@@ -32,13 +32,26 @@
 // model, so it is excluded; the mock track still measures it.
 //
 // Usage: node scripts/eval-benchmark/records.mjs <plan.json> <legs-dir> <records.jsonl>
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  CPU_TOP_FRAMES_FILE,
+  deriveLegCpuTopFrames,
+  readCpuProfileProbe,
+} from "../eval-metrics/cpu-profile.mjs";
 import { classifyOutcome } from "../eval-metrics/gaps.mjs";
 import {
   METRICS_VERSION,
+  collectAttemptPhaseOccurrences,
   deriveAttemptMetrics,
   listEvalArtifacts,
 } from "../eval-metrics/standard.mjs";
@@ -71,6 +84,7 @@ export function readLegs(plan, legsDir) {
       dir,
       meta,
       world: readWorldProbe(join(dir, "world")),
+      cpuProfile: readCpuProfileProbe(join(dir, "probes")),
       expected: existsSync(expectedPath)
         ? JSON.parse(readFileSync(expectedPath, "utf8")).map((entry) => entry.id)
         : undefined,
@@ -111,7 +125,8 @@ export function buildRecords({ plan, legs, githubRunId, runAttempt }) {
   const fixtures = new Map(plan.registry.fixtures.map((fixture) => [fixture.name, fixture]));
   const releases = new Map(plan.registry.models.map((model) => [model.id, model.release]));
   const attempts = [];
-  for (const { leg, dir, meta, expected, world } of legs) {
+  const cpuTopFrames = [];
+  for (const { leg, dir, meta, expected, world, cpuProfile } of legs) {
     const fixture = fixtures.get(leg.fixture);
     const artifacts = dir === undefined ? [] : listEvalArtifacts(join(dir, "run"));
     const results = new Map(
@@ -122,75 +137,109 @@ export function buildRecords({ plan, legs, githubRunId, runAttempt }) {
     );
     const missingReason = dir === undefined ? "job-missing" : "eval-missing";
     const expectedIds = expected ?? fixture.eval_ids;
+    const legArtifacts = [];
     for (const evalId of new Set([...expectedIds, ...results.keys()])) {
       const artifact = results.get(evalId);
       if (leg.kind === "live" && artifact !== undefined && !ranOnModel(artifact, leg.model_id)) {
         excluded.push({ leg_id: leg.leg_id, eval_id: evalId });
         continue;
       }
+      if (artifact !== undefined) legArtifacts.push(artifact);
       attempts.push({
         leg,
         meta,
         evalId,
         artifact,
         world,
+        cpuProfile,
         missingReason,
       });
     }
+    if (cpuProfile?.status === "ready" && dir !== undefined) {
+      const phaseOccurrencesByPhase = new Map();
+      for (const artifact of legArtifacts) {
+        for (const [phaseName, list] of collectAttemptPhaseOccurrences(artifact)) {
+          const existing = phaseOccurrencesByPhase.get(phaseName) ?? [];
+          existing.push(...list);
+          phaseOccurrencesByPhase.set(phaseName, existing);
+        }
+      }
+      const summary = deriveLegCpuTopFrames({
+        cpuProfile,
+        leg,
+        sha: plan.sha,
+        phaseOccurrencesByPhase,
+      });
+      if (summary !== undefined) cpuTopFrames.push({ leg, dir, summary });
+    }
   }
 
-  const records = attempts.map(({ leg, meta, evalId, artifact, world, missingReason }) => {
-    const startedAt = artifact?.startedAt ?? null;
-    const completedAt = artifact?.completedAt ?? null;
-    const { outcome, gap_reason } =
-      artifact === undefined
-        ? { outcome: "gap", gap_reason: missingReason }
-        : classifyOutcome(artifact);
-    const { metrics_version, metrics, failures } =
-      artifact === undefined
-        ? { metrics_version: METRICS_VERSION, metrics: {}, failures: [] }
-        : deriveAttemptMetrics(artifact, { world });
-    return {
-      schema_version: RECORD_SCHEMA_VERSION,
-      github_run_id: String(githubRunId),
-      run_attempt: runAttempt,
-      fixture: leg.fixture,
-      eval_id: evalId,
-      model_id: leg.model_id,
-      model_slot: leg.model_name,
-      model_release: leg.kind === "mock" ? null : (releases.get(leg.model_id) ?? null),
-      // Framework-scope metrics trend per model class, never per model.
-      model_class: leg.kind,
-      world: leg.world,
-      attempt: leg.attempt,
-      fixture_digest: fixtures.get(leg.fixture).digest,
-      sha: plan.sha,
-      eve_version: artifact?.result?.runtimeIdentity?.eveVersion ?? null,
-      runner_os: meta?.runner_os ?? null,
-      missing: artifact === undefined ? missingReason : null,
-      verdict: artifact?.verdict ?? null,
-      assertions: (artifact?.assertions ?? []).map(({ name, severity, score, passed }) => ({
-        name,
-        severity,
-        score,
-        passed,
-      })),
-      error: artifact?.error ?? null,
-      outcome,
-      gap_reason: gap_reason ?? null,
-      metrics_version,
-      metrics,
-      failures,
-      started_at: startedAt,
-      completed_at: completedAt,
-      duration_ms:
-        startedAt !== null && completedAt !== null
-          ? Date.parse(completedAt) - Date.parse(startedAt)
-          : null,
-      artifact_path: missingReason === "job-missing" ? null : legArtifactPath(leg),
-    };
-  });
-  return { records, excluded };
+  const records = attempts.map(
+    ({ leg, meta, evalId, artifact, world, cpuProfile, missingReason }) => {
+      const startedAt = artifact?.startedAt ?? null;
+      const completedAt = artifact?.completedAt ?? null;
+      const { outcome, gap_reason } =
+        artifact === undefined
+          ? { outcome: "gap", gap_reason: missingReason }
+          : classifyOutcome(artifact);
+      const { metrics_version, metrics, failures } =
+        artifact === undefined
+          ? { metrics_version: METRICS_VERSION, metrics: {}, failures: [] }
+          : deriveAttemptMetrics(artifact, { world, cpuProfile });
+      return {
+        schema_version: RECORD_SCHEMA_VERSION,
+        github_run_id: String(githubRunId),
+        run_attempt: runAttempt,
+        fixture: leg.fixture,
+        eval_id: evalId,
+        model_id: leg.model_id,
+        model_slot: leg.model_name,
+        model_release: leg.kind === "mock" ? null : (releases.get(leg.model_id) ?? null),
+        // Framework-scope metrics trend per model class, never per model.
+        model_class: leg.kind,
+        world: leg.world,
+        attempt: leg.attempt,
+        fixture_digest: fixtures.get(leg.fixture).digest,
+        sha: plan.sha,
+        eve_version: artifact?.result?.runtimeIdentity?.eveVersion ?? null,
+        runner_os: meta?.runner_os ?? null,
+        missing: artifact === undefined ? missingReason : null,
+        verdict: artifact?.verdict ?? null,
+        assertions: (artifact?.assertions ?? []).map(({ name, severity, score, passed }) => ({
+          name,
+          severity,
+          score,
+          passed,
+        })),
+        error: artifact?.error ?? null,
+        outcome,
+        gap_reason: gap_reason ?? null,
+        metrics_version,
+        metrics,
+        failures,
+        started_at: startedAt,
+        completed_at: completedAt,
+        duration_ms:
+          startedAt !== null && completedAt !== null
+            ? Date.parse(completedAt) - Date.parse(startedAt)
+            : null,
+        artifact_path: missingReason === "job-missing" ? null : legArtifactPath(leg),
+      };
+    },
+  );
+  return { records, excluded, cpuTopFrames };
+}
+
+/** Write each leg's derived `probes/cpu-top-frames.json` atomically. */
+export function writeCpuTopFrames(cpuTopFrames) {
+  for (const { dir, summary } of cpuTopFrames) {
+    const probesDir = join(dir, "probes");
+    mkdirSync(probesDir, { recursive: true });
+    const target = join(probesDir, CPU_TOP_FRAMES_FILE);
+    const tmp = join(probesDir, `${CPU_TOP_FRAMES_FILE}.tmp.${process.pid}`);
+    writeFileSync(tmp, `${JSON.stringify(summary, null, 2)}\n`);
+    renameSync(tmp, target);
+  }
 }
 
 /**
@@ -223,15 +272,19 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (githubRunId === undefined)
     throw new Error("GITHUB_RUN_ID is required to key benchmark records.");
   const plan = JSON.parse(readFileSync(planPath, "utf8"));
-  const { records, excluded } = buildRecords({
+  const { records, excluded, cpuTopFrames } = buildRecords({
     plan,
     legs: readLegs(plan, legsDir),
     githubRunId,
     runAttempt,
   });
   writeFileSync(outPath, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
+  writeCpuTopFrames(cpuTopFrames);
   const missing = records.filter((record) => record.missing !== null).length;
-  console.error(`Wrote ${records.length} records (${missing} missing) to ${outPath}.`);
+  console.error(
+    `Wrote ${records.length} records (${missing} missing) to ${outPath}` +
+      (cpuTopFrames.length > 0 ? ` and ${cpuTopFrames.length} CPU top-frames summaries.` : "."),
+  );
   if (excluded.length > 0) {
     console.error(
       `Excluded ${excluded.length} live-leg evals whose model steps never used the leg's model:`,
