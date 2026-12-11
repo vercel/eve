@@ -541,6 +541,8 @@ test("the Wednesday schedules run each compaction strategy on the compaction dat
   });
   input.context.payload.schedule = "23 4 * * 3";
   assert.deepEqual((await resolve(input)).models, [anthropic, openai]);
+  input.context.payload.schedule = "23 19 * * 3";
+  assert.deepEqual((await resolve(input)).models, [openai]);
 });
 
 test("every workflow cron has a configured scheduled run, and an unknown one fails", async () => {

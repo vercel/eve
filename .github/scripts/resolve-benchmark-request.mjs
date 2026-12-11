@@ -63,7 +63,8 @@ function compactionRun(dataset, compaction, contextWindow) {
  * daily run benchmarks how well a coding agent authors eve projects on the commit:
  * Claude Code on the low-tier Anthropic model, as the nightly run of the retired
  * authoring-benchmark.yml did. The Wednesday runs compare eve's compaction strategies on
- * loca-compaction (a 32K window) and mem2act-unichat (an 8K window), on Anthropic and OpenAI.
+ * loca-compaction (a 32K window) and mem2act-unichat (an 8K window), on Anthropic and OpenAI,
+ * except the native runs, which cover only OpenAI.
  */
 export const SCHEDULES = {
   "0 6 * * 1": { dataset: "deepswe-lean", harnesses: DEFAULT_HARNESSES },
