@@ -6,6 +6,7 @@ import { feedbackScope, observe } from "../lib/observe.js";
 
 /** Records explicit feedback within the actual conversation and authenticated principal scope. */
 export default defineTool({
+  deferred: true,
   description:
     "Record explicit user feedback about the current or previous answer, without saving message text. Use only when the user actually corrected or assessed that answer.",
   inputSchema: z.object({
