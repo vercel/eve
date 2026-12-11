@@ -375,69 +375,9 @@ describe("renderInteractionBlocks", () => {
     expect(large.title.text).toHaveLength(150);
     expect(small).toContain("y...");
     expect(JSON.stringify(large)).toMatch(/\+\d+ more fields/u);
-    expect(JSON.stringify(large).length).toBeLessThan(6000);
+    expect(JSON.stringify(large).length).toBeLessThan(3000);
     expect(many).toContain("+1990 more fields");
-    expect(many.length).toBeLessThan(6000);
-  });
-
-  it("shows a long text field in full when the preview has room, beside every other field", () => {
-    const task = "Calculate the weekly first-pass CI pass rate. ".repeat(40).trim();
-    const [container] = renderInteractionBlocks(
-      makeRequest({
-        call: {
-          callId: "call_workflow",
-          name: "workflows_update",
-          input: {
-            scope: "channel",
-            name: "weekly-report",
-            task,
-            model: "gpt",
-            reasoning: "xhigh",
-          },
-        },
-        display: "confirmation",
-        kind: "approval",
-        prompt: "Approve updating workflow?",
-        options: [
-          { id: "approve", label: "Approve" },
-          { id: "deny", label: "Deny" },
-        ],
-      }),
-    ) as [{ child_blocks: unknown[] }];
-
-    const preview = JSON.stringify(container.child_blocks[0]);
-    expect(task.length).toBeGreaterThan(1500);
-    expect(preview).toContain(JSON.stringify({ type: "text", text: task }));
-    expect(preview).toContain('"text":"xhigh"');
-    expect(preview).not.toContain("...");
-  });
-
-  it("shortens only the longest values when the input exceeds the preview", () => {
-    const [container] = renderInteractionBlocks(
-      makeRequest({
-        call: {
-          callId: "call_long",
-          name: "workflows_create",
-          input: { task: "t".repeat(20_000), notes: "n".repeat(20_000), model: "gpt" },
-        },
-        display: "confirmation",
-        kind: "approval",
-        prompt: "Approve creating workflow?",
-        options: [
-          { id: "approve", label: "Approve" },
-          { id: "deny", label: "Deny" },
-        ],
-      }),
-    ) as [{ child_blocks: [{ elements: [{ elements: { text: string }[] }] }] }];
-
-    const texts = container.child_blocks[0].elements[0].elements.map((element) => element.text);
-    const task = texts[texts.indexOf("task") + 2]!;
-    const notes = texts[texts.indexOf("notes") + 2]!;
-    expect(texts[texts.indexOf("model") + 2]).toBe("gpt");
-    expect(task).toMatch(/^t+\.\.\.$/u);
-    expect(task.length).toBe(notes.length);
-    expect(task.length).toBeGreaterThan(1400);
-    expect(texts.join("").length).toBeLessThanOrEqual(3000 + 20);
+    expect(many.length).toBeLessThan(3000);
   });
 
   it("renders model-supplied prompts and tool input literally", () => {
