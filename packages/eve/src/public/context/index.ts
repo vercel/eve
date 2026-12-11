@@ -4,7 +4,7 @@ export type {
   SessionParent,
   SessionPredecessor,
   SessionTurn,
-} from "#context/accessors.js";
+} from "#context/keys.js";
 export { defineState, type StateHandle } from "#definitions/authoring/state.js";
 export type { SessionContext, SessionInfo, SessionSchedule } from "#context/session-context.js";
 export type { HistoryMessage } from "#shared/history-message.js";

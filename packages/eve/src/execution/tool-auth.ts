@@ -135,13 +135,14 @@ export function createToolPrewarmWithAuth(input: {
   readonly scope: string;
 }): (options: { readonly abortSignal: AbortSignal }) => Promise<void> {
   return async ({ abortSignal }) => {
+    const store = contextStorage.getStore();
     await input.prewarm({
       abortSignal,
       getSandbox: async () => {
         if (abortSignal.aborted) return;
-        await contextStorage.getStore()?.get(SandboxKey)?.open();
+        await store?.get(SandboxKey)?.open();
       },
-      getToken: createPrewarmTokenResolver({ scope: input.scope }),
+      getToken: createPrewarmTokenResolver({ ctx: store, scope: input.scope }),
     });
   };
 }

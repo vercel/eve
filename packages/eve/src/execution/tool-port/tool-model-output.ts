@@ -2,8 +2,7 @@ import type { JSONValue } from "ai";
 
 import { z } from "#compiled/zod/index.js";
 import { createLogger } from "#context/logging.js";
-import { loadContext } from "#context/container.js";
-import { ContextKey } from "#context/key.js";
+import { ContextKey, type ContextAccessor } from "#context/key.js";
 import { SandboxKey } from "#context/keys.js";
 import type { ToolModelOutputPart } from "#tools/definition.js";
 import {
@@ -37,6 +36,7 @@ export interface ToolModelOutputContextOptions {
 }
 
 export function toolModelOutputContext(
+  ctx: Pick<ContextAccessor, "get" | "set">,
   toolName: string,
   callId: string,
   options: ToolModelOutputContextOptions = {},
@@ -46,13 +46,12 @@ export function toolModelOutputContext(
     callId,
     defaultModelOutput: defaultToolModelOutput,
     getSandbox: async () =>
-      sandboxOutlivesCall ? ((await loadContext().get(SandboxKey)?.get()) ?? undefined) : undefined,
+      sandboxOutlivesCall ? ((await ctx.get(SandboxKey)?.get()) ?? undefined) : undefined,
     toolName,
     [WARN_ONCE]: (id, message, fields) => {
-      const context = loadContext();
-      const seen = context.get(WarnedKey) ?? [];
+      const seen = ctx.get(WarnedKey) ?? [];
       if (seen.includes(id)) return;
-      context.set(WarnedKey, [...seen, id]);
+      ctx.set(WarnedKey, [...seen, id]);
       log.warn(message, { toolName, ...fields });
     },
   };

@@ -406,7 +406,7 @@ describe("connection tool model output", () => {
     const entry = connectionEntry(registry, connection, "list_issues");
     const output = await contextStorage.run(ctx, async () => {
       const result = await entry.execute!({}, { messages: [], toolCallId: "call-1" });
-      return await toolCallModelOutput(entry, result, "call-1");
+      return await toolCallModelOutput(ctx, entry, result, "call-1");
     });
     return { files, output };
   }

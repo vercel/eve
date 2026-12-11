@@ -10,44 +10,48 @@ interface UsageSink {
   readonly pending: Promise<unknown>[];
 }
 
-const SINK = Symbol.for("eve.usageSink");
-const USAGE_CALL_ID = Symbol.for("eve.usageCallId");
-const USAGE_IN_EFFECT = Symbol.for("eve.usageInEffect");
+interface UsageScope {
+  readonly sink: UsageSink;
+  readonly callId?: string;
+  readonly inEffect?: true;
+}
+
+const USAGE_SCOPE: unique symbol = Symbol.for("eve.usageScope");
 
 const log = createLogger("harness.usage-sink");
 
 export async function withUsageSink<T>(publish: Publish, fn: () => Promise<T>): Promise<T> {
-  const pending: Promise<unknown>[] = [];
-  const result = await withContextScopeValue(SINK, { pending, publish } satisfies UsageSink, fn);
-  await Promise.all(pending);
+  const sink: UsageSink = { pending: [], publish };
+  const result = await withContextScopeValue(USAGE_SCOPE, { sink } satisfies UsageScope, fn);
+  await Promise.all(sink.pending);
   return result;
 }
 
 export function withUsageCall<T>(callId: string, fn: () => T): T {
-  return contextScopeValue<UsageSink>(SINK) === undefined
-    ? fn()
-    : withContextScopeValue(USAGE_CALL_ID, callId, fn);
+  const scope = contextScopeValue<UsageScope>(USAGE_SCOPE);
+  return scope === undefined ? fn() : withContextScopeValue(USAGE_SCOPE, { ...scope, callId }, fn);
 }
 
 export function withUsageInEffect<T>(fn: () => T): T {
-  return contextScopeValue<UsageSink>(SINK) === undefined
+  const scope = contextScopeValue<UsageScope>(USAGE_SCOPE);
+  return scope === undefined
     ? fn()
-    : withContextScopeValue(USAGE_IN_EFFECT, true, fn);
+    : withContextScopeValue(USAGE_SCOPE, { ...scope, inEffect: true }, fn);
 }
 
 export async function recordUsage(
   usage: Partial<Usage>,
   options: { readonly kind?: "auxiliary" | "decision" } = {},
 ): Promise<void> {
-  const sink = contextScopeValue<UsageSink>(SINK);
-  if (sink === undefined) return;
-  const inEffect = contextScopeValue<true>(USAGE_IN_EFFECT) === true;
-  const callId = inEffect ? undefined : contextScopeValue<string>(USAGE_CALL_ID);
+  const scope = contextScopeValue<UsageScope>(USAGE_SCOPE);
+  if (scope === undefined) return;
+  const { sink } = scope;
+  const callId = scope.inEffect === true ? undefined : scope.callId;
   const counted = usageOf(usage);
   const published = sink.publish(
     recordUsageFact({ callId, kind: options.kind ?? "auxiliary", usage: counted }),
   );
-  if (!inEffect) return await published;
+  if (scope.inEffect !== true) return await published;
   sink.pending.push(
     published.catch((error: unknown) => log.error("recording usage failed", { error })),
   );

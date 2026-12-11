@@ -5,8 +5,12 @@ import { ConnectionAuthorizationFailedError } from "#connections/errors.js";
 
 export { withModelCall };
 
-export function steeredModelCall(ctx: AlsContext | undefined = contextStorage.getStore()): boolean {
-  return isInModelCallScope() && isTurnSteered(ctx);
+export function turnSteered(ctx: AlsContext | undefined = contextStorage.getStore()): boolean {
+  return isTurnSteered(ctx);
+}
+
+export function steeredModelCall(ctx?: AlsContext): boolean {
+  return isInModelCallScope() && turnSteered(ctx);
 }
 
 export function turnSteeredMessage(subject: string): string {

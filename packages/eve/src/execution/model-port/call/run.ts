@@ -816,7 +816,11 @@ export async function runModelStep(
                   () => false,
                 );
               },
+              beforeToolStart: async () => {
+                await runtime.config.checkpoint?.(store.session());
+              },
               continuations: runtime.config.continuations,
+              ctx: runtime.ctx,
               event: { sequence, stepIndex, turnId },
               excludedCallIds: new Set([
                 ...invalidInputToolCallIds,

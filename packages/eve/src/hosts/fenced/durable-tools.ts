@@ -365,7 +365,7 @@ export function createBuiltinDurableDriver(
           try {
             projected =
               definition !== undefined
-                ? await toolCallModelOutput(definition, outcome.value, callId)
+                ? await toolCallModelOutput(runtime.ctx, definition, outcome.value, callId)
                 : { type: "json", value: outcome.value };
           } catch (error) {
             return await finish({ type: "error-text", value: errMsg(error) });

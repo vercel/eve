@@ -18,14 +18,13 @@ import {
 import { connectionToolName } from "#shared/connection-ownership.js";
 import { loadContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
-import { isTurnSteered } from "#context/turn-authority.js";
 import { isApprovalRecheck, inheritApprovalContext } from "#approval/evaluation.js";
 import { approvalDecision } from "#approval/status.js";
 import { isAuthorizationSignal, type AuthorizationSignal } from "#harness/authorization.js";
 import { hasPendingAuthorizationResult } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
-import { withModelCall } from "#connections/runtime/identity-hold.js";
+import { withModelCall, turnSteered } from "#connections/runtime/identity-hold.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import {
   connectionToolModelOutput,
@@ -121,7 +120,7 @@ async function prewarmConnection(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
 ): Promise<void> {
-  if (isTurnSteered()) return;
+  if (turnSteered()) return;
   if (hasPendingAuthorizationResult(connection.connectionName, connection.instanceId)) return;
   await withModelCall(() =>
     listToolMetadata(connection, registry.getClient(connection.connectionName)),
@@ -156,7 +155,7 @@ export async function runConnectionEventAction(
   agentApproval?: ApprovalPolicy,
 ): Promise<unknown> {
   releaseApprovalPin(options.toolCallId, connection);
-  const session = await completeConnectionSignIn(registry, connection);
+  const session = await completeConnectionSignIn(registry, connection, options.ctx);
   const actions = session.client.eventActions;
   if (actions === undefined) throw new Error("Unknown subscription for this caller.");
   try {
@@ -193,7 +192,7 @@ export function connectionSignInEntry(
     deferred: true,
     description:
       connection.description === "" ? `${signIn}.` : `${signIn}: ${connection.description}`,
-    execute: () => connect(registry, connection),
+    execute: (_input, options) => connect(registry, connection, options.ctx),
     inputSchema: defineJsonSchema({ type: "object", properties: {}, additionalProperties: false }),
     label: { start: () => `Sign in to ${displayName}` },
     name: connection.connectionName,
@@ -203,8 +202,9 @@ export function connectionSignInEntry(
 async function connect(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
+  ctx?: ToolExecuteOptions["ctx"],
 ): Promise<string | AuthorizationSignal> {
-  const session = await completeConnectionSignIn(registry, connection);
+  const session = await completeConnectionSignIn(registry, connection, ctx);
   const listing = await listConnectionTools(connection, session, { refresh: true });
   if ("failure" in listing) throw new Error(listing.failure);
   if ("authorization" in listing) {
@@ -240,7 +240,7 @@ async function runConnectionTool(
   rawInput: unknown,
   options: ToolExecuteOptions,
 ): Promise<unknown> {
-  const session = await completeConnectionSignIn(registry, connection);
+  const session = await completeConnectionSignIn(registry, connection, options.ctx);
   const { auth, client, scoped } = session;
   const modelInput = withoutProvidedArguments(connection, rawInput);
   let checked!: Extract<CallCheck, { readonly tool: ConnectionToolMetadata }>;

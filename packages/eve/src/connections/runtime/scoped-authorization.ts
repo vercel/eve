@@ -183,7 +183,7 @@ export async function handleAuthorizationError(
     import("#harness/session-machine/current.js"),
     import("#execution/hitl/sign-in-callbacks.js"),
   ]);
-  const projection = liveProjection();
+  const projection = liveProjection(store);
   const refused =
     projection === undefined
       ? undefined

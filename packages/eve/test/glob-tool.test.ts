@@ -8,7 +8,7 @@ import { stubSpawnProcess } from "./_helpers/sandbox-session-stub.js";
 import { ContextContainer, contextStorage } from "../src/context/container.js";
 import { SandboxKey } from "../src/context/keys.js";
 import { executeGlobOnSandbox, type GlobResult } from "../src/sandbox/runtime/glob-tool.js";
-import { toolModelOutputContext } from "../src/execution/tool-port/tool-model-output.js";
+import { toolOutputContext } from "../src/testing/tool-output-context.js";
 import { glob } from "../src/tools/provided/glob.js";
 import type { SandboxAccess } from "../src/sandbox/state.js";
 import type { SandboxSession } from "../src/shared/sandbox-session.js";
@@ -363,7 +363,7 @@ describe("glob.toModelOutput", () => {
     expect(
       await glob.toModelOutput?.(
         { content: "/workspace/a.ts", count: 1, path: "/workspace", truncated: false },
-        toolModelOutputContext("glob", "call_1"),
+        toolOutputContext("glob", "call_1"),
       ),
     ).toEqual({ type: "text", value: "/workspace/a.ts" });
 
@@ -375,7 +375,7 @@ describe("glob.toModelOutput", () => {
       truncated: false,
     };
     expect(
-      await glob.toModelOutput?.(wrapped as never, toolModelOutputContext("glob", "call_2")),
+      await glob.toModelOutput?.(wrapped as never, toolOutputContext("glob", "call_2")),
     ).toEqual({ type: "json", value: wrapped });
   });
 });

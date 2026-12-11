@@ -819,7 +819,11 @@ describe("buildStepCatalog", () => {
         signIn,
         connect: () =>
           context.run(() =>
-            signIn.definition.execute!(signIn.call.input, { messages: [], toolCallId: "connect" }),
+            signIn.definition.execute!(signIn.call.input, {
+              ctx: context.ctx,
+              messages: [],
+              toolCallId: "connect",
+            }),
           ),
         finishSignIn: () =>
           context.ctx.set(PendingAuthorizationResultKey, [

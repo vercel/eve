@@ -1,4 +1,5 @@
 import { isConnectionAuthorizationRequiredError } from "#connections/errors.js";
+import type { ContextReader } from "#context/key.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
@@ -139,7 +140,7 @@ export function createSearchTool(input: {
 }): HarnessToolDefinition {
   return {
     description: searchDescription(input.reach),
-    execute: (rawInput: unknown) => search(input, rawInput as SearchInput),
+    execute: (rawInput: unknown, options) => search(input, rawInput as SearchInput, options.ctx),
     frameworkTool: true,
     inputSchema: SEARCH_INPUT_SCHEMA,
     label: SEARCH_LABEL,
@@ -150,6 +151,7 @@ export function createSearchTool(input: {
 async function search(
   catalog: Parameters<typeof createSearchTool>[0],
   input: SearchInput,
+  ctx?: ContextReader,
 ): Promise<SearchOutput> {
   const query = input.query ?? "";
   if (isEmptyQuery(query)) {
@@ -195,7 +197,7 @@ async function search(
       ({ connectionName }) => namespace === undefined || mayOwnNamespace(connectionName, namespace),
     );
     const found = await Promise.all(
-      connections.map((connection) => searchConnection(registry, connection)),
+      connections.map((connection) => searchConnection(registry, connection, ctx)),
     );
     for (const connection of found) {
       if ("unavailable" in connection) reportUnavailable(connection.unavailable);
@@ -212,7 +214,7 @@ async function search(
         namespace === undefined || mayOwnNamespace(subscriptionName(connectionName), namespace),
     );
     const found = await Promise.all(
-      sources.map((connection) => searchConnectionEvents(registry, connection)),
+      sources.map((connection) => searchConnectionEvents(registry, connection, ctx)),
     );
     for (const connection of found) {
       if ("unavailable" in connection) {
@@ -303,6 +305,7 @@ function unknownNamespaceMessage(
 async function searchConnection(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
+  ctx?: ContextReader,
 ): Promise<
   | { readonly candidates: readonly SearchCandidate[] }
   | { readonly unavailable: UnavailableConnection }
@@ -312,7 +315,7 @@ async function searchConnection(
   try {
     listing = await listConnectionTools(
       connection,
-      await completeConnectionSignIn(registry, connection),
+      await completeConnectionSignIn(registry, connection, ctx),
     );
   } catch (error) {
     return { unavailable: { connection: name, error: listingFailureMessage(name, error) } };
@@ -351,6 +354,7 @@ async function searchChannelEvents({
 async function searchConnectionEvents(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
+  ctx?: ContextReader,
 ): Promise<
   | { readonly candidates: readonly SearchCandidate[]; readonly signIn?: SearchCandidate }
   | { readonly unavailable: UnavailableConnection }
@@ -358,7 +362,7 @@ async function searchConnectionEvents(
   const name = connection.connectionName;
   let session: ConnectionSession | undefined;
   try {
-    session = await completeConnectionSignIn(registry, connection);
+    session = await completeConnectionSignIn(registry, connection, ctx);
     const eventActions = registry.getClient(name).eventActions;
     const events =
       eventActions === undefined

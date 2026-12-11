@@ -77,7 +77,7 @@ export async function settleRuntimeWork(
       view.projection.view.calls[result.callId]?.taskId !== undefined ? [result.callId] : [],
     ),
   ]);
-  const results = await runtimeResultCalls(ready, catalog, rawResultCalls);
+  const results = await runtimeResultCalls(ready, catalog, runtime.ctx, rawResultCalls);
   const staged = await coreAttachments().stageToolResultMedia([
     { role: "tool", content: results.map(({ part }) => part) },
   ]);
