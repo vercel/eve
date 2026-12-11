@@ -88,3 +88,62 @@ export function capLineLength(line: string): string {
   }
   return line.slice(0, MAX_LINE_LENGTH) + LINE_TRUNCATION_SUFFIX;
 }
+
+export interface TruncationMetadata {
+  readonly truncated: boolean;
+  readonly originalBytes: number;
+  readonly keptBytes: number;
+}
+
+export interface TruncatedText extends TruncationMetadata {
+  readonly text: string;
+}
+
+export interface TruncateUtf8Options {
+  readonly maxBytes?: number;
+  readonly direction?: "head" | "tail";
+}
+
+export function truncateUtf8(text: string, options: TruncateUtf8Options = {}): TruncatedText {
+  const maxBytes = options.maxBytes ?? MAX_OUTPUT_BYTES;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    throw new RangeError(
+      `truncateUtf8 maxBytes must be a non-negative safe integer; received ${String(maxBytes)}.`,
+    );
+  }
+  const encoded = Buffer.from(text, "utf8");
+  const originalBytes = encoded.byteLength;
+  if (originalBytes <= maxBytes) {
+    return { text, truncated: false, originalBytes, keptBytes: originalBytes };
+  }
+  const kept =
+    options.direction === "tail"
+      ? encoded.subarray(tailBoundary(encoded, originalBytes - maxBytes))
+      : encoded.subarray(0, headBoundary(encoded, maxBytes));
+  return {
+    text: kept.toString("utf8"),
+    truncated: true,
+    originalBytes,
+    keptBytes: kept.byteLength,
+  };
+}
+
+function isContinuationByte(byte: number | undefined): boolean {
+  return byte !== undefined && (byte & 0xc0) === 0x80;
+}
+
+function headBoundary(encoded: Buffer, end: number): number {
+  let boundary = end;
+  while (boundary > 0 && isContinuationByte(encoded[boundary])) {
+    boundary -= 1;
+  }
+  return boundary;
+}
+
+function tailBoundary(encoded: Buffer, start: number): number {
+  let boundary = start;
+  while (boundary < encoded.byteLength && isContinuationByte(encoded[boundary])) {
+    boundary += 1;
+  }
+  return boundary;
+}
