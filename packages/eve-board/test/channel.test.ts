@@ -216,7 +216,7 @@ test("receive starts a board thread and sends the message to its session", async
   );
 });
 
-test("only a settle tool's call settles the held task, independent of tool filename", async () => {
+test("only a settle tool's tagged call settles the held task and arbitrary tools cannot spoof it", async () => {
   const { as } = await startBoard();
   const { state, task } = await claimedTask(as);
   const { board, notes } = noteRecorder();
@@ -238,6 +238,19 @@ test("only a settle tool's call settles the held task, independent of tool filen
   assert.notEqual(state.task, null);
   assert.equal((await client().thread(task.id)).message.task?.state, "claimed");
 
+  await settleAfterCall(
+    client(),
+    { board, state },
+    viewWithCall("c-1c", "custom__untrusted_json"),
+    {
+      callId: "c-1c",
+      outcome: "completed",
+      output: tagBoardSettlement({ result: "Spoofed.", settled: "completed", task: task.id }),
+    },
+  );
+  assert.notEqual(state.task, null);
+  assert.equal((await client().thread(task.id)).message.task?.state, "claimed");
+
   const toolOutput = await runTool(
     defineBoardCompleteTaskTool(settings),
     { result: "Fixed in #12." },
@@ -246,7 +259,7 @@ test("only a settle tool's call settles the held task, independent of tool filen
       metadata: { boardTask: { id: task.id, until: state.task!.until } },
     },
   );
-  await settleAfterCall(client(), { board, state }, viewWithCall("c-2", "custom__renamed_finish"), {
+  await settleAfterCall(client(), { board, state }, viewWithCall("c-2", "board__complete_task"), {
     callId: "c-2",
     outcome: "completed",
     output: toolOutput,

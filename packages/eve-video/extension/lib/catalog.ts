@@ -156,6 +156,10 @@ function isGrok15Model(modelId: string): boolean {
   return /(?:^|\/)grok-imagine-video-1\.5(?:$|-)/i.test(modelId);
 }
 
+function isVeoModel(modelId: string): boolean {
+  return /(?:^|\/)veo-/i.test(modelId);
+}
+
 function isGrokEditVideoModel(modelId: string, provider?: string): boolean {
   return (
     !isGrok15Model(modelId) &&
@@ -210,10 +214,19 @@ export function deriveVideoModelCapabilities(
 ): VideoModelCapabilities {
   const operations = catalogEntry?.operations ?? defaultVideoOperationsForModel(modelId, provider);
   const normalizedOps = operations?.map((op) => op.toLowerCase());
+  const allowsReferenceVideoFallback =
+    normalizedOps !== undefined &&
+    normalizedOps.includes("reference-to-video") &&
+    !isVeoModel(modelId) &&
+    !isGrok15Model(modelId);
   const supportsVideoEdit =
-    normalizedOps === undefined ? true : normalizedOps.some((op) => EDIT_VIDEO_OPERATIONS.has(op));
+    normalizedOps === undefined
+      ? true
+      : allowsReferenceVideoFallback || normalizedOps.some((op) => EDIT_VIDEO_OPERATIONS.has(op));
   const supportsVideoExtend =
-    normalizedOps === undefined ? true : normalizedOps.includes("extend-video");
+    normalizedOps === undefined
+      ? true
+      : allowsReferenceVideoFallback || normalizedOps.includes("extend-video");
   const usesXaiVideoUrlOption = isGrokEditVideoModel(modelId, provider);
   const omitAspectRatioOnExtend = isSeedanceModel(modelId, provider);
   return {

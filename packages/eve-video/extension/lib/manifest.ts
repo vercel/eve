@@ -438,6 +438,15 @@ async function loadStorageManifest(
       const appended = await loadImmutableManifestEntries(storage, sessionId, signal);
       return { manifest: appended, pinnedProtocol: "append" };
     }
+    if (snapshot.protocol === undefined) {
+      const appended = await loadImmutableManifestEntries(storage, sessionId, signal);
+      if (appended) {
+        return {
+          manifest: mergeManifests(sessionId, [snapshot, appended]),
+          pinnedProtocol: "append",
+        };
+      }
+    }
     return {
       manifest: { ...snapshot, protocol: "snapshot" },
       pinnedProtocol: "snapshot",

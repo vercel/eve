@@ -17,6 +17,7 @@ const RECENT_RENEWAL_MS = 60_000;
 const SETTLE_ATTEMPTS = 3;
 const SETTLE_BACKOFF_MS = 500;
 const SETTLEMENTS = new Set<WatchSettlementKind>(["completed", "failed", "blocked"]);
+const SETTLE_TOOL = /^(?:.+__)?(?:complete|fail|block)_task$/u;
 
 export type WatchSettlementKind = "completed" | "failed" | "blocked";
 
@@ -94,15 +95,21 @@ export function tagBoardSettlement<T extends BoardSettlement>(
 export function settlementOf(
   output: unknown,
   taskId: string,
-  capability: { readonly kind: string; readonly name?: string },
+  capability: { readonly kind: string; readonly name?: string; readonly tool?: unknown },
 ): BoardSettlement | undefined {
   if (capability.kind !== "tool") return undefined;
+  const meta = taskSettlementMetaOf(capability.tool);
+  const allowedTool =
+    meta?.settlesWatchClaim === true ||
+    (capability.name !== undefined && SETTLE_TOOL.test(capability.name));
+  if (!allowedTool) return undefined;
   if (typeof output !== "object" || output === null) return undefined;
   const record = output as Partial<TaggedBoardSettlement>;
   if (record._eveBoardSettlement !== BOARD_TASK_SETTLEMENT_TAG) return undefined;
   if (record.task !== taskId || !SETTLEMENTS.has(record.settled as WatchSettlementKind)) {
     return undefined;
   }
+  if (meta !== undefined && record.settled !== meta.settlement) return undefined;
   return {
     settled: record.settled as BoardSettlement["settled"],
     task: record.task,

@@ -487,6 +487,7 @@ describe("pre-flight gating before paid submission", () => {
     const storage = inMemory({ baseUrl: "https://cdn.test/caps" });
     const clipSb = mkSb({ "clips/in.mp4": H.MP4_BYTES });
     const veo = mkAsync({ modelId: "google/veo-3.1-generate-001", provider: "gateway" });
+    const happywan = mkAsync({ modelId: "alibaba/happywan", provider: "gateway" });
     const t2vOnly = mkAsync({ modelId: "acme/t2v-only", provider: "gateway" });
     const origFetch = globalThis.fetch;
     globalThis.fetch = async () =>
@@ -508,6 +509,20 @@ describe("pre-flight gating before paid submission", () => {
               },
             },
             {
+              id: "alibaba/happywan",
+              name: "HappyWan",
+              type: "video",
+              owned_by: "alibaba",
+              video_capabilities: {
+                supported_operations: [
+                  "text-to-video",
+                  "image-to-video",
+                  "first-last-frame",
+                  "reference-to-video",
+                ],
+              },
+            },
+            {
               id: "acme/t2v-only",
               name: "Acme T2V Only",
               type: "video",
@@ -523,7 +538,7 @@ describe("pre-flight gating before paid submission", () => {
     try {
       const cfg: Types.VideoExtensionConfig = {
         model: veo.model,
-        models: { t2v: t2vOnly.model },
+        models: { happywan: happywan.model, t2v: t2vOnly.model },
         storage,
       };
       extension(cfg);
@@ -538,6 +553,13 @@ describe("pre-flight gating before paid submission", () => {
       );
       eq(extended.kind, "async");
       eq(veo.startCalls.length, 1);
+
+      const editedHappywan = await sub(
+        { prompt: "Edit with reference video", model: "happywan", video: "clips/in.mp4" },
+        { sandbox: clipSb },
+      );
+      eq(editedHappywan.kind, "async");
+      eq(happywan.startCalls.length, 1);
 
       await failStep(
         () => sub({ prompt: "Edit shot", video: "clips/in.mp4" }, { sandbox: clipSb }),

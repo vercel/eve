@@ -522,6 +522,78 @@ describe("session media manifest", () => {
       false,
     );
 
+    const migratedSid = "sess-upgrade-already-appended";
+    const migratedPrefix = sessionVideoPrefix(migratedSid);
+    await backing.put({
+      key: sessionManifestKey(migratedSid),
+      data: enc(
+        JSON.stringify({
+          version: 1,
+          sessionId: migratedSid,
+          updatedAt: "2026-12-01T00:00:00.000Z",
+          counters: { video: 1, keyframe: 0, published: 0 },
+          assets: [
+            {
+              id: "take-01",
+              kind: "video",
+              createdAt: "2026-12-01T00:00:00.000Z",
+              mediaType: "video/mp4",
+              storageKey: `${migratedPrefix}/old-snapshot.mp4`,
+            },
+          ],
+        }),
+      ),
+      mediaType: "application/octet-stream",
+      filename: "index.bin",
+      addRandomSuffix: false,
+      signal: new AbortController().signal,
+    });
+    await backing.put({
+      key: `${sessionManifestEntriesPrefix(migratedSid)}0001764633600000-000002-aaaa.bin`,
+      data: enc(
+        JSON.stringify({
+          version: 1,
+          sessionId: migratedSid,
+          updatedAt: "2026-12-02T00:00:00.000Z",
+          counters: { video: 2, keyframe: 0, published: 0 },
+          assets: [
+            {
+              id: "take-02",
+              kind: "video",
+              createdAt: "2026-12-02T00:00:00.000Z",
+              mediaType: "video/mp4",
+              storageKey: `${migratedPrefix}/new-append.mp4`,
+            },
+          ],
+        }),
+      ),
+      mediaType: "application/octet-stream",
+      filename: "entry.bin",
+      addRandomSuffix: false,
+      signal: new AbortController().signal,
+    });
+    const loadedMigrated = await loadSessionManifest({ sessionId: migratedSid, storage: backing });
+    eq(loadedMigrated?.protocol, "append");
+    deq(
+      loadedMigrated?.assets.map((a) => [a.id, a.storageKey]),
+      [
+        ["take-01", `${migratedPrefix}/old-snapshot.mp4`],
+        ["take-02", `${migratedPrefix}/new-append.mp4`],
+      ],
+    );
+    await recordSessionAssets({ sessionId: migratedSid, storage: backing }, [
+      { kind: "video", mediaType: "video/mp4", storageKey: `${migratedPrefix}/third-append.mp4` },
+    ]);
+    const afterMigratedWrite = await loadSessionManifest({
+      sessionId: migratedSid,
+      storage: backing,
+    });
+    eq(afterMigratedWrite?.protocol, "append");
+    deq(
+      afterMigratedWrite?.assets.map((a) => a.id),
+      ["take-01", "take-02", "take-03"],
+    );
+
     const freshAppendSid = "sess-fresh-append";
     await recordSessionAssets({ sessionId: freshAppendSid, storage: backing }, [
       {

@@ -547,16 +547,19 @@ test("a reply in a task the agent holds reaches that task's session instead of c
   assert.match(deliveries[2]!.options.idempotencyKey!, /^board:/u);
 });
 
-test("only a settle tool's tagged result settles the claimed task regardless of tool name", () => {
-  assert.deepEqual(taskSettlementMetaOf(defineBoardCompleteTaskTool()), {
+test("only a settle tool's tagged result settles the claimed task and arbitrary tools cannot spoof it", () => {
+  const completeTool = defineBoardCompleteTaskTool();
+  const failTool = defineBoardFailTaskTool();
+  const blockTool = defineBoardBlockTaskTool();
+  assert.deepEqual(taskSettlementMetaOf(completeTool), {
     settlement: "completed",
     settlesWatchClaim: true,
   });
-  assert.deepEqual(taskSettlementMetaOf(defineBoardFailTaskTool()), {
+  assert.deepEqual(taskSettlementMetaOf(failTool), {
     settlement: "failed",
     settlesWatchClaim: true,
   });
-  assert.deepEqual(taskSettlementMetaOf(defineBoardBlockTaskTool()), {
+  assert.deepEqual(taskSettlementMetaOf(blockTool), {
     settlement: "blocked",
     settlesWatchClaim: true,
   });
@@ -570,8 +573,20 @@ test("only a settle tool's tagged result settles the claimed task regardless of 
     output,
   );
   assert.deepEqual(
-    settlementOf(tagged, "42", { kind: "tool", name: "ops__renamed_finish_work" }),
+    settlementOf(tagged, "42", {
+      kind: "tool",
+      name: "ops__renamed_finish_work",
+      tool: completeTool,
+    }),
     output,
+  );
+  assert.equal(
+    settlementOf(tagged, "42", { kind: "tool", name: "ops__untrusted_json_fetch" }),
+    undefined,
+  );
+  assert.equal(
+    settlementOf(tagged, "42", { kind: "tool", name: "ops__renamed_finish_work", tool: failTool }),
+    undefined,
   );
   assert.equal(
     settlementOf(output, "42", { kind: "tool", name: "board__complete_task" }),
