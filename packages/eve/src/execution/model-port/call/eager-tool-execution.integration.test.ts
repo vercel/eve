@@ -927,6 +927,80 @@ describe("eager inline tool execution (real AI SDK)", () => {
     expect(slowAborted).toBe(true);
   });
 
+  it("aborts slow sibling eager calls immediately when a start checkpoint fails", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const stream = controlledStream();
+    const slowStarted = deferred();
+    let checkpoints = 0;
+    let slowAborted = false;
+
+    const runStep = createTestKernel({
+      eagerToolExecution: true,
+      agent: { model: { id: "m" } },
+      checkpoint: async () => {
+        checkpoints += 1;
+        if (checkpoints === 2) throw new Error("checkpoint write failed");
+      },
+      resolveModel: async () => new MockLanguageModelV3({ doStream: async () => stream.result }),
+      tools: new Map([
+        [
+          "lookup",
+          {
+            description: "Lookup.",
+            execute: async (input: { readonly id: string }, options) => {
+              if (input.id === "slow") {
+                slowStarted.resolve();
+                await new Promise<void>((resolve) => {
+                  options.abortSignal?.addEventListener(
+                    "abort",
+                    () => {
+                      slowAborted = true;
+                      resolve();
+                    },
+                    { once: true },
+                  );
+                });
+                return "slow-done";
+              }
+              return "second-done";
+            },
+            inputSchema: jsonSchema({
+              properties: { id: { type: "string" } },
+              required: ["id"],
+              type: "object",
+            }),
+            name: "lookup",
+          },
+        ],
+      ]),
+    });
+
+    const stepPromise = runStep(session("eager-checkpoint-dead"), { message: "Lookup two." });
+
+    stream.enqueue({ type: "stream-start", warnings: [] });
+    stream.enqueue({
+      input: JSON.stringify({ id: "slow" }),
+      toolCallId: "call_slow",
+      toolName: "lookup",
+      type: "tool-call",
+    });
+    await slowStarted.promise;
+
+    stream.enqueue({
+      input: JSON.stringify({ id: "second" }),
+      toolCallId: "call_second",
+      toolName: "lookup",
+      type: "tool-call",
+    });
+    stream.enqueue(finish("tool-calls"));
+    stream.close();
+
+    await expect(stepPromise).rejects.toBeInstanceOf(SessionStreamWriteError);
+    expect(slowAborted).toBe(true);
+  });
+
   it("cancels an eagerly promoted task on mid-stream error, notes the cancellation, and retries", async () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     vi.spyOn(console, "warn").mockImplementation(() => {});

@@ -126,6 +126,15 @@ export function createEagerInlineCalls(input: {
     return gateSignal.aborted || abandoned;
   };
 
+  const markStreamDead = (error: unknown): void => {
+    const dead = findSessionStreamWriteError(error);
+    if (dead === undefined) return;
+    deadStreamError ??= dead;
+    abandoned = true;
+    if (!gateAbort.signal.aborted) gateAbort.abort(dead);
+    if (!attemptAbort.signal.aborted) attemptAbort.abort(dead);
+  };
+
   return {
     observe(toolCall, streamPublish) {
       if (abandoned || gateSignal.aborted) return;
@@ -140,13 +149,7 @@ export function createEagerInlineCalls(input: {
         try {
           await streamPublish(publication, publishedMessages);
         } catch (error) {
-          const dead = findSessionStreamWriteError(error);
-          if (dead !== undefined) {
-            deadStreamError ??= dead;
-            abandoned = true;
-            if (!gateAbort.signal.aborted) gateAbort.abort(dead);
-            if (!attemptAbort.signal.aborted) attemptAbort.abort(dead);
-          }
+          markStreamDead(error);
           throw error;
         }
       };
@@ -197,6 +200,7 @@ export function createEagerInlineCalls(input: {
           }
           return { kind: "executed", outcome };
         } catch (error) {
+          markStreamDead(error);
           throwIfSessionStreamDead(error);
           if (deadStreamError !== undefined) throw deadStreamError;
           if ((state.started ? executionSignal.aborted : gateSignal.aborted) || abandoned) {
