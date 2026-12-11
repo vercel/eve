@@ -5,8 +5,87 @@ import {
   MAX_OUTPUT_BYTES,
   MAX_OUTPUT_LINES,
   truncateHead,
+  truncateOutputWithMetadata,
   truncateTail,
 } from "#sandbox/runtime/truncate-output.js";
+
+describe("truncateOutputWithMetadata", () => {
+  it.each([
+    {
+      name: "empty input with no budget",
+      text: "",
+      budget: 0,
+      output: "",
+      truncated: false,
+      originalBytes: 0,
+      keptBytes: 0,
+    },
+    {
+      name: "nonempty input with no budget",
+      text: "x",
+      budget: 0,
+      output: "",
+      truncated: true,
+      originalBytes: 1,
+      keptBytes: 0,
+    },
+    {
+      name: "exact fit",
+      text: "é中😀",
+      budget: 9,
+      output: "é中😀",
+      truncated: false,
+      originalBytes: 9,
+      keptBytes: 9,
+    },
+    {
+      name: "inside a two-byte code point",
+      text: "éa",
+      budget: 1,
+      output: "",
+      truncated: true,
+      originalBytes: 3,
+      keptBytes: 0,
+    },
+    {
+      name: "inside a three-byte code point",
+      text: "é中a",
+      budget: 4,
+      output: "é",
+      truncated: true,
+      originalBytes: 6,
+      keptBytes: 2,
+    },
+    {
+      name: "inside a four-byte code point",
+      text: "é中😀a",
+      budget: 8,
+      output: "é中",
+      truncated: true,
+      originalBytes: 10,
+      keptBytes: 5,
+    },
+    {
+      name: "after a four-byte code point",
+      text: "é中😀a",
+      budget: 9,
+      output: "é中😀",
+      truncated: true,
+      originalBytes: 10,
+      keptBytes: 9,
+    },
+  ])(
+    "reports exact UTF-8 byte counts for $name",
+    ({ text, budget, output, truncated, originalBytes, keptBytes }) => {
+      expect(truncateOutputWithMetadata(text, budget)).toEqual({
+        output,
+        truncated,
+        originalBytes,
+        keptBytes,
+      });
+    },
+  );
+});
 
 describe("truncateTail", () => {
   it("returns small text unchanged", () => {
