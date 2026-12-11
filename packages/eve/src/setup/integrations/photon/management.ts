@@ -5,7 +5,13 @@ import { z } from "#compiled/zod/index.js";
 const PHOTON_DASHBOARD_HOST = "https://app.photon.codes";
 const PHOTON_SPECTRUM_HOST = "https://spectrum.photon.codes";
 const PHOTON_DEVICE_CLIENT_ID = "photon-cli";
+const PHOTON_HTTP_TIMEOUT_MS = 15_000;
 const E164 = /^\+[1-9]\d{6,14}$/;
+
+function withRequestTimeout(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(PHOTON_HTTP_TIMEOUT_MS);
+  return signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
+}
 
 export function validatePhotonPhoneNumber(value: string): string | null {
   const phoneNumber = value.trim();
@@ -121,11 +127,15 @@ function basic(projectId: string, projectSecret: string): Record<string, string>
   };
 }
 
-async function requestDeviceCode(deps: PhotonManagementDeps): Promise<DeviceCodeResponse> {
+async function requestDeviceCode(
+  deps: PhotonManagementDeps,
+  signal?: AbortSignal,
+): Promise<DeviceCodeResponse> {
   const response = await deps.fetch(`${PHOTON_DASHBOARD_HOST}/api/auth/device/code`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ client_id: PHOTON_DEVICE_CLIENT_ID, scope: "openid profile email" }),
+    signal: withRequestTimeout(signal),
   });
   const body = parsePhotonResponse(
     DeviceAuthorizationSchema,
@@ -162,7 +172,7 @@ async function pollForToken(
         device_code: code.deviceCode,
         client_id: PHOTON_DEVICE_CLIENT_ID,
       }),
-      signal,
+      signal: withRequestTimeout(signal),
     });
     const body: unknown = await response.json().catch(() => undefined);
     if (response.ok) {
@@ -191,6 +201,7 @@ async function createProject(
   token: string,
   name: string,
   deps: PhotonManagementDeps,
+  signal?: AbortSignal,
 ): Promise<string> {
   const response = await deps.fetch(`${PHOTON_DASHBOARD_HOST}/api/projects`, {
     method: "POST",
@@ -202,6 +213,7 @@ async function createProject(
       template: false,
       observability: false,
     }),
+    signal: withRequestTimeout(signal),
   });
   return parsePhotonResponse(
     ProjectSchema,
@@ -214,10 +226,11 @@ async function regenerateSecret(
   token: string,
   projectId: string,
   deps: PhotonManagementDeps,
+  signal?: AbortSignal,
 ): Promise<string> {
   const response = await deps.fetch(
     `${PHOTON_DASHBOARD_HOST}/api/projects/${encodeURIComponent(projectId)}/regenerate-secret`,
-    { method: "POST", headers: bearer(token), body: "{}" },
+    { method: "POST", headers: bearer(token), body: "{}", signal: withRequestTimeout(signal) },
   );
   return parsePhotonResponse(
     ProjectSecretSchema,
@@ -231,6 +244,7 @@ async function registerUser(
   projectSecret: string,
   phoneNumber: string,
   deps: PhotonManagementDeps,
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
   const response = await deps.fetch(
     `${PHOTON_SPECTRUM_HOST}/projects/${encodeURIComponent(projectId)}/users/`,
@@ -238,6 +252,7 @@ async function registerUser(
       method: "POST",
       headers: basic(projectId, projectSecret),
       body: JSON.stringify({ type: "shared", phoneNumber }),
+      signal: withRequestTimeout(signal),
     },
   );
   const body = parsePhotonResponse(
@@ -251,11 +266,15 @@ async function registerUser(
 export async function findDedicatedPhotonLine(input: {
   projectId: string;
   projectSecret: string;
+  signal?: AbortSignal;
   deps?: Pick<PhotonManagementDeps, "fetch">;
 }): Promise<string | undefined> {
   const response = await (input.deps?.fetch ?? fetch)(
     `${PHOTON_SPECTRUM_HOST}/projects/${encodeURIComponent(input.projectId)}/lines/route`,
-    { headers: basic(input.projectId, input.projectSecret) },
+    {
+      headers: basic(input.projectId, input.projectSecret),
+      signal: withRequestTimeout(input.signal),
+    },
   );
   if (response.status === 404) return undefined;
   return parsePhotonResponse(
@@ -272,7 +291,7 @@ async function deleteProject(
 ): Promise<void> {
   const response = await deps.fetch(
     `${PHOTON_DASHBOARD_HOST}/api/projects/${encodeURIComponent(projectId)}`,
-    { method: "DELETE", headers: bearer(token) },
+    { method: "DELETE", headers: bearer(token), signal: withRequestTimeout() },
   );
   if (!response.ok && response.status !== 404) await json(response, "project cleanup");
 }
@@ -285,14 +304,20 @@ export async function provisionPhotonProject(
   if (validationError !== null)
     throw new Error(`Photon phone number is invalid. ${validationError}.`);
   const deps = options.deps ?? defaultDeps;
-  const code = await requestDeviceCode(deps);
+  const code = await requestDeviceCode(deps, options.signal);
   options.onAuthorization({ userCode: code.userCode, verificationUrl: code.verificationUrl });
   const token = await pollForToken(code, deps, options.signal);
-  const projectId = await createProject(token, options.projectName, deps);
+  const projectId = await createProject(token, options.projectName, deps, options.signal);
   const cleanup = () => deleteProject(token, projectId, deps);
   try {
-    const projectSecret = await regenerateSecret(token, projectId, deps);
-    const assignedPhoneNumber = await registerUser(projectId, projectSecret, phoneNumber, deps);
+    const projectSecret = await regenerateSecret(token, projectId, deps, options.signal);
+    const assignedPhoneNumber = await registerUser(
+      projectId,
+      projectSecret,
+      phoneNumber,
+      deps,
+      options.signal,
+    );
     return assignedPhoneNumber === undefined
       ? { projectId, projectSecret, cleanup }
       : { projectId, projectSecret, assignedPhoneNumber, cleanup };

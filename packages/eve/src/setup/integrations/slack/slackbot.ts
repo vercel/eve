@@ -5,13 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { readProjectLink } from "#setup/project-resolution.js";
 import { SLACK_CHANNEL_DEFAULT_ROUTE } from "#setup/scaffold/index.js";
-import {
-  createPromptCommandOutput,
-  withPhase,
-  type ChannelSetupAwaitChoice,
-  type ChannelSetupChoice,
-  type ChannelSetupLog,
-} from "#setup/cli/index.js";
+import { createPromptCommandOutput, withPhase, type ChannelSetupLog } from "#setup/cli/index.js";
 import { openUrl } from "#setup/primitives/open-url.js";
 import { captureVercel, runVercel, runVercelCaptureStdout } from "#setup/primitives/run-vercel.js";
 import { updateSlackChannelConnectorUid } from "#setup/scaffold/update/update-slack-channel.js";
@@ -157,13 +151,6 @@ async function pollSlackWorkspace(
     if (remainingAfterLookup <= 0) return { state: "timed-out" };
     await delay(Math.min(WORKSPACE_POLL_INTERVAL_MS, remainingAfterLookup), signal);
   }
-}
-
-function isAbortFromSignal(error: unknown, signal: AbortSignal | undefined): boolean {
-  return (
-    signal?.aborted === true &&
-    (error === signal.reason || (error instanceof Error && error.name === "AbortError"))
-  );
 }
 
 function cleanupFailureResult(
@@ -349,46 +336,6 @@ async function runAttempt(input: {
     : { state: "attached", ref, workspace, changed };
 }
 
-type RaceResult =
-  | { via: "work"; outcome: AttemptOutcome }
-  | { via: "choice"; choice: string | undefined; settled: AttemptOutcome | undefined };
-
-async function raceAttemptAgainstChoice(input: {
-  prompt: ChannelSetupChoice;
-  outerSignal: AbortSignal | undefined;
-  run: (signal: AbortSignal) => Promise<AttemptOutcome>;
-}): Promise<RaceResult> {
-  const controller = new AbortController();
-  const signal = input.outerSignal
-    ? AbortSignal.any([input.outerSignal, controller.signal])
-    : controller.signal;
-  const work = input.run(signal);
-  try {
-    const winner = await Promise.race([
-      work.then((outcome) => ({ via: "work" as const, outcome })),
-      input.prompt.choice.then((choice) => ({ via: "choice" as const, choice })),
-    ]);
-    if (winner.via === "work") return winner;
-
-    controller.abort();
-    let settled: AttemptOutcome | undefined;
-    try {
-      settled = await work;
-    } catch (error) {
-      if (!isAbortFromSignal(error, signal)) throw error;
-    }
-    return { via: "choice", choice: winner.choice, settled };
-  } catch (error) {
-    controller.abort();
-    try {
-      await work;
-    } catch {}
-    throw error;
-  } finally {
-    input.prompt.close();
-  }
-}
-
 export type SlackConnectorSelection = SlackConnectorCandidate | "create";
 
 export interface SlackbotConnectorInspection {
@@ -447,7 +394,6 @@ export async function inspectSlackbotConnectors(
 
 interface ProvisionSlackbotOptions {
   signal?: AbortSignal;
-  awaitChoice?: ChannelSetupAwaitChoice;
 }
 
 export async function provisionSlackbot(
@@ -606,33 +552,6 @@ export async function provisionSlackbot(
       return finishOutcome(outcome, attempt, cleanupCurrentAttempt);
     };
 
-    if (options.awaitChoice !== undefined && attempt.candidate.workspace === undefined) {
-      while (true) {
-        const prompt = options.awaitChoice({
-          status: "Waiting for the Slack workspace install...",
-          context: "Install the Slack app in your browser, then wait while eve verifies it",
-          actions: [
-            { value: "retry", label: "Did your browser not open? Try again" },
-            { value: "cancel", label: "Stop waiting" },
-          ],
-        });
-        const race = await raceAttemptAgainstChoice({
-          prompt,
-          outerSignal: options.signal,
-          run: (signal) =>
-            runAttempt({
-              ...attemptInput(attempt, { rejected: false }),
-              signal,
-              phase: (_m, task) => task(),
-            }),
-        });
-        if (race.via === "work") return finishExistingOutcome(race.outcome);
-        if (race.settled?.state === "attached") return finishExistingOutcome(race.settled);
-        if (race.choice === "retry") continue;
-        return notInstalled();
-      }
-    }
-
     const outcome = await runAttempt({
       ...attemptInput(attempt, { rejected: false }),
       signal: options.signal,
@@ -661,73 +580,6 @@ export async function provisionSlackbot(
     }
   }
 
-  type InteractiveAttemptDecision =
-    | { state: "finished"; result: ProvisionSlackbotResult }
-    | { state: "retry"; source: NewAttemptSource };
-
-  async function runInteractiveAttempt(
-    attempt: NewAttemptSource,
-    awaitChoice: ChannelSetupAwaitChoice,
-  ): Promise<InteractiveAttemptDecision> {
-    const trace: CreateAttemptTrace = { rejected: false };
-    const cleanupCurrentAttempt = () => cleanupNewAttempt(attempt, trace);
-    const prompt = awaitChoice({
-      status: "Waiting for Slack setup to finish...",
-      context: "Complete setup in the browser, then wait while eve verifies the connection",
-      actions: [
-        { value: "retry", label: "Did your browser not open? Try again" },
-        { value: "cancel", label: "Cancel" },
-      ],
-    });
-    let race: RaceResult;
-    try {
-      race = await raceAttemptAgainstChoice({
-        prompt,
-        outerSignal: options.signal,
-        run: (signal) =>
-          runAttempt({
-            ...attemptInput(attempt, trace),
-            signal,
-            phase:
-              log.spinner === undefined
-                ? (_message, task) => task()
-                : (message, task) => withPhase(log, message, task),
-          }),
-      });
-    } catch (error) {
-      await cleanupCurrentAttempt();
-      throw error;
-    }
-
-    if (race.via === "work") {
-      return {
-        state: "finished",
-        result: await finishOutcome(race.outcome, attempt, cleanupCurrentAttempt),
-      };
-    }
-    if (race.settled?.state === "attached") {
-      return {
-        state: "finished",
-        result: await finishOutcome(race.settled, attempt, cleanupCurrentAttempt),
-      };
-    }
-    const cleanup = await cleanupCurrentAttempt();
-    if (cleanup.state === "failed") {
-      return { state: "finished", result: cleanupFailureResult(cleanup) };
-    }
-    if (race.choice === "retry") {
-      const free = await withPhase(log, "Checking existing Slack connectors...", () =>
-        findFreeName(),
-      );
-      options.signal?.throwIfAborted();
-      if (free.state === "failed") {
-        return { state: "finished", result: { state: "connector-lookup-failed" } };
-      }
-      return { state: "retry", source: { state: "new", name: free.name } };
-    }
-    return { state: "finished", result: { state: "cancelled" } };
-  }
-
   if (selection !== "create") {
     return runExistingConnector({ state: "existing", candidate: selection });
   }
@@ -736,16 +588,7 @@ export async function provisionSlackbot(
   options.signal?.throwIfAborted();
   if (free.state === "failed") return { state: "connector-lookup-failed" };
   if (free.name !== slug) log.info(renamedConnectorMessage(slug, free.name, inspection.inUse));
-  let source: NewAttemptSource = { state: "new", name: free.name };
-  if (options.awaitChoice === undefined) {
-    return runUncontrolledAttempt(source);
-  }
-
-  while (true) {
-    const decision = await runInteractiveAttempt(source, options.awaitChoice);
-    if (decision.state === "finished") return decision.result;
-    source = decision.source;
-  }
+  return runUncontrolledAttempt({ state: "new", name: free.name });
 }
 
 export async function reconcileSlackUid(

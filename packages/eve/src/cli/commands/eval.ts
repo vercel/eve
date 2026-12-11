@@ -53,7 +53,7 @@ export async function runEvalCommand(
   options: EvalCliOptions,
   logger: EvalCliLogger,
   appRoot: string = process.cwd(),
-): Promise<void> {
+): Promise<number> {
   await loadDevelopmentEnvironmentFiles(appRoot);
 
   const requestedEvalIds = evalIds.length > 0 ? evalIds : undefined;
@@ -74,7 +74,7 @@ export async function runEvalCommand(
       logger.error("No evals found. Create files under evals/ with the *.eval.ts extension.");
     }
     process.exitCode = 2;
-    return;
+    return 2;
   }
 
   const includeTags = options.tag ?? [];
@@ -83,21 +83,21 @@ export async function runEvalCommand(
   if (included.length === 0) {
     logger.error(`No evals matched the provided tags (${includeTags.join(", ")}).`);
     process.exitCode = 2;
-    return;
+    return 2;
   }
 
   const evaluations = filterEvalsByTags({ evaluations: included, includeTags: [], excludeTags });
 
   if (options.list === true) {
     printEvalList(evaluations, options.json === true, logger);
-    return;
+    return 0;
   }
 
   if (evaluations.length === 0) {
     logger.log(
       `All ${included.length} matching evals are excluded by tags (${excludeTags.join(", ")}); nothing to run.`,
     );
-    return;
+    return 0;
   }
 
   let maxConcurrency: number | undefined;
@@ -110,7 +110,7 @@ export async function runEvalCommand(
   } catch (error) {
     logger.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 2;
-    return;
+    return 2;
   }
 
   let config;
@@ -119,7 +119,7 @@ export async function runEvalCommand(
   } catch (error) {
     logger.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 2;
-    return;
+    return 2;
   }
 
   let devServer: DevelopmentServer | undefined;
@@ -127,6 +127,7 @@ export async function runEvalCommand(
   let target: EveEvalTargetHandle;
   let client: Awaited<ReturnType<typeof createEvalClient>>;
   let setupContext: unknown;
+  let exitCode = 0;
 
   try {
     setupContext = await config.setup?.();
@@ -205,6 +206,7 @@ export async function runEvalCommand(
     const hasFailures = summary.failed > 0;
     const hasStrictMisses = options.strict === true && summary.scored > 0;
     if (hasFailures || hasStrictMisses) {
+      exitCode = 1;
       process.exitCode = 1;
     }
   } finally {
@@ -225,39 +227,13 @@ export async function runEvalCommand(
         logger.error(
           `Eval cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
         );
+        exitCode = 1;
         process.exitCode = 1;
       }
     }
   }
 
-  const exitCode = typeof process.exitCode === "number" ? process.exitCode : 0;
-  await flushStandardStreams();
-  process.exit(exitCode);
-}
-
-async function flushStandardStreams(): Promise<void> {
-  await Promise.all([flushStream(process.stdout), flushStream(process.stderr)]);
-}
-
-async function flushStream(stream: NodeJS.WriteStream): Promise<void> {
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    const settle = () => {
-      if (settled) return;
-      settled = true;
-      setImmediate(() => {
-        stream.off("error", settle);
-        resolve();
-      });
-    };
-
-    stream.once("error", settle);
-    try {
-      stream.write("", settle);
-    } catch {
-      settle();
-    }
-  });
+  return exitCode;
 }
 
 function parsePositiveInteger(value: string | undefined, flag: string): number | undefined {

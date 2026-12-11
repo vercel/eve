@@ -1,3 +1,4 @@
+import { registrySetupBlocker } from "#setup/registry-setup-client.js";
 import type {
   RegistrySetupBlocker,
   RegistrySetupCompletion,
@@ -97,7 +98,78 @@ type HeadlessIntegrationSetupEvent =
   | { version: 1; type: "external_action_resolved"; id: string }
   | { version: 1; type: "completed"; item: string }
   | { version: 1; type: "cancelled"; item: string }
+  | { version: 1; type: "failed"; item: string; message: string }
   | ({ version: 1; type: "blocked" } & RegistrySetupBlocker);
+
+export type SetupFailureContext =
+  | { kind: "integration"; item: string; command: string }
+  | {
+      kind: "registry";
+      item: string;
+      installed: boolean;
+      completedItems?: readonly string[];
+      answers?: Readonly<Record<string, unknown>>;
+      command: string;
+    };
+
+export function setupFailureEvent(
+  error: unknown,
+  context: SetupFailureContext,
+): { event: HeadlessSetupEvent | HeadlessIntegrationSetupEvent; exitCode: 1 | 2 } {
+  const blocker = registrySetupBlocker(error, { command: context.command });
+  if (context.kind === "integration") {
+    if (blocker !== undefined) {
+      return {
+        event: { version: 1, type: "blocked", ...blocker },
+        exitCode: 2,
+      };
+    }
+    return {
+      event: {
+        version: 1,
+        type: "failed",
+        item: context.item,
+        message: error instanceof Error ? error.message : String(error),
+      },
+      exitCode: 1,
+    };
+  }
+  const completedItems = context.completedItems ?? [];
+  if (blocker !== undefined) {
+    return {
+      event: {
+        version: 1,
+        type: "blocked",
+        item: context.item,
+        installed: context.installed,
+        completedItems,
+        ...blocker,
+        next: headlessSetupContinuation({
+          item: context.item,
+          installed: context.installed,
+          answers: context.answers,
+          question: blocker.status === "input_required" ? blocker.question : undefined,
+        }),
+      },
+      exitCode: 2,
+    };
+  }
+  return {
+    event: {
+      version: 1,
+      type: "failed",
+      item: context.item,
+      completedItems,
+      message: error instanceof Error ? error.message : String(error),
+      next: headlessSetupContinuation({
+        item: context.item,
+        installed: context.installed,
+        answers: context.answers,
+      }),
+    },
+    exitCode: 1,
+  };
+}
 
 export function reportHeadlessSetupCompletion(input: {
   logger: { log(message: string): void };

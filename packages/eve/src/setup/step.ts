@@ -14,9 +14,7 @@ export interface SetupBox<State, Input, Payload> {
 
   shouldRun?(state: Readonly<State>): boolean;
 
-  summary?(state: Readonly<State>): string;
-
-  gather(ctx: { state: Readonly<State>; initial?: Input; signal?: AbortSignal }): Promise<Input>;
+  gather(ctx: { state: Readonly<State>; signal?: AbortSignal }): Promise<Input>;
 
   perform(ctx: {
     state: Readonly<State>;
