@@ -400,6 +400,69 @@ describe("tool-hosted authorization", () => {
     expect(requestedUrls).toEqual(["https://alice.example/mcp", "https://bob.example/mcp"]);
   });
 
+  it("resumes one resource server's sign-in after reading another server's token", async () => {
+    const challenges: { name: string; instanceId?: string }[] = [];
+    const inlineAuth: AuthorizationDefinition = {
+      principalType: "user",
+      vercelConnect: { connector: "oauth/mcp" },
+      async getToken({ connection }): Promise<TokenResult> {
+        if (connection.url === "https://alice.example/mcp") return { token: "alice-token" };
+        throw requiredError();
+      },
+      async startAuthorization() {
+        return { challenge: { url: "https://idp.example/auth" }, resume: {} };
+      },
+      async completeAuthorization({ connection }): Promise<TokenResult> {
+        return { token: `minted-for:${connection.url}` };
+      },
+    };
+    const tool = authoredTool({
+      name: "call_two_servers",
+      async execute(_input, ctx) {
+        const first = await ctx.getToken(inlineAuth, {
+          connection: { url: "https://alice.example/mcp" },
+        });
+        const second = await ctx.getToken(inlineAuth, {
+          connection: { url: "https://bob.example/mcp" },
+        });
+        return { first: first.token, second: second.token };
+      },
+    });
+    const runtime = await createTestRuntime({ tools: [tool] });
+
+    const parked = await runtime.runAsSession({ sessionId: "session_inline_resume" }, async () => {
+      seedUserPrincipal();
+      loadContext().set(CallbackBaseUrlKey, "https://app.example");
+      return runtime.executeTool(tool, {});
+    });
+    if (!isAuthorizationSignal(parked)) throw new Error("expected signal");
+    for (const challenge of parked.challenges) {
+      challenges.push({ instanceId: challenge.instanceId, name: challenge.name });
+    }
+    expect(challenges).toHaveLength(1);
+
+    const resumed = await runtime.runAsSession({ sessionId: "session_inline_resume" }, async () => {
+      seedUserPrincipal();
+      loadContext().set(CallbackBaseUrlKey, "https://app.example");
+      loadContext().set(PendingAuthorizationResultKey, [
+        {
+          attemptId: "attempt-bob",
+          callback: { method: "GET", params: { code: "abc" } },
+          hookUrl: "https://app.example/callback",
+          instanceId: challenges[0]!.instanceId,
+          name: challenges[0]!.name,
+          principal: TEST_USER_PRINCIPAL,
+        },
+      ]);
+      return runtime.executeTool(tool, {});
+    });
+
+    expect(resumed).toEqual({
+      first: "alice-token",
+      second: "minted-for:https://bob.example/mcp",
+    });
+  });
+
   it("uses a localhost callback URL for a Vercel Connect inline provider", async () => {
     let receivedCallbackUrl: string | undefined;
     const inlineAuth: AuthorizationDefinition = {

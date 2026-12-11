@@ -98,15 +98,12 @@ function buildInlineScopedAuthorization(input: {
     authorization,
     boundResponder: input.boundResponder,
     connection,
-    ...(connection.url !== "" && { instanceId: inlineInstanceId(scope, connection.url) }),
-    scope,
+    scope: connection.url === "" ? scope : `${scope}__${resourceDigest(connection.url)}`,
   };
 }
 
-function inlineInstanceId(scope: string, url: string): string {
-  return `inline:${createHash("sha256")
-    .update(JSON.stringify([scope, url]))
-    .digest("base64url")}`;
+function resourceDigest(url: string): string {
+  return createHash("sha256").update(url).digest("hex").slice(0, 16);
 }
 
 function normalizeInlineProvider(
