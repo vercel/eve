@@ -5,8 +5,96 @@ import {
   MAX_OUTPUT_BYTES,
   MAX_OUTPUT_LINES,
   truncateHead,
+  truncateOutputWithMetadata,
   truncateTail,
 } from "#sandbox/runtime/truncate-output.js";
+
+describe("truncateOutputWithMetadata", () => {
+  it.each([
+    {
+      name: "empty input with a zero budget",
+      text: "",
+      budget: 0,
+      output: "",
+      originalBytes: 0,
+      keptBytes: 0,
+      truncated: false,
+    },
+    {
+      name: "nonempty input with a zero budget",
+      text: "x",
+      budget: 0,
+      output: "",
+      originalBytes: 1,
+      keptBytes: 0,
+      truncated: true,
+    },
+    {
+      name: "no complete leading code point fits",
+      text: "🙂x",
+      budget: 3,
+      output: "",
+      originalBytes: 5,
+      keptBytes: 0,
+      truncated: true,
+    },
+    {
+      name: "inside a two-byte character",
+      text: "aé€🙂z",
+      budget: 2,
+      output: "a",
+      originalBytes: 11,
+      keptBytes: 1,
+      truncated: true,
+    },
+    {
+      name: "inside a three-byte character",
+      text: "aé€🙂z",
+      budget: 5,
+      output: "aé",
+      originalBytes: 11,
+      keptBytes: 3,
+      truncated: true,
+    },
+    {
+      name: "inside a four-byte character",
+      text: "aé€🙂z",
+      budget: 9,
+      output: "aé€",
+      originalBytes: 11,
+      keptBytes: 6,
+      truncated: true,
+    },
+    {
+      name: "after a four-byte character",
+      text: "aé€🙂z",
+      budget: 10,
+      output: "aé€🙂",
+      originalBytes: 11,
+      keptBytes: 10,
+      truncated: true,
+    },
+    {
+      name: "the whole input fits exactly",
+      text: "aé€🙂z",
+      budget: 11,
+      output: "aé€🙂z",
+      originalBytes: 11,
+      keptBytes: 11,
+      truncated: false,
+    },
+  ])(
+    "reports text and bytes for $name",
+    ({ text, budget, output, originalBytes, keptBytes, truncated }) => {
+      expect(truncateOutputWithMetadata(text, budget)).toEqual({
+        output,
+        originalBytes,
+        keptBytes,
+        truncated,
+      });
+    },
+  );
+});
 
 describe("truncateTail", () => {
   it("returns small text unchanged", () => {
