@@ -127,6 +127,35 @@ describe("eve CLI bootstrap", () => {
     expect(importModule).not.toHaveBeenCalled();
   });
 
+  it("validates simple >=N engine ranges without loading vendored semver", async () => {
+    const runCli = vi.fn(async () => {});
+    const exists = vi.fn(async (path: string) => path === bootstrapOptions.cliEntrypointPath);
+    const importBootstrapModule = vi.fn(async () => {
+      throw new Error("vendored semver should not be loaded for a simple >=N range");
+    });
+    const importModule = vi.fn(async () => ({ runCli }));
+
+    await runEveCli(["info"], bootstrapOptions, {
+      exists,
+      importBootstrapModule,
+      importModule,
+      nodeEngineRequirement: ">=24",
+      nodeVersion: "v24.0.0",
+    });
+
+    expect(importBootstrapModule).not.toHaveBeenCalled();
+    expect(runCli).toHaveBeenCalledWith(["info"]);
+  });
+
+  it("rejects invalid engine ranges through vendored semver", async () => {
+    await expect(
+      runEveCli(["info"], bootstrapOptions, {
+        nodeEngineRequirement: "not-a-range",
+        nodeVersion: "v24.0.0",
+      }),
+    ).rejects.toThrow('eve declares an invalid Node.js engine range: "not-a-range".');
+  });
+
   it("imports the compiled CLI when build output already exists", async () => {
     const runCli = vi.fn(async () => {});
     const exists = vi.fn(async () => true);

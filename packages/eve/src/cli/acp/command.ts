@@ -1,14 +1,12 @@
 import { Command } from "#compiled/commander/index.js";
 import type { CliApplicationContext } from "#cli/application-command.js";
 import { agentCommand } from "#cli/agent-command.js";
-import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";
 import {
   parseDevelopmentHeaderOption,
   resolveDevelopmentUrlTarget,
   type DevelopmentRequestHeaders,
 } from "#cli/dev/url-target.js";
 import { parseDevelopmentServerUrl } from "#cli/dev/url.js";
-import { FORCED_EXIT_BACKSTOP_MS, installShutdownSignal } from "#cli/shutdown.js";
 import type { ClientOptions } from "#client/types.js";
 import type { DevelopmentServer, DevelopmentServerOptions } from "#internal/nitro/host/types.js";
 
@@ -52,6 +50,10 @@ export function registerAcpCommand(options: RegisterAcpCommandOptions): void {
     )
     .action(async (commandOptions: AcpCliOptions) => {
       const target = resolveDevelopmentUrlTarget(commandOptions, undefined);
+      const [
+        { loadDevelopmentEnvironmentFiles },
+        { FORCED_EXIT_BACKSTOP_MS, installShutdownSignal },
+      ] = await Promise.all([import("#cli/dev/environment.js"), import("#cli/shutdown.js")]);
       await loadDevelopmentEnvironmentFiles(options.applicationContext.root);
       const lifecycle = installShutdownSignal({ exitAfterMs: FORCED_EXIT_BACKSTOP_MS });
 

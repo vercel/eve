@@ -1,6 +1,5 @@
 import type { Command } from "#compiled/commander/index.js";
 import type { CliApplicationContext } from "#cli/application-command.js";
-import { findEveProjectContext } from "#internal/project-context.js";
 
 interface ProjectCommandLogger {
   error(message: string): void;
@@ -9,6 +8,7 @@ interface ProjectCommandLogger {
 
 function projectCommand(command: Command, applicationContext: CliApplicationContext): Command {
   return command.hook("preAction", async () => {
+    const { findEveProjectContext } = await import("#internal/project-context.js");
     const context = await findEveProjectContext(applicationContext.root);
     if (context?.kind === "standalone") applicationContext.root = context.appRoot;
   });
