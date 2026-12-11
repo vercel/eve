@@ -146,6 +146,7 @@ export function skillLayer(resolver: ResolvedDynamicDefinition<"skill">): Harnes
     {
       tools: (lower, kept, run) => {
         const skillRoot = modelSkillRootOf(run.container);
+        const hasSandbox = run.container.get(SandboxKey) !== undefined;
         const own = slotValueOf<readonly DurableDynamicSkillMetadata[] | null>(kept?.value ?? null);
         const added = new Map(
           (own ?? []).map((skill) => [
@@ -155,7 +156,10 @@ export function skillLayer(resolver: ResolvedDynamicDefinition<"skill">): Harnes
               description: skill.description,
               markdown: stripSkillFrontmatter(skill.markdown),
               name: skill.name,
-              path: skill.revision === undefined ? undefined : skillFilePath(skill.name, skillRoot),
+              path:
+                hasSandbox && skill.revision !== undefined
+                  ? skillFilePath(skill.name, skillRoot)
+                  : undefined,
               source: id,
             },
           ]),
@@ -172,27 +176,29 @@ function ownedSkills(ctx: Pick<ContextReader, "get">): {
   readonly skills: DurableDynamicSkillMetadata[];
 }[] {
   const bundle = compiledBundleOf(ctx);
-  if (bundle === undefined) return [];
   const owners = new Set<string>();
-  const slots = new Map(slotsOf(ctx, "skill").map((slot) => [slot.id, slot]));
-  return declared(bundle.resolvedAgent, "skill").flatMap((resolver) => {
-    const kept = slots.get(skillId(resolver));
-    if (kept === undefined) return [];
-    const { id, live, slot } = kept;
-    return [
-      {
-        id,
-        live,
-        skills: (
-          slotValueOf<readonly DurableDynamicSkillMetadata[] | null>(slot.value) ?? []
-        ).filter((skill) => {
-          if (owners.has(skill.name)) return false;
-          owners.add(skill.name);
-          return true;
-        }),
+  const allSlots = slotsOf(ctx, "skill");
+  const ordered =
+    bundle !== undefined
+      ? (() => {
+          const byId = new Map(allSlots.map((slot) => [slot.id, slot]));
+          return declared(bundle.resolvedAgent, "skill").flatMap((resolver) => {
+            const kept = byId.get(skillId(resolver));
+            return kept === undefined ? [] : [kept];
+          });
+        })()
+      : allSlots;
+  return ordered.map(({ id, live, slot }) => ({
+    id,
+    live,
+    skills: (slotValueOf<readonly DurableDynamicSkillMetadata[] | null>(slot.value) ?? []).filter(
+      (skill) => {
+        if (owners.has(skill.name)) return false;
+        owners.add(skill.name);
+        return true;
       },
-    ];
-  });
+    ),
+  }));
 }
 
 export async function syncDynamicSkillFiles(ctx: ContextContainer): Promise<void> {

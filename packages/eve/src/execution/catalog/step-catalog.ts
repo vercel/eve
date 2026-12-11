@@ -54,7 +54,8 @@ export interface CatalogInput {
 export function callableOf(input: CatalogInput): Callable {
   const { connections, skills } = input.table;
   const bundle = compiledBundleOf(input.ctx);
-  const agentApproval = bundle === undefined ? undefined : resolveAgentApproval(bundle);
+  const agentApproval =
+    bundle !== undefined ? resolveAgentApproval(bundle) : input.table.agentApproval;
   const wrapIfStubbed = (definition: HarnessToolDefinition): HarnessToolDefinition =>
     input.ctx.get(ToolStubsKey) === undefined ? definition : withToolStub(definition);
   const rawEntries = new Map(

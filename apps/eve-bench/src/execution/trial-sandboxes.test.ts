@@ -505,7 +505,6 @@ test("rate-limited trial sandbox creation backs off and retries instead of faili
   await until(
     async () => (await f.backend.status(parent.job))?.state === "completed",
     "job completion after 429s",
-    2_000,
   );
   const result = await f.backend.result(parent.job);
   assert.ok(result);
@@ -521,7 +520,6 @@ test("rate limiting that outlasts the retry budget still fails the trial with th
   await until(
     async () => (await f.backend.status(parent.job))?.state === "failed",
     "rate-limit failure",
-    2_000,
   );
   assert.match(
     (await f.backend.status(parent.job))?.error ?? "",
@@ -627,7 +625,7 @@ test("a 104-trial job at concurrency 16 completes every trial from one shared sn
   await until(
     async () => ["completed", "failed"].includes((await f.backend.status(parent.job))?.state ?? ""),
     "stress completion",
-    20_000,
+    30_000,
   );
   const result = await f.backend.result(parent.job);
   assert.equal((await f.backend.status(parent.job))?.state, "completed");
@@ -991,9 +989,10 @@ async function settle(): Promise<void> {
 async function until(
   predicate: () => boolean | Promise<boolean>,
   description: string,
-  turns = 200,
+  timeoutMs = 5_000,
 ): Promise<void> {
-  for (let turn = 0; turn < turns; turn++) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
     if (await predicate()) return;
     await setImmediate();
   }

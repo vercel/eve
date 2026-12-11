@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ImageResponse } from "next/og";
 import { resolveLogo } from "@/lib/og-logo";
-import { challengeDeadline, challengeHeadline, challengeTitle } from "./challenge-details";
+import { challengeHeadline, challengeTitle } from "./challenge-details";
 import { glyphFieldSvg } from "./glyphs";
 import { loopHeight, loopWidth, stillLoop } from "./harness-loop";
 
@@ -89,7 +89,7 @@ export default async function ChallengeOpenGraphImage() {
             color: "#a1a1a1",
           }}
         >
-          {`Open until ${challengeDeadline}`}
+          {"Submissions closed"}
         </div>
       </div>
       <img

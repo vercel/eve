@@ -1,9 +1,14 @@
+import { eveGlobal } from "#shared/eve-global.js";
 import { readStampedPackageVersion } from "#shared/stamped-package-version.js";
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import type { LanguageModel, ModelMessage, ToolSet, UserContent } from "ai";
 
 import type { ApprovalResponse, ApprovalResponseAuth } from "#approval/definition.js";
-import { contextScopeValue, withContextScopeValue } from "#context/container.js";
+import {
+  type ContextContainer,
+  contextScopeValue,
+  withContextScopeValue,
+} from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import type { ModelCredentialFailure } from "#execution/model-port/call/errors.js";
@@ -13,7 +18,13 @@ import type { Clearance } from "#harness/clearance.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { RuntimeWait } from "#harness/session-machine/view.js";
 import type { SignInWaiter } from "#harness/hitl/sign-ins.js";
-import type { HarnessSession, HarnessToolLookup } from "#harness/types.js";
+import type {
+  HarnessSession,
+  HarnessStepInput,
+  HarnessToolLookup,
+  SessionPublication,
+  SignInCompletions,
+} from "#harness/types.js";
 import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
 import type { SessionAgent, SessionAgentReference } from "#runtime/sessions/session-agent.js";
 import type {
@@ -124,6 +135,38 @@ export interface AuthorizationPort {
   stepSignInWaiter(ctx: ContextReader, sessionId: string): SignInWaiter | undefined;
 }
 
+export interface StepLifecycleScope {
+  readonly session: HarnessSession;
+  readonly signInCompletions?: SignInCompletions;
+  readonly stepInput?: HarnessStepInput;
+  checkpoint?(session: HarnessSession): Promise<void>;
+  commit(session: HarnessSession): Promise<HarnessSession>;
+  requestedEnd?(): { readonly hook: string } | undefined;
+  rollback(error: unknown): Promise<void>;
+  dispose(): Promise<void>;
+  onEnd?(reason: "completed" | "failed" | "cancelled"): Promise<void>;
+  idleWakeAt?(): number | undefined;
+}
+
+export interface StepLifecyclePort {
+  openStep?(input: {
+    readonly abortSignal?: AbortSignal;
+    readonly agent: SessionAgent;
+    readonly ctx: ContextContainer;
+    readonly input?: HarnessStepInput;
+    readonly now?: () => number;
+    readonly session: HarnessSession;
+  }): Promise<StepLifecycleScope>;
+  onPublish?(input: {
+    readonly abortSignal?: AbortSignal;
+    readonly cancelTurn?: (cancel: { readonly hook: string; readonly reason?: string }) => void;
+    readonly ctx: ContextContainer;
+    readonly history: readonly ModelMessage[];
+    readonly publication: SessionPublication;
+    readonly view: SessionView;
+  }): Promise<void>;
+}
+
 export interface CoreHost {
   readonly telemetry?: TelemetryHost;
   readonly attachments?: AttachmentStager;
@@ -132,6 +175,7 @@ export interface CoreHost {
   readonly sessionAgentResolver?: SessionAgentResolver;
   readonly backgroundTasks?: BackgroundTasksPort;
   readonly authorization?: AuthorizationPort;
+  readonly stepLifecycle?: StepLifecyclePort;
 }
 
 export type HostPorts = CoreHost;
@@ -210,13 +254,16 @@ interface ScopedHostState {
   readonly resolved: ResolvedCoreHost;
 }
 
-const CORE_HOST_SCOPE = Symbol.for("eve.core-host");
+const CORE_HOST_REALM = import.meta.url.endsWith(".ts") ? ":src" : "";
+const CORE_HOST_SCOPE = Symbol.for(`eve.core-host${CORE_HOST_REALM}`);
 
-let activeHost: CoreHost = {};
-let resolvedHost: ResolvedCoreHost = {
-  ...DEFAULT_CORE_HOST,
-  attachments: UNREGISTERED_ATTACHMENTS,
-};
+const hostState = eveGlobal(`eve.core-host-state${CORE_HOST_REALM}`, () => ({
+  active: {} as CoreHost,
+  resolved: {
+    ...DEFAULT_CORE_HOST,
+    attachments: UNREGISTERED_ATTACHMENTS,
+  } as ResolvedCoreHost,
+}));
 
 export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
   return {
@@ -234,16 +281,16 @@ export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
 }
 
 export function registerCoreHost(patch: Partial<CoreHost>): void {
-  activeHost = {
-    ...activeHost,
+  hostState.active = {
+    ...hostState.active,
     ...patch,
     ...(patch.telemetry !== undefined && {
-      telemetry: { ...activeHost.telemetry, ...patch.telemetry },
+      telemetry: { ...hostState.active.telemetry, ...patch.telemetry },
     }),
   };
-  resolvedHost = {
-    ...resolveCoreHost(activeHost),
-    ...(activeHost.attachments === undefined && { attachments: UNREGISTERED_ATTACHMENTS }),
+  hostState.resolved = {
+    ...resolveCoreHost(hostState.active),
+    ...(hostState.active.attachments === undefined && { attachments: UNREGISTERED_ATTACHMENTS }),
   };
 }
 
@@ -258,11 +305,11 @@ export function withCoreHost<T>(host: HostPorts, run: () => T): T {
 }
 
 export function coreHost(): CoreHost {
-  return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.raw ?? activeHost;
+  return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.raw ?? hostState.active;
 }
 
 export function resolvedCoreHost(): ResolvedCoreHost {
-  return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.resolved ?? resolvedHost;
+  return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.resolved ?? hostState.resolved;
 }
 
 export function coreAttachments(): AttachmentStager {

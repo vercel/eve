@@ -91,10 +91,16 @@ interface ContextScope {
   readonly values?: ReadonlyMap<symbol, unknown>;
 }
 
+export interface IsolatedAsyncContextOptions {
+  readonly priority?: "foreground" | "background";
+  readonly signal?: AbortSignal;
+}
+
 interface ScopeStorage<T> {
   getStore(): T | undefined;
   run<R>(store: T, fn: () => R): R;
-  suspend?<R>(fn: () => R): R;
+  suspend?<R>(fn: () => R, owner?: unknown): R;
+  runExclusive?<R>(fn: () => Promise<R>, options?: IsolatedAsyncContextOptions): Promise<R>;
 }
 
 interface AsyncContextGlobals {
@@ -124,9 +130,69 @@ function scopesConflict(incoming: unknown, active: unknown): boolean {
   return false;
 }
 
+function abortReasonOf(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("Aborted", "AbortError");
+}
+
 export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
   const stack: { active: boolean; readonly id: number; readonly store: T; pending: boolean }[] = [];
+  const waiters: {
+    readonly priority: "foreground" | "background";
+    readonly wake: () => void;
+  }[] = [];
   let nextId = 0;
+  const hasPending = () => stack.some((entry) => entry.pending);
+  const wakeNext = () => {
+    if (!hasPending()) {
+      queueMicrotask(() => {
+        if (!hasPending()) waiters.shift()?.wake();
+      });
+    }
+  };
+  const enqueueWaiter = (
+    priority: "foreground" | "background",
+    signal: AbortSignal | undefined,
+  ): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      const entry = {
+        priority,
+        wake() {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        },
+      };
+      const onAbort = () => {
+        const idx = waiters.indexOf(entry);
+        if (idx !== -1) waiters.splice(idx, 1);
+        reject(abortReasonOf(signal!));
+      };
+      if (signal !== undefined) {
+        if (signal.aborted) {
+          reject(abortReasonOf(signal));
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      if (priority === "foreground") {
+        let insertAt = waiters.length;
+        for (let i = 0; i < waiters.length; i += 1) {
+          if (waiters[i]!.priority === "background") {
+            insertAt = i;
+            break;
+          }
+        }
+        waiters.splice(insertAt, 0, entry);
+      } else {
+        waiters.push(entry);
+      }
+    });
+  const popFrame = (frame: (typeof stack)[number]) => {
+    frame.active = false;
+    frame.pending = false;
+    const index = stack.lastIndexOf(frame);
+    if (index !== -1) stack.splice(index, 1);
+    wakeNext();
+  };
   return {
     getStore: () => stack.at(-1)?.store,
     run(store, fn) {
@@ -137,36 +203,72 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
       }
       const frame = { active: true, id: (nextId += 1), pending: false, store };
       stack.push(frame);
-      const pop = () => {
-        frame.active = false;
-        frame.pending = false;
-        const index = stack.lastIndexOf(frame);
-        if (index !== -1) stack.splice(index, 1);
-      };
       try {
         const result = fn();
         frame.pending = result instanceof Promise;
         return frame.pending
-          ? ((result as Promise<unknown>).finally(pop) as typeof result)
+          ? ((result as Promise<unknown>).finally(() => popFrame(frame)) as typeof result)
           : result;
       } finally {
-        if (!frame.pending) pop();
+        if (!frame.pending) popFrame(frame);
       }
     },
-    suspend(fn) {
+    async runExclusive(fn, options) {
+      const priority = options?.priority ?? "foreground";
+      const signal = options?.signal;
+      if (signal?.aborted) throw abortReasonOf(signal);
+      while (hasPending()) {
+        await enqueueWaiter(priority, signal);
+        if (signal?.aborted) {
+          wakeNext();
+          throw abortReasonOf(signal);
+        }
+      }
+      const guard = { active: true, id: (nextId += 1), pending: true, store: {} as T };
+      stack.push(guard);
+      try {
+        return await fn();
+      } finally {
+        popFrame(guard);
+      }
+    },
+    suspend(fn, owner) {
+      if (
+        owner !== undefined &&
+        !stack.some(
+          (frame) =>
+            frame.store === owner ||
+            (typeof frame.store === "object" &&
+              frame.store !== null &&
+              "context" in frame.store &&
+              (frame.store as { readonly context?: unknown }).context === owner),
+        )
+      ) {
+        return fn();
+      }
       const saved = stack.splice(0, stack.length);
       const restore = () => {
         for (const frame of saved) {
           if (frame.active) stack.push(frame);
         }
+        wakeNext();
       };
       let asyncResult = false;
       try {
         const result = fn();
         asyncResult = result instanceof Promise;
-        return asyncResult
-          ? ((result as Promise<unknown>).finally(restore) as typeof result)
-          : result;
+        if (asyncResult) {
+          wakeNext();
+          return (async () => {
+            try {
+              return await (result as Promise<unknown>);
+            } finally {
+              while (hasPending()) await enqueueWaiter("foreground", undefined);
+              restore();
+            }
+          })() as typeof result;
+        }
+        return result;
       } finally {
         if (!asyncResult) restore();
       }
@@ -217,8 +319,21 @@ export function withContextScopeValue<T>(key: symbol, value: unknown, fn: () => 
   return storage.run({ context: parent?.context, values }, fn);
 }
 
-export function withoutActiveContextScope<T>(fn: () => T): T {
-  return storage.suspend !== undefined ? storage.suspend(fn) : fn();
+export function withoutActiveContextScope<T>(fn: () => T, owner?: unknown): T {
+  return storage.suspend !== undefined ? storage.suspend(fn, owner) : fn();
+}
+
+export function runWithIsolatedAsyncContext<T>(
+  fn: () => Promise<T>,
+  options?: IsolatedAsyncContextOptions,
+): Promise<T> {
+  if (hasNativeAsyncContext || storage.runExclusive === undefined) {
+    if (options?.signal?.aborted) {
+      return Promise.reject(abortReasonOf(options.signal));
+    }
+    return fn();
+  }
+  return storage.runExclusive(fn, options);
 }
 
 export function loadContext(): AlsContext {

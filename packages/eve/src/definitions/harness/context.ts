@@ -1,12 +1,19 @@
 import type { ModelMessage } from "ai";
 
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
+import { contextStorage } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
+import { PendingDataPublicationsKey } from "#context/keys.js";
 import { sessionFrameOf } from "#definitions/frame.js";
 import { declarationVersionFor, overrideDeclarationVersion } from "#definitions/memo-version.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { type HarnessModelMessage, turnAnchorOf } from "#harness/messages.js";
 import { currentView } from "#harness/session-machine/current.js";
+import type { JsonValue } from "#protocol/session-events/envelope.js";
+import {
+  validateCustomDataPayload,
+  type EmitDataOptions,
+} from "#protocol/session-events/families/data.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import type { HarnessContext, HarnessTool, HarnessTools } from "#shared/harness-definition.js";
@@ -165,6 +172,7 @@ export function sectionsOf(
 }
 
 const BUILTIN_DURABLE_BODY = Symbol.for("eve:builtin-durable-body");
+const BUILTIN_DURABLE_ON_STEER = Symbol.for("eve:builtin-durable-on-steer");
 const BUILTIN_DURABLE_TOOL = Symbol.for("eve:builtin-durable-tool");
 
 export function coreToolDefinition(
@@ -179,6 +187,7 @@ export function coreToolDefinition(
   const execute = def.execute;
   const durableTool = Reflect.get(def, BUILTIN_DURABLE_TOOL);
   const durableBody = Reflect.get(def, BUILTIN_DURABLE_BODY);
+  const durableOnSteer = Reflect.get(def, BUILTIN_DURABLE_ON_STEER);
   const deny = (what: string) => () => {
     throw new Error(`Tool "${name}" requested ${what} without a host.`);
   };
@@ -191,16 +200,65 @@ export function coreToolDefinition(
     description: def.description,
     ...(def.endsTurn !== undefined && { endsTurn: def.endsTurn }),
     ...(execute !== undefined && {
-      execute: (toolInput, options) =>
-        execute(toolInput, {
-          ...buildBaseToolContext({ options, toolName: name }),
+      execute: (toolInput, options) => {
+        const base = buildBaseToolContext({ options, toolName: name });
+        const store = contextStorage.getStore();
+        let settled = false;
+        const emitData =
+          store === undefined
+            ? deny("custom data emission")
+            : (kind: string, value: JsonValue, emitOptions?: EmitDataOptions) => {
+                if (settled) {
+                  throw new Error(
+                    `Tool "${name}" called ctx.emitData() after its execution settled. Await the work that calls it before returning.`,
+                  );
+                }
+                if (emitOptions?.scope === "turn" && base.session.turn?.id === undefined) {
+                  throw new Error(
+                    `Tool "${name}" called ctx.emitData() with { scope: "turn" } while no turn is active. Omit scope or pass { scope: "session" }.`,
+                  );
+                }
+                const turnId = emitOptions?.scope === "session" ? undefined : base.session.turn?.id;
+                const data = validateCustomDataPayload(kind, value, emitOptions);
+                const pending = store.get(PendingDataPublicationsKey) ?? [];
+                pending.push({
+                  data,
+                  ...(turnId !== undefined && { scope: { turnId } }),
+                });
+                store.setVirtualContext(PendingDataPublicationsKey, pending);
+              };
+        const result = execute(toolInput, {
+          ...base,
           channel: { kind: "unknown", metadata: {} },
-          emitData: deny("custom data emission"),
+          emitData,
           getToken: async () => deny("OAuth token")(),
           messages: options.messages,
           requireAuth: deny("OAuth authorization"),
           to: deny("channel messaging"),
-        } as ToolContext),
+        } as ToolContext);
+        if (
+          result !== null &&
+          typeof result === "object" &&
+          Symbol.asyncIterator in result &&
+          typeof (result as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function"
+        ) {
+          const iterable = result as AsyncIterable<unknown>;
+          return (async function* () {
+            try {
+              yield* iterable;
+            } finally {
+              settled = true;
+            }
+          })();
+        }
+        if (!(result instanceof Promise)) {
+          settled = true;
+          return result;
+        }
+        return result.finally(() => {
+          settled = true;
+        });
+      },
     }),
     inputSchema: resolvedInputSchema,
     ...(def.label !== undefined && { label: def.label as HarnessToolDefinition["label"] }),
@@ -211,6 +269,7 @@ export function coreToolDefinition(
     }),
     ...(durableTool === true && { [BUILTIN_DURABLE_TOOL]: true }),
     ...(typeof durableBody === "function" && { [BUILTIN_DURABLE_BODY]: durableBody }),
+    ...(typeof durableOnSteer === "string" && { [BUILTIN_DURABLE_ON_STEER]: durableOnSteer }),
     version: declarationVersionFor({ description: def.description, inputSchema, name }),
   };
 }
