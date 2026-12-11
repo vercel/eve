@@ -424,18 +424,18 @@ export async function createSessionStreamResponse(
       includeTailIndex && tailIndex !== undefined ? Math.max(0, tailIndex - from + 1) : undefined;
     if (v26) {
       if (lines !== undefined) {
-        lines = v26LineStream(lines, from);
+        const opened = lines;
+        lines = await v26LineStream(session.id, from, async () => opened);
       } else {
         void early?.then((opened) => opened.cancel()).catch(() => {});
         const live = follow && (await internalSession(session).hasRunnableOwner());
         if (follow && !live) lineLimit = undefined;
-        lines = v26LineStream(
-          await internalSession(session).getLineStream({
+        lines = await v26LineStream(session.id, from, (startIndex) =>
+          internalSession(session).getLineStream({
             follow: live,
-            startIndex: 0,
+            startIndex,
             ...(tailIndexPromise !== undefined && !live && { tailIndex: tailIndexPromise }),
           }),
-          from,
         );
       }
     } else if (lines === undefined) {
