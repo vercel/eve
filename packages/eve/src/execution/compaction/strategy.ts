@@ -105,6 +105,7 @@ export function toCompactionContext(ctx: HarnessCompactContext): CompactionConte
       return {
         finishReason: result.finishReason,
         messages: toAiSdkMessages(result.messages) as StoredHistoryMessage[],
+        rawFinishReason: result.rawFinishReason,
         text: result.text,
       };
     },

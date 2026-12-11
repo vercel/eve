@@ -1,12 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { COMPACTION_CHECKPOINT_MARKER } from "#shared/compaction-checkpoint.js";
-import {
-  createFrameworkUserMessage,
-  createUserMessage,
-  type HarnessModelMessage,
-} from "#harness/messages.js";
+import { createUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import { checkHistory } from "./check.js";
+import { checkpointHead } from "./strategies/default-engine.js";
 
 const earlier = createUserMessage("user", "Alice asks for the quarterly report.");
 const latest = createUserMessage("user", "Bob asks which sources back the second claim.");
@@ -19,10 +15,7 @@ const automatic = { limit: 10_000 };
 const manual = { limit: Number.POSITIVE_INFINITY };
 
 function checkpoint(summary: string): HarnessModelMessage[] {
-  return [
-    createFrameworkUserMessage("context.compaction", COMPACTION_CHECKPOINT_MARKER),
-    { content: summary, role: "assistant" },
-  ];
+  return checkpointHead(summary) as HarnessModelMessage[];
 }
 
 describe("checkHistory", () => {

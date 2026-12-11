@@ -1,13 +1,10 @@
 {
   "history": [
     {
-      "content": "Summary of our conversation so far:",
+      "content": "Summary of our conversation so far:\n\nAlice asked about QA; it passed.",
       "kind": "context.compaction",
-      "role": "user"
-    },
-    {
-      "content": "Alice asked about QA; it passed.",
-      "role": "assistant"
+      "role": "user",
+      "summary": true
     },
     {
       "content": [
@@ -178,13 +175,13 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.0006289308176100629,
+          "estimateRatio": 0.0006305170239596469,
           "lastKnownInputTokens": 1,
-          "lastKnownPromptMessageCount": 4,
+          "lastKnownPromptMessageCount": 3,
           "measurementsByModel": {
             "eve-test/layout": {
               "inputTokens": 1,
-              "promptMessageCount": 4,
+              "promptMessageCount": 3,
               "requestEnvelopeTokens": 1511
             }
           },

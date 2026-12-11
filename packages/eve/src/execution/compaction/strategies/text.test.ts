@@ -88,7 +88,7 @@ describe("textCompaction()", () => {
     );
 
     expect(requests).toHaveLength(1);
-    expect(kept.slice(0, 2)).toEqual(checkpointHead("SUMMARY"));
+    expect(kept.slice(0, 1)).toEqual(checkpointHead("SUMMARY"));
     expect(kept.at(-1)).toEqual(user("Now."));
   });
 

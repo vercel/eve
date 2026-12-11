@@ -25,6 +25,8 @@ export interface CompactionCallResult {
   readonly text: string;
   /** Why the model stopped, such as `"stop"`, or `"length"` when it ran out of output tokens. */
   readonly finishReason: string;
+  /** The provider's own stop reason behind `finishReason`, such as Anthropic's `"compaction"`. */
+  readonly rawFinishReason?: string | undefined;
 }
 
 /** What a compaction strategy reads, and the one model call it makes. */

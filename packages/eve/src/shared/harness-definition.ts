@@ -89,6 +89,7 @@ export interface HarnessCompactionCallResult {
   readonly messages: EveMessage[];
   readonly text: string;
   readonly finishReason: string;
+  readonly rawFinishReason?: string | undefined;
 }
 
 export interface HarnessCompactContext extends HarnessContext {

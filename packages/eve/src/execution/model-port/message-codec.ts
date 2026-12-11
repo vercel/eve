@@ -73,14 +73,18 @@ export function decodeStoredMessage(value: unknown): ModelMessage {
 
 export function fromAiSdkMessage(message: ModelMessage): EveMessage {
   const providerOptions = message.providerOptions;
+  const summary = message.summary === true ? { summary: true as const } : {};
   if (message.role === "system") {
-    if (providerOptions === undefined) return { content: message.content, role: "system" };
+    if (providerOptions === undefined) {
+      return { content: message.content, role: "system", ...summary };
+    }
     return {
       content: appendMessageProviderOptions(
         [{ text: message.content, type: "text" as const }],
         providerOptions,
       ),
       role: "system",
+      ...summary,
     };
   }
   if (message.role === "user") {
@@ -90,6 +94,7 @@ export function fromAiSdkMessage(message: ModelMessage): EveMessage {
       ...(raw.kind !== undefined && { kind: raw.kind }),
       ...(raw.metadata !== undefined && { metadata: raw.metadata }),
       role: "user" as const,
+      ...summary,
     };
     if (typeof content === "string" && providerOptions === undefined) {
       return { ...base, content };
@@ -106,7 +111,7 @@ export function fromAiSdkMessage(message: ModelMessage): EveMessage {
   if (message.role === "assistant") {
     const content = message.content;
     if (typeof content === "string" && providerOptions === undefined) {
-      return { content, role: "assistant" };
+      return { content, role: "assistant", ...summary };
     }
     const parts =
       typeof content === "string"
@@ -115,6 +120,7 @@ export function fromAiSdkMessage(message: ModelMessage): EveMessage {
     return {
       content: appendMessageProviderOptions(parts, providerOptions),
       role: "assistant",
+      ...summary,
     };
   }
   const toolParts = message.content.map(fromAiSdkPart) as (
@@ -127,13 +133,15 @@ export function fromAiSdkMessage(message: ModelMessage): EveMessage {
       | EveProviderOpaquePart
     )[],
     role: "tool",
+    ...summary,
   };
 }
 
 export function toAiSdkMessage(message: EveMessage): ModelMessage {
+  const summary = message.summary === true ? { summary: true } : {};
   if (message.role === "system") {
     if (typeof message.content === "string") {
-      return { content: message.content, role: "system" };
+      return { content: message.content, role: "system", ...summary };
     }
     const { parts, providerOptions } = splitMessageProviderOptions(message.content);
     const content = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
@@ -141,6 +149,7 @@ export function toAiSdkMessage(message: EveMessage): ModelMessage {
       content,
       ...(providerOptions !== undefined && { providerOptions }),
       role: "system",
+      ...summary,
     };
   }
   if (message.role === "user") {
@@ -156,6 +165,7 @@ function toAiSdkUserMessage(message: EveUserMessage): ModelMessage {
   const extra = {
     ...(message.kind !== undefined && { kind: message.kind }),
     ...(message.metadata !== undefined && { metadata: message.metadata }),
+    ...(message.summary === true && { summary: true }),
   };
   if (typeof message.content === "string") {
     return { ...extra, content: message.content, role: "user" } as ModelMessage;
@@ -170,14 +180,16 @@ function toAiSdkUserMessage(message: EveUserMessage): ModelMessage {
 }
 
 function toAiSdkAssistantMessage(message: EveAssistantMessage): ModelMessage {
+  const summary = message.summary === true ? { summary: true } : {};
   if (typeof message.content === "string") {
-    return { content: message.content, role: "assistant" };
+    return { content: message.content, role: "assistant", ...summary };
   }
   const { parts, providerOptions } = splitMessageProviderOptions(message.content);
   return {
     content: parts.map(toAiSdkPart),
     ...(providerOptions !== undefined && { providerOptions }),
     role: "assistant",
+    ...summary,
   } as ModelMessage;
 }
 
@@ -187,6 +199,7 @@ function toAiSdkToolMessage(message: EveToolMessage): ModelMessage {
     content: parts.map(toAiSdkPart),
     ...(providerOptions !== undefined && { providerOptions }),
     role: "tool",
+    ...(message.summary === true && { summary: true }),
   } as ModelMessage;
 }
 

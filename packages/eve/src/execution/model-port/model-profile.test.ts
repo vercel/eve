@@ -3,6 +3,7 @@ import { createGateway, type LanguageModel } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
+import { anthropicNativeCompaction } from "#execution/compaction/anthropic.js";
 import { openaiNativeCompaction } from "#execution/compaction/openai.js";
 import { type ModelProfile, resolveModelProfile } from "#execution/model-port/model-profile.js";
 import type { AgentPromptCacheDefinition } from "#shared/agent-definition.js";
@@ -21,6 +22,7 @@ const direct = {
 };
 
 const openai = openaiNativeCompaction;
+const anthropic = anthropicNativeCompaction;
 
 describe("resolveModelProfile", () => {
   it.each<[string, LanguageModel, ModelProfile, AgentPromptCacheDefinition?]>([
@@ -32,7 +34,13 @@ describe("resolveModelProfile", () => {
     [
       "a Gateway instance used by local auth",
       createGateway({ apiKey: "test-key" })("anthropic/claude-opus-5"),
-      { ...direct, gateway: true, provider: "anthropic", rejectsAssistantFinalPrompt: true },
+      {
+        ...direct,
+        gateway: true,
+        nativeCompaction: anthropic,
+        provider: "anthropic",
+        rejectsAssistantFinalPrompt: true,
+      },
     ],
     [
       "a namespaced Gateway provider",
@@ -140,6 +148,7 @@ describe("resolveModelProfile", () => {
         ...direct,
         anthropicCache: { ttl: "1h" },
         gateway: true,
+        nativeCompaction: anthropic,
         provider: "anthropic",
         rejectsAssistantFinalPrompt: true,
       },
@@ -148,7 +157,13 @@ describe("resolveModelProfile", () => {
     [
       "a Gateway Anthropic model with the default 5-minute cache, which stays on Gateway's automatic caching",
       "anthropic/claude-opus-5",
-      { ...direct, gateway: true, provider: "anthropic", rejectsAssistantFinalPrompt: true },
+      {
+        ...direct,
+        gateway: true,
+        nativeCompaction: anthropic,
+        provider: "anthropic",
+        rejectsAssistantFinalPrompt: true,
+      },
       { anthropic: {} },
     ],
   ])("describes %s", (_, input, expected, promptCache) => {

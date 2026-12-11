@@ -1,14 +1,11 @@
-import type { ModelMessage } from "ai";
+import type { MessageValidationIssue, ModelMessage } from "ai";
+import { isSummaryMessage, splitMessages, validateModelMessages } from "ai";
 
 import { CompactionResultOverLimitError } from "#shared/compaction-over-limit-error.js";
-import { COMPACTION_CHECKPOINT_MARKER } from "#shared/compaction-checkpoint.js";
-import {
-  type HarnessModelMessage,
-  isUserModelMessage,
-  validateHarnessModelMessages,
-} from "#harness/messages.js";
-import { answersFollowCalls } from "#harness/session-machine/history.js";
+import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
+
+const KEEP_PAIR = "Keep or remove a call together with its result.";
 
 export function checkHistory(
   before: readonly HarnessModelMessage[],
@@ -31,26 +28,16 @@ export function checkHistory(
       `${subject} is empty. Keep at least the messages the model needs to continue, or return undefined to leave the history as it is.`,
     );
   }
-  const was = callsAndResults(before);
-  const now = callsAndResults(messages);
-  for (const callId of now.calls) {
-    if (!now.results.has(callId) && (was.results.has(callId) || !was.calls.has(callId))) {
-      throw new Error(
-        `${subject} keeps tool call ${callId} but not its result. Keep or remove a call together with its result.`,
-      );
-    }
-  }
-  const misordered = answersFollowCalls(messages);
-  if (misordered !== undefined) {
-    throw new Error(
-      `${subject} is invalid. ${misordered} Keep or remove a call together with its result.`,
-    );
-  }
-  const checkpoints = messages.flatMap((message, index) =>
-    isCheckpointMarker(message) ? [index] : [],
+  const validated = validateModelMessages({ messages, previousMessages: before });
+  if (!validated.valid) throw issueError(subject, validated.issues[0]);
+  const unanswered = unansweredProviderCall(messages);
+  if (unanswered !== undefined) throw missingResultError(subject, unanswered);
+  const summaries = messages.flatMap((message, index) =>
+    isSummaryMessage(message) ? [index] : [],
   );
-  const afterOpaque = leadingOpaqueItems(messages);
-  if (checkpoints.some((index) => index !== afterOpaque) || checkpoints.length > 1) {
+  const { custom, system } = splitMessages({ keepRecentExchanges: 0, messages });
+  const head = system.length + custom.length;
+  if (summaries.length > 1 || summaries.some((index) => index !== head)) {
     throw new Error(
       `${subject} has a checkpoint after other messages. A checkpoint goes first, or right after the provider-opaque items that open the history.`,
     );
@@ -64,33 +51,40 @@ export function checkHistory(
   return messages;
 }
 
-function callsAndResults(history: readonly ModelMessage[]) {
+function issueError(subject: string, issue: MessageValidationIssue): Error {
+  const { code, message, toolCallId } = issue;
+  if (toolCallId === undefined) return new Error(`${subject} is invalid. ${message} ${KEEP_PAIR}`);
+  switch (code) {
+    case "missing-tool-result":
+    case "pending-tool-call-changed":
+      return missingResultError(subject, toolCallId);
+    case "orphaned-tool-result":
+      return new Error(
+        `${subject} answers tool call ${toolCallId}, which no earlier message made. ${KEEP_PAIR}`,
+      );
+    case "duplicate-tool-result":
+      return new Error(`${subject} answers tool call ${toolCallId} a second time. ${KEEP_PAIR}`);
+    default:
+      return new Error(`${subject} is invalid. ${message}`);
+  }
+}
+
+function missingResultError(subject: string, toolCallId: string): Error {
+  return new Error(`${subject} keeps tool call ${toolCallId} but not its result. ${KEEP_PAIR}`);
+}
+
+function unansweredProviderCall(messages: readonly ModelMessage[]): string | undefined {
   const calls = new Set<string>();
-  const results = new Set<string>();
-  for (const message of history) {
+  const answered = new Set<string>();
+  for (const message of messages) {
     if (typeof message.content === "string") continue;
     for (const part of message.content) {
-      if (part.type === "tool-call") calls.add(part.toolCallId);
-      if (part.type === "tool-result") results.add(part.toolCallId);
+      if (part.type === "tool-result") answered.add(part.toolCallId);
+      if (part.type === "tool-call" && part.providerExecuted === true) calls.add(part.toolCallId);
     }
   }
-  return { calls, results };
-}
-
-function isCheckpointMarker(message: ModelMessage): boolean {
-  return (
-    isUserModelMessage(message) &&
-    message.kind === "context.compaction" &&
-    message.content === COMPACTION_CHECKPOINT_MARKER
-  );
-}
-
-function leadingOpaqueItems(messages: readonly ModelMessage[]): number {
-  const end = messages.findIndex(
-    (message) =>
-      message.role !== "assistant" ||
-      !Array.isArray(message.content) ||
-      !message.content.every((part) => part.type === "custom"),
-  );
-  return end === -1 ? messages.length : end;
+  for (const callId of calls) {
+    if (!answered.has(callId)) return callId;
+  }
+  return undefined;
 }
