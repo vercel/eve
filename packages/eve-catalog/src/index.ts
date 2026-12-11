@@ -1135,6 +1135,27 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
+    slug: "langfuse",
+    name: "Langfuse",
+    kind: "instrumentation",
+    tagline: "Export agent traces to Langfuse over OpenTelemetry for LLM observability and evals.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "langsmith",
+    name: "LangSmith",
+    kind: "instrumentation",
+    tagline: "Send OpenTelemetry agent traces to LangSmith for debugging and evaluation.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "laminar",
+    name: "Laminar",
+    kind: "instrumentation",
+    tagline: "Export OpenTelemetry agent traces to Laminar for LLM tracing and evaluation.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
     slug: "jaeger",
     name: "Jaeger",
     kind: "instrumentation",

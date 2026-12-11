@@ -26,6 +26,9 @@ const registrySlugsByCatalogSlug: Readonly<Record<string, string>> = {
   arize: "arize",
   raindrop: "raindrop",
   oodle: "oodle",
+  langfuse: "langfuse",
+  langsmith: "langsmith",
+  laminar: "laminar",
   jaeger: "jaeger",
 };
 

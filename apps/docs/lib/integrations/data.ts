@@ -3710,6 +3710,123 @@ export default otelIntegration({
 \`\`\``,
     configure: `Open Oodle’s eve integration tile to get your OTLP collector domain, API key, and instance ID. Set \`OODLE_OTLP_ENDPOINT\` to the domain only, without a scheme or path; the template adds \`https://\` and \`/v1/traces\`. Set \`OODLE_API_KEY\` and \`OODLE_INSTANCE\` to the supplied values. The registry template redacts inputs and outputs before export. See [Oodle’s eve guide](https://docs.oodle.ai/integrations/agent-observability/eve) for Oodle setup and the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
   },
+  langfuse: {
+    logo: "langfuse",
+    docsHref: "https://langfuse.com/docs/opentelemetry/get-started",
+    keywords: [
+      "otel",
+      "opentelemetry",
+      "tracing",
+      "observability",
+      "evals",
+      "llm observability",
+      "otlp",
+    ],
+    install: `Add Langfuse instrumentation from eve's registry. Langfuse ingests OpenTelemetry spans over OTLP:
+
+\`\`\`bash
+eve add instrumentation/langfuse
+\`\`\``,
+    quickStart: `Create \`agent/instrumentation/langfuse.ts\` and send traces to Langfuse's OTLP endpoint:
+
+\`\`\`ts
+// agent/instrumentation/langfuse.ts
+import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
+import { otelIntegration } from "eve/instrumentation/otel";
+
+const baseUrl = (process.env.LANGFUSE_BASE_URL || "https://cloud.langfuse.com").replace(
+  /\\/+$/u,
+  "",
+);
+
+export default otelIntegration({
+  exportPolicy: {
+    span: () => ({ redact: true, inputs: true, outputs: true }),
+  },
+  traceExporter: new OTLPHttpProtoTraceExporter({
+    url: \`\${baseUrl}/api/public/otel/v1/traces\`,
+    headers: {
+      Authorization: \`Bearer \${process.env.LANGFUSE_SECRET_KEY!}\`,
+      "langfuse-project-id": process.env.LANGFUSE_PROJECT_ID!,
+      "x-langfuse-ingestion-version": "4",
+    },
+  }),
+});
+\`\`\``,
+    configure: `Create an API key pair in your Langfuse project settings and set \`LANGFUSE_SECRET_KEY\` and \`LANGFUSE_PROJECT_ID\`. The template defaults to the EU Cloud region (\`https://cloud.langfuse.com\`); set \`LANGFUSE_BASE_URL\` to \`https://us.cloud.langfuse.com\` for US Cloud or your self-hosted Langfuse URL. The \`x-langfuse-ingestion-version: 4\` header enables real-time ingestion on Langfuse v4, and the registry template redacts inputs and outputs before export. See [Langfuse's OpenTelemetry docs](https://langfuse.com/docs/opentelemetry/get-started) and the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
+  },
+  langsmith: {
+    logo: "langsmith",
+    docsHref: "https://docs.langchain.com/langsmith/trace-with-opentelemetry",
+    keywords: ["otel", "opentelemetry", "tracing", "observability", "evals", "langchain", "otlp"],
+    install: `Add LangSmith instrumentation from eve's registry. LangSmith ingests OpenTelemetry spans over OTLP:
+
+\`\`\`bash
+eve add instrumentation/langsmith
+\`\`\``,
+    quickStart: `Create \`agent/instrumentation/langsmith.ts\` and send traces to LangSmith's OTLP endpoint:
+
+\`\`\`ts
+// agent/instrumentation/langsmith.ts
+import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
+import { otelIntegration } from "eve/instrumentation/otel";
+
+const endpoint = (process.env.LANGSMITH_ENDPOINT || "https://api.smith.langchain.com").replace(
+  /\\/+$/u,
+  "",
+);
+
+const headers: Record<string, string> = {
+  "x-api-key": process.env.LANGSMITH_API_KEY!,
+};
+if (process.env.LANGSMITH_PROJECT) {
+  headers["Langsmith-Project"] = process.env.LANGSMITH_PROJECT;
+}
+
+export default otelIntegration({
+  exportPolicy: {
+    span: () => ({ redact: true, inputs: true, outputs: true }),
+  },
+  traceExporter: new OTLPHttpProtoTraceExporter({
+    url: \`\${endpoint}/otel/v1/traces\`,
+    headers,
+  }),
+});
+\`\`\``,
+    configure: `Set \`LANGSMITH_API_KEY\` from your LangSmith workspace settings and optionally set \`LANGSMITH_PROJECT\` to route traces to a specific project (or replace it with \`Langsmith-Agent-Id\` and \`Langsmith-Agent-Environment\` headers for LangSmith agent addressing). The template defaults to \`https://api.smith.langchain.com\`; set \`LANGSMITH_ENDPOINT\` for EU (\`https://eu.api.smith.langchain.com\`), APAC, AWS US, or BYOC deployments. The registry template redacts inputs and outputs before export. See [LangSmith's OpenTelemetry docs](https://docs.langchain.com/langsmith/trace-with-opentelemetry) and the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
+  },
+  laminar: {
+    logo: "laminar",
+    docsHref: "https://docs.lmnr.ai/tracing/otel",
+    keywords: ["otel", "opentelemetry", "tracing", "observability", "evals", "lmnr", "otlp"],
+    install: `Add Laminar instrumentation from eve's registry. Laminar ingests OpenTelemetry spans directly over OTLP:
+
+\`\`\`bash
+eve add instrumentation/laminar
+\`\`\``,
+    quickStart: `Create \`agent/instrumentation/laminar.ts\` and send traces to Laminar's OTLP endpoint:
+
+\`\`\`ts
+// agent/instrumentation/laminar.ts
+import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
+import { otelIntegration } from "eve/instrumentation/otel";
+
+const baseUrl = (process.env.LMNR_BASE_URL || "https://api.lmnr.ai").replace(/\\/+$/u, "");
+
+export default otelIntegration({
+  exportPolicy: {
+    span: () => ({ redact: true, inputs: true, outputs: true }),
+  },
+  traceExporter: new OTLPHttpProtoTraceExporter({
+    url: \`\${baseUrl}/v1/traces\`,
+    headers: {
+      Authorization: \`Bearer \${process.env.LMNR_PROJECT_API_KEY!}\`,
+    },
+  }),
+});
+\`\`\``,
+    configure: `Create a project API key in Laminar and set \`LMNR_PROJECT_API_KEY\`. The template defaults to Laminar Cloud (\`https://api.lmnr.ai\`); set \`LMNR_BASE_URL\` if you run a self-hosted Laminar instance. The registry template redacts inputs and outputs before export. See [Laminar's OpenTelemetry docs](https://docs.lmnr.ai/tracing/otel) and the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
+  },
   jaeger: {
     logo: "jaeger",
     docsHref: "/docs/observability/otel",
