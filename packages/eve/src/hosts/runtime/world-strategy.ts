@@ -8,7 +8,7 @@ import { acquireDefaultWorld } from "#hosts/workflow/default-world.js";
 import {
   createWorldActorRuntime,
   isWakeInput,
-  scanWorldAlarms,
+  scanWorldAlarmEntries,
   type WorldActorRuntime,
   type WorldQueueMeta,
 } from "#hosts/world/world-actor.js";
@@ -147,10 +147,11 @@ function buildWorldRuntime(
   return createWorldAgentRuntime(
     (init.toCoreAgent ?? toCoreAgentInput)(agentInput, options.agentKey),
     {
-    ...options,
-    hostPorts: init.hostPorts,
-    resolveModel: init.resolveModel,
-  });
+      ...options,
+      hostPorts: init.hostPorts,
+      resolveModel: init.resolveModel,
+    },
+  );
 }
 
 function vercelTriggerConsumerGroup(functionPattern: string): string {
@@ -247,10 +248,11 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       const closeAbort = new AbortController();
       const rootOf = (sessionId: string) => sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
 
-      const cache = createAgentRuntimeCache(init, rootOf, async (resolvedAgent) => {
+      const cache = createAgentRuntimeCache(init, rootOf, async (resolvedAgent, agentKey) => {
         const { world: resolvedWorld } = await ensureWorld();
         const baseOptions: WorldAgentOptions = {
           ...encryptionConfig,
+          ...(agentKey !== undefined && { agentKey }),
           capabilities: init.capabilities,
           handoverReserveMs: options.handoverReserveMs,
           maxDurationMs: options.maxDurationMs,
@@ -377,7 +379,13 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             mediaType: safeMediaType,
             sha256: ref.sha256,
           };
-          await handle.chunks.cas(`blobmeta:${ref.id}`, null, JSON.stringify(record));
+          const metaKey = `blobmeta:${ref.id}`;
+          const metaPayload = JSON.stringify(record);
+          if (handle.chunks.putImmutable !== undefined) {
+            await handle.chunks.putImmutable(metaKey, metaPayload);
+          } else {
+            await handle.chunks.cas(metaKey, null, metaPayload);
+          }
           return record;
         },
       };
@@ -473,12 +481,16 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         },
         async wakeDueSessions() {
           const { io, world: resolvedWorld } = await ensureWorld();
-          const due = await scanWorldAlarms(resolvedWorld, io, init.now());
-          const roots = [...new Set(due.map(rootOf))];
+          const due = await scanWorldAlarmEntries(resolvedWorld, io, init.now());
+          const roots = new Map<string, string | undefined>();
+          for (const entry of due) {
+            const root = rootOf(entry.sessionId);
+            if (!roots.has(root)) roots.set(root, entry.agentKey);
+          }
           const woken: string[] = [];
-          for (const id of roots) {
+          for (const [id, entryAgentKey] of roots) {
             try {
-              const rt = await cache.runtimeFor(id);
+              const rt = await cache.runtimeFor(id, entryAgentKey);
               await rt.wake(id);
               woken.push(id);
             } catch {

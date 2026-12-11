@@ -26,6 +26,8 @@ export interface SessionStorage {
     expectedVersion: string | null,
     value: string,
   ): Promise<{ readonly ok: true; readonly version: string } | { readonly ok: false }>;
+  /** Optional write-once put for unique immutable keys, avoiding a pre-write existence probe. */
+  putImmutable?(key: string, value: string): Promise<void>;
   /** Deletes a single `key` if present (no-op when absent). */
   delete(key: string): Promise<void>;
   /** Optional bulk deletion removing every key starting with `prefix`. */

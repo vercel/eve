@@ -92,6 +92,7 @@ interface Stats {
   takeoverMarkers: number;
   filteredChunks: number;
   liveDeltas: number;
+  seekedReads: number;
   settledTurns: number;
   toolRuns: number;
   deliveries: number;
@@ -107,6 +108,7 @@ const emptyStats = (): Stats => ({
   liveDeltas: 0,
   poisonPills: 0,
   queueDeliveries: 0,
+  seekedReads: 0,
   seeds: 0,
   settledTurns: 0,
   steals: 0,
@@ -505,6 +507,25 @@ async function runSeed(seed: number, stats: Stats, verbose = false): Promise<See
     },
     { now: () => clock, world: sim.world },
   );
+  const seekedWorld: World = {
+    ...sim.world,
+    streams: {
+      ...sim.world.streams,
+      get(runId, name, startIndex) {
+        if ((startIndex ?? 0) > 0) stats.seekedReads += 1;
+        return sim.world.streams.get(runId, name, startIndex);
+      },
+    },
+  };
+  const seekReader = createWorldAgentRuntime(
+    {
+      instructions: "Read seeked.",
+      model: modelFor(workers[0]!),
+      modelContextWindowTokens: 128_000,
+      name: "dst",
+    },
+    { now: () => clock, world: seekedWorld },
+  );
 
   const restart = (worker: Worker) => {
     workers[worker.index] = spawn(worker.index, worker.generation + 1);
@@ -632,8 +653,11 @@ async function runSeed(seed: number, stats: Stats, verbose = false): Promise<See
 
   const ops = generateWorkload(rng, workers.length);
   let follower: Promise<void> | undefined;
+  let seekedFollower: Promise<void> | undefined;
+  let seekStart: number | undefined;
   const live = new AbortController();
   const liveLines: { seq: number; line: StoredLine }[] = [];
+  const seekedLines: { seq: number; line: StoredLine }[] = [];
 
   for (const op of ops) {
     trace.push(JSON.stringify(op));
@@ -691,6 +715,25 @@ async function runSeed(seed: number, stats: Stats, verbose = false): Promise<See
             violations.push(`live follower failed: ${(error as Error).message}`);
         }
       })();
+    }
+    if (seekedFollower === undefined && follower !== undefined && liveLines.length > 0) {
+      const snap = await quietly(() => reader.getRecord(sessionId)).catch(() => undefined);
+      if (snap?.streamSeek !== undefined && snap.streamSeek.seq > 0) {
+        seekStart = snap.streamSeek.seq;
+        seekedFollower = (async () => {
+          try {
+            for await (const entry of seekReader.lines(sessionId, {
+              signal: live.signal,
+              startIndex: seekStart,
+            })) {
+              seekedLines.push(entry);
+            }
+          } catch (error) {
+            if (!live.signal.aborted)
+              violations.push(`seeked follower failed: ${(error as Error).message}`);
+          }
+        })();
+      }
     }
     await settleMicrotasks();
     if (verbose) {
@@ -755,6 +798,7 @@ async function runSeed(seed: number, stats: Stats, verbose = false): Promise<See
   await settleMicrotasks();
   live.abort();
   await follower;
+  await seekedFollower;
   const checker = createStreamChecker();
   const replay: { seq: number; line: StoredLine }[] = [];
   for await (const entry of reader.lines(sessionId, { follow: false })) replay.push(entry);
@@ -813,6 +857,49 @@ async function runSeed(seed: number, stats: Stats, verbose = false): Promise<See
     violations.push(
       `the live follower saw different lines than the replay at ${at}: live=${JSON.stringify(liveLines[at])?.slice(0, 300)} replay=${JSON.stringify(replay[at])?.slice(0, 300)} (live ${liveLines.length}, replay ${replay.length})`,
     );
+  }
+  if (seekStart !== undefined) {
+    const expectedSeeked = replay
+      .filter((entry) => entry.seq >= seekStart!)
+      .slice(0, seekedLines.length);
+    if (JSON.stringify(expectedSeeked) !== JSON.stringify(seekedLines)) {
+      const at = seekedLines.findIndex(
+        (entry, index) => JSON.stringify(entry) !== JSON.stringify(expectedSeeked[index]),
+      );
+      violations.push(
+        `the seeked follower (start=${seekStart}) diverged from chunk-0 replay at ${at}: seeked=${JSON.stringify(seekedLines[at])?.slice(0, 300)} replay=${JSON.stringify(expectedSeeked[at])?.slice(0, 300)}`,
+      );
+    }
+  }
+  if (final?.streamSeek !== undefined && final.streamSeek.seq > 0) {
+    const finalSeekStart = final.streamSeek.seq;
+    const expectedTail = replay.filter((entry) => entry.seq >= finalSeekStart);
+    const tailAbort = new AbortController();
+    const tailSeen: { seq: number; line: StoredLine }[] = [];
+    const postHealReader = createWorldAgentRuntime(
+      {
+        instructions: "Post-heal seek.",
+        model: modelFor(workers[0]!),
+        modelContextWindowTokens: 128_000,
+        name: "dst",
+      },
+      { now: () => clock, world: seekedWorld },
+    );
+    if (expectedTail.length > 0) {
+      for await (const entry of postHealReader.lines(sessionId, {
+        follow: true,
+        signal: tailAbort.signal,
+        startIndex: finalSeekStart,
+      })) {
+        tailSeen.push(entry);
+        if (tailSeen.length >= expectedTail.length) tailAbort.abort();
+      }
+      if (JSON.stringify(tailSeen) !== JSON.stringify(expectedTail)) {
+        violations.push(
+          `post-heal seeked read (start=${finalSeekStart}) diverged from chunk-0 replay (${tailSeen.length} vs ${expectedTail.length} lines)`,
+        );
+      }
+    }
   }
   const runId = await reader.runIdOf(sessionId);
   if (runId !== undefined) {
@@ -879,6 +966,7 @@ describe.skipIf(onlySeed !== undefined)(
       expect(stats.cutoffs).toBeGreaterThan(0);
       expect(stats.supersededWrites).toBeGreaterThan(0);
       expect(stats.liveDeltas).toBeGreaterThan(0);
+      expect(stats.seekedReads).toBeGreaterThan(0);
     });
   },
 );
