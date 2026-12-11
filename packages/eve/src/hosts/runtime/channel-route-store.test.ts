@@ -420,6 +420,13 @@ describe("channel-route-store", () => {
       state: { staleFromWaitUntil: true, turn: 1 },
       turnId: "t1",
     });
+    await workerA.persistTurnState({
+      expectedLatestTurnId: "t1",
+      isLatestTurn: true,
+      sessionId: "s_race_latest",
+      state: { staleSessionScopedFlush: true, turn: 1 },
+      turnId: undefined,
+    });
     await workerA.settleTurn({
       isLatestTurn: true,
       sessionId: "s_race_latest",

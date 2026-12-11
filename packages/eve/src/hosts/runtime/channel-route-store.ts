@@ -730,12 +730,14 @@ export function createChannelRouteStore(storage: ChannelRouteStorage, channelNam
     },
 
     async persistTurnState({
+      expectedLatestTurnId,
       isLatestTurn,
       sessionId,
       settled = false,
       state,
       turnId,
     }: {
+      readonly expectedLatestTurnId?: string | null;
       readonly isLatestTurn: boolean;
       readonly sessionId: string;
       readonly settled?: boolean;
@@ -781,6 +783,12 @@ export function createChannelRouteStore(storage: ChannelRouteStorage, channelNam
         (current) => {
           if (turnId === undefined) {
             const base = current ?? emptyRecord(sessionId, channelName);
+            if (
+              expectedLatestTurnId !== undefined &&
+              (base.latestTurnId ?? null) !== expectedLatestTurnId
+            ) {
+              return undefined;
+            }
             return base.sessionState !== undefined && deepEqual(base.sessionState, nextState)
               ? undefined
               : { ...base, sessionState: nextState };
@@ -925,6 +933,7 @@ export function createChannelRouteStore(storage: ChannelRouteStorage, channelNam
     }): Promise<{
       readonly auth: SessionAuthContext | null;
       readonly bound: boolean;
+      readonly latestTurnId?: string | null;
       readonly state: Record<string, unknown>;
     }> {
       const loaded = await loadSession(sessionId, { skipStorageRead: progress });
@@ -968,6 +977,7 @@ export function createChannelRouteStore(storage: ChannelRouteStorage, channelNam
       return {
         auth: cloneAuth(loaded.record?.sessionAuth ?? null),
         bound: true,
+        latestTurnId: loaded.record?.latestTurnId ?? null,
         state: loaded.liveSession.state,
       };
     },

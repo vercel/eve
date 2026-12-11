@@ -658,6 +658,7 @@ export function createChannelHandler(
         const trackedLiveStates = new Map<
           string,
           {
+            expectedLatestTurnId?: string | null;
             settled: boolean;
             state: Record<string, unknown>;
             turnId: string | undefined;
@@ -704,6 +705,9 @@ export function createChannelHandler(
             const isLatestTurn =
               input.turnId === undefined || input.turnId === input.view.session.latestTurnId;
             await store.persistTurnState({
+              ...(resolved.latestTurnId !== undefined && {
+                expectedLatestTurnId: resolved.latestTurnId,
+              }),
               isLatestTurn,
               sessionId,
               state: ctx.state,
@@ -712,6 +716,9 @@ export function createChannelHandler(
             const key = liveKey(input.turnId);
             const prevTracked = trackedLiveStates.get(key);
             trackedLiveStates.set(key, {
+              ...(resolved.latestTurnId !== undefined && {
+                expectedLatestTurnId: resolved.latestTurnId,
+              }),
               settled: prevTracked?.settled ?? false,
               state: ctx.state,
               turnId: input.turnId,
@@ -941,7 +948,17 @@ export function createChannelHandler(
           await bg.settle();
           if (!dispatcher.sawSessionEnded) {
             for (const tracked of trackedLiveStates.values()) {
+              if (
+                tracked.turnId === undefined &&
+                tracked.expectedLatestTurnId !== undefined &&
+                tracked.expectedLatestTurnId !== (dispatcher.view.session.latestTurnId ?? null)
+              ) {
+                continue;
+              }
               await store.persistTurnState({
+                ...(tracked.expectedLatestTurnId !== undefined && {
+                  expectedLatestTurnId: tracked.expectedLatestTurnId,
+                }),
                 isLatestTurn:
                   tracked.turnId === undefined ||
                   tracked.turnId === dispatcher.view.session.latestTurnId,
