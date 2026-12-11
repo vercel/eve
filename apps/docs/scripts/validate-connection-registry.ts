@@ -55,6 +55,7 @@ const CONNECT_SERVICES: Readonly<Record<string, string>> = {
   agentcard: "mcp.agentcard.sh/mcp",
   vercel: "vercel",
   jira: "mcp.atlassian.com/v2/mcp",
+  cloudflare: "mcp.cloudflare.com/mcp",
   linear: "mcp.linear.app",
   gitlab: "gitlab.com/api/v4/mcp",
   sent: "mcp.sent.dm",

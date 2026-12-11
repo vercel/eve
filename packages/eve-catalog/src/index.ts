@@ -622,6 +622,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "cloudflare",
+    name: "Cloudflare",
+    kind: "connection",
+    tagline:
+      "Search and call the Cloudflare API and developer docs through Cloudflare's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Cloudflare: search and call the full Cloudflare API (DNS, Workers, R2, Zero Trust, and more) and search Cloudflare developer docs.",
+      mcp: { url: "https://mcp.cloudflare.com/mcp" },
+    },
+  },
+  {
     slug: "cloudinary",
     name: "Cloudinary",
     kind: "connection",

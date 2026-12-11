@@ -2927,6 +2927,57 @@ The MCP method signs each user in to their own Bright Data account with OAuth. E
     keywords: ["mcp", "sql", "analytics", "warehouse", "queries", "oauth", "connect"],
     authModes: ["user"],
   },
+  cloudflare: {
+    logo: "cloudflare",
+    docsHref:
+      "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/",
+    keywords: [
+      "mcp",
+      "dns",
+      "workers",
+      "r2",
+      "zero trust",
+      "cdn",
+      "infrastructure",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { service: "mcp.cloudflare.com/mcp", name: "cloudflare" } },
+    quickStart: `Create \`agent/connections/cloudflare.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/cloudflare.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set(["docs", "search", "whoami"]);
+
+export default defineMcpClientConnection({
+  url: "https://mcp.cloudflare.com/mcp",
+  description:
+    "Cloudflare: search and call the full Cloudflare API (DNS, Workers, R2, Zero Trust, and more) and search Cloudflare developer docs.",
+  auth: connect("cloudflare"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Cloudflare's server uses Code Mode: \`search\` looks up endpoints in the API spec without calling the API, \`execute\` runs generated JavaScript that calls the Cloudflare API, \`docs\` searches developer documentation, and \`whoami\` identifies the connected account. \`search\`, \`docs\`, and \`whoami\` run without an approval prompt. Every \`execute\` call, which can read or change any resource the grant allows, requires user approval, and so does any tool Cloudflare adds later.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create mcp.cloudflare.com/mcp --name cloudflare
+vercel env pull
+\`\`\`
+
+Each user signs in to Cloudflare and selects the permissions to grant on the consent screen. OAuth grants start with \`user:read\` and \`account:read\`, so choose a broader access preset if the agent needs to change resources. For a single-account setup without Vercel Connect, replace \`auth: connect("cloudflare")\` with \`headers\` that send \`Authorization: Bearer <token>\` from a \`CLOUDFLARE_API_TOKEN\` environment variable, using a scoped [Cloudflare API token](https://dash.cloudflare.com/profile/api-tokens).
+
+Keep the approval gate on \`execute\` unless you have scoped the grant to read-only permissions. See the [Cloudflare API MCP server docs](https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/) and [Connections docs](/docs/connections).`,
+  },
   cloudinary: {
     logo: "cloudinary",
     docsHref: "/docs/connections/mcp",

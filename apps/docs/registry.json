@@ -1235,6 +1235,39 @@
       ]
     },
     {
+      "name": "connection/cloudflare",
+      "type": "registry:item",
+      "title": "Cloudflare",
+      "description": "Search and call the Cloudflare API and developer docs through Cloudflare's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "cloudflare",
+              "mcp.cloudflare.com/mcp",
+              "cloudflare"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/cloudflare.ts",
+          "type": "registry:file",
+          "target": "agent/connections/cloudflare.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/cloudinary",
       "type": "registry:item",
       "title": "Cloudinary",
