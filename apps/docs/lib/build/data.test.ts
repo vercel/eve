@@ -30,30 +30,30 @@ describe("build pages", () => {
   it("starts each page with the commands that copy the template and add its channels", () => {
     expect(getBuildPage("support-agent-email")?.quickstart).toBe(
       [
-        "npx degit vercel/eve/apps/templates/eve-support-agent-template support-agent",
-        "cd support-agent && pnpm install",
+        "git clone --depth 1 https://github.com/vercel/eve.git",
+        "cd eve/apps/templates/eve-support-agent-template && pnpm install",
         "pnpm dlx eve add channel/chat-sdk-resend",
         "pnpm dev",
       ].join("\n"),
     );
     expect(getBuildPage("support-agent-imessage")?.quickstart).toBe(
       [
-        "npx degit vercel/eve/apps/templates/eve-support-agent-imessage-template support-agent",
-        "cd support-agent && pnpm install",
+        "git clone --depth 1 https://github.com/vercel/eve.git",
+        "cd eve/apps/templates/eve-support-agent-imessage-template && pnpm install",
         "pnpm dev",
       ].join("\n"),
     );
     expect(getBuildPage("support-agent-telegram")?.quickstart).toBe(
       [
-        "npx degit vercel/eve/apps/templates/eve-support-agent-telegram-template support-agent",
-        "cd support-agent && pnpm install",
+        "git clone --depth 1 https://github.com/vercel/eve.git",
+        "cd eve/apps/templates/eve-support-agent-telegram-template && pnpm install",
         "pnpm dev",
       ].join("\n"),
     );
     expect(getBuildPage("support-agent-web-chat")?.quickstart).toBe(
       [
-        "npx degit vercel/eve/apps/templates/eve-support-agent-web-template support-agent",
-        "cd support-agent && pnpm install",
+        "git clone --depth 1 https://github.com/vercel/eve.git",
+        "cd eve/apps/templates/eve-support-agent-web-template && pnpm install",
         "pnpm dev",
       ].join("\n"),
     );
