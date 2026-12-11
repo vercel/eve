@@ -1,0 +1,69 @@
+---
+title: "Software Factory"
+description: "Start with one eve agent that opens draft pull requests. Add a shared Board queue, more agents, and automated code and security review as needed."
+related:
+  - /docs/channels/board
+  - /docs/guides/deployment/vercel
+  - /docs/guides/deployment/self-hosting
+  - /docs/guides/deployment/workflow-worlds
+  - /docs/observability/agent-runs
+  - /docs/observability/otel
+  - /docs/human-in-the-loop
+---
+
+In this pattern, an eve agent takes a ticket, tests a proposed fix in a sandbox, and opens a draft pull request. Start with one agent, then add a shared work queue and automated code and security review as volume grows.
+
+## How it works
+
+This topology uses Vercel Workflow for durable sessions, [Vercel Board](../channels/board) for the work queue, Vercel AI Gateway via project OIDC, and [Vercel Sandbox](../sandbox/vercel) for builds and tests. Select a component to inspect its role.
+
+<VercelCloudArchitectureDiagram />
+
+The loop separates intake, execution, and merge:
+
+1. **Intake and triage:** Issues from GitHub, Linear, Slack, or [custom webhooks](../channels/custom) are copied into an internal `triage` channel. A Board watch starts or resumes one session per thread to classify the issue and record internal notes without posting back to the source tracker.
+2. **Promotion and task claims:** Operators (or application policy) promote approved work into ready tasks in `work`. Board grants each task to one holder at a time; if a worker stalls and its claim lapses, the task returns to the queue. Coding agents with Board access can claim from the same queue through the Board CLI.
+3. **Sandbox execution and draft PRs:** The worker session reproduces the issue, runs tests in a per-session [Vercel Sandbox](../sandbox/vercel), and uses the [git extension](../code-extension) to open a draft pull request.
+4. **Automated review and merge:** CI and optional automated PR review (such as Vercel Agent Code & Security Review) run on the pull request before maintainers review and merge.
+
+## Trust boundaries
+
+eve supplies durable execution, sandbox isolation, and [tool approvals](../human-in-the-loop). Your application owns the surrounding policy:
+
+- **Internal vs. public writes:** Keep triage notes and operator steering messages internal (`noSync`) so private diagnoses never sync back to public issue trackers.
+- **Promotion and claim ownership:** Gate which callers can promote untrusted or external issues into `work`, and configure Board watches to claim only tasks created by approved owners.
+- **Sensitive actions and merges:** Use [eve tool approvals](../human-in-the-loop) to pause a turn before sensitive tool calls, and rely on repository branch protection so agents open draft PRs while maintainers control merges.
+- **Observability:** Use [Agent Runs](../observability/agent-runs) to inspect sampled session traces, including model and tool calls (existing Vercel projects need a trace sampling rule).
+
+## Adopt incrementally
+
+You do not need the full topology on day one. Teams typically add layers as ticket volume and concurrency grow, without rewriting the agent:
+
+| Stage                     | What you add                                                                                                                                                             | Why                                                                                                                     |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| **1. Single agent**       | [Slack mentions](../channels/slack) or a [custom webhook](../channels/custom) → one eve agent + [Vercel Sandbox](../sandbox/vercel) + [git extension](../code-extension) | Validate end-to-end fixes and draft PRs with minimal setup.                                                             |
+| **2. Context and traces** | Read-only runbooks + scoped [MCP connections](../connections/mcp) + [Agent Runs](../observability/agent-runs)                                                            | Ground fixes in internal docs, logs, and errors while tracing every tool call.                                          |
+| **3. Shared task queue**  | [Vercel Board](../channels/board) (`triage` → `work`) + optional app-owned Board Console + Board CLI agents                                                              | Handle higher volume, prevent colliding workers with single-holder claims, and let developers collaborate from the CLI. |
+| **4. PR review gates**    | CI checks + optional Vercel Agent Code & Security Review + branch protection                                                                                             | Catch bugs and security regressions automatically before maintainer review.                                             |
+
+## Self-hosted with Postgres world
+
+To run the same pattern inside your own infrastructure, switch durable execution to the [Postgres world](../guides/deployment/workflow-worlds) (`@workflow/world-postgres`) and host your Board backend separately.
+
+<SelfHostedArchitectureDiagram />
+
+- **Postgres world:** Stores workflow runs, step results, pending input, and streams in PostgreSQL, with Graphile Worker queueing jobs that resume runs. You can point Board at a [Bring Your Own Backend](https://vercel.com/changelog/bring-your-own-backend-for-vercel-board) (`@vercel/board/backend-postgres`, plus blob storage and a timer runner) on PostgreSQL as shown above, or run Board on a separate database.
+- **What you configure yourself:** Set up an [OpenTelemetry exporter](../observability/otel) to send eve traces to your observability backend, choose your sandbox provider (Docker, hosted Vercel Sandbox, or a custom provider), supply model credentials (AI Gateway via API key or a direct AI SDK provider), and wire your own operator auth and Git credentials.
+
+### Vercel Cloud vs. self-hosted
+
+| Layer                     | Vercel Cloud                                               | Self-hosted (Postgres world)                                    | What stays the same                                                 |
+| ------------------------- | ---------------------------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------- |
+| **HTTP and channels**     | Vercel Fluid Compute                                       | Containers, Kubernetes, or Node VMs                             | Same eve channels and webhook handlers                              |
+| **Durable sessions**      | Vercel Workflow                                            | `@workflow/world-postgres` + Graphile Worker on PostgreSQL      | Same durable turn and hook model                                    |
+| **Model access**          | Vercel AI Gateway via project OIDC                         | AI Gateway via API key, or a direct AI SDK provider             | Same AI SDK model interface inside eve                              |
+| **Observability**         | [Agent Runs](../observability/agent-runs) (sampled traces) | [OpenTelemetry exporter](../observability/otel) to your backend | Same OpenTelemetry trace hooks emitted by eve                       |
+| **Shared queue**          | Managed Vercel Board                                       | Self-hosted Board (`BOARD_URL` / BYO backend)                   | Same `@vercel/board` SDK, watches, and task claims                  |
+| **Sandboxes**             | [Vercel Sandbox](../sandbox/vercel) (configure egress)     | Docker, hosted Vercel Sandbox, or a custom provider             | Same shell and file tool interface (egress/auth differ by provider) |
+| **PR checks and merge**   | CI + optional Vercel Agent review + branch protection      | CI + optional PR review / SAST + branch protection              | Maintainer approval required before merge                           |
+| **Operator and Git auth** | Application-defined operator auth + repo-scoped Git tokens | Application-defined SSO + scoped Git App or token               | Application-owned promotion and approval policies                   |
