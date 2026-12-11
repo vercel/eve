@@ -130,6 +130,7 @@ function buildActorRuntime(
     const fenced = createFencedActorRuntime({
       agent: loaded.sessionAgent,
       capabilities: init.capabilities,
+      ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
       handoverReserveMs: options.handoverReserveMs,
       hostPorts: init.hostPorts,
       isOwnerAlive: liveness?.isOwnerAlive,
@@ -154,6 +155,7 @@ function buildActorRuntime(
   const coreInput = (init.toCoreAgent ?? toCoreAgentInput)(agentInput, agentKey);
   return createCoreActorRuntime(coreInput, {
     capabilities: init.capabilities,
+    ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
     handoverReserveMs: options.handoverReserveMs,
     hostPorts: init.hostPorts,
     isOwnerAlive: liveness?.isOwnerAlive,
@@ -253,8 +255,14 @@ export function createStorageStrategy(
         return woken;
       };
 
+      const readRecord = async (sid: string) => {
+        const entry = await storage.get(sessionStorageKey(sid));
+        return entry === undefined ? undefined : parseSessionRecord(entry.value);
+      };
+
       return {
         blobs: blobBackend,
+        ...(init.channels !== undefined && { channels: init.channels }),
         async close() {
           await inflight.allSettled();
           cache.clear();
@@ -281,7 +289,8 @@ export function createStorageStrategy(
             streamEvents: streamEventsFor,
             track: inflight.track,
           }),
-        async seedHistory(sessionId, history) {
+        readRecord,
+        async seedHistory(sessionId, history, channel) {
           if ((await storage.get(sessionStorageKey(sessionId))) !== undefined) {
             return false;
           }
@@ -293,7 +302,11 @@ export function createStorageStrategy(
               ? { kind: "done", result: false }
               : {
                   kind: "write",
-                  record: { ...createInitialSessionRecord(sessionId, init.now()), historyChunkIds },
+                  record: {
+                    ...createInitialSessionRecord(sessionId, init.now()),
+                    ...(channel !== undefined && { channel }),
+                    historyChunkIds,
+                  },
                   result: true,
                 },
           );
@@ -309,10 +322,7 @@ export function createStorageStrategy(
           hasRuntimePendingSignIn({
             attemptId,
             connectionName,
-            readRecord: async (sid) => {
-              const entry = await storage.get(sessionStorageKey(sid));
-              return entry === undefined ? undefined : parseSessionRecord(entry.value);
-            },
+            readRecord,
             runtimeFor: cache.runtimeFor,
             sessionId,
           }),

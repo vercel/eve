@@ -28,7 +28,7 @@ export function createActorPublisher({
   readonly log: Logger;
   readonly progress?: {
     readonly kind: "ephemeral" | "stored";
-    emit(event: Progress): void;
+    emit(event: Progress): Promise<void> | void;
   };
 }) {
   let buffered: Publication[] = [];
@@ -43,8 +43,8 @@ export function createActorPublisher({
       log.warn("a session observer failed", { error, sessionId });
     }
   };
-  const preview = (entry: Publication) => {
-    if (entry.progress) progress?.emit(entry.publication);
+  const preview = async (entry: Publication) => {
+    if (entry.progress) await progress?.emit(entry.publication);
     return observe(entry);
   };
   const openSoon = () => {
@@ -70,7 +70,7 @@ export function createActorPublisher({
         return;
       }
       const entry = { publication, messages, progress: true } as const;
-      if (progress && (buffered.length > 0 || (progress.kind === "ephemeral" && pending > 0))) {
+      if (progress && (buffered.length > 0 || pending > 0)) {
         buffered.push(entry);
         openSoon();
       } else {
@@ -89,20 +89,23 @@ export function createActorPublisher({
       previous: SessionRecord,
       snapshot: CoreSnapshot,
     ) {
-      if (onEvent !== undefined && batch.length > 0) {
-        const before = { beforeView: storedProjection(previous.state).view };
-        for (const entry of batch) {
-          await observe(
-            entry,
-            entry.progress && progress?.kind === "ephemeral" ? undefined : before,
-          );
+      try {
+        if (onEvent !== undefined && batch.length > 0) {
+          const before = { beforeView: storedProjection(previous.state).view };
+          for (const entry of batch) {
+            await observe(
+              entry,
+              entry.progress && progress?.kind === "ephemeral" ? undefined : before,
+            );
+          }
         }
-      }
-      pending--;
-      if (pending === 0 && !hasFacts && buffered.length > 0) {
-        const late = buffered;
-        buffered = [];
-        for (const entry of late) await preview(entry);
+        while (pending === 1 && !hasFacts && buffered.length > 0) {
+          const late = buffered;
+          buffered = [];
+          for (const entry of late) await preview(entry);
+        }
+      } finally {
+        pending--;
       }
       const facts = batch.flatMap((entry) => (entry.progress ? [] : entry.publication));
       await snapshot.react(facts).catch((error: unknown) => {

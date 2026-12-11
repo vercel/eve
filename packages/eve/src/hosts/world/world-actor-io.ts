@@ -1059,6 +1059,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     handle: RunHandle,
     options: {
       readonly fallbackSeek?: StreamSeek;
+      readonly requireThrough?: number;
       readonly follow: boolean;
       readonly signal?: AbortSignal;
       readonly startIndex: number;
@@ -1106,6 +1107,8 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       if (!filter.accept(entry) || entry.kind !== "line" || entry.seq < cursor) continue;
       yield { epoch: entry.epoch, json: entry.json, seq: entry.seq };
     }
+    if (options.requireThrough !== undefined && filter.next < options.requireThrough)
+      throw new Error("Incomplete World stream");
   }
 
   const enqueue = (
@@ -1119,15 +1122,25 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       { specVersion, ...options },
     );
 
-  const publishedThrough = async (handle: RunHandle, fence: number, next: number) => {
-    const { tailIndex } = await world.streams.getInfo(handle.runId, handle.streamName);
-    if (tailIndex < next - 1 || tailIndex < 0) return false;
+  const publishedThrough = async (
+    handle: RunHandle,
+    fence: number,
+    next: number,
+  ): Promise<StreamSeek | undefined> => {
+    if (next <= 0) return undefined;
+    const info = await world.streams
+      .getInfo(handle.runId, handle.streamName)
+      .catch(() => undefined);
+    if (info === undefined || info.tailIndex < next - 1) return undefined;
     const signal = AbortSignal.timeout(5_000);
-    for await (const tail of readRawStream(handle, true, tailIndex, signal)) {
-      return tail.epoch === fence && tail.kind === "line" && tail.seq + 1 === next;
+    for await (const tail of readRawStream(handle, true, info.tailIndex, signal)) {
+      if (tail.epoch === fence && tail.kind === "line" && tail.seq + 1 === next) {
+        return { chunkIndex: info.tailIndex + 1, epoch: fence, seq: next };
+      }
+      return undefined;
     }
     signal.throwIfAborted();
-    return false;
+    return undefined;
   };
 
   const confirmedSeek = (handle: RunHandle, epoch: number): StreamSeek | undefined => {

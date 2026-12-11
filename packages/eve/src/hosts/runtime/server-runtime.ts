@@ -6,6 +6,7 @@ import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { ensureEveCoreHostRegistered } from "#runtime/register-eve-host.js";
 import { readInputText } from "#shared/input-text.js";
 import { createRuntimeWithInit } from "./create-runtime.js";
+import { createActorChannelHost, createRuntimeChannelRegistry } from "./channel-dispatch.js";
 import {
   createRuntimeStepLifecycle,
   toServerCoreAgentInput,
@@ -80,33 +81,17 @@ function createRuntimeBridge(runtime: EveRuntime, backend: RuntimeBackend): Runt
               deliveryId,
               outputSchema: command.payload.outputSchema,
             })
-          : backend.deliverStepInput !== undefined
-            ? await backend.deliverStepInput(sessionId, {
-                ...(command.auth !== undefined && { auth: command.auth }),
-                ...(command.payload.context !== undefined &&
-                  command.payload.context.length > 0 && { context: command.payload.context }),
-                deliveryId,
-                ...(command.payload.history !== undefined &&
-                  command.payload.history.length > 0 && { history: command.payload.history }),
-                ...(inputText !== undefined && { inputText }),
-                ...(command.payload.message !== undefined && { message: command.payload.message }),
-                ...(command.payload.outputSchema !== undefined && {
-                  outputSchema: command.payload.outputSchema,
-                }),
-                ...(command.principalPolicy !== undefined && {
-                  principalPolicy: command.principalPolicy,
-                }),
-                ...(command.turnPolicy !== undefined && { turnPolicy: command.turnPolicy }),
-              })
-            : await handle.send(command.payload.message ?? "", {
-                ...(command.auth !== undefined && { auth: command.auth }),
-                deliveryId,
-                outputSchema: command.payload.outputSchema,
-                ...(command.principalPolicy !== undefined && {
-                  principalPolicy: command.principalPolicy,
-                }),
-                turnPolicy: command.turnPolicy,
-              });
+          : await backend.deliverStepInput(sessionId, {
+              auth: command.auth,
+              context: command.payload.context,
+              deliveryId,
+              history: command.payload.history,
+              inputText,
+              message: command.payload.message,
+              outputSchema: command.payload.outputSchema,
+              principalPolicy: command.principalPolicy,
+              turnPolicy: command.turnPolicy,
+            });
       return attachCommandDelivery(
         {
           deliveryId: delivery.deliveryId,
@@ -122,29 +107,15 @@ function createRuntimeBridge(runtime: EveRuntime, backend: RuntimeBackend): Runt
   return {
     async createSession(input) {
       const sessionId = input.continuationToken ?? `session_${crypto.randomUUID()}`;
-      const handle = runtime.session(sessionId);
-      const deliveryId = input.idempotencyKey ?? input.delivery?.deliveryId;
-      const inputText = readInputText(input.input);
-      const delivery =
-        backend.deliverStepInput !== undefined
-          ? await backend.deliverStepInput(sessionId, {
-              ...(input.auth !== undefined && { auth: input.auth }),
-              ...(input.input.context !== undefined &&
-                input.input.context.length > 0 && { context: input.input.context }),
-              deliveryId,
-              ...(input.input.history !== undefined &&
-                input.input.history.length > 0 && { history: input.input.history }),
-              ...(inputText !== undefined && { inputText }),
-              ...(input.input.message !== undefined && { message: input.input.message }),
-              ...(input.input.outputSchema !== undefined && {
-                outputSchema: input.input.outputSchema,
-              }),
-            })
-          : await handle.send(input.input.message ?? "", {
-              ...(input.auth !== undefined && { auth: input.auth }),
-              deliveryId,
-              outputSchema: input.input.outputSchema,
-            });
+      const delivery = await backend.deliverStepInput(sessionId, {
+        auth: input.auth,
+        context: input.input.context,
+        deliveryId: input.idempotencyKey ?? input.delivery?.deliveryId,
+        history: input.input.history,
+        inputText: readInputText(input.input),
+        message: input.input.message,
+        outputSchema: input.input.outputSchema,
+      });
       return {
         continuationToken: sessionId,
         deliveryId: delivery.deliveryId,
@@ -190,7 +161,12 @@ export function createRuntime(options: RuntimeOptions): EveRuntime {
       await backend.deliverAuthorizationCallback?.(sessionId, callback);
     },
   });
+  const channels =
+    options.channels !== undefined ? createRuntimeChannelRegistry(options.channels) : undefined;
+  const channelHost = channels !== undefined ? createActorChannelHost(channels) : undefined;
   const base = createRuntimeWithInit(options, {
+    ...(channelHost !== undefined && { channelHost }),
+    ...(channels !== undefined && { channels }),
     hostPorts: {
       ...coreHost(),
       stepLifecycle: lifecycle.port,

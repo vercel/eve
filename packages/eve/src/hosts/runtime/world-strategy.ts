@@ -224,6 +224,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           ...encryptionConfig,
           ...(agentKey !== undefined && { agentKey }),
           capabilities: init.capabilities,
+          ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
           handoverReserveMs: options.handoverReserveMs,
           maxDurationMs: options.maxDurationMs,
           now: init.now,
@@ -361,8 +362,16 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         },
       };
 
+      const readRecord = async (sid: string) => {
+        const { io } = await ensureWorld();
+        const handle = await io.open(sid, false);
+        if (handle === undefined) return undefined;
+        return (await io.load(handle)).record;
+      };
+
       return {
         blobs: blobBackend,
+        ...(init.channels !== undefined && { channels: init.channels }),
         async close() {
           closeAbort.abort();
           await inflight.allSettled();
@@ -390,7 +399,8 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             streamEvents: openEventStream,
             track: inflight.track,
           }),
-        async seedHistory(sessionId, history) {
+        readRecord,
+        async seedHistory(sessionId, history, channel) {
           const imported = history.length > 0 ? createImportedHistoryMessages(history) : [];
           const { io } = await ensureWorld();
           const handle = (await io.open(sessionId, true))!;
@@ -401,6 +411,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
                   kind: "write",
                   record: {
                     ...createInitialSessionRecord(sessionId, init.now()),
+                    ...(channel !== undefined && { channel }),
                     ...(imported.length > 0 && { historyTail: imported }),
                   },
                   result: true,
@@ -416,12 +427,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           hasRuntimePendingSignIn({
             attemptId,
             connectionName,
-            readRecord: async (sid) => {
-              const { io } = await ensureWorld();
-              const handle = await io.open(sid, false);
-              if (handle === undefined) return undefined;
-              return (await io.load(handle)).record;
-            },
+            readRecord,
             runtimeFor: cache.runtimeFor,
             sessionId,
           }),

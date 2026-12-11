@@ -4,6 +4,7 @@ import { sessionView } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput, SettledTurn, StepOutcome } from "#harness/types.js";
 import type { PrincipalAuth } from "#kernel/principal.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
@@ -16,7 +17,10 @@ import {
   deliveryIdOf,
   deriveSessionStatus,
   hasTurnPayload,
+  hasAdmittablePendingInput,
+  projectChannelBinding,
   toPendingDelivery,
+  type ChannelDeliveryMeta,
   type PendingDelivery,
   type SessionAuthRecord,
   splitSessionContext,
@@ -136,13 +140,16 @@ function continuationToStepInput(
   };
 }
 
-export function addressDeliveryInput(input: HarnessStepInput) {
+export function addressDeliveryInput(input: HarnessStepInput, channelMeta?: ChannelDeliveryMeta) {
   const deliveryId = deliveryIdOf(input) ?? `d_${crypto.randomUUID()}`;
   const base = toPendingDelivery(input);
-  const addressed: PendingDelivery =
-    base.deliveries !== undefined && base.deliveries.length > 0
-      ? { ...base, deliveryId }
-      : { ...base, deliveries: [{ deliveryId, parts: textPartsOf(input.message) }], deliveryId };
+  const addressed: PendingDelivery = {
+    ...(base.deliveries !== undefined && base.deliveries.length > 0
+      ? base
+      : { ...base, deliveries: [{ deliveryId, parts: textPartsOf(input.message) }] }),
+    ...(channelMeta !== undefined && { channelMeta }),
+    deliveryId,
+  };
   return { addressed, deliveryId };
 }
 
@@ -385,6 +392,27 @@ interface ActorCommit {
   readonly leaseMs: number;
   readonly now: number;
   readonly historyChunkIds: readonly string[];
+  readonly facts?: readonly SessionEvent[];
+  readonly holdLeaseForChannel?: boolean;
+}
+
+export function shouldRetainActorLease(
+  record: Pick<
+    SessionRecord,
+    "auth" | "cancelRequested" | "hasRunnableWork" | "pendingInputs" | "reactions" | "state"
+  >,
+  opts: { readonly hasControls: boolean; readonly forceRelease?: boolean },
+): boolean {
+  if (opts.forceRelease === true) return false;
+  const projection = storedProjection(record.state);
+  if (projection.view.session.status === "ended") return false;
+  return (
+    record.hasRunnableWork === true ||
+    record.cancelRequested === true ||
+    hasAdmittablePendingInput(record) ||
+    opts.hasControls ||
+    record.reactions?.sessionEnd !== undefined
+  );
 }
 
 export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommit): SessionRecord {
@@ -418,12 +446,6 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
       }
     }
   }
-  const hasDeliverablePending =
-    activeTurn === undefined
-      ? pendingInputs.length > 0
-      : pendingInputs.some((entry) =>
-          canAdmitDuringActiveTurn(session.state, entry, undefined, context.auth),
-        );
   const cancelRequested: true | undefined =
     !ended &&
     commit.cancelled !== true &&
@@ -431,22 +453,32 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
     (runnable || activeTurn !== undefined)
       ? true
       : undefined;
+  const channel = projectChannelBinding(latest.channel, taken, commit.facts ?? []);
+  const hasRunnableWork = !ended && runnable ? true : undefined;
+  const holdForChannel =
+    commit.holdLeaseForChannel === true && channel !== undefined && channel.retired !== true;
   const leased =
-    !commit.forceRelease &&
-    !ended &&
-    (runnable ||
-      cancelRequested === true ||
-      hasDeliverablePending ||
-      commit.hasControls ||
-      hookEnd !== undefined);
+    holdForChannel ||
+    shouldRetainActorLease(
+      {
+        auth: context.auth,
+        cancelRequested,
+        hasRunnableWork,
+        pendingInputs,
+        reactions: context.reactions,
+        state: session.state,
+      },
+      { forceRelease: commit.forceRelease, hasControls: commit.hasControls },
+    );
   return {
     ...context,
+    ...(channel !== undefined && { channel }),
     cancelRequested,
     compaction: session.compaction,
     continuationToken: session.continuationToken,
     deliveredIds,
     fence: latest.fence,
-    hasRunnableWork: !ended && runnable ? true : undefined,
+    hasRunnableWork,
     historyChunkIds: commit.historyChunkIds,
     leaseExpiresAt: leased ? commit.now + commit.leaseMs : undefined,
     linesClosed: ended ? true : latest.linesClosed,

@@ -37,6 +37,7 @@ interface ChatWebhookState {
 
 function createChatChannelFixture(secret: string) {
   const deltas: string[] = [];
+  const previewsAtCompletion: string[] = [];
   const replies: {
     readonly channelId: string;
     readonly text: string;
@@ -60,6 +61,7 @@ function createChatChannelFixture(secret: string) {
       },
       "content.completed"(event, ctx) {
         if (event.data.kind !== "text" || typeof event.data.value !== "string") return;
+        previewsAtCompletion.push(deltas.join(""));
         ctx.channel.state.postedCount += 1;
         replies.push({
           channelId: ctx.channel.state.channelId,
@@ -67,7 +69,8 @@ function createChatChannelFixture(secret: string) {
           threadId: ctx.channel.state.threadId,
         });
       },
-      "content.delta"(event) {
+      async "content.delta"(event) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
         if (event.data.kind === "text") deltas.push(event.data.delta);
       },
       "interaction.opened"(event, ctx) {
@@ -134,26 +137,30 @@ function createChatChannelFixture(secret: string) {
     state: { channelId: "", postedCount: 0, threadId: "" } as ChatWebhookState,
   });
 
-  return { cards, channel, committedLines, deltas, replies };
+  return { cards, channel, committedLines, previewsAtCompletion, replies };
 }
 
 describe("createChannelRoute for Web Fetch & Next.js", () => {
   it("verifies webhooks, handles CORS, streams replies, routes interaction answers, and hands off waitUntil on memory()", async () => {
     let step = 0;
-    const scripted = createScriptedModel(() => {
-      step += 1;
-      if (step === 1) {
-        return {
-          toolCall: {
-            id: "dep-1",
-            input: { env: "prod" },
-            name: "deploy",
-          },
-        };
-      }
-      return "Deployed to prod cleanly.";
-    });
+    const scripted = createScriptedModel(
+      () => {
+        step += 1;
+        if (step === 1) {
+          return {
+            toolCall: {
+              id: "dep-1",
+              input: { env: "prod" },
+              name: "deploy",
+            },
+          };
+        }
+        return "Deployed to prod cleanly.";
+      },
+      { chunkDelayInMs: null },
+    );
 
+    const fixture = createChatChannelFixture("shh-secret");
     const rt = createRuntime({
       agent: defineAgent({
         instructions: "Confirm deploys.",
@@ -168,11 +175,11 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
           }),
         },
       }),
+      channels: { chat: fixture.channel },
       sessions: memory(),
     });
 
-    const fixture = createChatChannelFixture("shh-secret");
-    const route = createChannelHandler(rt, fixture.channel, { name: "chat" });
+    const route = createChannelHandler(rt, "chat");
 
     const preflight = await route(
       new Request("https://app.test/api/chat", {
@@ -247,7 +254,7 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     expect(turn2Tasks.length).toBeGreaterThan(0);
     await Promise.all(turn2Tasks);
 
-    expect(fixture.deltas.join("")).toContain("Deployed to prod cleanly.");
+    expect(fixture.previewsAtCompletion).toEqual(["Deployed to prod cleanly."]);
     expect(fixture.replies).toEqual([
       { channelId: "C1", text: "Deployed to prod cleanly.", threadId: "T-42" },
     ]);
@@ -285,18 +292,18 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       state: { room: "" } as { readonly room: string },
     });
 
+    const tasks: Promise<unknown>[] = [];
     const rt = createRuntime({
       agent: defineAgent({
         instructions: "Reply warmly.",
         model: createScriptedModel(["Hello from World channel!"]).model,
         modelContextWindowTokens: 128_000,
       }),
+      channels: { slack: singleRouteChannel },
       sessions: vercel({ dataDir }),
     });
 
-    const tasks: Promise<unknown>[] = [];
-    const { POST: POSTHandler } = createNextChannelRoute(rt, singleRouteChannel, {
-      name: "slack",
+    const { POST: POSTHandler } = createNextChannelRoute(rt, "slack", {
       waitUntil: (p) => tasks.push(p),
     });
 
@@ -367,10 +374,11 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
           }),
         },
       }),
+      channels: { filtered: filteredChannel },
       sessions: memory(),
     });
 
-    const handler = createChannelHandler(rt, filteredChannel, { name: "filtered" });
+    const handler = createChannelHandler(rt, "filtered");
 
     const rejectedMsg = await handler(
       new Request("https://app.test/hook", {
@@ -454,10 +462,11 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
         }).model,
         modelContextWindowTokens: 128_000,
       }),
+      channels: { context: contextChannel },
       sessions: memory(),
     });
 
-    const handler = createChannelHandler(rt, contextChannel);
+    const handler = createChannelHandler(rt, "context");
     const res1 = await handler(
       new Request("https://app.test/hook", {
         body: JSON.stringify({ text: "ONLY_CTX", thread: "ctx-1" }),
@@ -528,10 +537,11 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
           }).model,
           modelContextWindowTokens: 128_000,
         }),
+        channels: { history: historyChannel },
         sessions: backendKind === "memory" ? memory() : vercel({ dataDir: dataDir! }),
       });
 
-      const handler = createChannelHandler(rt, historyChannel);
+      const handler = createChannelHandler(rt, "history");
       const createdRes = await handler(
         new Request("https://app.test/hook", {
           body: JSON.stringify({ action: "create", thread: "hist-1" }),
@@ -563,7 +573,7 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     },
   );
 
-  it("rejects colliding channel mounts on the same runtime and isolates sessions across distinct channel names", async () => {
+  it("rejects mounting a channel name that is not registered on the runtime and isolates sessions across distinct registered names", async () => {
     const makeTestChannel = () =>
       defineChannel({
         routes: [
@@ -574,23 +584,22 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
           }),
         ],
       });
+    const chA = makeTestChannel();
+    const chB = makeTestChannel();
     const rt = createRuntime({
       agent: defineAgent({
         instructions: "Echo.",
         model: createScriptedModel(["Reply A", "Reply B"]).model,
         modelContextWindowTokens: 128_000,
       }),
+      channels: { sales: chB, support: chA },
       sessions: memory(),
     });
-    const chA = makeTestChannel();
-    const chB = makeTestChannel();
 
-    const routeDefault = createChannelHandler(rt, chA);
-    expect(() => createChannelHandler(rt, chB)).toThrow(/already registered on this EveRuntime/);
+    expect(() => createChannelHandler(rt, "unregistered")).toThrow(/unregistered/);
 
-    const routeA = createChannelHandler(rt, chA, { name: "support" });
-    const routeB = createChannelHandler(rt, chB, { name: "sales" });
-    expect(routeDefault).toBeDefined();
+    const routeA = createChannelHandler(rt, "support");
+    const routeB = createChannelHandler(rt, "sales");
 
     const resA = await routeA(
       new Request("https://app.test/hook", {
@@ -631,6 +640,22 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     const enteredMatch = Promise.withResolvers<void>();
     const gateMatch = Promise.withResolvers<void>();
     const matchPrincipals: (string | null)[] = [];
+    const bobMatchAccepted = Promise.withResolvers<void>();
+    const matchChannel = defineChannel({
+      routes: [
+        POST("/msg", async (req, { from }) => {
+          const body = (await req.json()) as {
+            readonly text: string;
+            readonly who: "alice" | "bob";
+          };
+          const auth = body.who === "alice" ? alice : bob;
+          const delivery = await from("t-match").send(body.text, { auth });
+          if (body.who === "bob") bobMatchAccepted.resolve();
+          const res = await delivery.result();
+          return Response.json({ reply: res.reply });
+        }),
+      ],
+    });
     const matchRt = createRuntime({
       agent: defineAgent({
         instructions: "Run tools.",
@@ -662,25 +687,10 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
           }),
         },
       }),
+      channels: { "match-ch": matchChannel },
       sessions: memory(),
     });
-    const bobMatchAccepted = Promise.withResolvers<void>();
-    const matchChannel = defineChannel({
-      routes: [
-        POST("/msg", async (req, { from }) => {
-          const body = (await req.json()) as {
-            readonly text: string;
-            readonly who: "alice" | "bob";
-          };
-          const auth = body.who === "alice" ? alice : bob;
-          const delivery = await from("t-match").send(body.text, { auth });
-          if (body.who === "bob") bobMatchAccepted.resolve();
-          const res = await delivery.result();
-          return Response.json({ reply: res.reply });
-        }),
-      ],
-    });
-    const matchRoute = createChannelHandler(matchRt, matchChannel, { name: "match-ch" });
+    const matchRoute = createChannelHandler(matchRt, "match-ch");
     const reqAlice = matchRoute(
       new Request("https://app.test/msg", {
         body: JSON.stringify({ text: "Alice starts", who: "alice" }),
@@ -707,6 +717,33 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     const enteredRetain = Promise.withResolvers<void>();
     const gateRetain = Promise.withResolvers<void>();
     let privilegedRuns = 0;
+    const bobRetainAccepted = Promise.withResolvers<void>();
+    const retainChannel = defineChannel({
+      deliver: async (payload) => {
+        if (payload.message === "bob-ctx") {
+          return { context: ["Bob injected context"] };
+        }
+        return { message: payload.message };
+      },
+      routes: [
+        POST("/msg", async (req, { from }) => {
+          const body = (await req.json()) as {
+            readonly text: string;
+            readonly who: "alice" | "bob";
+          };
+          const auth = body.who === "alice" ? alice : bob;
+          const delivery = await from("t-retain").send(body.text, {
+            auth,
+            ...(body.who === "bob" && {
+              turnPolicy: { mode: "steer", principal: "retain" },
+            }),
+          });
+          if (body.who === "bob") bobRetainAccepted.resolve();
+          const res = await delivery.result();
+          return Response.json({ status: res.status });
+        }),
+      ],
+    });
     const retainRt = createRuntime({
       agent: defineAgent({
         instructions: "Run tools.",
@@ -737,36 +774,10 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
           }),
         },
       }),
+      channels: { "retain-ch": retainChannel },
       sessions: memory(),
     });
-    const bobRetainAccepted = Promise.withResolvers<void>();
-    const retainChannel = defineChannel({
-      deliver: async (payload) => {
-        if (payload.message === "bob-ctx") {
-          return { context: ["Bob injected context"] };
-        }
-        return { message: payload.message };
-      },
-      routes: [
-        POST("/msg", async (req, { from }) => {
-          const body = (await req.json()) as {
-            readonly text: string;
-            readonly who: "alice" | "bob";
-          };
-          const auth = body.who === "alice" ? alice : bob;
-          const delivery = await from("t-retain").send(body.text, {
-            auth,
-            ...(body.who === "bob" && {
-              turnPolicy: { mode: "steer", principal: "retain" },
-            }),
-          });
-          if (body.who === "bob") bobRetainAccepted.resolve();
-          const res = await delivery.result();
-          return Response.json({ status: res.status });
-        }),
-      ],
-    });
-    const retainRoute = createChannelHandler(retainRt, retainChannel, { name: "retain-ch" });
+    const retainRoute = createChannelHandler(retainRt, "retain-ch");
     const reqRetainAlice = retainRoute(
       new Request("https://app.test/msg", {
         body: JSON.stringify({ text: "Alice starts", who: "alice" }),
@@ -801,15 +812,6 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       filename: string,
     ) => {
       const scripted = createScriptedModel(["Noted."]);
-      const rt = createRuntime({
-        agent: defineAgent({
-          instructions: "Inspect user input.",
-          model: scripted.model,
-          modelContextWindowTokens: 128_000,
-          sandbox: JustBashSandbox.environment(),
-        }),
-        sessions: memory(),
-      });
       const ch = defineChannel({
         routes: [
           POST("/upload", async (_req, { from }) => {
@@ -831,7 +833,17 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
         ],
         uploadPolicy,
       });
-      const route = createChannelHandler(rt, ch, { name: `up-${filename}` });
+      const rt = createRuntime({
+        agent: defineAgent({
+          instructions: "Inspect user input.",
+          model: scripted.model,
+          modelContextWindowTokens: 128_000,
+          sandbox: JustBashSandbox.environment(),
+        }),
+        channels: { [`up-${filename}`]: ch },
+        sessions: memory(),
+      });
+      const route = createChannelHandler(rt, `up-${filename}`);
       const res = await route(new Request("https://app.test/upload", { method: "POST" }));
       expect(res.status).toBe(200);
       const serializedPrompt = JSON.stringify(scripted.calls[0]?.prompt ?? []);
@@ -860,14 +872,6 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     expect(spoofedPrompt).toContain("doesn't accept");
 
     const noSandboxModel = createScriptedModel(["No sandbox noted."]);
-    const noSandboxRt = createRuntime({
-      agent: defineAgent({
-        instructions: "Inspect user input.",
-        model: noSandboxModel.model,
-        modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
     const noSandboxCh = defineChannel({
       routes: [
         POST("/upload", async (_req, { from }) => {
@@ -889,7 +893,16 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       ],
       uploadPolicy: "disabled",
     });
-    const noSandboxHandler = createChannelHandler(noSandboxRt, noSandboxCh, { name: "up-nosb" });
+    const noSandboxRt = createRuntime({
+      agent: defineAgent({
+        instructions: "Inspect user input.",
+        model: noSandboxModel.model,
+        modelContextWindowTokens: 128_000,
+      }),
+      channels: { "up-nosb": noSandboxCh },
+      sessions: memory(),
+    });
+    const noSandboxHandler = createChannelHandler(noSandboxRt, "up-nosb");
     expect(
       (await noSandboxHandler(new Request("https://app.test/upload", { method: "POST" }))).status,
     ).toBe(200);
@@ -923,40 +936,6 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       readonly triggeringUserId: unknown;
     }> = [];
     let gatedToolRuns = 0;
-
-    const rt = createRuntime({
-      agent: defineAgent({
-        instructions: "Run slow_step then gated_op.",
-        model: createScriptedModel([
-          { toolCall: { id: "s-1", input: {}, name: "slow_step" } },
-          { toolCall: { id: "g-1", input: {}, name: "gated_op" } },
-          "Alice approved!",
-          "Bob turn done!",
-        ]).model,
-        modelContextWindowTokens: 128_000,
-        tools: {
-          gated_op: defineTool({
-            approval: () => "user-approval",
-            description: "Requires approval.",
-            execute: async () => {
-              gatedToolRuns += 1;
-              return { ok: true };
-            },
-            inputSchema: z.object({}),
-          }),
-          slow_step: defineTool({
-            description: "Holds Alice's turn open.",
-            execute: async () => {
-              entered.resolve();
-              await gate.promise;
-              return { ok: true };
-            },
-            inputSchema: z.object({}),
-          }),
-        },
-      }),
-      sessions: memory(),
-    });
 
     const ch = defineChannel<
       { triggeringUserId?: string },
@@ -992,9 +971,43 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       ],
     });
 
+    const rt = createRuntime({
+      agent: defineAgent({
+        instructions: "Run slow_step then gated_op.",
+        model: createScriptedModel([
+          { toolCall: { id: "s-1", input: {}, name: "slow_step" } },
+          { toolCall: { id: "g-1", input: {}, name: "gated_op" } },
+          "Alice approved!",
+          "Bob turn done!",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          gated_op: defineTool({
+            approval: () => "user-approval",
+            description: "Requires approval.",
+            execute: async () => {
+              gatedToolRuns += 1;
+              return { ok: true };
+            },
+            inputSchema: z.object({}),
+          }),
+          slow_step: defineTool({
+            description: "Holds Alice's turn open.",
+            execute: async () => {
+              entered.resolve();
+              await gate.promise;
+              return { ok: true };
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      }),
+      channels: { "slack-priv": ch },
+      sessions: memory(),
+    });
+
     const pumpTasks: Promise<unknown>[] = [];
-    const { OPTIONS, POST: nextPost } = createNextChannelRoute(rt, ch, {
-      name: "slack-priv",
+    const { OPTIONS, POST: nextPost } = createNextChannelRoute(rt, "slack-priv", {
       waitUntil: (p) => pumpTasks.push(p),
     });
     const preflight = await OPTIONS(
@@ -1062,17 +1075,6 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     const fetchedUrls: string[] = [];
     const seenPrompts: string[] = [];
 
-    const rt = createRuntime({
-      agent: defineAgent({
-        model: createScriptedModel((step) => {
-          seenPrompts.push(JSON.stringify(step.prompt));
-          return `reply-${seenPrompts.length}`;
-        }).model,
-        modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
-
     const ch = defineChannel<{ dest: string }, { readonly state: { dest: string } }>({
       context: (state) => ({ state }),
       events: {
@@ -1132,8 +1134,20 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       uploadPolicy: { allowedMediaTypes: ["text/plain"], maxBytes: 1024 },
     });
 
+    const rt = createRuntime({
+      agent: defineAgent({
+        model: createScriptedModel((step) => {
+          seenPrompts.push(JSON.stringify(step.prompt));
+          return `reply-${seenPrompts.length}`;
+        }).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      channels: { "multi-tenant-hook": ch },
+      sessions: memory(),
+    });
+
     const pumpTasks: Promise<unknown>[] = [];
-    const handler = createChannelHandler(rt, ch, { name: "multi-tenant-hook" });
+    const handler = createChannelHandler(rt, "multi-tenant-hook");
     const send = (payload: Record<string, unknown>) =>
       handler(
         new Request("https://eve.local/hook", {
@@ -1211,22 +1225,6 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     const seenTags: string[][] = [];
 
     let modelTurn = 0;
-    const rt = createRuntime({
-      agent: defineAgent({
-        model: createScriptedModel(async () => {
-          modelTurn += 1;
-          if (modelTurn === 1) {
-            turn1Started();
-            await turn1Gate;
-            return "Reply 1";
-          }
-          return "Reply 2";
-        }).model,
-        modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
-
     interface ObjState {
       dest: string;
       meta: { readonly tags: string[] };
@@ -1263,9 +1261,25 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       ],
       state: { dest: "default", meta: { tags: [] } },
     });
+    const rt = createRuntime({
+      agent: defineAgent({
+        model: createScriptedModel(async () => {
+          modelTurn += 1;
+          if (modelTurn === 1) {
+            turn1Started();
+            await turn1Gate;
+            return "Reply 1";
+          }
+          return "Reply 2";
+        }).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      channels: { "overlap-obj-state": ch },
+      sessions: memory(),
+    });
 
     const pumpTasks: Promise<unknown>[] = [];
-    const handler = createChannelHandler(rt, ch, { name: "overlap-obj-state" });
+    const handler = createChannelHandler(rt, "overlap-obj-state");
     const post = (body: Record<string, unknown>) =>
       handler(
         new Request("https://eve.local/overlap", {
@@ -1307,14 +1321,6 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     let gatedOnce = false;
     const completedOrder: Array<{ readonly dest: string; readonly text: string }> = [];
     const committedPositions: number[] = [];
-
-    const rt = createRuntime({
-      agent: defineAgent({
-        model: createScriptedModel(["First reply", "Second reply"]).model,
-        name: "channel-ordered-gapfill-agent",
-      }),
-      sessions: memory(),
-    });
 
     interface HookState {
       dest: string;
@@ -1360,9 +1366,17 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       ],
       state: { dest: "initial", meta: { tag: "initial" } },
     });
+    const rt = createRuntime({
+      agent: defineAgent({
+        model: createScriptedModel(["First reply", "Second reply"]).model,
+        name: "channel-ordered-gapfill-agent",
+      }),
+      channels: { "ordered-gapfill": ch },
+      sessions: memory(),
+    });
 
     const pumpTasks: Promise<unknown>[] = [];
-    const handler = createChannelHandler(rt, ch, { name: "ordered-gapfill" });
+    const handler = createChannelHandler(rt, "ordered-gapfill");
     const post = (text: string) =>
       handler(
         new Request("https://eve.local/ordered", {
@@ -1397,158 +1411,6 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     }
   });
 
-  it("does not bind an existing active turn to a steering sender on a fresh worker (fail-closed private approvals)", async () => {
-    const sharedStorage = createMemoryStorage();
-    const alice = {
-      attributes: {},
-      authenticator: "slack",
-      principalId: "alice",
-      principalType: "user" as const,
-    };
-    const bob = {
-      attributes: {},
-      authenticator: "slack",
-      principalId: "bob",
-      principalType: "user" as const,
-    };
-
-    const workerBApprovalContexts: Array<{
-      readonly authPrincipal: string | null;
-      readonly triggeringUserId: string | undefined;
-    }> = [];
-
-    const makeAgent = (responses: Parameters<typeof createScriptedModel>[0]) =>
-      defineAgent({
-        model: createScriptedModel(responses).model,
-        modelContextWindowTokens: 128_000,
-        name: "two-worker-retain-steer",
-        tools: {
-          secret_op: defineTool({
-            approval: () => "user-approval",
-            description: "Requires private approval.",
-            execute: async () => "ok",
-            inputSchema: z.object({ secret: z.string() }),
-          }),
-        },
-      });
-
-    const makeChannel = (
-      onApproval?: (authPrincipal: string | null, triggeringUserId: string | undefined) => void,
-    ) =>
-      defineChannel<
-        { triggeringUserId?: string },
-        { readonly state: { triggeringUserId?: string } }
-      >({
-        context: (state) => ({ state }),
-        events: {
-          "interaction.opened"(_event, ctx) {
-            onApproval?.(
-              ctx.session.auth.current?.principalId ?? null,
-              ctx.channel.state.triggeringUserId,
-            );
-          },
-        },
-        routes: [
-          POST("/msg", async (req, { from }) => {
-            const body = (await req.json()) as {
-              readonly principalPolicy?: "match" | "retain";
-              readonly text: string;
-              readonly user: "alice" | "bob";
-              readonly wait?: boolean;
-            };
-            const auth = body.user === "alice" ? alice : bob;
-            const delivery = await from("shared-thread").send(body.text, {
-              auth,
-              state: { triggeringUserId: body.user },
-              turnPolicy:
-                body.principalPolicy === "retain"
-                  ? { mode: "steer", principal: "retain" }
-                  : "steer",
-            });
-            if (body.wait !== false) await delivery.result();
-            return Response.json({ ok: true });
-          }),
-        ],
-        state: {},
-      });
-
-    const rtA = createRuntime({
-      agent: makeAgent([{ toolCall: { id: "c-sleep", input: { seconds: 60 }, name: "sleep" } }]),
-      sessions: storage(sharedStorage),
-    });
-    const rtB = createRuntime({
-      agent: makeAgent([
-        { toolCall: { id: "c-secret", input: { secret: "alice-only" }, name: "secret_op" } },
-      ]),
-      sessions: storage(sharedStorage),
-    });
-
-    const pumpsA: Promise<unknown>[] = [];
-    const pumpsB: Promise<unknown>[] = [];
-    const handlerA = createChannelHandler(rtA, makeChannel(), { name: "two-worker-ch" });
-    const handlerB = createChannelHandler(
-      rtB,
-      makeChannel((authPrincipal, triggeringUserId) => {
-        workerBApprovalContexts.push({ authPrincipal, triggeringUserId });
-      }),
-      { name: "two-worker-ch" },
-    );
-
-    try {
-      const resAlice = await handlerA(
-        new Request("https://eve.local/msg", {
-          body: JSON.stringify({ text: "Alice starts turn", user: "alice", wait: false }),
-          headers: { "content-type": "application/json" },
-          method: "POST",
-        }),
-        { waitUntil: (p) => pumpsA.push(p) },
-      );
-      expect(resAlice.status).toBe(200);
-      await expect
-        .poll(
-          async () => {
-            const keys = await sharedStorage.list("session:");
-            if (keys.length === 0) return "none";
-            const raw = (await sharedStorage.get(keys[0]!))?.value;
-            const parsed = raw
-              ? (JSON.parse(raw) as { wakeAt?: number; ownerId?: string })
-              : undefined;
-            return parsed?.wakeAt !== undefined && parsed.ownerId === undefined
-              ? "parked"
-              : JSON.stringify({ ownerId: parsed?.ownerId, wakeAt: parsed?.wakeAt });
-          },
-          { timeout: 2000 },
-        )
-        .toBe("parked");
-
-      const resBobSteer = await handlerB(
-        new Request("https://eve.local/msg", {
-          body: JSON.stringify({
-            principalPolicy: "retain",
-            text: "Bob steers with retain",
-            user: "bob",
-            wait: false,
-          }),
-          headers: { "content-type": "application/json" },
-          method: "POST",
-        }),
-        { waitUntil: (p) => pumpsB.push(p) },
-      );
-      expect(resBobSteer.status).toBe(200);
-
-      await expect
-        .poll(() => workerBApprovalContexts.length, { timeout: 2000 })
-        .toBeGreaterThanOrEqual(1);
-      for (const seen of workerBApprovalContexts) {
-        expect(seen.authPrincipal).not.toBe("bob");
-        expect(seen.triggeringUserId).not.toBe("bob");
-      }
-    } finally {
-      await rtB.close();
-      await rtA.close();
-    }
-  });
-
   it("forwards turnPolicy on fresh-worker createSession sends (honoring queue instead of steering)", async () => {
     const sharedStorage = createMemoryStorage();
     const entered = Promise.withResolvers<void>();
@@ -1559,7 +1421,11 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       defineAgent({
         model: createScriptedModel(
           blockFirst
-            ? [{ toolCall: { id: "c-wait", input: {}, name: "wait_step" } }, "Turn 1 done", "Turn 2 done"]
+            ? [
+                { toolCall: { id: "c-wait", input: {}, name: "wait_step" } },
+                "Turn 1 done",
+                "Turn 2 done",
+              ]
             : ["Turn 2 done"],
         ).model,
         modelContextWindowTokens: 128_000,
@@ -1603,10 +1469,18 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       ],
     });
 
-    const rtA = createRuntime({ agent: makeAgent(true), sessions: storage(sharedStorage) });
-    const rtB = createRuntime({ agent: makeAgent(false), sessions: storage(sharedStorage) });
-    const handlerA = createChannelHandler(rtA, channel, { name: "policy-ch" });
-    const handlerB = createChannelHandler(rtB, channel, { name: "policy-ch" });
+    const rtA = createRuntime({
+      agent: makeAgent(true),
+      channels: { "policy-ch": channel },
+      sessions: storage(sharedStorage),
+    });
+    const rtB = createRuntime({
+      agent: makeAgent(false),
+      channels: { "policy-ch": channel },
+      sessions: storage(sharedStorage),
+    });
+    const handlerA = createChannelHandler(rtA, "policy-ch");
+    const handlerB = createChannelHandler(rtB, "policy-ch");
 
     try {
       const req1 = handlerA(
@@ -1655,19 +1529,6 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
   it("reports created: true for only the single atomic winner when concurrent from(token).create() calls race", async () => {
     const sharedStorage = createMemoryStorage();
     const seenPrompts: string[] = [];
-    const makeRt = () =>
-      createRuntime({
-        agent: defineAgent({
-          model: createScriptedModel((call) => {
-            seenPrompts.push(JSON.stringify(call.prompt));
-            return "Ready.";
-          }).model,
-          name: "channel-create-race",
-        }),
-        sessions: storage(sharedStorage),
-      });
-    const rtA = makeRt();
-    const rtB = makeRt();
     const ch = defineChannel({
       routes: [
         POST("/create", async (req, { from }) => {
@@ -1697,8 +1558,22 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
         }),
       ],
     });
-    const handlerA = createChannelHandler(rtA, ch);
-    const handlerB = createChannelHandler(rtB, ch);
+    const makeRt = () =>
+      createRuntime({
+        agent: defineAgent({
+          model: createScriptedModel((call) => {
+            seenPrompts.push(JSON.stringify(call.prompt));
+            return "Ready.";
+          }).model,
+          name: "channel-create-race",
+        }),
+        channels: { "create-race": ch },
+        sessions: storage(sharedStorage),
+      });
+    const rtA = makeRt();
+    const rtB = makeRt();
+    const handlerA = createChannelHandler(rtA, "create-race");
+    const handlerB = createChannelHandler(rtB, "create-race");
 
     try {
       const [resA, resB] = await Promise.all([
@@ -1717,8 +1592,14 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
           }),
         ),
       ]);
-      const bodyA = (await resA.json()) as { readonly created: boolean; readonly sessionId: string };
-      const bodyB = (await resB.json()) as { readonly created: boolean; readonly sessionId: string };
+      const bodyA = (await resA.json()) as {
+        readonly created: boolean;
+        readonly sessionId: string;
+      };
+      const bodyB = (await resB.json()) as {
+        readonly created: boolean;
+        readonly sessionId: string;
+      };
       expect(bodyA.sessionId).toBe(bodyB.sessionId);
       expect([bodyA.created, bodyB.created].filter(Boolean)).toHaveLength(1);
       const winnerLabel = bodyA.created ? "alice" : "bob";

@@ -372,4 +372,141 @@ describe("WorldActor recovery and back-to-back admission", () => {
     );
     expect(listCallsAfterRejection).toBe(0);
   });
+  it("does not rewrite already-flushed stagedLines or drift streamSeek.chunkIndex on a clean cold successor, while keeping warm turns free of getInfo", async () => {
+    const { streamChunks, world } = createSimulatedWorld({ now: () => Date.now() });
+    let getInfoCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...world,
+      streams: {
+        ...world.streams,
+        getInfo: async (runId, name) => {
+          getInfoCalls += 1;
+          return world.streams.getInfo(runId, name);
+        },
+      },
+    };
+
+    const makeAgent = () => ({
+      model: createScriptedModel(["Turn 1 reply.", "Turn 2 reply.", "Turn 3 reply."]).model,
+      modelContextWindowTokens: 128_000,
+      name: "cold-successor-agent",
+    });
+
+    const workerA = createWorldAgentRuntime(makeAgent(), {
+      agentKey: "agent-cold",
+      world: spiedWorld,
+    });
+    const t1 = await workerA.deliver("s-cold-successor", { message: "One" });
+    expect(t1.settledTurn?.output).toBe("Turn 1 reply.");
+
+    const runId = (await workerA.runIdOf("s-cold-successor"))!;
+    const streamName = `strm_${runId.slice("wrun_".length)}_eve`;
+    const rec1 = (await workerA.getRecord("s-cold-successor"))!;
+    expect(rec1.stagedLines?.length ?? 0).toBeGreaterThan(0);
+    expect(streamChunks(runId, streamName)).toHaveLength(rec1.nextLineSeq!);
+
+    const workerB = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Turn 2 reply.", "Turn 3 reply."]).model,
+        modelContextWindowTokens: 128_000,
+        name: "cold-successor-agent",
+      },
+      { agentKey: "agent-cold", world: spiedWorld },
+    );
+    const t2 = await workerB.deliver("s-cold-successor", { message: "Two" });
+    expect(t2.settledTurn?.output).toBe("Turn 2 reply.");
+
+    const rec2 = (await workerB.getRecord("s-cold-successor"))!;
+    expect(streamChunks(runId, streamName)).toHaveLength(rec2.nextLineSeq!);
+    expect(rec2.streamSeek).toBeDefined();
+    expect(rec2.streamSeek!.chunkIndex).toBe(rec2.streamSeek!.seq);
+
+    const getInfoBeforeWarm = getInfoCalls;
+    const t3 = await workerB.deliver("s-cold-successor", { message: "Three" });
+    expect(t3.settledTurn?.output).toBe("Turn 3 reply.");
+    expect(getInfoCalls).toBe(getInfoBeforeWarm);
+
+    const rec3 = (await workerB.getRecord("s-cold-successor"))!;
+    expect(streamChunks(runId, streamName)).toHaveLength(rec3.nextLineSeq!);
+    expect(rec3.streamSeek!.chunkIndex).toBe(rec3.streamSeek!.seq);
+  });
+
+  it.each(["queue", "deliver"])(
+    "recovers a missing stream before first flush on %s",
+    async (mode) => {
+      const {
+        queued,
+        streamChunks,
+        world: simulated,
+      } = createSimulatedWorld({ now: Date.now, queueHold: true });
+      const world: WorldPort = simulated;
+      let stepWrites = 0;
+      let workerADead = false;
+
+      const dyingWorld: WorldPort = {
+        ...world,
+        events: {
+          ...world.events,
+          create: async (runId, data, params) => {
+            if (workerADead) throw wsClose1000();
+            const result = await world.events.create(runId, data, params);
+            if (data.eventType === "step_started") {
+              stepWrites += 1;
+              if (stepWrites === 2) {
+                workerADead = true;
+                throw wsClose1000();
+              }
+            }
+            return result;
+          },
+          list: async (params) => {
+            if (workerADead) throw wsClose1000();
+            return world.events.list(params);
+          },
+        },
+      };
+
+      const strictMissingStreamWorld: WorldPort = {
+        ...world,
+        streams: {
+          ...world.streams,
+          getInfo: async (runId, name) => {
+            const info = await world.streams.getInfo(runId, name);
+            if (info.tailIndex < 0) {
+              throw Object.assign(new Error(`Stream "${name}" not found`), {
+                name: "StreamNotFoundError",
+                status: 404,
+              });
+            }
+            return info;
+          },
+        },
+      };
+
+      let calls = 0;
+      const agent = {
+        model: createScriptedModel(() => (++calls === 1 ? "Stranded." : "Fresh.")).model,
+        modelContextWindowTokens: 128_000,
+      };
+      const workerA = createWorldAgentRuntime(agent, { liveProgress: false, world: dyingWorld });
+      const workerB = createWorldAgentRuntime(agent, {
+        liveProgress: false,
+        world: strictMissingStreamWorld,
+      });
+      const id = "missing-stream";
+      await expect(workerA.deliver(id, { message: "First" })).rejects.toThrow(/WebSocket closed/);
+      const runId = (await workerB.runIdOf(id))!;
+      const streamName = `strm_${runId.slice("wrun_".length)}_eve`;
+      expect(streamChunks(runId, streamName)).toHaveLength(0);
+      if (mode === "queue") await workerB.handleQueueMessage(queued.at(-1)!.message);
+      else
+        expect((await workerB.deliver(id, { message: "Next" })).settledTurn?.output).toBe("Fresh.");
+      const { events, text } = await collectStreamTypes(workerB, id);
+      expect(text).toContain("Stranded.");
+      expect(calls).toBe(mode === "queue" ? 1 : 2);
+      expect(events.filter((e) => e === "delivery.settled:handled")).toHaveLength(calls);
+      const record = (await workerB.getRecord(id))!;
+      expect(record.streamSeek!.chunkIndex).toBe(record.streamSeek!.seq + 1);
+    },
+  );
 });

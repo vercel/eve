@@ -470,4 +470,62 @@ describe("createFallbackScopeStorage", () => {
     expect(events).toEqual(["A:before:session-a", "A:after:session-a", "B:run:session-b"]);
     expect(fallback.getStore()).toBeUndefined();
   });
+
+  it("preserves background priority when restoring a suspended scope behind a queued foreground waiter", async () => {
+    const fallback = createFallbackScopeStorage<{ readonly tag: string }>();
+    const order: string[] = [];
+
+    let releaseBgSuspend!: () => void;
+    const bgSuspendGate = new Promise<void>((resolve) => {
+      releaseBgSuspend = resolve;
+    });
+    let releaseHolder!: () => void;
+    const holderGate = new Promise<void>((resolve) => {
+      releaseHolder = resolve;
+    });
+    let holderEntered!: () => void;
+    const holderStarted = new Promise<void>((resolve) => {
+      holderEntered = resolve;
+    });
+
+    const bg = fallback.runExclusive!(
+      async () =>
+        fallback.run({ tag: "bg" }, async () => {
+          order.push("bg:start");
+          await fallback.suspend!(() => bgSuspendGate);
+          order.push(`bg:resumed:${fallback.getStore()?.tag}`);
+        }),
+      { priority: "background" },
+    );
+
+    const holder = fallback.runExclusive!(
+      async () =>
+        fallback.run({ tag: "holder" }, async () => {
+          order.push("holder:start");
+          holderEntered();
+          await holderGate;
+          order.push("holder:end");
+        }),
+      { priority: "foreground" },
+    );
+
+    await holderStarted;
+
+    const fgQueued = fallback.runExclusive!(
+      async () =>
+        fallback.run({ tag: "fg" }, async () => {
+          order.push("fg:run");
+        }),
+      { priority: "foreground" },
+    );
+
+    releaseBgSuspend();
+    await Promise.resolve();
+    await Promise.resolve();
+    releaseHolder();
+
+    await Promise.all([bg, holder, fgQueued]);
+    expect(order).toEqual(["bg:start", "holder:start", "holder:end", "fg:run", "bg:resumed:bg"]);
+    expect(fallback.getStore()).toBeUndefined();
+  });
 });

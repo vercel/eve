@@ -51,7 +51,7 @@ const SESSION_SEND_READY_TIMEOUT_MS = 20_000;
 const followSession = Symbol("followClientSession");
 const sendFollowed = Symbol("sendFollowedClientSession");
 const SEND_STREAM_HOLD_MS = 10_000;
-const inlinePostStream = new WeakMap<ClientSessionContext, boolean>();
+const inlinePostStream = new WeakSet<ClientSessionContext>();
 
 interface FollowSessionOptions extends SessionStreamOptions {
   readonly headers?: Readonly<Record<string, string>>;
@@ -100,9 +100,7 @@ export class ClientSession implements SessionHandle {
       canStreamInline ? 0 : undefined,
     );
     const acceptedAt = Date.now();
-    const { deliveryId, early, sessionId } = await acceptTurnResponse(context, response, {
-      rememberNonInline: canStreamInline,
-    });
+    const { deliveryId, early, sessionId } = await acceptTurnResponse(context, response);
     const session = new ClientSession(context, { sessionId, streamIndex: 0 });
     const receipt = { deliveryId, startedAt, notReadyMs: 0, acceptedAt };
 
@@ -188,7 +186,7 @@ export class ClientSession implements SessionHandle {
     const path = createEveSessionRoutePath(this.#state.sessionId);
     const canStreamInline = opensStream && initialStreamIndex >= 0 && input.signal === undefined;
     const shouldOpenEarly =
-      opensStream && (!canStreamInline || inlinePostStream.get(this.#context) !== true);
+      opensStream && (!canStreamInline || !inlinePostStream.has(this.#context));
     let early: EarlyStream = NO_EARLY_STREAM;
     let response: Response;
     let timing: Omit<ClientSendReceipt, "deliveryId">;
@@ -215,7 +213,6 @@ export class ClientSession implements SessionHandle {
       expectedSessionId: this.#state.sessionId,
       fallbackInbox: this.#state.inbox,
       priorEarly: early,
-      rememberNonInline: canStreamInline,
     });
     this.#state = { ...this.#state, inbox: accepted.inbox };
     return this.#messageResponse<TOutput>(
@@ -558,8 +555,7 @@ async function acceptTurnResponse(
     readonly expectedSessionId?: string;
     readonly fallbackInbox?: string;
     readonly priorEarly?: EarlyStream;
-    readonly rememberNonInline: boolean;
-  },
+  } = {},
 ): Promise<{
   readonly deliveryId: string;
   readonly early: EarlyStream;
@@ -593,11 +589,9 @@ async function acceptTurnResponse(
     }
     if (streaming) {
       const adopted = earlyStreamFromResponse(response);
-      inlinePostStream.set(context, true);
+      inlinePostStream.add(context);
       early.release();
       early = adopted;
-    } else if (options.rememberNonInline && inlinePostStream.get(context) === undefined) {
-      inlinePostStream.set(context, false);
     }
     early.releaseAfter(SEND_STREAM_HOLD_MS);
     return {
