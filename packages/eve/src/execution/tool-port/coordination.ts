@@ -17,6 +17,7 @@ import {
   toolModelOutputContext,
 } from "#execution/tool-port/tool-model-output.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import type { ContextAccessor } from "#context/key.js";
 import { startsTasks } from "#execution/tasks/tool-entry-point.js";
 import type { HarnessSession, HarnessToolLookup } from "#harness/types.js";
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];
@@ -56,6 +57,7 @@ export function forgetFinishedRuns(
 export async function runtimeResultCalls(
   results: readonly RuntimeActionResult[],
   tools: HarnessToolLookup | undefined,
+  ctx: Pick<ContextAccessor, "get" | "set">,
   programCalls: ReadonlySet<string> = new Set(),
 ): Promise<{ readonly part: ToolResultPart; readonly result: RuntimeActionResult }[]> {
   const settled: { part: ToolResultPart; result: RuntimeActionResult }[] = [];
@@ -80,7 +82,7 @@ export async function runtimeResultCalls(
             result.toolName,
             programCalls.has(result.callId)
               ? toToolResultOutput(result)
-              : await projectToolResultOutput(result, tools?.get(result.toolName)),
+              : await projectToolResultOutput(result, tools?.get(result.toolName), ctx),
           ),
           result,
         });
@@ -167,6 +169,7 @@ export { resolveToolCallInputObject };
 async function projectToolResultOutput(
   result: Extract<RuntimeActionResult, { kind: "tool-result" }>,
   definition: HarnessToolDefinition | undefined,
+  ctx: Pick<ContextAccessor, "get" | "set">,
 ): Promise<ToolResultPart["output"]> {
   if (
     result.isError === true ||
@@ -178,7 +181,7 @@ async function projectToolResultOutput(
   return normalizeToolModelOutput({
     output: await definition.toModelOutput(
       result.output,
-      toolModelOutputContext(result.toolName, result.callId),
+      toolModelOutputContext(ctx, result.toolName, result.callId),
     ),
     toolCallId: result.callId,
     toolName: result.toolName,

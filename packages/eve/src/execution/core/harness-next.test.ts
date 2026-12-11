@@ -58,6 +58,7 @@ function setupHarnessTurn(
 
   const runtime: StepRuntime = {
     config: {
+      ctx,
       resolveModel: async () => {
         throw new Error("unused");
       },

@@ -3,13 +3,14 @@ import type { SessionContext } from "#context/session-context.js";
 import type { SandboxEnvironmentIdentity } from "#context/sandbox-environment.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
-import { loadContext } from "#context/container.js";
+import { type AlsContext, loadContext } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import { SandboxKey, SessionKey } from "#context/keys.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
 
-export function buildCallbackContext(): SessionContext {
-  const ctx = loadContext();
+export function buildCallbackContext(
+  ctx: Pick<AlsContext, "get" | "require"> = loadContext(),
+): SessionContext {
   const session = ctx.require(SessionKey);
   const conversation = ctx.get(ConversationContextKey);
 

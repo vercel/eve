@@ -5,6 +5,7 @@ import {
   getWritable,
 } from "#compiled/@workflow/core/index.js";
 import { getAuthorizationResults } from "#harness/authorization.js";
+import type { ContextReader } from "#context/key.js";
 import { consumeAuthorizationResult } from "#execution/hitl/authorization-attempts.js";
 import { getRun } from "#hosts/workflow/runtime/runtime.js";
 import {
@@ -14,8 +15,9 @@ import {
 
 export async function completeWorkflowStepAuthorization(
   scoped: ScopedAuthorization,
+  ctx: ContextReader,
 ): Promise<boolean> {
-  const result = getAuthorizationResults().find(
+  const result = getAuthorizationResults(ctx).find(
     (result) => result.name === scoped.scope && result.instanceId === scoped.instanceId,
   );
   if (result === undefined) {

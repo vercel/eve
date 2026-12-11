@@ -741,6 +741,7 @@ async function runSessionStepBody(
               : undefined,
         continuations: defaultContinuationDrivers(),
         controlDelivery: input.input?.controlDelivery,
+        ctx,
         deferCallerSteeredClear,
         environment: process.env.NODE_ENV ?? "unknown",
         eveVersion: resolveInstalledPackageInfo().version,

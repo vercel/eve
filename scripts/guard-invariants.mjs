@@ -309,6 +309,13 @@
  *             and `build-rolldown.mjs`, and every sibling built-in extension package
  *             appears in `.github/workflows/{bundle-analysis,ci}.yml` without stale
  *             `src/extensions/computer-use/extension` paths.
+ *   rule 94 — Shrink-only ratchet on ambient ALS context access (`loadContext()`,
+ *             `contextStorage.getStore()`, `withContextScopeValue()`,
+ *             `contextScopeValue()`) in production `packages/eve/src/` files.
+ *             Thread explicit `ctx` / `ContextReader` parameters instead of
+ *             reading ambient ALS. Permanent allowlist covers only the ALS
+ *             boundary (`context/container.ts`, `definitions/authoring/state.ts`,
+ *             `context/workflow-step.ts`).
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
@@ -1375,6 +1382,10 @@ async function main() {
       baseline: baseline.rule91_workflowDeepImportsByFile ?? {},
       workflowDeepImportsByFile: /** @type {Map<string, number>} */ (new Map()),
     },
+    rule94: {
+      baseline: baseline.rule94_ambientContextByFile ?? {},
+      ambientContextByFile: /** @type {Map<string, number>} */ (new Map()),
+    },
     symlinks: /** @type {string[]} */ ([]),
   };
 
@@ -1483,6 +1494,18 @@ async function main() {
       rule: 91,
       file,
       message: `has ${now} deep \`#hosts/workflow/<subdir>/*\` import${now === 1 ? "" : "s"} outside \`hosts/workflow/\` (baseline: ${was}). Route external callers through \`hosts/workflow/\` root facade barrels instead.`,
+    });
+  }
+
+  // Rule 94 shrink-only ratchet (ambient ALS context reads/scopes)
+  for (const { file, was, now } of diffCounts(
+    state.rule94.ambientContextByFile,
+    state.rule94.baseline,
+  )) {
+    violations.push({
+      rule: 94,
+      file,
+      message: `has ${now} ambient ALS context call${now === 1 ? "" : "s"} (\`loadContext\`, \`contextStorage.getStore\`, \`withContextScopeValue\`, \`contextScopeValue\`) (baseline: ${was}). Thread an explicit \`ctx\` / \`ContextReader\` parameter instead.`,
     });
   }
 

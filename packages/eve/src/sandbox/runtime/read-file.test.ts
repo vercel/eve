@@ -10,7 +10,7 @@ import { decodeSandboxRef, INLINE_PDF_MAX_BYTES } from "#shared/attachments/sand
 import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { readFile } from "#tools/provided/read-file.js";
-import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
+import { toolOutputContext } from "#testing/tool-output-context.js";
 
 function sandboxContext(sandbox: ReturnType<typeof mockSandbox>): ContextContainer {
   const ctx = new ContextContainer();
@@ -56,7 +56,7 @@ describe("read_file images", () => {
         filePath: path,
       });
       const modelOutput = await contextStorage.run(sandboxContext(sandbox), async () =>
-        readFile.toModelOutput?.(output, toolModelOutputContext("read_file", "call_1")),
+        readFile.toModelOutput?.(output, toolOutputContext("read_file", "call_1")),
       );
 
       expect(output.file).toEqual({
@@ -165,7 +165,7 @@ describe("read_file images", () => {
 
     await sandbox.session.writeBinaryFile({ content: pngBytes(8, 8, 1024), path });
     const modelOutput = await contextStorage.run(sandboxContext(sandbox), async () =>
-      readFile.toModelOutput?.(output, toolModelOutputContext("read_file", "call_1")),
+      readFile.toModelOutput?.(output, toolOutputContext("read_file", "call_1")),
     );
 
     expect(modelOutput).toEqual({
@@ -213,7 +213,7 @@ describe("read_file PDFs", () => {
 
     const output = await executeReadFileOnSandbox(sandbox.session, { filePath: path });
     const modelOutput = await contextStorage.run(sandboxContext(sandbox), async () =>
-      readFile.toModelOutput?.(output, toolModelOutputContext("read_file", "call_1")),
+      readFile.toModelOutput?.(output, toolOutputContext("read_file", "call_1")),
     );
 
     expect(output.file).toEqual({ mediaType: "application/pdf", pages: 1, size: pdf.byteLength });
@@ -333,31 +333,26 @@ describe("read_file text model output", () => {
       executeReadFileOnSandbox(sandbox.session, { filePath: "/workspace/empty.txt" }),
     );
 
-    expect(
-      await readFile.toModelOutput?.(full, toolModelOutputContext("read_file", "call_1")),
-    ).toEqual({
+    expect(await readFile.toModelOutput?.(full, toolOutputContext("read_file", "call_1"))).toEqual({
       type: "text",
       value: '1: const s = "hi\\n";\n2: const n = 2;\n3: const z = 3;',
     });
     expect(
-      await readFile.toModelOutput?.(sliced, toolModelOutputContext("read_file", "call_2")),
+      await readFile.toModelOutput?.(sliced, toolOutputContext("read_file", "call_2")),
     ).toEqual({
       type: "text",
       value:
         '1: const s = "hi\\n";\n2: const n = 2;\n[Truncated: showing through line 2 of 3. Use offset=3 to read more.]',
     });
-    expect(
-      await readFile.toModelOutput?.(empty, toolModelOutputContext("read_file", "call_3")),
-    ).toEqual({
-      type: "text",
-      value: "[/workspace/empty.txt: empty file]",
-    });
+    expect(await readFile.toModelOutput?.(empty, toolOutputContext("read_file", "call_3"))).toEqual(
+      {
+        type: "text",
+        value: "[/workspace/empty.txt: empty file]",
+      },
+    );
     const wrapped = { ...full, extraField: "keep-me" };
     expect(
-      await readFile.toModelOutput?.(
-        wrapped as never,
-        toolModelOutputContext("read_file", "call_4"),
-      ),
+      await readFile.toModelOutput?.(wrapped as never, toolOutputContext("read_file", "call_4")),
     ).toEqual({
       type: "json",
       value: wrapped,

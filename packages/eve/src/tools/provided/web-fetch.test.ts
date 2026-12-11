@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
+import { toolOutputContext } from "#testing/tool-output-context.js";
 import { webFetch, WEB_FETCH_INPUT_SCHEMA } from "#tools/provided/web-fetch.js";
 
 function issues(value: unknown): readonly { readonly message: string }[] | undefined {
@@ -32,7 +32,7 @@ describe("webFetch.toModelOutput", () => {
           truncated: false,
           url: "https://example.com",
         },
-        toolModelOutputContext("web_fetch", "call_1"),
+        toolOutputContext("web_fetch", "call_1"),
       ),
     ).toEqual({ type: "text", value: "# Docs" });
 
@@ -44,7 +44,7 @@ describe("webFetch.toModelOutput", () => {
           truncated: true,
           url: "https://example.com",
         },
-        toolModelOutputContext("web_fetch", "call_2"),
+        toolOutputContext("web_fetch", "call_2"),
       ),
     ).toEqual({ type: "text", value: "# Docs\n[truncated]" });
 
@@ -56,10 +56,7 @@ describe("webFetch.toModelOutput", () => {
       url: "https://example.com",
     };
     expect(
-      await webFetch.toModelOutput?.(
-        wrapped as never,
-        toolModelOutputContext("web_fetch", "call_3"),
-      ),
+      await webFetch.toModelOutput?.(wrapped as never, toolOutputContext("web_fetch", "call_3")),
     ).toEqual({ type: "json", value: wrapped });
   });
 });

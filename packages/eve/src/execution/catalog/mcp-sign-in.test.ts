@@ -159,7 +159,7 @@ async function setup(
   ctx.set(ConnectionRegistryKey, registry);
   ctx.set(SessionAgentKey, fromCompiledBundle(catalogBundle({ connections: [connection] })));
   const catalog = await nativeCatalog({ agentTools: new Map(), ctx, endsTurn: true, session: {} });
-  const options = { messages: [], toolCallId: "call-1" };
+  const options = { ctx, messages: [], toolCallId: "call-1" };
   const resolve = (tool: string, input: object) => {
     const resolved = catalog.resolve({ input: { input, name: tool }, toolName: CALL_TOOL_NAME });
     if (resolved === undefined) throw new Error(`execute could not resolve "${tool}".`);

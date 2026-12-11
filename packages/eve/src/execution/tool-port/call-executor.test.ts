@@ -31,6 +31,7 @@ it.each([
   const events: import("#protocol/session-event.js").SessionEvent[] = [];
   const results = await contextStorage.run(ctx, () =>
     executeInlineCalls({
+      ctx,
       abortSignal: undefined,
       approvalMemory: { pending: [], remembered: {} },
       beforeExecute: () => {},
@@ -86,6 +87,7 @@ it.each([null, "allow", { type: "approved", reason: 123 }])(
     });
     const result = await contextStorage.run(ctx, () =>
       executeInlineCalls({
+        ctx,
         abortSignal: undefined,
         approvalMemory: { pending: [], remembered: {} },
         beforeExecute: () => {},
@@ -132,6 +134,7 @@ it("asks with the tool's approval prompt and styled Approve and Deny options", a
 
   const results = await contextStorage.run(ctx, () =>
     executeInlineCalls({
+      ctx,
       abortSignal: undefined,
       approvalMemory: { pending: [], remembered: {} },
       beforeExecute: () => {},
@@ -160,6 +163,7 @@ it("asks with the tool's approval prompt and styled Approve and Deny options", a
 it("keeps a thrown tool error's name in the durable call ending", async () => {
   const events: import("#protocol/session-event.js").SessionEvent[] = [];
   await executeInlineCalls({
+    ctx: new ContextContainer(),
     abortSignal: undefined,
     approvalMemory: { pending: [], remembered: {} },
     beforeExecute: () => {},
@@ -211,6 +215,7 @@ it.each(["policy", "prompt"] as const)(
             },
     };
     const result = await executeInlineCalls({
+      ctx: new ContextContainer(),
       abortSignal: undefined,
       approvalMemory: { pending: [], remembered: {} },
       beforeExecute: () => {},
@@ -259,6 +264,7 @@ it.each(["policy", "prompt"] as const)(
 it("closes a streaming tool when progress publication fails", async () => {
   let closed = false;
   const result = await executeInlineCalls({
+    ctx: new ContextContainer(),
     abortSignal: undefined,
     approvalMemory: { pending: [], remembered: {} },
     beforeExecute: () => {},
@@ -305,6 +311,7 @@ it.each([
     const started: Record<string, unknown>[] = [];
     const ended: Record<string, unknown>[] = [];
     await executeInlineCalls({
+      ctx: new ContextContainer(),
       abortSignal: undefined,
       approvalMemory: { pending: [], remembered: {} },
       beforeExecute: () => {},

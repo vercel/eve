@@ -130,6 +130,7 @@ export async function admitHumanInput(
     );
   }
   const weighed = await weighResponders(store.view(), {
+    ctx: runtime.ctx,
     now: Date.now(),
     tools: () => toolsOf(runtime, store),
   });
@@ -195,7 +196,7 @@ export async function admitHumanInput(
   const answered: ResolvedStepInput | undefined = steer
     ? await withdrawSteeredSignIns(runtime, store, intakeResult.input)
     : intakeResult.input;
-  const check = checkResponders(store.view(), answered, Date.now());
+  const check = checkResponders(store.view(), answered, Date.now(), runtime.ctx);
   const consumedMessage = answered?.messageConsumed === true;
   const answerOnly =
     input !== undefined &&
@@ -345,7 +346,11 @@ async function runApproved(
         allowTaskPromotion: parked.owner === undefined,
         approvalMemory: approvalMemory(store.view()),
         approvals,
+        beforeToolStart: async () => {
+          await runtime.config.checkpoint?.(store.session());
+        },
         continuations: runtime.config.continuations,
+        ctx: runtime.ctx,
         event: parked.key,
         ...(parked.excludedTools !== undefined && { excludedTools: parked.excludedTools }),
         messages: store.session().history,
