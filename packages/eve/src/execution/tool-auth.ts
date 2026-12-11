@@ -1,6 +1,6 @@
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
-import { contextStorage } from "#context/container.js";
+import type { AlsContext } from "#context/container.js";
 import { HandleEventKey, SandboxKey, ToolChannelKey } from "#context/keys.js";
 import { commitDataFact } from "#harness/session-machine/data.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
@@ -46,14 +46,14 @@ export function createToolExecuteWithAuth<TInput>(input: ToolExecuteWithAuthInpu
   return (toolInput: TInput, options: ToolExecuteOptions) => {
     const auth = createAuthorizationContext({ scope: input.scope });
     const base = buildBaseToolContext({ options, toolName: input.scope });
-    const store = contextStorage.getStore();
-    const handleEvent = store?.get(HandleEventKey);
+    const alsCtx = options.ctx;
+    const handleEvent = alsCtx?.get(HandleEventKey);
     let settled = false;
     const pendingEmissions: Promise<void>[] = [];
     const ctx: ToolContext = {
       ...base,
       messages: options.messages,
-      ...(store?.get(ToolChannelKey) ?? {
+      ...(alsCtx?.get(ToolChannelKey) ?? {
         channel: { kind: "unknown", metadata: {} },
         to: unavailableChannelTo,
       }),
@@ -133,16 +133,15 @@ export function createToolExecuteWithAuth<TInput>(input: ToolExecuteWithAuthInpu
 export function createToolPrewarmWithAuth(input: {
   readonly prewarm: ToolPrewarmFn;
   readonly scope: string;
-}): (options: { readonly abortSignal: AbortSignal }) => Promise<void> {
-  return async ({ abortSignal }) => {
-    const store = contextStorage.getStore();
+}): (options: { readonly abortSignal: AbortSignal; readonly ctx?: AlsContext }) => Promise<void> {
+  return async ({ abortSignal, ctx }) => {
     await input.prewarm({
       abortSignal,
       getSandbox: async () => {
         if (abortSignal.aborted) return;
-        await store?.get(SandboxKey)?.open();
+        await ctx?.get(SandboxKey)?.open();
       },
-      getToken: createPrewarmTokenResolver({ ctx: store, scope: input.scope }),
+      getToken: createPrewarmTokenResolver({ ctx, scope: input.scope }),
     });
   };
 }

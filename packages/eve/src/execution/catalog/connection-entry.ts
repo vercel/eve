@@ -24,7 +24,9 @@ import { isAuthorizationSignal, type AuthorizationSignal } from "#harness/author
 import { hasPendingAuthorizationResult } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
-import { withModelCall, turnSteered } from "#connections/runtime/identity-hold.js";
+import { withModelCall } from "#connections/runtime/identity-hold.js";
+import { isTurnSteered } from "#context/turn-authority.js";
+import type { AlsContext } from "#context/container.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import {
   connectionToolModelOutput,
@@ -110,7 +112,7 @@ export function connectionEntry(
     inputSchema: refineJsonSchema({}, (input) => checkInput(registry, connection, toolName, input)),
     label: { start: () => label },
     name: connectionToolName(connection.connectionName, toolName),
-    prewarm: () => prewarmConnection(registry, connection),
+    prewarm: (options) => prewarmConnection(registry, connection, options.ctx),
     prewarmKey: `connection:${connection.connectionName}`,
     toModelOutput: connectionModelOutput(connection),
   };
@@ -119,9 +121,10 @@ export function connectionEntry(
 async function prewarmConnection(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
+  ctx: AlsContext | undefined,
 ): Promise<void> {
-  if (turnSteered()) return;
-  if (hasPendingAuthorizationResult(connection.connectionName, connection.instanceId)) return;
+  if (isTurnSteered(ctx)) return;
+  if (hasPendingAuthorizationResult(connection.connectionName, connection.instanceId, ctx)) return;
   await withModelCall(() =>
     listToolMetadata(connection, registry.getClient(connection.connectionName)),
   );
@@ -154,7 +157,7 @@ export async function runConnectionEventAction(
   options: ToolExecuteOptions,
   agentApproval?: ApprovalPolicy,
 ): Promise<unknown> {
-  releaseApprovalPin(options.toolCallId, connection);
+  releaseApprovalPin(options.toolCallId, connection, options.ctx);
   const session = await completeConnectionSignIn(registry, connection, options.ctx);
   const actions = session.client.eventActions;
   if (actions === undefined) throw new Error("Unknown subscription for this caller.");
@@ -177,7 +180,7 @@ export async function runConnectionEventAction(
       (connection.approval !== undefined || agentApproval !== undefined) &&
       isAuthorizationSignal(signal)
     )
-      pinApprovedInstance(options.toolCallId, connection);
+      pinApprovedInstance(options.toolCallId, connection, options.ctx);
     return signal;
   }
 }
@@ -225,10 +228,10 @@ async function callConnectionTool(
   options: ToolExecuteOptions,
   gated: boolean,
 ): Promise<unknown> {
-  releaseApprovalPin(options.toolCallId, connection);
+  releaseApprovalPin(options.toolCallId, connection, options.ctx);
   const result = await runConnectionTool(registry, connection, toolName, rawInput, options);
   if (gated && isAuthorizationSignal(result)) {
-    pinApprovedInstance(options.toolCallId, connection);
+    pinApprovedInstance(options.toolCallId, connection, options.ctx);
   }
   return result;
 }
@@ -469,8 +472,11 @@ async function authorizeApprovalResponse(
   return await response(context);
 }
 
-function pinApprovedInstance(callId: string, connection: ResolvedConnectionDefinition): void {
-  const ctx = loadContext();
+function pinApprovedInstance(
+  callId: string,
+  connection: ResolvedConnectionDefinition,
+  ctx: AlsContext | undefined = loadContext(),
+): void {
   if (ctx.get(ConnectionApprovalPinsKey)?.[callId] !== undefined) return;
   ctx.set(ConnectionApprovalPinsKey, (pins = {}) =>
     Object.fromEntries([
@@ -492,8 +498,12 @@ function markApprovalPinChanged(callId: string): void {
   }));
 }
 
-function releaseApprovalPin(callId: string, connection: ResolvedConnectionDefinition): void {
-  const ctx = loadContext();
+function releaseApprovalPin(
+  callId: string,
+  connection: ResolvedConnectionDefinition,
+  ctx: AlsContext | undefined,
+): void {
+  if (ctx === undefined) return;
   const pins = ctx.get(ConnectionApprovalPinsKey);
   if (pins?.[callId] === undefined) return;
   const { [callId]: pinned, ...rest } = pins;

@@ -69,7 +69,7 @@ export async function preserveStoppedTurnMessage(
     ctx,
     session,
     hasMessageFileParts(preserved?.message),
-    (current) => preserveCancelledTurnMessage(current, preserved),
+    (current) => preserveCancelledTurnMessage(current, preserved, ctx),
   );
 }
 

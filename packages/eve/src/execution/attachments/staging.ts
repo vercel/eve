@@ -6,7 +6,7 @@ import { buildAdapterContext } from "#channel/adapter-context.js";
 import type { ChannelAdapterContext, FetchFileResult } from "#channel/adapter.js";
 import { getAdapterKind } from "#channel/adapter.js";
 import { buildChannelContext } from "#channel/session.js";
-import { contextStorage, loadContext } from "#context/container.js";
+import type { ContextAccessor } from "#context/key.js";
 import { SandboxKey, SessionIdKey, UploadPolicyKey } from "#context/keys.js";
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
@@ -70,20 +70,22 @@ export function hasUserFileParts(message: HarnessModelMessage): message is UserF
 
 export async function stageAttachmentsToSandbox(
   message: string | UserContent,
+  ctx: ContextAccessor,
 ): Promise<string | UserContent> {
   if (!Array.isArray(message) || !hasFileParts(message)) {
     return message;
   }
-  return (await createContentStager())(message);
+  return (await createContentStager(ctx))(message);
 }
 
 export async function stageHistoryAttachments(
   messages: readonly HarnessModelMessage[],
+  ctx: ContextAccessor,
 ): Promise<HarnessModelMessage[]> {
   if (!messages.some(hasUserFileParts)) {
     return [...messages];
   }
-  const stage = await createContentStager();
+  const stage = await createContentStager(ctx);
   return Promise.all(
     messages.map(async (message) =>
       hasUserFileParts(message) ? { ...message, content: await stage(message.content) } : message,
@@ -91,13 +93,13 @@ export async function stageHistoryAttachments(
   );
 }
 
-async function createContentStager(): Promise<
-  (content: Exclude<UserContent, string>) => Promise<UserContent>
-> {
-  const container = loadContext();
-  const adapter = container.get(ChannelKey);
-  const policy = adapter?.uploadPolicy ?? container.get(UploadPolicyKey);
-  const sandbox = await activeSandbox(container.get(SandboxKey));
+async function createContentStager(
+  ctx: ContextAccessor,
+): Promise<(content: Exclude<UserContent, string>) => Promise<UserContent>> {
+  const adapter = ctx.get(ChannelKey);
+  const policy = adapter?.uploadPolicy ?? ctx.get(UploadPolicyKey);
+  const refCache = refCacheScope(ctx);
+  const sandbox = await activeSandbox(refCache.access);
   if (sandbox === null) {
     return async (content) =>
       reconstitueFilePartUrls(content).map((part) => {
@@ -140,29 +142,33 @@ async function createContentStager(): Promise<
   }
 
   const adapterCtx: ChannelAdapterContext = adapter
-    ? buildAdapterContext(adapter, container)
+    ? buildAdapterContext(adapter, ctx)
     : {
-        ctx: container,
+        ctx,
         state: {},
-        session: buildChannelContext(container).session,
+        session: buildChannelContext(ctx).session,
       };
   const downloads = createPublicDownloads(maxBytesOf(policy ?? DEFAULT_UPLOAD_POLICY));
 
   return (content) =>
     Promise.all(
       reconstitueFilePartUrls(content).map(async (part) =>
-        part.type === "file" ? stageFilePart(part, sandbox, adapterCtx, downloads, policy) : part,
+        part.type === "file"
+          ? stageFilePart(part, sandbox, adapterCtx, downloads, policy, refCache)
+          : part,
       ),
     );
 }
 
 export async function stageToolResultMedia<T extends ModelMessage>(
   messages: readonly T[],
+  ctx: ContextAccessor,
 ): Promise<T[]> {
   if (!messages.some(hasInlineToolResultFile)) {
     return [...messages];
   }
-  const sandbox = await activeSandbox(contextStorage.getStore()?.get(SandboxKey));
+  const refCache = refCacheScope(ctx);
+  const sandbox = await activeSandbox(refCache.access);
   return Promise.all(
     messages.map(async (message) => {
       if (message.role !== "tool" || !hasInlineToolResultFile(message)) {
@@ -171,7 +177,7 @@ export async function stageToolResultMedia<T extends ModelMessage>(
       const content = await Promise.all(
         message.content.map(async (part) =>
           part.type === "tool-result"
-            ? { ...part, output: await stageToolOutputFiles(part.output, sandbox) }
+            ? { ...part, output: await stageToolOutputFiles(part.output, sandbox, refCache) }
             : part,
         ),
       );
@@ -182,14 +188,14 @@ export async function stageToolResultMedia<T extends ModelMessage>(
 
 export async function hydrateSandboxAttachments(
   input: readonly ModelMessage[],
+  ctx: ContextAccessor,
 ): Promise<ModelMessage[]> {
   const messages = replaceUnresolvedFileParts(input);
   if (!messagesContainSandboxRef(messages)) {
     return messages;
   }
 
-  const context = loadContext();
-  const read = sandboxRefReader(context.get(SandboxKey), context.get(SessionIdKey));
+  const read = sandboxRefReader(ctx.get(SandboxKey), ctx.get(SessionIdKey));
   return Promise.all(
     messages.map(async (message) => {
       if (!messageContainsSandboxRef(message)) {
@@ -199,6 +205,16 @@ export async function hydrateSandboxAttachments(
       return { ...message, content } as ModelMessage;
     }),
   );
+}
+
+interface RefCacheScope {
+  readonly access: SandboxAccess | undefined;
+  readonly scope: string | undefined;
+}
+
+function refCacheScope(ctx: ContextAccessor): RefCacheScope {
+  const access = ctx.get(SandboxKey);
+  return { access, scope: access?.sessionId ?? ctx.get(SessionIdKey) };
 }
 
 type SandboxRefReader = (ref: SandboxRef) => Promise<Uint8Array | null>;
@@ -319,6 +335,7 @@ function isToolOutputRefFile(part: ToolOutputContentPart): part is ToolOutputFil
 async function stageToolOutputFiles(
   output: ToolResultOutput,
   sandbox: SandboxSession | null,
+  refCache: RefCacheScope,
 ): Promise<ToolResultOutput> {
   if (output.type !== "content" || !output.value.some(isInlineToolOutputFile)) {
     return output;
@@ -330,7 +347,13 @@ async function stageToolOutputFiles(
       if (data.kind === "link") return part;
       if (sandbox === null || data.kind !== "bytes") return unstoredFileNote(part);
       try {
-        const ref = await writeSandboxRef(data.bytes, part.mediaType, part.filename, sandbox);
+        const ref = await writeSandboxRef(
+          data.bytes,
+          part.mediaType,
+          part.filename,
+          sandbox,
+          refCache,
+        );
         return {
           ...part,
           data: { type: "url" as const, url: encodeSandboxRef(ref) },
@@ -500,6 +523,7 @@ async function stageFilePart(
   adapterCtx: ChannelAdapterContext,
   downloads: PublicDownloads,
   policy: UploadPolicy | undefined,
+  refCache: RefCacheScope,
 ): Promise<FilePart | TextPart> {
   if (isSandboxRefUrl(part.data)) {
     return part;
@@ -510,7 +534,7 @@ async function stageFilePart(
 
   const data = readFileData(part.data);
   if (data.kind === "bytes") {
-    return stageResolvedBytes(part, { bytes: data.bytes }, sandbox, policy);
+    return stageResolvedBytes(part, { bytes: data.bytes }, sandbox, policy, refCache);
   }
   if (data.kind === "reference") {
     return part;
@@ -536,7 +560,7 @@ async function stageFilePart(
     });
     return attachmentNote(part, `could not be retrieved: ${error.message}`);
   }
-  return stageResolvedBytes(part, resolved, sandbox, policy);
+  return stageResolvedBytes(part, resolved, sandbox, policy, refCache);
 }
 
 function attachmentNote(part: FilePart, outcome: string): TextPart {
@@ -548,6 +572,7 @@ async function stageResolvedBytes(
   resolved: FetchFileResult,
   sandbox: SandboxSession,
   policy: UploadPolicy | undefined,
+  refCache: RefCacheScope,
 ): Promise<FilePart | TextPart> {
   const mediaType = verifyMediaType(
     resolved.bytes,
@@ -573,6 +598,7 @@ async function stageResolvedBytes(
     mediaType,
     resolved.filename ?? part.filename,
     sandbox,
+    refCache,
   );
   return { ...part, data: encodeSandboxRef(ref), filename: ref.path, mediaType: ref.mediaType };
 }
@@ -582,17 +608,15 @@ async function writeSandboxRef(
   declaredMediaType: string,
   filename: string | undefined,
   sandbox: SandboxSession,
+  refCache: RefCacheScope,
 ): Promise<SandboxRef> {
   const mediaType = verifyMediaType(bytes, declaredMediaType);
   const sha = sha256Prefix(bytes);
   const authored = `${ATTACHMENTS_ROOT}/${sha}/${safeFilename(filename, sha, mediaType)}`;
   await sandbox.writeBinaryFile({ content: bytes, path: authored });
   const ref = { ...readMediaMetadata(bytes, mediaType), path: sandbox.resolvePath(authored) };
-  const store = contextStorage.getStore();
-  const access = store?.get(SandboxKey);
-  const scope = access?.sessionId ?? store?.get(SessionIdKey);
-  if (scope !== undefined && inlinesSandboxRefAsBytes(ref)) {
-    cacheRefBytes(scope, access?.currentGeneration?.(), ref, bytes);
+  if (refCache.scope !== undefined && inlinesSandboxRefAsBytes(ref)) {
+    cacheRefBytes(refCache.scope, refCache.access?.currentGeneration?.(), ref, bytes);
   }
   return ref;
 }

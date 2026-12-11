@@ -2,7 +2,7 @@ import { dirname } from "node:path";
 import type { FilePart, ModelMessage, UserContent } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextContainer } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { cancelBashJobOnSandbox, pollBashJobOnSandbox } from "#sandbox/runtime/bash.js";
 import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
@@ -38,7 +38,7 @@ function stageInSandbox(
 ): Promise<string | UserContent> {
   const ctx = new ContextContainer();
   ctx.set(SandboxKey, sandbox.access);
-  return contextStorage.run(ctx, () => stageAttachmentsToSandbox(content));
+  return stageAttachmentsToSandbox(content, ctx);
 }
 
 function findWrite(
@@ -289,8 +289,9 @@ describe("stageAttachmentsToSandbox", () => {
   });
 
   it("replaces an inbound file with a note when the sandbox cannot be resumed", async () => {
-    const staged = await contextStorage.run(unresumableSandboxContext(), () =>
-      stageAttachmentsToSandbox([
+    const ctx = unresumableSandboxContext();
+    const staged = await stageAttachmentsToSandbox(
+      [
         { text: "see attached", type: "text" },
         {
           data: UTF8.encode("hello"),
@@ -298,7 +299,8 @@ describe("stageAttachmentsToSandbox", () => {
           mediaType: "text/plain",
           type: "file",
         },
-      ]),
+      ],
+      ctx,
     );
 
     expect(staged).toEqual([
@@ -350,9 +352,7 @@ describe("stageToolResultMedia", () => {
       },
     ];
 
-    const staged = await contextStorage.run(unresumableSandboxContext(), () =>
-      stageToolResultMedia(messages),
-    );
+    const staged = await stageToolResultMedia(messages, unresumableSandboxContext());
 
     expect(staged).toEqual(messages);
   });
@@ -372,8 +372,8 @@ describe("stageToolResultMedia", () => {
         role: "tool",
       }) as ModelMessage;
 
-    const staged = await contextStorage.run(ctx, () =>
-      stageToolResultMedia([
+    const staged = await stageToolResultMedia(
+      [
         toolResult([
           {
             data: { data: "iVBORw0KGgo=", type: "data" },
@@ -382,7 +382,8 @@ describe("stageToolResultMedia", () => {
             type: "file",
           },
         ]),
-      ]),
+      ],
+      ctx,
     );
 
     expect(staged).toEqual([
@@ -417,8 +418,8 @@ describe("stageToolResultMedia", () => {
         role: "tool",
       }) as ModelMessage;
 
-    const staged = await contextStorage.run(ctx, () =>
-      stageToolResultMedia([
+    const staged = await stageToolResultMedia(
+      [
         toolResult([
           {
             data: { data: "iVBORw0KGgo=", type: "data" },
@@ -427,7 +428,8 @@ describe("stageToolResultMedia", () => {
             type: "file",
           },
         ]),
-      ]),
+      ],
+      ctx,
     );
 
     expect(staged).toEqual([
@@ -447,7 +449,7 @@ describe("hydrateSandboxAttachments", () => {
   }
 
   function hydrate(ctx: ContextContainer, content: UserContent): Promise<ModelMessage[]> {
-    return contextStorage.run(ctx, () => hydrateSandboxAttachments([{ content, role: "user" }]));
+    return hydrateSandboxAttachments([{ content, role: "user" }], ctx);
   }
 
   async function stageElsewhere(sandbox: MockSandbox, file: FilePart): Promise<FilePart> {
@@ -456,9 +458,7 @@ describe("hydrateSandboxAttachments", () => {
   }
 
   async function stageInSession(ctx: ContextContainer, file: FilePart): Promise<FilePart> {
-    const [staged] = (await contextStorage.run(ctx, () =>
-      stageAttachmentsToSandbox([file]),
-    )) as FilePart[];
+    const [staged] = (await stageAttachmentsToSandbox([file], ctx)) as FilePart[];
     return staged!;
   }
 

@@ -5,7 +5,8 @@ import {
   getWritable,
 } from "#compiled/@workflow/core/index.js";
 import { getAuthorizationResults } from "#harness/authorization.js";
-import type { ContextReader } from "#context/key.js";
+import type { ContextAccessor } from "#context/key.js";
+import type { AlsContext } from "#context/container.js";
 import { consumeAuthorizationResult } from "#execution/hitl/authorization-attempts.js";
 import { getRun } from "#hosts/workflow/runtime/runtime.js";
 import {
@@ -15,7 +16,7 @@ import {
 
 export async function completeWorkflowStepAuthorization(
   scoped: ScopedAuthorization,
-  ctx: ContextReader,
+  ctx: ContextAccessor & Pick<AlsContext, "delete">,
 ): Promise<boolean> {
   const result = getAuthorizationResults(ctx).find(
     (result) => result.name === scoped.scope && result.instanceId === scoped.instanceId,
@@ -35,7 +36,7 @@ export async function completeWorkflowStepAuthorization(
   const stream = getRun(getWorkflowMetadata().workflowRunId).getReadable({ namespace });
   try {
     if ((await stream.getTailIndex()) >= 0) {
-      consumeAuthorizationResult(scoped.scope, scoped.instanceId);
+      consumeAuthorizationResult(scoped.scope, scoped.instanceId, ctx);
       return true;
     }
   } finally {
