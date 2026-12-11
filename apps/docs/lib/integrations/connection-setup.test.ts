@@ -553,7 +553,7 @@ describe("Jira connection setup", () => {
 });
 
 describe("Fly.io connection setup", () => {
-  it("uses host-based MCP Connect setup and fails closed on production mutations and unknown tools", () => {
+  it("uses host-based MCP Connect setup and requires approval for mutations and unknown tools", () => {
     const integration = getIntegration("fly")!;
     const markdown = integrationMarkdown(integration);
     const source = readFileSync(
@@ -570,12 +570,22 @@ describe("Fly.io connection setup", () => {
       throw new Error("Fly.io requires a per-tool approval policy.");
     }
     expect(approval({ toolName: "fly__get_fly_context" } as never)).toBe("not-applicable");
-    expect(approval({ toolName: "fly__file_write" } as never)).toBe("not-applicable");
-    expect(approval({ toolName: "fly__create_sprite" } as never)).toBe("user-approval");
-    expect(approval({ toolName: "fly__uncordon_machine" } as never)).toBe("user-approval");
-    expect(approval({ toolName: "fly__start_machine" } as never)).toBe("user-approval");
-    expect(approval({ toolName: "fly__create_postgres_database" } as never)).toBe("user-approval");
-    expect(approval({ toolName: "fly__future_tool" } as never)).toBe("user-approval");
+    expect(approval({ toolName: "fly__file_read" } as never)).toBe("not-applicable");
+    for (const toolName of [
+      "fly__file_write",
+      "fly__file_delete",
+      "fly__exec",
+      "fly__exec_kill",
+      "fly__service_stop",
+      "fly__checkpoint_create",
+      "fly__create_sprite",
+      "fly__uncordon_machine",
+      "fly__start_machine",
+      "fly__create_postgres_database",
+      "fly__future_tool",
+    ]) {
+      expect(approval({ toolName } as never), toolName).toBe("user-approval");
+    }
   });
 });
 

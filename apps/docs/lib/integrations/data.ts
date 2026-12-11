@@ -3289,27 +3289,17 @@ const NO_APPROVAL_TOOLS = new Set([
   "list_postgres_users",
   "list_postgres_active_queries",
   "list_postgres_slow_queries",
-  // Isolated Sprite reads and in-sandbox operations
+  // Sprite reads
   "list_sprites",
   "search_sprite_mentions",
   "open_sprite_inspector",
   "get_sprite_info",
-  "exec",
   "exec_list",
-  "exec_kill",
   "file_read",
-  "file_write",
   "file_list",
-  "file_delete",
-  "file_rename",
-  "file_copy",
   "service_list",
   "service_get",
-  "service_create",
-  "service_start",
-  "service_stop",
   "service_logs",
-  "checkpoint_create",
   "checkpoint_list",
   "checkpoint_get",
   "policy_network_get",
@@ -3327,7 +3317,7 @@ export default defineMcpClientConnection({
 });
 \`\`\`
 
-Read-only tools and in-sandbox Sprite operations run without an approval prompt. Operations that create, mutate, restart, cordon/uncordon, exec on, or delete production apps, Machines, volumes, secrets, Managed Postgres resources, or Sprites — as well as any future tools added to the server — require user approval by default.`,
+Only the read-only tools listed above run without an approval prompt. Sprites are persistent environments, so running or stopping commands, changing files or services, and creating or restoring checkpoints require user approval. All other tools not listed above, including tools Fly.io adds later, also require approval.`,
     configureNote:
       'Authorization requires an authenticated eve user; during OAuth consent the user chooses organizations, apps, and Sprite scopes on one screen. Start with a read-only prompt such as `"List the Sprites I can access and show the organization name."` Secret tools return metadata only (never secret values).',
   },
