@@ -179,6 +179,14 @@ export interface FindingEvidence {
   latencyMs?: { p50: number; p95: number; max: number };
   feedback: { corrections: number; failures: number; successes: number };
   baseline?: { window: Window; samples: number; failures: number };
+  signatures: {
+    signature: string;
+    failures: number;
+    sessions: number;
+    principals: number;
+    unrecovered: number;
+    baselineFailures?: number;
+  }[];
   telemetryGaps: number;
 }
 export interface Evidence {

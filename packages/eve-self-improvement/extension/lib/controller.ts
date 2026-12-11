@@ -11,6 +11,7 @@ import {
   summarizeUsage,
   telemetryGaps,
   uncategorizedFailures,
+  withObservedPrincipals,
 } from "./analyze.js";
 import { readAgentRuns } from "./agent-runs.js";
 import { readTraces, traceFindings } from "./traces.js";
@@ -423,6 +424,8 @@ export async function prepare(
       await db.release(active.lease);
       return { action: "done", report };
     }
+    const findingEvidence = describeFinding(evidence, selected, baseline, excludedRoots);
+    selected = withObservedPrincipals(selected, findingEvidence);
     active.experiment = {
       id: digest([selected.id, base]).slice(0, 24),
       createdAt: Date.now(),
@@ -432,7 +435,7 @@ export async function prepare(
       window: evidence.window,
       base,
       finding: selected,
-      evidence: describeFinding(evidence, selected, baseline, excludedRoots),
+      evidence: findingEvidence,
       ...(traces && { traces }),
       context: {
         source: {

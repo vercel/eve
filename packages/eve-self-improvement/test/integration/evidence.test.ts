@@ -485,3 +485,54 @@ test("uncategorized failures skip the self-improvement agent's own sessions", as
   assert.equal(result.failures, 1);
   assert.equal(result.uncategorized, 1);
 });
+
+test("failure signatures carry their spread, unrecovered count and prior-window failures", async () => {
+  const { withObservedPrincipals } = await import("../../extension/lib/analyze.js");
+  const failed = (id: number, signature: string, overrides = {}) =>
+    observation(id, {
+      target: "git__gh",
+      outcome: "failed",
+      attributes: { failure: signature },
+      ...overrides,
+    });
+  const window = evidence([
+    failed(0, "gh run view:not_found", { session: "a", turn: "t1" }),
+    failed(1, "gh run view:not_found", { session: "b", turn: "t2" }),
+    observation(2, { target: "git__gh", session: "b", turn: "t2", at: 2000 }),
+    failed(3, "gh api:rate_limit", { session: "c", turn: "t3" }),
+  ]);
+  const prior = evidence([
+    failed(10, "gh run view:not_found"),
+    observation(11, { target: "git__gh" }),
+  ]);
+  const finding = {
+    id: "f",
+    target: "git__gh",
+    metric: "failure" as const,
+    count: 3,
+    samples: 4,
+    principals: 0,
+    summary: "trace finding",
+  };
+  const described = describeFinding(window, finding, prior);
+  assert.deepEqual(described.signatures, [
+    {
+      signature: "gh run view:not_found",
+      failures: 2,
+      sessions: 2,
+      principals: 2,
+      unrecovered: 1,
+      baselineFailures: 1,
+    },
+    {
+      signature: "gh api:rate_limit",
+      failures: 1,
+      sessions: 1,
+      principals: 1,
+      unrecovered: 1,
+      baselineFailures: 0,
+    },
+  ]);
+  assert.equal(withObservedPrincipals(finding, described).principals, described.principals);
+  assert.equal(withObservedPrincipals({ ...finding, principals: 5 }, described).principals, 5);
+});
