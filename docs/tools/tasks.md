@@ -176,9 +176,9 @@ Stopped researcher-7k2m9q; it won't report back.
 researcher-7k2m9q had no work to stop.
 ```
 
-**`[Tasks]` note.** Before the model's next step, eve tells the model which tasks are working. The
-note then lists the 10 most recently used idle resumable tasks, so the model can find them again.
-The note returns after [compaction](/docs/concepts/default-harness#compaction).
+**`[Tasks]` note.** Before the model's next step, eve lists the working tasks, marking one paused on
+the person's answer `status="waiting_on_person"`, then the 10 most recently used idle resumable tasks
+so the model can find them again. It returns after [compaction](/docs/concepts/default-harness#compaction).
 
 **Errors.** Two error codes are specific to tasks:
 

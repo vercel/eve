@@ -51,6 +51,11 @@ export function pendingTaskToolCalls(messages: readonly ModelMessage[]): TaskToo
   return calls;
 }
 
+export interface AwaitingTask {
+  readonly id: string;
+  readonly waitingOn: readonly string[];
+}
+
 export type TaskWaitResult =
   | {
       readonly status: "settled";
@@ -58,9 +63,14 @@ export type TaskWaitResult =
         readonly id: string;
         readonly status: "completed" | "failed";
       }[];
+      readonly awaiting: readonly AwaitingTask[];
       readonly working: readonly string[];
     }
-  | { readonly status: "timeout" | "interrupt"; readonly working: readonly string[] };
+  | {
+      readonly status: "timeout" | "interrupt";
+      readonly awaiting: readonly AwaitingTask[];
+      readonly working: readonly string[];
+    };
 
 export interface TaskCancelResult {
   readonly resumable: boolean;
