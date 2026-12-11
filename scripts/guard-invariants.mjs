@@ -581,7 +581,6 @@ const BROWSER_ENTRIES = [
   "packages/eve/src/public/svelte/index.ts",
   "packages/eve/src/public/solid/index.ts",
   "packages/eve/src/public/events/index.ts",
-  "packages/eve/src/public/experimental/runtime/browser.ts",
   "packages/eve/src/backcompat/v26/legacy-events.ts",
 ];
 const NODE_BUILTINS = new Set(require("node:module").builtinModules);
