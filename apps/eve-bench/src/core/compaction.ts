@@ -1,7 +1,7 @@
 import { compactCount, median, type ComparisonColumn } from "./dimension-tables.ts";
 import { isEfficiencySample, isMeasured } from "./measurement.ts";
 import { escapeReportText, renderReportTable } from "./report.ts";
-import type { TrialResult } from "./result.ts";
+import type { CompactionMetrics, TrialResult } from "./result.ts";
 
 /**
  * A harness's context compaction over its measured attempts that completed or timed out, the same
@@ -82,11 +82,19 @@ const NOTES = [
 const NOT_TRIGGERED =
   "Compaction did not run in any compared attempt, so the context stayed under the trigger and there are no compaction metrics to compare.";
 
-/** Events the harness skipped as malformed, over every measured attempt that reports compaction. */
-export function countMalformedEvents(trials: readonly TrialResult[]): number {
+/** A total over every measured attempt that reports compaction, crashed ones included. */
+function measuredTotal(
+  trials: readonly TrialResult[],
+  read: (metrics: CompactionMetrics) => number,
+): number {
   return trials
     .filter(isMeasured)
-    .reduce((total, trial) => total + (trial.compaction?.malformedEvents ?? 0), 0);
+    .reduce((total, trial) => total + (trial.compaction ? read(trial.compaction) : 0), 0);
+}
+
+/** Events the harness skipped as malformed. */
+export function countMalformedEvents(trials: readonly TrialResult[]): number {
+  return measuredTotal(trials, (metrics) => metrics.malformedEvents ?? 0);
 }
 
 const malformedNote = (total: number) =>
@@ -115,8 +123,11 @@ export function renderCompactionTable(
     (total, column) => total + countMalformedEvents(column.result.trials),
     0,
   );
-  const idle = summaries.every(
-    (summary) => !summary.compactionsPerTrial && !summary.overflowErrors && !summary.failed,
+  const idle = columns.every(
+    (column, index) =>
+      !summaries[index]!.overflowErrors &&
+      !summaries[index]!.failed &&
+      measuredTotal(column.result.trials, (metrics) => metrics.count) === 0,
   );
   if (idle && malformedTotal === 0) return NOT_TRIGGERED;
   const rows = columns.map((column, index) => {

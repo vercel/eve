@@ -157,15 +157,15 @@ function parseCompaction(value: unknown): CompactionMetrics | undefined {
   ) {
     return undefined;
   }
-  return {
+  const metrics: CompactionMetrics = {
     count,
     failed,
     triggerTokens: [...triggerTokens],
     latencyMs: [...latencyMs],
     postCompaction: { steps, inputTokens, cachedTokens },
     overflowErrors,
-    ...(malformedEvents === undefined ? {} : { malformedEvents }),
   };
+  return malformedEvents === undefined ? metrics : { ...metrics, malformedEvents };
 }
 
 function isInteger(value: unknown): value is number {
