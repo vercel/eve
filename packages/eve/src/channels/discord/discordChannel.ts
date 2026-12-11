@@ -3,7 +3,7 @@ export type { DiscordChannelCredentials } from "#channels/discord/credentials.js
 import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { DiscordInstrumentationMetadata } from "#channels/discord/index.js";
-import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
 import type { ChannelContext } from "#shared/channel-context.js";
 import {

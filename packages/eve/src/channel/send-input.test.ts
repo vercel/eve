@@ -1,5 +1,5 @@
 import type { MessageFilePart, MessagePart } from "#shared/message-content.js";
-import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { describe, expect, it } from "vitest";
 
 import { prepareSessionHistory, serializeFilePartsInMessage } from "#channel/send-input.js";
