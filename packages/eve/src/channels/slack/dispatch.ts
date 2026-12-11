@@ -93,6 +93,7 @@ export async function dispatchSlackMessage(input: {
   readonly botUserId: string | undefined;
   readonly codeChannelOnly: SlackCodeChannelOnly | undefined;
   readonly detectCodeChannels: boolean;
+  readonly eventId?: string;
   readonly receivingBotUserId: string | undefined;
   readonly from: ChannelFrom<SlackChannelState>;
   readonly resolveSession: ChannelResolveSession;
@@ -286,6 +287,7 @@ export async function dispatchSlackMessage(input: {
     botUserId: input.receivingBotUserId,
     conversationKind: readConversationKind(),
     credentials: input.credentials,
+    eventId: input.eventId,
     kind: input.kind,
     isMentioned: isMentionedNow,
     message: resolveMessage(),
@@ -393,8 +395,18 @@ export async function dispatchSlackEvent(input: {
         installationTeamId: input.installationTeamId,
         teamId,
       };
+      const sendOptions = toSessionSendOptions(options);
+      const idempotencyKey =
+        sendOptions.idempotencyKey !== undefined
+          ? sendOptions.idempotencyKey
+          : input.envelope.event_id || undefined;
       return await receiveOnSlack(
-        { ...toSessionSendOptions(options), target: options.target, message },
+        {
+          ...sendOptions,
+          ...(idempotencyKey !== undefined && { idempotencyKey }),
+          target: options.target,
+          message,
+        },
         typeof input.envelope.event.user === "string"
           ? { ...baseContext, triggeringUserId: input.envelope.event.user }
           : baseContext,
@@ -430,6 +442,7 @@ export async function deliverSlackMessage(input: {
   readonly conversationKind: Promise<SlackConversationKind>;
   readonly sessionOperations: SlackSessionOperations;
   readonly credentials: SlackChannelCredentials | undefined;
+  readonly eventId?: string;
   readonly isMentioned: boolean;
   readonly startsThread: boolean;
   readonly kind: string;
@@ -546,6 +559,8 @@ export async function deliverSlackMessage(input: {
         : "";
     const sendOptions: SlackSendOptions = {
       auth: input.result.auth,
+      ...(input.eventId !== undefined &&
+        input.eventId.length > 0 && { idempotencyKey: input.eventId }),
       ...(input.result.turnPolicy !== undefined && { turnPolicy: input.result.turnPolicy }),
       ...(channelContext.length > 0 && { context: channelContext }),
       ...(edit === undefined && { title, ...(history !== undefined && { history }) }),

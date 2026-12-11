@@ -1,3 +1,4 @@
+import { createContextTagNeutralizer } from "#channel/context-block.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 
 /**
@@ -112,21 +113,23 @@ export function parseTelegramUpdate(value: unknown): TelegramUpdate | null {
   return null;
 }
 
+const telegramTag = createContextTagNeutralizer(["telegram_context"]);
+
 export function formatTelegramContextBlock(context: TelegramInboundContext): string {
   const lines = [
     "<telegram_context>",
     "response_medium: telegram",
     `response_instructions: ${TELEGRAM_RESPONSE_INSTRUCTIONS}`,
-    `chat_id: ${context.chatId}`,
-    `chat_type: ${context.chatType}`,
-    ...(context.chatTitle ? [`chat_title: ${context.chatTitle}`] : []),
-    `message_id: ${context.messageId}`,
+    `chat_id: ${telegramTag.field(context.chatId)}`,
+    `chat_type: ${telegramTag.field(context.chatType)}`,
+    ...(context.chatTitle ? [`chat_title: ${telegramTag.field(context.chatTitle)}`] : []),
+    `message_id: ${telegramTag.field(context.messageId)}`,
     ...(context.messageThreadId !== undefined
       ? [`message_thread_id: ${context.messageThreadId}`]
       : []),
-    ...(context.userId ? [`user_id: ${context.userId}`] : []),
-    ...(context.username ? [`username: ${context.username}`] : []),
-    ...(context.botUsername ? [`bot_username: ${context.botUsername}`] : []),
+    ...(context.userId ? [`user_id: ${telegramTag.field(context.userId)}`] : []),
+    ...(context.username ? [`username: ${telegramTag.field(context.username)}`] : []),
+    ...(context.botUsername ? [`bot_username: ${telegramTag.field(context.botUsername)}`] : []),
     ...(context.isMentioned !== undefined ? [`is_mentioned: ${context.isMentioned}`] : []),
     "</telegram_context>",
   ];

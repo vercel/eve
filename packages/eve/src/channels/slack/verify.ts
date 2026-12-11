@@ -2,8 +2,11 @@ import {
   verifySlackRequest as verifySlackWebhookRequest,
   type SlackWebhookVerifier,
 } from "#compiled/@chat-adapter/slack/webhook.js";
+import { readVerifiedWebhookBody } from "#channel/webhook-verify.js";
 
 export type { SlackWebhookVerifier };
+
+const MAX_SLACK_WEBHOOK_BYTES = 1024 * 1024;
 
 interface SlackVerifyOptions {
   readonly signingSecret: string | undefined;
@@ -22,8 +25,22 @@ export async function verifySlackRequest(
     );
   }
 
+  const { body, verified } = await readVerifiedWebhookBody(
+    request,
+    options.webhookVerifier,
+    "slackChannel: inbound webhook verifier rejected the request.",
+    { maxBytes: MAX_SLACK_WEBHOOK_BYTES },
+  );
+  if (verified) return body;
+
+  const boundedRequest = new Request(request.url, {
+    body: request.method === "GET" || request.method === "HEAD" ? undefined : body,
+    headers: request.headers,
+    method: request.method,
+  });
+
   try {
-    return await verifySlackWebhookRequest(request, options);
+    return await verifySlackWebhookRequest(boundedRequest, options);
   } catch (error) {
     throw normalizeSlackWebhookError(error);
   }

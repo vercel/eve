@@ -1977,4 +1977,59 @@ describe("slackChannel Slackbot system notices", () => {
       expect.objectContaining({ type: "message", user: "USLACK" }),
     );
   });
+
+  it("processes an unseen http_timeout retry, passes event_id as idempotencyKey, and drops duplicates", async () => {
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onAppMention: () => ({ auth: null }),
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const body = JSON.stringify({
+      authorizations: [{ user_id: "UBOT" }],
+      event: {
+        channel: "C01",
+        text: "<@UBOT> hello after cold start",
+        ts: "1700000000.000500",
+        type: "app_mention",
+        user: "U01",
+      },
+      event_id: "EvRetryColdStart",
+      team_id: "T01",
+      type: "event_callback",
+    });
+
+    const firstRetry = signed(body);
+    firstRetry.headers.set("x-slack-retry-num", "1");
+    firstRetry.headers.set("x-slack-retry-reason", "http_timeout");
+    const firstResponse = await firePost(channel, firstRetry, send);
+    expect(firstResponse.status).toBe(200);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(
+      "C01:1700000000.000500",
+      expect.objectContaining({ idempotencyKey: "EvRetryColdStart" }),
+    );
+
+    const duplicateRetry = signed(body);
+    duplicateRetry.headers.set("x-slack-retry-num", "2");
+    duplicateRetry.headers.set("x-slack-retry-reason", "http_timeout");
+    const duplicateResponse = await firePost(channel, duplicateRetry, send);
+    expect(duplicateResponse.status).toBe(200);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns 413 when an inbound Slack webhook exceeds 1 MiB", async () => {
+    const channel = slackChannel({ credentials: { botToken: "xoxb-test" } });
+    const send = vi.fn();
+    const oversized = new Request("https://example.com/eve/v1/slack", {
+      body: "{}",
+      headers: {
+        "content-length": String(1024 * 1024 + 1),
+        "content-type": "application/json",
+      },
+      method: "POST",
+    });
+    const response = await firePost(channel, oversized, send);
+    expect(response.status).toBe(413);
+    expect(send).not.toHaveBeenCalled();
+  });
 });

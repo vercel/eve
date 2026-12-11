@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { EveAttachmentError } from "#attachments/errors.js";
+import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
 import { type Attachment, Message } from "#compiled/chat/index.js";
 import {
   addPhotonAttachmentDownloads,
@@ -164,5 +166,87 @@ describe("addPhotonAttachmentDownloads", () => {
     expect(serialized.fetchMetadata).toEqual({ id: "a-1", phone: "+15550100" });
     expect(await rehydrated.fetchData?.()).toEqual(Buffer.from("first"));
     expect(getAttachment).toHaveBeenCalledWith(expect.anything(), "a-1", "+15550100");
+  });
+
+  it("rejects oversized attachments before reading when size exceeds the upload limit", async () => {
+    const read = vi.fn(async () => Buffer.from("should-not-read"));
+    const getAttachment = vi.fn(async () => ({
+      read,
+      size: DEFAULT_UPLOAD_POLICY.maxBytes + 1,
+    }));
+    const adapter = {
+      app: {
+        __internal: {
+          platforms: new Map([
+            [
+              "iMessage",
+              {
+                client: "c",
+                config: "cfg",
+                definition: { actions: { getAttachment } },
+                store: "s",
+              },
+            ],
+          ]),
+        },
+      },
+      fetchMessage: vi.fn(async () => null),
+    };
+    const inbound = message({ content: { id: "huge", type: "attachment" } }, ["huge.bin"]);
+
+    await addPhotonAttachmentDownloads(inbound, adapter);
+
+    await expect(inbound.attachments[0]?.fetchData?.()).rejects.toThrow(EveAttachmentError);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("cancels streamed attachments that exceed the upload limit", async () => {
+    let cancelled = false;
+    const chunk = new Uint8Array(1024 * 1024);
+    let emitted = 0;
+    const stream = vi.fn(
+      async () =>
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (emitted > DEFAULT_UPLOAD_POLICY.maxBytes + 2 * 1024 * 1024) {
+              controller.close();
+              return;
+            }
+            emitted += chunk.byteLength;
+            controller.enqueue(chunk);
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+    );
+    const getAttachment = vi.fn(async () => ({
+      read: vi.fn(async () => Buffer.alloc(0)),
+      stream,
+    }));
+    const adapter = {
+      app: {
+        __internal: {
+          platforms: new Map([
+            [
+              "iMessage",
+              {
+                client: "c",
+                config: "cfg",
+                definition: { actions: { getAttachment } },
+                store: "s",
+              },
+            ],
+          ]),
+        },
+      },
+      fetchMessage: vi.fn(async () => null),
+    };
+    const inbound = message({ content: { id: "stream-huge", type: "attachment" } }, ["huge.bin"]);
+
+    await addPhotonAttachmentDownloads(inbound, adapter);
+
+    await expect(inbound.attachments[0]?.fetchData?.()).rejects.toThrow(EveAttachmentError);
+    expect(cancelled).toBe(true);
   });
 });
