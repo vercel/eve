@@ -735,4 +735,389 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       await rt.close();
     }
   });
+
+  it("uses world.createRunId, writes history chunks without getChunks probes, and keeps 100-turn checkpoints compact", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    let createRunIdCalls = 0;
+    let chunkProbeCalls = 0;
+    let maxCheckpointBytes = 0;
+    const baseWorld: WorldPort = world;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      createRunId() {
+        createRunIdCalls += 1;
+        return `01JTESTREGION000000000000${String(createRunIdCalls)}`;
+      },
+      events: {
+        ...baseWorld.events,
+        async create(runId, data, params) {
+          if (data.eventType === "step_started" && data.eventData.stepName === "eve.checkpoint") {
+            maxCheckpointBytes = Math.max(maxCheckpointBytes, data.eventData.input.byteLength);
+          }
+          return await baseWorld.events.create(runId, data, params);
+        },
+      },
+      streams: {
+        ...baseWorld.streams,
+        async getChunks(runId, name, opts) {
+          if (name.includes("_c_")) chunkProbeCalls += 1;
+          return await baseWorld.streams.getChunks(runId, name, opts);
+        },
+      },
+    };
+
+    const rt = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(() => "ok").model,
+        modelContextWindowTokens: 128_000,
+        name: "chunk-compact",
+      },
+      { world: spiedWorld },
+    );
+
+    for (let turn = 1; turn <= 100; turn += 1) {
+      const res = await rt.deliver("sess-100", { message: `m${turn}` });
+      expect(res.settledTurn?.output).toBe("ok");
+    }
+
+    expect(createRunIdCalls).toBe(1);
+    expect(await rt.runIdOf("sess-100")).toBe("wrun_01JTESTREGION0000000000001");
+    expect(chunkProbeCalls).toBe(0);
+    expect(maxCheckpointBytes).toBeGreaterThan(0);
+    expect(maxCheckpointBytes).toBeLessThan(64 * 1024);
+    const history = await rt.history("sess-100");
+    expect(history).toHaveLength(200);
+  });
+
+  it("overlaps Step 2 events.create with Step 1 streams.writeMulti and flushes live deltas safely before release", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    const baseWorld: WorldPort = world;
+    let writeMultiCount = 0;
+    let step1WriteBlocked = false;
+    let step2CommitDuringStep1Write = false;
+    const unblockStep1Write = Promise.withResolvers<void>();
+
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        async create(runId, data, params) {
+          if (step1WriteBlocked && data.eventType === "step_started") {
+            step2CommitDuringStep1Write = true;
+            unblockStep1Write.resolve();
+          }
+          return await baseWorld.events.create(runId, data, params);
+        },
+      },
+      streams: {
+        ...baseWorld.streams,
+        async writeMulti(runId, name, chunks) {
+          writeMultiCount += 1;
+          if (writeMultiCount === 2) {
+            step1WriteBlocked = true;
+            await unblockStep1Write.promise;
+            step1WriteBlocked = false;
+          }
+          return await baseWorld.streams.writeMulti!(runId, name, chunks);
+        },
+      },
+    };
+
+    let step = 0;
+    const rt = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(() => {
+          step += 1;
+          return step === 1
+            ? { toolCall: { id: "echo-1", input: { text: "ping" }, name: "echo" } }
+            : "pong";
+        }).model,
+        modelContextWindowTokens: 128_000,
+        name: "overlap-w2",
+        tools: {
+          echo: defineTool({
+            description: "Echo.",
+            execute: async ({ text }) => text,
+            inputSchema: z.object({ text: z.string() }),
+          }),
+        },
+      },
+      { world: spiedWorld },
+    );
+
+    const res = await rt.deliver("sess-w2-overlap", { message: "go" });
+    expect(res.settledTurn?.output).toBe("pong");
+    expect(step2CommitDuringStep1Write).toBe(true);
+  });
+
+  it("overlaps queue hold with lease CAS, fails closed before onAccepted, releases unused holds, and retries cleanly with the same deliveryId", async () => {
+    const { queued, world } = createSimulatedWorld({ now: () => Date.now(), queueHold: true });
+    const baseWorld: WorldPort = world;
+
+    const eventsEntered = Promise.withResolvers<void>();
+    const queueEntered = Promise.withResolvers<void>();
+    let firstStepStarted = false;
+    let overlapped = false;
+    let failQueue = false;
+    let queueCalls = 0;
+    const idempotencyKeys: string[] = [];
+
+    const gatedWorld: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        async create(runId, data, params) {
+          if (!firstStepStarted && data.eventType === "step_started") {
+            firstStepStarted = true;
+            eventsEntered.resolve();
+            await queueEntered.promise;
+            overlapped = true;
+          }
+          return await baseWorld.events.create(runId, data, params);
+        },
+      },
+      async queue(topic, message, opts) {
+        queueCalls += 1;
+        if (opts?.idempotencyKey !== undefined) idempotencyKeys.push(opts.idempotencyKey);
+        queueEntered.resolve();
+        if (queueCalls === 1) await eventsEntered.promise;
+        if (failQueue) throw new Error("queue unavailable");
+        return await baseWorld.queue(topic, message, opts);
+      },
+    };
+
+    const rt = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Turn 1", "Turn 2"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "overlap-hold",
+      },
+      { agentKey: "agent-a", world: gatedWorld },
+    );
+
+    const r1 = await rt.deliver("sess-hold-overlap", { message: "first" });
+    expect(r1.settledTurn?.output).toBe("Turn 1");
+    expect(overlapped).toBe(true);
+    expect(queued).toHaveLength(0);
+
+    failQueue = true;
+    let acceptedOnFailure = false;
+    await expect(
+      rt.deliver(
+        "sess-hold-overlap",
+        {
+          deliveries: [{ deliveryId: "retry-same-id", parts: [{ kind: "text", text: "second" }] }],
+          message: "second",
+        },
+        {
+          onAccepted: () => {
+            acceptedOnFailure = true;
+          },
+        },
+      ),
+    ).rejects.toThrow("queue unavailable");
+    expect(acceptedOnFailure).toBe(false);
+
+    failQueue = false;
+    const r2 = await rt.deliver("sess-hold-overlap", {
+      deliveries: [{ deliveryId: "retry-same-id", parts: [{ kind: "text", text: "second" }] }],
+      message: "second",
+    });
+    expect(r2.settledTurn?.output).toBe("Turn 2");
+    expect(idempotencyKeys).toHaveLength(5);
+    expect(idempotencyKeys[1]).toBe(idempotencyKeys[2]);
+    expect(idempotencyKeys[2]).toBe(idempotencyKeys[3]);
+    expect(idempotencyKeys[4]).not.toBe(idempotencyKeys[1]);
+    expect(queued).toHaveLength(0);
+
+    const wrongAgent = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["nope"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "other",
+      },
+      { agentKey: "agent-b", world: gatedWorld },
+    );
+    await expect(wrongAgent.deliver("sess-hold-overlap", { message: "intrude" })).rejects.toThrow(
+      /different agentKey/,
+    );
+    await Promise.resolve();
+    expect(queued).toHaveLength(0);
+  });
+
+  it("seeks readStream from fenced streamSeek, rejects post-takeover zombies, and ignores unfenced split-brain confirmations", async () => {
+    let clock = 10_000;
+    const { world } = createSimulatedWorld({ now: () => clock });
+    const baseWorld: WorldPort = world;
+    const getStartIndices: number[] = [];
+    let injectZombiesAfterMark = false;
+    let holdWorkerAWrite: PromiseWithResolvers<void> | undefined;
+    let workerAWriteEntered: PromiseWithResolvers<void> | undefined;
+    let holdNextStreamWrite = false;
+
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      streams: {
+        ...baseWorld.streams,
+        async get(runId, name, startIndex) {
+          getStartIndices.push(startIndex ?? 0);
+          return await baseWorld.streams.get(runId, name, startIndex);
+        },
+        async writeMulti(runId, name, chunks) {
+          if (holdNextStreamWrite && name.endsWith("_eve")) {
+            holdNextStreamWrite = false;
+            workerAWriteEntered?.resolve();
+            await holdWorkerAWrite?.promise;
+          }
+          await baseWorld.streams.writeMulti!(runId, name, chunks);
+          if (injectZombiesAfterMark && name.endsWith("_eve") && chunks.length === 1) {
+            const raw = new TextDecoder().decode(chunks[0]!.subarray(4));
+            if (raw.startsWith("M ")) {
+              injectZombiesAfterMark = false;
+              const encode = (text: string) => {
+                const payload = new TextEncoder().encode(text);
+                const out = new Uint8Array(4 + payload.byteLength);
+                new DataView(out.buffer).setUint32(0, payload.byteLength, false);
+                out.set(payload, 4);
+                return out;
+              };
+              const z1 = JSON.stringify({
+                at: new Date(clock).toISOString(),
+                facts: [{ data: { text: "ZOMBIE-1" }, type: "content.completed" }],
+              });
+              const z2 = JSON.stringify({
+                at: new Date(clock).toISOString(),
+                facts: [{ data: { text: "ZOMBIE-2" }, type: "content.completed" }],
+              });
+              await baseWorld.streams.writeMulti!(runId, name, [
+                encode(`2 1 ${z1}`),
+                encode(`3 1 ${z2}`),
+              ]);
+            }
+          }
+        },
+      },
+    };
+
+    const rtA = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Turn 1", "Turn 2", "Turn 3"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "seek-agent",
+      },
+      { now: () => clock, world: spiedWorld },
+    );
+
+    await rtA.deliver("sess-seek", { message: "t1" });
+    await rtA.deliver("sess-seek", { message: "t2" });
+    const recordAfterT2 = await rtA.getRecord("sess-seek");
+    expect(recordAfterT2?.streamSeek).toBeDefined();
+    expect(recordAfterT2!.streamSeek!.seq).toBeGreaterThan(0);
+    expect(recordAfterT2!.streamSeek!.chunkIndex).toBeGreaterThan(0);
+
+    const readerRt = createWorldAgentRuntime(
+      {
+        model: createScriptedModel([]).model,
+        modelContextWindowTokens: 128_000,
+        name: "seek-agent",
+      },
+      { now: () => clock, world: spiedWorld },
+    );
+
+    const tailAbort = new AbortController();
+    const tailLines: number[] = [];
+    const readingTail = (async () => {
+      for await (const entry of readerRt.lines("sess-seek", {
+        follow: true,
+        signal: tailAbort.signal,
+        startIndex: recordAfterT2!.streamSeek!.seq,
+      })) {
+        tailLines.push(entry.seq);
+        if (entry.seq >= (recordAfterT2!.nextLineSeq ?? 0) - 1) tailAbort.abort();
+      }
+    })();
+    await readingTail;
+    expect(getStartIndices.at(-1)).toBe(recordAfterT2!.streamSeek!.chunkIndex);
+    expect(tailLines[0]).toBe(recordAfterT2!.streamSeek!.seq);
+
+    const fullAbort = new AbortController();
+    const readingFull = (async () => {
+      for await (const entry of readerRt.lines("sess-seek", {
+        follow: true,
+        signal: fullAbort.signal,
+        startIndex: 0,
+      })) {
+        if (entry.seq >= 0) fullAbort.abort();
+      }
+    })();
+    await readingFull;
+    expect(getStartIndices.at(-1)).toBe(0);
+
+    holdWorkerAWrite = Promise.withResolvers<void>();
+    workerAWriteEntered = Promise.withResolvers<void>();
+    holdNextStreamWrite = true;
+    const stalledDelivery = rtA
+      .deliver("sess-seek-zombie", { message: "a1" })
+      .catch(() => undefined);
+    await workerAWriteEntered.promise;
+
+    clock += 60_000;
+    injectZombiesAfterMark = true;
+    const rtB = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["B-authoritative"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "seek-agent",
+      },
+      { now: () => clock, world: spiedWorld },
+    );
+    const bRes = await rtB.deliver("sess-seek-zombie", { message: "b2" });
+    expect(bRes.settledTurn?.output).toBe("B-authoritative");
+
+    holdWorkerAWrite.resolve();
+    await stalledDelivery;
+
+    const rtBRecord = (await rtB.getRecord("sess-seek-zombie"))!;
+    const expectedCount = rtBRecord.nextLineSeq!;
+    expect(rtBRecord.streamSeek).toBeDefined();
+    expect(rtBRecord.streamSeek!.chunkIndex).toBeGreaterThan(0);
+
+    const verifyAbort = new AbortController();
+    const seenJson: string[] = [];
+    for await (const entry of rtA.lines("sess-seek-zombie", {
+      follow: true,
+      signal: verifyAbort.signal,
+      startIndex: 0,
+    })) {
+      seenJson.push(JSON.stringify(entry.line));
+      if (entry.seq >= expectedCount - 1) verifyAbort.abort();
+    }
+    expect(seenJson.join("\n")).not.toContain("ZOMBIE-1");
+    expect(seenJson.join("\n")).not.toContain("ZOMBIE-2");
+    expect(seenJson.join("\n")).toContain("B-authoritative");
+
+    const seekStart = rtBRecord.streamSeek!.seq;
+    const seekedAbort = new AbortController();
+    const seekedJson: string[] = [];
+    const coldReader = createWorldAgentRuntime(
+      {
+        model: createScriptedModel([]).model,
+        modelContextWindowTokens: 128_000,
+        name: "seek-agent",
+      },
+      { now: () => clock, world: spiedWorld },
+    );
+    for await (const entry of coldReader.lines("sess-seek-zombie", {
+      follow: true,
+      signal: seekedAbort.signal,
+      startIndex: seekStart,
+    })) {
+      seekedJson.push(JSON.stringify(entry.line));
+      if (entry.seq >= expectedCount - 1) seekedAbort.abort();
+    }
+    expect(getStartIndices.at(-1)).toBe(rtBRecord.streamSeek!.chunkIndex);
+    expect(seekedJson.join("\n")).not.toContain("ZOMBIE-1");
+    expect(seekedJson.join("\n")).not.toContain("ZOMBIE-2");
+    expect(seekedJson.join("\n")).toContain("B-authoritative");
+  });
 });

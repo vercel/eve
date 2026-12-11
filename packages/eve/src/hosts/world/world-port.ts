@@ -147,5 +147,6 @@ export interface WorldPort {
   registerRoute?(prefix: string, path: string): void;
   getEncryptionKeyForRun?(runId: string): Promise<Uint8Array | undefined>;
   getRuntimeDeadline?(): Promise<Date | undefined>;
+  createRunId?(options?: { readonly region?: string }): string;
   close?(): Promise<void> | void;
 }

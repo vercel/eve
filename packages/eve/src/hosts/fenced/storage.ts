@@ -10,6 +10,7 @@ export interface SessionStorage {
     expectedVersion: string | null,
     value: string,
   ): Promise<{ readonly ok: true; readonly version: string } | { readonly ok: false }>;
+  putImmutable?(key: string, value: string): Promise<void>;
   delete(key: string): Promise<void>;
   deletePrefix?(prefix: string): Promise<void>;
   list(prefix: string): Promise<readonly string[]>;
