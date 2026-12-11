@@ -117,12 +117,9 @@ export async function writeCompilerArtifacts(input: {
     projectDiscoverDiagnostic(d, ROOT_COMPILED_AGENT_NODE_ID),
   );
   const modelCatalog = createCompiledRuntimeModelCatalogLoader(input.manifest.appRoot);
-  let modelMetadataPromise: Promise<ModelMetadata> | undefined;
-  const loadModelMetadata = (): Promise<ModelMetadata> =>
-    (modelMetadataPromise ??= modelCatalog.loadModelMetadata());
-  if (input.writeToDisk !== false) {
-    void loadModelMetadata();
-  }
+  const loadModelMetadata = (): Promise<ModelMetadata> => modelCatalog.loadModelMetadata();
+  const prefetchModelMetadata =
+    input.writeToDisk !== false ? modelCatalog.loadModelMetadata() : undefined;
   const built = await buildAgentGraphFromSource(input.manifest, {
     developmentExtensions: input.developmentExtensions,
     diagnostics,
@@ -130,7 +127,8 @@ export async function writeCompilerArtifacts(input: {
   });
   let modelMetadata: ModelMetadata | undefined;
   if (input.writeToDisk !== false) {
-    modelMetadata = await loadModelMetadata();
+    await prefetchModelMetadata;
+    modelMetadata = await modelCatalog.loadModelMetadata();
     if (modelMetadata.fetchedAt === null) {
       diagnostics.push({
         code: "compile/model-metadata-unavailable",

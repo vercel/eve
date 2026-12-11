@@ -304,6 +304,11 @@ describe("compiler model catalog", () => {
       contextWindowTokens: 200_000,
       id: "example/new-model",
     });
+    await expect(
+      loadModelMetadata(createDiskRuntimeCompiledArtifactsSource(appRoot)),
+    ).resolves.toMatchObject({
+      models: expect.arrayContaining([expect.objectContaining({ slug: "example/new-model" })]),
+    });
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
   });
 
