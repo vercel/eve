@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
 import { canonicalJson } from "#definitions/memo-version.js";
+import {
+  canonicalizeSubscriptionFilter,
+  type SubscriptionFilter,
+} from "#runtime/subscriptions/filter.js";
 import type { JsonObject } from "#shared/json.js";
 
 function digest(value: Parameters<typeof canonicalJson>[0]): string {
@@ -11,8 +15,19 @@ export function channelSubscriptionId(input: {
   readonly key: string;
   readonly sessionId: string;
   readonly executionPrincipal: string;
+  readonly filter?: SubscriptionFilter;
 }): string {
-  return digest([input.channelName, input.key, input.sessionId, input.executionPrincipal]);
+  return digest([
+    input.channelName,
+    input.key,
+    input.sessionId,
+    input.executionPrincipal,
+    ...filterPart(input.filter),
+  ]);
+}
+
+function filterPart(filter: SubscriptionFilter | undefined): [JsonObject] | [] {
+  return filter === undefined ? [] : [canonicalizeSubscriptionFilter(filter) as JsonObject];
 }
 
 export function connectionSubscriptionId(input: {
@@ -23,6 +38,7 @@ export function connectionSubscriptionId(input: {
   readonly executionPrincipal: string;
   readonly event: string;
   readonly arguments: JsonObject;
+  readonly filter?: SubscriptionFilter;
 }): string {
   return digest([
     input.sessionId,
@@ -32,6 +48,7 @@ export function connectionSubscriptionId(input: {
     input.executionPrincipal,
     input.event,
     input.arguments,
+    ...filterPart(input.filter),
   ]);
 }
 

@@ -8,6 +8,13 @@ import { withConnectionEventSpan } from "#instrumentation/tracing/eve/connection
 import { principalOf } from "#execution/session/principal.js";
 import { defineJsonSchema, toInputSchema } from "#tools/schema.js";
 import { connectionSubscriptionId } from "#runtime/subscriptions/keys.js";
+import {
+  canonicalizeSubscriptionFilter,
+  subscriptionFilterJsonSchema,
+  validateSubscriptionFilter,
+  withSubscriptionFilter,
+  type SubscriptionFilter,
+} from "#runtime/subscriptions/filter.js";
 import type {
   Experimental_MCPEventDefinition as EventDefinition,
   Experimental_MCPEvents as MCPEvents,
@@ -54,21 +61,28 @@ export const MIN_TTL_MS = 120_000;
 export const MAX_TTL_MS = 31_536_000_000;
 type EventCatalog = Pick<MCPEvents, "list">;
 const SUBSCRIBE_INPUT_SCHEMA = defineJsonSchema<
-  Pick<ManagedEventSubscribeInput, "arguments" | "ttlMs"> & { event: string }
->({
-  type: "object",
-  additionalProperties: false,
-  required: ["event", "arguments", "ttlMs"],
-  properties: {
-    event: { type: "string" },
-    arguments: { type: "object" },
-    ttlMs: {
-      type: ["integer", "null"],
-      minimum: MIN_TTL_MS,
-      maximum: MAX_TTL_MS,
+  Pick<ManagedEventSubscribeInput, "arguments" | "ttlMs"> & {
+    event: string;
+    filter?: SubscriptionFilter;
+  }
+>(
+  {
+    type: "object",
+    additionalProperties: false,
+    required: ["event", "arguments", "ttlMs"],
+    properties: {
+      event: { type: "string" },
+      arguments: { type: "object" },
+      ttlMs: {
+        type: ["integer", "null"],
+        minimum: MIN_TTL_MS,
+        maximum: MAX_TTL_MS,
+      },
+      filter: subscriptionFilterJsonSchema(),
     },
   },
-});
+  (value) => (value.filter === undefined ? undefined : validateSubscriptionFilter(value.filter)),
+);
 
 export class ConnectionEventActions {
   private readonly connection: ResolvedConnectionDefinition;
@@ -236,7 +250,14 @@ export class ConnectionEventActions {
         throw new Error(
           `Invalid subscription input: ${inputResult.issues.map(({ message }) => message).join("; ")}`,
         );
-      const { event: eventName, arguments: inputArguments, ttlMs } = inputResult.value;
+      const {
+        event: eventName,
+        arguments: inputArguments,
+        ttlMs,
+        filter: requestedFilter,
+      } = inputResult.value;
+      const filter =
+        requestedFilter === undefined ? undefined : canonicalizeSubscriptionFilter(requestedFilter);
       const catalog = await this.catalog(events);
       const definition = catalog.find((event) => event.name === eventName);
       if (definition === undefined)
@@ -261,31 +282,35 @@ export class ConnectionEventActions {
         executionPrincipal,
         event: definition.name,
         arguments: eventArguments,
+        filter,
       });
-      const binding: ConnectionBinding = {
-        id,
-        source: {
-          kind: "connection",
-          name: caller.connectionName,
-          instanceId: caller.instanceId,
-          connector: caller.connector,
-          principalKey: caller.principalKey,
-          request: {
-            name: definition.name,
-            arguments: structuredClone(eventArguments) as ManagedEventSubscribeInput["arguments"],
-            ttlMs,
-            context: { eve: { version: 1, sessionId, bindingId: id } },
+      const binding: ConnectionBinding = withSubscriptionFilter(
+        {
+          id,
+          source: {
+            kind: "connection",
+            name: caller.connectionName,
+            instanceId: caller.instanceId,
+            connector: caller.connector,
+            principalKey: caller.principalKey,
+            request: {
+              name: definition.name,
+              arguments: structuredClone(eventArguments) as ManagedEventSubscribeInput["arguments"],
+              ttlMs,
+              context: { eve: { version: 1, sessionId, bindingId: id } },
+            },
           },
+          sessionId,
+          executionPrincipal,
+          auth: structuredClone(ctx.get(AuthKey) ?? null),
+          traceSeed: ctx.get(SessionTraceSeedKey),
         },
-        sessionId,
-        executionPrincipal,
-        auth: structuredClone(ctx.get(AuthKey) ?? null),
-        traceSeed: ctx.get(SessionTraceSeedKey),
-      };
+        filter,
+      );
       const opened = await owners.start(binding, requireCompiledBundle(ctx), options.abortSignal);
       return opened?.upstream === undefined
         ? pendingResult(binding)
-        : subscriptionResult(id, opened.upstream);
+        : subscriptionResult(binding, opened.upstream);
     });
   }
 }
@@ -306,13 +331,19 @@ function unknownEventMessage(
   } Find its events with ${SEARCH_TOOL_NAME}({ query: "subscriptions__${connectionName}__" }).`;
 }
 
-function subscriptionResult(bindingId: string, subscription: ManagedEventSubscription) {
-  return { ...subscription, id: bindingId, subscriptionId: subscription.id };
+function subscriptionResult(binding: ConnectionBinding, subscription: ManagedEventSubscription) {
+  return withSubscriptionFilter(
+    { ...subscription, id: binding.id, subscriptionId: subscription.id },
+    binding.filter,
+  );
 }
 
 function pendingResult(binding: ConnectionBinding) {
   const { name, arguments: eventArguments } = binding.source.request;
-  return { id: binding.id, name, arguments: eventArguments, status: "pending" as const };
+  return withSubscriptionFilter(
+    { id: binding.id, name, arguments: eventArguments, status: "pending" as const },
+    binding.filter,
+  );
 }
 
 type Caller = Pick<ConnectionSubscriptionSource, "instanceId" | "connector" | "principalKey"> & {

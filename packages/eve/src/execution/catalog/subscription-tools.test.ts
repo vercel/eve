@@ -5,7 +5,7 @@ import { resolveApprovalPolicy } from "#approval/definition.js";
 import { evaluateApproval } from "#approval/evaluation.js";
 import { once } from "#tools/approval/policies.js";
 
-import { defineJsonSchema, serializeInputSchema } from "#tools/schema.js";
+import { defineJsonSchema, serializeInputSchema, type ToolSchema } from "#tools/schema.js";
 
 import { catalogReach } from "./catalog-tools.js";
 import { subscriptionSources, subscriptionTools } from "./subscription-tools.js";
@@ -76,11 +76,30 @@ it("offers one flat subscribe and a stop for channels and connections together",
     source: { type: "string" },
     event: { type: "string" },
     input: { type: "object" },
+    filter: { type: "object" },
   });
   expect(subscribe.route).toBeUndefined();
   expect(subscribe.definition.description).toContain("eve__search");
   expect(subscribe.definition.description).not.toContain("github");
   expect(subscribe.definition.description).not.toContain("tracker");
+});
+
+it("rejects a malformed filter on eve__subscribe and accepts a well-formed one", async () => {
+  const subscribe = tools({ channels: [channel("github")] }).get("eve__subscribe")!;
+  const schema = subscribe.definition.inputSchema as ToolSchema;
+  const rejected = async (filter: unknown) =>
+    (
+      await schema["~standard"].validate({
+        source: "github",
+        event: "e",
+        input: {},
+        ttlMs: null,
+        filter,
+      })
+    ).issues !== undefined;
+  expect(await rejected({ all: [{ path: "conclusion", eq: "failure" }] })).toBe(false);
+  expect(await rejected({})).toBe(true);
+  expect(await rejected({ all: [{ path: "__proto__", eq: 1 }] })).toBe(true);
 });
 
 it("keeps eve__subscribe's schema and description the same however many events a channel emits", () => {
