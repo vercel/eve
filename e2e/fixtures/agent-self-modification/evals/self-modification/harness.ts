@@ -607,31 +607,48 @@ async function inspectBackupRoot(backupRoot: unknown): Promise<BackupInspection>
   return complete ? { kind: "complete", path: resolved } : { kind: "incomplete", path: resolved };
 }
 
-async function acquireReclaimLock(reclaimLockPath: string, pid: number): Promise<boolean> {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      await writeFile(reclaimLockPath, `${pid}\n`, { flag: "wx" });
-      return true;
-    } catch (error) {
-      if (isErrno(error, "ENOENT")) return false;
-      if (!isErrno(error, "EEXIST")) throw error;
-      if (attempt > 0) return false;
-      const raw = await readFile(reclaimLockPath, "utf8").catch(() => "");
-      const holderPid = Number.parseInt(raw.trim(), 10);
-      if (!Number.isInteger(holderPid) || holderPid <= 0 || isProcessAlive(holderPid)) {
-        return false;
-      }
-      const stalePath = `${reclaimLockPath}.stale-${pid}-${randomUUID()}`;
-      try {
-        await rename(reclaimLockPath, stalePath);
-      } catch (renameError) {
-        if (isErrno(renameError, "ENOENT")) return false;
-        throw renameError;
-      }
-      await rm(stalePath, { force: true }).catch(() => {});
-    }
+async function acquireReclaimLock(
+  reclaimLockPath: string,
+  pid: number,
+): Promise<{ readonly release: (replacedOwner: boolean) => Promise<void> } | undefined> {
+  try {
+    await writeFile(reclaimLockPath, `${pid}\n`, { flag: "wx" });
+    return {
+      release: async () => {
+        await rm(reclaimLockPath, { force: true }).catch(() => {});
+      },
+    };
+  } catch (error) {
+    if (isErrno(error, "ENOENT")) return undefined;
+    if (!isErrno(error, "EEXIST")) throw error;
   }
-  return false;
+
+  const trimmed = (await readFile(reclaimLockPath, "utf8").catch(() => "")).trim();
+  const holderPid = /^\d+$/u.test(trimmed) ? Number.parseInt(trimmed, 10) : Number.NaN;
+  if (!Number.isInteger(holderPid) || holderPid <= 0 || isProcessAlive(holderPid)) {
+    return undefined;
+  }
+
+  const takeoverPath = `${reclaimLockPath}.takeover-${holderPid}`;
+  try {
+    await writeFile(takeoverPath, `${pid}\n`, { flag: "wx" });
+  } catch (error) {
+    if (isErrno(error, "EEXIST") || isErrno(error, "ENOENT")) return undefined;
+    throw error;
+  }
+
+  const currentTrimmed = (await readFile(reclaimLockPath, "utf8").catch(() => "")).trim();
+  if (currentTrimmed !== trimmed) {
+    await rm(takeoverPath, { force: true }).catch(() => {});
+    return undefined;
+  }
+
+  return {
+    release: async (replacedOwner: boolean) => {
+      if (replacedOwner) await rm(reclaimLockPath, { force: true }).catch(() => {});
+      await rm(takeoverPath, { force: true }).catch(() => {});
+    },
+  };
 }
 
 async function claimStaleCheckoutLock(
@@ -642,8 +659,10 @@ async function claimStaleCheckoutLock(
   if (!isDeadLockOwner(owner)) return undefined;
 
   const reclaimLockPath = join(lockDirectory, RECLAIM_LOCK_FILE);
-  if (!(await acquireReclaimLock(reclaimLockPath, newOwner.pid))) return undefined;
+  const reclaimLock = await acquireReclaimLock(reclaimLockPath, newOwner.pid);
+  if (reclaimLock === undefined) return undefined;
 
+  let replacedOwner = false;
   try {
     const current = await readCheckoutLockOwner(lockDirectory);
     if (
@@ -661,9 +680,10 @@ async function claimStaleCheckoutLock(
       ...newOwner,
       backupRoot: retainedBackupRoot,
     });
+    replacedOwner = true;
     return { backup };
   } finally {
-    await rm(reclaimLockPath, { force: true }).catch(() => {});
+    await reclaimLock.release(replacedOwner);
   }
 }
 

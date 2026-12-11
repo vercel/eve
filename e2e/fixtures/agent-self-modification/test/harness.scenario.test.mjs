@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -619,20 +619,119 @@ test("stale-lock recovery holds checkout lock continuously while restoring", asy
   await run;
 });
 
-test("stale dead-PID reclaim.lock does not permanently block stale-lock recovery", async (t) => {
+test("stale dead-PID reclaim.lock allows only one concurrent contender to take over", async (t) => {
   const root = await temporaryCheckout(t, "eve-selfmod-stale-reclaim-");
   await writeFile(join(root, "agent", "instructions.md"), "baseline");
+  let backupRoot;
+  await SelfModificationHarness.create(context(targetFor()), {
+    sourceRoot: join(root, "agent"),
+    onBackupCreated: async (dir) => {
+      backupRoot = dir;
+    },
+  });
+  t.after(() => rm(backupRoot, { recursive: true, force: true }));
+  await writeFile(join(root, "agent", "instructions.md"), "dirty");
+
   const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
   assert.equal(typeof deadPid, "number");
   const lockDirectory = join(root, ".eve-self-modification-eval.lock");
   await mkdir(lockDirectory);
   await writeFile(
     join(lockDirectory, "owner.json"),
-    JSON.stringify({ pid: deadPid, startedAt: new Date().toISOString() }),
+    JSON.stringify({ pid: deadPid, startedAt: new Date().toISOString(), backupRoot }),
   );
   await writeFile(join(lockDirectory, "reclaim.lock"), `${deadPid}\n`);
 
-  await recoverStaleCheckoutLock(root);
+  const syncDir = await mkdtemp(join(tmpdir(), "eve-selfmod-sync-"));
+  t.after(() => rm(syncDir, { recursive: true, force: true }));
+  const harnessUrl = new URL("../evals/self-modification/harness.ts", import.meta.url).href;
+  const workerScript = `
+    import { readdir, stat, writeFile } from "node:fs/promises";
+    import { join } from "node:path";
+    import { withSelfModification } from ${JSON.stringify(harnessUrl)};
+    const syncDir = ${JSON.stringify(syncDir)};
+    const workerId = process.env.WORKER_ID;
+    await writeFile(join(syncDir, "ready-" + workerId), "1");
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline) {
+      if (await stat(join(syncDir, "go")).then(() => true, () => false)) break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const target = {
+      kind: "local",
+      async fetch() {
+        return new Response(JSON.stringify({ revision: "rev" }), { status: 200 });
+      },
+    };
+    const ctx = {
+      abortSignal: new AbortController().signal,
+      target,
+      log() {},
+      calledAgent() {},
+      session() { throw new Error("unused"); },
+    };
+    try {
+      await withSelfModification(ctx, async (harness) => {
+        const text = await harness.readSource("instructions.md");
+        if (text !== "baseline") throw new Error("unexpected source: " + text);
+        await harness.writeSource("instructions.md", "worker-" + process.pid);
+        const holdUntil = Date.now() + 1_000;
+        while (Date.now() < holdUntil) {
+          const entries = await readdir(syncDir);
+          if (entries.filter((name) => name.startsWith("lost-")).length >= 2) break;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      });
+      process.stdout.write("WON\\n");
+    } catch (error) {
+      await writeFile(join(syncDir, "lost-" + workerId), "1");
+      process.stderr.write(String(error instanceof Error ? error.message : error) + "\\n");
+      process.exitCode = 1;
+    }
+  `;
+
+  const runWorker = (workerId) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, ["--input-type=module", "-e", workerScript], {
+        cwd: root,
+        env: { ...process.env, WORKER_ID: String(workerId) },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (chunk) => {
+        stdout += String(chunk);
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on("close", (code) => resolve({ code, stderr, stdout }));
+    });
+
+  const workers = [runWorker(0), runWorker(1), runWorker(2)];
+  const readyDeadline = Date.now() + 5_000;
+  while (Date.now() < readyDeadline) {
+    const ready = await Promise.all(
+      [0, 1, 2].map((id) =>
+        readFile(join(syncDir, `ready-${id}`)).then(
+          () => true,
+          () => false,
+        ),
+      ),
+    );
+    if (ready.every(Boolean)) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  await writeFile(join(syncDir, "go"), "1");
+  const results = await Promise.all(workers);
+  const winners = results.filter((result) => result.code === 0);
+  const losers = results.filter((result) => result.code !== 0);
+  assert.equal(winners.length, 1, `expected 1 winner, got ${JSON.stringify(results)}`);
+  assert.equal(losers.length, 2, `expected 2 losers, got ${JSON.stringify(results)}`);
+  for (const loser of losers) {
+    assert.match(loser.stderr, /Another self-modification eval owns this checkout/);
+  }
+  assert.equal(await readFile(join(root, "agent", "instructions.md"), "utf8"), "baseline");
   await assert.rejects(readFile(join(lockDirectory, "owner.json")), { code: "ENOENT" });
 });
 
