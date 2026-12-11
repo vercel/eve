@@ -84,6 +84,37 @@ export const voiceLogo = (props: LogoProps) => (
   </svg>
 );
 
+const firefliesLogo = (props: LogoProps) => (
+  <svg fill="none" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg" {...props}>
+    <defs>
+      <linearGradient
+        id="fireflies-logo"
+        x1="40"
+        y1="40"
+        x2="-28"
+        y2="-30"
+        gradientUnits="userSpaceOnUse"
+      >
+        <stop offset="0" stopColor="#E82A73" />
+        <stop offset="0.3" stopColor="#C5388F" />
+        <stop offset="0.54" stopColor="#9B4AB0" />
+        <stop offset="0.818" stopColor="#6262DE" />
+        <stop offset="1" stopColor="#3B73FF" />
+      </linearGradient>
+    </defs>
+    <path d="M15.78 0H0V15.664H15.78V0Z" fill="url(#fireflies-logo)" />
+    <path d="M34.4721 18.9101H18.6921V34.5741H34.4721V18.9101Z" fill="url(#fireflies-logo)" />
+    <path
+      d="M34.4722 0H18.6921V15.664H48V13.4257C47.9997 9.86484 46.5744 6.45002 44.0377 3.93226C41.501 1.41449 38.0607 0 34.4735 0H34.4722Z"
+      fill="url(#fireflies-logo)"
+    />
+    <path
+      d="M0 18.9103V34.5743C0.000360452 38.1351 1.42563 41.55 3.96231 44.0678C6.49898 46.5856 9.93929 48 13.5265 48H15.78V18.9103H0Z"
+      fill="url(#fireflies-logo)"
+    />
+  </svg>
+);
+
 const stacktreeLogo = (props: LogoProps) => (
   <svg fill="none" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" {...props}>
     <defs>
@@ -1463,6 +1494,7 @@ export const logos = {
   embat: embatLogo,
   exa: exaLogo,
   firecrawl: firecrawlLogo,
+  fireflies: firefliesLogo,
   "hugging-face": huggingFaceLogo,
   inkbox: inkboxLogo,
   "local-falcon": localFalconLogo,
