@@ -15,7 +15,7 @@ import type { Delivery } from "#shared/delivery.js";
 import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import type { SlackHitlRoute } from "#channels/slack/hitl.js";
-import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { Answer, StrictAnswers, ValidatedAnswer } from "#shared/input.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import type {
