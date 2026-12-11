@@ -1,0 +1,109 @@
+---
+title: "Resend"
+description: "Hold email conversations with your agent through Resend."
+type: integration
+---
+
+The Resend channel gives your agent an email address. It lives in `agent/channels/resend.ts`. Each email thread is one eve session, and the agent's replies go back in the same thread. See [Channels](/docs/channels) for what every channel shares.
+
+You need a domain in Resend that can both send and receive email, so replies to the agent's emails reach it again. See Resend's [receiving guide](https://resend.com/docs/dashboard/receiving/introduction).
+
+## Set up
+
+Create a Resend API key with **Full access** at [resend.com/api-keys](https://resend.com/api-keys). A **Sending access** key can't manage webhooks.
+
+<TabsWithChildren groupId="vercel" ariaLabel="How credentials are managed" tabs={["Vercel Connect", "Self-managed"]}>
+<TabContent order={1}>
+
+Run the guided setup from your agent project, then deploy:
+
+```bash
+eve add channel/resend
+eve deploy
+```
+
+Setup checks that the agent's address is on a domain in your Resend account, links a Vercel project, and stores the key in a Resend connector. Connect registers an `email.received` webhook with Resend, verifies each delivery, and forwards it to `/eve/v1/resend` with Vercel OIDC, so your deployment holds no API key or signing secret. Setup writes the channel file:
+
+```ts title="agent/channels/resend.ts"
+import { connectResendCredentials } from "@vercel/connect/eve";
+import { resendChannel } from "eve/channels/resend";
+
+export default resendChannel({
+  allowFrom: "@acme.com",
+  fromAddress: "agent@acme.com",
+  credentials: connectResendCredentials("resend/my-agent"),
+});
+```
+
+Guided setup needs Vercel CLI 68.5.0 or later. `connectResendCredentials` needs `@vercel/connect` 2.9.0 or later.
+
+</TabContent>
+<TabContent order={2}>
+
+Run `eve add channel/resend` and choose **Use portable credentials**. eve writes `RESEND_API_KEY` to `.env.local` and writes the channel file:
+
+```ts title="agent/channels/resend.ts"
+import { resendChannel } from "eve/channels/resend";
+
+export default resendChannel({
+  allowFrom: "@acme.com",
+  fromAddress: "agent@acme.com",
+});
+```
+
+After deploying, add a webhook in the [Resend dashboard](https://resend.com/webhooks) for `https://your-app.example.com/eve/v1/resend` with the `email.received` event. Set `RESEND_API_KEY` and the webhook's signing secret as `RESEND_WEBHOOK_SECRET` in your host's environment. eve rejects any request whose Svix signature doesn't match.
+
+</TabContent>
+</TabsWithChildren>
+
+`credentials.apiKey` defaults to `RESEND_API_KEY` and `credentials.webhookSecret` to `RESEND_WEBHOOK_SECRET`. Credentials can also be functions that resolve the value on each use. With no `webhookSecret`, `RESEND_WEBHOOK_SECRET`, or `webhookVerifier`, the channel accepts only Vercel OIDC from the same project and environment.
+
+## Who can reach the agent
+
+The channel only handles email sent to `fromAddress`, in `To` or `Cc`. Mail for other addresses on the same receiving domain is ignored.
+
+`allowFrom` is required. List sender addresses, whole domains written as `@domain`, or `"*"` for everyone. The channel checks it before fetching the email and again on the fetched email.
+
+The default `onEmail` runs the session as the sender, with principal `resend:<address>`, only when the receiving mail server reported a DMARC `pass`. Any other result, including `gray` for domains with no DMARC policy or `p=none`, leaves the `From` address unverified, so the email is dropped. Replace `onEmail` to apply your own policy:
+
+```ts
+import { defaultResendAuth, resendChannel } from "eve/channels/resend";
+
+export default resendChannel({
+  allowFrom: "*",
+  fromAddress: "agent@acme.com",
+  onEmail(_ctx, email) {
+    if (email.authentication?.dkim !== "pass") return null;
+    return {
+      auth: defaultResendAuth(email),
+      context: [`The sender's subject line is "${email.subject}".`],
+    };
+  },
+});
+```
+
+## Threads and replies
+
+eve keys a session on the sender and the `Message-ID` that started the thread, the first entry in `References`. A reply to any email in the thread continues the same session. A new email starts a new session.
+
+The agent receives the email's text part, or its HTML part as Markdown, with the quoted earlier message removed. A `<resend_context>` block gives it the sender, recipients, subject, and attachment names. Attachments are not downloaded.
+
+Each reply is a plain-text email to the sender with a `Re:` subject and `In-Reply-To` and `References` headers, so mail clients thread it. Approvals and questions arrive as numbered options, and the person answers by replying with a number.
+
+## Options
+
+| Option        | Description                                                                  |
+| ------------- | ---------------------------------------------------------------------------- |
+| `fromAddress` | Address the agent sends from and receives at. Required.                      |
+| `fromName`    | Display name for the `From` header. Quoted for you; no line breaks.          |
+| `allowFrom`   | Senders allowed to reach the agent. Required.                                |
+| `credentials` | `apiKey`, plus `webhookSecret` or `webhookVerifier` for inbound webhooks.    |
+| `route`       | Webhook path. Defaults to `/eve/v1/resend`.                                  |
+| `turnPolicy`  | What happens to an email that arrives during a turn.                         |
+| `onEmail`     | Inbound policy. Return `null` to drop the email.                             |
+| `events`      | Per-event overrides. `ctx.channel.resend.reply(text)` replies in the thread. |
+
+## What to read next
+
+- [Channels](/docs/channels): the channel contract and every built-in channel
+- [Chat SDK adapters](/docs/channels/chat-sdk): the Resend Chat SDK adapter, if you already use Chat SDK

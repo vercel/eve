@@ -92,6 +92,13 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
+    slug: "resend",
+    name: "Resend",
+    kind: "channel",
+    tagline: "Give your agent an email address, with threaded replies and guided Connect setup.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
     slug: "recall",
     name: "Recall.ai",
     kind: "channel",
@@ -235,7 +242,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
   },
   {
     slug: "chat-sdk-resend",
-    name: "Resend",
+    name: "Resend (Chat SDK)",
     kind: "channel",
     tagline: "Send and receive threaded email through Resend via the Chat SDK.",
     surfaces: { scaffoldable: false, registry: true, gallery: true },

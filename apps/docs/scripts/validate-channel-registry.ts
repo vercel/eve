@@ -53,6 +53,7 @@ const setupKindsByCatalogSlug: Readonly<Record<string, string>> = {
   photon: "photon",
   teams: "teams",
   telegram: "telegram",
+  resend: "resend",
 };
 
 const adapterDependenciesByCatalogSlug: Readonly<Record<string, string>> = {
