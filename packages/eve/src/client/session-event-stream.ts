@@ -37,6 +37,7 @@ export class SessionEventStream {
         for await (const event of events) {
           if (this.#controller.signal.aborted) return;
           options.onEvent(event, historical);
+          if (this.#controller.signal.aborted) return;
           if (event.type === "session.ended") break;
         }
         this.#caughtUp.resolve();

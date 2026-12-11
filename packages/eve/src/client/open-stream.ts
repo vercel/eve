@@ -10,7 +10,7 @@ import {
 } from "#client/client-error.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { throwIfAborted } from "#client/abort-signal.js";
-import { isStreamDisconnectError, readNdjsonStream } from "#client/ndjson.js";
+import { cancelUnlockedStream, isStreamDisconnectError, readNdjsonStream } from "#client/ndjson.js";
 import { readMessageStreamVersion } from "#client/stream-version.js";
 import type { ClientRedirectPolicy, ReconnectOptions } from "#client/types.js";
 import { createClientUrl } from "#client/url.js";
@@ -159,7 +159,7 @@ export async function* followStreamLines(input: FollowStreamInput): AsyncGenerat
       connection.close();
       throw error;
     }
-    if (noteProgress()) {
+    if (input.signal?.aborted || noteProgress()) {
       connection.close();
       return;
     }
@@ -252,6 +252,7 @@ export async function* followStreamIterable(
     if (line === undefined) continue;
     const lineEvents = events.read(line, position);
     for (const [index, event] of lineEvents.entries()) {
+      if (input.signal?.aborted) return;
       yield { cursor: index === lineEvents.length - 1 ? position + 1 : position, event };
     }
   }
@@ -334,25 +335,32 @@ export async function openStreamBody(
       continue;
     }
 
+    if (input.signal?.aborted) {
+      cancelUnlockedStream(response.body);
+      connectionController.abort();
+      throwIfAborted(input.signal);
+    }
+
     if (response.ok) {
       if (!response.body) {
         throw new ClientError(response.status, "Response body is null.", response.headers);
       }
+      const { body } = response;
       try {
         readMessageStreamVersion(response.headers);
       } catch (error) {
-        response.body.cancel().catch(() => {});
+        cancelUnlockedStream(body);
         connectionController.abort();
         throw error;
       }
       let closed = false;
       return {
         headers: response.headers,
-        body: response.body,
+        body,
         close: () => {
           if (closed) return;
           closed = true;
-          response.body?.cancel().catch(() => {});
+          cancelUnlockedStream(body);
           connectionController.abort();
         },
         tailIndex: parseTailIndexHeader(response.headers),
