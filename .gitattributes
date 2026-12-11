@@ -54,6 +54,19 @@ apps/templates/eve-support-agent-imessage-template/agent/skills/** linguist-gene
 apps/templates/eve-support-agent-imessage-template/agent/tools/** linguist-generated
 apps/templates/eve-support-agent-imessage-template/evals/** linguist-generated
 
+apps/templates/eve-support-agent-telegram-template/.gitignore linguist-generated
+apps/templates/eve-support-agent-telegram-template/pnpm-workspace.yaml linguist-generated
+apps/templates/eve-support-agent-telegram-template/tsconfig.json linguist-generated
+apps/templates/eve-support-agent-telegram-template/agent/agent.ts linguist-generated
+apps/templates/eve-support-agent-telegram-template/agent/instructions.md linguist-generated
+apps/templates/eve-support-agent-telegram-template/agent/channels/home.ts linguist-generated
+apps/templates/eve-support-agent-telegram-template/agent/channels/orders.ts linguist-generated
+apps/templates/eve-support-agent-telegram-template/agent/hooks/** linguist-generated
+apps/templates/eve-support-agent-telegram-template/agent/lib/** linguist-generated
+apps/templates/eve-support-agent-telegram-template/agent/skills/** linguist-generated
+apps/templates/eve-support-agent-telegram-template/agent/tools/** linguist-generated
+apps/templates/eve-support-agent-telegram-template/evals/** linguist-generated
+
 apps/templates/eve-support-agent-web-template/pnpm-workspace.yaml linguist-generated
 apps/templates/eve-support-agent-web-template/agent/agent.ts linguist-generated
 apps/templates/eve-support-agent-web-template/agent/instructions.md linguist-generated

@@ -49,6 +49,11 @@ const copies = [
     files: [".gitignore", "tsconfig.json", ...supportAgentCoreFiles],
   },
   {
+    template: "eve-support-agent-telegram-template",
+    from: "eve-support-agent-template",
+    files: [".gitignore", "tsconfig.json", ...supportAgentCoreFiles],
+  },
+  {
     template: "eve-support-agent-web-template",
     from: "eve-support-agent-template",
     files: supportAgentCoreFiles,

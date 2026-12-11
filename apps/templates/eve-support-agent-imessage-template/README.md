@@ -4,7 +4,7 @@ A customer support agent built with [eve](https://eve.dev) and [Linq](https://ev
 
 [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Feve-support-agent-imessage-template&project-name=eve-support-agent-imessage&repository-name=eve-support-agent-imessage&demo-title=eve%20Support%20Agent%20%28iMessage%29&demo-description=Customer%20support%20agent%20for%20iMessage%20%26%20SMS%20built%20with%20eve%2C%20with%20policy-gated%20tools%2C%20proactive%20order%20updates%2C%20and%20human%20specialist%20takeover.&env=DASHBOARD_SECRET%2CORDER_WEBHOOK_SECRET&envDescription=Secrets%20that%20protect%20%2Fdashboard%20and%20POST%20%2Feve%2Fv1%2Forders%2Fevents%20in%20production.&envLink=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Feve-support-agent-imessage-template%23getting-started&connect=%5B%7B%22type%22%3A%22linq%22%2C%22env%22%3A%22LINQ_CONNECTOR%22%2C%22triggers%22%3Atrue%2C%22triggerPath%22%3A%22%2Feve%2Fv1%2Flinq%22%7D%5D&stores=%5B%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22private%22%7D%5D)
 
-Looking for a channel-agnostic starter or the Web Chat version? See [`eve-support-agent-template`](../eve-support-agent-template/README.md) and [`eve-support-agent-web-template`](../eve-support-agent-web-template/README.md).
+Looking for another channel? See [`eve-support-agent-template`](../eve-support-agent-template/README.md), [`eve-support-agent-telegram-template`](../eve-support-agent-telegram-template/README.md), and [`eve-support-agent-web-template`](../eve-support-agent-web-template/README.md).
 
 ## Getting started
 
