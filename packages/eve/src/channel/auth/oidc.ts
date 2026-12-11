@@ -1,6 +1,5 @@
 import type { JWTPayload } from "#compiled/jose/index.js";
 import { createRemoteJWKSet, decodeJwt, jwtVerify } from "#compiled/jose/index.js";
-import { z } from "#compiled/zod/index.js";
 
 import {
   areTokenClaimMatchersSatisfied,
@@ -12,16 +11,29 @@ import type {
   RouteStrategyAuthenticationResult,
 } from "#channel/auth/types.js";
 
-const oidcDiscoveryDocumentSchema = z
-  .object({
-    issuer: z.string().optional(),
-    jwks_uri: z.string().url(),
-  })
-  .passthrough();
-const oidcDiscoveryDocumentCache = new Map<
-  string,
-  Promise<z.output<typeof oidcDiscoveryDocumentSchema>>
->();
+interface OidcDiscoveryDocument {
+  readonly issuer?: string;
+  readonly jwks_uri: string;
+}
+
+function parseOidcDiscoveryDocument(value: unknown): OidcDiscoveryDocument {
+  if (typeof value !== "object" || value === null) {
+    throw new Error("Invalid OIDC discovery document.");
+  }
+  const record = value as Record<string, unknown>;
+  if (record.issuer !== undefined && typeof record.issuer !== "string") {
+    throw new Error("Invalid OIDC discovery issuer.");
+  }
+  if (typeof record.jwks_uri !== "string" || !URL.canParse(record.jwks_uri)) {
+    throw new Error("Invalid OIDC discovery jwks_uri.");
+  }
+  return {
+    ...(record.issuer !== undefined && { issuer: record.issuer }),
+    jwks_uri: record.jwks_uri,
+  };
+}
+
+const oidcDiscoveryDocumentCache = new Map<string, Promise<OidcDiscoveryDocument>>();
 const oidcJwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
 export async function authenticateOidcStrategy(input: {
@@ -171,9 +183,7 @@ async function getOidcRemoteJwks(
   return remoteJwks;
 }
 
-async function getOidcDiscoveryDocument(
-  discoveryUrl: string,
-): Promise<z.output<typeof oidcDiscoveryDocumentSchema>> {
+async function getOidcDiscoveryDocument(discoveryUrl: string): Promise<OidcDiscoveryDocument> {
   const cached = oidcDiscoveryDocumentCache.get(discoveryUrl);
 
   if (cached !== undefined) {
@@ -190,7 +200,7 @@ async function getOidcDiscoveryDocument(
         throw new Error(`Discovery route returned HTTP ${response.status}.`);
       }
 
-      return oidcDiscoveryDocumentSchema.parse(await response.json());
+      return parseOidcDiscoveryDocument(await response.json());
     })
     .catch((error) => {
       oidcDiscoveryDocumentCache.delete(discoveryUrl);

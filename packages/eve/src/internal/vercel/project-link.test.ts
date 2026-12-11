@@ -70,4 +70,13 @@ describe("readVercelProjectLink", () => {
     });
     expect(mockedReadFile).toHaveBeenCalledOnce();
   });
+
+  it("ignores malformed project and repo link files", async () => {
+    mockedReadFile
+      .mockResolvedValueOnce(JSON.stringify({ orgId: "", projectId: "prj_project" }))
+      .mockResolvedValueOnce(JSON.stringify({ projects: [{ directory: ".", id: "", name: "a" }] }))
+      .mockRejectedValueOnce(new Error("ENOENT"));
+
+    await expect(readVercelProjectLink("/agent")).resolves.toBeUndefined();
+  });
 });
