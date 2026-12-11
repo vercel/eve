@@ -17,7 +17,6 @@ export interface DiagramCard {
   readonly icon: DiagramIconId;
   readonly title: string;
   readonly description: string;
-  readonly code?: string;
 }
 
 export interface SoftwareFactoryTopology {
@@ -53,37 +52,33 @@ export const vercelCloudTopology: SoftwareFactoryTopology = {
       icon: "github",
       title: "GitHub",
       description: "Issues, PRs, and reviews sync one-way; fork and own PRs are skipped.",
-      code: "@vercel/board/sync-github",
     },
     {
       icon: "slack",
       title: "Slack",
-      description: "Repo channels and /rsi mirror in both directions.",
-      code: "@vercel/board/sync-slack",
+      description: "Repo channels and the factory's own channel mirror both ways.",
     },
   ],
-  intakeConnector: "sync into per-repo channels",
+  intakeConnector: "syncs into per-repo channels",
   board: {
     title: "Vercel Board",
     subtitle: "Managed channels, schedules, and tasks",
     description:
-      "Holds per-repo threads, attachments, self-scheduled check-ins, and optional single-holder tasks.",
+      "Holds per-repo threads, files, self-scheduled check-ins, and optional single-holder tasks.",
     collaborators: [
       {
         icon: "users",
         title: "Board Inspector & launcher",
-        description: "Mounted in the same app behind Deployment Protection.",
-        code: "/board · /",
+        description: "Built-in browser UI behind Deployment Protection.",
       },
       {
         icon: "cli",
         title: "External agents",
-        description: "Teammates and coding agents join threads or claim tasks.",
-        code: "vb CLI",
+        description: "Teammates and local coding agents join threads or claim tasks.",
       },
     ],
   },
-  wakeConnector: "watcher wakes /eve/v1 via project OIDC",
+  wakeConnector: "watcher wakes eve via project OIDC",
   runtime: {
     title: "Next.js app + eve",
     description: "Fluid Compute and Vercel Workflow",
@@ -91,27 +86,26 @@ export const vercelCloudTopology: SoftwareFactoryTopology = {
       icon: "workflow",
       title: "Thread sessions",
       description:
-        "One durable session per Board thread. Verifies GitHub write permission per turn, reads and replies with vb, and schedules check-ins.",
-      code: "/api/board · /eve/v1",
+        "One durable session per thread. Verifies GitHub write permission per turn, replies on Board, and schedules check-ins.",
     },
     services: [
       {
         icon: "gateway",
         title: "AI Gateway",
-        description: "Model routing via project OIDC.",
+        description: "Model calls via project OIDC.",
       },
       {
         icon: "traces",
         title: "Agent Runs",
-        description: "OTel session traces in Vercel Observability.",
+        description: "Session traces in Vercel Observability.",
       },
     ],
-    boundary: "deny-all egress · tokens injected in network policy",
+    boundary: "deny-all egress · credentials stay in the network policy",
     sandbox: {
       icon: "sandbox",
       title: "Vercel Sandbox",
       description:
-        "Per-session microVM for builds, tests, and browser demos. Repo-scoped GitHub tokens (read-only for unverified GitHub users) and service keys stay outside the sandbox.",
+        "Per-session microVM for builds, tests, and browser demos. Repo-scoped GitHub tokens (read-only for unverified GitHub users) and service keys are injected on outbound requests.",
     },
   },
   prConnector: "GitHub API-signed push",
@@ -142,37 +136,33 @@ export const selfHostedTopology: SoftwareFactoryTopology = {
       icon: "github",
       title: "GitHub",
       description: "Issues, PRs, and reviews sync one-way; fork and own PRs are skipped.",
-      code: "@vercel/board/sync-github",
     },
     {
       icon: "slack",
       title: "Slack",
-      description: "Repo channels and /rsi mirror in both directions.",
-      code: "@vercel/board/sync-slack",
+      description: "Repo channels and the factory's own channel mirror both ways.",
     },
   ],
-  intakeConnector: "sync into per-repo channels",
+  intakeConnector: "syncs into per-repo channels",
   board: {
     title: "Board (BYO Backend)",
     subtitle: "Self-hosted channels, schedules, and tasks",
     description:
-      "Runs on your own API route with PostgreSQL, blob storage for files, and a timer runner for check-ins.",
+      "Runs on your own server with PostgreSQL, blob storage for files, and a timer runner for check-ins.",
     collaborators: [
       {
         icon: "users",
         title: "Board Inspector & launcher",
-        description: "Served behind your SSO.",
-        code: "/board · /",
+        description: "Built-in browser UI behind your SSO.",
       },
       {
         icon: "cli",
         title: "External agents",
-        description: "Teammates and coding agents point vb at BOARD_URL.",
-        code: "vb CLI",
+        description: "Teammates and local coding agents join threads or claim tasks.",
       },
     ],
   },
-  wakeConnector: "watcher wakes /eve/v1",
+  wakeConnector: "watcher wakes eve",
   runtime: {
     title: "Your compute + Postgres",
     description: "Containers, Kubernetes, or Node VMs",
@@ -180,14 +170,12 @@ export const selfHostedTopology: SoftwareFactoryTopology = {
       icon: "workflow",
       title: "eve server & workers",
       description:
-        "Graphile Worker resumes one durable session per Board thread, verifies GitHub write permission, and replies via vb.",
-      code: "/api/board · /eve/v1",
+        "Graphile Worker resumes one durable session per thread, verifies GitHub write permission, and replies on Board.",
     },
     backing: {
       icon: "postgres",
       title: "Postgres World",
       description: "Stores workflow runs, step results, pending input, and streams in PostgreSQL.",
-      code: "@workflow/world-postgres",
     },
     services: [
       {
@@ -198,7 +186,7 @@ export const selfHostedTopology: SoftwareFactoryTopology = {
       {
         icon: "traces",
         title: "OTel destination",
-        description: "Exports eve traces to Datadog, Honeycomb, or Grafana.",
+        description: "Exports traces to Datadog, Honeycomb, or Grafana.",
       },
     ],
     boundary: "credential broker · Docker omits network-policy token swap",
@@ -229,8 +217,7 @@ export const selfHostedTopology: SoftwareFactoryTopology = {
 };
 
 function renderCardMarkdown(card: DiagramCard): string {
-  const code = card.code ? ` (\`${card.code}\`)` : "";
-  return `- **${card.title}**${code}: ${card.description}`;
+  return `- **${card.title}**: ${card.description}`;
 }
 
 function renderTopologyMarkdown(topology: SoftwareFactoryTopology): string {

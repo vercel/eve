@@ -53,11 +53,6 @@ function Card({ card, className }: { card: DiagramCard; className?: string }): J
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="font-medium text-copy-14 text-gray-1000">{card.title}</span>
         <span className="text-copy-13 text-gray-900">{card.description}</span>
-        {card.code ? (
-          <code className="mt-1 bg-transparent! p-0! font-mono text-copy-13! text-gray-700!">
-            {card.code}
-          </code>
-        ) : null}
       </div>
     </div>
   );
