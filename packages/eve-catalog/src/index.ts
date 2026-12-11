@@ -32,6 +32,7 @@ export interface IntegrationEntry {
   tagline: string;
   surfaces: IntegrationSurfaces;
   connection?: ConnectionIdentity;
+  variants?: readonly string[];
 }
 
 export function connectionProtocols(connection: ConnectionIdentity): ConnectionProtocol[] {
@@ -48,6 +49,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     kind: "channel",
     tagline: "Embed a first-party web chat UI backed by your agent.",
     surfaces: { scaffoldable: true, registry: true, gallery: true },
+    variants: ["web-tanstack", "web-sign-in-with-vercel"],
   },
   {
     slug: "assistant-ui",

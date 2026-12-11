@@ -27,7 +27,7 @@
     "test:smoke": "node scripts/smoke.mjs && pnpm test:markdown && pnpm test:regression",
     "test:markdown": "node --test scripts/markdown.test.mjs",
     "test:regression": "nuxt prepare --cwd apps/web && vitest run --config vitest.integration.config.ts",
-    "typecheck": "nuxt typecheck --cwd apps/web",
+    "typecheck": "nuxt typecheck --cwd apps/web && tsc --noEmit -p tsconfig.json",
     "db:generate": "cd apps/web && nuxt db generate",
     "db:migrate": "cd apps/web && nuxt db migrate"
   },
