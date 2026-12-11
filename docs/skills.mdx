@@ -96,7 +96,7 @@ A skill belongs to the agent that declares it. A [subagent](./subagents) and the
 
 ## Deferred skills
 
-A deferred skill stays out of the system prompt, which helps an agent with many skills. Set `deferred: true` in the frontmatter or on `defineSkill`:
+Keep a small set of core skills non-deferred so the model sees their descriptions immediately and loads them in one `eve__skill` call. Once an agent has many optional procedures—roughly 15 or more skills, or a growing library such as incident runbooks or per-service playbooks—give each procedure its own skill and set `deferred: true` in the frontmatter or on `defineSkill`:
 
 ```md title="agent/skills/pdf-forms/SKILL.md"
 ---
@@ -105,7 +105,11 @@ deferred: true
 ---
 ```
 
-The system prompt says only that deferred skills exist, and lists their namespaces. The model finds a deferred skill with `eve__search`, which searches skills and tools together, and loads it with `eve__skill({ name })`. After that, the skill works like any other skill.
+A deferred skill stays out of the system prompt. The system prompt says only that deferred skills exist and lists their namespaces (the first `__` segment of names such as `runbooks__database_failover`). The model finds a deferred skill with `eve__search`, which searches skills and tools together, and loads it with `eve__skill({ name })`. After that, the skill works like any other skill.
+
+Write each deferred skill's `description` with the symptoms, domain terms, or triggers a user will mention, since `eve__search` matches against the skill name and description. Prefer one deferred skill per procedure over merging dozens of procedures into a single skill or adding custom `list_*`/`read_*` lookup tools to browse them—`eve__search` and `eve__skill` already handle discovery without expanding the always-on prompt or tool list.
+
+When you ship deferred skills, add [evals](/docs/evals) asserting `t.calledSkill("<name>")` (and stub external tools with `stubs`) so you verify the model actually finds and loads the deferred skills from realistic prompts.
 
 ## Dynamic skills
 

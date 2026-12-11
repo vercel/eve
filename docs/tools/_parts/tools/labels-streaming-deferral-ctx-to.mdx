@@ -130,7 +130,7 @@ Dynamic tool entries and `defineWorkflowTool` tools with an [`execute` entry poi
 
 ### Keep a tool out of the tool list
 
-Set `deferred: true` for a tool the model rarely needs, or when an agent has too many tools to send in every request:
+Keep the few tools the model uses on most turns in the always-on tool list so it calls them directly in one step. Set `deferred: true` on rarely-used tools and once an agent grows past a small core toolset, so unused schemas stay out of every request:
 
 ```ts title="agent/tools/export_report.ts"
 export default defineTool({
@@ -144,6 +144,10 @@ export default defineTool({
 ```
 
 eve leaves a deferred tool out of the tool list and doesn't name it in context, except to announce a [dynamic entry](/docs/guides/dynamic-capabilities#dynamic-tools) added mid-session. The model finds it with [`eve__search`](/docs/concepts/built-in-tools#eve__search-eve__tool-and-eve__skill) and calls it with `eve__tool({ name: "export_report", input })`. Approvals, `endsTurn`, `toModelOutput`, hooks, and stream events then see `export_report`, as for a direct call.
+
+For a larger set of related deferred tools, share a `<namespace>__` prefix (such as `reports__export_pdf` and `reports__schedule_digest`) so eve advertises the namespace in the catalog listing and the model can search `reports__`.
+
+After deferring tools, add an [eval](/docs/evals) asserting `t.calledTool("<name>")` (using [tool stubs](/docs/evals/tool-stubs) when the tool calls an external service) to verify the model discovers and invokes the deferred tool from realistic prompts.
 
 The option works with `defineTool`, `defineWorkflowTool`, and dynamic tool entries. To defer an agent, set [`tool: "deferred"`](/docs/subagents#declared-subagents) on its `defineAgent` definition.
 

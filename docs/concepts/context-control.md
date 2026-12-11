@@ -7,16 +7,17 @@ Control context by putting information in the narrowest surface that needs it. K
 
 ## Recommended context layout
 
-| Need                                                 | Use                                                | What the model sees                                                              |
-| ---------------------------------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Permanent identity, rules, or constraints            | System-role [instructions](../instructions)        | System context on every model call                                               |
-| Application or retrieved context kept in history     | User-role [instructions](../instructions)          | A message in conversation history, added at session start or when it changes     |
-| A procedure needed only for some tasks               | A [skill](../skills)                               | Its description until the model loads the full skill                             |
-| A typed action or external operation                 | A [tool](../tools) or [connection](../connections) | The callable schema and the result of each call                                  |
-| Files or command execution                           | The [sandbox workspace](../sandbox)                | A workspace hint, then files and command output the model requests through tools |
-| A specialist with a separate prompt and tools        | A [subagent](../subagents)                         | The child's reply as the tool result                                             |
-| Instructions, tools, or skills that vary by caller   | A [dynamic value](../guides/dynamic-capabilities)  | The values resolved for the active session                                       |
-| Context recalled from storage that outlives sessions | [Memory](../memory)                                | User-role messages labeled with their memory slot, placed before the turn input  |
+| Need                                                 | Use                                                                                                           | What the model sees                                                              |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Permanent identity, rules, or constraints            | System-role [instructions](../instructions)                                                                   | System context on every model call                                               |
+| Application or retrieved context kept in history     | User-role [instructions](../instructions)                                                                     | A message in conversation history, added at session start or when it changes     |
+| A procedure needed only for some tasks               | A [skill](../skills)                                                                                          | Its description until the model loads the full skill                             |
+| A large or growing set of skills, or a rare tool     | `deferred: true` on [skills](../skills#deferred-skills) or [tools](../tools#keep-a-tool-out-of-the-tool-list) | Only catalog namespaces until the model searches with `eve__search`              |
+| A typed action or external operation                 | A [tool](../tools) or [connection](../connections)                                                            | The callable schema and the result of each call                                  |
+| Files or command execution                           | The [sandbox workspace](../sandbox)                                                                           | A workspace hint, then files and command output the model requests through tools |
+| A specialist with a separate prompt and tools        | A [subagent](../subagents)                                                                                    | The child's reply as the tool result                                             |
+| Instructions, tools, or skills that vary by caller   | A [dynamic value](../guides/dynamic-capabilities)                                                             | The values resolved for the active session                                       |
+| Context recalled from storage that outlives sessions | [Memory](../memory)                                                                                           | User-role messages labeled with their memory slot, placed before the turn input  |
 
 ## Base identity with `instructions.md`
 
@@ -28,7 +29,9 @@ Use `instructions.ts` when you need typed helpers, build-time composition, or a 
 
 ## Load procedures on demand with `skills/`
 
-Use skills for optional procedures that would otherwise make the always-on prompt unnecessarily large. eve advertises each skill's description and loads the full instructions only when the model calls `eve__skill({ name })`. A deferred skill isn't named in context, so even its description stays out of context until the model searches for it.
+Use skills for optional procedures that would otherwise make the always-on prompt unnecessarily large. eve advertises each skill's description and loads the full instructions only when the model calls `eve__skill({ name })`.
+
+For a larger agent—around 15 or more skills, a growing runbook library, or tools the model rarely needs—set `deferred: true` on each skill or rare tool instead of listing all of them on every turn or building custom lookup tools. Deferred entries stay out of context until the model finds them with `eve__search`. Add [evals](../evals) asserting `t.calledSkill` or `t.calledTool` (with stubs for external APIs) to confirm the model discovers those deferred entries.
 
 ### Flat skill
 
