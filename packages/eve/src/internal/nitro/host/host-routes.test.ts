@@ -278,12 +278,23 @@ describe("createHostRouteTable", () => {
   it("renders built-in health routes without loading channel-dispatch or the workflow world", () => {
     const healthSource = renderChannelHandler({
       builtInHealth: true,
+      channelName: "eve",
       routeKey: "GET /eve/v1/health",
     });
     expect(healthSource).toContain("traceChannelRequest");
+    expect(healthSource).toContain('channelName: "eve", channelKind: "channel:eve"');
     expect(healthSource).toContain("workflowEntryReference");
     expect(healthSource).not.toContain("channel-dispatch");
     expect(healthSource).not.toContain("ensureWorkflowWorldInstalled");
+
+    const customNameHealthSource = renderChannelHandler({
+      builtInHealth: true,
+      channelName: "ops-api",
+      routeKey: "GET /eve/v1/health",
+    });
+    expect(customNameHealthSource).toContain(
+      'channelName: "ops-api", channelKind: "channel:ops-api"',
+    );
 
     const channelSource = renderChannelHandler({
       routeKey: "POST /eve/v1/slack",
