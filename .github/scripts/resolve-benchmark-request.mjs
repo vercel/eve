@@ -45,12 +45,14 @@ export const DEFAULT_DATASET = "swe-lean";
  * A weekly run of one compaction strategy on a compaction dataset, eve alone. The window is
  * small enough that the dataset's tasks reach the compaction threshold. Each run has its own
  * cron, hours from the others, because Vercel Sandbox limits how fast vCPUs can be allocated.
+ * Native compaction is OpenAI's server-side compaction and throws on any other provider, so
+ * a native run covers only OpenAI.
  */
 function compactionRun(dataset, compaction, contextWindow) {
   return {
     dataset,
     harnesses: ["eve"],
-    families: ["anthropic", "openai"],
+    families: compaction === "native" ? ["openai"] : ["anthropic", "openai"],
     compaction: { compaction, contextWindow, compactionThreshold: "" },
   };
 }

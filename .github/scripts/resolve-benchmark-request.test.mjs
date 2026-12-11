@@ -535,10 +535,12 @@ test("the Wednesday schedules run each compaction strategy on the compaction dat
     compaction: "native",
     contextWindow: "32000",
     compactionThreshold: "",
-    models: [anthropic, openai],
+    models: [openai],
     sha: input.context.sha,
     pr: "",
   });
+  input.context.payload.schedule = "23 4 * * 3";
+  assert.deepEqual((await resolve(input)).models, [anthropic, openai]);
 });
 
 test("every workflow cron has a configured scheduled run, and an unknown one fails", async () => {
