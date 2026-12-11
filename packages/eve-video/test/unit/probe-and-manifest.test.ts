@@ -374,32 +374,165 @@ describe("session media manifest", () => {
     });
 
     const all = await listSessionAssets({ sessionId: "sess-legacy", storage });
-    deq(
-      all.map((a) => [a.id, a.kind, a.storageKey]),
-      [
-        ["take-01", "video", `${prefix}/2026-12-01/clip.mp4`],
-        ["kf-01", "keyframe", `${prefix}/keyframes/kf.png`],
-        ["cut-01", "published", `${prefix}/published/final.mp4`],
-      ],
-    );
+    eq(all.length, 3);
+    const clipAsset = all.find((a) => a.storageKey === `${prefix}/2026-12-01/clip.mp4`);
+    const kfAsset = all.find((a) => a.storageKey === `${prefix}/keyframes/kf.png`);
+    const cutAsset = all.find((a) => a.storageKey === `${prefix}/published/final.mp4`);
+    assert.ok(clipAsset && /^take-legacy-[a-f0-9]{8}$/.test(clipAsset.id));
+    assert.ok(kfAsset && /^kf-legacy-[a-f0-9]{8}$/.test(kfAsset.id));
+    assert.ok(cutAsset && /^cut-legacy-[a-f0-9]{8}$/.test(cutAsset.id));
+    eq(clipAsset.kind, "video");
+    eq(kfAsset.kind, "keyframe");
+    eq(cutAsset.kind, "published");
+
     const onlyVideos = await listSessionAssets(
       { sessionId: "sess-legacy", storage },
       { kind: "video" },
     );
     eq(onlyVideos.length, 1);
-    eq(onlyVideos[0].id, "take-01");
+    eq(onlyVideos[0].id, clipAsset.id);
     eq(
-      (await findManifestAsset({ sessionId: "sess-legacy", storage }, "take-01"))?.storageKey,
+      (await findManifestAsset({ sessionId: "sess-legacy", storage }, clipAsset.id))?.storageKey,
       `${prefix}/2026-12-01/clip.mp4`,
     );
     eq(
-      (await findManifestAsset({ sessionId: "sess-legacy", storage }, "KF-01"))?.storageKey,
+      (await findManifestAsset({ sessionId: "sess-legacy", storage }, kfAsset.id.toUpperCase()))
+        ?.storageKey,
       `${prefix}/keyframes/kf.png`,
     );
     eq(
-      (await findManifestAsset({ sessionId: "sess-legacy", storage }, "cut-01"))?.storageKey,
+      (await findManifestAsset({ sessionId: "sess-legacy", storage }, cutAsset.id))?.storageKey,
       `${prefix}/published/final.mp4`,
     );
+
+    await storage.put({
+      key: `${prefix}/2026-11-01/earlier.mp4`,
+      data: H.MP4_BYTES,
+      mediaType: "video/mp4",
+      filename: "earlier.mp4",
+      signal: sig,
+    });
+    const afterInsert = await listSessionAssets({ sessionId: "sess-legacy", storage });
+    eq(afterInsert.length, 4);
+    eq(afterInsert.find((a) => a.storageKey === `${prefix}/2026-12-01/clip.mp4`)?.id, clipAsset.id);
+    eq(afterInsert.find((a) => a.storageKey === `${prefix}/keyframes/kf.png`)?.id, kfAsset.id);
+    eq(afterInsert.find((a) => a.storageKey === `${prefix}/published/final.mp4`)?.id, cutAsset.id);
+    eq(
+      (await findManifestAsset({ sessionId: "sess-legacy", storage }, clipAsset.id))?.storageKey,
+      `${prefix}/2026-12-01/clip.mp4`,
+    );
+  });
+
+  test("pins snapshot vs append protocol so upgrading a storage adapter to support list never hides prior assets", async () => {
+    const backing = inMemory({ baseUrl: "https://cdn.test" });
+    const snapshotOnly: VideoStorage = {
+      put: (input) => backing.put(input),
+      get: (input) => backing.get(input),
+    };
+    const sessionId = "sess-upgrade-pinned";
+    const prefix = sessionVideoPrefix(sessionId);
+
+    await recordSessionAssets({ sessionId, storage: snapshotOnly }, [
+      { kind: "video", mediaType: "video/mp4", storageKey: `${prefix}/first.mp4` },
+    ]);
+    const beforeUpgrade = await loadSessionManifest({ sessionId, storage: snapshotOnly });
+    eq(beforeUpgrade?.protocol, "snapshot");
+    deq(
+      beforeUpgrade?.assets.map((a) => [a.id, a.storageKey]),
+      [["take-01", `${prefix}/first.mp4`]],
+    );
+
+    const afterReadWithList = await loadSessionManifest({ sessionId, storage: backing });
+    eq(afterReadWithList?.protocol, "snapshot");
+    deq(
+      afterReadWithList?.assets.map((a) => a.id),
+      ["take-01"],
+    );
+
+    await recordSessionAssets({ sessionId, storage: backing }, [
+      { kind: "video", mediaType: "video/mp4", storageKey: `${prefix}/second.mp4` },
+    ]);
+    const afterWriteWithList = await loadSessionManifest({ sessionId, storage: backing });
+    eq(afterWriteWithList?.protocol, "snapshot");
+    deq(
+      afterWriteWithList?.assets.map((a) => [a.id, a.storageKey]),
+      [
+        ["take-01", `${prefix}/first.mp4`],
+        ["take-02", `${prefix}/second.mp4`],
+      ],
+    );
+    eq(
+      backing.keys().some((k) => k.startsWith(sessionManifestEntriesPrefix(sessionId))),
+      false,
+    );
+    assert.ok(backing.keys().includes(sessionManifestKey(sessionId)));
+
+    const legacySnapshotSid = "sess-upgrade-unmarked-snapshot";
+    const legacyPrefix = sessionVideoPrefix(legacySnapshotSid);
+    await backing.put({
+      key: sessionManifestKey(legacySnapshotSid),
+      data: enc(
+        JSON.stringify({
+          version: 1,
+          sessionId: legacySnapshotSid,
+          updatedAt: "2026-12-01T00:00:00.000Z",
+          counters: { video: 1, keyframe: 0, published: 0 },
+          assets: [
+            {
+              id: "take-01",
+              kind: "video",
+              createdAt: "2026-12-01T00:00:00.000Z",
+              mediaType: "video/mp4",
+              storageKey: `${legacyPrefix}/prior.mp4`,
+            },
+          ],
+        }),
+      ),
+      mediaType: "application/octet-stream",
+      filename: "index.bin",
+      addRandomSuffix: false,
+      signal: new AbortController().signal,
+    });
+    const loadedUnmarked = await loadSessionManifest({
+      sessionId: legacySnapshotSid,
+      storage: backing,
+    });
+    eq(loadedUnmarked?.protocol, "snapshot");
+    deq(
+      loadedUnmarked?.assets.map((a) => a.id),
+      ["take-01"],
+    );
+    await recordSessionAssets({ sessionId: legacySnapshotSid, storage: backing }, [
+      { kind: "video", mediaType: "video/mp4", storageKey: `${legacyPrefix}/next.mp4` },
+    ]);
+    const afterUnmarkedWrite = await loadSessionManifest({
+      sessionId: legacySnapshotSid,
+      storage: backing,
+    });
+    eq(afterUnmarkedWrite?.protocol, "snapshot");
+    deq(
+      afterUnmarkedWrite?.assets.map((a) => [a.id, a.storageKey]),
+      [
+        ["take-01", `${legacyPrefix}/prior.mp4`],
+        ["take-02", `${legacyPrefix}/next.mp4`],
+      ],
+    );
+    eq(
+      backing.keys().some((k) => k.startsWith(sessionManifestEntriesPrefix(legacySnapshotSid))),
+      false,
+    );
+
+    const freshAppendSid = "sess-fresh-append";
+    await recordSessionAssets({ sessionId: freshAppendSid, storage: backing }, [
+      {
+        kind: "video",
+        mediaType: "video/mp4",
+        storageKey: `${sessionVideoPrefix(freshAppendSid)}/a.mp4`,
+      },
+    ]);
+    const loadedAppend = await loadSessionManifest({ sessionId: freshAppendSid, storage: backing });
+    eq(loadedAppend?.protocol, "append");
+    eq(backing.keys().includes(sessionManifestKey(freshAppendSid)), false);
   });
 
   test("encrypts storage manifests under _manifests/ without cleartext leaks, rejects tampering, and migrates legacy manifest.json", async () => {

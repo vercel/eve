@@ -136,6 +136,130 @@ export async function listCatalogModels(
   };
 }
 
+export interface VideoModelCapabilities {
+  readonly operations?: readonly t.VideoOperation[];
+  readonly supportsVideoEdit: boolean;
+  readonly supportsVideoExtend: boolean;
+  readonly usesXaiVideoUrlOption: boolean;
+  readonly omitAspectRatioOnExtend: boolean;
+  readonly omitResolutionOnEdit: boolean;
+}
+
+const EDIT_VIDEO_OPERATIONS = new Set<string>([
+  "video-editing",
+  "motion-control",
+  "video-to-video",
+  "video-upscaling",
+]);
+
+function isGrok15Model(modelId: string): boolean {
+  return /(?:^|\/)grok-imagine-video-1\.5(?:$|-)/i.test(modelId);
+}
+
+function isGrokEditVideoModel(modelId: string, provider?: string): boolean {
+  return (
+    !isGrok15Model(modelId) &&
+    (/^(?:(?:spacexai|xai)\/)?grok-imagine-video$/i.test(modelId) ||
+      (/^(?:spacexai|xai)(?:\.|$)/i.test(provider ?? "") && !/1\.5/i.test(modelId)))
+  );
+}
+
+function isSeedanceModel(modelId: string, provider?: string): boolean {
+  return /^bytedance\/seedance/i.test(modelId) || /^bytedance(?:\.|$)/i.test(provider ?? "");
+}
+
+export function defaultVideoOperationsForModel(
+  modelId: string,
+  provider?: string,
+): readonly t.VideoOperation[] | undefined {
+  if (isGrok15Model(modelId)) {
+    return ["text-to-video", "image-to-video"];
+  }
+  if (isGrokEditVideoModel(modelId, provider)) {
+    return [
+      "text-to-video",
+      "image-to-video",
+      "reference-to-video",
+      "video-editing",
+      "extend-video",
+    ];
+  }
+  if (/(?:^|\/)veo-3\.1.*lite/i.test(modelId)) {
+    return ["text-to-video"];
+  }
+  if (/(?:^|\/)veo-/i.test(modelId)) {
+    return ["text-to-video", "image-to-video", "first-last-frame", "reference-to-video"];
+  }
+  if (/(?:^|\/)seedance-2\.5(?:$|-)/i.test(modelId)) {
+    return [
+      "text-to-video",
+      "image-to-video",
+      "first-last-frame",
+      "reference-to-video",
+      "video-editing",
+      "extend-video",
+    ];
+  }
+  return undefined;
+}
+
+export function deriveVideoModelCapabilities(
+  modelId: string,
+  provider?: string,
+  catalogEntry?: t.CatalogModelInfo,
+): VideoModelCapabilities {
+  const operations = catalogEntry?.operations ?? defaultVideoOperationsForModel(modelId, provider);
+  const normalizedOps = operations?.map((op) => op.toLowerCase());
+  const supportsVideoEdit =
+    normalizedOps === undefined ? true : normalizedOps.some((op) => EDIT_VIDEO_OPERATIONS.has(op));
+  const supportsVideoExtend =
+    normalizedOps === undefined ? true : normalizedOps.includes("extend-video");
+  const usesXaiVideoUrlOption = isGrokEditVideoModel(modelId, provider);
+  const omitAspectRatioOnExtend = isSeedanceModel(modelId, provider);
+  return {
+    ...(operations !== undefined && { operations }),
+    supportsVideoEdit,
+    supportsVideoExtend,
+    usesXaiVideoUrlOption,
+    omitAspectRatioOnExtend,
+    omitResolutionOnEdit: usesXaiVideoUrlOption,
+  };
+}
+
+function getCachedGatewayCatalog(
+  config: t.VideoExtensionConfig,
+): readonly t.CatalogModelInfo[] | undefined {
+  const catalogUrl = resolveCatalogUrl(config.gateway?.baseURL);
+  const headers = buildCatalogHeaders(config.gateway);
+  const key = buildCacheKey(catalogUrl, headers);
+  const cached = catalogCache.get(key);
+  return cached && cached.expiresAt > Date.now() ? cached.models : undefined;
+}
+
+export async function resolveVideoModelCapabilities(
+  config: t.VideoExtensionConfig,
+  target: {
+    readonly modelId: string;
+    readonly provider?: string;
+    readonly isCustomInstance?: boolean;
+  },
+  options?: {
+    readonly signal?: AbortSignal;
+    readonly fetch?: typeof fetch;
+    readonly fetchCatalog?: boolean;
+  },
+): Promise<VideoModelCapabilities> {
+  let models = getCachedGatewayCatalog(config);
+  if (!models && (options?.fetchCatalog || options?.fetch)) {
+    models = await loadGatewayCatalog(config, options).catch((error) => {
+      if (options?.signal?.aborted) throw error;
+      return undefined;
+    });
+  }
+  const catalogEntry = models?.find((m) => m.type === "video" && m.id === target.modelId);
+  return deriveVideoModelCapabilities(target.modelId, target.provider, catalogEntry);
+}
+
 export async function assertModelAllowedByFilter(
   config: t.VideoExtensionConfig,
   target: {
@@ -396,12 +520,15 @@ function buildSyntheticModel(
   instanceProvider?: string,
 ): t.CatalogModelInfo {
   const provider = providerFromModelId(modelId, instanceProvider);
+  const operations =
+    kind === "video" ? defaultVideoOperationsForModel(modelId, instanceProvider) : undefined;
   const guidance = kind === "video" ? guidanceForModel(modelId) : undefined;
   return {
     id: modelId,
     name: modelId,
     type: kind,
     provider,
+    ...(operations !== undefined && { operations }),
     ...(guidance !== undefined && { guidance }),
   };
 }

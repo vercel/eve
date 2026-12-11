@@ -10,12 +10,41 @@ const log = createLogger("board.claims");
 
 export const CLAIM_LEASE_SECONDS = 3600;
 export const CLAIM_WATCH_LABEL = "eve-claim-watch";
+export const BOARD_TASK_SETTLEMENT_TAG = "eve.board.task_settlement" as const;
+export const BOARD_TASK_SETTLEMENT_TOOL_META = Symbol.for("eve.board.task-settlement-tool");
 const RENEW_EVERY_MS = 30_000;
 const RECENT_RENEWAL_MS = 60_000;
 const SETTLE_ATTEMPTS = 3;
 const SETTLE_BACKOFF_MS = 500;
-const SETTLEMENTS = new Set(["completed", "failed", "blocked"]);
-const SETTLE_TOOL = /^(?:.+__)?(?:complete|fail|block)_task$/u;
+const SETTLEMENTS = new Set<WatchSettlementKind>(["completed", "failed", "blocked"]);
+
+export type WatchSettlementKind = "completed" | "failed" | "blocked";
+
+export interface BoardTaskSettlementToolMeta {
+  readonly settlesWatchClaim: true;
+  readonly settlement: WatchSettlementKind;
+}
+
+export function tagTaskSettlementTool<T extends object>(
+  tool: T,
+  settlement: WatchSettlementKind,
+): T {
+  Object.defineProperty(tool, BOARD_TASK_SETTLEMENT_TOOL_META, {
+    enumerable: false,
+    value: Object.freeze<BoardTaskSettlementToolMeta>({
+      settlement,
+      settlesWatchClaim: true,
+    }),
+  });
+  return tool;
+}
+
+export function taskSettlementMetaOf(tool: unknown): BoardTaskSettlementToolMeta | undefined {
+  if (typeof tool !== "object" || tool === null) return undefined;
+  return Reflect.get(tool, BOARD_TASK_SETTLEMENT_TOOL_META) as
+    | BoardTaskSettlementToolMeta
+    | undefined;
+}
 
 export interface SessionBoardClaim {
   readonly board: string;
@@ -52,16 +81,35 @@ export interface BoardSettlement {
   readonly kind?: string;
 }
 
+export interface TaggedBoardSettlement extends BoardSettlement {
+  readonly _eveBoardSettlement: typeof BOARD_TASK_SETTLEMENT_TAG;
+}
+
+export function tagBoardSettlement<T extends BoardSettlement>(
+  settlement: T,
+): T & { readonly _eveBoardSettlement: typeof BOARD_TASK_SETTLEMENT_TAG } {
+  return { ...settlement, _eveBoardSettlement: BOARD_TASK_SETTLEMENT_TAG };
+}
+
 export function settlementOf(
   output: unknown,
   taskId: string,
-  capability: { readonly kind: string; readonly name: string },
+  capability: { readonly kind: string; readonly name?: string },
 ): BoardSettlement | undefined {
-  if (capability.kind !== "tool" || !SETTLE_TOOL.test(capability.name)) return undefined;
+  if (capability.kind !== "tool") return undefined;
   if (typeof output !== "object" || output === null) return undefined;
-  const settlement = output as Partial<BoardSettlement>;
-  if (settlement.task !== taskId || !SETTLEMENTS.has(settlement.settled ?? "")) return undefined;
-  return settlement as BoardSettlement;
+  const record = output as Partial<TaggedBoardSettlement>;
+  if (record._eveBoardSettlement !== BOARD_TASK_SETTLEMENT_TAG) return undefined;
+  if (record.task !== taskId || !SETTLEMENTS.has(record.settled as WatchSettlementKind)) {
+    return undefined;
+  }
+  return {
+    settled: record.settled as BoardSettlement["settled"],
+    task: record.task,
+    ...(record.result !== undefined && { result: record.result }),
+    ...(record.reason !== undefined && { reason: record.reason }),
+    ...(record.kind !== undefined && { kind: record.kind }),
+  };
 }
 
 function temporaryBoardFailure(error: unknown): boolean {

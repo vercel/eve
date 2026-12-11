@@ -7,7 +7,6 @@ import {
   BOARD_CHANNEL_SELECTOR,
   BOARD_TAIL_LIMIT,
   BOARD_TEXT_LIMIT,
-  BOARD_NAME_PATTERN,
   boardAllows,
   boardErrorCode,
   createBoardClient,
@@ -122,8 +121,10 @@ function assertChannelSelector(channel: string): void {
   }
 }
 
+export const WATCH_ID_PATTERN = /^w-[a-z0-9][a-z0-9-]{0,29}$/u;
+
 export function assertWatchId(id: string): void {
-  if (!BOARD_NAME_PATTERN.test(id)) {
+  if (!WATCH_ID_PATTERN.test(id)) {
     throw new Error(`"${id}" isn't a board watch ID: watch IDs look like "w-7k3p2q".`);
   }
 }
@@ -499,6 +500,7 @@ export interface BoardWatchWriteInput {
 
 export async function createWatch(input: BoardWatchWriteInput): Promise<BoardWatch> {
   const { action, client, id, tail } = input;
+  assertWatchId(id);
   const text = watchContent(id, action, input.instructions, tail);
   const held = await heldRegistration(client);
   if (held?.watch[id] === undefined && Object.keys(held?.watch ?? {}).length >= MAX_WATCHES) {

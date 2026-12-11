@@ -7,7 +7,7 @@ import { always, type ApprovalConfiguration } from "eve/tools/approval";
 import { FatalError, type WorkflowWebhookRequest } from "eve/workflow";
 
 import extension from "../../extension/extension.ts";
-import { clearModelCatalogCache } from "../../extension/lib/catalog.ts";
+import { clearModelCatalogCache, listCatalogModels } from "../../extension/lib/catalog.ts";
 import {
   createIdempotencyKey,
   isTransientProviderError,
@@ -481,6 +481,85 @@ describe("pre-flight gating before paid submission", () => {
       );
     }
     eq(fImg.startCalls.length, 0);
+  });
+
+  test("engine video edit/extend capability checks follow live catalog metadata instead of hardcoded regexes", async () => {
+    const storage = inMemory({ baseUrl: "https://cdn.test/caps" });
+    const clipSb = mkSb({ "clips/in.mp4": H.MP4_BYTES });
+    const veo = mkAsync({ modelId: "google/veo-3.1-generate-001", provider: "gateway" });
+    const t2vOnly = mkAsync({ modelId: "acme/t2v-only", provider: "gateway" });
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: "google/veo-3.1-generate-001",
+              name: "Veo 3.1",
+              type: "video",
+              owned_by: "google",
+              video_capabilities: {
+                supported_operations: [
+                  "text-to-video",
+                  "image-to-video",
+                  "first-last-frame",
+                  "extend-video",
+                ],
+              },
+            },
+            {
+              id: "acme/t2v-only",
+              name: "Acme T2V Only",
+              type: "video",
+              owned_by: "acme",
+              video_capabilities: {
+                supported_operations: ["text-to-video"],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    try {
+      const cfg: Types.VideoExtensionConfig = {
+        model: veo.model,
+        models: { t2v: t2vOnly.model },
+        storage,
+      };
+      extension(cfg);
+      const listed = await listCatalogModels(cfg);
+      const listedVeo = listed.models.find((m) => m.id === "google/veo-3.1-generate-001");
+      assert.ok(listedVeo?.operations?.includes("extend-video"));
+      eq(listedVeo?.operations?.includes("video-editing"), false);
+
+      const extended = await sub(
+        { prompt: "Continue shot", video: "clips/in.mp4", extend: true },
+        { sandbox: clipSb },
+      );
+      eq(extended.kind, "async");
+      eq(veo.startCalls.length, 1);
+
+      await failStep(
+        () => sub({ prompt: "Edit shot", video: "clips/in.mp4" }, { sandbox: clipSb }),
+        /does not support video editing via "video" \(only extension with "extend": true\)/,
+      );
+      eq(veo.startCalls.length, 1);
+
+      for (const extend of [undefined, true] as const) {
+        await failStep(
+          () =>
+            sub(
+              { prompt: "Blocked", model: "t2v", video: "clips/in.mp4", extend },
+              { sandbox: clipSb },
+            ),
+          /does not support video editing or extension via "video"/,
+        );
+      }
+      eq(t2vOnly.startCalls.length, 0);
+    } finally {
+      globalThis.fetch = origFetch;
+      clearModelCatalogCache();
+    }
   });
 });
 
