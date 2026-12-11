@@ -58,14 +58,25 @@ export function applyValueDelta<T>(base: T, delta: ValueDelta | undefined): T {
       const set = delta.set ?? {};
       const patch = delta.patch ?? {};
       const keys = delta.keys ?? impliedKeys(baseKeys, set);
-      return objectLike(
-        base,
-        keys.map((key) => {
-          if (Object.hasOwn(set, key)) return [key, set[key]];
-          if (Object.hasOwn(patch, key)) return [key, applyValueDelta(base[key], patch[key])];
-          return [key, base[key]];
-        }),
-      ) as T;
+      const next: Record<string, unknown> = isDictionary(base) ? Object.create(null) : {};
+      for (const key of keys) {
+        const value = Object.hasOwn(set, key)
+          ? set[key]
+          : Object.hasOwn(patch, key)
+            ? applyValueDelta(base[key], patch[key])
+            : base[key];
+        if (key === "__proto__") {
+          Object.defineProperty(next, key, {
+            configurable: true,
+            enumerable: true,
+            value,
+            writable: true,
+          });
+        } else {
+          next[key] = value;
+        }
+      }
+      return next as T;
     }
   }
 }
