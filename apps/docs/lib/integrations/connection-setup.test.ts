@@ -9,6 +9,7 @@ import {
 } from "./connection-setup";
 import { getIntegration } from "./data";
 import { integrationMarkdown } from "./discovery";
+import brightdataConnection from "../../registry/connections/brightdata";
 import attioConnection from "../../registry/connections/attio";
 import firefliesConnection from "../../registry/connections/fireflies";
 import gitlabConnection from "../../registry/connections/gitlab";
@@ -77,6 +78,24 @@ describe("Context7 connection setup", () => {
 
     expect(quickStart).toContain(source.trim());
     expect(quickStart).toContain('tools: { allow: ["resolve-library-id", "query-docs"] }');
+  });
+});
+
+describe("Bright Data connection setup", () => {
+  it("pins the MCP Connect method, matches the installed file, and limits tools to search and fetch", () => {
+    const integration = getIntegration("brightdata")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/brightdata.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/brightdata");
+    expect(markdown).toContain(
+      "vercel connect create brightdata --name brightdata --connection-method mcp",
+    );
+    expect(markdown).toContain(source.trim());
+    expect(brightdataConnection.tools).toEqual({ allow: ["search_engine", "web_fetch"] });
   });
 });
 
