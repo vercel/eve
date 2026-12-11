@@ -429,24 +429,43 @@ export function createStorageStrategy(
   });
 }
 
+/** Optional real-time pub/sub adapter for waking live streams across replicas in {@link storage}. */
 export interface SessionPubSub {
+  /** Broadcasts that new lines or state updates were committed for `sessionId`. */
   publish(sessionId: string): Promise<void> | void;
+  /** Subscribes to updates for `sessionId` and returns an unsubscribe callback. */
   subscribe(sessionId: string, onNotify: () => void): () => void;
+  /** Optional cleanup hook invoked when `runtime.close()` runs. */
   close?(): Promise<void> | void;
 }
 
+/** Options accepted by {@link storage} when adapting a custom {@link SessionStorage} backend. */
 export interface CustomStorageStrategyOptions {
+  /** Optional external blob store for spilled large values and binary attachments. */
   readonly blobs?: PlatformBlobStore;
+  /** Optional encryption wrapper applied to stored KV rows and spilled blobs. */
   readonly encryption?: EncryptionConfig;
+  /** Milliseconds reserved before `maxDurationMs` for checkpointing and lease handover. */
   readonly handoverReserveMs?: number;
+  /** Actor lease duration in milliseconds. Defaults to `30_000`. */
   readonly leaseMs?: number;
+  /** Optional soft execution budget in milliseconds before proactive handover. */
   readonly maxDurationMs?: number;
+  /** Optional UTF-8 byte threshold above which KV values automatically spill into `blobs` (or chunked KV). */
   readonly maxValueBytes?: number;
+  /** Optional hook invoked after a proactive handover checkpoint releases the session lease. */
   readonly onHandover?: (sessionId: string, wakeAt?: number) => Promise<void> | void;
+  /** Optional real-time pub/sub adapter to notify other replicas of new session lines. */
   readonly pubsub?: SessionPubSub;
+  /** Optional platform shutdown signal (for example `SIGTERM`) triggering proactive handover. */
   readonly shutdownSignal?: AbortSignal;
 }
 
+/**
+ * Custom KV+CAS session strategy wrapping any {@link SessionStorage} implementation.
+ *
+ * Validate your adapter against {@link verifySessionStorage} before production use.
+ */
 export function storage(
   adapter: SessionStorage,
   options: CustomStorageStrategyOptions = {},
@@ -485,6 +504,9 @@ export function storage(
   });
 }
 
+/**
+ * In-memory session strategy for tests, prototypes, and ephemeral agents.
+ */
 export function memory(): SessionStrategy {
   return createStorageStrategy("memory", () => createMemoryStorage());
 }
@@ -608,6 +630,10 @@ function createWebLocksOwnerLiveness(databaseName: string): OwnerLivenessHandle 
   };
 }
 
+/**
+ * Browser-local IndexedDB session strategy that persists turns, approvals, questions,
+ * and subagent state across page reloads with zero server backend.
+ */
 export function indexedDb(nameOrOptions?: string | IndexedDbStrategyOptions): SessionStrategy {
   const opts: IndexedDbStrategyOptions =
     typeof nameOrOptions === "string" ? { databaseName: nameOrOptions } : (nameOrOptions ?? {});

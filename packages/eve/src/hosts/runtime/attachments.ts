@@ -46,10 +46,15 @@ function isSafeInlineMediaType(mediaType: string): boolean {
   return mediaType.startsWith("audio/") || mediaType.startsWith("video/");
 }
 
+/** Upload size, file count, and blob spill controls for attachments on `createFetchHandler()`. */
 export interface FetchAttachmentOptions {
+  /** Maximum byte size for a single uploaded attachment. Defaults to `10_485_760` (10 MB). */
   readonly maxFileBytes?: number;
+  /** Maximum total upload request size in bytes. Defaults to `20_971_456` (20 MB). */
   readonly maxTotalBytes?: number;
+  /** Maximum number of file attachments per request. Defaults to `16`. */
   readonly maxFiles?: number;
+  /** Byte threshold above which inline JSON attachments spill to blob storage. Defaults to `65_536` (64 KB). */
   readonly spillThresholdBytes?: number;
 }
 

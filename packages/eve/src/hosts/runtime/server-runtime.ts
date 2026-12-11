@@ -181,6 +181,14 @@ function createRuntimeBridge(runtime: EveRuntime, backend: RuntimeBackend): Runt
   };
 }
 
+/**
+ * Creates an embedded eve runtime backed by the chosen persistence strategy (`memory()`,
+ * `indexedDb()`, `sqlite()`, `postgres()`, `supabase()`, `upstash()`, or `vercel()`).
+ *
+ * Automatically registers eve's server core host (OTel tracing, semantic error rules,
+ * `web_search` provider resolution, and approval responder auth) and binds the active
+ * in-process session runtime for `eve/server` helpers.
+ */
 export function createRuntime(options: RuntimeOptions): EveRuntime {
   ensureEveCoreHostRegistered();
   let backend!: RuntimeBackend;

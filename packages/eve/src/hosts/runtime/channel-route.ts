@@ -55,12 +55,18 @@ import type { FetchHandler, FetchHandlerContext } from "./fetch-handler.js";
 import { getRuntimeBackend, type RuntimeBackend } from "./internal.js";
 import type { EveRuntime } from "./types.js";
 
+/** A channel built with `defineChannel(...)` (or any built-in channel factory) or a raw {@link ChannelDefinition}. */
 export type ChannelHandlerInput = Channel<any, any, any> | ChannelDefinition<any, any, any, any>;
 
+/** Options accepted by {@link createChannelHandler}. */
 export interface ChannelHandlerOptions {
+  /** Logical channel name used to namespace continuation addresses. Defaults to `"channel"`. */
   readonly name?: string;
+  /** Optional mount prefix stripped before matching channel routes (for example `"/api/slack"`). */
   readonly basePath?: string;
+  /** Require an exact path match against the channel's declared routes instead of falling back to a single matching method route. */
   readonly strictPath?: boolean;
+  /** Optional fallback `waitUntil` scheduler used when no per-request `ctx.waitUntil` is provided. */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
@@ -429,6 +435,14 @@ async function resolveAdapterMessageFiles(
 
 const mountedChannelNamespaces = new WeakMap<EveRuntime, Map<string, ChannelHandlerInput>>();
 
+/**
+ * Creates a Web-standard Fetch handler `(request, ctx?) => Promise<Response>` that bridges any
+ * eve channel (`defineChannel(...)`, `slack(...)`, `discord(...)`, `github(...)`, `linear(...)`,
+ * etc.) onto an embedded {@link EveRuntime}.
+ *
+ * Maps channel routes, continuation addresses, session commands, adapter `deliver` hooks,
+ * live streaming/event handlers, and `waitUntil` background handoff directly onto the runtime.
+ */
 export function createChannelHandler(
   runtime: EveRuntime,
   channel: ChannelHandlerInput,
