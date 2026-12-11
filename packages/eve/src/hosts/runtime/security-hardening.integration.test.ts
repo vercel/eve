@@ -9,6 +9,7 @@ import { z } from "#compiled/zod/index.js";
 import { NOOP_ATTACHMENTS } from "#context/core-host.js";
 import { createRuntimeAttachmentStager } from "#hosts/runtime/attachments.js";
 import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
+import { createChannelHandler } from "#hosts/runtime/channel-route.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
 import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";
 import { getRuntimeBackend } from "#hosts/runtime/internal.js";
@@ -22,6 +23,7 @@ import {
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { sha256Hex, type BlobRef, type PlatformBlobStore } from "#hosts/storage/blobs.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
+import { defineChannel, POST } from "#public/channels/index.js";
 import {
   ConnectionAuthorizationRequiredError,
   defineInteractiveAuthorization,
@@ -744,5 +746,66 @@ describe("embedded runtime security and correctness hardening", () => {
       expect(result.error.message).toContain("count must be even");
     }
     await rt.close();
+  });
+
+  it("walks continuation generations across cold restarts and 3 consecutive resets in createChannelRoute", async () => {
+    const dbPath = join(mktemp("eve-sec-ch-reset-"), "channels.db");
+    const makeChannel = () =>
+      defineChannel({
+        routes: [
+          POST("/webhook", async (req, { from }) => {
+            const payload = (await req.json()) as {
+              readonly action: "reset" | "send";
+              readonly thread: string;
+              readonly text?: string;
+            };
+            if (payload.action === "reset") {
+              await from(payload.thread).end();
+              return Response.json({ reset: true });
+            }
+            const sent = await from(payload.thread).send(payload.text ?? "hi", { auth: null });
+            return Response.json({ sessionId: sent.sessionId });
+          }),
+        ],
+      });
+
+    const post = (route: ReturnType<typeof createChannelHandler>, body: unknown) =>
+      route(
+        new Request("https://eve.test/webhook", {
+          body: JSON.stringify(body),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }),
+      ).then((r) => r.json() as Promise<{ readonly sessionId?: string; readonly reset?: boolean }>);
+
+    const rt1 = createRuntime({
+      agent: defineAgent({
+        model: createScriptedModel(["r0", "r1", "r2"]).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: sqlite(dbPath),
+    });
+    const ch1 = createChannelHandler(rt1, makeChannel());
+    const s0 = (await post(ch1, { action: "send", text: "m0", thread: "t1" })).sessionId!;
+    await post(ch1, { action: "reset", thread: "t1" });
+    const s1 = (await post(ch1, { action: "send", text: "m1", thread: "t1" })).sessionId!;
+    await post(ch1, { action: "reset", thread: "t1" });
+    const s2 = (await post(ch1, { action: "send", text: "m2", thread: "t1" })).sessionId!;
+    await post(ch1, { action: "reset", thread: "t1" });
+    expect(new Set([s0, s1, s2]).size).toBe(3);
+    await rt1.close();
+
+    const rt2 = createRuntime({
+      agent: defineAgent({
+        model: createScriptedModel(["r3"]).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: sqlite(dbPath),
+    });
+    const ch2 = createChannelHandler(rt2, makeChannel());
+    const s3 = (await post(ch2, { action: "send", text: "m3", thread: "t1" })).sessionId!;
+    expect([s0, s1, s2]).not.toContain(s3);
+    expect(s3.endsWith("_3")).toBe(true);
+    await rt2.close();
   });
 });

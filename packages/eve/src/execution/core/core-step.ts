@@ -14,6 +14,7 @@ import {
   SessionIdKey,
   SessionKey,
   SteeredByKey,
+  UploadPolicyKey,
 } from "#context/keys.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 
@@ -362,6 +363,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         },
         sessionId: input.session.sessionId,
       } as never);
+      if (effectiveInput?.uploadPolicy !== undefined) {
+        ctx.set(UploadPolicyKey, effectiveInput.uploadPolicy);
+      }
       if (hasAnswers && effectiveInput?.answers !== undefined) {
         const explicitResponder = effectiveInput.auth;
         if (explicitResponder !== undefined) {

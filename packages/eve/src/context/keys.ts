@@ -23,6 +23,7 @@ import {
   STUB_CONTEXT_KEY,
 } from "#context/key-names.js";
 import type { HandleEventFn } from "#harness/types.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { Scope } from "#protocol/session-events/envelope.js";
 import type { DataEmittedData } from "#protocol/session-events/families/data.js";
 import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
@@ -197,3 +198,4 @@ export const PendingDataPublicationsKey = new ContextKey<
 >("eve.pendingDataPublications");
 
 export const ConnectionRegistryKey = new ContextKey<ConnectionRegistry>("eve.connectionRegistry");
+export const UploadPolicyKey = new ContextKey<UploadPolicy>("eve.uploadPolicy");

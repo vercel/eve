@@ -1,5 +1,7 @@
 import { composeModelResolver } from "#embed/core-agent.js";
 import { SUBAGENT_SESSION_MARKER, withSubagentTasks } from "#embed/core-subagents.js";
+import { createImportedHistoryMessages } from "#harness/messages.js";
+import { createInitialSessionRecord } from "#hosts/fenced/session-record.js";
 import { wrapWorldCipherBlobs, type WorldEncryption } from "#hosts/storage/encryption.js";
 import { worldStreamBlobs, type BlobRef, type PlatformBlobStore } from "#hosts/storage/blobs.js";
 import { acquireDefaultWorld } from "#hosts/workflow/default-world.js";
@@ -379,6 +381,24 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             streamEvents: openEventStream,
             track: inflight.track,
           }),
+        async seedHistory(sessionId, history) {
+          const imported = history.length > 0 ? createImportedHistoryMessages(history) : [];
+          const { io } = await ensureWorld();
+          const handle = (await io.open(sessionId, true))!;
+          const outcome = await io.cas(handle, (existing) =>
+            existing !== undefined
+              ? { kind: "done", result: false }
+              : {
+                  kind: "write",
+                  record: {
+                    ...createInitialSessionRecord(sessionId, init.now()),
+                    ...(imported.length > 0 && { historyTail: imported }),
+                  },
+                  result: true,
+                },
+          );
+          return outcome.result;
+        },
         async handleQueueRequest(request) {
           const { queueHandler } = await ensureWorld();
           return await queueHandler(request);

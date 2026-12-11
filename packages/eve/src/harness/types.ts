@@ -21,6 +21,7 @@ import type { HarnessModelMessage } from "#harness/messages.js";
 import type { InstrumentationStepScope, SessionInstrumentation } from "#instrumentation/runtime.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
 import type { TurnPrincipalPolicy } from "#kernel/principal.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
 
 export type SessionStateMap = Readonly<Record<string, unknown>>;
 
@@ -98,6 +99,7 @@ export interface HarnessStepInput extends Omit<StepInput, "answers"> {
   readonly deliveries?: readonly ConsumedDelivery[];
   readonly principalPolicy?: TurnPrincipalPolicy;
   readonly turnPolicy?: "steer" | "queue";
+  readonly uploadPolicy?: UploadPolicy;
 }
 
 export interface SettledTurn {

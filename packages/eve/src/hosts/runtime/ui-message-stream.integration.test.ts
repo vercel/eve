@@ -14,6 +14,7 @@ import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
+import { createUIMessageRoute as createNextUIMessageRoute } from "#framework/adapters/next/runtime.js";
 import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
 import type { FetchHandler } from "#hosts/runtime/fetch-handler.js";
@@ -562,7 +563,7 @@ describe("UI Message Stream v1 adapter (useChat)", () => {
         createUIMessageHandler(runtime, { authorize: () => ({ id: "alice" }) } as never),
       ).toThrow(/canAccessSession/);
 
-      const handler = createUIMessageHandler(runtime, {
+      const { GET, POST } = createNextUIMessageRoute(runtime, {
         authorize: (req) => {
           const auth = req.headers.get("authorization");
           return auth === "Bearer alice" ? { id: "alice" } : null;
@@ -570,7 +571,7 @@ describe("UI Message Stream v1 adapter (useChat)", () => {
         canAccessSession: (sessionId, caller) => sessionId.startsWith(`${caller.id}:`),
       });
 
-      const unauthPost = await handler(
+      const unauthPost = await POST(
         new Request("https://eve.local/api/chat", {
           body: JSON.stringify({
             id: "alice:1",
@@ -582,10 +583,10 @@ describe("UI Message Stream v1 adapter (useChat)", () => {
       );
       expect(unauthPost.status).toBe(401);
 
-      const unauthGet = await handler(new Request("https://eve.local/api/chat/alice:1/stream"));
+      const unauthGet = await GET(new Request("https://eve.local/api/chat/alice:1/stream"));
       expect(unauthGet.status).toBe(401);
 
-      const forbiddenPost = await handler(
+      const forbiddenPost = await POST(
         new Request("https://eve.local/api/chat", {
           body: JSON.stringify({
             id: "bob:1",
@@ -597,14 +598,14 @@ describe("UI Message Stream v1 adapter (useChat)", () => {
       );
       expect(forbiddenPost.status).toBe(403);
 
-      const forbiddenGet = await handler(
+      const forbiddenGet = await GET(
         new Request("https://eve.local/api/chat/bob:1/stream", {
           headers: { authorization: "Bearer alice" },
         }),
       );
       expect(forbiddenGet.status).toBe(403);
 
-      const okPost = await handler(
+      const okPost = await POST(
         new Request("https://eve.local/api/chat", {
           body: JSON.stringify({
             id: "alice:1",
@@ -622,7 +623,7 @@ describe("UI Message Stream v1 adapter (useChat)", () => {
         .join("");
       expect(text).toBe("Authorized hello.");
 
-      const okGetIdle = await handler(
+      const okGetIdle = await GET(
         new Request("https://eve.local/api/chat?id=alice:1", {
           headers: { authorization: "Bearer alice" },
         }),
