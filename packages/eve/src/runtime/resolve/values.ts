@@ -151,7 +151,10 @@ export type StaticAgentConfigFacts = Omit<
     readonly thresholdPercent?: number;
   };
   readonly dynamicModel?: ModuleSourceRef;
-  readonly experimental?: { readonly workflow?: AgentWorkflowDefinition };
+  readonly experimental?: {
+    readonly eagerToolExecution?: boolean;
+    readonly workflow?: AgentWorkflowDefinition;
+  };
   readonly limits?: { readonly sessionTimeoutMs?: number | false; readonly sessionUsage?: false };
   readonly model?: InternalAgentModelDefinition;
   readonly source: ModuleSourceRef;
@@ -1037,6 +1040,9 @@ export function resolveAgentConfig(
     facts.experimental !== undefined || compactionStrategy !== undefined
       ? {
           ...(compactionStrategy !== undefined && { compaction: compactionStrategy }),
+          ...(facts.experimental?.eagerToolExecution !== undefined && {
+            eagerToolExecution: facts.experimental.eagerToolExecution,
+          }),
           ...(facts.experimental?.workflow !== undefined && {
             workflow: { ...facts.experimental.workflow },
           }),

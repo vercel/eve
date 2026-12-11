@@ -5,7 +5,7 @@ import type { ApprovalStatus } from "#approval/definition.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
-import { executeInlineCalls } from "#execution/tool-port/call-executor.js";
+import { executeInlineCalls, executeToolCall } from "#execution/tool-port/call-executor.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 
 it.each([
@@ -359,3 +359,34 @@ it.each([
     }
   },
 );
+
+it("propagates an error thrown by beforeResult during cleared execution without double-settling", async () => {
+  const boom = new Error("beforeResult exploded");
+  const beforeResult = vi.fn(async () => {
+    throw boom;
+  });
+  const publish = vi.fn(async () => {});
+  await expect(
+    executeToolCall(
+      { callId: "call-1", input: {}, toolName: "save" },
+      {
+        abortSignal: undefined,
+        beforeResult,
+        ctx: new ContextContainer(),
+        definition: {
+          description: "Save notes",
+          execute: async () => "saved",
+          inputSchema: jsonSchema({ type: "object" }),
+          name: "save",
+        },
+        messages: [],
+        publish,
+      },
+      "evaluate",
+    ),
+  ).rejects.toBe(boom);
+  expect(beforeResult).toHaveBeenCalledTimes(2);
+  expect(beforeResult).toHaveBeenNthCalledWith(1, { failure: undefined, invoked: true });
+  expect(beforeResult).toHaveBeenNthCalledWith(2, { failure: boom, invoked: true });
+  expect(publish).toHaveBeenCalledTimes(1);
+});

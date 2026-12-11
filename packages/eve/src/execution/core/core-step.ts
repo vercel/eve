@@ -248,6 +248,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       checkpoint: runCheckpoint,
       continuations: input.continuations,
       ctx,
+      eagerToolExecution: input.agent.settings.eagerToolExecution === true,
       externalUsage: input.externalUsage,
       handleEvent: publish,
       hostPorts,

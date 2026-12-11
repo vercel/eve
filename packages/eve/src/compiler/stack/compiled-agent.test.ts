@@ -17,7 +17,10 @@ function bundle(input: {
   const agent = {
     config: {
       compaction: { thresholdPercent: 0.8 },
-      experimental: { workflow: { modelCallsPerStep: 3, retention: 0 } },
+      experimental: {
+        eagerToolExecution: true,
+        workflow: { modelCallsPerStep: 3, retention: 0 },
+      },
       limits: { sessionTimeoutMs: 60_000 },
       name: "Researcher",
     },
@@ -61,6 +64,7 @@ describe("fromCompiledBundle", () => {
   it("reads agent.ts's settings, with the root's session usage limit as the fallback", () => {
     expect(fromCompiledBundle(bundle({})).settings).toEqual({
       compaction: { model: { id: "openai/gpt-5.4-mini" }, thresholdPercent: 0.8 },
+      eagerToolExecution: true,
       limits: { sessionTimeoutMs: 60_000, sessionUsage: rootUsage },
       modelCallsPerStep: 3,
       reasoning: "low",
