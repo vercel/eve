@@ -9,6 +9,7 @@ import {
 } from "./connection-setup";
 import { getIntegration } from "./data";
 import { integrationMarkdown } from "./discovery";
+import cloudflareConnection from "../../registry/connections/cloudflare";
 import attioConnection from "../../registry/connections/attio";
 import firefliesConnection from "../../registry/connections/fireflies";
 import inkboxConnection from "../../registry/connections/inkbox";
@@ -86,6 +87,33 @@ describe("Stacktree connection setup", () => {
     expect(quickStart).toContain("authorization: `Bearer ${process.env.STACKTREE_API_KEY!}`");
     expect(quickStart).toContain('import { always } from "eve/tools/approval"');
     expect(quickStart).toContain("approval: always()");
+  });
+});
+
+describe("Cloudflare connection setup", () => {
+  it("registers the API MCP server, matches the installed file, and gates execute", () => {
+    const integration = getIntegration("cloudflare")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/cloudflare.ts", import.meta.url),
+      "utf8",
+    );
+    const policy = cloudflareConnection.approval;
+
+    expect(markdown).toContain("eve add connection/cloudflare");
+    expect(markdown).toContain("vercel connect create mcp.cloudflare.com/mcp --name cloudflare");
+    expect(markdown).toContain(source.trim());
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function") throw new Error("Cloudflare must define an approval policy.");
+    const approvalFor = (toolName: string) => policy({ toolName } as Parameters<typeof policy>[0]);
+
+    for (const toolName of ["search", "docs", "whoami", "cloudflare__search"]) {
+      expect(approvalFor(toolName)).toBe("not-applicable");
+    }
+    for (const toolName of ["execute", "submit_feedback", "cloudflare__future_tool"]) {
+      expect(approvalFor(toolName)).toBe("user-approval");
+    }
   });
 });
 

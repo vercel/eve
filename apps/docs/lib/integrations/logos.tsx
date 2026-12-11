@@ -4,6 +4,7 @@ import {
   SiBraintrust,
   SiBrex,
   SiClickhouse,
+  SiCloudflare,
   SiCloudinary,
   SiCoda,
   SiContentful,
@@ -609,6 +610,8 @@ const bitlyLogo = (props: LogoProps) => <SiBitly color="default" {...props} />;
 const brexLogo = (props: LogoProps) => <SiBrex {...props} />;
 
 const clickhouseLogo = (props: LogoProps) => <SiClickhouse color="default" {...props} />;
+
+const cloudflareLogo = (props: LogoProps) => <SiCloudflare color="default" {...props} />;
 
 const cloudinaryLogo = (props: LogoProps) => <SiCloudinary color="default" {...props} />;
 
@@ -1498,6 +1501,7 @@ export const logos = {
   brex: brexLogo,
   candid: candidLogo,
   clickhouse: clickhouseLogo,
+  cloudflare: cloudflareLogo,
   cloudinary: cloudinaryLogo,
   coda: codaLogo,
   egnyte: egnyteLogo,
