@@ -49,13 +49,18 @@ export function rankFindings(
     );
     const corrected = new Set(feedback.map(turnKey));
     const principals = new Set(feedback.map((o) => o.principal));
-    const finding = (metric: Finding["metric"], count: number, summary: string): Finding => ({
+    const finding = (
+      metric: Finding["metric"],
+      count: number,
+      summary: string,
+      principalCount = principals.size,
+    ): Finding => ({
       id: digest([target, metric]).slice(0, 24),
       target,
       metric,
       count,
       samples: calls.length,
-      principals: principals.size,
+      principals: principalCount,
       summary,
     });
     if (corrected.size >= 3 && principals.size >= 2)
@@ -66,8 +71,9 @@ export function rankFindings(
           `${corrected.size}/${turns.size} distinct turns corrected or reported failed across ${principals.size} principals`,
         ),
       );
-    const failures = calls.filter(isFailure).length;
-    const degraded = calls.filter((o) => o.degraded === true && o.outcome !== "failed").length;
+    const failed = calls.filter(isFailure);
+    const failures = failed.length;
+    const degraded = failed.filter((o) => o.outcome !== "failed").length;
     if (failures >= 2)
       findings.push(
         finding(
@@ -76,6 +82,7 @@ export function rankFindings(
           degraded
             ? `${failures}/${calls.length} observed executions failed (${failures - degraded} threw, ${degraded} returned a failure result)`
             : `${failures}/${calls.length} observed executions failed`,
+          new Set(failed.map((o) => o.principal)).size,
         ),
       );
 
@@ -185,9 +192,8 @@ function callsFor(observations: readonly Observation[], target: string): Observa
 }
 
 export function withObservedPrincipals(finding: Finding, evidence: FindingEvidence): Finding {
-  return finding.principals === 0 && evidence.principals > 0
-    ? { ...finding, principals: evidence.principals }
-    : finding;
+  const principals = finding.metric === "failure" ? evidence.failedPrincipals : evidence.principals;
+  return finding.principals === 0 && principals > 0 ? { ...finding, principals } : finding;
 }
 
 export function describeFinding(
@@ -304,6 +310,7 @@ export function describeFinding(
     sessions: new Set(calls.map((o) => o.session)).size,
     turns: turns.size,
     principals: new Set(calls.map((o) => o.principal)).size,
+    failedPrincipals: new Set(failed.map((o) => o.principal)).size,
     delegated: { calls: delegatedCalls.length, failures: delegatedCalls.filter(isFailure).length },
     outcomes,
     errors: top(errors, 10, (v) => v).map(([key, count]) => ({ key, count })),

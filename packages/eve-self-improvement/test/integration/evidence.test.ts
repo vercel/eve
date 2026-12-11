@@ -499,6 +499,7 @@ test("failure signatures carry their spread, unrecovered count and prior-window 
     failed(0, "gh run view:not_found", { session: "a", turn: "t1" }),
     failed(1, "gh run view:not_found", { session: "b", turn: "t2" }),
     observation(2, { target: "git__gh", session: "b", turn: "t2", at: 2000 }),
+    observation(4, { target: "git__gh", principal: "unaffected" }),
     failed(3, "gh api:rate_limit", { session: "c", turn: "t3" }),
   ]);
   const prior = evidence([
@@ -510,7 +511,7 @@ test("failure signatures carry their spread, unrecovered count and prior-window 
     target: "git__gh",
     metric: "failure" as const,
     count: 3,
-    samples: 4,
+    samples: 5,
     principals: 0,
     summary: "trace finding",
   };
@@ -533,6 +534,8 @@ test("failure signatures carry their spread, unrecovered count and prior-window 
       baselineFailures: 0,
     },
   ]);
-  assert.equal(withObservedPrincipals(finding, described).principals, described.principals);
+  assert.equal(described.principals, 3);
+  assert.equal(withObservedPrincipals(finding, described).principals, 2);
+  assert.equal(rankFindings(window).find((f) => f.metric === "failure")?.principals, 2);
   assert.equal(withObservedPrincipals({ ...finding, principals: 5 }, described).principals, 5);
 });

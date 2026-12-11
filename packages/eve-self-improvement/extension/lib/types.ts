@@ -168,6 +168,7 @@ export interface FindingEvidence {
   sessions: number;
   turns: number;
   principals: number;
+  failedPrincipals: number;
   delegated: { calls: number; failures: number };
   outcomes: Record<string, number>;
   errors: { key: string; count: number }[];
