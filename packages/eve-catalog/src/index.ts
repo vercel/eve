@@ -724,6 +724,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "gitlab",
+    name: "GitLab",
+    kind: "connection",
+    tagline:
+      "Work with GitLab projects, issues, merge requests, and pipelines through GitLab's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "GitLab: search and manage projects, work items, merge requests, repositories, and CI/CD pipelines.",
+      mcp: { url: "https://gitlab.com/api/v4/mcp" },
+    },
+  },
+  {
     slug: "hugging-face",
     name: "Hugging Face",
     kind: "connection",

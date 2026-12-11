@@ -11,6 +11,7 @@ import { getIntegration } from "./data";
 import { integrationMarkdown } from "./discovery";
 import attioConnection from "../../registry/connections/attio";
 import firefliesConnection from "../../registry/connections/fireflies";
+import gitlabConnection from "../../registry/connections/gitlab";
 import inkboxConnection from "../../registry/connections/inkbox";
 import incidentIoConnection from "../../registry/connections/incident-io";
 import jiraConnection from "../../registry/connections/jira";
@@ -337,6 +338,33 @@ describe("Fireflies connection setup", () => {
     ]) {
       expect(approvalFor(toolName)).toBe("user-approval");
     }
+  });
+});
+
+describe("GitLab connection setup", () => {
+  it("registers the MCP server URL, matches the installed file, and gates tools that are not read-only", () => {
+    const integration = getIntegration("gitlab")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/gitlab.ts", import.meta.url),
+      "utf8",
+    );
+    const policy = gitlabConnection.approval;
+
+    expect(markdown).toContain("eve add connection/gitlab");
+    expect(markdown).toContain("vercel connect create gitlab.com/api/v4/mcp --name gitlab");
+    expect(markdown).toContain(source.trim());
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function") throw new Error("GitLab must define an approval policy.");
+    const approvalFor = (toolAnnotations?: Record<string, unknown>) =>
+      policy({ toolName: "gitlab__tool", toolAnnotations } as Parameters<typeof policy>[0]);
+
+    expect(approvalFor({ readOnlyHint: true })).toBe("not-applicable");
+    expect(approvalFor({ readOnlyHint: true, destructiveHint: true })).toBe("user-approval");
+    expect(approvalFor({ readOnlyHint: false })).toBe("user-approval");
+    expect(approvalFor({ destructiveHint: true })).toBe("user-approval");
+    expect(approvalFor(undefined)).toBe("user-approval");
   });
 });
 

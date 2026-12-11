@@ -9,6 +9,7 @@ import {
   SiContentful,
   SiDatadog,
   SiEgnyte,
+  SiGitlab,
   SiGooglechat,
   SiResend,
   SiHuggingface,
@@ -669,6 +670,8 @@ export const sanityLogo = (props: LogoProps) => <SiSanity {...props} />;
 export const sentryLogo = (props: LogoProps) => <SiSentry {...props} />;
 
 const similarwebLogo = (props: LogoProps) => <SiSimilarweb {...props} />;
+
+const gitlabLogo = (props: LogoProps) => <SiGitlab color="default" {...props} />;
 
 const stripeLogo = (props: LogoProps) => <SiStripe color="default" {...props} />;
 const jiraLogo = (props: LogoProps) => <SiJira color="default" {...props} />;
@@ -1520,6 +1523,7 @@ export const logos = {
   exa: exaLogo,
   firecrawl: firecrawlLogo,
   fireflies: firefliesLogo,
+  gitlab: gitlabLogo,
   "hugging-face": huggingFaceLogo,
   "incident-io": incidentIoLogo,
   inkbox: inkboxLogo,
