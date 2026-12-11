@@ -7,6 +7,7 @@ import type { Experiment } from "../lib/types.js";
 
 /** Shows private findings, experiments, and verification state to a caller the host authorizes. */
 export default defineTool({
+  deferred: true,
   description:
     "Inspect the private self-improvement ledger, pending PR/head, verification and next action. Only for callers the host authorizes (by default its configured owner in a private direct conversation).",
   availableInSubagents: false,

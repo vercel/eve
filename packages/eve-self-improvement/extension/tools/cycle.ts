@@ -4,6 +4,7 @@ import { DEFAULT_WINDOW_HOURS, MAX_WINDOW_HOURS, prepare, finish } from "../lib/
 
 /** Starts or resumes the cycle for a caller the host authorizes. */
 export default defineTool({
+  deferred: true,
   description:
     "Start or resume the self-improvement cycle: analyze recent runs over a window (default 24 hours), report findings, and open a tested PR when the evidence justifies one. Runs for a caller the host authorizes, ad-hoc or from their own personal schedule (by default only its configured owner in a private conversation or personal schedule); the extension has no built-in schedule. Follow its returned coordinator delegation when work is pending, then report that coordinator's final result.",
   availableInSubagents: false,
