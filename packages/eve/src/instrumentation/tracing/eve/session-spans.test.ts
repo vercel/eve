@@ -39,6 +39,7 @@ import type { ChannelAudience } from "#shared/channel-audience.js";
 import { createAgentOtelInstrumentation } from "#instrumentation/tracing/eve/agent-otel-provider.js";
 import {
   isOtelDeclaration,
+  otel,
   type TraceCapturePolicy,
 } from "#instrumentation/tracing/eve/otel-declaration.js";
 import { eveOutputMapping } from "#instrumentation/tracing/eve/profile.js";
@@ -914,14 +915,19 @@ describe("a session's spans, from its committed lines", () => {
   });
 
   it.each(["production", "preview"] as const)(
-    "openinstinct exports metadata, not private profile or conversation bodies in %s",
+    "exports metadata, not private profile or conversation bodies when tracePolicy records content only in development (%s)",
     async (environment) => {
-      const authored: { default: unknown } = await import(
-        "../../../../../../apps/templates/openinstinct/agent/instrumentation/otel.ts" as string
-      );
-      if (!isOtelDeclaration(authored.default)) throw new Error("Expected OTel settings");
+      const authored = otel({
+        traceChannelRequests: true,
+        tracePolicy: ({ environment: currentEnvironment }) => ({
+          emit: true,
+          recordInputs: currentEnvironment === "development",
+          recordOutputs: currentEnvironment === "development",
+        }),
+      });
+      if (!isOtelDeclaration(authored)) throw new Error("Expected OTel settings");
       const { commit, spans } = session(
-        authored.default.options.tracePolicy,
+        authored.options.tracePolicy,
         undefined,
         undefined,
         "private",

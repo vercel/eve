@@ -14,7 +14,7 @@
     "dev": "next dev apps/web",
     "dev:all": "vercel dev --local",
     "dev:eve": "eve dev",
-    "typecheck": "next typegen apps/web && tsgo --noEmit -p apps/web/tsconfig.json"
+    "typecheck": "next typegen apps/web && tsgo --noEmit -p apps/web/tsconfig.json && tsgo --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@ai-sdk/openai": "4.0.118",
