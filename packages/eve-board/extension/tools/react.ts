@@ -1,5 +1,9 @@
-import extension from "../extension.ts";
-import { defineBoardReactTool } from "../lib/tools.ts";
+import { defineDynamic } from "eve/tools";
 
-/** Adds or removes a reaction on a board message. */
-export default defineBoardReactTool(() => extension.config);
+import extension from "../extension.ts";
+import { defineBoardReactTool, isBoardSession } from "../lib/tools.ts";
+
+/** Adds or removes a reaction on a board message. Eager in board sessions, deferred elsewhere. */
+export default defineDynamic((ctx) =>
+  defineBoardReactTool(() => extension.config, { deferred: !isBoardSession(ctx) }),
+);
