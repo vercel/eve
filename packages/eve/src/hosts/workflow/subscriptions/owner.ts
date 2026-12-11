@@ -7,7 +7,6 @@ import {
   startWorkflowOnCurrentDeployment,
 } from "#hosts/workflow/runtime/workflow-runtime.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { compiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { indexedActiveKeys } from "#hosts/workflow/subscriptions/key-index.js";
 import { findOwnerHook, resumeKey, resumeOwner } from "#hosts/workflow/subscriptions/hooks.js";
@@ -33,6 +32,7 @@ export async function bindingContext(
   bundle: CompiledBundle,
 ): Promise<Record<string, unknown>> {
   const ctx = new ContextContainer({ localDevRequest: undefined });
+  const { compiledSessionAgent } = await import("#runtime/sessions/compiled-session-agent.js");
   ctx.set(SessionAgentKey, await compiledSessionAgent(bundle));
   ctx.set(AuthKey, binding.auth);
   if (binding.traceSeed !== undefined) ctx.set(SessionTraceSeedKey, binding.traceSeed);

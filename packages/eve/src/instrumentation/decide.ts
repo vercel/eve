@@ -14,7 +14,7 @@ import { SessionIdKey, SessionKey } from "#context/keys.js";
 import {
   aiSdkCapture,
   getRegisteredTelemetryIntegrations,
-} from "#instrumentation/ai-sdk-telemetry.js";
+} from "#instrumentation/ai-sdk-telemetry-registry.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import { resolveInstrumentationTraceDecision } from "#instrumentation/content-policy.js";

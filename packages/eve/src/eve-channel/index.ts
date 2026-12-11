@@ -92,6 +92,7 @@ import type { ParsedCreateBody } from "#eve-channel/create-request.js";
 import {
   findRemoteAgentBinding,
   healthResponse,
+  markBuiltInHealthHandler,
   type RemoteAgentBinding,
   resolveOnMessage,
   sessionCommandErrorResponse,
@@ -224,8 +225,14 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       return typeof audience === "function" ? audience(classifierInput) : audience;
     },
     routes: [
-      GET(EVE_HEALTH_ROUTE_PATH, async () => healthResponse()),
-      HEAD(EVE_HEALTH_ROUTE_PATH, async () => healthResponse()),
+      GET(
+        EVE_HEALTH_ROUTE_PATH,
+        markBuiltInHealthHandler(async () => healthResponse()),
+      ),
+      HEAD(
+        EVE_HEALTH_ROUTE_PATH,
+        markBuiltInHealthHandler(async () => healthResponse()),
+      ),
 
       GET(EVE_INFO_ROUTE_PATH, async (req, args) => {
         const authResult = await routeAuth(req, input.auth);

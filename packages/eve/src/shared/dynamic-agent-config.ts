@@ -27,3 +27,12 @@ export interface DynamicRemoteAgentConfig {
   readonly url: string;
   readonly credentials?: true;
 }
+
+export function assertDynamicSubagentConfigSelected(
+  configResolver: boolean | undefined,
+  config: unknown,
+): void {
+  if (configResolver === true && config === undefined) {
+    throw new Error("Dynamic subagent execution requires a selected concrete agent config.");
+  }
+}

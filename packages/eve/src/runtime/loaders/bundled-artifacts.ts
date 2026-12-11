@@ -5,6 +5,7 @@ import type { BundledAgentEntry, HostBuildMetadata } from "#shared/host-metadata
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import {
   createRuntimeSession,
   getActiveRuntimeSession,
@@ -52,6 +53,7 @@ export interface BundledCompiledArtifacts {
   readonly graph?: ResolvedAgentGraphBundle;
   readonly hostMetadata?: HostBuildMetadata;
   readonly loadAgentEntry?: () => Promise<BundledAgentEntry>;
+  readonly loadRootChannels?: () => Promise<readonly ResolvedChannelDefinition[]>;
   readonly metadata?: CompileMetadata;
   readonly modelMetadata?: ModelMetadata;
   readonly sandboxPreparedArtifacts?: SandboxPreparedArtifactsManifest;
@@ -67,6 +69,7 @@ export function installBundledCompiledArtifacts(input: BundledCompiledArtifacts)
     graph: input.graph,
     hostMetadata: input.hostMetadata,
     loadAgentEntry: input.loadAgentEntry,
+    loadRootChannels: input.loadRootChannels,
     metadata: input.metadata,
     modelMetadata: input.modelMetadata,
     sandboxPreparedArtifacts: input.sandboxPreparedArtifacts,

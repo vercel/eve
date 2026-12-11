@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 
 import type { Plugin } from "rolldown";
 
-import { createAgentEntrySource } from "#compiler/agent-entry.js";
+import { createAgentEntrySource, createChannelsEntrySource } from "#compiler/agent-entry.js";
 import { extensionOverridePaths, type HostBuildMetadata } from "#shared/host-metadata.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import {
@@ -377,6 +377,128 @@ export async function bundleAuthoredAgentEntryForGeneration(input: {
     return {
       authoredWorkflowModules: workflowSources.modules(),
       code: chunk.code,
+    };
+  } catch (error) {
+    throw createAuthoredModuleBundleError(input.agentEntryPath, error);
+  }
+}
+
+export interface AuthoredRuntimeEntryChunks {
+  readonly agentEntryFileName: string;
+  readonly authoredWorkflowModules: AuthoredWorkflowModules;
+  readonly channelsEntryFileName: string;
+  readonly chunks: Readonly<Record<string, string>>;
+}
+
+export async function bundleAuthoredRuntimeEntriesForGeneration(input: {
+  readonly agentEntryPath: string;
+  readonly appRoot: string;
+  readonly graph: ResolvedAgentGraphBundle;
+  readonly hostBundle?: GenerationHostBundle;
+  readonly hostMetadata: HostBuildMetadata;
+  readonly resolveExternalPaths?: boolean;
+}): Promise<AuthoredRuntimeEntryChunks> {
+  const packageRoot = resolveAuthoredPackageRoot(input.hostMetadata.agentRoot);
+  const programmaticLoaderImportSpecifier = resolvePackageSourceFilePath(
+    "src/public/internal/programmatic-source-loader.ts",
+  );
+  const channelsLoaderImportSpecifier = resolvePackageSourceFilePath(
+    "src/internal/nitro/host/bundled-channels-loader.ts",
+  );
+  const programmaticSourceRegistryImportSpecifier = resolvePackageSourceFilePath(
+    "src/framework/sources/registry.ts",
+  );
+  const externalDependencies = normalizeExternalDependencies(
+    input.hostMetadata.externalDependencies,
+  );
+  const channelsEntryPath = join(
+    resolve(input.agentEntryPath, ".."),
+    "compiled-artifacts-channels-entry.mjs",
+  );
+  const agentEntrySource = createAgentEntrySource({
+    agentEntryPath: input.agentEntryPath,
+    data: "factory",
+    graph: input.graph,
+    hostMetadata: input.hostMetadata,
+    programmaticLoaderImportSpecifier,
+  });
+  const channelsEntrySource = createChannelsEntrySource({
+    agentEntryPath: channelsEntryPath,
+    channelsLoaderImportSpecifier,
+    hostMetadata: input.hostMetadata,
+    programmaticSourceRegistryImportSpecifier,
+  });
+  const extensionMounts = input.hostMetadata.extensionMounts;
+  const extensionScopePlugin = createExtensionScopePlugin(
+    extensionMounts.map((mount) => ({
+      mountId: mount.mountId,
+      sourceRoot: mount.sourceRoot,
+    })),
+  );
+  const workflowSources = new AuthoredWorkflowSourceRecorder();
+  const virtualEntries = new Map<string, string>([
+    [input.agentEntryPath, agentEntrySource],
+    [channelsEntryPath, channelsEntrySource],
+  ]);
+
+  try {
+    const output = await buildWithRolldown({
+      ...createAuthoredModuleBuildOptions({
+        packageBoundaryPlugin: createGenerationPackageBoundaryPlugin({
+          externalDependencies,
+          packageRoot,
+          extensionSpecifiers: new Set(extensionMounts.map((mount) => mount.specifier)),
+          resolveExternalPaths: input.resolveExternalPaths,
+          hostBundle: input.hostBundle,
+        }),
+        packageRoot,
+        plugins: [
+          {
+            name: "eve-generation-runtime-entries",
+            resolveId(id: string) {
+              return virtualEntries.has(id) ? id : undefined;
+            },
+            load(id: string) {
+              const source = virtualEntries.get(id);
+              return source === undefined ? undefined : { code: source, moduleType: "js" as const };
+            },
+          },
+          createExternalRuntimeImportPlugin(programmaticLoaderImportSpecifier),
+          createExternalRuntimeImportPlugin(channelsLoaderImportSpecifier),
+          createExternalRuntimeImportPlugin(programmaticSourceRegistryImportSpecifier),
+          createAuthoredWorkflowDirectivePlugin({
+            appRoot: input.appRoot,
+            extensionMounts,
+            recorder: workflowSources,
+          }),
+          createExtensionMountPlugin(extensionMounts, extensionOverridePaths(input.hostMetadata)),
+          extensionScopePlugin,
+        ],
+      }),
+      input: {
+        "compiled-artifacts-agent-entry": input.agentEntryPath,
+        "compiled-artifacts-channels-entry": channelsEntryPath,
+      },
+      output: {
+        chunkFileNames: "compiled-artifacts-shared-[hash].mjs",
+        comments: false,
+        entryFileNames: "[name].mjs",
+        format: "esm",
+        sourcemap: false,
+      },
+      write: false,
+    });
+    const chunks: Record<string, string> = {};
+    for (const item of output.output) {
+      if (item.type === "chunk") {
+        chunks[item.fileName] = item.code;
+      }
+    }
+    return {
+      agentEntryFileName: "compiled-artifacts-agent-entry.mjs",
+      authoredWorkflowModules: workflowSources.modules(),
+      channelsEntryFileName: "compiled-artifacts-channels-entry.mjs",
+      chunks,
     };
   } catch (error) {
     throw createAuthoredModuleBundleError(input.agentEntryPath, error);

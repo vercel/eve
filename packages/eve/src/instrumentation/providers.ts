@@ -1,5 +1,4 @@
 import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
-import { agentRuns, localTraces } from "#instrumentation/otel.js";
 import { installInstrumentationRuntime } from "#instrumentation/tracing/eve/install-instrumentation-runtime.js";
 import {
   collectOtelPipeline,
@@ -8,10 +7,9 @@ import {
 } from "#instrumentation/tracing/eve/otel-declaration.js";
 import {
   getInstrumentationProviders,
-  providerRegistry,
   registerInstrumentationProvider,
   resolveInstrumentationFrameworkVersion,
-  shouldSeedLocalTraces,
+  seedInstrumentationProviders,
   shutdownInstrumentationProviders,
   toInstrumentationProviderDefinition,
   type RegisteredInstrumentationProvider,
@@ -20,19 +18,10 @@ import {
 export {
   getInstrumentationProviders,
   registerInstrumentationProvider,
+  seedInstrumentationProviders,
   shutdownInstrumentationProviders,
   type RegisteredInstrumentationProvider,
 };
-
-export function seedInstrumentationProviders(): void {
-  const registry = providerRegistry();
-  if (process.env.VERCEL_ENV === "preview" || process.env.VERCEL_ENV === "production") {
-    registry.set("agent-runs", agentRuns());
-  }
-  if (shouldSeedLocalTraces()) {
-    registry.set("local", localTraces());
-  }
-}
 
 /** @internal */
 export function finalizeInstrumentationProviders(input: {

@@ -280,7 +280,7 @@ describe("createHostSpec", () => {
     expect(spec(await compileAgent({ websocket: true }), VERCEL).websocket).toBe(true);
   });
 
-  it("enables lazy workflow world loading only for Vercel builds using the default world", async () => {
+  it("enables lazy workflow world installation only for Vercel builds", async () => {
     const manifest = await compileAgent();
     expect(spec(manifest, VERCEL).runtime.lazyWorkflowWorld).toBe(true);
     expect(spec(manifest, PRODUCTION).runtime.lazyWorkflowWorld).toBe(false);

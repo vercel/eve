@@ -3,6 +3,7 @@ import {
   createInstrumentationHooks,
   type InstrumentationProviderDefinition,
 } from "#instrumentation/lifecycle.js";
+import { agentRuns, localTraces } from "#instrumentation/otel.js";
 import {
   isInstrumentationDisabled,
   isInstrumentationProvider,
@@ -58,17 +59,12 @@ export function toInstrumentationProviderDefinition(
   };
 }
 
-export async function seedInstrumentationProvidersAsync(): Promise<void> {
+export function seedInstrumentationProviders(): void {
   const registry = providerRegistry();
-  const needsAgentRuns =
-    process.env.VERCEL_ENV === "preview" || process.env.VERCEL_ENV === "production";
-  const needsLocal = shouldSeedLocalTraces();
-  if (!needsAgentRuns && !needsLocal) return;
-  const { agentRuns, localTraces } = await import("#instrumentation/otel.js");
-  if (needsAgentRuns) {
+  if (process.env.VERCEL_ENV === "preview" || process.env.VERCEL_ENV === "production") {
     registry.set("agent-runs", agentRuns());
   }
-  if (needsLocal) {
+  if (shouldSeedLocalTraces()) {
     registry.set("local", localTraces());
   }
 }

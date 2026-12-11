@@ -154,6 +154,8 @@ describe("instrumentation before the Nitro entry", () => {
         }),
         "agent/agent.mjs":
           'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4-mini", build: { externalDependencies: ["fixture-driver"] } });',
+        "agent/channels/eve.mjs":
+          'import { eveChannel } from "eve/channels/eve";\nexport default eveChannel({ auth: () => ({ allowAgentInfo: true, principalId: "test" }) });',
         "agent/instructions.md": "Help Alice check her database.",
         "agent/tools/check.mjs": [
           'import { defineTool } from "eve/tools";',
@@ -198,9 +200,12 @@ describe("instrumentation before the Nitro entry", () => {
           "-e",
           `globalThis.startup = [];
          const { default: server } = await import(${JSON.stringify(entry)});
-         const response = await server.fetch(new Request('http://localhost/eve/v1/health'), { waitUntil() {} });
-         if (response.status !== 200) throw new Error(await response.text());
-         console.log(JSON.stringify({ status: response.status, startup: globalThis.startup }));
+         const healthResponse = await server.fetch(new Request('http://localhost/eve/v1/health'), { waitUntil() {} });
+         if (healthResponse.status !== 200) throw new Error(await healthResponse.text());
+         const afterHealth = [...globalThis.startup];
+         const infoResponse = await server.fetch(new Request('http://localhost/eve/v1/info'), { waitUntil() {} });
+         if (infoResponse.status !== 200) throw new Error(await infoResponse.text());
+         console.log(JSON.stringify({ status: infoResponse.status, afterHealth, startup: globalThis.startup }));
          process.exit(0);`,
         ],
         {
@@ -211,6 +216,7 @@ describe("instrumentation before the Nitro entry", () => {
       );
       expect(JSON.parse(stdout.trim())).toEqual({
         status: 200,
+        afterHealth: ["setup", "instrumentation"],
         startup: ["setup", "instrumentation", "driver:true"],
       });
     }

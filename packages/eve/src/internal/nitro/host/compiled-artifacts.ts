@@ -47,7 +47,6 @@ export async function writeCompiledArtifactsFiles(input: {
   outDir: string;
 }): Promise<GeneratedCompiledArtifactsFiles> {
   const bootstrapPath = join(input.outDir, "compiled-artifacts-bootstrap.mjs");
-  const agentEntryPath = join(input.outDir, "compiled-artifacts-agent-entry.mjs");
   const instrumentationPluginPath = join(input.outDir, "compiled-artifacts-instrumentation.mjs");
   const workflowWorldPluginPath = join(input.outDir, "compiled-artifacts-workflow-world.mjs");
   const dataPath = await writeCompiledArtifactsData(input);
@@ -58,11 +57,18 @@ export async function writeCompiledArtifactsFiles(input: {
     hostMetadata: input.compileResult.hostMetadata,
   });
 
-  await writeFile(agentEntryPath, prepared.agentEntryCode);
+  await Promise.all(
+    Object.entries(prepared.entryChunks).map(([fileName, code]) =>
+      writeFile(join(input.outDir, fileName), code),
+    ),
+  );
+  const agentEntryPath = join(input.outDir, prepared.agentEntryFileName);
+  const channelsEntryPath = join(input.outDir, prepared.channelsEntryFileName);
   await writeFile(
     bootstrapPath,
     createCompiledArtifactsBootstrapSource({
       agentEntryImportPath: agentEntryPath,
+      channelsEntryImportPath: channelsEntryPath,
       dataPath,
       installModulePath: resolvePackageSourceFilePath("src/runtime/loaders/bundled-artifacts.ts"),
     }),
@@ -156,6 +162,7 @@ function generatedInstrumentationLayout(
 
 function createCompiledArtifactsBootstrapSource(input: {
   agentEntryImportPath: string;
+  channelsEntryImportPath: string;
   dataPath: string;
   installModulePath: string;
 }): string {
@@ -168,8 +175,10 @@ function createCompiledArtifactsBootstrapSource(input: {
     "const { agentEntryData, ...artifacts } = JSON.parse(data);",
     "let agentEntryPromise;",
     `const loadAgentEntry = () => (agentEntryPromise ??= import(${stringifyEsmImportSpecifier(input.agentEntryImportPath)}).then((module) => module.createAgentEntry(agentEntryData)));`,
+    "let rootChannelsPromise;",
+    `const loadRootChannels = () => (rootChannelsPromise ??= import(${stringifyEsmImportSpecifier(input.channelsEntryImportPath)}).then((module) => module.createRootChannels(agentEntryData)));`,
     "installEveWorkflowQueueNamespace(agentEntryData.hostMetadata.agentName);",
-    "installBundledCompiledArtifacts({ ...artifacts, hostMetadata: agentEntryData.hostMetadata, loadAgentEntry });",
+    "installBundledCompiledArtifacts({ ...artifacts, hostMetadata: agentEntryData.hostMetadata, loadAgentEntry, loadRootChannels });",
     "",
   ].join("\n");
 }
@@ -283,9 +292,9 @@ function createInstrumentationPluginSource(input: {
       ([slot, modulePath], index) =>
         `import * as provider${index} from ${stringifyEsmImportSpecifier(modulePath)}; // ${slot}`,
     ),
-    `import { finalizeInstrumentationProvidersAsync, registerInstrumentationProvider, seedInstrumentationProvidersAsync, shutdownInstrumentationProviders } from ${stringifyEsmImportSpecifier(registerProviderPath)};`,
+    `import { finalizeInstrumentationProvidersAsync, registerInstrumentationProvider, seedInstrumentationProviders, shutdownInstrumentationProviders } from ${stringifyEsmImportSpecifier(registerProviderPath)};`,
     "",
-    "await seedInstrumentationProvidersAsync();",
+    "seedInstrumentationProviders();",
     "",
     ...slots.flatMap(([slot], index) => [
       "await registerInstrumentationProvider({",
