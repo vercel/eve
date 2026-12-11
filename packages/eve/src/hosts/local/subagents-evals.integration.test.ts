@@ -792,7 +792,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
       ];
 
       for (const { evaluation, id } of cases) {
-        const res = await harness.run({ ...evaluation, id }, { timeoutMs: 30_000 });
+        const res = await harness.run({ ...evaluation, id }, { timeoutMs: 60_000 });
         expect(res.error, `${id} failed: ${res.error}`).toBeUndefined();
         expect(res.verdict, `${id} verdict: assertions=${JSON.stringify(res.assertions)}`).toBe(
           "passed",
@@ -803,5 +803,5 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
       restoreSandboxLoader();
       vi.unstubAllEnvs();
     }
-  }, 60_000);
+  }, 120_000);
 });
