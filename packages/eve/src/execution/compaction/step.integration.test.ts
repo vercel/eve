@@ -835,6 +835,35 @@ describe("compaction summary call", () => {
     });
   });
 
+  it("records the model the AI Gateway served on the summary run", async () => {
+    const events: SessionEvent[] = [];
+    const model = new MockLanguageModelV4({
+      doStream: async () =>
+        streamOf([
+          { type: "stream-start", warnings: [] },
+          { id: "summary", type: "text-start" },
+          { delta: "Alice asked for the quarterly report.", id: "summary", type: "text-delta" },
+          { id: "summary", type: "text-end" },
+          {
+            finishReason: { raw: undefined, unified: "stop" },
+            providerMetadata: { gateway: { routing: { canonicalSlug: "openai/gpt-6.2-sol" } } },
+            type: "finish",
+            usage: {
+              inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 120, total: 120 },
+              outputTokens: { reasoning: 0, text: 8, total: 8 },
+            },
+          },
+        ]),
+    });
+
+    await compactWith(model, async (facts) => void events.push(...facts));
+
+    expect(events.find((event) => event.type === "model.settled")?.data).toMatchObject({
+      outcome: "completed",
+      responseModelId: "openai/gpt-6.2-sol",
+    });
+  });
+
   it("keeps the history but counts the call when the model returns a blank summary", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const model = new MockLanguageModelV4({

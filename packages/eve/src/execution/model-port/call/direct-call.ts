@@ -32,6 +32,7 @@ import {
   extractGatewayCostUsd,
   extractTokenUsageDelta,
   gatewayModelId,
+  readResponseModelId,
   type TokenUsageDelta,
 } from "./usage.js";
 
@@ -57,6 +58,7 @@ export interface DirectModelResult {
   readonly messages: ModelMessage[];
   readonly text: string;
   readonly usage: TokenUsageDelta | undefined;
+  readonly responseModelId?: string;
 }
 
 export async function createDirectModelCaller(
@@ -200,6 +202,7 @@ export async function createDirectModelCaller(
           return {
             finishReason,
             messages: response.messages,
+            responseModelId: readResponseModelId({ providerMetadata, response }),
             text,
             usage: extractTokenUsageDelta({
               costUsd: extractGatewayCostUsd(providerMetadata),
