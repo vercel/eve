@@ -1,5 +1,45 @@
 # eve
 
+## 1.12.0
+
+Released 2026-12-12 · [Compare with 1.11.0](https://github.com/vercel/eve/compare/eve%401.11.0...eve%401.12.0)
+
+### Features
+
+- Add `experimental.eagerToolExecution` on `defineAgent()` to opt into starting auto-approved inline tool calls eagerly as each `tool-call` arrives in the model stream instead of waiting for stream completion.
+  Off by default. When enabled, tools that require human approval, are denied by policy, declare `endsTurn`, or run as workflow tools continue waiting for stream completion, while inline tools that can promote to background tasks (such as `bash`) also run eagerly and hand off after stream completion. Because execution begins before the provider's finish reason arrives, auto-approved inline tools emitted before a response ends early (`length`, `content-filter`, or a mid-stream failure) may already have run; on a mid-stream failure after eager work started, eve settles in-flight calls (cancelling any promoted tasks) and appends an interrupted-attempt note listing the executed calls and their status (without raw tool outputs) to session history so retries do not repeat completed side effects. ([#7056](https://github.com/vercel/eve/pull/7056))
+- Add the `eve/bundle` entry point, whose `compilePortableBundle({ startPath, outDir })` compiles an app into a bundle with no host-local paths that runs from any directory.
+  A portable bundle loads under any eve release with the same `BUNDLE_FORMAT_VERSION` and fails with `IncompatibleBundleFormatError` otherwise. It imports the compiled `zod` copy through the new `eve/internal/compiled/*` export, and rejects extensions that import other eve-internal `#` modules, such as `eve/extensions/self-modification/local`, with an explicit error. Paths outside the app root, such as an extension installed in a hoisted `node_modules`, are written as `eve-package:` paths relative to their package, never as host paths.
+  Every compiled `agent-entry.mjs` now exports `bundleFormatVersion`, `agentEntryData` (paths relative to the app) and `createAgentEntry(data)` instead of a default `agentEntry`, and every `compile-metadata.json` records `bundleFormatVersion`. ([#7570](https://github.com/vercel/eve/pull/7570))
+- Add `eve add connection/attio` to connect Attio's hosted MCP server with Vercel Connect user OAuth, requiring approval for CRM writes. ([#7669](https://github.com/vercel/eve/pull/7669))
+- Add `eve add connection/brightdata` to connect Bright Data's hosted MCP server with Vercel Connect user OAuth, scoped to `search_engine` and `web_fetch`. ([#7711](https://github.com/vercel/eve/pull/7711))
+- Add `eve add connection/cloudflare` to connect Cloudflare's API MCP server with Vercel Connect user OAuth, requiring approval for every `execute` call. ([#7713](https://github.com/vercel/eve/pull/7713))
+- Allow concurrent same-session `eve/extensions/git` (`git__gh`) GitHub API commands with matching credential scope to share one sandbox credential lease and run in parallel instead of serializing behind one another. ([#7307](https://github.com/vercel/eve/pull/7307))
+- Add `eve add connection/fireflies` to connect Fireflies' hosted MCP server with Vercel Connect user OAuth, requiring approval for meeting changes, uploads, and Fred sessions. ([#7672](https://github.com/vercel/eve/pull/7672))
+- Add `eve add connection/gitlab` to connect GitLab's MCP server with Vercel Connect user OAuth, requiring approval for every tool that GitLab does not mark read-only. ([#7714](https://github.com/vercel/eve/pull/7714))
+- Add `eve add connection/incident-io` to connect incident.io's remote MCP server with Vercel Connect user OAuth, requiring approval for incident, on-call, status page, and workflow changes. ([#7715](https://github.com/vercel/eve/pull/7715))
+- Add `eve add connection/jira` to connect Jira and Confluence through Atlassian's remote MCP server with Vercel Connect user OAuth, requiring approval for writes and Rovo-credit tools. ([#7668](https://github.com/vercel/eve/pull/7668))
+- Overlap instrumentation flushing with post-step teardown and run provider and OpenTelemetry flushes concurrently, flushing once per durable turn step instead of blocking after every model call. ([#7312](https://github.com/vercel/eve/pull/7312))
+- Reduce per-turn runtime overhead by advancing session delivery stream cursors, caching lowered tool model schemas and envelope measurements, using Node native UTF-8/base64/SHA-256 fast paths when available, and avoiding redundant projection, dynamic-slot, and Immer proxy work across turns and tool steps. ([#7634](https://github.com/vercel/eve/pull/7634))
+- Add `eve add connection/resend` to connect Resend's hosted MCP server with Vercel Connect user OAuth, requiring approval for sends and account changes. ([#7671](https://github.com/vercel/eve/pull/7671))
+- Update the bundled Workflow runtime and worlds to Workflow 5.10.1 and enable speculative decisions by default.
+  Updates `@workflow/core` to 5.10.1, `@workflow/errors` to 5.2.5, `@workflow/world` to 5.4.5, `@workflow/world-local` to 5.6.6, and `@workflow/world-vercel` to 5.10.1. Workflow runs started through `eve` now default to `allowSpeculativeDecisions: true` so sequential steps run ahead across open hooks instead of waiting for every intermediate event write; set `WORKFLOW_ALLOW_SPECULATIVE_DECISIONS=0` (or `"false"`) to disable speculative decisions.
+  **Upgrade notes for self-hosted Postgres:** Upgrade `@workflow/world-postgres` to 5.6.3 and run `bootstrap` before deploying so migrations `0035` and `0036` apply and speculative decisions take effect on Postgres. For rolling deployments sharing a Postgres queue with older `eve` processes, deploy with `WORKFLOW_ALLOW_SPECULATIVE_DECISIONS=0` until every worker is running the new version. ([#7643](https://github.com/vercel/eve/pull/7643))
+
+### Bug Fixes
+
+- `read_file` and `edit_file` now stop reading files larger than 20 MiB and return an error that points to working on the file in the sandbox, instead of loading the whole file into memory.
+  Attachment re-reads stop at the recorded size, the host sandbox streams file reads, and cancelling a Docker sandbox read stops `cat` inside the container. ([#7629](https://github.com/vercel/eve/pull/7629))
+- Fix locked `ReadableStream` cancel errors and abort teardown races in `eve/client` message sends and event streams. ([#7679](https://github.com/vercel/eve/pull/7679))
+- Use POSIX `set -C` (`O_CREAT|O_EXCL`) instead of `mkdir` for `eve/extensions/git`'s sandbox credential lease lock so concurrent subagents sharing an Ubuntu 26.04 (`uutils/coreutils`) sandbox cannot both acquire the lock and clobber each other's GitHub network policy. ([#7746](https://github.com/vercel/eve/pull/7746))
+- Stop compacting before every model call when a large system prompt and tool set leave little room for tool results.
+  Automatic text compaction now clips the summary so the next tool step of the same size fits below the threshold, and it does not summarize a checkpoint again when that cannot shrink the history. When a single tool step is bigger than the room left for history, eve compacts as before instead of failing the turn.
+  Thanks @justcarlson for reporting this in #6810. ([#6878](https://github.com/vercel/eve/pull/6878))
+- The parent model now sees a task paused on a person's approval, question, sign-in or session-limit prompt as `waiting_on_person` in the `[Tasks]` note and in `eve__task_wait` results, and an interrupted wait no longer tells it to keep such a task. ([#7476](https://github.com/vercel/eve/pull/7476))
+- Harden `eve` channels, CLI/setup/TUI, eval runners, OpenTelemetry tracing, framework adapters, and runtime channel resolution with bounded webhook/media reads, Slack retry and timeout fixes, atomic `.env` updates, unified non-interactive contracts, isolated eval reporters and deduplicated usage aggregation, browser-safe SvelteKit handles, and cloned resolved channels. ([#7696](https://github.com/vercel/eve/pull/7696))
+- Harden sandbox network policy leases, pre-read size limits, and command timeouts in `@eve/self-improvement` and `@eve/agent-browser`, pin `@eve/video` manifest protocols and catalog-driven capabilities, replace unsafe casts and regex claim settlement in `@eve/board`, and embed built-in computer-use and git scripts as raw asset imports. ([#7695](https://github.com/vercel/eve/pull/7695))
+- Forward `"background"` priority from `WorldActor` wake paths into `runCoreStep()` so foreground sends preempt queued background wakes without native async context. ([#7700](https://github.com/vercel/eve/pull/7700))
+
 ## 1.11.0
 
 Released 2026-12-10 · [Compare with 1.10.0](https://github.com/vercel/eve/compare/eve%401.10.0...eve%401.11.0)
