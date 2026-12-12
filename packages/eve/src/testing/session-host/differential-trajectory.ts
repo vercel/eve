@@ -1,8 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { LanguageModelV3CallOptions, LanguageModelV4CallOptions } from "@ai-sdk/provider";
-import { simulateReadableStream } from "ai";
+import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { z } from "#compiled/zod/index.js";
 
@@ -26,7 +25,12 @@ import {
 } from "#protocol/session-projection/public-view.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import type { SessionUsageLimit } from "#shared/agent-definition.js";
-import { createScriptedModel, type ScriptedUsage } from "#testing/scripted-model.js";
+import {
+  createScriptedModel,
+  textStreamResult,
+  toolCallStreamResult,
+  type ScriptedUsage,
+} from "#testing/scripted-model.js";
 import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
@@ -65,69 +69,6 @@ export const BUDGET_SCRIPTED_USAGE: Required<ScriptedUsage> = {
 
 export const DIFF_SESSION_USAGE_LIMIT: SessionUsageLimit = ({ window }) =>
   window.inputTokens + window.outputTokens >= 500;
-
-type V4StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
-type V4StreamPart = V4StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
-
-function toV4Usage(usage: Required<ScriptedUsage>) {
-  return {
-    inputTokens: {
-      cacheRead: 0,
-      cacheWrite: 0,
-      noCache: usage.inputTokens,
-      total: usage.inputTokens,
-    },
-    outputTokens: {
-      reasoning: 0,
-      text: usage.outputTokens,
-      total: usage.outputTokens,
-    },
-  };
-}
-
-export function v4TextStreamResult(
-  text: string,
-  usage: Required<ScriptedUsage> = DEFAULT_SCRIPTED_USAGE,
-): V4StreamResult {
-  return {
-    stream: simulateReadableStream({
-      chunks: [
-        { type: "stream-start", warnings: [] },
-        { id: "answer", type: "text-start" },
-        { delta: text, id: "answer", type: "text-delta" },
-        { id: "answer", type: "text-end" },
-        {
-          finishReason: { raw: undefined, unified: "stop" },
-          type: "finish",
-          usage: toV4Usage(usage),
-        },
-      ] satisfies V4StreamPart[],
-    }),
-  };
-}
-
-export function v4ToolCallStreamResult(
-  call: {
-    readonly input: string;
-    readonly toolCallId: string;
-    readonly toolName: string;
-  },
-  usage: Required<ScriptedUsage> = DEFAULT_SCRIPTED_USAGE,
-): V4StreamResult {
-  return {
-    stream: simulateReadableStream({
-      chunks: [
-        { type: "stream-start", warnings: [] },
-        { ...call, type: "tool-call" as const },
-        {
-          finishReason: { raw: undefined, unified: "tool-calls" },
-          type: "finish",
-          usage: toV4Usage(usage),
-        },
-      ] satisfies V4StreamPart[],
-    }),
-  };
-}
 
 interface Rng {
   next(): number;
@@ -370,7 +311,7 @@ export async function runOnFencedHost(
   options: { readonly storage?: "memory" | "sqlite" } = {},
 ): Promise<TrajectorySummary> {
   const toolRuns = { deploy: 0, ping: 0 };
-  const { model } = createScriptedModel((opts: LanguageModelV3CallOptions) => {
+  const { model } = createScriptedModel((opts: LanguageModelV4CallOptions) => {
     const action = decideScriptedAction(opts.prompt);
     return action.kind === "text"
       ? { text: action.text, usage: action.usage }
@@ -462,8 +403,8 @@ export async function runOnLocalHost(
       doStream: async (callOptions: LanguageModelV4CallOptions) => {
         const action = decideScriptedAction(callOptions.prompt);
         return action.kind === "text"
-          ? v4TextStreamResult(action.text, action.usage)
-          : v4ToolCallStreamResult(
+          ? textStreamResult(action.text, action.usage)
+          : toolCallStreamResult(
               {
                 input: JSON.stringify(action.input),
                 toolCallId: action.id,

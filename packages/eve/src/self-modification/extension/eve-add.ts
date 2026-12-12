@@ -22,12 +22,15 @@ export type EveAddOutcome =
 export interface HeadlessEvent {
   readonly version?: number;
   readonly type: string;
+  readonly status?: string;
   readonly item?: string;
   readonly completedItems?: readonly string[];
   readonly deploymentRequired?: boolean;
   readonly installed?: boolean;
   readonly message?: string;
   readonly question?: unknown;
+  readonly prerequisite?: unknown;
+  readonly issue?: unknown;
   readonly url?: string;
   readonly userCode?: string;
   readonly failureCode?: string;
@@ -100,7 +103,7 @@ export async function resolveEveExecutable(appRoot: string): Promise<string> {
 
 export function readTerminalHeadlessEvent(output: string): HeadlessEvent | undefined {
   let terminal: HeadlessEvent | undefined;
-  for (const line of output.split("\n")) {
+  for (const line of output.split(/\r?\n/u)) {
     const trimmed = line.trim();
     if (!trimmed.startsWith("{")) continue;
     let parsed: unknown;

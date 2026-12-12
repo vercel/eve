@@ -54,50 +54,45 @@ export async function runDeployCommand(
     return;
   }
   const prompter = dependencies.createPrompter?.() ?? createPrompter();
-  try {
-    if (nonInteractive && options.project !== undefined) {
-      if (
-        !(await runNonInteractiveLink({
-          logger,
-          appRoot,
-          options,
-          prompter,
-          dependencies: dependencies.nonInteractiveLinkDeps,
-        }))
-      )
-        return;
-    }
-    prompter.intro("Deploy your eve agent to Vercel");
-    const result = await runDeployFlow({
-      appRoot,
-      prompter,
-      traceSampling: options.traceSampling !== false,
-      interactive: nonInteractive ? false : dependencies.hasInteractiveTerminal(),
-      deps: dependencies.flowDeps,
-    });
-    if (result.kind === "needs-link") {
-      logger.error(
-        "This directory is not linked to a Vercel project. Run `eve link` first, or name the project on the deploy itself: `eve deploy --project <name-or-id> --non-interactive --yes`.",
-      );
-      process.exitCode = 1;
+  if (nonInteractive && options.project !== undefined) {
+    if (
+      !(await runNonInteractiveLink({
+        logger,
+        appRoot,
+        options,
+        prompter,
+        dependencies: dependencies.nonInteractiveLinkDeps,
+      }))
+    )
       return;
-    }
-    if (result.kind === "local-model") {
-      logger.error(
-        "ChatGPT subscription models use local ChatGPT credentials and cannot be deployed. Switch to an AI Gateway or server-authenticated model before running `eve deploy`.",
-      );
-      process.exitCode = 1;
-      return;
-    }
-    prompter.outro(
-      result.kind === "cancelled"
-        ? "Cancelled."
-        : result.productionUrl === undefined
-          ? "Deployed."
-          : `Deployed: ${result.productionUrl}`,
-    );
-  } catch (error) {
-    logger.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
   }
+  prompter.intro("Deploy your eve agent to Vercel");
+  const result = await runDeployFlow({
+    appRoot,
+    prompter,
+    traceSampling: options.traceSampling !== false,
+    interactive: nonInteractive ? false : dependencies.hasInteractiveTerminal(),
+    deps: dependencies.flowDeps,
+  });
+  if (result.kind === "needs-link") {
+    logger.error(
+      "This directory is not linked to a Vercel project. Run `eve link` first, or name the project on the deploy itself: `eve deploy --project <name-or-id> --non-interactive --yes`.",
+    );
+    process.exitCode = 1;
+    return;
+  }
+  if (result.kind === "local-model") {
+    logger.error(
+      "ChatGPT subscription models use local ChatGPT credentials and cannot be deployed. Switch to an AI Gateway or server-authenticated model before running `eve deploy`.",
+    );
+    process.exitCode = 1;
+    return;
+  }
+  prompter.outro(
+    result.kind === "cancelled"
+      ? "Cancelled."
+      : result.productionUrl === undefined
+        ? "Deployed."
+        : `Deployed: ${result.productionUrl}`,
+  );
 }

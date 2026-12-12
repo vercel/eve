@@ -1,9 +1,10 @@
 import type { DeliverHookPayload } from "#channel/types.js";
 import { pendingSessionEnd } from "#definitions/continuation.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
+import { readDurableSession } from "#execution/durable-session-read.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { getBlockingWorkflowToolRuns } from "#execution/core/workflow-tool-runs.js";
-import { taskToolResult, type TaskToolCall } from "#protocol/task-calls.js";
+import { taskToolResult, type TaskToolCall, type TaskWaitResult } from "#protocol/task-calls.js";
 import { renderTaskCancelResult, renderUnknownCancelTaskError } from "#execution/tasks/render.js";
 import {
   cancelTasksStep,
@@ -14,12 +15,14 @@ import {
   idleTasks,
   readTaskTable,
   taskCancelResult,
+  taskWaitResult,
   workingTasks,
   type TaskCancelReason,
   type TaskRecord,
   type TaskTable,
 } from "#execution/tasks/table.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
+import { storedProjection } from "#harness/session-machine/view.js";
 import { isSteeringDelivery, type SteeringTurn } from "#kernel/admission.js";
 import { TASK_CANCEL_TOOL_NAME, UNKNOWN_TASK_CODE } from "#protocol/task-tools.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
@@ -36,6 +39,14 @@ export function isTaskRunMessage(message: WorkflowToolRunMessage): message is Ta
 
 export function sessionTaskTable(cursor: SessionStateCursor): TaskTable {
   return readTaskTable(cursor.sessionState.snapshot.session.state);
+}
+
+export function sessionTaskWaitResult(
+  cursor: SessionStateCursor,
+  wake: { readonly interrupted: boolean; readonly timedOut: boolean },
+): TaskWaitResult | undefined {
+  const session = readDurableSession(cursor.sessionState);
+  return taskWaitResult(storedProjection(session.state).view, readTaskTable(session.state), wake);
 }
 
 export async function cancelWorkingTasks(

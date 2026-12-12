@@ -22,12 +22,9 @@ import { slackUserIdFromAuthContext } from "#channels/slack/auth.js";
 import { defineSlackAppManifest } from "#channels/slack/app-manifest.js";
 import { handleInteractionPost } from "#channels/slack/interactions.js";
 import { mergeUploadPolicy } from "#channel/upload-policy.js";
-import {
-  handleEventPost,
-  shouldDropSlackHttpTimeoutRetry,
-  verifyInbound,
-} from "#channels/slack/webhook.js";
+import { handleEventPost, verifyInbound } from "#channels/slack/webhook.js";
 import { withUndeliveredReplyNote } from "#channel/undelivered-reply.js";
+import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { maxBytesOf } from "#attachments/limited-read.js";
 import { slackConversationSpace } from "#channels/slack/space.js";
@@ -203,12 +200,14 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       POST<SlackChannelState>(config.route ?? "/eve/v1/slack", async (req, args) => {
         const { waitUntil } = args;
         const { from, resolveSession } = args;
-        const body = await verifyInbound(req, config.credentials);
-        if (body === null) return new Response("unauthorized", { status: 401 });
-
-        if (shouldDropSlackHttpTimeoutRetry(req.headers)) {
-          return new Response("ok");
+        let body: string | null;
+        try {
+          body = await verifyInbound(req, config.credentials);
+        } catch (error) {
+          if (!(error instanceof WebhookBodyTooLargeError)) throw error;
+          return new Response("payload too large", { status: 413 });
         }
+        if (body === null) return new Response("unauthorized", { status: 401 });
 
         const contentType = req.headers.get("content-type") ?? "";
         if (contentType.includes("application/x-www-form-urlencoded")) {

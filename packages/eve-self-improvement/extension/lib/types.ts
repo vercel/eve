@@ -168,6 +168,7 @@ export interface FindingEvidence {
   sessions: number;
   turns: number;
   principals: number;
+  failedPrincipals: number;
   delegated: { calls: number; failures: number };
   outcomes: Record<string, number>;
   errors: { key: string; count: number }[];
@@ -179,6 +180,14 @@ export interface FindingEvidence {
   latencyMs?: { p50: number; p95: number; max: number };
   feedback: { corrections: number; failures: number; successes: number };
   baseline?: { window: Window; samples: number; failures: number };
+  signatures: {
+    signature: string;
+    failures: number;
+    sessions: number;
+    principals: number;
+    unrecovered: number;
+    baselineFailures?: number;
+  }[];
   telemetryGaps: number;
 }
 export interface Evidence {
@@ -362,7 +371,16 @@ export interface Active {
 export interface Report {
   id: string;
   date: string;
-  status: string;
+  status:
+    | Experiment["status"]
+    | "already-running"
+    | "recovery-blocked"
+    | "insufficient-evidence"
+    | "no-findings"
+    | "setup-blocked"
+    | "revert-blocked"
+    | "no-change"
+    | "interrupted";
   checks: Check[];
   findings: Finding[];
   experiment?: Pick<
@@ -373,6 +391,7 @@ export interface Report {
   /** The evidence window this report analyzed, when the cycle read new evidence. */
   window?: Window;
 }
+export type ReportStatus = Report["status"];
 
 /** An independent analyst or maintainer model and its actual context and reasoning settings. */
 export type RoleModel =

@@ -131,18 +131,18 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
     const userMsg = modelPrompt.find((m) => m.role === "user");
     expect(userMsg).toBeDefined();
     const parts = Array.isArray(userMsg?.content) ? userMsg.content : [];
-    const filePart = parts.find(
-      (
-        part,
-      ): part is { readonly data: Uint8Array; readonly mediaType: string; readonly type: "file" } =>
-        typeof part === "object" && part !== null && (part as { type?: unknown }).type === "file",
-    );
+    const filePart = parts.find((part) => part.type === "file");
     expect(filePart).toBeDefined();
     expect(filePart?.mediaType).toBe("image/png");
-    expect(filePart?.data).toBeInstanceOf(Uint8Array);
-    expect(filePart?.data.byteLength).toBe(payload.byteLength);
-    expect(filePart?.data[0]).toBe(payload[0]);
-    expect(filePart?.data[payload.length - 1]).toBe(payload[payload.length - 1]);
+    expect(filePart?.data.type).toBe("data");
+    const fileData =
+      filePart?.data.type === "data" && filePart.data.data instanceof Uint8Array
+        ? filePart.data.data
+        : undefined;
+    expect(fileData).toBeInstanceOf(Uint8Array);
+    expect(fileData?.byteLength).toBe(payload.byteLength);
+    expect(fileData?.[0]).toBe(payload[0]);
+    expect(fileData?.[payload.length - 1]).toBe(payload[payload.length - 1]);
 
     const blobPath = uploadBody.blobs![0]!.url;
 
@@ -245,13 +245,16 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
     await waitForSettled(rt, "w-blob-1");
     const userMsg = scripted.calls[0]?.prompt.find((m) => m.role === "user");
     const filePart = (Array.isArray(userMsg?.content) ? userMsg.content : []).find(
-      (
-        part,
-      ): part is { readonly data: Uint8Array; readonly mediaType: string; readonly type: "file" } =>
-        typeof part === "object" && part !== null && (part as { type?: unknown }).type === "file",
+      (part) => part.type === "file",
     );
     expect(filePart?.mediaType).toBe("application/pdf");
-    expect(filePart?.data.byteLength).toBe(bigPdf.byteLength);
+    expect(filePart?.data.type).toBe("data");
+    const pdfData =
+      filePart?.data.type === "data" && filePart.data.data instanceof Uint8Array
+        ? filePart.data.data
+        : undefined;
+    expect(pdfData).toBeInstanceOf(Uint8Array);
+    expect(pdfData?.byteLength).toBe(bigPdf.byteLength);
 
     const blobGet = await handler(
       new Request(`https://app.test${body.blobs![0]!.url}`, { method: "GET" }),

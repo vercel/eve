@@ -51,7 +51,7 @@
     "test:integration": "turbo run test:integration",
     "test:public-types": "turbo run test:public-types --filter=eve",
     "test:scenario": "turbo run test:scenario",
-    "test:scripts": "node --test .github/scripts/*.test.mjs scripts/guard-invariants.test.mjs scripts/changeset-format.test.mjs scripts/check-docs.test.mjs scripts/check-doc-size.test.mjs scripts/package-changelog.test.mjs scripts/public-exports.test.mjs scripts/vercelignore.test.mjs scripts/guard-safety-mutations.test.mjs",
+    "test:scripts": "node --test .github/scripts/*.test.mjs scripts/guard-invariants.test.mjs scripts/changeset-format.test.mjs scripts/check-docs.test.mjs scripts/check-doc-size.test.mjs scripts/package-changelog.test.mjs scripts/public-exports.test.mjs scripts/vercelignore.test.mjs scripts/guard-safety-mutations.test.mjs scripts/nitro-bundle-report.test.mjs",
     "test:tui": "turbo run test:tui --filter=eve",
     "test:unit": "turbo run test:unit",
     "typecheck": "turbo run typecheck",

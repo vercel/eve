@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { resolveSlackTransportOptions } from "#channels/slack/transport.js";
+import { callSlackApi } from "#channels/slack/api.js";
+import {
+  DEFAULT_SLACK_API_TIMEOUT_MS,
+  resolveSlackTransportOptions,
+} from "#channels/slack/transport.js";
 
 describe("resolveSlackTransportOptions", () => {
   it("leaves an omitted api undefined", () => {
@@ -137,5 +141,77 @@ describe("resolving an already-resolved value", () => {
     expect(twice?.fetch).toBe(once?.fetch);
     await twice?.fetch?.("https://sim.example/api/chat.postMessage");
     expect(seen).toEqual(["https://sim.example/api/chat.postMessage"]);
+  });
+});
+
+describe("Slack API timeout and 429 Retry-After handling", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("aborts a stalled Slack API request after the default timeout", async () => {
+    vi.useFakeTimers();
+    const stalledFetch = vi.fn(
+      (_input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
+            once: true,
+          });
+        }),
+    );
+
+    const pending = callSlackApi({
+      api: { fetch: stalledFetch as never },
+      body: { channel_id: "C01", status: "Thinking...", thread_ts: "1700000000.000001" },
+      botToken: "xoxb-test",
+      operation: "assistant.threads.setStatus",
+    });
+    const rejection = expect(pending).rejects.toThrow(/timed out/i);
+
+    await vi.advanceTimersByTimeAsync(DEFAULT_SLACK_API_TIMEOUT_MS);
+    await rejection;
+  });
+
+  it("retries once after Retry-After on HTTP 429 and returns the succeeded response", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response("", {
+          headers: { "retry-after": "2" },
+          status: 429,
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ ok: true, ts: "1700000000.000099" }));
+
+    const pending = callSlackApi({
+      api: { fetch: fetchMock as never },
+      body: { channel: "C01", text: "hello" },
+      botToken: "xoxb-test",
+      operation: "chat.postMessage",
+    });
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(pending).resolves.toEqual({ ok: true, ts: "1700000000.000099" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails fast without stalling when HTTP 429 Retry-After exceeds the cap", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response("rate limited", {
+        headers: { "retry-after": "60" },
+        status: 429,
+      }),
+    );
+
+    await expect(
+      callSlackApi({
+        api: { fetch: fetchMock as never },
+        body: { channel_id: "C01", status: "Working...", thread_ts: "1700000000.000001" },
+        botToken: "xoxb-test",
+        operation: "assistant.threads.setStatus",
+      }),
+    ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

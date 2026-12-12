@@ -109,7 +109,7 @@ function buildInstrumentationModelStartedInput(
     session: {
       auth: projectSessionAuth(context),
       id: input.session.sessionId,
-      parent: context.parent,
+      parent: snapshotForInstrumentation(context.parent, "session.parent"),
     },
     run: { id: input.emissionState.runId!, attempt: input.attempt },
     turn:
@@ -177,8 +177,8 @@ function projectSessionAuth(context: InstrumentationRuntimeContextSnapshot): {
   readonly initiator: SessionAuthContext | null;
 } {
   return {
-    current: context.currentAuth,
-    initiator: context.initiatorAuth,
+    current: snapshotForInstrumentation(context.currentAuth, "session.auth.current") ?? null,
+    initiator: snapshotForInstrumentation(context.initiatorAuth, "session.auth.initiator") ?? null,
   };
 }
 

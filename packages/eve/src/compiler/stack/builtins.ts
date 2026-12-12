@@ -1,7 +1,8 @@
+import { SessionIdKey } from "#context/keys.js";
 import { sessionOffersTasks } from "#execution/catalog/step-catalog.js";
 import { withTaskTools } from "#execution/tasks/model-step.js";
 import { FINAL_REPLY_TASK_SYSTEM_BLOCK, TASK_SYSTEM_BLOCK } from "#execution/tasks/render.js";
-import { cachedSlot } from "#definitions/cached-slot.js";
+import { cachedSlot, readSlot } from "#definitions/cached-slot.js";
 import type {
   HarnessLayer,
   InternalLayerRun,
@@ -20,8 +21,12 @@ async function hasTasks(run: InternalLayerRun): Promise<boolean> {
   const step = run.where.step;
   if (step === undefined) return false;
   const active = hasSessionTasks(step);
-  const kept = await cachedSlot(run, SPEC, (_evaluation, previous) =>
-    previous === true || active ? { value: true } : null,
+  if (run.container.get(SessionIdKey) === undefined) return active;
+  const previous = readSlot(run.container, SPEC.id);
+  if (previous?.value === true) return true;
+  if (!active && previous === undefined) return false;
+  const kept = await cachedSlot(run, SPEC, (_evaluation, prev) =>
+    prev === true || active ? { value: true } : null,
   );
   return active || kept?.value === true;
 }

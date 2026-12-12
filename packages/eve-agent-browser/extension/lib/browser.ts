@@ -14,23 +14,46 @@ export const SELECTOR_HINT =
 
 const SANDBOX_DEADLINE_MS = 180_000;
 
-async function withDeadline<T>(work: PromiseLike<T>, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+async function withDeadline<T>(
+  work: (signal: AbortSignal) => PromiseLike<T>,
+  label: string,
+  abortSignal?: AbortSignal,
+): Promise<T> {
+  const deadline = AbortSignal.timeout(SANDBOX_DEADLINE_MS);
+  const signal = abortSignal ? AbortSignal.any([abortSignal, deadline]) : deadline;
+  const timeoutError = (): Error =>
+    new Error(
+      `${label} did not respond within ${SANDBOX_DEADLINE_MS / 1000}s. The browser sandbox may be starting up or unavailable — try again shortly.`,
+    );
+  let settled: Promise<T>;
   try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(
-            new Error(
-              `${label} did not respond within ${SANDBOX_DEADLINE_MS / 1000}s. The browser sandbox may be starting up or unavailable — try again shortly.`,
-            ),
-          );
-        }, SANDBOX_DEADLINE_MS);
-      }),
-    ]);
+    settled = Promise.resolve(work(signal));
+  } catch (error) {
+    if (deadline.aborted) throw timeoutError();
+    throw error;
+  }
+  void settled.catch(() => undefined);
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      reject(deadline.aborted ? timeoutError() : signal.reason);
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  void aborted.catch(() => undefined);
+  try {
+    return await Promise.race([settled, aborted]);
+  } catch (error) {
+    if (deadline.aborted) throw timeoutError();
+    throw error;
   } finally {
-    clearTimeout(timer);
+    if (onAbort !== undefined) {
+      signal.removeEventListener("abort", onAbort);
+    }
   }
 }
 
@@ -70,8 +93,9 @@ export async function runMcpTool(
     quoteShellArg(JSON.stringify(args)),
   ].join(" ");
   const raw = await withDeadline(
-    sandbox.run({ signal: ctx.abortSignal, command }),
+    (signal) => sandbox.run({ signal, command }),
     "The browser command",
+    ctx.abortSignal,
   );
 
   let result: McpCallResult;
@@ -140,7 +164,7 @@ function configEnv(): string[] {
 }
 
 async function requireSandbox(ctx: BrowserToolContext): Promise<EveSandboxSession> {
-  const sandbox = await withDeadline(ctx.getSandbox(), "The sandbox session");
+  const sandbox = await withDeadline(() => ctx.getSandbox(), "The sandbox session");
   if (sandbox === null || sandbox === undefined) {
     throw new Error(
       "The browser tools require an eve sandbox. Configure agent/sandbox.ts in the consuming agent.",
@@ -172,13 +196,15 @@ async function installIfMissingOrStale(
     throw versionMismatchError(installed);
   }
   await withDeadline(
-    installAgentBrowser(sandbox, {
-      abortSignal,
-      installBrowser: config.installBrowser,
-      installSpec: config.installSpec,
-      installSystemDependencies: config.installSystemDependencies,
-    }),
+    (signal) =>
+      installAgentBrowser(sandbox, {
+        abortSignal: signal,
+        installBrowser: config.installBrowser,
+        installSpec: config.installSpec,
+        installSystemDependencies: config.installSystemDependencies,
+      }),
     "Installing agent-browser",
+    abortSignal,
   );
   const reinstalled = await probeVersion(sandbox, abortSignal);
   if (reinstalled === undefined || !matchesPackageMinor(reinstalled)) {
@@ -191,11 +217,13 @@ async function probeVersion(
   abortSignal?: AbortSignal,
 ): Promise<string | undefined> {
   const probe = await withDeadline(
-    sandbox.run({
-      signal: abortSignal,
-      command: `${quoteShellArg(extension.config.binary)} --version 2>/dev/null`,
-    }),
+    (signal) =>
+      sandbox.run({
+        signal,
+        command: `${quoteShellArg(extension.config.binary)} --version 2>/dev/null`,
+      }),
     "The browser install probe",
+    abortSignal,
   );
   if ((probe.exitCode ?? 0) !== 0) {
     return undefined;

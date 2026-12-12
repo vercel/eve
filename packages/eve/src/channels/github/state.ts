@@ -38,6 +38,7 @@ export interface GitHubChannelState extends PromptQueueState {
   pullRequestNumber: number | null;
   repo: string;
   repositoryId: number;
+  repositoryPrivate?: boolean;
   reviewCommentId: number | null;
   reviewThreadRootCommentId: number | null;
   triggeringCommentId: number | null;
@@ -89,6 +90,7 @@ export function stateFromIssueCommentEvent(event: GitHubIssueCommentEvent): GitH
     pullRequestNumber: event.comment.pullRequestNumber,
     repo: event.repository.name,
     repositoryId: event.repository.id,
+    repositoryPrivate: event.repository.private,
     triggeringCommentId: event.comment.id,
     triggeringUserLogin: event.sender.login,
   };
@@ -110,6 +112,7 @@ export function stateFromPullRequestReviewCommentEvent(
     pullRequestNumber: event.comment.pullRequestNumber,
     repo: event.repository.name,
     repositoryId: event.repository.id,
+    repositoryPrivate: event.repository.private,
     reviewCommentId: event.comment.id,
     reviewThreadRootCommentId: event.comment.reviewThreadRootCommentId,
     triggeringCommentId: event.comment.id,
@@ -126,6 +129,7 @@ export function stateFromIssueEvent(event: GitHubIssueWebhookEvent): GitHubChann
     owner: event.repository.owner,
     repo: event.repository.name,
     repositoryId: event.repository.id,
+    repositoryPrivate: event.repository.private,
     triggeringUserLogin: event.sender.login,
   };
 }
@@ -147,6 +151,7 @@ export function stateFromPullRequestEvent(
     pullRequestNumber: event.pullRequest.pullRequestNumber,
     repo: event.repository.name,
     repositoryId: event.repository.id,
+    repositoryPrivate: event.repository.private,
     triggeringUserLogin: event.sender.login,
   };
 }
@@ -164,6 +169,7 @@ export function stateFromCiEvent(event: GitHubCiWebhookEvent): GitHubChannelStat
     pullRequestNumber,
     repo: event.repository.name,
     repositoryId: event.repository.id,
+    repositoryPrivate: event.repository.private,
     triggeringUserLogin: event.sender.login,
   };
 }
@@ -173,6 +179,7 @@ export function stateFromReceiveTarget(input: {
   readonly owner: string;
   readonly repo: string;
   readonly repositoryId: number;
+  readonly repositoryPrivate?: boolean;
 }): GitHubChannelState {
   const { target } = input;
   const conversationKind: GitHubConversationKind =
@@ -189,6 +196,7 @@ export function stateFromReceiveTarget(input: {
     pullRequestNumber: target.pullRequestNumber ?? null,
     repo: input.repo,
     repositoryId: input.repositoryId,
+    ...(input.repositoryPrivate !== undefined && { repositoryPrivate: input.repositoryPrivate }),
   };
 }
 

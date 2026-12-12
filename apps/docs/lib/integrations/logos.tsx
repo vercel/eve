@@ -4,11 +4,13 @@ import {
   SiBraintrust,
   SiBrex,
   SiClickhouse,
+  SiCloudflare,
   SiCloudinary,
   SiCoda,
   SiContentful,
   SiDatadog,
   SiEgnyte,
+  SiGitlab,
   SiGooglechat,
   SiResend,
   SiHuggingface,
@@ -606,9 +608,24 @@ const attioLogo = (props: LogoProps) => (
 
 const bitlyLogo = (props: LogoProps) => <SiBitly color="default" {...props} />;
 
+const brightdataLogo = (props: LogoProps) => (
+  <svg fill="none" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" {...props}>
+    <path
+      d="M0 2.68C0 1.2 1.2 0 2.68 0h26.64C30.8 0 32 1.2 32 2.68v26.64C32 30.8 30.8 32 29.32 32H2.68A2.68 2.68 0 0 1 0 29.32z"
+      fill="#3D7FFC"
+    />
+    <path
+      d="M13.773 7.242c.31.592.155 1.09-.063 1.618-.342.872-.249 1.712.374 2.428.622.746 1.493.84 2.396.653 1.244-.28 1.96-1.463 1.773-2.77-.093-.622-.466-1.244-.124-1.929-.311.156-.311.156-.684.778-.343-.404-.654-.84-1.027-1.276-.312-.342-.623-.653-.436-1.213a1.33 1.33 0 0 0-.685.747c-.093.31-.155.622-.217.933-.063.311-.218.591-.53.778-.186-.342-.373-.591-.777-.747m-.736 19.172v-1.522l1.649-.215v-8.702l-1.52-.493v-1.694l4.154-.557.878-.087v11.512l1.627.236v1.522z"
+      fill="#FFFFFF"
+    />
+  </svg>
+);
+
 const brexLogo = (props: LogoProps) => <SiBrex {...props} />;
 
 const clickhouseLogo = (props: LogoProps) => <SiClickhouse color="default" {...props} />;
+
+const cloudflareLogo = (props: LogoProps) => <SiCloudflare color="default" {...props} />;
 
 const cloudinaryLogo = (props: LogoProps) => <SiCloudinary color="default" {...props} />;
 
@@ -669,6 +686,8 @@ export const sanityLogo = (props: LogoProps) => <SiSanity {...props} />;
 export const sentryLogo = (props: LogoProps) => <SiSentry {...props} />;
 
 const similarwebLogo = (props: LogoProps) => <SiSimilarweb {...props} />;
+
+const gitlabLogo = (props: LogoProps) => <SiGitlab color="default" {...props} />;
 
 const stripeLogo = (props: LogoProps) => <SiStripe color="default" {...props} />;
 const jiraLogo = (props: LogoProps) => <SiJira color="default" {...props} />;
@@ -1360,6 +1379,21 @@ const shopifyLogo = (props: LogoProps) => (
   </svg>
 );
 
+const incidentIoLogo = (props: LogoProps) => (
+  <svg fill="none" viewBox="-60 0 248 248" xmlns="http://www.w3.org/2000/svg" {...props}>
+    <path
+      clipRule="evenodd"
+      d="M48.8033 140.978V164.407C20.7882 157.71 0 133.023 0 103.594C0 86.6263 7.16815 73.1651 18.1312 59.9598C27.222 49.0096 49.6694 20.0107 56.7353 4.00899C58.4507 0.124172 62.8245 0.274296 64.7106 2.36166C70.7442 9.03895 78.181 23.6223 80.6134 40.1644C81.109 43.5349 81.313 46.2868 81.475 48.473C81.8228 53.1643 81.9774 55.25 84.4059 55.25C88.2214 55.25 90.7175 49.4553 91.2661 43.4739C91.6177 39.6414 95.4136 38.3585 98.0314 39.6414C110.621 45.8109 123.468 75.1784 126.574 89.5898C127.548 94.1091 128.183 98.7794 128.183 103.594C128.183 132.957 107.488 157.6 79.5673 164.362V140.978H48.8033ZM64.0917 131.64C73.9372 131.64 81.9185 124.073 81.9185 114.739C81.9185 99.8515 70.959 89.2129 65.4983 85.9791C65.1294 85.7607 64.945 85.6515 64.4432 85.6651C64.0758 85.675 63.5336 85.9053 63.2713 86.1627C62.913 86.5143 62.818 86.9145 62.6281 87.7148C61.6601 91.7928 58.6129 94.7005 55.4061 97.7604C50.9869 101.977 46.2649 106.483 46.2649 114.739C46.2649 124.073 54.2462 131.64 64.0917 131.64Z"
+      fill="#F25533"
+      fillRule="evenodd"
+    />
+    <path
+      d="M48.8044 243.508H79.5643V164.807C79.5643 164.807 48.8044 170.332 48.8044 199.802V243.508Z"
+      fill="currentColor"
+    />
+  </svg>
+);
+
 const inkboxLogo = (props: LogoProps) => (
   <svg viewBox="-10 -30.5 240 240" xmlns="http://www.w3.org/2000/svg" {...props}>
     <defs>
@@ -1496,8 +1530,10 @@ export const logos = {
   attio: attioLogo,
   bitly: bitlyLogo,
   brex: brexLogo,
+  brightdata: brightdataLogo,
   candid: candidLogo,
   clickhouse: clickhouseLogo,
+  cloudflare: cloudflareLogo,
   cloudinary: cloudinaryLogo,
   coda: codaLogo,
   egnyte: egnyteLogo,
@@ -1505,7 +1541,9 @@ export const logos = {
   exa: exaLogo,
   firecrawl: firecrawlLogo,
   fireflies: firefliesLogo,
+  gitlab: gitlabLogo,
   "hugging-face": huggingFaceLogo,
+  "incident-io": incidentIoLogo,
   inkbox: inkboxLogo,
   jira: jiraLogo,
   "local-falcon": localFalconLogo,

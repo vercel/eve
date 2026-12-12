@@ -1,5 +1,5 @@
 import { sessionTables, type SessionView } from "#protocol/session-projection/session-view.js";
-import { errorHintOf } from "#channel/reply.js";
+import { failureNotice, type FailureNoticeOptions } from "#channel/reply.js";
 import { callLabel, showsActivity } from "#protocol/session-projection/ui-selectors.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
@@ -8,7 +8,7 @@ import { workingTaskNames } from "#channel/task-card.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
 
-import { createLogger, formatErrorHint, logError } from "#context/logging.js";
+import { createLogger, logError } from "#context/logging.js";
 import { reviewingResults, waitingOnTasks, withMoreCalls } from "#channels/slack/action-status.js";
 import { slackSessionTargetOf, type SlackApiResponse } from "#channels/slack/api.js";
 import { buildSlackAuthContext, slackUserIdForPrincipal } from "#channels/slack/auth.js";
@@ -27,7 +27,16 @@ import {
 } from "#channels/slack/request-cards.js";
 import type { SlackInteractionCardChain } from "#channels/slack/renderers.js";
 import { refusedAnswerOf, requestBatchOf } from "#channel/interaction-prompts.js";
-import { signInOf, type SignIn } from "#channel/sign-in.js";
+import {
+  postedIn,
+  settleSignIn,
+  settleSignInPrompt,
+  showSignIn,
+  showSignInPrompt,
+  signInOf,
+  type SignIn,
+  type SignInSurface,
+} from "#channel/sign-in.js";
 import type { InteractionSettledData } from "#protocol/session-events/families/interaction.js";
 import { checkThreadRootGone, deliverCompletedSlackReply } from "#channels/slack/reply-delivery.js";
 import { SLACK_TYPING_STATUS_MAX_LENGTH, truncateTypingStatus } from "#channels/slack/limits.js";
@@ -124,6 +133,12 @@ function showReasoning(
   showStatusBehindTurn(ctx, () => ({ text: piece }));
 }
 
+const SLACK_FAILURE_NOTICE: FailureNoticeOptions = {
+  formatErrorId: (errorId) => `_Error id: \`${errorId}\`_`,
+  formatFixable: ({ error, followUp, hint, introduction }) =>
+    formatFixableErrorReply(introduction, error, hint, { followUp }),
+};
+
 function formatFixableErrorReply(
   introduction: string,
   error: ErrorInfo,
@@ -216,155 +231,168 @@ function firstNonEmptyLine(text: string): string | undefined {
   return undefined;
 }
 
-export async function showSlackSignIn(event: SignIn, channel: SlackEventContext): Promise<void> {
-  const { displayName } = event;
-  const recipientUserId = slackUserIdForPrincipal(channel.state, event.principalId) ?? null;
-  const challengeUrl = event.url;
-
-  if (
-    recipientUserId &&
-    (challengeUrl || event.instructions) &&
-    !channel.slack.codeChannel &&
-    channel.slack.threadTs === "" &&
-    (await showSlackSignInDirectMessage(event, recipientUserId, channel))
-  ) {
-    return;
-  }
-
-  const pending = channel.state.pendingAuthMessageTs ?? {};
-  if (event.responseId === undefined && pending[event.name] === undefined) {
-    const publicText = buildAuthRequiredPublicText({ displayName, recipientUserId });
-    try {
-      const sent = await channel.thread.post(publicText);
-      if (sent.id) {
-        channel.state.pendingAuthMessageTs = {
-          ...pending,
-          [event.name]: sent.id,
-        };
+function slackSignInSurface(channel: SlackEventContext): SignInSurface {
+  return {
+    private: false,
+    includeResponders: true,
+    postUnrecordedEnding: false,
+    posted: postedIn(channel.state, "pendingAuthMessageTs"),
+    post: async () => undefined,
+    postChallenge: async () => undefined,
+    formatEnded: (signIn, data) =>
+      buildAuthCompletedText({
+        displayName: signIn.displayName,
+        outcome: data.outcome,
+        reason: data.reason,
+      }),
+    typing: (status) => showStatus(channel, status, { force: true }),
+    async deliverPrivately(event) {
+      const recipientUserId = slackUserIdForPrincipal(channel.state, event.principalId) ?? null;
+      if (
+        !recipientUserId ||
+        !(event.url || event.instructions) ||
+        channel.slack.codeChannel ||
+        channel.slack.threadTs !== ""
+      ) {
+        return false;
       }
-    } catch (error) {
-      log.error("Slack auth public message delivery failed", {
-        name: event.name,
-        error,
-      });
-    }
-  }
-
-  const { instructions } = event;
-  if (recipientUserId && (challengeUrl || instructions)) {
-    const target = slackSessionTargetOf(channel.slack);
-    const cancel =
-      event.responseId === undefined &&
-      target.channelId &&
-      (target.codeChannel || target.threadTs) &&
-      event.turnId
-        ? { ...target, turnId: event.turnId }
-        : undefined;
-    const prompt = {
-      cancel,
-      displayName,
-      instructions,
-      removeOnConnect: true,
-      url: challengeUrl,
-      userCode: event.userCode,
-    };
-    try {
-      await channel.thread.postEphemeral(recipientUserId, {
-        blocks: buildAuthEphemeralBlocks(prompt),
-        text: buildAuthEphemeralText(prompt),
-      });
-    } catch (error) {
-      log.error("Slack auth ephemeral delivery failed", {
-        name: event.name,
-        error,
-      });
-    }
-  }
-}
-
-async function showSlackSignInDirectMessage(
-  event: SignIn,
-  recipientUserId: string,
-  channel: SlackEventContext,
-): Promise<boolean> {
-  const pending = channel.state.pendingAuthDirectMessages ?? {};
-  if (pending[event.interactionId] !== undefined) return true;
-  const { channelId } = channel.slack;
-  const prompt = {
-    displayName: event.displayName,
-    instructions: event.instructions,
-    requestedInChannelId: channelId && !isSlackDirectMessageId(channelId) ? channelId : undefined,
-    url: event.url,
-    userCode: event.userCode,
+      const pending = channel.state.pendingAuthDirectMessages ?? {};
+      if (pending[event.interactionId] !== undefined) return true;
+      const { channelId } = channel.slack;
+      const prompt = {
+        displayName: event.displayName,
+        instructions: event.instructions,
+        requestedInChannelId: channelId && !channelId.startsWith("D") ? channelId : undefined,
+        url: event.url,
+        userCode: event.userCode,
+      };
+      let response: SlackApiResponse;
+      try {
+        response = await channel.slack.request("chat.postMessage", {
+          blocks: buildAuthEphemeralBlocks(prompt),
+          channel: recipientUserId,
+          text: buildAuthEphemeralText(prompt),
+          unfurl_links: false,
+          unfurl_media: false,
+        });
+      } catch (error) {
+        log.warn("Slack auth direct message delivery failed", { name: event.name, error });
+        return false;
+      }
+      if (response.ok !== true) {
+        log.warn("Slack auth direct message delivery failed", {
+          name: event.name,
+          error: response.error ?? "unknown_error",
+        });
+        return false;
+      }
+      const { channel: dmChannelId, ts } = response;
+      if (typeof dmChannelId !== "string" || !dmChannelId || typeof ts !== "string" || !ts) {
+        log.warn("Slack auth direct message has no channel or ts to edit", { name: event.name });
+        return true;
+      }
+      channel.state.pendingAuthDirectMessages = {
+        ...pending,
+        [event.interactionId]: { channelId: dmChannelId, ts },
+      };
+      return true;
+    },
+    async postStatus(event, delivered, alreadyPosted = false) {
+      if (delivered) return undefined;
+      const recipientUserId = slackUserIdForPrincipal(channel.state, event.principalId) ?? null;
+      let publicTs: string | undefined;
+      if (event.responseId === undefined && !alreadyPosted) {
+        try {
+          const sent = await channel.thread.post(
+            buildAuthRequiredPublicText({ displayName: event.displayName, recipientUserId }),
+          );
+          if (sent.id) publicTs = sent.id;
+        } catch (error) {
+          log.error("Slack auth public message delivery failed", { name: event.name, error });
+        }
+      }
+      if (recipientUserId && (event.url || event.instructions)) {
+        const target = slackSessionTargetOf(channel.slack);
+        const cancel =
+          event.responseId === undefined &&
+          target.channelId &&
+          (target.codeChannel || target.threadTs) &&
+          event.turnId
+            ? { ...target, turnId: event.turnId }
+            : undefined;
+        const prompt = {
+          cancel,
+          displayName: event.displayName,
+          instructions: event.instructions,
+          removeOnConnect: true,
+          url: event.url,
+          userCode: event.userCode,
+        };
+        try {
+          await channel.thread.postEphemeral(recipientUserId, {
+            blocks: buildAuthEphemeralBlocks(prompt),
+            text: buildAuthEphemeralText(prompt),
+          });
+        } catch (error) {
+          log.error("Slack auth ephemeral delivery failed", { name: event.name, error });
+        }
+      }
+      return publicTs;
+    },
+    async edit(ts, text) {
+      try {
+        await channel.slack.request("chat.update", {
+          channel: channel.slack.channelId,
+          text,
+          ts,
+        });
+      } catch (error) {
+        log.error("Slack auth status edit failed", { error, ts });
+      }
+    },
+    async settlePrivate(event, text) {
+      const directMessages = channel.state.pendingAuthDirectMessages ?? {};
+      const message = directMessages[event.interactionId];
+      if (message === undefined) return;
+      const target = { channel: message.channelId, ts: message.ts };
+      let updatedOk = false;
+      try {
+        const updated = await channel.slack.request("chat.update", {
+          ...target,
+          blocks: [{ type: "section", text: { type: "mrkdwn", text } }],
+          text,
+        });
+        updatedOk = updated.ok === true;
+        if (!updatedOk) {
+          log.warn("Slack auth direct message edit failed", {
+            name: event.name,
+            error: updated.error ?? "unknown_error",
+          });
+        }
+      } catch (error) {
+        log.warn("Slack auth direct message edit failed", { name: event.name, error });
+      }
+      if (!updatedOk) {
+        try {
+          const deleted = await channel.slack.request("chat.delete", target);
+          if (deleted.ok !== true) {
+            log.warn("Slack auth direct message delete failed", {
+              name: event.name,
+              error: deleted.error ?? "unknown_error",
+            });
+          }
+        } catch (error) {
+          log.warn("Slack auth direct message delete failed", { name: event.name, error });
+        }
+      }
+      const { [event.interactionId]: _removed, ...rest } = directMessages;
+      channel.state.pendingAuthDirectMessages = rest;
+    },
   };
-  let response: SlackApiResponse;
-  try {
-    response = await channel.slack.request("chat.postMessage", {
-      blocks: buildAuthEphemeralBlocks(prompt),
-      channel: recipientUserId,
-      text: buildAuthEphemeralText(prompt),
-      unfurl_links: false,
-      unfurl_media: false,
-    });
-  } catch (error) {
-    log.warn("Slack auth direct message delivery failed", { name: event.name, error });
-    return false;
-  }
-  if (response.ok !== true) {
-    log.warn("Slack auth direct message delivery failed", {
-      name: event.name,
-      error: response.error ?? "unknown_error",
-    });
-    return false;
-  }
-  const { channel: dmChannelId, ts } = response;
-  if (typeof dmChannelId !== "string" || !dmChannelId || typeof ts !== "string" || !ts) {
-    log.warn("Slack auth direct message has no channel or ts to edit", { name: event.name });
-    return true;
-  }
-  channel.state.pendingAuthDirectMessages = {
-    ...pending,
-    [event.interactionId]: { channelId: dmChannelId, ts },
-  };
-  return true;
 }
 
-function isSlackDirectMessageId(channelId: string): boolean {
-  return channelId.startsWith("D");
-}
-
-async function settleSlackSignInDirectMessage(
-  event: SignIn,
-  message: { readonly channelId: string; readonly ts: string },
-  text: string,
-  channel: SlackEventContext,
-): Promise<void> {
-  const target = { channel: message.channelId, ts: message.ts };
-  try {
-    const updated = await channel.slack.request("chat.update", {
-      ...target,
-      blocks: [{ type: "section", text: { type: "mrkdwn", text } }],
-      text,
-    });
-    if (updated.ok === true) return;
-    log.warn("Slack auth direct message edit failed", {
-      name: event.name,
-      error: updated.error ?? "unknown_error",
-    });
-  } catch (error) {
-    log.warn("Slack auth direct message edit failed", { name: event.name, error });
-  }
-  try {
-    const deleted = await channel.slack.request("chat.delete", target);
-    if (deleted.ok !== true) {
-      log.warn("Slack auth direct message delete failed", {
-        name: event.name,
-        error: deleted.error ?? "unknown_error",
-      });
-    }
-  } catch (error) {
-    log.warn("Slack auth direct message delete failed", { name: event.name, error });
-  }
+export async function showSlackSignIn(event: SignIn, channel: SlackEventContext): Promise<void> {
+  await showSignInPrompt(event, slackSignInSurface(channel));
 }
 
 export async function settleSlackSignIn(
@@ -372,46 +400,7 @@ export async function settleSlackSignIn(
   settled: InteractionSettledData,
   channel: SlackEventContext,
 ): Promise<void> {
-  const { displayName } = event;
-  if (settled.outcome === "accepted" && event.responseId === undefined) {
-    await showStatus(channel, `Connected to ${displayName}. Resuming...`, { force: true });
-  }
-
-  const text = buildAuthCompletedText({
-    displayName,
-    outcome: settled.outcome,
-    reason: settled.reason,
-  });
-
-  const directMessages = channel.state.pendingAuthDirectMessages ?? {};
-  const directMessage = directMessages[event.interactionId];
-  if (directMessage !== undefined) {
-    await settleSlackSignInDirectMessage(event, directMessage, text, channel);
-    const next = { ...directMessages };
-    delete next[event.interactionId];
-    channel.state.pendingAuthDirectMessages = next;
-  }
-
-  const pending = channel.state.pendingAuthMessageTs ?? {};
-  const ts = pending[event.name];
-  if (ts === undefined) return;
-
-  try {
-    await channel.slack.request("chat.update", {
-      channel: channel.slack.channelId,
-      ts,
-      text,
-    });
-  } catch (error) {
-    log.error("Slack auth status edit failed", {
-      name: event.name,
-      error,
-    });
-  }
-
-  const next = { ...pending };
-  delete next[event.name];
-  channel.state.pendingAuthMessageTs = next;
+  await settleSignInPrompt(event, settled, slackSignInSurface(channel));
 }
 
 export function defaultInteractionEvents(
@@ -429,9 +418,7 @@ export function defaultInteractionEvents(
         await postRequestCards(batch, ctx, interactionCard, approvalChannel);
         return;
       }
-      const signIn = signInOf(view, data.interactionId);
-      if (signIn !== undefined && signIn.waitsOn === undefined)
-        await showSlackSignIn(signIn, ctx.channel);
+      await showSignIn(view, data.interactionId, slackSignInSurface(ctx.channel));
     },
 
     async "response.admitted"({ data }, ctx) {
@@ -459,9 +446,9 @@ export function defaultInteractionEvents(
     },
 
     async "interaction.settled"({ data }, ctx) {
-      const signIn = signInOf(sessionTables(ctx.view), data.interactionId);
-      if (signIn !== undefined) {
-        if (signIn.waitsOn === undefined) await settleSlackSignIn(signIn, data, ctx.channel);
+      const view = sessionTables(ctx.view);
+      if (signInOf(view, data.interactionId) !== undefined) {
+        await settleSignIn(view, data, slackSignInSurface(ctx.channel));
         return;
       }
       await settleRequestCard(data.interactionId, ctx, interactionCard);
@@ -617,45 +604,19 @@ export const defaultEvents: SlackChannelInternalEvents = {
       return;
     }
     if (channel.state.codeChannel === true) await clearStatus(channel);
-    const hint = data.error?.hint;
-    if (data.error !== undefined && hint !== undefined) {
-      await channel.thread.post(
-        formatFixableErrorReply("I hit an error while handling your request", data.error, hint),
-      );
-      return;
-    }
-    const errorId = data.error?.id;
-    const summary = formatErrorHint(errorHintOf(data.error));
-    await channel.thread.post(
-      [
-        `I hit an error while handling your request${summary}.`,
-        "",
-        "Please try again, rephrase, or reach out if it keeps failing.",
-        ...(errorId ? ["", `_Error id: \`${errorId}\`_`] : []),
-      ].join("\n"),
-    );
+    const notice = failureNotice(data, "turn", SLACK_FAILURE_NOTICE);
+    if (notice !== undefined) await channel.thread.post(notice);
   },
 
   async "session.ended"({ data }, { channel }) {
-    if (data.outcome !== "failed") return;
-    const hint = data.error?.hint;
-    if (data.error !== undefined && hint !== undefined) {
-      await channel.thread.post(
-        formatFixableErrorReply("This session couldn't recover from an error", data.error, hint, {
-          followUp: "Start a new thread to continue — I can't pick this one back up.",
-        }),
-      );
-      return;
-    }
-    const errorId = data.error?.id;
-    const summary = formatErrorHint(errorHintOf(data.error));
-    await channel.thread.post(
-      [
-        `This session couldn't recover from an error${summary}.`,
-        "",
-        "Start a new thread to continue — I can't pick this one back up.",
-        ...(errorId ? ["", `_Error id: \`${errorId}\`_`] : []),
-      ].join("\n"),
+    const notice = failureNotice(
+      data,
+      {
+        followUp: "Start a new thread to continue — I can't pick this one back up.",
+        restart: "thread",
+      },
+      SLACK_FAILURE_NOTICE,
     );
+    if (notice !== undefined) await channel.thread.post(notice);
   },
 };

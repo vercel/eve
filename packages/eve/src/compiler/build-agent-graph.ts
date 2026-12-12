@@ -73,7 +73,11 @@ import {
   type ProgrammaticModuleNamespace,
 } from "#compiler/source-graph.js";
 import { projectAgentSpec, type SpecExtraModule } from "#compiler/spec-projection.js";
-import type { AgentSourceManifest, LocalSubagentSourceRef } from "#discover/manifest.js";
+import {
+  assertAgentSourceManifest,
+  type AgentSourceManifest,
+  type LocalSubagentSourceRef,
+} from "#discover/manifest.js";
 import { createFrameworkModuleCandidates } from "#framework/sources/registry.js";
 import { pruneAuthoredModuleCache } from "#internal/authored-module-cache.js";
 import {
@@ -277,6 +281,7 @@ export async function buildAgentGraphFromSource(
   manifest: AgentSourceManifest,
   options: BuildAgentGraphFromSourceOptions = {},
 ): Promise<BuiltSourceAgentGraph> {
+  assertAgentSourceManifest(manifest);
   const diagnostics = options.diagnostics ?? [];
   const devExt = await prepareDevelopmentExtensions({
     diagnostics,

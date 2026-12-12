@@ -99,4 +99,21 @@ describe("createMemoryProjectSource", () => {
 
     expect(connectionsEntry?.isDirectory()).toBe(true);
   });
+
+  it("keeps distinct Windows drive letters separate when registered explicitly", async () => {
+    const source = createMemoryProjectSource({
+      files: {
+        "C:\\app\\agent\\instructions.md": "from-c",
+        "D:\\app\\agent\\instructions.md": "from-d",
+      },
+    });
+
+    await expect(source.readTextFile("C:\\app\\agent\\instructions.md")).resolves.toBe("from-c");
+    await expect(source.readTextFile("c:/app/agent/instructions.md")).resolves.toBe("from-c");
+    await expect(source.readTextFile("D:\\app\\agent\\instructions.md")).resolves.toBe("from-d");
+    await expect(source.stat("E:\\app\\agent\\instructions.md")).resolves.toBe("missing");
+
+    const entries = await source.readDirectory("C:\\app\\agent");
+    expect(entries.map((entry) => entry.name)).toEqual(["instructions.md"]);
+  });
 });
