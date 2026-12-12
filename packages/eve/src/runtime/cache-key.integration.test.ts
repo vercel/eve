@@ -10,7 +10,10 @@ import {
   createBundledRuntimeCompiledArtifactsSource,
   createDiskRuntimeCompiledArtifactsSource,
 } from "#runtime/compiled-artifacts-source.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/bundled-artifacts.js";
+import {
+  resolveRuntimeCompilerArtifactPaths,
+  withBundledCompiledArtifacts,
+} from "#runtime/loaders/bundled-artifacts.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 
@@ -37,6 +40,65 @@ describe("resolveRuntimeCompiledArtifactsVersionedCacheKey", () => {
     expect(keyBefore).toContain("stable-source-graph-hash");
     expect(keyAfter).toContain("stable-source-graph-hash");
     expect(keyAfter).not.toEqual(keyBefore);
+  });
+
+  it("changes a served bundle's key when the host's compile metadata changes", async () => {
+    const appRoot = await createScratchDirectory("eve-cache-key-");
+    const hostRoot = await createScratchDirectory("eve-cache-key-host-");
+    await utimes(
+      await writeCompileMetadata({ appRoot, sourceGraphHash: "bundle-graph" }),
+      new Date(1_000),
+      new Date(1_000),
+    );
+    const hostMetadata = await writeCompileMetadata({
+      appRoot: hostRoot,
+      sourceGraphHash: "host-graph",
+    });
+    const served = () => ({
+      ...createDiskRuntimeCompiledArtifactsSource(appRoot),
+      scheduleCollectionsSource: createDiskRuntimeCompiledArtifactsSource(hostRoot),
+    });
+
+    await utimes(hostMetadata, new Date(1_000), new Date(1_000));
+    const before = await resolveRuntimeCompiledArtifactsVersionedCacheKey(served());
+    await utimes(hostMetadata, new Date(2_000), new Date(2_000));
+    const after = await resolveRuntimeCompiledArtifactsVersionedCacheKey(served());
+
+    expect(before).toContain("host-graph");
+    expect(after).not.toEqual(before);
+  });
+
+  it("keeps two served agents apart when they share one directory", async () => {
+    const appRoot = await createScratchDirectory("eve-cache-key-");
+    await writeCompileMetadata({ appRoot, sourceGraphHash: "shared-graph" });
+    const keyFor = async (agentId?: string) =>
+      await resolveRuntimeCompiledArtifactsVersionedCacheKey({
+        ...createDiskRuntimeCompiledArtifactsSource(appRoot),
+        ...(agentId !== undefined && { agentId }),
+      });
+
+    const first = await keyFor("tenant-1/alpha");
+    const second = await keyFor("tenant-2/alpha");
+
+    expect(first).not.toEqual(second);
+    expect(await keyFor("tenant-1/alpha")).toEqual(first);
+    expect(await keyFor()).not.toEqual(first);
+  });
+
+  it("keeps two served agents apart when they share bundled artifacts", async () => {
+    const keyFor = async (agentId: string) =>
+      await resolveRuntimeCompiledArtifactsVersionedCacheKey({
+        ...createBundledRuntimeCompiledArtifactsSource(),
+        agentId,
+      });
+
+    await withBundledCompiledArtifacts({}, async () => {
+      const first = await keyFor("tenant-1/alpha");
+      const second = await keyFor("tenant-2/alpha");
+
+      expect(first).not.toEqual(second);
+      expect(await keyFor("tenant-1/alpha")).toEqual(first);
+    });
   });
 
   it("reads metadata again after a partial write at the same mtime", async () => {

@@ -1,0 +1,23 @@
+{
+  "name": "agent-served-agents",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "eve build",
+    "dev": "eve dev",
+    "e2e:dependencies": "node ./scripts/compile-served-bundle.mjs",
+    "e2e:prepare": "node ./scripts/compile-served-bundle.mjs",
+    "start": "eve start",
+    "test:e2e": "eve eval --strict",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@eve-e2e/config": "workspace:*",
+    "eve": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  }
+}
