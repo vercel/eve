@@ -42,12 +42,12 @@ async function assertParity(commands: readonly TrajectoryCommand[], label: strin
 }
 
 describe("differential trajectory oracle: fenced(memory) === fenced(sqlite) === local(immediate) === local(workflowStepHost)", () => {
-  it("matches across 15 seeded randomized trajectories covering tools, approvals, cancel, follow-up while held, compact, budget, clear, and end", async () => {
-    for (let i = 0; i < 15; i += 1) {
-      const seed = 20_261_900 + i * 101;
+  it.each(Array.from({ length: 15 }, (_, i) => 20_261_900 + i * 101))(
+    "matches seeded randomized trajectory %i across all four hosts",
+    async (seed) => {
       await assertParity(generateTrajectory(seed), `seed=${seed}`);
-    }
-  }, 60_000);
+    },
+  );
 
   it("matches on cancel-while-held, follow-up-while-held, compact, budget continue/stop, and terminal session.end edge trajectories", async () => {
     const cases: ReadonlyArray<readonly [string, readonly TrajectoryCommand[]]> = [
