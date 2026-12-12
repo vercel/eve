@@ -36,18 +36,19 @@ eve collects CLI telemetry by default. Run `eve telemetry disable` to turn it of
 ## `eve init`
 
 ```bash
-eve init [target] [--model <provider/model-id>] [--reasoning <effort>] [--non-interactive]
+eve init [target] [--template <template>] [--model <provider/model-id>] [--reasoning <effort>] [--non-interactive]
 ```
 
 Creates a new agent app or adds an agent to an existing app. It always installs dependencies, and initializes Git in new directories.
 
-| Target                                                                                                     | What happens                                                                                                           |
-| ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `eve init my-agent`                                                                                        | Creates an agent project in `my-agent/`                                                                                |
-| `eve init` or `eve init .` in an empty directory                                                           | Creates an agent project in the current directory                                                                      |
-| `eve init` or `eve init .` in a directory with files other than environment metadata and no `package.json` | Refuses to overwrite the directory. Pass a new or empty target, such as `eve init my-agent`                            |
-| `eve init` or `eve init .` in an existing project                                                          | Adds `agent/` plus missing `eve`, `ai`, and `zod` dependencies. Requires `package.json` and no existing `agent/` files |
-| `eve init path/to/app`                                                                                     | Adds an agent to the existing package at `path/to/app`                                                                 |
+| Target                                                                                                     | What happens                                                                                                                            |
+| ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `eve init my-agent`                                                                                        | Creates an agent project in `my-agent/`                                                                                                 |
+| `eve init my-agent --template <template>`                                                                  | Downloads a template (an official `apps/templates/<name>`, `owner/repo[/path][#ref]`, or `https://github.com/...` URL) into `my-agent/` |
+| `eve init` or `eve init .` in an empty directory                                                           | Creates an agent project in the current directory                                                                                       |
+| `eve init` or `eve init .` in a directory with files other than environment metadata and no `package.json` | Refuses to overwrite the directory. Pass a new or empty target, such as `eve init my-agent`                                             |
+| `eve init` or `eve init .` in an existing project                                                          | Adds `agent/` plus missing `eve`, `ai`, and `zod` dependencies. Requires `package.json` and no existing `agent/` files                  |
+| `eve init path/to/app`                                                                                     | Adds an agent to the existing package at `path/to/app`                                                                                  |
 
 In non-interactive environments, an empty current directory (or one with only environment metadata) needs no target argument. A directory with other files and no `package.json` requires a new or empty target, such as `eve init my-agent`. A nested path such as `eve init apps/my-agent` creates missing parent directories.
 
@@ -55,13 +56,14 @@ In an interactive terminal, eve opens the TUI after scaffolding. Pass `-n` or `-
 
 New projects use the parent workspace's package manager, or the one that launched `eve init` when there is no workspace.
 
-| Flag                    | Type   | Default                                              | Description                                                                                                                   |
-| ----------------------- | ------ | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `--model <model>`       | string | `openai/gpt-6-luna-fast`                             | Set the root agent's AI Gateway model ID.                                                                                     |
-| `--reasoning <effort>`  | enum   | `high` without `--model`; otherwise provider default | Set reasoning to `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. `provider-default` leaves the field unauthored.      |
-| `--agents <names>`      | string | unset                                                | Create a new workspace with comma-separated agent names, such as `support,research`, or add members to an existing workspace. |
-| `-y, --yes`             | flag   | off                                                  | Has no effect and prints a warning.                                                                                           |
-| `-n, --non-interactive` | flag   | off                                                  | Scaffold and install dependencies without starting development.                                                               |
+| Flag                        | Type   | Default                                              | Description                                                                                                                                                                                                     |
+| --------------------------- | ------ | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-t, --template <template>` | string | unset                                                | Start from a template name under `vercel/eve/apps/templates`, `owner/repo[/path][#ref]`, or a `https://github.com/...` URL. Cannot be combined with `--agents`, `--model`, `--reasoning`, or existing projects. |
+| `--model <model>`           | string | `openai/gpt-6-luna-fast`                             | Set the root agent's AI Gateway model ID.                                                                                                                                                                       |
+| `--reasoning <effort>`      | enum   | `high` without `--model`; otherwise provider default | Set reasoning to `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. `provider-default` leaves the field unauthored.                                                                                        |
+| `--agents <names>`          | string | unset                                                | Create a new workspace with comma-separated agent names, such as `support,research`, or add members to an existing workspace.                                                                                   |
+| `-y, --yes`                 | flag   | off                                                  | Has no effect and prints a warning.                                                                                                                                                                             |
+| `-n, --non-interactive`     | flag   | off                                                  | Scaffold and install dependencies without starting development.                                                                                                                                                 |
 
 ## `eve extension`
 

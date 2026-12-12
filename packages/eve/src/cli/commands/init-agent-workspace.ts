@@ -26,6 +26,7 @@ export interface InitCommandOptions {
   model?: string;
   reasoning?: AgentReasoningDefinition;
   nonInteractive?: boolean;
+  template?: string;
 }
 
 export interface InitCliLogger {
