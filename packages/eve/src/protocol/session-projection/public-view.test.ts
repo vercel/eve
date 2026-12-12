@@ -67,6 +67,23 @@ it("keeps snapshots opaque and immutable through later folds and consumer mutati
   expect(events.calls(ended, { turnId: "turn_0" })).toHaveLength(1);
 });
 
+it("exposes the model that served a run next to the model it requested", () => {
+  const view = events.foldEvents(
+    events.emptySessionView(),
+    stampTestEvents([
+      ...opening.slice(0, 3),
+      { type: "model.started", data: { runId: "r", modelId: "vercel/auto", attempt: 0 } },
+      {
+        type: "model.settled",
+        data: { runId: "r", outcome: "completed", responseModelId: "openai/gpt-6.2-sol" },
+      },
+    ]),
+  );
+  expect(events.runs(view, { turnId: "turn_0" })).toMatchObject([
+    { modelId: "vercel/auto", responseModelId: "openai/gpt-6.2-sol", status: "settled" },
+  ]);
+});
+
 it("publishes complete commits and retains partial lines across replay overlap", () => {
   const [first, last] = stampTestEvents(opening.slice(0, 2));
   const line = { ...first!, meta: { ...first!.meta, endOfLine: false } };

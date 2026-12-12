@@ -96,6 +96,7 @@ export interface RunRow extends Introduced, Ended {
   readonly outcome?: ModelOutcome;
   readonly finishReason?: string;
   readonly generationId?: string;
+  readonly responseModelId?: string;
   readonly error?: ErrorInfo;
   readonly usage?: Usage;
 }

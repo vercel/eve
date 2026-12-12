@@ -11,6 +11,7 @@ import { turnUsage } from "#harness/session-usage.js";
 import type { KernelConfig } from "#harness/types.js";
 import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
+import { isNonEmptyString, isObject } from "#shared/guards.js";
 import { addTokenUsage, sameTokenUsage } from "#shared/token-usage-math.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
@@ -71,6 +72,16 @@ export function readGatewayGenerationId(
 ): string | undefined {
   const generationId = readGatewayMetadata(providerMetadata)?.generationId;
   return typeof generationId === "string" && generationId.length > 0 ? generationId : undefined;
+}
+
+export function readResponseModelId(
+  step: Pick<HarnessStepResult, "providerMetadata" | "response">,
+): string | undefined {
+  const routing = readGatewayMetadata(step.providerMetadata)?.routing;
+  const servedSlug = isObject(routing) ? routing.canonicalSlug : undefined;
+  if (isNonEmptyString(servedSlug)) return servedSlug;
+  const modelId = step.response?.modelId;
+  return isNonEmptyString(modelId) ? modelId : undefined;
 }
 
 function readGatewayMetadata(
