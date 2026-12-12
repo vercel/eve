@@ -345,6 +345,47 @@ describe("the framework bindings", () => {
       ]);
     },
   );
+
+  it.each(Object.keys(bindings))(
+    "%s uses the configured fetch option without calling globalThis.fetch",
+    async (name) => {
+      const globalFetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValue(new Error("globalThis.fetch must not be called"));
+      const customFetch = vi.fn<typeof fetch>(async (_request, init) => {
+        if ((init?.method ?? "GET") === "POST") {
+          return Response.json(
+            { deliveryId: "d_0", sessionId: "session_custom", status: "accepted" },
+            { status: 202 },
+          );
+        }
+        return new Response(
+          linesOf(testTurnFacts(0, "From custom fetch.", ["d_0"]), "2026-10-10T00:00:00.000Z")
+            .map((line) => `${JSON.stringify(line)}\n`)
+            .join(""),
+          {
+            headers: {
+              [EVE_STREAM_TAIL_INDEX_HEADER]: "0",
+              [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+            },
+          },
+        );
+      });
+
+      const binding = bindings[name]!({
+        baseUrl: "https://eve.test",
+        fetch: customFetch,
+      });
+      try {
+        await binding.send("Hello custom fetch");
+        await vi.waitFor(() => expect(binding.finished).toHaveBeenCalledTimes(1));
+        expect(globalFetch).not.toHaveBeenCalled();
+        expect(customFetch).toHaveBeenCalled();
+      } finally {
+        binding.dispose();
+      }
+    },
+  );
 });
 
 describe("the React binding", () => {
@@ -483,6 +524,73 @@ describe("the React binding", () => {
     );
     expect(helpers?.session?.sessionId).toBe("session_1");
     await act(async () => renderer?.unmount());
+  });
+
+  it("uses the latest fetch function across renders without discarding the session", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const globalFetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("globalThis.fetch must not be called"));
+    let deliveries = 0;
+    const makeFetch = (label: string) =>
+      vi.fn<typeof fetch>(async (_request, init) => {
+        if ((init?.method ?? "GET") === "POST") {
+          const deliveryId = `d_${deliveries++}`;
+          return Response.json({ deliveryId, sessionId: "session_1" }, { status: 202 });
+        }
+        const turnIndex = Math.max(0, deliveries - 1);
+        return new Response(
+          linesOf(
+            testTurnFacts(turnIndex, `Reply from ${label}.`, [`d_${turnIndex}`]),
+            "2026-10-10T00:00:00.000Z",
+          )
+            .map((line) => `${JSON.stringify(line)}\n`)
+            .join(""),
+          {
+            headers: {
+              [EVE_STREAM_TAIL_INDEX_HEADER]: String(turnIndex),
+              [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+            },
+          },
+        );
+      });
+
+    const fetchA = makeFetch("A");
+    const fetchB = makeFetch("B");
+    let helpers: UseEveAgentReturn | undefined;
+    function Probe({ customFetch }: { readonly customFetch: typeof fetch }) {
+      helpers = useReactAgent({
+        baseUrl: "https://eve.test",
+        fetch: customFetch,
+        followWhile: () => false,
+      });
+      return null;
+    }
+
+    let renderer: ReturnType<typeof createRenderer> | undefined;
+    await act(async () => {
+      renderer = createRenderer(createElement(Probe, { customFetch: fetchA }));
+    });
+    try {
+      await act(async () => {
+        await helpers!.send("First");
+      });
+      expect(fetchA).toHaveBeenCalled();
+      expect(fetchB).not.toHaveBeenCalled();
+      expect(helpers?.session?.sessionId).toBe("session_1");
+
+      await act(async () => {
+        renderer?.update(createElement(Probe, { customFetch: fetchB }));
+      });
+      await act(async () => {
+        await helpers!.send("Second");
+      });
+      expect(fetchB).toHaveBeenCalled();
+      expect(helpers?.session?.sessionId).toBe("session_1");
+      expect(globalFetch).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => renderer?.unmount());
+    }
   });
 });
 

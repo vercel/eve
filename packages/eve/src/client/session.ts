@@ -67,6 +67,7 @@ interface FollowSessionOptions extends SessionStreamOptions {
  */
 export interface ClientSessionContext {
   readonly baseUrl: string;
+  readonly fetch?: typeof fetch;
   readonly redirect?: ClientRedirectPolicy;
   resolveHeaders(perRequest?: Readonly<Record<string, string>>): Promise<Headers>;
 }
@@ -228,6 +229,7 @@ export class ClientSession implements SessionHandle {
     return earlyStream((signal) =>
       openStreamBody({
         baseUrl: this.#context.baseUrl,
+        fetch: this.#context.fetch,
         path: createEveSessionStreamRoutePath(this.#state.sessionId),
         redirect: this.#context.redirect,
         resolveHeaders: () => this.#context.resolveHeaders(input.headers),
@@ -403,6 +405,7 @@ export class ClientSession implements SessionHandle {
       opened: input.opened,
       follow: input.follow,
       baseUrl: this.#context.baseUrl,
+      fetch: this.#context.fetch,
       resolveHeaders: () => this.#context.resolveHeaders(input.resolveHeaders?.() ?? input.headers),
       path: createEveSessionStreamRoutePath(this.#state.sessionId),
       redirect: this.#context.redirect,
@@ -479,7 +482,8 @@ async function postCreateSession(
   const headers = await context.resolveHeaders(options.headers);
   const body = options.stubs === undefined ? undefined : JSON.stringify({ stubs: options.stubs });
   if (body !== undefined) headers.set("content-type", "application/json");
-  const response = await fetch(createClientUrl(context.baseUrl, EVE_SESSION_ROUTE_PATH), {
+  const fetchImpl = context.fetch ?? globalThis.fetch;
+  const response = await fetchImpl(createClientUrl(context.baseUrl, EVE_SESSION_ROUTE_PATH), {
     body,
     headers,
     method: "POST",
@@ -526,7 +530,8 @@ async function postTurn(
     }
     headers.set(EVE_STREAM_START_INDEX_HEADER, String(streamStartIndex));
   }
-  const sent = fetch(createClientUrl(context.baseUrl, path), {
+  const fetchImpl = context.fetch ?? globalThis.fetch;
+  const sent = fetchImpl(createClientUrl(context.baseUrl, path), {
     body: JSON.stringify(body),
     headers,
     method: "POST",

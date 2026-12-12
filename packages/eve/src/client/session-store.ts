@@ -97,6 +97,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
           auth: init.auth,
           headers: init.headers,
           baseUrl: init.baseUrl ?? "",
+          fetch: init.fetch,
         }));
     this.#conversationClient = new ConversationClient(() => this.#publish());
     this.#events = (init.initialEvents ?? []).filter((event) =>

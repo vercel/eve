@@ -77,11 +77,13 @@ export interface SessionStoreCallbacks<TData extends AppDataMap = AppDataMap> {
  */
 export interface SessionStoreInit {
   readonly prewarm?: boolean;
-  /** Configured client for store-owned sessions; replaces `baseUrl`, `auth`, and `headers`. */
+  /** Configured client for store-owned sessions; replaces `baseUrl`, `auth`, `headers`, and `fetch`. */
   readonly client?: Client;
   readonly auth?: ClientAuth;
   readonly headers?: HeadersValue;
   readonly baseUrl?: string;
+  /** Custom fetch implementation for store-owned HTTP requests. Defaults to `globalThis.fetch`. */
+  readonly fetch?: typeof fetch;
   /**
    * Ordered prefix of this session's stream. Preserve reader metadata, including `meta.next`
    * when source lines emitted no events. Partial commits replay from their first source line.
