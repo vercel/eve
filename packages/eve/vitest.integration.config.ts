@@ -154,14 +154,14 @@ function lptShard(
 
 const INTEGRATION_SHARD = parseShard(process.env.EVE_INTEGRATION_SHARD);
 
-const SHARD_LISTS = lptShard(
-  [fastIsolatedTests, fastSharedTests, workflowIsolatedTests, workflowSharedTests],
+const [SHARD_FAST_ISOLATED, SHARD_FAST_SHARED] = lptShard(
+  [fastIsolatedTests, fastSharedTests],
   INTEGRATION_SHARD,
-);
-const SHARD_FAST_ISOLATED = SHARD_LISTS[0]!;
-const SHARD_FAST_SHARED = SHARD_LISTS[1]!;
-const SHARD_WORKFLOW_ISOLATED = SHARD_LISTS[2]!;
-const SHARD_WORKFLOW_SHARED = SHARD_LISTS[3]!;
+) as [string[], string[]];
+const [SHARD_WORKFLOW_ISOLATED, SHARD_WORKFLOW_SHARED] = lptShard(
+  [workflowIsolatedTests, workflowSharedTests],
+  INTEGRATION_SHARD,
+) as [string[], string[]];
 
 const PROJECT_SPECS: ReadonlyArray<readonly [string, string[], boolean, boolean]> = [
   ["integration-fast-isolated", SHARD_FAST_ISOLATED, true, false],
