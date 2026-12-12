@@ -1,96 +1,19 @@
-const MAX_TIMEOUT_MS = 2 ** 31 - 1;
-const nextMacrotask = (): Promise<void> => new Promise((r) => setImmediate(r));
-
-export interface DeliveryScheduler {
-  arrive(land: () => Promise<void> | undefined): void;
-  heard(): Promise<void>;
-}
-
-export interface ActorOptions {
-  readonly cross?: <T>(value: T) => Promise<T>;
-  readonly deliveries?: DeliveryScheduler;
-  readonly disposeGraceMs?: number;
-  readonly now?: () => number;
-}
-
 function wakeAll(waiters: Set<() => void>): void {
   for (const resolve of waiters) resolve();
   waiters.clear();
 }
 
-export function createActorTimers(now: () => number = Date.now) {
-  const pending = new Set<ReturnType<typeof setTimeout>>();
-  let disposed = false;
-  const schedule = (deadline: number, onFire: () => void): (() => void) => {
-    let active: ReturnType<typeof setTimeout> | undefined;
-    let cancelled = false;
-    const arm = (): void => {
-      if (disposed || cancelled) return;
-      const timer = setTimeout(
-        () => {
-          pending.delete(timer);
-          if (active === timer) active = undefined;
-          if (!disposed && !cancelled) {
-            if (deadline - now() > 0) arm();
-            else onFire();
-          }
-        },
-        Math.min(Math.max(0, deadline - now()), MAX_TIMEOUT_MS),
-      );
-      timer.unref?.();
-      pending.add((active = timer));
-    };
-    arm();
-    return () => {
-      cancelled = true;
-      if (!active) return;
-      clearTimeout(active);
-      pending.delete(active);
-      active = undefined;
-    };
-  };
-  return {
-    now,
-    schedule,
-    until: (deadline: number): Promise<void> =>
-      disposed
-        ? new Promise<void>(() => {})
-        : deadline <= now()
-          ? Promise.resolve()
-          : new Promise<void>((r) => schedule(deadline, r)),
-    timeout(timeoutMs: number | false, deadline: Date | undefined, onExpire: () => void) {
-      if (timeoutMs === false) return undefined;
-      let lastActivity = deadline ? deadline.getTime() - timeoutMs : now();
-      let cancel: (() => void) | undefined;
-      let stopped = false;
-      const arm = () => {
-        cancel?.();
-        if (!stopped)
-          cancel = schedule(
-            lastActivity + timeoutMs,
-            () => ((cancel = undefined), !stopped && onExpire()),
-          );
-      };
-      return {
-        getDeadline: () => new Date(lastActivity + timeoutMs),
-        recordActivity: () => void (lastActivity = now()),
-        start: async () => arm(),
-        handleTimerElapsed: async (): Promise<"expired" | "extended"> =>
-          now() < lastActivity + timeoutMs ? (arm(), "extended") : "expired",
-        dispose: async () => ((stopped = true), cancel?.(), (cancel = undefined)),
-      };
-    },
-    dispose() {
-      disposed = true;
-      for (const timer of pending) clearTimeout(timer);
-      pending.clear();
-    },
-  };
+export interface MailboxDeliveryScheduler {
+  arrive(land: () => Promise<void> | undefined): void;
+  heard(): Promise<void>;
 }
 
-export type ActorTimers = ReturnType<typeof createActorTimers>;
-
-export function createActorMailbox(options: Omit<ActorOptions, "disposeGraceMs"> = {}) {
+export function createHookMailbox(
+  options: {
+    readonly cross?: <T>(value: T) => Promise<T>;
+    readonly deliveries?: MailboxDeliveryScheduler;
+  } = {},
+) {
   const cross = options.cross ?? (async <T>(value: T) => value);
   const scheduler = options.deliveries;
   type Addr<T> = AsyncIterable<T> & {
@@ -263,92 +186,4 @@ export function createActorMailbox(options: Omit<ActorOptions, "disposeGraceMs">
   };
 }
 
-export type ActorMailbox = ReturnType<typeof createActorMailbox>;
-
-export function createLocalActor(options: ActorOptions = {}) {
-  const timers = createActorTimers(options.now);
-  const rawMailbox = createActorMailbox(options);
-  const running = new Map<string, Promise<void>>();
-  const steps = new Map<string, number>();
-  const releases: (() => void)[] = [];
-  const idleWaiters = new Set<() => void>();
-  let inFlight = 0;
-
-  const working = async <T>(work: () => Promise<T>): Promise<T> => {
-    inFlight += 1;
-    try {
-      return await work();
-    } finally {
-      if ((inFlight -= 1) === 0) wakeAll(idleWaiters);
-    }
-  };
-  const idle = async (): Promise<void> => {
-    for (let quiet = 0; quiet < 3;) {
-      if (inFlight > 0) {
-        quiet = 0;
-        await new Promise<void>((r) => idleWaiters.add(r));
-      }
-      await nextMacrotask();
-      quiet = inFlight === 0 ? quiet + 1 : 0;
-    }
-  };
-
-  return {
-    timers,
-    mailbox: {
-      ...rawMailbox,
-      deliver: (t: string, p: unknown) => working(() => rawMailbox.deliver(t, p)),
-    },
-    deliverRaw: rawMailbox.deliver,
-    startSession(sessionId: string, run: () => Promise<void>, onFinally: () => void) {
-      const done = run()
-        .catch(() => {})
-        .finally(() => {
-          onFinally();
-          if (running.get(sessionId) === done) running.delete(sessionId);
-        });
-      running.set(sessionId, done);
-    },
-    isRunning: (id: string) => running.has(id),
-    settled: async (id: string) => void (await running.get(id)),
-    async trackStep<T>(id: string, fn: () => Promise<T>): Promise<T> {
-      steps.set(id, (steps.get(id) ?? 0) + 1);
-      try {
-        return await fn();
-      } finally {
-        const left = (steps.get(id) ?? 1) - 1;
-        if (left === 0) steps.delete(id);
-        else steps.set(id, left);
-      }
-    },
-    stepsRunning: (id: string) => steps.get(id) ?? 0,
-    working,
-    idle,
-    onDispose: (release: () => void) => void releases.push(release),
-    async dispose(
-      hooks: {
-        onBeforeClose?: () => Promise<void>;
-        onDrainTimeout?: (ids: readonly string[]) => Promise<void>;
-        onAfterClose?: () => Promise<void>;
-      } = {},
-    ) {
-      await hooks.onBeforeClose?.();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const rested = await Promise.race([
-        idle().then(() => true),
-        new Promise<boolean>(
-          (r) => (timer = setTimeout(() => r(false), options.disposeGraceMs ?? 5_000)),
-        ),
-      ]).finally(() => clearTimeout(timer));
-      if (!rested) await hooks.onDrainTimeout?.([...running.keys()]);
-      rawMailbox.closeAll();
-      await Promise.all(running.values());
-      try {
-        await hooks.onAfterClose?.();
-      } finally {
-        timers.dispose();
-        for (const release of releases.splice(0)) release();
-      }
-    },
-  };
-}
+export type HookMailbox = ReturnType<typeof createHookMailbox>;

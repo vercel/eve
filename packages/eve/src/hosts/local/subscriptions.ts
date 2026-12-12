@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { createActorTimers } from "#hosts/local/actor.js";
+import { createLocalTimers } from "#hosts/local/timers.js";
 import { SessionAgentKey, type CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
@@ -37,7 +37,7 @@ export function createInProcessSubscriptionOwners(): {
 } {
   const entries = new Map<string, ActiveEntry>();
   const byChannelKey = new Map<string, Set<string>>();
-  const timers = createActorTimers();
+  const timers = createLocalTimers();
 
   const removeEntry = (bindingId: string): ActiveEntry | undefined => {
     const entry = entries.get(bindingId);

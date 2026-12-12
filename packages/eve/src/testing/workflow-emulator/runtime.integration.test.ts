@@ -11,10 +11,10 @@ import { defineTool } from "#tools/definition.js";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
-import type { LocalRuntime } from "#hosts/local/runtime.js";
 import {
   createTestInProcessRuntime,
   type DeliveryTiming,
+  type EmulatorRuntime,
 } from "#testing/workflow-emulator/runtime.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
@@ -523,7 +523,7 @@ async function firstEvent(
 
 async function answerBudgetPromptBackToBack<T>(
   deliveries: DeliveryTiming,
-  afterAnswer: (runtime: LocalRuntime, sessionId: string) => Promise<T>,
+  afterAnswer: (runtime: EmulatorRuntime, sessionId: string) => Promise<T>,
 ): Promise<T> {
   const test = await createTestRuntime({
     agent: {
@@ -542,7 +542,7 @@ async function answerBudgetPromptBackToBack<T>(
     },
   });
   return await test.run(async () => {
-    const runtime: LocalRuntime = createTestInProcessRuntime(
+    const runtime: EmulatorRuntime = createTestInProcessRuntime(
       { compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource() },
       { deliveries },
     );

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { basename, join, resolve } from "node:path";
@@ -17,6 +17,7 @@ import type { DevelopmentExtensionSelection } from "#compiler/development-extens
 import type { SessionAuthContext } from "#context/keys.js";
 import type { EmbeddedSession } from "#hosts/local/dev-session.js";
 import type { WatchAgentReloadEvent, WatchedAgent } from "#embed/watch-agent.js";
+import type { SessionStorage } from "#hosts/fenced/storage.js";
 import type { LocalRuntime } from "#hosts/local/runtime.js";
 import type { createInProcessSubscriptionOwners } from "#hosts/local/subscriptions.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
@@ -253,6 +254,7 @@ export function createInProcessDevelopmentServer(
   let readyPromise: Promise<void> | undefined;
   let bootHttpPromise: Promise<InProcessHttpServerHandle> | undefined;
   let sharedRuntime: LocalRuntime | undefined;
+  let devStorage: SessionStorage | undefined;
   let bootRuntimePromise: Promise<LocalRuntime> | undefined;
   let ensureRuntimeFn: (() => Promise<LocalRuntime>) | undefined;
   let releaseAgent: (() => void) | undefined;
@@ -329,6 +331,8 @@ export function createInProcessDevelopmentServer(
     subscriptions?.close();
     unregisterRuntime?.();
     await sharedRuntime?.dispose().catch(() => undefined);
+    await Promise.resolve(devStorage?.close?.()).catch(() => undefined);
+    devStorage = undefined;
     releaseAgent?.();
     await devHandle?.close().catch(() => undefined);
     restoreEnv?.();
@@ -478,14 +482,20 @@ export function createInProcessDevelopmentServer(
               return Promise.reject(new Error("In-process development server is closed."));
             }
             bootRuntimePromise ??= (async () => {
-              const [{ createLocalRuntime }] = await Promise.all([
+              const [{ createLocalRuntime }, { createSqliteStorage }] = await Promise.all([
                 import("#hosts/local/runtime.js"),
+                import("#hosts/fenced/sqlite-storage.js"),
                 dev.ensureInstrumentation(),
               ]);
               assertOpen();
+              const eveDir = join(resolvedAppRoot, ".eve");
+              await mkdir(eveDir, { recursive: true });
+              assertOpen();
+              const storage = createSqliteStorage(join(eveDir, "dev.db"));
+              devStorage = storage;
               const created = createLocalRuntime(
                 { agent: liveAgent },
-                { callbackBaseUrl: boundUrl },
+                { callbackBaseUrl: boundUrl, storage },
               );
               sharedRuntime = created;
               return created;

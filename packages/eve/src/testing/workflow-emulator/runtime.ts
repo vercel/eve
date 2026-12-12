@@ -1,24 +1,27 @@
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
-import {
-  createLocalRuntime,
-  type LocalRuntime,
-  type LocalRuntimeOptions,
-  type StepHost,
-} from "#hosts/local/runtime.js";
+import type { LocalRuntimeOptions } from "#hosts/local/runtime.js";
 import {
   type StepBoundary,
   workflowStepBoundary,
 } from "#testing/workflow-emulator/step-boundary-codec.js";
 import { batchedDeliveries } from "./deliveries.js";
+import {
+  createWorkflowEmulatorRuntime,
+  type EmulatorRuntime,
+  type LocalStep,
+  type StepHost,
+} from "./emulator-runtime.js";
 import { createStepAttempts, type StepAttempts } from "./step-attempts.js";
 import { acrossStepBoundary } from "./step-boundary.js";
 
+export type { EmulatorRuntime, LocalStep, StepHost };
 export type DeliveryTiming = "immediate" | "batched";
 
-export interface WorkflowEmulatorOptions extends Omit<LocalRuntimeOptions, "stepHost"> {
+export interface WorkflowEmulatorOptions extends LocalRuntimeOptions {
   readonly stepBoundary?: StepBoundary;
   readonly stepAttempts?: StepAttempts;
   readonly deliveries?: DeliveryTiming;
+  readonly stepHost?: StepHost;
 }
 
 export function workflowStepHost(options: WorkflowEmulatorOptions = {}): StepHost {
@@ -46,12 +49,16 @@ export function workflowStepHost(options: WorkflowEmulatorOptions = {}): StepHos
 export function createTestInProcessRuntime(
   config: SessionRuntimeConfig,
   options: WorkflowEmulatorOptions = {},
-): LocalRuntime {
+): EmulatorRuntime {
   const {
     stepBoundary: _boundary,
     stepAttempts: _attempts,
     deliveries: _deliveries,
+    stepHost,
     ...rest
   } = options;
-  return createLocalRuntime(config, { ...rest, stepHost: workflowStepHost(options) });
+  return createWorkflowEmulatorRuntime(config, {
+    ...rest,
+    stepHost: stepHost ?? workflowStepHost(options),
+  });
 }
