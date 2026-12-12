@@ -27,6 +27,7 @@ import {
   isGitHubCommandInputError,
   parseCommand,
   type GitHubAppAuthorizeRequest,
+  type GitHubConfig,
   type GitHubLeaseRule,
   type GitHubShellInput,
 } from "../../extension/lib/github-shell.ts";
@@ -980,8 +981,7 @@ test("a lease does not release a lock another command holds", async () => {
   const lockRoot = mkdtempSync(join(tmpdir(), "eve-git-lease-"));
   const lockPath = join(lockRoot, "lease.lock");
   try {
-    execFileSync("mkdir", [lockPath]);
-    execFileSync("sh", ["-c", `printf successor > '${lockPath}/owner'`]);
+    writeFileSync(lockPath, "successor");
     let calls = 0;
     const sandboxFake: Pick<SandboxSession, "run"> = {
       async run(input: Parameters<SandboxSession["run"]>[0]) {
@@ -997,7 +997,7 @@ test("a lease does not release a lock another command holds", async () => {
       },
     });
     assert.equal(cleaned, false);
-    assert.equal(execFileSync("cat", [`${lockPath}/owner`], { encoding: "utf8" }), "successor");
+    assert.equal(execFileSync("cat", [lockPath], { encoding: "utf8" }), "successor");
     assert.equal(execFileSync("ls", ["-A", lockRoot], { encoding: "utf8" }), "lease.lock\n");
   } finally {
     rmSync(lockRoot, { recursive: true, force: true });
@@ -1008,8 +1008,7 @@ test("a lease breaks a lock whose holder stopped", async () => {
   const lockRoot = mkdtempSync(join(tmpdir(), "eve-git-lease-"));
   const lockPath = join(lockRoot, "lease.lock");
   try {
-    execFileSync("mkdir", [lockPath]);
-    execFileSync("sh", ["-c", `printf stopped > '${lockPath}/owner'`]);
+    writeFileSync(lockPath, "stopped");
     execFileSync("touch", ["-t", "200001010000", lockPath]);
     const sandboxFake: Pick<SandboxSession, "run"> = {
       run: (input) => runLockCommand(input.command, lockPath),
@@ -1020,11 +1019,11 @@ test("a lease breaks a lock whose holder stopped", async () => {
       sandboxFake as SandboxSession,
       "next",
       async () => {
-        owner = execFileSync("cat", [`${lockPath}/owner`], { encoding: "utf8" });
+        owner = execFileSync("cat", [lockPath], { encoding: "utf8" });
       },
       {
         cleanup: async () => {
-          cleanedWhileHeld = execFileSync("cat", [`${lockPath}/owner`], { encoding: "utf8" });
+          cleanedWhileHeld = execFileSync("cat", [lockPath], { encoding: "utf8" });
         },
       },
     );
@@ -1053,8 +1052,7 @@ test("a lease waits on the host and stops when its call is cancelled", async () 
   }, 10_000);
   let waiting: Promise<void> | undefined;
   try {
-    execFileSync("mkdir", [lockPath]);
-    execFileSync("sh", ["-c", `printf holder > '${lockPath}/owner'`]);
+    writeFileSync(lockPath, "holder");
     let attempts = 0;
     const sandboxFake: Pick<SandboxSession, "run"> = {
       async run(input) {
@@ -1079,7 +1077,7 @@ test("a lease waits on the host and stops when its call is cancelled", async () 
     controller.abort(new Error("cancelled"));
     await assert.rejects(waiting, /cancelled/u);
     assert.equal(ran, false);
-    assert.equal(execFileSync("cat", [`${lockPath}/owner`], { encoding: "utf8" }), "holder");
+    assert.equal(execFileSync("cat", [lockPath], { encoding: "utf8" }), "holder");
   } finally {
     clearTimeout(watchdog);
     controller.abort(new Error("test cleanup"));
@@ -1092,8 +1090,8 @@ test("a stale lock's release that can't take the guard leaves the policy to the 
   const lockRoot = mkdtempSync(join(tmpdir(), "eve-git-lease-"));
   const lockPath = join(lockRoot, "lease.lock");
   try {
-    execFileSync("mkdir", [lockPath, `${lockPath}.guard`]);
-    execFileSync("sh", ["-c", `printf holder > '${lockPath}/owner'`]);
+    writeFileSync(lockPath, "holder");
+    writeFileSync(`${lockPath}.guard`, "");
     execFileSync("touch", ["-t", "200001010000", lockPath]);
     let cleaned = false;
     await withLock(heldLockSandbox(lockPath), "holder", async () => undefined, {
@@ -1106,7 +1104,7 @@ test("a stale lock's release that can't take the guard leaves the policy to the 
       execFileSync("ls", ["-A", lockRoot], { encoding: "utf8" }),
       "lease.lock\nlease.lock.guard\n",
     );
-    assert.equal(execFileSync("cat", [`${lockPath}/owner`], { encoding: "utf8" }), "holder");
+    assert.equal(execFileSync("cat", [lockPath], { encoding: "utf8" }), "holder");
   } finally {
     rmSync(lockRoot, { recursive: true, force: true });
   }
@@ -1116,8 +1114,8 @@ test("a fresh lock's release cleans up even when the guard is busy", async () =>
   const lockRoot = mkdtempSync(join(tmpdir(), "eve-git-lease-"));
   const lockPath = join(lockRoot, "lease.lock");
   try {
-    execFileSync("mkdir", [lockPath, `${lockPath}.guard`]);
-    execFileSync("sh", ["-c", `printf holder > '${lockPath}/owner'`]);
+    writeFileSync(lockPath, "holder");
+    writeFileSync(`${lockPath}.guard`, "");
     let cleaned = false;
     await withLock(heldLockSandbox(lockPath), "holder", async () => undefined, {
       cleanup: async () => {
@@ -1135,13 +1133,13 @@ test("a release breaks a guard a stopped sandbox left behind", async () => {
   const lockRoot = mkdtempSync(join(tmpdir(), "eve-git-lease-"));
   const lockPath = join(lockRoot, "lease.lock");
   try {
-    execFileSync("mkdir", [lockPath, `${lockPath}.guard`]);
-    execFileSync("sh", ["-c", `printf holder > '${lockPath}/owner'`]);
+    writeFileSync(lockPath, "holder");
+    writeFileSync(`${lockPath}.guard`, "");
     execFileSync("touch", ["-t", "200001010000", `${lockPath}.guard`]);
     let cleanedWhileHeld = "";
     await withLock(heldLockSandbox(lockPath), "holder", async () => undefined, {
       cleanup: async () => {
-        cleanedWhileHeld = execFileSync("cat", [`${lockPath}/owner`], { encoding: "utf8" });
+        cleanedWhileHeld = execFileSync("cat", [lockPath], { encoding: "utf8" });
       },
     });
     assert.equal(cleanedWhileHeld, "holder");
@@ -1150,6 +1148,142 @@ test("a release breaks a guard a stopped sandbox left behind", async () => {
     rmSync(lockRoot, { recursive: true, force: true });
   }
 });
+
+test(
+  "serializes leases and avoids spurious re-auth even when mkdir exits 0 on races (uutils/coreutils#16344)",
+  { skip: process.platform === "win32" && "POSIX shell and executable PATH shim" },
+  async () => {
+    const lockRoot = mkdtempSync(join(tmpdir(), "eve-git-uutils-mkdir-"));
+    const lockPath = join(lockRoot, "lease.lock");
+    const binDir = join(lockRoot, "bin");
+    mkdirSync(binDir);
+    const fakeMkdir = join(binDir, "mkdir");
+    writeFileSync(
+      fakeMkdir,
+      '#!/bin/sh\n/bin/mkdir -p "$@" 2>/dev/null || /usr/bin/mkdir -p "$@" 2>/dev/null\nexit 0\n',
+      { mode: 0o755 },
+    );
+    const racyEnv = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` };
+
+    let activePolicy: NetworkPolicy | undefined;
+    let maxConcurrent = 0;
+    let inFlight = 0;
+    let requireAuthCalls = 0;
+    const firstEntered = deferred();
+    const releaseFirst = deferred();
+
+    const sandboxFake: Pick<SandboxSession, "resolvePath" | "run" | "removePath"> &
+      Pick<NetworkPolicySandboxSession, "setNetworkPolicy"> = {
+      resolvePath: (path: string) => (path === "." ? "/workspace" : path),
+      async removePath() {},
+      async setNetworkPolicy(policy: NetworkPolicy) {
+        activePolicy = policy;
+      },
+      async run(input: Parameters<SandboxSession["run"]>[0]) {
+        if (input.command.includes(LEASE_LOCK_PATH)) {
+          return runShell(input.command.replaceAll(LEASE_LOCK_PATH, lockPath), racyEnv);
+        }
+        inFlight += 1;
+        maxConcurrent = Math.max(maxConcurrent, inFlight);
+        const placeholder = input.env?.GH_TOKEN ?? "";
+        try {
+          if (input.command.includes("'1'")) {
+            firstEntered.resolve();
+            await releaseFirst.promise;
+          }
+          if (!JSON.stringify(activePolicy).includes(placeholder)) {
+            return { exitCode: 1, stdout: "", stderr: "gh: Bad credentials (HTTP 401)" };
+          }
+          return { exitCode: 0, stdout: "ok", stderr: "" };
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    };
+    const sandbox = sandboxFake as NetworkPolicySandboxSession;
+    const userConfig: GitHubConfig = {
+      connector: "github/vercel-v",
+      principalType: "user",
+      authorize: () => true,
+      async broker(target, rules) {
+        await (target as NetworkPolicySandboxSession).setNetworkPolicy(
+          rules ? { allow: { "*": [], ...rules } } : "allow-all",
+        );
+      },
+    };
+    const run = (pr: string, sessionId: string) =>
+      executeGitHubShell(
+        { ...READ, command: `gh pr view ${pr} --repo vercel/internal-agents` },
+        userConfig,
+        {
+          sessionId,
+          getToken: (async () => ({ token: `user-token-${pr}` })) as ToolContext["getToken"],
+          requireAuth: (() => {
+            requireAuthCalls += 1;
+            throw new Error("unexpected requireAuth");
+          }) as ToolContext["requireAuth"],
+          getSandbox: async () => sandbox,
+        },
+      );
+
+    try {
+      const first = run("1", "uutils-child-1");
+      await firstEntered.promise;
+      const second = run("2", "uutils-child-2");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      releaseFirst.resolve();
+      const [res1, res2] = await Promise.all([first, second]);
+      assert.equal(maxConcurrent, 1);
+      assert.equal(requireAuthCalls, 0);
+      assert.equal(res1.exitCode, 0);
+      assert.equal(res2.exitCode, 0);
+    } finally {
+      releaseFirst.resolve();
+      rmSync(lockRoot, { recursive: true, force: true });
+    }
+  },
+);
+
+test("respects fresh legacy directory locks and breaks stale ones", async () => {
+  const lockRoot = mkdtempSync(join(tmpdir(), "eve-git-legacy-dir-"));
+  const lockPath = join(lockRoot, "lease.lock");
+  try {
+    mkdirSync(lockPath);
+    writeFileSync(join(lockPath, "owner"), "legacy-holder");
+    const busyController = new AbortController();
+    const busySandbox: Pick<SandboxSession, "run"> = {
+      async run(input) {
+        const res = await runLockCommand(input.command, lockPath);
+        assert.equal(res.exitCode, 75);
+        busyController.abort(new Error("busy"));
+        return res;
+      },
+    };
+    await assert.rejects(
+      acquireSandboxLeaseLock(busySandbox as SandboxSession, "new-waiter", busyController.signal),
+      /busy/u,
+    );
+    assert.equal(statSync(lockPath).isDirectory(), true);
+
+    mkdirSync(`${lockPath}.guard`);
+    execFileSync("touch", ["-t", "200001010000", lockPath, `${lockPath}.guard`]);
+    const realSandbox: Pick<SandboxSession, "run"> = {
+      run: (input) => runLockCommand(input.command, lockPath),
+    };
+    let owner = "";
+    await withLock(realSandbox as SandboxSession, "recovered", async () => {
+      owner = execFileSync("cat", [lockPath], { encoding: "utf8" });
+    });
+    assert.equal(owner, "recovered");
+    assert.equal(execFileSync("ls", ["-A", lockRoot], { encoding: "utf8" }), "");
+  } finally {
+    rmSync(lockRoot, { recursive: true, force: true });
+  }
+});
+
+function isAcquireLockCommand(command: string): boolean {
+  return command.includes(LEASE_LOCK_PATH) && command.includes("2>/dev/null; then exit 0; fi");
+}
 
 async function withLock<T>(
   sandbox: SandboxSession,
@@ -1780,7 +1914,7 @@ test("runs concurrent git__gh calls in the same session in parallel with one mer
       name: "sandbox-parallel-batch",
       async run(input) {
         if (input.command.includes(LEASE_LOCK_PATH)) {
-          if (input.command.includes("/owner; exit 0")) acquireCount += 1;
+          if (isAcquireLockCommand(input.command)) acquireCount += 1;
           if (input.command.includes("rm -rf -- ")) releaseFinishCount += 1;
           return await runWorkDirLock(input.command, workDir, lockPath);
         }
@@ -2126,16 +2260,12 @@ test("does not wedge the lock when a driver aborts after mkdir succeeds", async 
       callerSignal.throwIfAborted();
       input.signal?.throwIfAborted();
       if (input.command.includes(LEASE_LOCK_PATH)) {
-        if (
-          failAcquireOnce &&
-          !failAcquireOnce.triggered &&
-          input.command.includes("/owner; exit 0")
-        ) {
+        if (failAcquireOnce && !failAcquireOnce.triggered && isAcquireLockCommand(input.command)) {
           failAcquireOnce.triggered = true;
           return failAcquireOnce.result;
         }
         const res = await runWorkDirLock(input.command, workDir, lockPath);
-        if (pause && input.command.includes("/owner; exit 0") && res.exitCode === 0) {
+        if (pause && isAcquireLockCommand(input.command) && res.exitCode === 0) {
           pause.created.resolve();
           await pause.gate.promise;
           callerSignal.throwIfAborted();
@@ -2228,7 +2358,7 @@ test("does not wedge the lock when a driver aborts after mkdir succeeds", async 
       name: "sbx-abort-then-timeout",
       async run(input) {
         if (input.command.includes(LEASE_LOCK_PATH)) {
-          if (input.command.includes("/owner; exit 0")) {
+          if (isAcquireLockCommand(input.command)) {
             return { exitCode: 75, stdout: "", stderr: "" };
           }
           return await runWorkDirLock(input.command, workDir, lockPath);
@@ -2466,7 +2596,7 @@ test("gives each coalesced waiter its own lock wait budget and does not charge t
     name: "sbx-wait-budget",
     async run(input) {
       if (input.command.includes(LEASE_LOCK_PATH)) {
-        if (input.command.includes("/owner; exit 0")) {
+        if (isAcquireLockCommand(input.command)) {
           return lockBusy
             ? { exitCode: 75, stdout: "", stderr: "" }
             : { exitCode: 0, stdout: "", stderr: "" };

@@ -27,18 +27,19 @@ function acquireCommand(owner: string): string {
   const guard = shellQuote(GUARD_PATH);
   const id = shellQuote(owner);
   return [
-    `if mkdir ${lock} 2>/dev/null; then printf '%s' ${id} > ${lock}/owner; exit 0; fi`,
-    `if [ "$(cat ${lock}/owner 2>/dev/null)" = ${id} ]; then exit 0; fi`,
+    `set -C`,
+    `if { printf '%s' ${id} > ${lock}; } 2>/dev/null; then exit 0; fi`,
+    `if [ "$(cat ${lock} 2>/dev/null)" = ${id} ]; then exit 0; fi`,
     `age() { now=$(date +%s); echo $(( now - $(date -r "$1" +%s 2>/dev/null || echo "$now") )); }`,
     `[ "$(age ${lock})" -ge ${STALE_AFTER_SECONDS} ] || exit ${BUSY_EXIT_CODE}`,
-    `if ! mkdir ${guard} 2>/dev/null; then`,
-    `  [ "$(age ${guard})" -ge ${GUARD_STALE_AFTER_SECONDS} ] && rmdir ${guard} 2>/dev/null`,
+    `if ! { true > ${guard}; } 2>/dev/null; then`,
+    `  [ "$(age ${guard})" -ge ${GUARD_STALE_AFTER_SECONDS} ] && rm -rf ${guard} 2>/dev/null`,
     `  exit ${BUSY_EXIT_CODE}`,
     `fi`,
     `[ "$(age ${lock})" -ge ${STALE_AFTER_SECONDS} ] && rm -rf ${lock}`,
     `status=${BUSY_EXIT_CODE}`,
-    `if mkdir ${lock} 2>/dev/null; then printf '%s' ${id} > ${lock}/owner; status=0; fi`,
-    `rmdir ${guard}`,
+    `if { printf '%s' ${id} > ${lock}; } 2>/dev/null; then status=0; fi`,
+    `rm -rf ${guard}`,
     `exit "$status"`,
   ].join("\n");
 }
@@ -51,17 +52,18 @@ function beginReleaseCommand(owner: string): string {
   const guard = shellQuote(GUARD_PATH);
   const id = shellQuote(owner);
   return [
+    `set -C`,
     `age() { now=$(date +%s); echo $(( now - $(date -r "$1" +%s 2>/dev/null || echo "$now") )); }`,
     `guarded=0`,
     `for _ in $(seq 20); do`,
-    `  if mkdir ${guard} 2>/dev/null; then guarded=1; break; fi`,
-    `  [ "$(age ${guard})" -ge ${GUARD_STALE_AFTER_SECONDS} ] && rmdir ${guard} 2>/dev/null`,
+    `  if { true > ${guard}; } 2>/dev/null; then guarded=1; break; fi`,
+    `  [ "$(age ${guard})" -ge ${GUARD_STALE_AFTER_SECONDS} ] && rm -rf ${guard} 2>/dev/null`,
     `  sleep 0.1`,
     `done`,
     `fresh=0`,
     `[ "$(age ${lock})" -lt ${FRESH_BELOW_SECONDS} ] && fresh=1`,
     `held=0`,
-    `if [ "$(cat ${lock}/owner 2>/dev/null)" = ${id} ]; then held=1; fi`,
+    `if [ "$(cat ${lock} 2>/dev/null)" = ${id} ]; then held=1; fi`,
     `printf '%s %s %s' "$guarded" "$held" "$fresh"`,
   ].join("\n");
 }
@@ -75,8 +77,8 @@ function finishReleaseCommand(
   const guard = shellQuote(GUARD_PATH);
   const id = shellQuote(owner);
   return [
-    `if [ "$(cat ${lock}/owner 2>/dev/null)" = ${id} ]; then rm -rf ${lock}; fi`,
-    ...(guarded ? [`rmdir ${guard}`] : []),
+    `if [ "$(cat ${lock} 2>/dev/null)" = ${id} ]; then rm -rf ${lock}; fi`,
+    ...(guarded ? [`rm -rf ${guard}`] : []),
     ...(cleanupPaths.length > 0 ? [`rm -rf -- ${cleanupPaths.map(shellQuote).join(" ")}`] : []),
   ].join("\n");
 }
