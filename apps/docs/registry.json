@@ -4313,6 +4313,64 @@
       ]
     },
     {
+      "name": "instrumentation/langfuse",
+      "type": "registry:item",
+      "title": "Langfuse",
+      "description": "Export agent traces to Langfuse over OpenTelemetry.",
+      "dependencies": [
+        "@vercel/otel"
+      ],
+      "envVars": {
+        "LANGFUSE_SECRET_KEY": "",
+        "LANGFUSE_PROJECT_ID": ""
+      },
+      "files": [
+        {
+          "path": "registry/instrumentation/langfuse.ts",
+          "type": "registry:file",
+          "target": "agent/instrumentation/langfuse.ts"
+        }
+      ]
+    },
+    {
+      "name": "instrumentation/langsmith",
+      "type": "registry:item",
+      "title": "LangSmith",
+      "description": "Send OpenTelemetry agent traces to LangSmith.",
+      "dependencies": [
+        "@vercel/otel"
+      ],
+      "envVars": {
+        "LANGSMITH_API_KEY": ""
+      },
+      "files": [
+        {
+          "path": "registry/instrumentation/langsmith.ts",
+          "type": "registry:file",
+          "target": "agent/instrumentation/langsmith.ts"
+        }
+      ]
+    },
+    {
+      "name": "instrumentation/laminar",
+      "type": "registry:item",
+      "title": "Laminar",
+      "description": "Export OpenTelemetry agent traces to Laminar.",
+      "dependencies": [
+        "@vercel/otel"
+      ],
+      "envVars": {
+        "LMNR_PROJECT_API_KEY": ""
+      },
+      "files": [
+        {
+          "path": "registry/instrumentation/laminar.ts",
+          "type": "registry:file",
+          "target": "agent/instrumentation/laminar.ts"
+        }
+      ]
+    },
+    {
       "name": "instrumentation/jaeger",
       "type": "registry:item",
       "title": "Jaeger",
