@@ -14,6 +14,7 @@ import type { SubagentParentContext } from "#subagents/invocation.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import { buildSubagentRunInput } from "#subagents/tool.js";
 import { resolveConversationId } from "#context/conversation-identity.js";
+import { scopeContinuationToken } from "#execution/request-agent.js";
 import { stubToolPath } from "#tool-stubs/target.js";
 
 export type AgentSessionAddress =
@@ -172,9 +173,15 @@ export function prepareLocalAgentSession(
     };
   }
   const deliveryId = `agent-session:${input.key}:initial`;
+  const runtime = roster.childRuntime(target, input.runtimeOverrides);
+  const servedAgent = runtime.compiledArtifactsSource?.agentId;
+  const addressedToken =
+    servedAgent === undefined
+      ? childContinuationToken
+      : scopeContinuationToken(childContinuationToken, servedAgent);
   return {
     address: (sessionId) => ({
-      continuationToken: childContinuationToken,
+      continuationToken: addressedToken,
       kind: "local",
       name: action.name,
       nodeId: action.nodeId,
@@ -187,7 +194,7 @@ export function prepareLocalAgentSession(
       delivery: { channelKind: "subagent", channelName: "subagent", deliveryId },
       toolStubs: childToolStubs,
     },
-    runtime: roster.childRuntime(target, input.runtimeOverrides),
+    runtime,
   };
 }
 

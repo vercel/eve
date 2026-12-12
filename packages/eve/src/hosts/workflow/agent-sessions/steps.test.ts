@@ -124,6 +124,17 @@ describe("openAgentSessionStep", () => {
     });
   });
 
+  it("saves a served agent's child address under the scoped token its session registers", async () => {
+    mocks.createSession.mockResolvedValue({ sessionId: "child-1" });
+    mocks.bundle = { compiledArtifactsSource: { agentId: "alpha", kind: "bundled" }, graph: {} };
+
+    const { address } = await open();
+
+    expect(address).toMatchObject({
+      continuationToken: expect.stringMatching(/^subagent@alpha:run-1:0:[A-Za-z0-9_-]{16}$/),
+    });
+  });
+
   it("repeats the same key on retries and diverges when message or replyTo changes", async () => {
     mocks.createSession.mockResolvedValue({ sessionId: "child-1" });
 

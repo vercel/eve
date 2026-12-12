@@ -29,14 +29,16 @@ export function requestMayReachSessionAgent(
   return !isRequestBoundToAgent(request) || requestAgents.get(request) === sessionAgent;
 }
 
+export function scopeContinuationToken(token: string, servedAgent: string): string {
+  const separatorIndex = token.indexOf(":");
+  const tag = `@${encodeURIComponent(servedAgent)}`;
+  const namespace = separatorIndex < 0 ? token : token.slice(0, separatorIndex);
+  if (namespace.endsWith(tag)) return token;
+  return `${namespace}${tag}${separatorIndex < 0 ? "" : token.slice(separatorIndex)}`;
+}
+
 export function scopeRuntimeContinuations(runtime: Runtime, servedAgent: string): Runtime {
-  const scope = (token: string) => {
-    const separatorIndex = token.indexOf(":");
-    const tag = `@${encodeURIComponent(servedAgent)}`;
-    const namespace = separatorIndex < 0 ? token : token.slice(0, separatorIndex);
-    if (namespace.endsWith(tag)) return token;
-    return `${namespace}${tag}${separatorIndex < 0 ? "" : token.slice(separatorIndex)}`;
-  };
+  const scope = (token: string) => scopeContinuationToken(token, servedAgent);
   const scopeRun = (input: RunInput): RunInput =>
     input.continuationToken === undefined || input.continuationToken === ""
       ? input
