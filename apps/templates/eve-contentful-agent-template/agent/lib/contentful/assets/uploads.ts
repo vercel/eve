@@ -79,6 +79,35 @@ const verifySavedUpload = async (
 };
 
 /**
+ * Fingerprints every readable staged attachment so its reserved asset ID can name the exact bytes.
+ *
+ * @param input - Validated operation input whose staged attachments are read.
+ * @param readFile - Session attachment reader; without one, no attachment is fingerprinted.
+ * @returns File identities keyed by asset index, omitting attachments that cannot be read or validated.
+ * @remarks Unreadable or invalid files keep an unbound ID; prepareAssetUploads reports their error.
+ */
+export const identifyStagedFiles = async (
+  input: ContentfulAssetPlan["input"],
+  readFile: ReadAssetFile | undefined
+): Promise<Map<number, AssetFileIdentity>> => {
+  const identities = new Map<number, AssetFileIdentity>();
+  if (!readFile) {
+    return identities;
+  }
+  for await (const [index, spec] of (input.assets ?? []).entries()) {
+    if ("sourcePath" in spec) {
+      const identity = await readFile(spec.sourcePath)
+        .then((bytes) => identifyAssetFile(bytes, spec.contentType))
+        .catch(() => undefined);
+      if (identity) {
+        identities.set(index, identity);
+      }
+    }
+  }
+  return identities;
+};
+
+/**
  * Validates every needed file and existing upload before starting asset writes.
  *
  * @param plan - Durable asset plan whose upload checkpoints may be initialized.

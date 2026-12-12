@@ -302,13 +302,21 @@ export const newContentfulAssetSchema = z.union([
   }),
 ]);
 
+/**
+ * Most new assets one create or update batch may declare.
+ *
+ * @remarks Keeps every reserved staged-file asset ID, a 43-character operation ID plus
+ * `-asset-<index>-<12 hex>`, within Contentful's 64-character resource ID limit.
+ */
+export const MAX_NEW_ASSETS = 5;
+
 /* Model-facing updates share creation's asset declarations and explicit recovery controls. */
 export const contentfulAssetUpdateInputSchema =
   contentfulUpdateInputSchema.safeExtend({
     assets: z
       .array(newContentfulAssetSchema)
       .min(1)
-      .max(5)
+      .max(MAX_NEW_ASSETS)
       .nullable()
       .describe(
         "Up to five new assets shared across this update batch. Reference each key with { newAsset: key } in Asset fields or Asset arrays. Null means use existing values/references only. Assets are published; entry changes remain unpublished."
@@ -333,7 +341,7 @@ export const contentfulCreateInputSchema = z
     assets: z
       .array(newContentfulAssetSchema)
       .min(1)
-      .max(5)
+      .max(MAX_NEW_ASSETS)
       .nullable()
       .describe(
         "Up to five new assets to create, process, and publish before this entry. Null means no new assets; ordinary published Asset links still work. Every key must be unique and referenced in fields."
