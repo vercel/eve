@@ -133,7 +133,7 @@
       "tags": []
     },
     "test:unit:1": {
-      "dependsOn": ["build:compiled"],
+      "dependsOn": ["build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.eve/**",
@@ -152,7 +152,7 @@
       "tags": ["ci", "ci:cpus:8"]
     },
     "test:unit:2": {
-      "dependsOn": ["build:compiled"],
+      "dependsOn": ["build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.eve/**",
