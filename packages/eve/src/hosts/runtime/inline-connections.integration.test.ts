@@ -12,10 +12,9 @@ import {
   defineMcpClientConnection,
   defineOpenAPIConnection,
 } from "#public/connections/index.js";
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
 import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -126,8 +125,8 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       return "Acme is on the enterprise plan with 42 seats.";
     });
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         connections: {
           crm: defineOpenAPIConnection({
             baseUrl: api.baseUrl,
@@ -138,9 +137,9 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
         instructions: "Use the CRM connection.",
         model: scripted.model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     const result = await (await rt.session("s-conn").send("Look up acme")).result();
     expect(result.status).toBe("completed");
@@ -203,15 +202,15 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       return "Authenticated CRM fetch complete: enterprise.";
     });
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         connections: { crm: crmConnection },
         instructions: "Look up CRM accounts.",
         model: scripted.model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     const handler = createFetchHandler(rt, {
       authorize: (req) =>
@@ -325,16 +324,15 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       return "World OAuth complete.";
     });
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         connections: { crm: crmConnection },
         instructions: "Look up CRM accounts.",
         model: scripted.model,
         modelContextWindowTokens: 128_000,
-      }),
-      callbackBaseUrl: "https://world-app.test",
-      sessions: vercel({ dataDir }),
-    });
+      },
+      { callbackBaseUrl: "https://world-app.test", storage: vercel({ dataDir }) },
+    );
 
     const handler = createFetchHandler(rt, { public: true });
 
@@ -436,8 +434,8 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       subject: "user_bob",
     };
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         connections: { crm },
         instructions: "Confirm then fetch account.",
         model: scripted.model,
@@ -461,9 +459,9 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
             inputSchema: z.object({ id: z.string() }),
           }),
         },
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     const parked = await (
       await rt.session("s-cross-approval").send("Fetch acme", { auth: alice })
@@ -495,8 +493,8 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       spec: CRM_OPENAPI_SPEC,
     });
 
-    const deniedRuntime = createRuntime({
-      agent: defineAgent({
+    const deniedRuntime = createAgent(
+      {
         approval: ({ toolName }) =>
           toolName === "crm__getAccount"
             ? { reason: "Connection writes blocked", type: "denied" }
@@ -521,9 +519,9 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
           "Blocked as expected.",
         ]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
     const deniedResult = await (
       await deniedRuntime.session("s-conn-deny").send("Get acme")
     ).result();
@@ -531,8 +529,8 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
     expect(api.receivedHeaders).toEqual([]);
     await deniedRuntime.close();
 
-    const gatedRuntime = createRuntime({
-      agent: defineAgent({
+    const gatedRuntime = createAgent(
+      {
         approval: ({ toolName }) => (toolName === "crm__getAccount" ? "user-approval" : "approved"),
         connections: { crm: crmConnection },
         instructions: "Lookup account.",
@@ -554,9 +552,9 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
           "Fetched after approval.",
         ]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
     const parked = await (await gatedRuntime.session("s-conn-approve").send("Get acme")).result();
     expect(parked.status).toBe("awaiting-input");
     expect(api.receivedHeaders).toEqual([]);
@@ -633,8 +631,8 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       "Done B.",
     ]);
 
-    const rtA = createRuntime({
-      agent: defineAgent({
+    const rtA = createAgent(
+      {
         connections: {
           shared: defineMcpClientConnection({
             auth: {
@@ -647,11 +645,11 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
         instructions: "Search tools.",
         model: modelA.model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
-    const rtB = createRuntime({
-      agent: defineAgent({
+      },
+      { storage: memory() },
+    );
+    const rtB = createAgent(
+      {
         connections: {
           shared: defineMcpClientConnection({
             auth: {
@@ -664,9 +662,9 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
         instructions: "Search tools.",
         model: modelB.model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     try {
       await (await rtA.session("s-mcp-a").send("List tools")).result();

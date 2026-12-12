@@ -8,9 +8,19 @@ import {
 } from "#hosts/runtime/inline-agent-layers-loader.js";
 import { getRuntimeBackend, registerRuntimeBackend, type RuntimeBackend } from "./internal.js";
 import { handleRuntimeOAuthCallback } from "./oauth-callback.js";
-import type { EveRuntime, RuntimeOptions } from "./types.js";
+import type { AgentOptions, AgentResolver, EveRuntime, RuntimeAgentInput } from "./types.js";
 
-export function createRuntime(options: RuntimeOptions): EveRuntime {
+/**
+ * Creates an embedded eve agent backed by the chosen persistence strategy (`memory()`,
+ * `indexedDb()`, `kv()`, or `vercel()`).
+ *
+ * Automatically registers eve's server core host (OTel tracing, semantic error rules,
+ * `web_search` provider resolution, and approval responder auth).
+ */
+export function createAgent(
+  input: RuntimeAgentInput | AgentResolver,
+  options: AgentOptions = {},
+): EveRuntime {
   ensureEveCoreHostRegistered();
   let backend!: RuntimeBackend;
   const lifecycle = createRuntimeStepLifecycle({
@@ -22,7 +32,7 @@ export function createRuntime(options: RuntimeOptions): EveRuntime {
   const channels =
     options.channels !== undefined ? createRuntimeChannelRegistry(options.channels) : undefined;
   const channelHost = channels !== undefined ? createActorChannelHost(channels) : undefined;
-  const base = createRuntimeWithInit(options, {
+  const base = createRuntimeWithInit(input, options, {
     ...(channelHost !== undefined && { channelHost }),
     ...(channels !== undefined && { channels }),
     hostPorts: {
@@ -39,6 +49,7 @@ export function createRuntime(options: RuntimeOptions): EveRuntime {
     setCallbackBaseUrl: (baseUrl, sessionId) => lifecycle.setCallbackBaseUrl(baseUrl, sessionId),
   };
   const runtime: EveRuntime = {
+    ...base,
     async close() {
       try {
         await base.close();
@@ -46,9 +57,6 @@ export function createRuntime(options: RuntimeOptions): EveRuntime {
         await lifecycle.close();
       }
     },
-    run: (input, runOptions) => base.run(input, runOptions),
-    session: (sessionId) => base.session(sessionId),
-    wakeDueSessions: () => base.wakeDueSessions(),
   };
   registerRuntimeBackend(runtime, backend);
   return runtime;

@@ -7,10 +7,10 @@ import { z } from "#compiled/zod/index.js";
 
 import { createChannelRoute as createNextChannelRoute } from "#framework/adapters/next/runtime.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { createChannelHandler } from "#hosts/runtime/channel-route.js";
 import { memory, storage } from "#hosts/runtime/fenced-strategy.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { defineChannel, GET, POST } from "#public/channels/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -161,8 +161,8 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     );
 
     const fixture = createChatChannelFixture("shh-secret");
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Confirm deploys.",
         model: scripted.model,
         modelContextWindowTokens: 128_000,
@@ -174,10 +174,9 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
             inputSchema: z.object({ env: z.string() }),
           }),
         },
-      }),
-      channels: { chat: fixture.channel },
-      sessions: memory(),
-    });
+      },
+      { channels: { chat: fixture.channel }, storage: memory() },
+    );
 
     const route = createChannelHandler(rt, "chat");
 
@@ -293,15 +292,14 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     });
 
     const tasks: Promise<unknown>[] = [];
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Reply warmly.",
         model: createScriptedModel(["Hello from World channel!"]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      channels: { slack: singleRouteChannel },
-      sessions: vercel({ dataDir }),
-    });
+      },
+      { channels: { slack: singleRouteChannel }, storage: vercel({ dataDir }) },
+    );
 
     const { POST: POSTHandler } = createNextChannelRoute(rt, "slack", {
       waitUntil: (p) => tasks.push(p),
@@ -351,8 +349,8 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       ],
     });
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Confirm before running.",
         model: createScriptedModel(() => {
           modelCalls += 1;
@@ -373,10 +371,9 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
             inputSchema: z.object({}),
           }),
         },
-      }),
-      channels: { filtered: filteredChannel },
-      sessions: memory(),
-    });
+      },
+      { channels: { filtered: filteredChannel }, storage: memory() },
+    );
 
     const handler = createChannelHandler(rt, "filtered");
 
@@ -453,18 +450,17 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       ],
     });
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Acknowledge context.",
         model: createScriptedModel((options) => {
           prompts.push(JSON.stringify(options.prompt));
           return `Saw prompt #${prompts.length}`;
         }).model,
         modelContextWindowTokens: 128_000,
-      }),
-      channels: { context: contextChannel },
-      sessions: memory(),
-    });
+      },
+      { channels: { context: contextChannel }, storage: memory() },
+    );
 
     const handler = createChannelHandler(rt, "context");
     const res1 = await handler(
@@ -528,18 +524,20 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
         ],
       });
 
-      const rt = createRuntime({
-        agent: defineAgent({
+      const rt = createAgent(
+        {
           instructions: "Remember imported history.",
           model: createScriptedModel((options) => {
             prompts.push(JSON.stringify(options.prompt));
             return "Your favorite color is teal.";
           }).model,
           modelContextWindowTokens: 128_000,
-        }),
-        channels: { history: historyChannel },
-        sessions: backendKind === "memory" ? memory() : vercel({ dataDir: dataDir! }),
-      });
+        },
+        {
+          channels: { history: historyChannel },
+          storage: backendKind === "memory" ? memory() : vercel({ dataDir: dataDir! }),
+        },
+      );
 
       const handler = createChannelHandler(rt, "history");
       const createdRes = await handler(
@@ -586,15 +584,14 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       });
     const chA = makeTestChannel();
     const chB = makeTestChannel();
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Echo.",
         model: createScriptedModel(["Reply A", "Reply B"]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      channels: { sales: chB, support: chA },
-      sessions: memory(),
-    });
+      },
+      { channels: { sales: chB, support: chA }, storage: memory() },
+    );
 
     expect(() => createChannelHandler(rt, "unregistered")).toThrow(/unregistered/);
 
@@ -656,8 +653,8 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
         }),
       ],
     });
-    const matchRt = createRuntime({
-      agent: defineAgent({
+    const matchRt = createAgent(
+      {
         instructions: "Run tools.",
         model: createScriptedModel([
           { toolCall: { id: "m-1", input: {}, name: "slow_step" } },
@@ -686,10 +683,9 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
             inputSchema: z.object({}),
           }),
         },
-      }),
-      channels: { "match-ch": matchChannel },
-      sessions: memory(),
-    });
+      },
+      { channels: { "match-ch": matchChannel }, storage: memory() },
+    );
     const matchRoute = createChannelHandler(matchRt, "match-ch");
     const reqAlice = matchRoute(
       new Request("https://app.test/msg", {
@@ -744,8 +740,8 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
         }),
       ],
     });
-    const retainRt = createRuntime({
-      agent: defineAgent({
+    const retainRt = createAgent(
+      {
         instructions: "Run tools.",
         model: createScriptedModel([
           { toolCall: { id: "r-1", input: {}, name: "slow_step" } },
@@ -773,10 +769,9 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
             inputSchema: z.object({}),
           }),
         },
-      }),
-      channels: { "retain-ch": retainChannel },
-      sessions: memory(),
-    });
+      },
+      { channels: { "retain-ch": retainChannel }, storage: memory() },
+    );
     const retainRoute = createChannelHandler(retainRt, "retain-ch");
     const reqRetainAlice = retainRoute(
       new Request("https://app.test/msg", {
@@ -833,16 +828,15 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
         ],
         uploadPolicy,
       });
-      const rt = createRuntime({
-        agent: defineAgent({
+      const rt = createAgent(
+        {
           instructions: "Inspect user input.",
           model: scripted.model,
           modelContextWindowTokens: 128_000,
           sandbox: JustBashSandbox.environment(),
-        }),
-        channels: { [`up-${filename}`]: ch },
-        sessions: memory(),
-      });
+        },
+        { channels: { [`up-${filename}`]: ch }, storage: memory() },
+      );
       const route = createChannelHandler(rt, `up-${filename}`);
       const res = await route(new Request("https://app.test/upload", { method: "POST" }));
       expect(res.status).toBe(200);
@@ -893,15 +887,14 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       ],
       uploadPolicy: "disabled",
     });
-    const noSandboxRt = createRuntime({
-      agent: defineAgent({
+    const noSandboxRt = createAgent(
+      {
         instructions: "Inspect user input.",
         model: noSandboxModel.model,
         modelContextWindowTokens: 128_000,
-      }),
-      channels: { "up-nosb": noSandboxCh },
-      sessions: memory(),
-    });
+      },
+      { channels: { "up-nosb": noSandboxCh }, storage: memory() },
+    );
     const noSandboxHandler = createChannelHandler(noSandboxRt, "up-nosb");
     expect(
       (await noSandboxHandler(new Request("https://app.test/upload", { method: "POST" }))).status,
@@ -971,8 +964,8 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       ],
     });
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Run slow_step then gated_op.",
         model: createScriptedModel([
           { toolCall: { id: "s-1", input: {}, name: "slow_step" } },
@@ -1001,10 +994,9 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
             inputSchema: z.object({}),
           }),
         },
-      }),
-      channels: { "slack-priv": ch },
-      sessions: memory(),
-    });
+      },
+      { channels: { "slack-priv": ch }, storage: memory() },
+    );
 
     const pumpTasks: Promise<unknown>[] = [];
     const { OPTIONS, POST: nextPost } = createNextChannelRoute(rt, "slack-priv", {
@@ -1134,17 +1126,16 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       uploadPolicy: { allowedMediaTypes: ["text/plain"], maxBytes: 1024 },
     });
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         model: createScriptedModel((step) => {
           seenPrompts.push(JSON.stringify(step.prompt));
           return `reply-${seenPrompts.length}`;
         }).model,
         modelContextWindowTokens: 128_000,
-      }),
-      channels: { "multi-tenant-hook": ch },
-      sessions: memory(),
-    });
+      },
+      { channels: { "multi-tenant-hook": ch }, storage: memory() },
+    );
 
     const pumpTasks: Promise<unknown>[] = [];
     const handler = createChannelHandler(rt, "multi-tenant-hook");
@@ -1261,8 +1252,8 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       ],
       state: { dest: "default", meta: { tags: [] } },
     });
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         model: createScriptedModel(async () => {
           modelTurn += 1;
           if (modelTurn === 1) {
@@ -1273,10 +1264,9 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
           return "Reply 2";
         }).model,
         modelContextWindowTokens: 128_000,
-      }),
-      channels: { "overlap-obj-state": ch },
-      sessions: memory(),
-    });
+      },
+      { channels: { "overlap-obj-state": ch }, storage: memory() },
+    );
 
     const pumpTasks: Promise<unknown>[] = [];
     const handler = createChannelHandler(rt, "overlap-obj-state");
@@ -1366,14 +1356,12 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       ],
       state: { dest: "initial", meta: { tag: "initial" } },
     });
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         model: createScriptedModel(["First reply", "Second reply"]).model,
-        name: "channel-ordered-gapfill-agent",
-      }),
-      channels: { "ordered-gapfill": ch },
-      sessions: memory(),
-    });
+      },
+      { channels: { "ordered-gapfill": ch }, storage: memory() },
+    );
 
     const pumpTasks: Promise<unknown>[] = [];
     const handler = createChannelHandler(rt, "ordered-gapfill");
@@ -1418,7 +1406,7 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     const seenPrompts: string[] = [];
 
     const makeAgent = (blockFirst: boolean) =>
-      defineAgent({
+      ({
         model: createScriptedModel(
           blockFirst
             ? [
@@ -1429,7 +1417,6 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
             : ["Turn 2 done"],
         ).model,
         modelContextWindowTokens: 128_000,
-        name: "create-session-policy",
         tools: {
           wait_step: defineTool({
             description: "Blocks until released.",
@@ -1441,7 +1428,7 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
             inputSchema: z.object({}),
           }),
         },
-      });
+      }) satisfies RuntimeAgentDefinition;
 
     const channel = defineChannel({
       events: {
@@ -1469,15 +1456,13 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       ],
     });
 
-    const rtA = createRuntime({
-      agent: makeAgent(true),
+    const rtA = createAgent(makeAgent(true), {
       channels: { "policy-ch": channel },
-      sessions: storage(sharedStorage),
+      storage: storage(sharedStorage),
     });
-    const rtB = createRuntime({
-      agent: makeAgent(false),
+    const rtB = createAgent(makeAgent(false), {
       channels: { "policy-ch": channel },
-      sessions: storage(sharedStorage),
+      storage: storage(sharedStorage),
     });
     const handlerA = createChannelHandler(rtA, "policy-ch");
     const handlerB = createChannelHandler(rtB, "policy-ch");
@@ -1559,17 +1544,15 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       ],
     });
     const makeRt = () =>
-      createRuntime({
-        agent: defineAgent({
+      createAgent(
+        {
           model: createScriptedModel((call) => {
             seenPrompts.push(JSON.stringify(call.prompt));
             return "Ready.";
           }).model,
-          name: "channel-create-race",
-        }),
-        channels: { "create-race": ch },
-        sessions: storage(sharedStorage),
-      });
+        },
+        { channels: { "create-race": ch }, storage: storage(sharedStorage) },
+      );
     const rtA = makeRt();
     const rtB = makeRt();
     const handlerA = createChannelHandler(rtA, "create-race");

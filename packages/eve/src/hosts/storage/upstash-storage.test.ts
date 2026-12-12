@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { upstash } from "#hosts/runtime/node-strategies.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { createUpstashStorage, UPSTASH_CAS_LUA, type UpstashRedisLike } from "./upstash-storage.js";
 
@@ -234,19 +234,17 @@ describe("upstash() Redis storage driver and session strategy", () => {
     const key = new Uint8Array(32).fill(7);
 
     const makeAgent = (reply: string) =>
-      defineAgent({
+      ({
         instructions: "Reply via Upstash.",
         model: createScriptedModel([reply]).model,
         modelContextWindowTokens: 128_000,
-      });
+      }) satisfies RuntimeAgentDefinition;
 
-    const replicaA = createRuntime({
-      agent: makeAgent("unused"),
-      sessions: upstash(redis, { encryption: { key }, keyPrefix: "app:" }),
+    const replicaA = createAgent(makeAgent("unused"), {
+      storage: upstash(redis, { encryption: { key }, keyPrefix: "app:" }),
     });
-    const replicaB = createRuntime({
-      agent: makeAgent("Live over Upstash!"),
-      sessions: upstash(redis, { encryption: { key }, keyPrefix: "app:" }),
+    const replicaB = createAgent(makeAgent("Live over Upstash!"), {
+      storage: upstash(redis, { encryption: { key }, keyPrefix: "app:" }),
     });
 
     const controller = new AbortController();
@@ -262,9 +260,9 @@ describe("upstash() Redis storage driver and session strategy", () => {
     })();
 
     await new Promise((resolve) => setTimeout(resolve, 40));
-    const res = await replicaB.run("Secret Upstash Payload", { id: "up-live-1" });
+    const res = await replicaB.run("Secret Upstash Payload", { sessionId: "up-live-1" });
     expect(res.status).toBe("completed");
-    expect(res.text).toBe("Live over Upstash!");
+    expect(res.reply).toBe("Live over Upstash!");
 
     await streaming;
     expect(seen).toContain("delivery.admitted");

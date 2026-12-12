@@ -1,3 +1,6 @@
+import type { RuntimeAgentDefinition } from "./blueprint.js";
+import type { InstructionsDefinition } from "#definitions/authoring/instructions.js";
+import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import { NOOP_ATTACHMENTS } from "#context/core-host.js";
 import { createRuntimeAttachmentStager } from "./attachments.js";
 import { memory } from "./fenced-strategy.js";
@@ -8,7 +11,7 @@ import {
   type StrategyInit,
 } from "./internal.js";
 import { runRuntime } from "./run.js";
-import type { EveRuntime, RuntimeOptions } from "./types.js";
+import type { AgentOptions, AgentResolver, EveRuntime, RuntimeAgentInput } from "./types.js";
 
 export type RuntimeInitExtras = Pick<
   StrategyInit,
@@ -16,20 +19,22 @@ export type RuntimeInitExtras = Pick<
 >;
 
 export function createRuntimeWithInit(
-  options: RuntimeOptions,
+  input: RuntimeAgentInput | AgentResolver,
+  options: AgentOptions,
   extras: RuntimeInitExtras,
 ): EveRuntime {
-  if ((options.agent === undefined) === (options.resolveAgent === undefined)) {
+  const isResolver = typeof input === "function";
+  if (!isResolver && (typeof input !== "object" || input === null)) {
     throw new Error(
-      `createRuntime() requires exactly one of "agent" or "resolveAgent", got ${options.agent === undefined ? "neither" : "both"}.`,
+      "createAgent() requires an agent configuration, loaded agent, or (sessionId) => agent resolver function.",
     );
   }
   if (options.channels !== undefined && extras.channels === undefined) {
     throw new Error(
-      'createRuntime({ channels }) is only supported on the server runtime ("eve/runtime").',
+      'createAgent(config, { channels }) is only supported on the server runtime ("eve/experimental/agent").',
     );
   }
-  const strategy = getSessionStrategyInternals(options.sessions ?? memory());
+  const strategy = getSessionStrategyInternals(options.storage ?? memory());
   let backend!: RuntimeBackend;
   const baseAttachments = extras.hostPorts?.attachments ?? NOOP_ATTACHMENTS;
   const hostPorts = {
@@ -37,19 +42,19 @@ export function createRuntimeWithInit(
     attachments: createRuntimeAttachmentStager(baseAttachments, () => backend?.blobs),
   };
   backend = strategy.createBackend({
-    agent: options.agent,
+    agent: isResolver ? undefined : input,
+    resolveAgent: isResolver ? input : undefined,
     capabilities: options.capabilities ?? { requestInput: true },
     ...(extras.channelHost !== undefined && { channelHost: extras.channelHost }),
     ...(extras.channels !== undefined && { channels: extras.channels }),
     hostPorts,
     now: () => Date.now(),
-    resolveAgent: options.resolveAgent,
     ...(options.resolveModel !== undefined && { resolveModel: options.resolveModel }),
     ...(extras.toCoreAgent !== undefined && { toCoreAgent: extras.toCoreAgent }),
   });
   const runtime: EveRuntime = {
     close: () => backend.close(),
-    run: (input, runOptions) => runRuntime(backend, input, runOptions),
+    run: (runInput, runOptions) => runRuntime(backend, runInput, runOptions),
     session: (sessionId) => backend.session(sessionId),
     wakeDueSessions: () => backend.wakeDueSessions(),
   };
@@ -57,6 +62,43 @@ export function createRuntimeWithInit(
   return runtime;
 }
 
-export function createRuntime(options: RuntimeOptions): EveRuntime {
-  return createRuntimeWithInit(options, {});
+/** Static configuration for an agent that runs in the browser. */
+export interface BrowserAgentConfig extends Pick<
+  RuntimeAgentDefinition,
+  | "description"
+  | "tools"
+  | "approval"
+  | "compaction"
+  | "defaultTools"
+  | "limits"
+  | "reasoning"
+  | "tool"
+  | "modelContextWindowTokens"
+  | "modelOptions"
+> {
+  /** Static model or model ID resolved by the application. */
+  readonly model: PublicAgentStaticModelDefinition;
+  /** Static instructions for this agent. */
+  readonly instructions?:
+    | string
+    | InstructionsDefinition
+    | readonly (string | InstructionsDefinition)[];
+  /** Child agents share the browser's execution capabilities. */
+  readonly subagents?: Readonly<Record<string, BrowserAgentConfig>>;
+}
+
+/** Resolves a browser agent by root session ID. */
+export type BrowserAgentResolver = (
+  sessionId: string,
+) => BrowserAgentConfig | Promise<BrowserAgentConfig>;
+
+/** Browser storage, client capabilities, and model resolution. */
+export type BrowserAgentOptions = Pick<AgentOptions, "storage" | "capabilities" | "resolveModel">;
+
+/** Creates an embedded browser agent. Storage defaults to memory. */
+export function createAgent(
+  input: BrowserAgentConfig | BrowserAgentResolver,
+  options: BrowserAgentOptions = {},
+): EveRuntime {
+  return createRuntimeWithInit(input, options, {});
 }

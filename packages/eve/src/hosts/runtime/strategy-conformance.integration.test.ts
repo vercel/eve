@@ -6,8 +6,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { z } from "#compiled/zod/index.js";
 
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
-import { createRuntime } from "#hosts/runtime/create-runtime.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { createAgent } from "#hosts/runtime/create-runtime.js";
 import {
   indexedDb,
   memory,
@@ -567,26 +567,26 @@ describe("runtime strategy conformance battery", () => {
           });
 
         const locksBeforeA = fixture.snapshotLocks();
-        const workerA = createRuntime({
-          agent: defineAgent({
+        const workerA = createAgent(
+          {
             instructions: "Charge card then confirm.",
             model: workerAModel.model,
             modelContextWindowTokens: 128_000,
             tools: { charge_card: makeTool() },
-          }),
-          sessions: fixture.createStrategy(),
-        });
+          },
+          { storage: fixture.createStrategy() },
+        );
         const workerALocks = diffLocks(locksBeforeA, fixture.snapshotLocks());
 
-        const workerB = createRuntime({
-          agent: defineAgent({
+        const workerB = createAgent(
+          {
             instructions: "Charge card then confirm.",
             model: workerBModel.model,
             modelContextWindowTokens: 128_000,
             tools: { charge_card: makeTool() },
-          }),
-          sessions: fixture.createStrategy(),
-        });
+          },
+          { storage: fixture.createStrategy() },
+        );
 
         try {
           expect(await workerB.wakeDueSessions()).toEqual([]);
@@ -665,26 +665,26 @@ describe("runtime strategy conformance battery", () => {
           });
 
         const locksBeforeA = fixture.snapshotLocks();
-        const workerA = createRuntime({
-          agent: defineAgent({
+        const workerA = createAgent(
+          {
             instructions: "Charge card then confirm.",
             model: workerAModel.model,
             modelContextWindowTokens: 128_000,
             tools: { charge_card: makeTool() },
-          }),
-          sessions: fixture.createStrategy(),
-        });
+          },
+          { storage: fixture.createStrategy() },
+        );
         const workerALocks = diffLocks(locksBeforeA, fixture.snapshotLocks());
 
-        const workerB = createRuntime({
-          agent: defineAgent({
+        const workerB = createAgent(
+          {
             instructions: "Charge card then confirm.",
             model: workerBModel.model,
             modelContextWindowTokens: 128_000,
             tools: { charge_card: makeTool() },
-          }),
-          sessions: fixture.createStrategy(),
-        });
+          },
+          { storage: fixture.createStrategy() },
+        );
 
         try {
           expect(await workerB.wakeDueSessions()).toEqual([]);
@@ -755,25 +755,25 @@ describe("runtime strategy conformance battery", () => {
           inputSchema: z.object({}),
         });
 
-        const workerA = createRuntime({
-          agent: defineAgent({
+        const workerA = createAgent(
+          {
             instructions: "Complete turns cleanly.",
             model: workerAModel.model,
             modelContextWindowTokens: 128_000,
             tools: { hold_step: holdTool },
-          }),
-          sessions: fixture.createStrategy(),
-        });
+          },
+          { storage: fixture.createStrategy() },
+        );
 
-        const workerB = createRuntime({
-          agent: defineAgent({
+        const workerB = createAgent(
+          {
             instructions: "Complete turns cleanly.",
             model: workerBModel.model,
             modelContextWindowTokens: 128_000,
             tools: { hold_step: holdTool },
-          }),
-          sessions: fixture.createStrategy(),
-        });
+          },
+          { storage: fixture.createStrategy() },
+        );
 
         try {
           const sessionId = `live-owner-${kind}`;
@@ -847,25 +847,25 @@ describe("runtime strategy conformance battery", () => {
           inputSchema: z.object({}),
         });
 
-        const workerA = createRuntime({
-          agent: defineAgent({
+        const workerA = createAgent(
+          {
             instructions: "Complete turns cleanly.",
             model: workerAModel.model,
             modelContextWindowTokens: 128_000,
             tools: { hold_step: holdTool },
-          }),
-          sessions: fixture.createStrategy(),
-        });
+          },
+          { storage: fixture.createStrategy() },
+        );
 
-        const workerB = createRuntime({
-          agent: defineAgent({
+        const workerB = createAgent(
+          {
             instructions: "Complete turns cleanly.",
             model: workerBModel.model,
             modelContextWindowTokens: 128_000,
             tools: { hold_step: holdTool },
-          }),
-          sessions: fixture.createStrategy(),
-        });
+          },
+          { storage: fixture.createStrategy() },
+        );
 
         try {
           const sessionId = `live-owner-steer-${kind}`;
@@ -913,22 +913,22 @@ describe("runtime strategy conformance battery", () => {
         registerStreamContractChecker();
         const fixture = createStrategyFixture(kind);
 
-        const workerA = createRuntime({
-          agent: defineAgent({
+        const workerA = createAgent(
+          {
             instructions: "Answer directly.",
             model: createScriptedModel(["Live cross-instance reply!"]).model,
             modelContextWindowTokens: 128_000,
-          }),
-          sessions: fixture.createStrategy(),
-        });
-        const workerB = createRuntime({
-          agent: defineAgent({
+          },
+          { storage: fixture.createStrategy() },
+        );
+        const workerB = createAgent(
+          {
             instructions: "Answer directly.",
             model: createScriptedModel(["Unused on B."]).model,
             modelContextWindowTokens: 128_000,
-          }),
-          sessions: fixture.createStrategy(),
-        });
+          },
+          { storage: fixture.createStrategy() },
+        );
 
         const streamAbort = new AbortController();
         try {
@@ -997,14 +997,14 @@ describe("runtime strategy conformance battery", () => {
           "Skipped the theme question and used dark mode as requested.",
         ]);
 
-        const runtime = createRuntime({
-          agent: defineAgent({
+        const runtime = createAgent(
+          {
             instructions: "Ask when unclear; follow user steers immediately.",
             model: scripted.model,
             modelContextWindowTokens: 128_000,
-          }),
-          sessions: fixture.createStrategy(),
-        });
+          },
+          { storage: fixture.createStrategy() },
+        );
 
         try {
           const session = runtime.session(`hitl-ask-steer-${kind}`);
@@ -1053,14 +1053,14 @@ describe("runtime strategy conformance battery", () => {
           "Woke up immediately and answered your steer.",
         ]);
 
-        const runtime = createRuntime({
-          agent: defineAgent({
+        const runtime = createAgent(
+          {
             instructions: "Sleep when requested; cancel sleep if steered.",
             model: scripted.model,
             modelContextWindowTokens: 128_000,
-          }),
-          sessions: fixture.createStrategy(),
-        });
+          },
+          { storage: fixture.createStrategy() },
+        );
 
         try {
           const session = runtime.session(`hitl-sleep-steer-${kind}`);
@@ -1103,10 +1103,9 @@ describe("runtime strategy conformance battery", () => {
     interface FallbackModules {
       readonly createCoreSession: typeof import("#embed/core-session.js").createCoreSession;
       readonly createMemoryStorage: typeof import("#hosts/fenced/storage.js").createMemoryStorage;
-      readonly createRuntime: typeof import("#hosts/runtime/create-runtime.js").createRuntime;
+      readonly createAgent: typeof import("#hosts/runtime/create-runtime.js").createAgent;
       readonly createScriptedModel: typeof import("#testing/scripted-model.js").createScriptedModel;
       readonly createSimulatedWorld: typeof import("#testing/simulated-world.js").createSimulatedWorld;
-      readonly defineAgent: typeof import("#hosts/runtime/blueprint.js").defineInlineAgent;
       readonly defineBuiltinDurableTool: typeof import("#hosts/fenced/durable-tools.js").defineBuiltinDurableTool;
       readonly defineTool: typeof import("#tools/definition.js").defineTool;
       readonly indexedDb: typeof import("#hosts/runtime/fenced-strategy.js").indexedDb;
@@ -1157,7 +1156,6 @@ describe("runtime strategy conformance battery", () => {
         createRuntimeMod,
         scriptedMod,
         simWorldMod,
-        blueprintMod,
         toolMod,
         fencedStratMod,
         nodeStratMod,
@@ -1169,7 +1167,6 @@ describe("runtime strategy conformance battery", () => {
         import("#hosts/runtime/create-runtime.js"),
         import("#testing/scripted-model.js"),
         import("#testing/simulated-world.js"),
-        import("#hosts/runtime/blueprint.js"),
         import("#tools/definition.js"),
         import("#hosts/runtime/fenced-strategy.js"),
         import("#hosts/runtime/node-strategies.js"),
@@ -1179,10 +1176,9 @@ describe("runtime strategy conformance battery", () => {
       mods = {
         createCoreSession: coreSessionMod.createCoreSession,
         createMemoryStorage: storageMod.createMemoryStorage,
-        createRuntime: createRuntimeMod.createRuntime,
+        createAgent: createRuntimeMod.createAgent,
         createScriptedModel: scriptedMod.createScriptedModel,
         createSimulatedWorld: simWorldMod.createSimulatedWorld,
-        defineAgent: blueprintMod.defineInlineAgent,
         defineBuiltinDurableTool: durableToolsMod.defineBuiltinDurableTool,
         defineTool: toolMod.defineTool,
         indexedDb: fencedStratMod.indexedDb,
@@ -1215,8 +1211,8 @@ describe("runtime strategy conformance battery", () => {
         const releaseS1Step1 = Promise.withResolvers<void>();
         let s1Calls = 0;
 
-        const runtime: EveRuntime = mods.createRuntime({
-          agent: mods.defineAgent({
+        const runtime: EveRuntime = mods.createAgent(
+          {
             instructions: "Execute tools per session.",
             model: mods.createScriptedModel((options) => {
               const promptText = JSON.stringify(options.prompt);
@@ -1244,9 +1240,9 @@ describe("runtime strategy conformance battery", () => {
                 inputSchema: z.object({}),
               }),
             },
-          }),
-          sessions: fixture.createStrategy(),
-        });
+          },
+          { storage: fixture.createStrategy() },
+        );
 
         try {
           const d1 = await runtime.session(`fb-conc-1-${kind}`).send("Session One");
@@ -1288,8 +1284,8 @@ describe("runtime strategy conformance battery", () => {
         let bgCalls = 0;
         let holderCalls = 0;
 
-        const runtime = mods.createRuntime({
-          agent: mods.defineAgent({
+        const runtime = mods.createAgent(
+          {
             instructions: "Run according to prompt.",
             model: mods.createScriptedModel((options) => {
               const promptText = JSON.stringify(options.prompt);
@@ -1335,9 +1331,9 @@ describe("runtime strategy conformance battery", () => {
                 inputSchema: z.object({}),
               }),
             },
-          }),
-          sessions: fixture.createStrategy(),
-        });
+          },
+          { storage: fixture.createStrategy() },
+        );
 
         try {
           const bgSessionId = `fb-prio-bg-${kind}`;
@@ -1399,7 +1395,7 @@ describe("runtime strategy conformance battery", () => {
       });
 
       let leafRuns = 0;
-      const leafAgent = mods.defineAgent({
+      const leafAgent = {
         description: "Leaf worker.",
         instructions: "Run leaf_op and reply.",
         model: mods.createScriptedModel((options) => {
@@ -1419,9 +1415,9 @@ describe("runtime strategy conformance battery", () => {
             inputSchema: z.object({}),
           }),
         },
-      });
+      } satisfies RuntimeAgentDefinition;
 
-      const middleAgent = mods.defineAgent({
+      const middleAgent = {
         description: "Middle coordinator.",
         instructions: "Delegate to leaf.",
         model: mods.createScriptedModel((options) => {
@@ -1437,9 +1433,9 @@ describe("runtime strategy conformance battery", () => {
         }).model,
         modelContextWindowTokens: 128_000,
         subagents: { leaf: leafAgent },
-      });
+      } satisfies RuntimeAgentDefinition;
 
-      const parallelWorker = mods.defineAgent({
+      const parallelWorker = {
         description: "Parallel worker.",
         instructions: "Echo briefly.",
         model: mods.createScriptedModel((options) => {
@@ -1447,9 +1443,9 @@ describe("runtime strategy conformance battery", () => {
           return promptText.includes("Task Alpha") ? "Alpha ready." : "Beta ready.";
         }).model,
         modelContextWindowTokens: 128_000,
-      });
+      } satisfies RuntimeAgentDefinition;
 
-      const rootAgent = mods.defineAgent({
+      const rootAgent = {
         instructions: "Orchestrate nested and parallel subagents.",
         model: mods.createScriptedModel([
           {
@@ -1477,12 +1473,9 @@ describe("runtime strategy conformance battery", () => {
         ]).model,
         modelContextWindowTokens: 128_000,
         subagents: { middle: middleAgent, worker: parallelWorker },
-      });
+      } satisfies RuntimeAgentDefinition;
 
-      const runtime = mods.createRuntime({
-        agent: rootAgent,
-        sessions: fixture.createStrategy(),
-      });
+      const runtime = mods.createAgent(rootAgent, { storage: fixture.createStrategy() });
 
       try {
         const result = await (

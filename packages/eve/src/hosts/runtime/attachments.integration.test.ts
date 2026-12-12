@@ -5,10 +5,9 @@ import { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";
 import { sqlite } from "#hosts/runtime/node-strategies.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import type { PlatformBlobStore } from "#hosts/storage/blobs.js";
 import { bytesToBase64 } from "#shared/bytes.js";
@@ -58,7 +57,7 @@ function createSpyBlobStore() {
 }
 
 async function waitForSettled(
-  runtime: ReturnType<typeof createRuntime>,
+  runtime: ReturnType<typeof createAgent>,
   sessionId: string,
 ): Promise<void> {
   const deadline = Date.now() + 10_000;
@@ -80,14 +79,14 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
     const spyBlobs = createSpyBlobStore();
     const scripted = createScriptedModel(["Received your image attachment."]);
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Inspect uploaded attachments.",
         model: scripted.model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: sqlite(dbPath, { blobs: spyBlobs.store }),
-    });
+      },
+      { storage: sqlite(dbPath, { blobs: spyBlobs.store }) },
+    );
 
     const handler = createFetchHandler(rt, {
       authorize: (req) => {
@@ -201,14 +200,14 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
     bigPdf.fill(0x25);
     const scripted = createScriptedModel(["Summarized your PDF."]);
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Summarize uploaded PDFs.",
         model: scripted.model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: vercel({ dataDir }),
-    });
+      },
+      { storage: vercel({ dataDir }) },
+    );
 
     const handler = createFetchHandler(rt, {
       attachments: {
@@ -313,13 +312,13 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
   });
 
   it("sandboxes active HTML/SVG blob responses as attachments to prevent stored XSS", async () => {
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         model: createScriptedModel(["Got SVG."]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: sqlite(":memory:"),
-    });
+      },
+      { storage: sqlite(":memory:") },
+    );
     const handler = createFetchHandler(rt, { public: true });
 
     const svgBytes = new TextEncoder().encode("<svg onload=alert(1)></svg>");
@@ -343,14 +342,14 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
   });
 
   it("rejects remote URL attachments on createFetchHandler so attachment byte limits cannot be bypassed", async () => {
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Receive files.",
         model: createScriptedModel(["Never called."]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: sqlite(":memory:"),
-    });
+      },
+      { storage: sqlite(":memory:") },
+    );
     const handler = createFetchHandler(rt, {
       attachments: { maxFileBytes: 128, maxTotalBytes: 256 },
       public: true,
