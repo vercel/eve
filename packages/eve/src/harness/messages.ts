@@ -270,7 +270,7 @@ function intersectAllowedMediaTypes(
   return [...out];
 }
 
-function mergeUploadPolicies(
+export function mergeUploadPolicies(
   a: UploadPolicy | undefined,
   b: UploadPolicy | undefined,
 ): UploadPolicy | undefined {

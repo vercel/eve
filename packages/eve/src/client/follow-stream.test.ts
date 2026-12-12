@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ClientSessionStrandedError } from "#client/client-error.js";
-import { followStreamLines, openStreamBody } from "#client/open-stream.js";
+import { followStreamIterable, followStreamLines, openStreamBody } from "#client/open-stream.js";
 import {
   EVE_MESSAGE_STREAM_VERSION,
   EVE_STREAM_TAIL_INDEX_HEADER,
@@ -345,11 +345,12 @@ describe("followStreamLines", () => {
       resolveHeaders: async () => new Headers(),
       startIndex: 0,
     });
-    const reader = opened.body.getReader();
+    const body = opened.response.body!;
+    const reader = body.getReader();
     opened.close();
     await cancels.settle();
 
-    expect(opened.body.locked).toBe(true);
+    expect(body.locked).toBe(true);
     expect(fetchSignal?.aborted).toBe(true);
     expect(cancels.lockedCancels).toEqual([]);
     expect(cancels.cancelRejections).toEqual([]);
@@ -357,7 +358,7 @@ describe("followStreamLines", () => {
     await reader.cancel();
     reader.releaseLock();
     expect(upstreamCancelled).toBe(true);
-    expect(opened.body.locked).toBe(false);
+    expect(body.locked).toBe(false);
   });
 
   it.each(["abort-while-reading", "abort-while-yielded", "early-break", "idle-timeout"] as const)(
@@ -487,5 +488,50 @@ describe("followStreamLines", () => {
     expect(fetchSignal?.aborted).toBe(true);
     expect(cancels.lockedCancels).toEqual([]);
     expect(cancels.cancelRejections).toEqual([]);
+  });
+
+  it("keeps durable cursor on live progress transport records while advancing persisted progress", async () => {
+    const delta = (text: string) => ({
+      data: { delta: text, partId: "part-1" },
+      type: "content.delta",
+    });
+    const starts = serve([
+      [
+        line("d1"),
+        { $eve: "progress", progress: delta("live-1") },
+        { $eve: "progress", progress: delta("live-2") },
+        { $eve: "stream.lease-ended" },
+      ],
+      [{ progress: delta("persisted") }, line("d2"), { $eve: "stream.ended" }],
+    ]);
+
+    const observed: {
+      readonly cursor: number;
+      readonly line: number;
+      readonly index: number;
+      readonly type: string;
+    }[] = [];
+    for await (const { cursor, event } of followStreamIterable({
+      baseUrl: "https://eve.test",
+      path: "/eve/v1/session/s/stream",
+      resolveHeaders: async () => new Headers(),
+      startIndex: 0,
+    })) {
+      observed.push({
+        cursor,
+        index: event.meta.position.index,
+        line: event.meta.position.line,
+        type: event.type,
+      });
+    }
+
+    expect(starts).toEqual([0, 1]);
+    expect(observed).toEqual([
+      { cursor: 1, index: 0, line: 0, type: "delivery.admitted" },
+      { cursor: 1, index: 1, line: 0, type: "content.delta" },
+      { cursor: 1, index: 2, line: 0, type: "content.delta" },
+      { cursor: 2, index: 0, line: 1, type: "content.delta" },
+      { cursor: 3, index: 0, line: 2, type: "delivery.admitted" },
+    ]);
   });
 });

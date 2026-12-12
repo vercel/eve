@@ -1,10 +1,7 @@
 import type { SessionPublication } from "#harness/types.js";
 import { encodeLineBytes, type CommitLine, type Scope } from "#protocol/session-events/envelope.js";
-import {
-  validateCustomDataPayload,
-  type DataEmitted,
-  type DataEmittedData,
-} from "#protocol/session-events/families/data.js";
+import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
+import type { DataEmitted, DataEmittedData } from "#protocol/session-events/families/data.js";
 import { commitOf } from "./commit.js";
 
 export function commitDataFact(data: DataEmittedData, scope?: Scope): SessionPublication {

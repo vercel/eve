@@ -140,6 +140,30 @@ describe("normalizePostgresClient & universal postgres() strategy", () => {
     },
   );
 
+  it("batches concurrent history reads without reordering, dropping or caching results", async () => {
+    const db = normalizePostgresClient(pglite);
+    let queries = 0;
+    const storage = createPostgresStorage(
+      {
+        query(text, values) {
+          queries++;
+          return db.query(text, values);
+        },
+      },
+      { table: "eve_history_reads" },
+    );
+    await storage.cas("chunk:a", null, "first");
+    await storage.cas("chunk:b", null, "second");
+    queries = 0;
+    const entries = await Promise.all(
+      ["b", "absent", "a", "b"].map((id) => storage.get(`chunk:${id}`)),
+    );
+    expect(entries.map((entry) => entry?.value)).toEqual(["second", undefined, "first", "second"]);
+    expect(queries).toBe(1);
+    await storage.delete("chunk:b");
+    expect(await storage.get("chunk:b")).toBeUndefined();
+  });
+
   it("routes Prisma SELECT/RETURNING to $queryRawUnsafe and DDL/DELETE to $executeRawUnsafe", () => {
     expect(prismaCalls.queryRaw).toBeGreaterThan(0);
     expect(prismaCalls.executeRaw).toBeGreaterThan(0);
