@@ -88,3 +88,27 @@ export function capLineLength(line: string): string {
   }
   return line.slice(0, MAX_LINE_LENGTH) + LINE_TRUNCATION_SUFFIX;
 }
+
+interface ByteTruncationResult {
+  readonly output: string;
+  readonly truncated: boolean;
+  readonly originalBytes: number;
+  readonly keptBytes: number;
+}
+
+export function truncateOutputWithMetadata(text: string, maxBytes: number): ByteTruncationResult {
+  const originalBytes = Buffer.byteLength(text);
+  if (originalBytes <= maxBytes) {
+    return { output: text, truncated: false, originalBytes, keptBytes: originalBytes };
+  }
+
+  let keptBytes = 0;
+  let end = 0;
+  for (const character of text) {
+    const characterBytes = Buffer.byteLength(character);
+    if (keptBytes + characterBytes > maxBytes) break;
+    keptBytes += characterBytes;
+    end += character.length;
+  }
+  return { output: text.slice(0, end), truncated: true, originalBytes, keptBytes };
+}
