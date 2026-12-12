@@ -237,6 +237,7 @@ describe("SessionRecord v1 schema & context split", () => {
     const parked = await replicaA.deliver("sess-cross-policy", {
       auth: alice,
       message: "Start turn 1",
+      uploadPolicy: { allowedMediaTypes: ["image/*", "text/plain"], maxBytes: 1024 },
     });
     expect(parked.status).toBe("parked");
 
@@ -257,6 +258,7 @@ describe("SessionRecord v1 schema & context split", () => {
 
     const replicaB = makeReplica(
       [
+        { toolCall: { id: "c-inspect-alice", input: {}, name: "inspect_policy" } },
         "Approved on B.",
         { toolCall: { id: "c-inspect", input: {}, name: "inspect_policy" } },
         "Processed Bob on B.",
@@ -275,6 +277,7 @@ describe("SessionRecord v1 schema & context split", () => {
       ],
       auth: alice,
       deliveries: [{ deliveryId: "ans-b-1", parts: [] }],
+      uploadPolicy: { allowedMediaTypes: ["image/png"], maxBytes: 8192 },
     });
     expect(resumed.settledTurn?.output).toBe("Approved on B.");
     await replicaB.wake("sess-cross-policy");
@@ -289,9 +292,11 @@ describe("SessionRecord v1 schema & context split", () => {
     }
     expect(afterBob.pendingInputs).toEqual([]);
     expect(observedPoliciesOnReplicaB).toEqual([
+      { allowedMediaTypes: ["image/png"], maxBytes: 1024 },
       { allowedMediaTypes: ["text/plain"], maxBytes: 4 },
     ]);
     expect(afterBob.harnessState?.["eve.uploadPolicy"]).toBeUndefined();
+    expect(afterBob.activeUploadPolicy).toBeUndefined();
   });
 
   it("preserves uploadPolicy through turn.queued across a parked keep-on-steer durable sleep wake", async () => {
@@ -442,13 +447,14 @@ describe("SessionRecord v1 schema & context split", () => {
     expect(rawSession).not.toContain("eve.sessionAgent");
     expect(rawSession).not.toContain("eve.bundle");
     expect(rawSession).not.toContain("eve.stateLayout");
-    expect(rawSession).not.toContain("uploadPolicy");
+    expect(rawSession).not.toContain("eve.uploadPolicy");
 
     const parsedSession = JSON.parse(rawSession) as SessionRecord;
     const sessionCheck = sessionValidator.validate(parsedSession);
     expect(sessionCheck.errors).toEqual([]);
     expect(sessionCheck.valid).toBe(true);
     expect(parsedSession.auth?.current).toEqual(alice);
+    expect(parsedSession.activeUploadPolicy).toBe("disabled");
     expect(parsedSession.userState?.["golden-counter"]).toBe(1);
 
     for (const key of chunkKeys) {
@@ -479,6 +485,7 @@ describe("SessionRecord v1 schema & context split", () => {
     expect(resumed?.settledTurn?.output).toBe("Woke up cleanly with counter preserved.");
     const finalRecord = (await actor2.getRecord("sess-golden"))!;
     expect(finalRecord.userState?.["golden-counter"]).toBe(1);
+    expect(finalRecord.activeUploadPolicy).toBeUndefined();
     expect(sessionValidator.validate(finalRecord).valid).toBe(true);
   });
 });
