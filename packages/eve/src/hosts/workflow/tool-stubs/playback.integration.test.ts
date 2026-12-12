@@ -17,10 +17,9 @@ import {
 } from "#execution/tasks/table.js";
 import { createTestSessionState } from "#testing/session-state.js";
 import { describe, expect, it } from "vitest";
-import { start } from "#hosts/workflow/runtime/runtime.js";
+import { getHookByToken, start } from "#hosts/workflow/runtime/runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { waitForHook } from "#testing/workflow-test-helpers.js";
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import {
   callToolStubStep,
@@ -29,6 +28,19 @@ import {
 } from "#hosts/workflow/tool-stubs/steps.js";
 import { withToolStub } from "#tool-stubs/execute.js";
 import { STUB_CONTEXT_KEY } from "#tool-stubs/types.js";
+
+async function waitForStubPlaybackHook(sessionId: string, token: string): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    try {
+      const hook = await getHookByToken(token);
+      const metadata = (await hook.metadata) as { readonly sessionId?: unknown } | undefined;
+      if (metadata?.sessionId === sessionId) return;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`Timed out waiting for stub playback hook "${token}" for session "${sessionId}".`);
+}
 
 describe("durable tool stub playback", () => {
   it("allocates concurrent calls once and reuses an earlier result after later workflow resumes", async () => {
@@ -52,7 +64,7 @@ describe("durable tool stub playback", () => {
           },
         },
       ]);
-      await waitForHook({ runId: run.runId }, { token: "test-stub-playback" });
+      await waitForStubPlaybackHook(run.runId, "test-stub-playback");
       const scope = {
         token: "test-stub-playback",
         rootSessionId: run.runId,
@@ -109,7 +121,7 @@ describe("durable tool stub playback", () => {
           },
         ]);
         try {
-          await waitForHook({ runId: run.runId }, { token });
+          await waitForStubPlaybackHook(run.runId, token);
           const scope = { token, rules, rootSessionId: run.runId };
           await callToolStubStep(scope, {
             callId: `${run.runId}:turn_0:lookup`,
