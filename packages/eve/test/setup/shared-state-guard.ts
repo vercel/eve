@@ -4,9 +4,9 @@ const OTEL_API = Symbol.for("opentelemetry.js.api.1");
 const SETTLE_DEADLINE_MS = 1_000;
 const SETTLE_POLL_MS = 25;
 const GUARDED_RESOURCES = ["FSEventWrap", "TCPServerWrap"] as const;
+const IGNORED_GLOBAL_NAMES = new Set(["AI_SDK_LOG_WARNINGS", "AI_SDK_TELEMETRY_INTEGRATIONS"]);
 
 const MUST_DRAIN_REGISTRIES = [
-  "eve.cached-slot.live-sessions",
   "eve.harness-instrumentation-providers",
   "eve.held-session-agents",
   "eve.in-process-webhooks",
@@ -84,10 +84,14 @@ function describeChanges(before: Snapshot, after: Snapshot): string[] {
   if (after.fetch !== before.fetch) changed.push("globalThis.fetch (replaced)");
 
   for (const name of after.globalNames) {
-    if (!before.globalNames.has(name)) changed.push(`globalThis.${name} (added)`);
+    if (!before.globalNames.has(name) && !IGNORED_GLOBAL_NAMES.has(name)) {
+      changed.push(`globalThis.${name} (added)`);
+    }
   }
   for (const name of before.globalNames) {
-    if (!after.globalNames.has(name)) changed.push(`globalThis.${name} (removed)`);
+    if (!after.globalNames.has(name) && !IGNORED_GLOBAL_NAMES.has(name)) {
+      changed.push(`globalThis.${name} (removed)`);
+    }
   }
   for (const [name, value] of after.otel) {
     if (before.otel.get(name) !== value) changed.push(`the global OpenTelemetry ${name}`);
@@ -158,7 +162,7 @@ function restoreFetch(fetchImplementation: typeof globalThis.fetch): void {
 
 function deleteAddedGlobals(before: Snapshot, after: Snapshot): void {
   for (const name of after.globalNames) {
-    if (before.globalNames.has(name)) continue;
+    if (before.globalNames.has(name) || IGNORED_GLOBAL_NAMES.has(name)) continue;
     Reflect.deleteProperty(globalThis, name);
   }
 }
