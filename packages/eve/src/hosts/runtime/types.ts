@@ -6,6 +6,7 @@ import type { RequestStatus } from "#protocol/session-projection/request-status.
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 import type { DefinedAgent } from "#definitions/authoring/agent.js";
+import type { Channel, ChannelDefinition } from "#definitions/authoring/channel.js";
 import type { EveLanguageModel } from "#shared/agent-definition.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { Answer } from "#shared/input.js";
@@ -138,10 +139,13 @@ export interface IndexedDbStrategyOptions {
   readonly leaseMs?: number;
 }
 
+export type RuntimeChannelInput = Channel<any, any, any> | ChannelDefinition<any, any, any, any>;
+
 export type RuntimeOptions = {
   readonly sessions?: SessionStrategy;
   readonly capabilities?: SessionCapabilities;
   readonly callbackBaseUrl?: string;
+  readonly channels?: Readonly<Record<string, RuntimeChannelInput>>;
   readonly resolveModel?: (
     modelId: string,
   ) => EveLanguageModel | string | Promise<EveLanguageModel | string>;
