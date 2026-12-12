@@ -5,6 +5,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { resolveCoreHost } from "#context/core-host.js";
+import { createTask, readTaskTable, writeTaskTable } from "#execution/core/background-tasks.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import { anchorToTurn, createUserMessage } from "#harness/messages.js";
@@ -346,15 +347,15 @@ describe("runNextStage actions", () => {
 
   it("keeps the turn input in history when next waits for tasks", async () => {
     const setup = setupHarnessTurn(defineHarness({ next: () => ({ wait: "tasks" }) }));
-    const { store } = setup;
-    const hostPorts = setup.runtime.hostPorts;
-    const runtime: StepRuntime = {
-      ...setup.runtime,
-      hostPorts: {
-        ...hostPorts,
-        backgroundTasks: { ...hostPorts.backgroundTasks, workingTaskIds: () => ["task_1"] },
-      },
-    };
+    const { runtime, store } = setup;
+    const created = createTask(readTaskTable(store.session().state), {
+      callId: "call_1",
+      kind: "tool",
+      name: "report",
+      resumable: false,
+      turnId: "turn_0",
+    });
+    store.setSession(writeTaskTable(store.session(), created.table));
     const pending = anchorToTurn(createUserMessage("user", "Alice asks for the report."), "turn_0");
     const result = await runNextStage(runtime, store, {
       defaultAction: () => ({ model: true }),
@@ -363,7 +364,7 @@ describe("runNextStage actions", () => {
       turnInput: [pending],
     });
     expect(result.outcome).toEqual({
-      hold: { kind: "tasks", taskIds: ["task_1"] },
+      hold: { kind: "tasks", taskIds: [created.taskId] },
       kind: "waiting",
     });
     expect(store.session().history).toEqual([pending]);

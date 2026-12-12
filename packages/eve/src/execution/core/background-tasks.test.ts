@@ -1,0 +1,93 @@
+import { jsonSchema } from "ai";
+import { describe, expect, it } from "vitest";
+
+import { programAgentCallWorkflowReference } from "#execution/code-mode/agent-call-reference.js";
+import {
+  appendTaskContext,
+  collectProgramWorkflowCalls,
+  dispatchCalls,
+  writeTaskTable,
+} from "#execution/core/background-tasks.js";
+import { mintClearance } from "#harness/clearance.js";
+import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import type { HarnessSession } from "#harness/types.js";
+import { toolOutputContext } from "#testing/tool-output-context.js";
+
+const session: HarnessSession = {
+  compaction: {},
+  continuationToken: "http:test-session",
+  history: [],
+  sessionId: "test-session",
+};
+
+describe("core background-tasks", () => {
+  it("falls back to raw task output when toModelOutput throws an AggregateError", async () => {
+    const withResults = writeTaskTable(session, {
+      tasks: [
+        {
+          calls: [],
+          id: "lookup-1",
+          kind: "tool",
+          name: "lookup",
+          results: [{ output: { status: "raw-fallback" }, status: "completed" }],
+          resumable: false,
+        },
+      ],
+    });
+    const definition: HarnessToolDefinition = {
+      description: "lookup",
+      inputSchema: jsonSchema({ type: "object" }),
+      name: "lookup",
+      toModelOutput: () => {
+        throw new AggregateError([new Error("first"), new Error("second")], "all failed");
+      },
+    };
+
+    const delivered = await appendTaskContext({
+      messages: [],
+      outputContext: toolOutputContext,
+      session: withResults,
+      tools: new Map([["lookup", definition]]),
+    });
+
+    expect(delivered.messages[0]?.content).toContain("raw-fallback");
+  });
+
+  it("dispatches owner-scoped program calls through the shared collectProgramWorkflowCalls path", () => {
+    const workflowId = "workflow//eve//agentModelsServeWorkflow";
+    const tools = new Map<string, HarnessToolDefinition>([
+      [
+        "agent",
+        {
+          description: "Delegate",
+          inputSchema: jsonSchema({ type: "object" }),
+          name: "agent",
+          workflowId,
+        },
+      ],
+    ]);
+    const clearance = mintClearance("call-1");
+    const input = { message: "Audit the migration", model: "opus 5.5", reasoning: "high" };
+
+    const fromDispatch = dispatchCalls(session, {
+      calls: [{ input, toolCallId: "call-1", toolName: "agent" }],
+      clearances: { "call-1": clearance },
+      owner: "program-1",
+      tools,
+      turnId: "turn_0",
+    });
+    const fromCollect = collectProgramWorkflowCalls(
+      [{ callId: "call-1", clearance, input, toolName: "agent" }],
+      tools,
+    );
+
+    expect(fromDispatch.requests).toEqual(fromCollect);
+    expect(fromDispatch.requests[0]?.workflowId).toBe(programAgentCallWorkflowReference.workflowId);
+    expect(fromDispatch.requests[0]?.executeInput).toEqual({
+      message: "Audit the migration",
+      model: "opus 5.5",
+      reasoning: "high",
+      target: "agent",
+    });
+  });
+});

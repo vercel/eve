@@ -12,16 +12,12 @@ import {
 import type { ContextAccessor, ContextReader } from "#context/key.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import type { ModelCredentialFailure } from "#execution/model-port/call/errors.js";
-import type { CoordinationToolCall } from "#execution/tool-port/coordination.js";
 import type { AuthorizationSignal } from "#harness/authorization.js";
-import type { Clearance } from "#harness/clearance.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import type { RuntimeWait } from "#harness/session-machine/view.js";
 import type { SignInWaiter } from "#harness/hitl/sign-ins.js";
 import type {
   HarnessSession,
   HarnessStepInput,
-  HarnessToolLookup,
   SessionPublication,
   SignInCompletions,
 } from "#harness/types.js";
@@ -35,8 +31,6 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import type { WebSearchSelection } from "#shared/web-search.js";
-import type { PromotedTaskCall } from "#tools/task-handoff.js";
-import type { ToolModelOutputContext } from "#tools/model-output.js";
 
 export interface TelemetryHost {
   recordErrorOnActiveSpan(message: string, fields?: Readonly<Record<string, unknown>>): void;
@@ -101,36 +95,6 @@ export interface SessionAgentResolver {
   ): Promise<Record<string, unknown>>;
 }
 
-export interface BackgroundDispatch {
-  readonly calls: readonly CoordinationToolCall[];
-  readonly clearances: Readonly<Record<string, Clearance>>;
-  readonly owner?: string;
-  readonly promoted?: readonly PromotedTaskCall[];
-  readonly tools: HarnessToolLookup;
-  readonly turnId: string;
-}
-
-export interface BackgroundDispatchResult {
-  readonly requests: RuntimeWait["tasks"];
-  readonly session: HarnessSession;
-}
-
-export interface BackgroundTasksPort {
-  appendTaskContext(input: {
-    readonly messages: readonly HarnessModelMessage[];
-    readonly outputContext: (toolName: string, callId: string) => ToolModelOutputContext;
-    readonly session: HarnessSession;
-    readonly tools: HarnessToolLookup | (() => Promise<HarnessToolLookup>);
-  }): Promise<{
-    readonly messages: readonly HarnessModelMessage[];
-    readonly session: HarnessSession;
-  }>;
-  clearTaskResults(session: HarnessSession): HarnessSession;
-  dispatchCalls(session: HarnessSession, dispatch: BackgroundDispatch): BackgroundDispatchResult;
-  renderFinalOutputWhileWorkingError(workingTasks: readonly string[]): string;
-  workingTaskIds(session: HarnessSession): readonly string[];
-}
-
 export interface AuthorizationPort {
   settleEndingSignIns(
     ctx: ContextReader,
@@ -184,14 +148,13 @@ export interface CoreHost {
   readonly webSearchProvider?: WebSearchProviderPort;
   readonly modelCredentials?: ModelCredentialsPort;
   readonly sessionAgentResolver?: SessionAgentResolver;
-  readonly backgroundTasks?: BackgroundTasksPort;
   readonly authorization?: AuthorizationPort;
   readonly stepLifecycle?: StepLifecyclePort;
 }
 
 export type HostPorts = CoreHost;
 
-type DefaultedPort = "attachments" | "backgroundTasks" | "webSearchProvider";
+type DefaultedPort = "attachments" | "webSearchProvider";
 
 export type ResolvedCoreHost = { readonly [K in DefaultedPort]-?: NonNullable<CoreHost[K]> } & {
   readonly telemetry: ResolvedTelemetryHost;
@@ -241,17 +204,6 @@ export const NOOP_ATTACHMENTS: AttachmentStager = {
 
 const DEFAULT_CORE_HOST: ResolvedCoreHost = {
   attachments: NOOP_ATTACHMENTS,
-  backgroundTasks: {
-    appendTaskContext: async (input) => ({ messages: [], session: input.session }),
-    clearTaskResults: (session) => session,
-    dispatchCalls: (session, dispatch) =>
-      dispatch.calls.length === 0 && (dispatch.promoted?.length ?? 0) === 0
-        ? { requests: [], session }
-        : failClosed("backgroundTasks", "Workflow task dispatch requires the full eve host."),
-    renderFinalOutputWhileWorkingError: (workingTasks) =>
-      `Background tasks are still running (${workingTasks.join(", ")}).`,
-    workingTaskIds: () => [],
-  },
   telemetry: DEFAULT_TELEMETRY,
   webSearchProvider: {
     resolveWebSearchBackend: () => failClosed("webSearchProvider", WEB_SEARCH_UNREGISTERED),
@@ -279,7 +231,6 @@ export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
   return {
     attachments: host.attachments ?? DEFAULT_CORE_HOST.attachments,
     modelCredentials: host.modelCredentials,
-    backgroundTasks: host.backgroundTasks ?? DEFAULT_CORE_HOST.backgroundTasks,
     telemetry:
       host.telemetry === undefined
         ? DEFAULT_TELEMETRY
