@@ -30,7 +30,6 @@ import {
   checkRule71,
   checkRule73,
   checkRule90,
-  checkRule91,
   checkRule94,
   checkWorkflowBoundary,
   WORKFLOW_ENTRY_CALLERS,
@@ -489,12 +488,24 @@ test("rule 80 contains Workflow SDK imports and directives, leaving only exact e
     ["execution/tool.ts", 'const snippet = `"use step";`;', false],
     ["execution/tool.test.ts", 'import("#hosts/workflow/tools/run.js");', false],
     ["hosts/local/new.ts", 'import("#hosts/workflow/tools/run.js");', true],
-    ["hosts/local/runs.ts", 'import("../workflow/tools/run.js");', false],
-    ["hosts/workflow/runtime/start.ts", 'export * from "workflow/runtime";', false],
-    ["internal/nitro/host/host-routes.ts", 'import("#hosts/workflow/flow-route.js");', false],
+    ["execution/tasks/session.ts", 'import("../../hosts/workflow/tasks/steps.js");', false],
     [
-      "internal/nitro/host/host-routes.ts",
-      'import("#hosts/workflow/runtime/workflow-runtime.js");',
+      "execution/tasks/session.ts",
+      'import "#hosts/workflow/tasks/steps.js"; import("../../hosts/workflow/tasks/steps.js");',
+      true,
+    ],
+    ["execution/tasks/session.ts", "export {};", true],
+    ["backcompat/v26/example.ts", 'import "#hosts/workflow/runtime/start.js";', false],
+    ["testing/example.ts", 'import "#hosts/workflow/runtime/start.js";', false],
+    ["hosts/workflow/runtime/start.ts", 'export * from "workflow/runtime";', false],
+    [
+      "framework/host-inventory.ts",
+      'import("#hosts/workflow/flow-route.js"); import("#hosts/workflow/flow-route.js");',
+      false,
+    ],
+    [
+      "framework/host-inventory.ts",
+      'import("#hosts/workflow/flow-route.js"); import("#hosts/workflow/runtime/workflow-runtime.js");',
       true,
     ],
     ["internal/nitro/host/other.ts", 'import("#hosts/workflow/flow-route.js");', true],
@@ -716,7 +727,7 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
   }
 });
 
-test("rules 90–91 count internal inbound by domain, tui outbound, and deep workflow imports", () => {
+test("rule 90 counts internal inbound by domain and tui outbound", () => {
   const r90 = {
     internalInboundByDomain: new Map(),
     tuiOutboundByFile: new Map(),
@@ -739,29 +750,6 @@ test("rules 90–91 count internal inbound by domain, tui outbound, and deep wor
   assert.equal(r90.internalInboundByDomain.has("packages/eve/src/internal"), false);
   assert.equal(r90.internalInboundByDomain.has("packages/eve/src/testing"), false);
   assert.equal(r90.tuiOutboundByFile.get("packages/eve/src/cli/dev/tui/example.ts"), 2);
-
-  const r91 = { workflowDeepImportsByFile: new Map() };
-  checkRule91(
-    makeFile(
-      "packages/eve/src/execution/example.ts",
-      'import "#hosts/workflow/world.js";\nimport "#hosts/workflow/runtime/start.js";\nimport "#hosts/workflow/tools/run.js";',
-    ),
-    r91,
-  );
-  checkRule91(
-    makeFile("packages/eve/src/hosts/workflow/a.ts", 'import "#hosts/workflow/runtime/start.js";'),
-    r91,
-  );
-  checkRule91(
-    makeFile("packages/eve/src/backcompat/v26/a.ts", 'import "#hosts/workflow/runtime/start.js";'),
-    r91,
-  );
-  checkRule91(
-    makeFile("packages/eve/src/testing/a.ts", 'import "#hosts/workflow/runtime/start.js";'),
-    r91,
-  );
-  assert.equal(r91.workflowDeepImportsByFile.get("packages/eve/src/execution/example.ts"), 2);
-  assert.equal(r91.workflowDeepImportsByFile.size, 1);
 });
 
 test("rule 93 validates public exports, build excludes, and CI extension cache paths", async () => {

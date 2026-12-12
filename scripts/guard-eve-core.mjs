@@ -276,10 +276,28 @@ function resolveInternalSpecifier(fromRel, spec) {
 
 function isNodeGlobalReference(node) {
   const parent = node.parent;
+  if (!ts.isIdentifier(node) && !ts.isStringLiteralLike(node)) return false;
   if (!NODE_GLOBALS.has(node.text) || parent === undefined) return false;
-  if (ts.isPropertyAccessExpression(parent) || ts.isQualifiedName(parent)) {
-    return parent.name !== node && parent.right !== node;
+  if (
+    ts.isStringLiteralLike(node) ||
+    (ts.isPropertyAccessExpression(parent) && parent.name === node)
+  ) {
+    if (!ts.isElementAccessExpression(parent) && !ts.isPropertyAccessExpression(parent)) {
+      return false;
+    }
+    let target = parent.expression;
+    while (
+      ts.isParenthesizedExpression(target) ||
+      ts.isAsExpression(target) ||
+      ts.isSatisfiesExpression(target) ||
+      ts.isNonNullExpression(target) ||
+      ts.isTypeAssertionExpression(target)
+    ) {
+      target = target.expression;
+    }
+    return ts.isIdentifier(target) && target.text === "globalThis";
   }
+  if (ts.isQualifiedName(parent)) return parent.right !== node;
   return !(
     (ts.isMethodDeclaration(parent) ||
       ts.isMethodSignature(parent) ||
@@ -347,7 +365,7 @@ function collectBannedTypeEdges(fromRel, text) {
       ts.isStringLiteral(node.argument.literal)
     ) {
       recordSpecifier(node.argument.literal.text, false);
-    } else if (ts.isIdentifier(node) && fromRel !== NODE_RUNTIME && isNodeGlobalReference(node)) {
+    } else if (fromRel !== NODE_RUNTIME && isNodeGlobalReference(node)) {
       violations.push(
         `Core module "${fromRel}" references the Node global "${node.text}"; use Web APIs or ${NODE_RUNTIME}`,
       );

@@ -264,7 +264,8 @@
  *   rule 79 — Production files outside `testing/` cannot import test support.
  *   rule 80 — Workflow directives and SDK imports stay in the Workflow host
  *             (or test support and v26 migrations). Other callers may use only
- *             exact, named Workflow entry points.
+ *             exact, named Workflow entry points. Remove unused exceptions and
+ *             import each deep target at most once per caller.
  *   rule 81 — Keep `channels/` as a leaf: only `channels/`, `public/channels/`,
  *             `public/experimental/channels/`, and test support may import built-in
  *             channel adapters.
@@ -295,10 +296,6 @@
  *   rule 90 — Shrink-only ratchets on `#internal/*` inbound file counts per
  *             domain and `cli/dev/tui/**` outbound `#setup/flows/*` / `#internal/*`
  *             imports.
- *   rule 91 — Shrink-only ratchets on `#hosts/workflow/*` step-body imports in
- *             Rule 66's host-neutral/local files and deep `#hosts/workflow/<subdir>/*`
- *             imports from outside `hosts/workflow/` (excluding `backcompat/v26/`
- *             and `testing/`).
  *   rule 92 — `client/` allowlist: production files under `packages/eve/src/client/`
  *             may only import `#client/`, `#protocol/`, `#shared/`, `#compiled/`,
  *             `#backcompat/`, and external packages.
@@ -1315,10 +1312,6 @@ async function main() {
       tuiBaseline: baseline.rule90_tuiOutboundByFile ?? {},
       tuiOutboundByFile: /** @type {Map<string, number>} */ (new Map()),
     },
-    rule91: {
-      baseline: baseline.rule91_workflowDeepImportsByFile ?? {},
-      workflowDeepImportsByFile: /** @type {Map<string, number>} */ (new Map()),
-    },
     rule94: {
       baseline: baseline.rule94_ambientContextByFile ?? {},
       ambientContextByFile: /** @type {Map<string, number>} */ (new Map()),
@@ -1419,18 +1412,6 @@ async function main() {
       rule: 90,
       file,
       message: `TUI module has ${now} \`#setup/flows/*\` / \`#internal/*\` import${now === 1 ? "" : "s"} (baseline: ${was}). Keep \`cli/dev/tui/\` isolated behind CLI/controller seams.`,
-    });
-  }
-
-  // Rule 91 shrink-only ratchet (deep non-root #hosts/workflow/<subdir>/* imports)
-  for (const { file, was, now } of diffCounts(
-    state.rule91.workflowDeepImportsByFile,
-    state.rule91.baseline,
-  )) {
-    violations.push({
-      rule: 91,
-      file,
-      message: `has ${now} deep \`#hosts/workflow/<subdir>/*\` import${now === 1 ? "" : "s"} outside \`hosts/workflow/\` (baseline: ${was}). Route external callers through \`hosts/workflow/\` root facade barrels instead.`,
     });
   }
 
