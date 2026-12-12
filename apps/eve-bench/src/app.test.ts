@@ -185,6 +185,55 @@ test("jobs.start with local task directories runs only those directories", async
   );
 });
 
+test("jobs.start accepts compaction as an object or the JSON string the CLI sends", async () => {
+  const started: StartJobRequest[] = [];
+  const backend: JobBackend = {
+    has: async () => false,
+    start: async (request) => void started.push(request),
+    status: async () => undefined,
+    result: async () => undefined,
+    cancel: async () => undefined,
+  };
+  const local = createApp(createDefinition(backend));
+  const compaction = { strategy: "native", contextWindowTokens: 64_000, threshold: 0.5 } as const;
+  await local.jobs.start({
+    harness: "oracle",
+    job: "object",
+    taskDir: "test/stress/tasks/happy",
+    compaction,
+  });
+  await local.jobs.start({
+    harness: "oracle",
+    job: "string",
+    taskDir: "test/stress/tasks/happy",
+    compaction: JSON.stringify(compaction),
+  });
+  assert.deepEqual(
+    started.map((request) => request.compaction),
+    [compaction, compaction],
+  );
+  for (const bad of ['{"strategy":"bogus"}', "not json"]) {
+    await assert.rejects(
+      local.jobs.start({
+        harness: "oracle",
+        job: "bad",
+        taskDir: "test/stress/tasks/happy",
+        compaction: bad,
+      }),
+      /Compaction must be an object/u,
+    );
+  }
+  await assert.rejects(
+    local.jobs.start({
+      harness: "oracle",
+      job: "bad",
+      taskDir: "test/stress/tasks/happy",
+      compaction: { strategy: "bogus" } as never,
+    }),
+  );
+  assert.equal(started.length, 2);
+});
+
 function trial(task: string, reward: number) {
   return {
     task,

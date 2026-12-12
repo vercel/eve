@@ -928,6 +928,37 @@ test("the Total rows aggregate every trial of each contender", () => {
   assert.match(output, /2 contenders × 2 tasks × 4 attempts\. Each vs eve row/u);
 });
 
+test("a compaction table follows the metric tables only when a contender reports compaction", () => {
+  const eve = job("eve", 2, ["task"]);
+  const withCompaction = trials(
+    eve,
+    eve.trials.map((trial) => ({
+      ...trial,
+      compaction: {
+        count: 1,
+        failed: 0,
+        triggerTokens: [100_000],
+        latencyMs: [2000],
+        postCompaction: { steps: 5, inputTokens: 100, cachedTokens: 50 },
+        overflowErrors: 0,
+      },
+    })),
+  );
+  const comparison = compareHarnesses([withCompaction, job("codex", 2, ["task"])]);
+  const markdown = renderHarnessComparison(comparison, "markdown");
+  assert.ok(markdown.includes("## Compaction\n"));
+  assert.ok(markdown.includes("| `eve` | 1 | 100K | 2.0s | 50.0% | 0 | 0 |"));
+  assert.ok(markdown.includes("| `codex` | — | — | — | — | — | — |"));
+  assert.ok(sectionStart(markdown, "Compaction") < markdown.indexOf("<summary>eve: 1/2 resolved"));
+  const consoleReport = renderHarnessComparison(comparison, "console");
+  assert.match(consoleReport, /\nCompaction\n\nHarness {2}Compactions per trial/u);
+  assert.doesNotMatch(consoleReport, /`eve`/u);
+  assert.doesNotMatch(
+    renderHarnessComparison(compareHarnesses([job("eve"), job("codex")]), "markdown"),
+    /Compaction/u,
+  );
+});
+
 test("each contender's runs collapse into one table with grader feedback on unresolved attempts", () => {
   const base = job("eve", 2, ["task"]);
   const long = `first line\n\n${"x".repeat(300)}`;

@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { datasetDir, syncDataset } from "./core/dataset.ts";
 import { assertDockerAvailable, removeRunnerContainers } from "./core/docker.ts";
-import { REASONING_LEVELS } from "./core/harness.ts";
+import { COMPACTION_STRATEGIES, REASONING_LEVELS } from "./core/harness.ts";
 import { HARNESSES } from "./core/harness-names.ts";
 import { diffJobs, formatDiff, formatReport } from "./core/report.ts";
 import type { JobResult, TrialResult } from "./core/result.ts";
@@ -75,6 +75,21 @@ export const trialResultSchema: z.ZodType<TrialResult> = z.object({
       firstStepInputTokens: z.number().int().nonnegative().optional(),
       modelSteps: z.number().int().nonnegative().optional(),
       toolCalls: z.record(z.string(), z.number().int().nonnegative()).readonly().optional(),
+    })
+    .optional(),
+  compaction: z
+    .object({
+      count: z.number().int().nonnegative(),
+      failed: z.number().int().nonnegative(),
+      triggerTokens: z.array(z.number().int().nonnegative()).max(10_000).readonly(),
+      latencyMs: z.array(z.number().nonnegative()).max(10_000).readonly(),
+      postCompaction: z.object({
+        steps: z.number().int().nonnegative(),
+        inputTokens: z.number().int().nonnegative(),
+        cachedTokens: z.number().int().nonnegative(),
+      }),
+      overflowErrors: z.number().int().nonnegative(),
+      malformedEvents: z.number().int().nonnegative().optional(),
     })
     .optional(),
   models: z
@@ -241,6 +256,11 @@ export const RunnerErrors = defineErrors({
   INVALID_JOB_RESULT: {
     status: 400,
     message: "Saved job result is invalid or could not be read.",
+  },
+  INVALID_COMPACTION_INPUT: {
+    status: 400,
+    message:
+      "Compaction must be an object, or a JSON string of one, with a known strategy and optional contextWindowTokens and threshold.",
   },
   INVALID_COMPARISON_INPUT: {
     status: 400,
@@ -530,6 +550,25 @@ const harnessesList = capability({
   ],
 });
 
+const compactionOptionSchema = z.object({
+  strategy: z.enum(COMPACTION_STRATEGIES),
+  contextWindowTokens: z.number().int().positive().optional(),
+  threshold: z.number().gt(0).max(1).optional(),
+});
+
+function resolveCompaction(value: string | z.input<typeof compactionOptionSchema> | undefined) {
+  if (value === undefined) return undefined;
+  let candidate: unknown = value;
+  try {
+    if (typeof value === "string") candidate = JSON.parse(value);
+  } catch {
+    throw RunnerErrors.INVALID_COMPACTION_INPUT();
+  }
+  const parsed = compactionOptionSchema.safeParse(candidate);
+  if (!parsed.success) throw RunnerErrors.INVALID_COMPACTION_INPUT();
+  return parsed.data;
+}
+
 function createJobCapabilities(jobBackend: JobBackend) {
   const jobsStart = capability({
     id: "jobs.start",
@@ -551,6 +590,12 @@ function createJobCapabilities(jobBackend: JobBackend) {
       concurrency: z.number().int().positive().default(4),
       nativeBuild: z.boolean().default(false),
       reasoning: z.enum(REASONING_LEVELS).default("high"),
+      compaction: z
+        .union([compactionOptionSchema, z.string().max(4_096)])
+        .optional()
+        .describe(
+          "Compaction override as an object or a JSON string: strategy, contextWindowTokens, threshold.",
+        ),
       job: z.string().optional(),
     }),
     output: z.object({ job: z.string() }),
@@ -558,6 +603,7 @@ function createJobCapabilities(jobBackend: JobBackend) {
     handler: async ({ input }) => {
       const model = input.model ?? (input.harness === "oracle" ? "none" : undefined);
       if (!model) throw RunnerErrors.MISSING_MODEL();
+      const compaction = resolveCompaction(input.compaction);
       const taskDirs = input.taskDirs ?? (input.taskDir ? [input.taskDir] : undefined);
       const selection = await getTaskSelection({
         dataset: input.dataset ?? (input.cohort || taskDirs ? undefined : "terminal-bench-2.0"),
@@ -582,6 +628,7 @@ function createJobCapabilities(jobBackend: JobBackend) {
           concurrency: input.concurrency,
           nativeBuild: input.nativeBuild,
           reasoning: input.reasoning,
+          compaction,
           selection,
         });
       } catch (error) {

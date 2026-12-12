@@ -1,7 +1,13 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 
-import type { OverheadMetrics, RecordedModels, SessionMetrics, Usage } from "./result.ts";
+import type {
+  CompactionMetrics,
+  OverheadMetrics,
+  RecordedModels,
+  SessionMetrics,
+  Usage,
+} from "./result.ts";
 
 export interface AgentTelemetry {
   readonly status?: "completed" | "failed";
@@ -10,6 +16,7 @@ export interface AgentTelemetry {
   readonly usage?: Usage;
   readonly sessionMetrics?: readonly SessionMetrics[];
   readonly overhead?: OverheadMetrics;
+  readonly compaction?: CompactionMetrics;
   readonly models?: RecordedModels;
   readonly failure?: { readonly type: string; readonly message: string };
 }
@@ -24,6 +31,7 @@ export function parseAgentTelemetry(value: unknown): AgentTelemetry {
     usage?: Usage;
     sessionMetrics?: SessionMetrics[];
     overhead?: OverheadMetrics;
+    compaction?: CompactionMetrics;
     models?: RecordedModels;
     failure?: { type: string; message: string };
   } = {};
@@ -84,6 +92,8 @@ export function parseAgentTelemetry(value: unknown): AgentTelemetry {
   }
   const overhead = parseOverhead(value.overhead);
   if (overhead) result.overhead = overhead;
+  const compaction = parseCompaction(value.compaction);
+  if (compaction) result.compaction = compaction;
   const models = parseRecordedModels(value.models);
   if (models) result.models = models;
   return result;
@@ -113,6 +123,49 @@ function parseOverhead(value: unknown): OverheadMetrics | undefined {
     }
   }
   return Object.keys(overhead).length ? overhead : undefined;
+}
+
+const MAX_COMPACTION_ENTRIES = 10_000;
+
+/** All fields but `malformedEvents` are required: a partly valid object would mislead a comparison, so it is dropped whole. */
+function parseCompaction(value: unknown): CompactionMetrics | undefined {
+  if (!isRecord(value) || !isRecord(value.postCompaction)) return undefined;
+  const {
+    count,
+    failed,
+    triggerTokens,
+    latencyMs,
+    postCompaction,
+    overflowErrors,
+    malformedEvents,
+  } = value;
+  const { steps, inputTokens, cachedTokens } = postCompaction;
+  if (
+    !isInteger(count) ||
+    !isInteger(failed) ||
+    !isInteger(overflowErrors) ||
+    (malformedEvents !== undefined && !isInteger(malformedEvents)) ||
+    !isInteger(steps) ||
+    !isInteger(inputTokens) ||
+    !isInteger(cachedTokens) ||
+    !Array.isArray(triggerTokens) ||
+    triggerTokens.length > MAX_COMPACTION_ENTRIES ||
+    !triggerTokens.every(isInteger) ||
+    !Array.isArray(latencyMs) ||
+    latencyMs.length > MAX_COMPACTION_ENTRIES ||
+    !latencyMs.every(isCount)
+  ) {
+    return undefined;
+  }
+  const metrics: CompactionMetrics = {
+    count,
+    failed,
+    triggerTokens: [...triggerTokens],
+    latencyMs: [...latencyMs],
+    postCompaction: { steps, inputTokens, cachedTokens },
+    overflowErrors,
+  };
+  return malformedEvents === undefined ? metrics : { ...metrics, malformedEvents };
 }
 
 function isInteger(value: unknown): value is number {

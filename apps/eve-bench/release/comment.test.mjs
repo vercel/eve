@@ -620,6 +620,32 @@ test("overhead is a compact section after the rankings, in the comment and the j
   );
 });
 
+test("compaction is a section after overhead, in the comment and the job summary", async () => {
+  const report = fixture();
+  const compaction = {
+    count: 2,
+    failed: 1,
+    triggerTokens: [100_000, 120_000],
+    latencyMs: [4000, 6000],
+    postCompaction: { steps: 10, inputTokens: 1000, cachedTokens: 500 },
+    overflowErrors: 1,
+  };
+  report.results.eve = {
+    ...report.results.eve,
+    trials: report.results.eve.trials.map((trial) => ({ ...trial, compaction })),
+  };
+  assert.doesNotMatch(commentMarkdown(fixture()), /## Compaction/u);
+  const markdown = commentMarkdown(report);
+  assert.ok(markdown.indexOf("\n## Overhead\n") < markdown.indexOf("\n## Compaction\n"));
+  const section = markdown.split("\n## Compaction\n")[1].split("\n## ")[0];
+  assert.match(section, /\n\| `eve@3dd3653` \| 2 \| 110K \| 5\.0s \| 50.0% \| 3 \| 3 \|\n/u);
+  assert.match(section, /\n\| `opencode` \| — \| — \| — \| — \| — \| — \|\n/u);
+  assert.match(
+    (await reportMarkdown({ ...report, issues: [] })).split("\n## Compaction\n")[1],
+    /`eve@3dd3653` \| 2/u,
+  );
+});
+
 test("report.json summarizes each live harness's overhead beside its per-trial values", async () => {
   const { buildReport, assessHarness } = await import("./action-runner.mjs");
   const live = result("pi", [
@@ -640,5 +666,31 @@ test("report.json summarizes each live harness's overhead beside its per-trial v
     firstStepInputTokens: { reported: 1, median: 2591 },
     modelSteps: { reported: 1, median: 2, total: 2 },
     toolCalls: { reported: 1, median: 1, total: 1, byTool: { write: 1 } },
+  });
+});
+
+test("report.json summarizes each live harness's compaction beside its per-trial values", async () => {
+  const { buildReport, assessHarness } = await import("./action-runner.mjs");
+  const compaction = {
+    count: 1,
+    failed: 0,
+    triggerTokens: [90_000],
+    latencyMs: [3000],
+    postCompaction: { steps: 5, inputTokens: 400, cachedTokens: 100 },
+    overflowErrors: 0,
+  };
+  const live = result("pi", [{ ...trial("pi", "dossier"), compaction }]);
+  const manifest = { mode: "measurement", tasks: ["dossier"], attempts: 1 };
+  const report = buildReport(manifest, [assessHarness(manifest, live)]);
+  assert.deepEqual(report.results.pi.trials[0].compaction, compaction);
+  assert.deepEqual(report.compaction.pi, {
+    trials: 1,
+    reported: 1,
+    compactionsPerTrial: 1,
+    triggerTokensMedian: 90_000,
+    latencyMsMedian: 3000,
+    cacheReuse: 0.25,
+    overflowErrors: 0,
+    failed: 0,
   });
 });
