@@ -1,0 +1,282 @@
+{
+  "useCases": [
+    {
+      "slug": "support-agent",
+      "name": "Support agent",
+      "title": "Build an AI support agent for {channel} with eve",
+      "description": "Answer customer questions over {channel} with a customizable eve agent that can modify orders, send shipping updates, and hand off to your team.",
+      "intro": "The eve support agent template is an out-of-the-box customer support agent for an ecommerce store. It links customers by order number and email, cancels and returns orders based on your store’s policies, lets customers know when their order is updated, and escalates to human support when necessary.",
+      "template": {
+        "name": "eve support agent template",
+        "path": "apps/templates/eve-support-agent-template"
+      },
+      "brand": "fieldmade",
+      "conversations": {
+        "updates": {
+          "business": "Fieldmade",
+          "customer": {
+            "name": "Maya Lin",
+            "email": "maya@example.com"
+          },
+          "subject": "Where's my order?",
+          "lines": [
+            {
+              "from": "customer",
+              "text": "Hey, where's my order?"
+            },
+            {
+              "from": "agent",
+              "text": "Hi Maya! Your Canvas Duffel Bag (FM-1042) is on hold at the UPS hub in Chicago, now due in 2 business days. I'll message you as soon as it moves."
+            },
+            {
+              "divider": "Today 4:12 PM"
+            },
+            {
+              "from": "agent",
+              "text": "Good news: your duffel bag was just delivered to your front porch. Anything off? Just reply here."
+            }
+          ]
+        },
+        "returns": {
+          "business": "Fieldmade",
+          "customer": {
+            "name": "Maya Lin",
+            "email": "maya@example.com"
+          },
+          "subject": "Returning my jacket",
+          "lines": [
+            {
+              "from": "customer",
+              "text": "The jacket I got last week doesn't fit. Can I send it back?"
+            },
+            {
+              "from": "agent",
+              "text": "Yes! Return RMA-1038 is approved for the Waxed Field Jacket. Here's your prepaid UPS label. Your $240.00 refund posts 5–7 days after it's scanned."
+            },
+            {
+              "from": "agent",
+              "attachment": "label"
+            }
+          ]
+        },
+        "takeover": {
+          "business": "Fieldmade",
+          "customer": {
+            "name": "Devon Brooks",
+            "email": "devon@example.com"
+          },
+          "subject": "My order arrived crushed",
+          "lines": [
+            {
+              "from": "customer",
+              "attachment": "photo"
+            },
+            {
+              "from": "customer",
+              "text": "My order arrived crushed"
+            },
+            {
+              "from": "agent",
+              "text": "Sorry, Devon! The Archive Sample Pack (FM-1049) is final sale, but damage is an exception. I've opened SUP-1049 for a specialist."
+            },
+            {
+              "divider": "Today 2:38 PM"
+            },
+            {
+              "from": "agent",
+              "author": "Priya",
+              "text": "Hi Devon, Priya here. A free replacement ships today. No need to send the damaged one back."
+            },
+            {
+              "from": "customer",
+              "text": "Amazing, thank you!"
+            }
+          ]
+        },
+        "status-check": {
+          "business": "Fieldmade",
+          "customer": {
+            "name": "Maya Lin",
+            "email": "maya@example.com"
+          },
+          "subject": "Order FM-1042",
+          "lines": [
+            {
+              "from": "customer",
+              "text": "What's the status of my order? My order ID is FM-1042 for maya@example.com."
+            },
+            {
+              "from": "agent",
+              "text": "Thanks, Maya. Your Canvas Duffel Bag (FM-1042) is on hold at the UPS hub in Chicago, now due in 2 business days. I'll message you here as soon as it moves."
+            },
+            {
+              "divider": "Today 4:12 PM"
+            },
+            {
+              "from": "agent",
+              "text": "Good news: your Canvas Duffel Bag (FM-1042) was just delivered to your front porch. Anything off? Just reply here."
+            }
+          ]
+        },
+        "cancel": {
+          "business": "Fieldmade",
+          "customer": {
+            "name": "Maya Lin",
+            "email": "maya@example.com"
+          },
+          "subject": "Order FM-1042",
+          "lines": [
+            {
+              "from": "customer",
+              "text": "Actually, can you cancel that order?"
+            },
+            {
+              "from": "agent",
+              "text": "FM-1042 has already been delivered, so it can't be cancelled. You can still return it within 30 days of delivery. Want me to start a return?"
+            }
+          ]
+        }
+      },
+      "hero": [
+        {
+          "conversation": "updates",
+          "caption": "Order updates"
+        },
+        {
+          "conversation": "returns",
+          "caption": "Returns within policy"
+        },
+        {
+          "conversation": "takeover",
+          "caption": "Human takeover"
+        }
+      ],
+      "demo": [
+        {
+          "title": "Start a chat",
+          "body": "Message the agent asking about the status of an order, mentioning an order ID and email from the Orders table. For example:\n\n> What's the status of my order? My order ID is FM-1042 for maya@example.com.\n\nOnce the agent responds, try changing the order's shipping status to **Delivered** in the dashboard.",
+          "conversation": "status-check"
+        },
+        {
+          "title": "Test automated tools",
+          "body": "Ask the agent to cancel your order, or start a return. The agent will refuse requests that go against policy.",
+          "conversation": "cancel"
+        },
+        {
+          "title": "Escalate and take over as a human specialist",
+          "body": "Mention that your order arrived damaged, and that you'd like a replacement. You should see the order appear in the escalation queue — try opening the transcript and sending a reply, which will take over chat from the bot. Mark the ticket resolved to hand back control.",
+          "image": "step-takeover-light",
+          "imageAlt": "An escalated ticket in the dashboard with the customer, agent, and specialist messages and Take over support switched on"
+        }
+      ],
+      "highlights": [
+        {
+          "title": "Bind conversation to an order",
+          "body": "eve’s customizable session state allows you to bind the conversation to a specific customer and order.",
+          "href": "/docs/concepts/state",
+          "file": "agent/lib/session.ts",
+          "start": "export const supportSession = defineState",
+          "end": "}));"
+        },
+        {
+          "title": "Agent has access to dynamic tools based on order status",
+          "body": "eve allows you to define tools which are contextually available, such as exposing the `cancel_order` tool only if an order hasn’t shipped yet.",
+          "href": "/docs/guides/dynamic-capabilities",
+          "file": "agent/tools/cancel_order.ts",
+          "start": "export default defineDynamic",
+          "end": "if (!check.eligible) return null;"
+        },
+        {
+          "title": "Subscribe to order updates",
+          "body": "Your agent can subscribe to updates for a given order, meaning the agent can deliver an update directly to the customer when their order ships and when a package arrives at their door.",
+          "href": "/docs/channels/custom",
+          "file": "agent/channels/orders.ts",
+          "start": "catalog: () => [",
+          "end": "return { input: { orderId } };"
+        },
+        {
+          "title": "Escalate to human support",
+          "body": "The `escalate_to_human` tool opens a ticket in your support tool linked to the conversation, so a specialist can take over and reply in the active bot conversation, then hand back control when the issue is resolved.",
+          "href": "/docs/tools",
+          "file": "agent/tools/escalate_to_human.ts",
+          "start": "async execute({ reason, summary, priority }, ctx) {",
+          "end": "});"
+        }
+      ],
+      "steps": [
+        {
+          "title": "Set up the template",
+          "markdown": "Copy the template and start it locally:\n\n```bash\ngit clone --depth 1 https://github.com/vercel/eve.git\ncd eve/{template}\npnpm install\npnpm dev\n```\n\nOpen `/dashboard` next to the `eve dev` terminal to see the demo orders and the escalation queue."
+        },
+        {
+          "title": "Add the {channel} channel",
+          "fromIntegration": ["install", "quickStart"]
+        },
+        {
+          "title": "Configure {channel}",
+          "fromIntegration": ["configure"]
+        },
+        {
+          "title": "Deploy",
+          "markdown": "Deploy to Vercel so your channel's webhook and the dashboard are live:\n\n```bash\npnpm exec eve deploy\n```\n\nSet `DASHBOARD_SECRET` and `ORDER_WEBHOOK_SECRET` in your project's environment variables. Both fail closed outside `eve dev`. Connect a private Vercel Blob store (`BLOB_READ_WRITE_TOKEN`) so demo orders and tickets persist between requests."
+        }
+      ],
+      "customize": [
+        "**Commerce:** replace the functions in `agent/lib/orders.ts` with calls to Shopify, Stripe, Postgres, or your own backend.",
+        "**Helpdesk:** replace the functions in `agent/lib/helpdesk.ts` to connect Zendesk, Gorgias, Front, HubSpot, or Linear.",
+        "**Store policy:** change the cancel and return rules in `agent/lib/policy.ts`.",
+        "**Demo UI:** delete `agent/channels/home.ts` and `agent/lib/dashboard.ts` to remove the dashboard, and `agent/lib/demo-store.ts` once your adapters use real backends."
+      ],
+      "channels": [
+        {
+          "slug": "imessage",
+          "label": "iMessage and SMS",
+          "integration": "linq",
+          "why": "Customers already live in Messages. A Linq line gives your agent a real phone number for iMessage and SMS, so support starts with a text instead of a ticket form, and shipping updates arrive where customers will see them.",
+          "alternatives": ["photon", "chat-sdk-sendblue", "blooio"],
+          "platform": "imessage",
+          "template": {
+            "name": "eve support agent template (iMessage & SMS)",
+            "path": "apps/templates/eve-support-agent-imessage-template"
+          },
+          "deployUrl": "https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Feve-support-agent-imessage-template&project-name=eve-support-agent-imessage&repository-name=eve-support-agent-imessage&demo-title=eve%20Support%20Agent%20%28iMessage%29&demo-description=Customer%20support%20agent%20for%20iMessage%20%26%20SMS%20built%20with%20eve%2C%20with%20policy-gated%20tools%2C%20proactive%20order%20updates%2C%20and%20human%20specialist%20takeover.&env=DASHBOARD_SECRET%2CORDER_WEBHOOK_SECRET&envDescription=Secrets%20that%20protect%20%2Fdashboard%20and%20POST%20%2Feve%2Fv1%2Forders%2Fevents%20in%20production.&envLink=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Feve-support-agent-imessage-template%23getting-started&connect=%5B%7B%22type%22%3A%22linq%22%2C%22env%22%3A%22LINQ_CONNECTOR%22%2C%22triggers%22%3Atrue%2C%22triggerPath%22%3A%22%2Feve%2Fv1%2Flinq%22%7D%5D&stores=%5B%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22private%22%7D%5D"
+        },
+        {
+          "slug": "email",
+          "label": "email",
+          "integration": "chat-sdk-resend",
+          "why": "Email is still the front door for most support teams. With Resend, inbound mail reaches your agent through a webhook, and replies and shipping updates go out in the same thread from your verified domain.",
+          "alternatives": ["chat-sdk-gmail"],
+          "platform": "email"
+        },
+        {
+          "slug": "web-chat",
+          "label": "web chat",
+          "integration": "eve",
+          "why": "A chat window in your site or app reaches customers while they're signed in and looking at the problem. The built-in eve channel streams replies to a React, Vue, Svelte, or Solid UI on your own origin.",
+          "alternatives": [],
+          "platform": "web-chat",
+          "template": {
+            "name": "eve support agent template (Web Chat)",
+            "path": "apps/templates/eve-support-agent-web-template"
+          },
+          "deployUrl": "https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Feve-support-agent-web-template&project-name=eve-support-agent-web&repository-name=eve-support-agent-web&demo-title=eve%20Support%20Agent%20%28Web%20Chat%29&demo-description=Customer%20support%20agent%20with%20Next.js%20Web%20Chat%20built%20with%20eve%2C%20with%20policy-gated%20tools%2C%20proactive%20order%20updates%2C%20and%20human%20specialist%20takeover.&env=EVE_CHAT_PASSWORD%2CDASHBOARD_SECRET%2CORDER_WEBHOOK_SECRET&envDescription=Passwords%20and%20secrets%20protecting%20Web%20Chat%2C%20%2Fdashboard%2C%20and%20POST%20%2Feve%2Fv1%2Forders%2Fevents%20in%20production.&envLink=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Feve-support-agent-web-template%23getting-started&stores=%5B%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22private%22%7D%5D"
+        },
+        {
+          "slug": "telegram",
+          "label": "Telegram",
+          "integration": "telegram",
+          "why": "For communities and products with a global audience, a Telegram bot is a support desk customers reach from any device. The agent answers every private chat, and in groups it replies only when someone mentions the bot, uses a command, or replies to it.",
+          "alternatives": [],
+          "platform": "telegram",
+          "template": {
+            "name": "eve support agent template (Telegram)",
+            "path": "apps/templates/eve-support-agent-telegram-template"
+          },
+          "deployUrl": "https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Feve-support-agent-telegram-template&project-name=eve-support-agent-telegram&repository-name=eve-support-agent-telegram&demo-title=eve%20Support%20Agent%20%28Telegram%29&demo-description=Customer%20support%20agent%20for%20Telegram%20built%20with%20eve%2C%20with%20policy-gated%20tools%2C%20proactive%20order%20updates%2C%20and%20human%20specialist%20takeover.&env=DASHBOARD_SECRET%2CORDER_WEBHOOK_SECRET&envDescription=Secrets%20that%20protect%20%2Fdashboard%20and%20POST%20%2Feve%2Fv1%2Forders%2Fevents%20in%20production.&envLink=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Feve-support-agent-telegram-template%23getting-started&connect=%5B%7B%22type%22%3A%22telegram%22%2C%22env%22%3A%22TELEGRAM_CONNECTOR%22%2C%22triggers%22%3Atrue%2C%22triggerPath%22%3A%22%2Feve%2Fv1%2Ftelegram%22%7D%5D&stores=%5B%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22private%22%7D%5D"
+        }
+      ],
+      "combinations": []
+    }
+  ]
+}
