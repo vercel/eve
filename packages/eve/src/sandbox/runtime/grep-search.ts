@@ -1,5 +1,6 @@
 import { runInternalCommand } from "#sandbox/runtime/internal-shell.js";
 import { shellQuote } from "#sandbox/runtime/shell-quote.js";
+import { truncateOutput } from "#sandbox/runtime/truncate-output.js";
 
 export interface WorkspaceSandbox {
   resolvePath(path: string): string;
@@ -129,7 +130,7 @@ export async function executeGrepSearch(
     signal: abortSignal,
   });
   throwIfWorkspaceResolutionFailed(result);
-  const commandOutput = truncateUtf8(result.stdout, MAX_GREP_COMMAND_BYTES);
+  const commandOutput = truncateOutput(result.stdout, MAX_GREP_COMMAND_BYTES);
   const commandTruncated = commandOutput.truncated;
   if (
     (result.exitCode !== 0 &&
@@ -139,7 +140,7 @@ export async function executeGrepSearch(
   ) {
     const detail = result.stderr.trim() || commandOutput.value.trim() || "no command output";
     throw new Error(
-      `grep failed (exit ${result.exitCode}): ${truncateUtf8(detail, MAX_GREP_LINE_BYTES).value}`,
+      `grep failed (exit ${result.exitCode}): ${truncateOutput(detail, MAX_GREP_LINE_BYTES).value}`,
     );
   }
   return processGrepOutput({
@@ -375,7 +376,7 @@ export function processGrepOutput(input: {
       break;
     }
 
-    const boundedLine = truncateUtf8(line, MAX_GREP_LINE_BYTES);
+    const boundedLine = truncateOutput(line, MAX_GREP_LINE_BYTES);
     if (boundedLine.truncated) truncated = true;
     if (!appendLine(boundedLine.value)) {
       truncated = true;
@@ -492,18 +493,4 @@ function parseCountLine(line: string): number {
   if (separator === -1) return 0;
   const counted = Number(line.slice(separator + 1));
   return Number.isFinite(counted) && counted > 0 ? counted : 0;
-}
-
-function truncateUtf8(value: string, maxBytes: number): { truncated: boolean; value: string } {
-  if (Buffer.byteLength(value) <= maxBytes) return { truncated: false, value };
-
-  let bytes = 0;
-  let bounded = "";
-  for (const character of value) {
-    const characterBytes = Buffer.byteLength(character);
-    if (bytes + characterBytes > maxBytes) break;
-    bounded += character;
-    bytes += characterBytes;
-  }
-  return { truncated: true, value: bounded };
 }

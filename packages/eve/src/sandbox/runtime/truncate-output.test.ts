@@ -5,6 +5,7 @@ import {
   MAX_OUTPUT_BYTES,
   MAX_OUTPUT_LINES,
   truncateHead,
+  truncateOutput,
   truncateTail,
 } from "#sandbox/runtime/truncate-output.js";
 
@@ -96,4 +97,42 @@ describe("truncateHead", () => {
     expect(lines[0]?.length).toBeLessThanOrEqual(MAX_LINE_LENGTH + 20);
     expect(lines[0]).toContain("[truncated]");
   });
+});
+
+describe("truncateOutput", () => {
+  it.each([
+    { input: "", budget: 0, value: "", originalBytes: 0, keptBytes: 0, truncated: false },
+    {
+      input: "Aé水🙂Z",
+      budget: 11,
+      value: "Aé水🙂Z",
+      originalBytes: 11,
+      keptBytes: 11,
+      truncated: false,
+    },
+    { input: "Aé水🙂Z", budget: 0, value: "", originalBytes: 11, keptBytes: 0, truncated: true },
+    { input: "Aé水🙂Z", budget: 2, value: "A", originalBytes: 11, keptBytes: 1, truncated: true },
+    { input: "Aé水🙂Z", budget: 5, value: "Aé", originalBytes: 11, keptBytes: 3, truncated: true },
+    {
+      input: "Aé水🙂Z",
+      budget: 9,
+      value: "Aé水",
+      originalBytes: 11,
+      keptBytes: 6,
+      truncated: true,
+    },
+    {
+      input: "Aé水🙂Z",
+      budget: 10,
+      value: "Aé水🙂",
+      originalBytes: 11,
+      keptBytes: 10,
+      truncated: true,
+    },
+  ])(
+    "returns $keptBytes of $originalBytes UTF-8 bytes with a $budget-byte budget",
+    ({ input, budget, ...expected }) => {
+      expect(truncateOutput(input, budget)).toEqual(expected);
+    },
+  );
 });
