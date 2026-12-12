@@ -8,6 +8,7 @@ import {
 } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
+import { renderChannelHandler } from "#internal/nitro/host/route-handlers.js";
 import { EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH } from "#schedules/internal/consumer-route.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-build/flow-route.js";
 
@@ -273,4 +274,32 @@ describe("createHostRouteTable", () => {
       });
     },
   );
+
+  it("renders built-in health routes without loading channel-dispatch or the workflow world", () => {
+    const healthSource = renderChannelHandler({
+      builtInHealth: true,
+      channelName: "eve",
+      routeKey: "GET /eve/v1/health",
+    });
+    expect(healthSource).toContain("traceChannelRequest");
+    expect(healthSource).toContain('channelName: "eve", channelKind: "channel:eve"');
+    expect(healthSource).toContain("workflowEntryReference");
+    expect(healthSource).not.toContain("channel-dispatch");
+    expect(healthSource).not.toContain("ensureWorkflowWorldInstalled");
+
+    const customNameHealthSource = renderChannelHandler({
+      builtInHealth: true,
+      channelName: "ops-api",
+      routeKey: "GET /eve/v1/health",
+    });
+    expect(customNameHealthSource).toContain(
+      'channelName: "ops-api", channelKind: "channel:ops-api"',
+    );
+
+    const channelSource = renderChannelHandler({
+      routeKey: "POST /eve/v1/slack",
+    });
+    expect(channelSource).toContain("ensureWorkflowWorldInstalled");
+    expect(channelSource).toContain("channel-dispatch");
+  });
 });

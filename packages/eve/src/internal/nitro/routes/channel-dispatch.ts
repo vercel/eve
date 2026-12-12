@@ -10,11 +10,10 @@ import type { RouteContext } from "#definitions/authoring/channel.js";
 import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { RouteHandlerArgs, WebSocketRouteHooks } from "#channel/routes.js";
+import type { InvokeToolFn } from "#channel/invoke-tool.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
-import {
-  createAgentDescriptionRouteArgs,
-  createResolvedAgentDescriptionRouteArgs,
-} from "#channel/agent-description.js";
+import type { AgentDescriptionRouteArgs } from "#channel/agent-description.js";
+import type { SkillFileSource } from "#channel/skill-files.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
 import { createLogger, logError } from "#context/logging.js";
 import { readTrustedDevelopmentClientAddress } from "#internal/http/dev-client-address.js";
@@ -25,7 +24,6 @@ import {
 } from "#internal/nitro/routes/runtime-artifacts.js";
 import { traceChannelRequest } from "#internal/nitro/routes/channel-request-instrumentation.js";
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
-import { createRouteInvokeTool } from "#internal/nitro/routes/route-invoke-tool.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { withVercelOidcProjectResolver } from "#channel/auth/vercel-oidc-project.js";
 import { withLocalDevRequestScope } from "#runtime/local-dev-capability.js";
@@ -245,29 +243,60 @@ async function buildRouteArgs(input: {
   const hasPureMemorySkills =
     inProcessSource?.kind === "memory" &&
     inProcessSource.graph.root.agent.workspaceResourceRoot.contentHash === undefined;
-  const agent = hasPureMemorySkills
-    ? createResolvedAgentDescriptionRouteArgs(() => {
-        const current = inProcessGraph!.getAgent();
-        if (current.compiled === undefined) {
-          throw new Error("In-process development agent is missing a compiled runtime bundle.");
-        }
-        return {
-          agent: current.compiled.resolvedAgent,
-          fallbackName: current.name ?? current.id,
-        };
-      })
-    : createAgentDescriptionRouteArgs(() => resolveNitroCompiledArtifactsSource(config));
+  let agentDescriptionPromise:
+    | Promise<{
+        readonly args: AgentDescriptionRouteArgs;
+        readonly skillFiles: SkillFileSource;
+      }>
+    | undefined;
+  const loadAgentDescription = () =>
+    (agentDescriptionPromise ??= import("#channel/agent-description.js").then(
+      ({ createAgentDescriptionRouteArgs, createResolvedAgentDescriptionRouteArgs }) =>
+        hasPureMemorySkills
+          ? createResolvedAgentDescriptionRouteArgs(() => {
+              const current = inProcessGraph!.getAgent();
+              if (current.compiled === undefined) {
+                throw new Error(
+                  "In-process development agent is missing a compiled runtime bundle.",
+                );
+              }
+              return {
+                agent: current.compiled.resolvedAgent,
+                fallbackName: current.name ?? current.id,
+              };
+            })
+          : createAgentDescriptionRouteArgs(() => resolveNitroCompiledArtifactsSource(config)),
+    ));
+  const lazySkillFiles: SkillFileSource = {
+    listDirectories: async (skill) =>
+      await (await loadAgentDescription()).skillFiles.listDirectories(skill),
+    listFiles: async (skill) => await (await loadAgentDescription()).skillFiles.listFiles(skill),
+    readFile: async (skill, path) =>
+      await (await loadAgentDescription()).skillFiles.readFile(skill, path),
+  };
+  let invokeToolFn: InvokeToolFn | undefined;
   return createChannelRouteArgs({
     adapter,
     compiledArtifactsSource: () => resolveNitroCompiledArtifactsSource(config),
     agent: {
-      ...agent.args,
-      invokeTool: createRouteInvokeTool({
-        agentName: bundle.agentName,
-        config,
-        origin: { adapter, agentName: bundle.agentName, channelName },
-        requestUrl: event.req.url,
-      }),
+      describe: async () => await (await loadAgentDescription()).args.describe(),
+      listSkillFiles: async (skill) =>
+        await (await loadAgentDescription()).args.listSkillFiles(skill),
+      readSkill: async (skill, path) =>
+        await (await loadAgentDescription()).args.readSkill(skill, path),
+      invokeTool: async (name, toolInput, options) => {
+        if (invokeToolFn === undefined) {
+          const { createRouteInvokeTool } =
+            await import("#internal/nitro/routes/route-invoke-tool.js");
+          invokeToolFn = createRouteInvokeTool({
+            agentName: bundle.agentName,
+            config,
+            origin: { adapter, agentName: bundle.agentName, channelName },
+            requestUrl: event.req.url,
+          });
+        }
+        return await invokeToolFn(name, toolInput, options);
+      },
     },
     agentInfo: async () => {
       const { handleAgentInfoRequest } = await import("#internal/nitro/routes/info.js");
@@ -279,7 +308,7 @@ async function buildRouteArgs(input: {
     remoteAgentStreamHeaders: bundle.resolveRemoteAgentStreamHeaders,
     requestIp,
     runtime: bundle.runtime,
-    skillFiles: agent.skillFiles,
+    skillFiles: lazySkillFiles,
     subscriptionCatalog: channel.definition?.catalog,
     to,
     turnPolicy: channel.turnPolicy,

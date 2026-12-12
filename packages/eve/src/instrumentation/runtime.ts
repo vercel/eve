@@ -18,10 +18,10 @@ import {
 } from "#instrumentation/runtime-context.js";
 import {
   aiSdkCapture,
-  ensureOtelIntegration,
   getRegisteredTelemetryIntegrations,
-} from "#instrumentation/ai-sdk-telemetry.js";
-import { createAiSdkHookBridge } from "#instrumentation/ai-sdk-hook-bridge.js";
+  hasRegisteredEveOtelIntegration,
+} from "#instrumentation/ai-sdk-telemetry-registry.js";
+import type { createAiSdkHookBridge as CreateAiSdkHookBridge } from "#instrumentation/ai-sdk-hook-bridge.js";
 import {
   attemptScopeOf,
   createInstrumentationHandleEvent,
@@ -30,7 +30,6 @@ import {
 } from "#instrumentation/native-events.js";
 import type { HandleEventFn } from "#harness/types.js";
 import { recordErrorOnSpan } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
-import "#runtime/register-eve-host.js";
 import {
   prepareTurnTraceContext,
   type PrepareTurnTraceContextInput,
@@ -40,7 +39,7 @@ import type {
   OtelHarnessSettings,
   RuntimeContextResolver,
 } from "#instrumentation/tracing/eve/otel-declaration.js";
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
+import type { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
 import { contextStorage, type ContextContainer } from "#context/container.js";
 import {
   createMemoryInstrumentation,
@@ -67,6 +66,15 @@ import { createGatewayTraceContextHeaders } from "#instrumentation/tracing/eve/g
 export { getInstrumentationRuntime, registerInstrumentationRuntime };
 export { initializeSessionInstrumentation };
 const TURN_TRACE_STATE_KEY = "eve.harness.turnTrace";
+
+let cachedCreateAiSdkHookBridge: typeof CreateAiSdkHookBridge | undefined;
+
+async function loadCreateAiSdkHookBridge(): Promise<typeof CreateAiSdkHookBridge> {
+  if (cachedCreateAiSdkHookBridge !== undefined) return cachedCreateAiSdkHookBridge;
+  const mod = await import("#instrumentation/ai-sdk-hook-bridge.js");
+  cachedCreateAiSdkHookBridge = mod.createAiSdkHookBridge;
+  return cachedCreateAiSdkHookBridge;
+}
 
 interface InstrumentedStepSession {
   readonly sessionId: string;
@@ -214,7 +222,6 @@ export function bindInstrumentationRuntime(
   const captureExecutionRuntime = () => {
     const otelSettings = runtime.otelSettings;
     const ownsAgentSpans = runtime.ownsAgentSpans === true;
-    if (otelSettings !== undefined && !ownsAgentSpans) ensureOtelIntegration();
     return {
       ownsAgentSpans,
       otelSettings,
@@ -269,6 +276,15 @@ export function bindInstrumentationRuntime(
         const policyContext = readSessionContext();
         const hooks = bindHooks(policyContext);
         const settings = executionRuntime.otelSettings;
+        if (
+          settings !== undefined &&
+          !executionRuntime.ownsAgentSpans &&
+          !hasRegisteredEveOtelIntegration()
+        ) {
+          const { ensureOtelIntegration } = await import("#instrumentation/ai-sdk-telemetry.js");
+          ensureOtelIntegration();
+        }
+        const createAiSdkHookBridge = await loadCreateAiSdkHookBridge();
         const decision = resolveInstrumentationTraceDecision(
           settings,
           boundSession.agentName,

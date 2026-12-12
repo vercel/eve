@@ -5,6 +5,7 @@ import { dirname, join, relative } from "node:path";
 import type { NitroEventHandler } from "nitro/types";
 
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
+import { isBuiltInHealthHandler } from "#eve-channel/support.js";
 import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
 import type { ChannelRoutePlan } from "#shared/host-metadata.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
@@ -45,6 +46,8 @@ type HostRoute =
       readonly kind: "channel";
       readonly method: ChannelRouteMethod;
       readonly path: string;
+      readonly builtInHealth?: boolean;
+      readonly channelName?: string;
       readonly cors?: NormalizedChannelCorsOptions;
       readonly allow?: readonly string[];
     }
@@ -99,13 +102,27 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
   const rootAgent = graph.root.agent;
   const agentName = rootAgent.config?.name ?? "agent";
   const development = input.mode === "development";
+  const builtInHealthKeys = new Set(
+    (Array.isArray(graph.root.channels) ? graph.root.channels : [])
+      .filter(
+        (channel) =>
+          (channel.method.toUpperCase() === "GET" || channel.method.toUpperCase() === "HEAD") &&
+          isBuiltInHealthHandler(channel.handler),
+      )
+      .map((channel) => `${channel.method.toUpperCase()} ${channel.urlPath}`),
+  );
   const routes: HostRoute[] = [
-    ...channelRoutes.effective.map((route): HostRoute => ({
-      cors: route.cors,
-      kind: "channel",
-      method: route.method,
-      path: route.urlPath,
-    })),
+    ...channelRoutes.effective.map((route): HostRoute => {
+      const routeKey = `${route.method} ${route.urlPath}`;
+      const builtInHealth = builtInHealthKeys.has(routeKey);
+      return {
+        ...(builtInHealth && { builtInHealth: true, channelName: route.name }),
+        cors: route.cors,
+        kind: "channel",
+        method: route.method,
+        path: route.urlPath,
+      };
+    }),
     ...channelRoutes.preflight.map((route): HostRoute => ({
       cors: route.cors,
       kind: "channel-preflight",
@@ -289,6 +306,10 @@ export async function renderHostRoutes(
           name,
           renderChannelHandler({
             allow: route.allow,
+            ...(route.builtInHealth === true && {
+              builtInHealth: true,
+              ...(route.channelName !== undefined && { channelName: route.channelName }),
+            }),
             cors: route.cors,
             routeKey,
             ...(websocketRouteKey !== undefined && { websocketRouteKey }),
@@ -309,6 +330,7 @@ export async function renderHostRoutes(
           `route${route.path}`,
           renderHostHandler({
             context: { connectionName: route.connectionName },
+            ensureWorkflowHost: true,
             handlerExport: "handleConnectionEventRequest",
             modulePath: "src/internal/nitro/routes/connection-events.ts",
           }),
