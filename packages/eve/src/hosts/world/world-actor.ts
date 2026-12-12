@@ -89,6 +89,58 @@ import type { WorldPort, WorldQueueOptions, WorldQueueResult } from "./world-por
 
 const log = createLogger("execution.world-actor");
 
+const traceAdmission = process.env.EVE_BENCH_WORLD_ADMISSION_TRACE === "1";
+let remainingAdmissionTraces = 1024;
+
+interface AdmissionTrace {
+  readonly startedAt: number;
+  readonly speculative: boolean;
+  acquired: boolean | null;
+  acquireEndMs: number | null;
+  enqueueStartMs: number | null;
+  enqueueEndMs: number | null;
+  enqueueAttempts: number;
+  enqueueSucceeded: boolean | null;
+}
+
+function beginAdmissionTrace(speculative: boolean): AdmissionTrace | undefined {
+  if (!traceAdmission || remainingAdmissionTraces === 0) return undefined;
+  remainingAdmissionTraces -= 1;
+  return {
+    startedAt: performance.now(),
+    speculative,
+    acquired: null,
+    acquireEndMs: null,
+    enqueueStartMs: null,
+    enqueueEndMs: null,
+    enqueueAttempts: 0,
+    enqueueSucceeded: null,
+  };
+}
+
+function emitAdmissionTrace(trace: AdmissionTrace | undefined, sent?: WorldQueueResult): void {
+  if (trace === undefined) return;
+  const { startedAt, ...fields } = trace;
+  const { acquireEndMs, enqueueStartMs, enqueueEndMs } = fields;
+  const overlapMs =
+    acquireEndMs === null || enqueueStartMs === null || enqueueEndMs === null
+      ? null
+      : Math.max(0, Math.min(acquireEndMs, enqueueEndMs) - enqueueStartMs);
+  try {
+    console.info(
+      JSON.stringify({
+        event: "eve.world.admission.bench.v1",
+        acquireStartMs: 0,
+        ...fields,
+        overlapMs,
+        held: sent === undefined ? null : sent.experimental_hold?.status === "held",
+      }),
+    );
+  } catch {
+    return;
+  }
+}
+
 const DEFAULT_HANDOVER_RESERVE_MS = 30_000;
 const MAX_CONSECUTIVE_CUTOFFS = 3;
 const MAX_QUEUE_DELAY_SECONDS = 23 * 60 * 60;
@@ -452,6 +504,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     alreadyPosted = false,
     onlyIfDue = false,
     existingHandle?: RunHandle,
+    trace?: AdmissionTrace,
   ): Promise<Claim | undefined> {
     const handle = existingHandle ?? (await io.open(sessionId, input !== undefined));
     if (handle === undefined) return undefined;
@@ -511,7 +564,12 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         };
       });
       if (outcome.result !== "post") {
-        return claimOf(handle, { result: outcome.result, written: outcome.written });
+        const claim = claimOf(handle, { result: outcome.result, written: outcome.written });
+        if (trace !== undefined) {
+          trace.acquireEndMs = performance.now() - trace.startedAt;
+          trace.acquired = claim?.acquired ?? null;
+        }
+        return claim;
       }
       await io.post(
         handle,
@@ -568,12 +626,26 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     handle: RunHandle,
     input: WakeInput,
     options: Parameters<typeof io.enqueue>[2],
+    trace?: AdmissionTrace,
   ): Promise<WorldQueueResult> => {
+    if (trace !== undefined) trace.enqueueStartMs = performance.now() - trace.startedAt;
     for (let attempt = 1; ; attempt += 1) {
+      if (trace !== undefined) trace.enqueueAttempts = attempt;
       try {
-        return await io.enqueue(handle, input, options);
+        const result = await io.enqueue(handle, input, options);
+        if (trace !== undefined) {
+          trace.enqueueEndMs = performance.now() - trace.startedAt;
+          trace.enqueueSucceeded = true;
+        }
+        return result;
       } catch (error) {
-        if (attempt >= QUEUE_SEND_ATTEMPTS) throw error;
+        if (attempt >= QUEUE_SEND_ATTEMPTS) {
+          if (trace !== undefined) {
+            trace.enqueueEndMs = performance.now() - trace.startedAt;
+            trace.enqueueSucceeded = false;
+          }
+          throw error;
+        }
       }
     }
   };
@@ -1573,13 +1645,15 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         let claim: Claim;
         let sent: WorldQueueResult | undefined;
         let enqueueError: unknown;
+        const trace = beginAdmissionTrace(canSpeculateEnqueue);
         if (canSpeculateEnqueue) {
           const [claimResult, enqueueResult] = await Promise.allSettled([
-            acquireOrEnqueue(sessionId, addressed, undefined, posted, false, handle),
-            enqueueStrict(handle, ...driveWake(sessionId, attemptKey)),
+            acquireOrEnqueue(sessionId, addressed, undefined, posted, false, handle, trace),
+            enqueueStrict(handle, ...driveWake(sessionId, attemptKey), trace),
           ]);
           sent = enqueueResult.status === "fulfilled" ? enqueueResult.value : undefined;
           if (claimResult.status === "rejected") {
+            emitAdmissionTrace(trace, sent);
             await releaseUnusedHold(sent, sessionId);
             leave();
             throw claimResult.reason;
@@ -1594,18 +1668,21 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             posted,
             false,
             handle,
+            trace,
           ).catch((error: unknown) => {
+            emitAdmissionTrace(trace);
             leave();
             throw error;
           }))!;
           if (claim.acquired) {
             try {
-              sent = await enqueueStrict(handle, ...driveWake(sessionId, attemptKey));
+              sent = await enqueueStrict(handle, ...driveWake(sessionId, attemptKey), trace);
             } catch (error) {
               enqueueError = error;
             }
           }
         }
+        emitAdmissionTrace(trace, sent);
         if (claim.acquired && enqueueError !== undefined) {
           const rolledBackInputs =
             claim.appended === true || posted
