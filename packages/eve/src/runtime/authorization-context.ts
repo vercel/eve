@@ -90,6 +90,7 @@ function buildInlineScopedAuthorization(input: {
     authorization,
     boundResponder: input.boundResponder,
     connection: input.options?.connection ?? { url: "" },
+    providerIdentity: input.provider,
     scope:
       input.options?.authKey === undefined
         ? deriveInlineScope({
