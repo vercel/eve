@@ -74,6 +74,7 @@ export async function findWorkflowDirectiveFunctions(
 
 export async function transformWorkflowDirectives(input: {
   authored?: boolean;
+  framework?: boolean;
   authorizeSteps?: boolean;
   filename: string;
   mode: WorkflowDirectiveMode;
@@ -102,6 +103,10 @@ export async function transformWorkflowDirectives(input: {
 
   const defaultIdBase = input.moduleSpecifier ?? `./${stripJavaScriptExtension(input.filename)}`;
   const stableIdBase = input.stableModuleSpecifier ?? defaultIdBase;
+  const stepIdBase =
+    input.framework && input.moduleSpecifier === undefined
+      ? defaultIdBase.replace(/^\.\/dist\/src\//, "./src/")
+      : defaultIdBase;
   const manifest: WorkflowManifest = {};
   const replacements: { end: number; start: number; text: string }[] = [];
   const suffixes: string[] = [];
@@ -113,11 +118,11 @@ export async function transformWorkflowDirectives(input: {
 
   for (const fn of functions) {
     if (fn.directive === "use step") {
-      const stepId = createStepId(defaultIdBase, fn.name);
+      const stepId = createStepId(stepIdBase, fn.name);
       manifest.steps ??= {};
       const stepsForFile = (manifest.steps[input.filename] ??= {});
       stepsForFile[fn.name] = { stepId };
-      const authorizationStepId = authorizationTwinId(defaultIdBase, fn.name, authorizeSteps);
+      const authorizationStepId = authorizationTwinId(stepIdBase, fn.name, authorizeSteps);
       if (authorizationStepId !== undefined)
         stepsForFile[`${fn.name}${AUTHORIZATION_STEP_SUFFIX}`] = { stepId: authorizationStepId };
 
@@ -126,7 +131,7 @@ export async function transformWorkflowDirectives(input: {
         replacements.push({
           end: fn.rangeEnd,
           start: fn.rangeStart,
-          text: `${exportPrefix}var ${fn.name} = ${createStepProxy(defaultIdBase, fn.name, authorizeSteps)};`,
+          text: `${exportPrefix}var ${fn.name} = ${createStepProxy(stepIdBase, fn.name, authorizeSteps)};`,
         });
       } else if (input.mode === "metadata") {
         continue;
@@ -195,7 +200,7 @@ export async function transformWorkflowDirectives(input: {
       input.source,
       ast,
       functions,
-      defaultIdBase,
+      stepIdBase,
       authorizeSteps,
     );
     return { code: `${prefix}\n${proxies}`, workflowManifest: manifest };

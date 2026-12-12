@@ -1,4 +1,4 @@
-import { posix, relative, win32 } from "node:path";
+import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -22,6 +22,7 @@ import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugi
 import { workflowHandlerPath } from "#internal/nitro/host/host-routes.js";
 import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
 import type { NitroBuildPlugin } from "nitro/types";
+import { workflowTransformFilename } from "#internal/workflow-build/workflow-file-identity.js";
 import { applyWorkflowTransform } from "#internal/workflow-build/workflow-builders.js";
 
 export interface HostPluginsInput {
@@ -147,63 +148,6 @@ export function createModulePathMatcher(
   };
 }
 
-function createRelativeTransformFilename(workingDir: string, path: string): string {
-  const packageRelativePath = createPackageRelativeTransformFilename(path);
-  if (packageRelativePath !== undefined) {
-    return packageRelativePath;
-  }
-
-  const normalizedWorkingDir = normalizePath(workingDir).replace(/\/$/, "");
-  const normalizedPath = normalizePath(path);
-  const lowerWorkingDir = normalizedWorkingDir.toLowerCase();
-  const lowerPath = normalizedPath.toLowerCase();
-
-  if (lowerPath.startsWith(`${lowerWorkingDir}/`)) {
-    return normalizedPath.slice(normalizedWorkingDir.length + 1);
-  }
-
-  if (lowerPath === lowerWorkingDir) {
-    return ".";
-  }
-
-  let relativePath = relative(normalizedWorkingDir, normalizedPath).replaceAll("\\", "/");
-
-  if (relativePath.startsWith("../")) {
-    relativePath = relativePath
-      .split("/")
-      .filter((part) => part !== "..")
-      .join("/");
-  }
-
-  if (relativePath.includes(":") || relativePath.startsWith("/")) {
-    const filename = normalizedPath.split("/").pop();
-    return filename === undefined || filename.length === 0 ? "unknown.ts" : filename;
-  }
-
-  return relativePath;
-}
-
-function createPackageRelativeTransformFilename(path: string): string | undefined {
-  const normalizedPackageRoot = normalizePath(resolvePackageRoot()).replace(/\/$/, "");
-  const normalizedPath = normalizePath(path);
-  const lowerPackageRoot = normalizedPackageRoot.toLowerCase();
-  const lowerPath = normalizedPath.toLowerCase();
-  const packageSourcePrefix = `${normalizedPackageRoot}/src/`;
-  const lowerPackageSourcePrefix = `${lowerPackageRoot}/src/`;
-  const packageDistSourcePrefix = `${normalizedPackageRoot}/dist/src/`;
-  const lowerPackageDistSourcePrefix = `${lowerPackageRoot}/dist/src/`;
-
-  if (lowerPath.startsWith(lowerPackageSourcePrefix)) {
-    return `src/${normalizedPath.slice(packageSourcePrefix.length)}`;
-  }
-
-  if (lowerPath.startsWith(lowerPackageDistSourcePrefix)) {
-    return `src/${normalizedPath.slice(packageDistSourcePrefix.length)}`;
-  }
-
-  return undefined;
-}
-
 function createSideEffectModulesPlugin(
   rootDir: string,
   paths: readonly string[],
@@ -264,7 +208,7 @@ function createStepTransformPlugin(
         if (resolvedId === null) return null;
         const extensionMount = resolveExtensionMountForId(id, extensionMounts);
         const result = await applyWorkflowTransform(
-          createRelativeTransformFilename(rootDir, resolvedId),
+          workflowTransformFilename(rootDir, resolvedId, resolvePackageRoot()),
           code,
           "step",
           resolvedId,
