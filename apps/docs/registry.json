@@ -2269,6 +2269,41 @@
       ]
     },
     {
+      "name": "connection/search1api",
+      "type": "registry:item",
+      "title": "Search1API",
+      "description": "Search the live web and news, crawl pages, map sites, and track trending topics.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "search1api",
+              "search1api",
+              "search1api",
+              "--connection-method",
+              "mcp"
+            ]
+          },
+          "requires": ">=0.55.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/search1api.ts",
+          "type": "registry:file",
+          "target": "agent/connections/search1api.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/sentry",
       "type": "registry:item",
       "title": "Sentry",
