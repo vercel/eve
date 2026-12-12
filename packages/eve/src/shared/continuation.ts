@@ -14,7 +14,11 @@ export interface PendingContinuationPayload {
 
 export interface PendingContinuationDelivery {
   readonly auth?: SessionAuthContext | null;
-  readonly deliveryMetadata?: readonly { readonly deliveryId?: string }[];
+  readonly deliveryMetadata?: readonly {
+    readonly channelKind?: string;
+    readonly deliveryId?: string;
+    readonly hook?: string;
+  }[];
   readonly idempotencyKey?: string;
   readonly payloads: readonly PendingContinuationPayload[];
   readonly principalPolicy?: "match" | "retain";

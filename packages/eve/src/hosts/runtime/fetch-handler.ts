@@ -288,7 +288,7 @@ export function createFetchHandler(
     request: Request,
     sessionId?: string,
   ): Promise<
-    | { readonly auth?: SessionAuthContext; readonly ok: true }
+    | { readonly auth?: SessionAuthContext; readonly caller?: AuthorizedCaller; readonly ok: true }
     | { readonly ok: false; readonly response: Response }
   > => {
     const pre = await authenticateCaller(request);
@@ -297,7 +297,7 @@ export function createFetchHandler(
       const denied = await authorizeSessionAccess(request, pre.caller, sessionId);
       if (denied !== undefined) return { ok: false, response: denied };
     }
-    return { auth: pre.auth, ok: true };
+    return { auth: pre.auth, caller: pre.caller, ok: true };
   };
 
   const checkAccess = async (
@@ -534,14 +534,43 @@ export function createFetchHandler(
       },
     );
 
+  const canReadSessionHistory = async (
+    request: Request,
+    url: URL,
+    caller: AuthorizedCaller | undefined,
+    targetSessionId: string,
+  ): Promise<boolean> => {
+    if (options.public === true || caller === undefined || options.canAccessSession === "any") {
+      return true;
+    }
+    const streamUrl = new URL(url);
+    const prefixIndex = url.pathname.indexOf(EVE_ROUTE_PREFIX);
+    const prefix =
+      options.basePath !== undefined && options.basePath.length > 0
+        ? options.basePath.replace(/\/+$/, "")
+        : prefixIndex > 0
+          ? url.pathname.slice(0, prefixIndex)
+          : "";
+    streamUrl.pathname = `${prefix}${EVE_ROUTE_PREFIX}/session/${encodeURIComponent(targetSessionId)}/stream`;
+    const readRequest = new Request(streamUrl, {
+      headers: request.headers,
+      method: "GET",
+    });
+    return (await authorizeSessionAccess(readRequest, caller, targetSessionId)) === undefined;
+  };
+
   const postTurnResponse = async (
     request: Request,
     url: URL,
+    caller: AuthorizedCaller | undefined,
     responseSessionId: string,
     blobs: readonly StoredBlobRecord[],
     dispatch: () => Promise<{ readonly deliveryId: string; readonly sessionId: string }>,
   ): Promise<Response> => {
-    const wantsStream = acceptsNdjsonStream(request) && blobs.length === 0;
+    const wantsStream =
+      acceptsNdjsonStream(request) &&
+      blobs.length === 0 &&
+      (await canReadSessionHistory(request, url, caller, responseSessionId));
     const postStartIndex = wantsStream ? parsePostStartIndex(request, url) : 0;
     if (postStartIndex === undefined) {
       return jsonError(400, "Invalid startIndex parameter.");
@@ -696,14 +725,20 @@ export function createFetchHandler(
         typeof parsed.body.deliveryId === "string" && parsed.body.deliveryId.length > 0
           ? parsed.body.deliveryId
           : undefined;
-      return await postTurnResponse(request, url, requestedId, normalized.blobs, () =>
-        runtime.session(requestedId).send(normalized.message, {
-          ...(preAuth.auth !== undefined && { auth: preAuth.auth }),
-          deliveryId,
-          outputSchema: parsed.body.outputSchema as JsonObject | undefined,
-          turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
-          waitUntil: ctx?.waitUntil,
-        }),
+      return await postTurnResponse(
+        request,
+        url,
+        preAuth.caller,
+        requestedId,
+        normalized.blobs,
+        () =>
+          runtime.session(requestedId).send(normalized.message, {
+            ...(preAuth.auth !== undefined && { auth: preAuth.auth }),
+            deliveryId,
+            outputSchema: parsed.body.outputSchema as JsonObject | undefined,
+            turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
+            waitUntil: ctx?.waitUntil,
+          }),
       );
     }
 
@@ -772,7 +807,7 @@ export function createFetchHandler(
           : undefined;
       const answers = parseAnswers(parsed.body.answers);
       if (answers !== undefined) {
-        return await postTurnResponse(request, url, sessionId, [], () =>
+        return await postTurnResponse(request, url, authResult.caller, sessionId, [], () =>
           runtime.session(sessionId).respond(answers, {
             ...(authResult.auth !== undefined && { auth: authResult.auth }),
             deliveryId,
@@ -791,14 +826,20 @@ export function createFetchHandler(
         sessionId,
       });
       if (!normalized.ok) return jsonError(normalized.status, normalized.error);
-      return await postTurnResponse(request, url, sessionId, normalized.blobs, () =>
-        runtime.session(sessionId).send(normalized.message, {
-          ...(authResult.auth !== undefined && { auth: authResult.auth }),
-          deliveryId,
-          outputSchema: parsed.body.outputSchema as JsonObject | undefined,
-          turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
-          waitUntil: ctx?.waitUntil,
-        }),
+      return await postTurnResponse(
+        request,
+        url,
+        authResult.caller,
+        sessionId,
+        normalized.blobs,
+        () =>
+          runtime.session(sessionId).send(normalized.message, {
+            ...(authResult.auth !== undefined && { auth: authResult.auth }),
+            deliveryId,
+            outputSchema: parsed.body.outputSchema as JsonObject | undefined,
+            turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
+            waitUntil: ctx?.waitUntil,
+          }),
       );
     }
 

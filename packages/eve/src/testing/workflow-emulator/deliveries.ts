@@ -1,4 +1,7 @@
-import type { DeliveryScheduler } from "#hosts/local/actor.js";
+export interface DeliveryScheduler {
+  arrive(land: () => Promise<void> | undefined): void;
+  heard(): Promise<void>;
+}
 
 const nextMacrotask = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 

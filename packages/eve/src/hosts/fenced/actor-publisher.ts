@@ -20,13 +20,16 @@ export function createActorPublisher({
   now,
   onEvent,
   log,
+  openOnModelStart,
   progress,
 }: {
   readonly sessionId: string;
   readonly now: () => number;
   readonly onEvent: FencedActorConfig["onEvent"];
   readonly log: Logger;
+  readonly openOnModelStart?: boolean;
   readonly progress?: {
+    readonly bufferAll?: boolean;
     readonly kind: "ephemeral" | "stored";
     emit(event: Progress): Promise<void> | void;
   };
@@ -47,13 +50,16 @@ export function createActorPublisher({
     if (entry.progress) await progress?.emit(entry.publication);
     return observe(entry);
   };
+  const canOpen = () => hasFacts || (progress?.bufferAll === true && buffered.length > 0);
   const openSoon = () => {
-    if (opening !== undefined || !hasFacts) return;
+    if (opening !== undefined || !canOpen()) return;
     const open = runningStepCheckpoint();
     if (open === undefined) return;
     opening = setTimeout(() => {
       opening = undefined;
-      if (!buffered.at(-1)?.progress) return;
+      if (!canOpen() || (!progress?.bufferAll && !openOnModelStart && !buffered.at(-1)?.progress)) {
+        return;
+      }
       open().catch((error) => log.warn("an opening checkpoint failed", { error, sessionId }));
     }, 0);
   };
@@ -67,10 +73,13 @@ export function createActorPublisher({
       if (!("type" in publication)) {
         hasFacts = true;
         buffered.push({ publication, messages, at: now(), progress: false });
+        if (openOnModelStart && publication.some((fact) => fact.type === "model.started")) {
+          openSoon();
+        }
         return;
       }
       const entry = { publication, messages, progress: true } as const;
-      if (progress && (buffered.length > 0 || pending > 0)) {
+      if (progress && (progress.bufferAll || buffered.length > 0 || pending > 0)) {
         buffered.push(entry);
         openSoon();
       } else {
@@ -99,7 +108,7 @@ export function createActorPublisher({
             );
           }
         }
-        while (pending === 1 && !hasFacts && buffered.length > 0) {
+        while (!progress?.bufferAll && pending === 1 && !hasFacts && buffered.length > 0) {
           const late = buffered;
           buffered = [];
           for (const entry of late) await preview(entry);

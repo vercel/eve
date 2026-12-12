@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { PGlite } from "@electric-sql/pglite";
+import { describe, expect, it } from "vitest";
 
 import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
@@ -48,4 +49,28 @@ describeSessionStorageContract({
     };
   },
   name: "Postgres (PGlite)",
+});
+
+describe("SQLite file permissions", () => {
+  it.skipIf(process.platform === "win32")(
+    "restricts file-backed SQLite database permissions to owner-only (0600)",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "eve-sqlite-perms-"));
+      const dbPath = join(dir, "dev.db");
+      const storage = createSqliteStorage(dbPath);
+      try {
+        expect(statSync(dbPath).mode & 0o777).toBe(0o600);
+        for (const suffix of ["-wal", "-shm"]) {
+          try {
+            expect(statSync(`${dbPath}${suffix}`).mode & 0o777).toBe(0o600);
+          } catch {
+            continue;
+          }
+        }
+      } finally {
+        storage.close?.();
+        rmSync(dir, { force: true, recursive: true });
+      }
+    },
+  );
 });

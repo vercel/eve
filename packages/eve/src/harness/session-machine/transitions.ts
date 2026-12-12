@@ -33,7 +33,10 @@ import {
   responseSubmitted,
   signInInteractionId,
 } from "#harness/interaction-facts.js";
-import type { ImportedMessage } from "#protocol/session-events/families/delivery.js";
+import type {
+  DeliverySource,
+  ImportedMessage,
+} from "#protocol/session-events/families/delivery.js";
 import type { ControlDelivery } from "#harness/types.js";
 import {
   inWorkPhase,
@@ -107,6 +110,7 @@ export interface ConsumedDelivery {
   readonly deliveryId: string;
   readonly parts: readonly UserPart[];
   readonly history?: readonly ImportedMessage[];
+  readonly source?: DeliverySource;
 }
 
 function followedTurn(projection: SessionProjection): string | null {
@@ -684,7 +688,13 @@ export function cancel(view: SessionView, input: { readonly cause?: Cause } = {}
           stoppedRequestIds.has(row.interactionId) ||
           row.request.kind === "budget"),
     )
-    .map((row) => withdrawInteraction(row.interactionId, "Cancelled.", "interrupted"));
+    .map((row) =>
+      withdrawInteraction(
+        row.interactionId,
+        "Cancelled.",
+        view.relayedRequestIds.has(row.interactionId) ? "withdrawn" : "interrupted",
+      ),
+    );
   events.push(
     ...turnSettled(
       projection,

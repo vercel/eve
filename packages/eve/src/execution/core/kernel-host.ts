@@ -189,7 +189,11 @@ async function driveKernel(
   const idle = (): StepResult => ({ outcome: { kind: "idle" }, session: store.session() });
 
   const runtimeWork = await settleRuntimeWork(runtime, store, input);
-  if (runtimeWork === undefined) return idle();
+  if (runtimeWork === undefined) {
+    const queued = compactInput(input);
+    if (queued !== undefined) await store.apply(queueInput(store.view(), queued));
+    return idle();
+  }
   await store.apply(openDeferredApprovals(store.view()));
   const intake = await admitHumanInput(runtime, store, runtimeWork.input, {
     takeQueued: !runtimeWork.waited,

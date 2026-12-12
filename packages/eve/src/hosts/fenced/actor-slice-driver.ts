@@ -75,6 +75,7 @@ export function createActorSliceDriver(
           },
           priority,
           resolveModel: config.resolveModel,
+          runtimeIdentity: config.runtimeIdentity,
           serializedContext: joinSessionContext(drive.record),
           session,
           steeringSignal: local.steering.signal,

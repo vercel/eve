@@ -3,16 +3,16 @@ import { describe, expect, it } from "vitest";
 
 import type { SessionCommand } from "#channel/types.js";
 import { createSessionInbox, type SessionInboxPayload } from "#execution/session-inbox/inbox.js";
-import { batchedDeliveries } from "#testing/workflow-emulator/deliveries.js";
-import { createActorMailbox } from "./actor.js";
+import { createHookMailbox } from "#hosts/local/hook-mailbox.js";
+import { batchedDeliveries } from "./deliveries.js";
 
 const cross = async <T>(value: T): Promise<T> => structuredClone(value);
 
 const send = (text: string): SessionCommand => ({ kind: "send", payload: { message: text } });
 
-describe("the actor mailbox", () => {
+describe("the emulator mailbox", () => {
   it("delivers to the session that holds an address, in order", async () => {
-    const registry = createActorMailbox({ cross });
+    const registry = createHookMailbox({ cross });
     const inbox = createSessionInbox(registry.transportFor<SessionInboxPayload>("session-alice"));
     await expect(registry.deliver("alice", send("before"))).resolves.toBeUndefined();
 
@@ -31,7 +31,7 @@ describe("the actor mailbox", () => {
   });
 
   it("refuses an address another session holds", async () => {
-    const registry = createActorMailbox({ cross });
+    const registry = createHookMailbox({ cross });
     const alice = createSessionInbox(registry.transportFor<SessionInboxPayload>("session-alice"));
     const bob = createSessionInbox(registry.transportFor<SessionInboxPayload>("session-bob"));
     await alice.claimSessionHook("shared");
@@ -43,7 +43,7 @@ describe("the actor mailbox", () => {
   });
 
   it("hands each delivery over at once by default", async () => {
-    const registry = createActorMailbox({ cross });
+    const registry = createHookMailbox({ cross });
     const inbox = createSessionInbox(registry.transportFor<SessionInboxPayload>("session-alice"));
     await inbox.claimSessionHook("alice");
     const next = inbox.next();
@@ -53,7 +53,7 @@ describe("the actor mailbox", () => {
   });
 
   it("holds batched deliveries until the next macrotask, then hands them over in order", async () => {
-    const registry = createActorMailbox({ cross, deliveries: batchedDeliveries() });
+    const registry = createHookMailbox({ cross, deliveries: batchedDeliveries() });
     const inbox = createSessionInbox(registry.transportFor<SessionInboxPayload>("session-alice"));
     await inbox.claimSessionHooks(["alice", "alice-commands"]);
     const compact: SessionCommand = { deliveryId: "compact-1", kind: "compact" };
@@ -70,7 +70,7 @@ describe("the actor mailbox", () => {
   });
 
   it("ends every reader when the registry closes", async () => {
-    const registry = createActorMailbox({ cross });
+    const registry = createHookMailbox({ cross });
     const inbox = createSessionInbox(registry.transportFor<SessionInboxPayload>("session-alice"));
     await inbox.claimSessionHook("alice");
     const next = inbox.next();

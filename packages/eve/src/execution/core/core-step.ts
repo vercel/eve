@@ -86,6 +86,7 @@ import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { copyView } from "#protocol/session-projection/fold.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import type {
+  ControlDelivery,
   HarnessSession,
   HarnessStepInput,
   HarnessToolMap,
@@ -93,6 +94,7 @@ import type {
   SessionPublication,
   StepOutcome,
 } from "#harness/types.js";
+import { hasDelegatedSessionContext } from "#execution/core/delegated-session-context.js";
 import { createLogger } from "#context/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
@@ -105,7 +107,16 @@ const EMPTY_HOST_PORTS: HostPorts = {};
 
 export type CoreStop = "cancel" | { readonly code: string; readonly message: string };
 
-export type CoreControl = "clear" | "compact" | { readonly kind: "end"; readonly reason?: string };
+export type CoreControl =
+  | "clear"
+  | "compact"
+  | { readonly kind: "clear"; readonly delivery?: ControlDelivery }
+  | { readonly kind: "compact"; readonly delivery?: ControlDelivery }
+  | { readonly kind: "end"; readonly reason?: string; readonly delivery?: ControlDelivery };
+
+export function isCompactControl(control: CoreControl | undefined): boolean {
+  return control === "compact" || (typeof control === "object" && control.kind === "compact");
+}
 
 export interface CoreSnapshot {
   readonly activeUploadPolicy?: UploadPolicy;
@@ -138,6 +149,7 @@ export interface CoreStepInput {
   readonly now?: () => number;
   readonly maxSteps?: number;
   readonly priority?: "foreground" | "background";
+  readonly runtimeIdentity?: KernelConfig["runtimeIdentity"];
 }
 
 export interface CoreStepResult extends CoreSnapshot {
@@ -178,7 +190,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
   const hostPorts = input.hostPorts ?? EMPTY_HOST_PORTS;
   const stepLifecycle = hostPorts.stepLifecycle;
   const execute = async (): Promise<CoreStepResult> => {
-    const ctx = await hydrateCoreContext(input.serializedContext);
+    const ctx = await hydrateCoreContext(input.serializedContext, input.agent);
     ctx.set(SessionIdKey, input.session.sessionId);
     ctx.set(SessionAgentKey, input.agent);
     if (input.agent.id !== undefined) {
@@ -187,6 +199,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
     if (input.capabilities !== undefined) {
       ctx.set(CapabilitiesKey, input.capabilities);
     }
+    const effectiveCapabilities =
+      input.capabilities ?? (ctx.has(CapabilitiesKey) ? ctx.get(CapabilitiesKey) : undefined);
 
     const hookCancellation = new AbortController();
     const effectiveAbortSignal =
@@ -255,7 +269,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
 
     const kernelConfig: KernelConfig = {
       abortSignal: effectiveAbortSignal,
-      capabilities: input.capabilities,
+      capabilities: effectiveCapabilities,
       checkpoint: runCheckpoint,
       continuations: input.continuations,
       ctx,
@@ -265,9 +279,13 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       hostPorts,
       now: input.now,
       resolveModel: input.resolveModel,
+      ...(input.runtimeIdentity !== undefined && { runtimeIdentity: input.runtimeIdentity }),
       sessionUsageLimit: input.agent.settings.limits?.sessionUsage,
       steeringSignal: input.steeringSignal,
       tools: input.tools,
+      typedAnswers:
+        input.serializedContext === undefined ||
+        !hasDelegatedSessionContext(input.serializedContext),
     };
 
     let session = input.session;
@@ -341,7 +359,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         (effectiveInput?.context !== undefined && effectiveInput.context.length > 0);
       const base = {
         deliveryAuth: effectiveInput?.auth,
-        deliverySteeredBy: undefined,
+        deliverySteeredBy: effectiveInput?.steeredBy,
         hasDelivery:
           effectiveInput !== undefined &&
           (hasMsg || hasMatchingAnswers || (effectiveInput.deliveries?.length ?? 0) > 0),
@@ -436,10 +454,13 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         currentHistory = session.history;
       }
 
-      const activeKernelConfig: KernelConfig =
-        lifecycleScope?.signInCompletions === undefined
-          ? kernelConfig
-          : { ...kernelConfig, signInCompletions: lifecycleScope.signInCompletions };
+      const activeKernelConfig: KernelConfig = lifecycleScope
+        ? {
+            ...kernelConfig,
+            instrumentation: lifecycleScope.instrumentation,
+            signInCompletions: lifecycleScope.signInCompletions,
+          }
+        : kernelConfig;
       const activeStep = createKernel(activeKernelConfig);
 
       const runBody = async (): Promise<void> => {
@@ -462,7 +483,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           ).session;
         };
         const recovery =
-          input.stop === undefined && (input.control === undefined || input.control === "compact")
+          input.stop === undefined &&
+          (input.control === undefined || isCompactControl(input.control))
             ? await settleInterruptedCalls(ctx, session, publish, input.continuations)
             : { exhausted: false, session };
         session = recovery.session;
@@ -470,6 +492,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           from: HarnessSession,
           cause: { readonly hook: string } | { readonly policy: string } | undefined,
           stepsRun: number,
+          delivery?: ControlDelivery,
         ) => {
           const current = await cancelContinuations(from);
           const projection = currentProjection(ctx);
@@ -482,9 +505,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                   unchangedBy(
                     endSession(
                       projection,
-                      cause !== undefined
-                        ? { cause, outcome: "completed" }
-                        : { control: controlDeliveryFor(view), outcome: "completed" },
+                      delivery !== undefined
+                        ? { control: delivery, outcome: "completed" }
+                        : cause !== undefined
+                          ? { cause, outcome: "completed" }
+                          : { control: controlDeliveryFor(view), outcome: "completed" },
                     ),
                     { batches: [], remembered: view.turn.remembered },
                   ),
@@ -505,21 +530,22 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             };
             return;
           }
-          if (typeof input.control === "object") {
-            const { reason } = input.control;
-            await endNow(
-              session,
-              reason !== undefined && reason.length > 0 ? { policy: reason } : undefined,
-              0,
-            );
+          const ctrl = typeof input.control === "string" ? { kind: input.control } : input.control;
+          const controlDelivery = "delivery" in ctrl ? ctrl.delivery : undefined;
+          if (ctrl.kind === "end") {
+            const reason = "reason" in ctrl ? ctrl.reason : undefined;
+            await endNow(session, reason ? { policy: reason } : undefined, 0, controlDelivery);
             return;
           }
-          let current = input.control === "clear" ? await cancelContinuations(session) : session;
+          let current = ctrl.kind === "clear" ? await cancelContinuations(session) : session;
           if (!turnPosition(currentProjection(ctx)).sessionStarted) {
             current = await applyTransition(
               current,
               unchangedBy(
-                admitDeliveries([], { start: {} }),
+                admitDeliveries([], {
+                  start:
+                    input.runtimeIdentity !== undefined ? { runtime: input.runtimeIdentity } : {},
+                }),
                 sessionView(currentProjection(ctx), current.state).turn,
               ),
               publish,
@@ -527,8 +553,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           }
           const controlled = await createKernel({
             ...activeKernelConfig,
+            controlDelivery,
             control:
-              input.control === "clear"
+              ctrl.kind === "clear"
                 ? clearSession
                 : async (runtime, store) => {
                     const compacted = await compactHistory(runtime, store);
@@ -582,11 +609,19 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                   admitDeliveries(
                     fresh.map((d) => ({
                       deliveryId: d.deliveryId,
+                      ...(d.source !== undefined && { source: d.source }),
                       ...(ignoredDroppedAnswerDelivery && {
                         ignored: { reason: "unknown-or-unauthorized-response" },
                       }),
                     })),
-                    turnPosition(projection).sessionStarted ? {} : { start: {} },
+                    turnPosition(projection).sessionStarted
+                      ? {}
+                      : {
+                          start:
+                            input.runtimeIdentity !== undefined
+                              ? { runtime: input.runtimeIdentity }
+                              : {},
+                        },
                   ),
                   sessionView(projection, session.state).turn,
                 ),
@@ -742,8 +777,11 @@ function serializeCoreContext(ctx: ContextContainer): Record<string, unknown> {
 
 async function hydrateCoreContext(
   serializedContext: Record<string, unknown> | undefined,
+  agent?: SessionAgent,
 ): Promise<ContextContainer> {
-  if (serializedContext === undefined) return new ContextContainer();
+  const initial = new ContextContainer();
+  if (agent !== undefined) initial.set(SessionAgentKey, agent);
+  if (serializedContext === undefined) return initial;
   const rest = { ...serializedContext };
   delete rest[SESSION_AGENT_CONTEXT_KEY_NAME];
   delete rest[BUNDLE_CONTEXT_KEY_NAME];
@@ -754,5 +792,5 @@ async function hydrateCoreContext(
   ) {
     rest[STATE_LAYOUT_CONTEXT_KEY] = 1;
   }
-  return await deserializeContext(rest);
+  return await deserializeContext(rest, initial);
 }

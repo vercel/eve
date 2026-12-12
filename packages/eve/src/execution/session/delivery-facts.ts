@@ -9,6 +9,8 @@ import type { DeliverySource } from "#protocol/session-events/families/delivery.
 import type { DeliveryRow } from "#protocol/session-projection/tables.js";
 import { toImportedHistoryMessages } from "#internal/session-history.js";
 
+export { toImportedHistoryMessages };
+
 export interface DeliveryAdmission {
   readonly deliveries: readonly AdmittedDelivery[];
   readonly inputs: readonly HarnessStepInput[];

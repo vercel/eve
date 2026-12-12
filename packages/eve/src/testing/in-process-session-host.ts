@@ -1,10 +1,12 @@
 import type { Runtime } from "#channel/types.js";
 import { sessionLineStore } from "#execution/hosts.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { batchedDeliveries } from "#testing/workflow-emulator/deliveries.js";
-import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
+import {
+  createTestInProcessRuntime,
+  workflowStepHost,
+} from "#testing/workflow-emulator/runtime.js";
 import {
   createFaultedStepAttempts,
   type StepFaults,
@@ -58,7 +60,7 @@ export async function startInProcessTestSession(
         if (tracked) {
           inFlightTurnSteps -= 1;
           if (inFlightTurnSteps === 0) {
-            for (const wake of [...turnIdleWaiters]) {
+            for (const wake of turnIdleWaiters) {
               turnIdleWaiters.delete(wake);
               wake();
             }
@@ -67,7 +69,7 @@ export async function startInProcessTestSession(
       }
     },
   };
-  const runtime = createLocalRuntime(
+  const runtime = createTestInProcessRuntime(
     { compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource() },
     {
       callbackBaseUrl: options.callbackBaseUrl ?? TEST_CALLBACK_BASE_URL,

@@ -1,11 +1,17 @@
 import type { ToolStubHost } from "#execution/tool-stub-host.js";
+import type { StubScope } from "#tool-stubs/types.js";
 import {
   getInProcessToolStubSession,
   openInProcessToolStubSession,
 } from "#tool-stubs/in-process-state.js";
 import { StubPlayback } from "#tool-stubs/playback.js";
 
-export function createInProcessToolStubs(): ToolStubHost {
+export interface InProcessToolStubs extends ToolStubHost {
+  open(scope: StubScope, sessionId: string): boolean;
+  close(token: string): void;
+}
+
+export function createInProcessToolStubs(): InProcessToolStubs {
   const playbacks = new Map<
     string,
     { readonly playback: StubPlayback; readonly sessionId: string }
@@ -16,6 +22,15 @@ export function createInProcessToolStubs(): ToolStubHost {
     return entry;
   };
   return {
+    open(scope, sessionId) {
+      if (playbacks.has(scope.token)) return false;
+      openInProcessToolStubSession(sessionId);
+      playbacks.set(scope.token, { playback: new StubPlayback(scope.rules), sessionId });
+      return true;
+    },
+    close(token) {
+      playbacks.delete(token);
+    },
     async serve(scope, sessionId, run) {
       openInProcessToolStubSession(sessionId);
       playbacks.set(scope.token, { playback: new StubPlayback(scope.rules), sessionId });

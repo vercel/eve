@@ -5,8 +5,11 @@ import { z } from "#compiled/zod/index.js";
 import { createChannelAddress } from "#channel/channel-address.js";
 import { createSession } from "#channel/session.js";
 import { createAgent } from "#embed/create-agent.js";
-import type { DeliveryScheduler } from "#hosts/local/actor.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import type { DeliveryScheduler } from "#testing/workflow-emulator/deliveries.js";
+import {
+  createTestInProcessRuntime,
+  workflowStepHost,
+} from "#testing/workflow-emulator/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
@@ -17,7 +20,6 @@ import { openRequests } from "#protocol/session-projection/reader.js";
 import type { Delivery } from "#shared/delivery.js";
 import { captureConsoleOutput } from "#testing/log-records.js";
 import { createScriptedModel, type ScriptedTurn } from "#testing/scripted-model.js";
-import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -223,7 +225,7 @@ interface SeedSummary {
 }
 
 async function inspectStream(
-  runtime: ReturnType<typeof createLocalRuntime>,
+  runtime: ReturnType<typeof createTestInProcessRuntime>,
   sessionId: string,
 ): Promise<{
   readonly openIds: readonly string[];
@@ -310,7 +312,7 @@ async function runSeed(seed: number): Promise<SeedSummary> {
 
   const agent = await getSharedAgent();
 
-  const runtime = createLocalRuntime(
+  const runtime = createTestInProcessRuntime(
     { agent },
     {
       disposeGraceMs: 500,

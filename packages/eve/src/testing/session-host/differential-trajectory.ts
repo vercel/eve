@@ -31,7 +31,7 @@ import {
   toolCallStreamResult,
   type ScriptedUsage,
 } from "#testing/scripted-model.js";
-import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
+import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -455,10 +455,10 @@ export async function runOnLocalHost(
   });
 
   const storage = memory();
-  const runtime = createLocalRuntime(
-    { agent },
-    options.stepHost === "workflow" ? { stepHost: workflowStepHost(), storage } : { storage },
-  );
+  const runtime =
+    options.stepHost === "workflow"
+      ? createTestInProcessRuntime({ agent }, { storage })
+      : createLocalRuntime({ agent }, { storage });
   const session = await createSession(agent, { runtime });
   let endedExplicitly = false;
   try {

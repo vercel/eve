@@ -58,6 +58,7 @@ export function isSteeringDelivery(
 export function activeStepAdmission(
   entry: Pick<AdmissionDelivery, "auth" | "principalPolicy" | "turnPolicy"> & {
     readonly answers?: readonly { readonly interactionId: string }[];
+    readonly authorizationCallbacks?: readonly unknown[];
     readonly clientContext?: readonly unknown[];
     readonly context?: readonly unknown[];
     readonly history?: readonly unknown[];
@@ -74,7 +75,7 @@ export function activeStepAdmission(
     isSteeringDelivery(
       { auth, principalPolicy, turnPolicy, payloads: [] },
       { callerCallId: undefined, principal: principalOf(turnAuth) },
-      { paused: open.length > 0 },
+      { heldOnPerson: open.length > 0, paused: open.length > 0 },
     )
   )
     return "steer";
@@ -86,7 +87,7 @@ export function activeStepAdmission(
     clientContext?.length
   )
     return "queue";
-  if (entry.runtimeActionResults?.length) return "answer";
+  if (entry.runtimeActionResults?.length || entry.authorizationCallbacks?.length) return "answer";
   if (!answers?.length) return "queue";
   return entry.outputSchema === undefined ||
     answers.some((answer) => open.some((request) => request.interactionId === answer.interactionId))

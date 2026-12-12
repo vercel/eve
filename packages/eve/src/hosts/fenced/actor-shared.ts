@@ -1,5 +1,10 @@
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
-import type { CoreControl, CoreSnapshot, CoreStop } from "#execution/core/core-step.js";
+import {
+  isCompactControl,
+  type CoreControl,
+  type CoreSnapshot,
+  type CoreStop,
+} from "#execution/core/core-step.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput, SettledTurn, StepOutcome } from "#harness/types.js";
@@ -124,16 +129,25 @@ function continuationToStepInput(
   }
   const contexts = continuation.payloads.flatMap((payload) => payload.context ?? []);
   if (message === undefined && contexts.length === 0) return undefined;
+  const meta = continuation.deliveryMetadata?.[0];
   const deliveryId =
-    continuation.idempotencyKey ??
-    continuation.deliveryMetadata?.[0]?.deliveryId ??
-    `continue_${crypto.randomUUID()}`;
+    continuation.idempotencyKey ?? meta?.deliveryId ?? `continue_${crypto.randomUUID()}`;
+  const source =
+    meta && (meta.channelKind || meta.hook)
+      ? { channel: meta.channelKind ?? "http", ...(meta.hook && { hook: meta.hook }) }
+      : undefined;
   const auth: SessionAuthContext | null =
     continuation.auth !== undefined ? continuation.auth : (recordAuth?.current ?? null);
   return {
     auth,
     ...(contexts.length > 0 && { context: contexts }),
-    deliveries: [{ deliveryId, parts: textPartsOf(message) }],
+    deliveries: [
+      {
+        deliveryId,
+        parts: textPartsOf(message),
+        ...(source !== undefined && { source }),
+      },
+    ],
     deliveryId,
     ...(message !== undefined && { message }),
     ...(continuation.principalPolicy !== undefined && {
@@ -322,7 +336,7 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
   const counted = record.turnSteps;
   const steps = counted !== undefined && counted.turnId === turnId ? counted.steps : 0;
   if (
-    (control !== undefined && control !== "compact") ||
+    (control !== undefined && !isCompactControl(control)) ||
     (typeof local.cancelling === "string" && local.cancelling !== turnId)
   ) {
     local.cancelling = false;
@@ -710,7 +724,7 @@ export function createActorControls<
           });
         if (local.driving > 0) {
           const pending = enqueue();
-          if (control !== "compact") {
+          if (!isCompactControl(control)) {
             local.cancelling = true;
             local.slice?.abort();
           }

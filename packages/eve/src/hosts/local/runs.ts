@@ -18,7 +18,8 @@ import {
 import type { WorkflowToolRunInput } from "#execution/tools/workflow/types.js";
 import { createLogger, logError } from "#context/logging.js";
 import { createUlid } from "#shared/ulid.js";
-import type { ActorMailbox, ActorTimers } from "./actor.js";
+import type { HookMailbox } from "./hook-mailbox.js";
+import type { LocalTimers } from "./timers.js";
 import { lookupCodeWorkflow } from "./code-workflows.js";
 import { runWithInProcessWorkflowHost } from "./workflow-shim.js";
 
@@ -32,9 +33,9 @@ export type WorkflowFunction = (...args: never[]) => unknown;
 
 export function createInProcessRuns(host: {
   readonly callbackBaseUrl?: string;
-  readonly mailbox: ActorMailbox;
+  readonly mailbox: Pick<HookMailbox, "deliver" | "openHook" | "reserve">;
   cross<T>(value: T): Promise<T>;
-  readonly timers: ActorTimers;
+  readonly timers: Pick<LocalTimers, "now" | "until">;
   readonly toolStubs: ToolStubHost;
   runtimeFor(config: SessionRuntimeConfig): Runtime;
   readonly dispatchSession: Runtime["dispatchSession"];

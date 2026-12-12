@@ -1,10 +1,18 @@
 // @linux-only: in-process session handle behavior is OS-independent
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
+import { createChannelAddress } from "#channel/channel-address.js";
+import { createSession as attachChannelSession } from "#channel/session.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createSession } from "#hosts/local/dev-session.js";
+import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
+import { createSession } from "#hosts/local/dev-session.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
@@ -142,6 +150,83 @@ describe("in-process SessionHandle", () => {
       expect(read).toContain("session.ended");
     } finally {
       await later.dispose();
+    }
+  });
+
+  it("resumes and continues an active SQLite-backed session across runtime restarts", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "eve-local-sqlite-resume-"));
+    const dbPath = join(dir, "dev.db");
+    const makeAgent = () =>
+      createAgent({
+        model: markMockModel(
+          new MockLanguageModelV4({
+            doStream: async (options: LanguageModelV4CallOptions) => {
+              const prompt = JSON.stringify(options.prompt);
+              if (prompt.includes("What was the code word?")) {
+                return textStreamResult(
+                  prompt.includes("nebula") ? "The code word is nebula." : "I forgot.",
+                );
+              }
+              return textStreamResult("Noted: nebula.");
+            },
+            modelId: "sqlite-resume-scripted",
+            provider: "eve-test",
+          }),
+        ),
+        modelContextWindowTokens: 200_000,
+        name: "sqlite-resume-agent",
+        sandbox: JustBashSandbox.environment(),
+      });
+
+    let sessionId = "";
+    try {
+      const storage1 = createSqliteStorage(dbPath);
+      const agent1 = await makeAgent();
+      const runtime1 = createLocalRuntime({ agent: agent1 }, { storage: storage1 });
+      try {
+        const address1 = createChannelAddress({
+          adapter: { kind: "http" },
+          channelName: "http",
+          continuationToken: "sqlite-resume-cont",
+          runtime: runtime1,
+        });
+        const first = await address1.send("Remember code word: nebula", { auth: null });
+        sessionId = first.sessionId;
+        expect((await first.result()).reply).toBe("Noted: nebula.");
+      } finally {
+        await runtime1.dispose();
+        await storage1.close?.();
+      }
+
+      const storage2 = createSqliteStorage(dbPath);
+      const agent2 = await makeAgent();
+      const runtime2 = createLocalRuntime({ agent: agent2 }, { storage: storage2 });
+      try {
+        const replayed: string[] = [];
+        for await (const event of await runtime2.getEventStream(sessionId, { follow: false })) {
+          replayed.push(event.type);
+        }
+        expect(replayed).toContain("session.started");
+        expect(replayed).toContain("turn.settled");
+
+        const address2 = createChannelAddress({
+          adapter: { kind: "http" },
+          channelName: "http",
+          continuationToken: "sqlite-resume-cont",
+          runtime: runtime2,
+        });
+        const followUpDelivery = await address2.send("What was the code word?", { auth: null });
+        expect(followUpDelivery.sessionId).toBe(sessionId);
+        const followUp = await followUpDelivery.result();
+        expect(followUp.reply).toBe("The code word is nebula.");
+        const resumed = attachChannelSession(sessionId, runtime2);
+        await (await resumed.end({ auth: null })).result();
+      } finally {
+        await runtime2.dispose();
+        await storage2.close?.();
+      }
+    } finally {
+      await rm(dir, { force: true, recursive: true });
     }
   });
 });

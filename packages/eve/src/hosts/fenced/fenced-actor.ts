@@ -6,6 +6,7 @@ import type { HostPorts } from "#context/core-host.js";
 import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
 import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
 import type {
+  ControlDelivery,
   HarnessStepInput,
   HarnessToolMap,
   KernelConfig,
@@ -116,6 +117,9 @@ export interface FencedActorConfig {
     messages?: readonly ModelMessage[],
     context?: { readonly beforeView: SessionView },
   ) => Promise<void> | void;
+  readonly openOnModelStart?: boolean;
+  readonly runtimeIdentity?: KernelConfig["runtimeIdentity"];
+  readonly storeProgress?: boolean;
 }
 
 export interface ActorDeliverResult {
@@ -155,12 +159,12 @@ export interface FencedActorRuntime {
     sessionId: string,
     options?: { readonly turnId?: string | null; readonly onMatch?: () => void },
   ): Promise<ActorDeliverResult | undefined>;
-  clear(sessionId: string): Promise<ActorDeliverResult>;
+  clear(sessionId: string, delivery?: ControlDelivery): Promise<ActorDeliverResult>;
   compact(
     sessionId: string,
-    options?: { readonly abortSignal?: AbortSignal },
+    options?: { readonly abortSignal?: AbortSignal; readonly delivery?: ControlDelivery },
   ): Promise<ActorDeliverResult>;
-  end(sessionId: string, reason?: string): Promise<ActorDeliverResult>;
+  end(sessionId: string, reason?: string, delivery?: ControlDelivery): Promise<ActorDeliverResult>;
   scanDueAlarms(at?: number): Promise<readonly string[]>;
   getRecord(sessionId: string): Promise<SessionRecord | undefined>;
 }
@@ -517,15 +521,18 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     };
     let written: string[] | undefined;
     let committing: Promise<void> = Promise.resolve();
+    const store = config.storeProgress === true;
     const publisher = createActorPublisher({
       sessionId,
       now,
       onEvent: config.onEvent,
       log,
+      openOnModelStart: config.openOnModelStart,
       progress:
         config.lines !== undefined || config.channelHost?.dispatchProgress !== undefined
           ? {
-              kind: "ephemeral",
+              bufferAll: store,
+              kind: store ? "stored" : "ephemeral",
               emit: (event) => {
                 config.lines?.emitProgress(sessionId, [event]);
                 return dispatchChannelProgress(config.channelHost, log, {
@@ -595,10 +602,17 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             const first = nextLineSeq ?? baseLineSeq;
             const at = new Date(ts).toISOString();
             const staged: { readonly seq: number; readonly encoded: string }[] = [];
+            const stage = (line: Parameters<typeof encodeLineBytes>[0]) => {
+              const seq = first + staged.length;
+              staged.push({ encoded: bytesToBase64(encodeLineBytes(line)), seq });
+              return seq;
+            };
             for (const item of flushed) {
               if (item.progress) {
-                const after = first + staged.length;
-                stagedProgress.push({ after, events: [item.publication] });
+                const after = store
+                  ? stage({ progress: item.publication }) + 1
+                  : first + staged.length;
+                if (!store) stagedProgress.push({ after, events: [item.publication] });
                 if (hasChannelWork) {
                   channelItems.push({
                     event: item.publication,
@@ -609,12 +623,8 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
                 continue;
               }
               for (const line of linesOf(item.publication, at)) {
-                const seq = first + staged.length;
+                const seq = stage(line);
                 if (hasChannelWork) channelItems.push({ kind: "line", line, seq });
-                staged.push({
-                  encoded: bytesToBase64(encodeLineBytes(line)),
-                  seq,
-                });
               }
             }
             nextLineSeq = first + staged.length;
@@ -837,8 +847,14 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
 
   return {
     cancel: controls.cancel,
-    clear: (sessionId) => controls.runControl(sessionId, "clear"),
-    compact: (sessionId, options) => controls.runControl(sessionId, "compact", options),
+    clear: (id, delivery) =>
+      controls.runControl(id, delivery ? { delivery, kind: "clear" } : "clear"),
+    compact: (id, opts) =>
+      controls.runControl(
+        id,
+        opts?.delivery ? { delivery: opts.delivery, kind: "compact" } : "compact",
+        opts,
+      ),
 
     deliver: (sessionId, input, options) =>
       claimed(sessionId, async (local) => {
@@ -896,7 +912,8 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         return await outcome.catch(attachDeliveryIdOnError(deliveryId));
       }),
 
-    end: (sessionId, reason) => controls.runControl(sessionId, { kind: "end", reason }),
+    end: (sessionId, reason, delivery) =>
+      controls.runControl(sessionId, { kind: "end", reason, delivery }),
     getRecord: readRecord,
 
     scanDueAlarms: (at = now()) =>

@@ -1,9 +1,13 @@
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { createCoreAgent } from "#embed/core-agent.js";
+import type { SessionPublication } from "#harness/types.js";
 import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
+import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
+import { always, steered } from "#tools/approval/policies.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { projectActorCheckpoint } from "#hosts/fenced/actor-shared.js";
 import { createFencedActorRuntime, type FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
@@ -2177,6 +2181,331 @@ describe("FencedActor + chunked SessionRecord", () => {
       release.resolve();
       await first.catch(() => undefined);
       vi.useRealTimers();
+    }
+  });
+
+  it("preserves inherited steeredBy across between-turn child follow-ups so steered() still gates tools", async () => {
+    const alice = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "user",
+    };
+    const bob = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "bob",
+      principalType: "user",
+    };
+    let toolRuns = 0;
+    const core = createCoreAgent({
+      model: createScriptedModel([
+        "First child turn done.",
+        { toolCall: { id: "c-steer-1", input: {}, name: "guarded" } },
+        "Approved after follow-up.",
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      name: "steered-child",
+      tools: {
+        guarded: defineTool({
+          approval: steered(),
+          description: "Requires approval when steered.",
+          execute: async () => {
+            toolRuns += 1;
+            return "ran";
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+    const actor = createFencedActorRuntime({
+      agent: core.agent,
+      resolveModel: core.resolveModel,
+      storage: createMemoryStorage(),
+      tools: core.tools,
+    });
+    const first = await actor.deliver("sess-child-steered", {
+      auth: alice,
+      message: "Initial child task",
+    });
+    expect(first.settledTurn?.output).toBe("First child turn done.");
+
+    const second = await actor.deliver("sess-child-steered", {
+      auth: alice,
+      message: "Follow-up induced by Bob",
+      steeredBy: [bob],
+    });
+    expect(second.status).toBe("parked");
+    expect(second.openInteractionIds).toHaveLength(1);
+    expect(toolRuns).toBe(0);
+
+    const approved = await actor.deliver("sess-child-steered", {
+      answers: [
+        {
+          deliveryId: "d-steer-approve",
+          interactionId: second.openInteractionIds[0]!,
+          optionId: "approve",
+          responseId: "r-steer-approve",
+        },
+      ],
+      auth: alice,
+      deliveries: [{ deliveryId: "d-steer-approve", parts: [] }],
+    });
+    expect(approved.settledTurn?.output).toBe("Approved after follow-up.");
+    expect(toolRuns).toBe(1);
+  });
+
+  it("disables typed-answer approval conversion for delegated sessions while allowing explicit answers", async () => {
+    const alice = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "user",
+    };
+    let toolRuns = 0;
+    const core = createCoreAgent({
+      model: createScriptedModel([
+        { toolCall: { id: "c-del-1", input: {}, name: "sensitive" } },
+        "Parent text did not approve.",
+        "Explicit answer approved.",
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      name: "delegated-child",
+      tools: {
+        sensitive: defineTool({
+          approval: always(),
+          description: "Always requires human approval.",
+          execute: async () => {
+            toolRuns += 1;
+            return "executed";
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+    const storage = createMemoryStorage();
+    await storage.cas(
+      "session:sess-delegated-hitl",
+      null,
+      JSON.stringify({
+        ...createInitialSessionRecord("sess-delegated-hitl", 1_000),
+        context: { "eve.channel": { kind: "subagent" } },
+      }),
+    );
+    const actor = createFencedActorRuntime({
+      agent: core.agent,
+      resolveModel: core.resolveModel,
+      storage,
+      tools: core.tools,
+    });
+
+    const parked = await actor.deliver("sess-delegated-hitl", {
+      auth: alice,
+      message: "Run sensitive tool",
+    });
+    expect(parked.status).toBe("parked");
+    expect(parked.openInteractionIds).toHaveLength(1);
+    expect(toolRuns).toBe(0);
+
+    const parentFollowUp = await actor.deliver("sess-delegated-hitl", {
+      auth: alice,
+      message: "yes",
+    });
+    expect(toolRuns).toBe(0);
+    expect(parentFollowUp.settledTurn?.output).toBe("Parent text did not approve.");
+
+    const parkedAgain = await actor.deliver("sess-delegated-hitl", {
+      auth: alice,
+      message: "Try again",
+    });
+    expect(toolRuns).toBe(0);
+    if (parkedAgain.openInteractionIds.length > 0) {
+      const explicitApproval = await actor.deliver("sess-delegated-hitl", {
+        answers: [
+          {
+            deliveryId: "d-del-approve",
+            interactionId: parkedAgain.openInteractionIds[0]!,
+            optionId: "approve",
+            responseId: "r-del-approve",
+          },
+        ],
+        auth: alice,
+      });
+      expect(toolRuns).toBe(1);
+      expect(explicitApproval.openInteractionIds).toHaveLength(0);
+    }
+  });
+
+  it("omits runtime identity when not provided instead of persisting an empty eveVersion", async () => {
+    const observed: SessionPublication[] = [];
+    const core = createCoreAgent({
+      model: createScriptedModel(["Hello.", "Hello again."]).model,
+      modelContextWindowTokens: 128_000,
+      name: "no-empty-version",
+    });
+    const actorWithoutIdentity = createFencedActorRuntime({
+      agent: core.agent,
+      onEvent: (_sid, pub) => {
+        observed.push(pub);
+      },
+      resolveModel: core.resolveModel,
+      storage: createMemoryStorage(),
+      tools: core.tools,
+    });
+    await actorWithoutIdentity.deliver("sess-no-id", { message: "hi" });
+    const startedWithout = observed
+      .flatMap((pub) => (Array.isArray(pub) ? pub : []))
+      .find((fact) => fact.type === "session.started");
+    expect(startedWithout).toBeDefined();
+    expect(
+      startedWithout?.type === "session.started" ? startedWithout.data.runtime : undefined,
+    ).toBeUndefined();
+
+    const observedWith: SessionPublication[] = [];
+    const actorWithIdentity = createFencedActorRuntime({
+      agent: core.agent,
+      onEvent: (_sid, pub) => {
+        observedWith.push(pub);
+      },
+      resolveModel: core.resolveModel,
+      runtimeIdentity: { agentId: core.agent.id, agentName: core.agent.name, eveVersion: "1.2.3" },
+      storage: createMemoryStorage(),
+      tools: core.tools,
+    });
+    await actorWithIdentity.deliver("sess-with-id", { message: "hi" });
+    const startedWith = observedWith
+      .flatMap((pub) => (Array.isArray(pub) ? pub : []))
+      .find((fact) => fact.type === "session.started");
+    expect(
+      startedWith?.type === "session.started" ? startedWith.data.runtime?.eveVersion : undefined,
+    ).toBe("1.2.3");
+  });
+
+  it("waits to compact instead of cancelling when compact is called with a delivery object", async () => {
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const release = Promise.withResolvers<void>();
+    let calls = 0;
+    const core = createCoreAgent({
+      model: createScriptedModel(async ({ abortSignal }) => {
+        calls += 1;
+        if (calls === 1) {
+          entered.resolve(abortSignal);
+          await release.promise;
+          return "Finished turn cleanly.";
+        }
+        return "Compacted summary.";
+      }).model,
+      modelContextWindowTokens: 128_000,
+      name: "compact-object-control",
+    });
+    const actor = createFencedActorRuntime({
+      agent: core.agent,
+      resolveModel: core.resolveModel,
+      storage: createMemoryStorage(),
+      tools: core.tools,
+    });
+    const running = actor.deliver("sess-compact-obj", { message: "Long turn" });
+    const signal = await entered.promise;
+    const compacting = actor.compact("sess-compact-obj", {
+      delivery: { deliveryId: "del-compact-1" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(signal?.aborted).toBe(false);
+    release.resolve();
+    const [turnRes, compactRes] = await Promise.all([running, compacting]);
+    expect(turnRes.cancelled).toBeUndefined();
+    expect(turnRes.settledTurn?.output).toBe("Finished turn cleanly.");
+    expect(compactRes.status).toBe("idle");
+  });
+
+  it("flushes stored progress deltas arriving after the opening checkpoint before model completion", async () => {
+    const firstChunkDelivered = Promise.withResolvers<void>();
+    const releaseSecondChunk = Promise.withResolvers<void>();
+    const drainedLines: StoredLine[] = [];
+    const lines = {
+      async drain(record: SessionRecord) {
+        for (const entry of record.pendingLines ?? []) {
+          const line = JSON.parse(
+            Buffer.from(entry.encoded, "base64").toString("utf8"),
+          ) as StoredLine;
+          drainedLines.push(line);
+          if (
+            "progress" in line &&
+            typeof line.progress === "object" &&
+            line.progress !== null &&
+            Reflect.get(line.progress, "type") === "content.delta"
+          ) {
+            firstChunkDelivered.resolve();
+          }
+        }
+      },
+      emitProgress() {},
+    };
+    const core = createCoreAgent({
+      model: new MockLanguageModelV4({
+        doStream: async () => ({
+          stream: new ReadableStream({
+            async start(controller) {
+              controller.enqueue({ id: "t-1", type: "text-start" });
+              await new Promise((resolve) => setTimeout(resolve, 20));
+              controller.enqueue({ delta: "chunk-1", id: "t-1", type: "text-delta" });
+              await releaseSecondChunk.promise;
+              controller.enqueue({ delta: "chunk-2", id: "t-1", type: "text-delta" });
+              controller.enqueue({ id: "t-1", type: "text-end" });
+              controller.enqueue({
+                finishReason: { raw: undefined, unified: "stop" },
+                type: "finish",
+                usage: {
+                  inputTokens: {
+                    cacheRead: undefined,
+                    cacheWrite: undefined,
+                    noCache: 1,
+                    total: 1,
+                  },
+                  outputTokens: {
+                    reasoning: undefined,
+                    text: 2,
+                    total: 2,
+                  },
+                },
+              });
+              controller.close();
+            },
+          }),
+        }),
+      }),
+      modelContextWindowTokens: 128_000,
+      name: "stored-progress-stream",
+    });
+    const actor = createFencedActorRuntime({
+      agent: core.agent,
+      lines,
+      openOnModelStart: true,
+      resolveModel: core.resolveModel,
+      storage: createMemoryStorage(),
+      storeProgress: true,
+      tools: core.tools,
+    });
+    const running = actor.deliver("sess-stored-progress", { message: "stream me" });
+    try {
+      await Promise.race([
+        firstChunkDelivered.promise,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("Delta was buffered until completion")), 1_000),
+        ),
+      ]);
+      expect(
+        drainedLines.some(
+          (line) =>
+            "progress" in line &&
+            typeof line.progress === "object" &&
+            line.progress !== null &&
+            Reflect.get(line.progress, "type") === "content.delta",
+        ),
+      ).toBe(true);
+    } finally {
+      releaseSecondChunk.resolve();
+      await running;
     }
   });
 });

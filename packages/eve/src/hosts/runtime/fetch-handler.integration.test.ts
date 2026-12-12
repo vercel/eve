@@ -551,4 +551,78 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
       await Promise.all([runtime.close(), coldQueueRuntime.close(), wakerRuntime.close()]);
     }
   });
+
+  it("denies inline POST NDJSON streaming when canAccessSession rejects GET history reads", async () => {
+    const runtime = createRuntime({
+      agent: defineAgent({
+        instructions: "Echo.",
+        model: createScriptedModel(["First secret reply.", "Second reply."]).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: memory(),
+    });
+    const handle = createFetchHandler(runtime, {
+      authorize: (req) => {
+        const token = req.headers.get("authorization");
+        if (token === "Bearer send-only") return { id: "send-only" };
+        if (token === "Bearer full") return { id: "full" };
+        return null;
+      },
+      canAccessSession: (_sessionId, caller, req) => {
+        if (req.method === "GET" && new URL(req.url).pathname.endsWith("/stream")) {
+          return caller.id === "full";
+        }
+        return true;
+      },
+    });
+    try {
+      const seed = await handle(
+        new Request("https://eve.local/eve/v1/session/s-hist", {
+          body: JSON.stringify({ message: "seed" }),
+          headers: {
+            accept: "application/x-ndjson",
+            authorization: "Bearer full",
+            "content-type": "application/json",
+          },
+          method: "POST",
+        }),
+      );
+      expect(seed.status).toBe(200);
+      expect(seed.headers.get("content-type")).toContain("application/x-ndjson");
+      const seedText = await seed.text();
+      expect(seedText).toContain("First secret reply.");
+
+      const deniedGet = await handle(
+        new Request("https://eve.local/eve/v1/session/s-hist/stream", {
+          headers: { authorization: "Bearer send-only" },
+          method: "GET",
+        }),
+      );
+      expect(deniedGet.status).toBe(403);
+
+      const sendOnlyPost = await handle(
+        new Request("https://eve.local/eve/v1/session/s-hist", {
+          body: JSON.stringify({ message: "follow-up" }),
+          headers: {
+            accept: "application/x-ndjson",
+            authorization: "Bearer send-only",
+            "content-type": "application/json",
+          },
+          method: "POST",
+        }),
+      );
+      expect(sendOnlyPost.status).toBe(202);
+      expect(sendOnlyPost.headers.get("content-type")).toContain("application/json");
+      const receipt = (await sendOnlyPost.json()) as {
+        readonly deliveryId: string;
+        readonly ok: boolean;
+        readonly sessionId: string;
+      };
+      expect(receipt.ok).toBe(true);
+      expect(receipt.sessionId).toBe("s-hist");
+      expect(JSON.stringify(receipt)).not.toContain("First secret reply.");
+    } finally {
+      await runtime.close();
+    }
+  });
 });

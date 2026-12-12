@@ -8,6 +8,7 @@ import { H3, getRouterParams, toNodeHandler, type H3Event } from "nitro/h3";
 
 import type { WebSocketRouteHooks } from "#channel/routes.js";
 import type { Runtime } from "#channel/types.js";
+import type { SessionStorage } from "#hosts/fenced/storage.js";
 import type { LocalRuntime } from "#hosts/local/runtime.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import { DEVELOPMENT_MODEL_CREDENTIAL_ROUTE } from "#models/auth/development-broker-protocol.js";
@@ -40,6 +41,7 @@ export interface InProcessHttpServerOptions {
   readonly runtime?: Runtime;
   readonly server?: Server;
   readonly serverId?: string;
+  readonly storage?: SessionStorage;
 }
 
 export interface InProcessHttpServerHandle {
@@ -196,7 +198,10 @@ export async function startInProcessHttpServer(
         import("#hosts/local/runtime.js"),
         import("#hosts/local/subscriptions.js"),
       ]);
-      ownedRuntime = createLocalRuntime({ agent: liveAgent }, { callbackBaseUrl: url });
+      ownedRuntime = createLocalRuntime(
+        { agent: liveAgent },
+        { callbackBaseUrl: url, storage: options.storage },
+      );
       runtime = ownedRuntime;
       unregisterRuntime = registerInProcessRuntime(ownedRuntime);
       const subs = createInProcessSubscriptionOwners();
