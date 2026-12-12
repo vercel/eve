@@ -48,6 +48,7 @@ import { withPublished } from "#testing/session-machine.js";
 import {
   defineHarness,
   HARNESS_STAGE,
+  harnessInternals,
   normalizeInstructionsInput,
   type HarnessRequestContext,
   type InstructionBlock,
@@ -58,8 +59,8 @@ describe("defineHarness and stack composition", () => {
   it("flattens nested harnesses and rejects unknown stages or misplaced extends: false", () => {
     const inner = defineHarness({ instructions: "Inner." });
     const outer = defineHarness([{ instructions: "Outer." }, inner]);
-    expect(outer.layers).toHaveLength(2);
-    expect(outer.activeStages).toBe(HARNESS_STAGE.instructions);
+    expect(harnessInternals(outer).layers).toHaveLength(2);
+    expect(harnessInternals(outer).activeStages).toBe(HARNESS_STAGE.instructions);
 
     expect(() => defineHarness({ bogus: true } as never)).toThrow('no "bogus" stage');
     expect(() =>
@@ -81,8 +82,8 @@ describe("defineHarness and stack composition", () => {
       },
       tools: async (_ctx, below) => await below(),
     });
-    expect(valid.layers).toHaveLength(1);
-    expect(valid.activeStages).toBe(
+    expect(harnessInternals(valid).layers).toHaveLength(1);
+    expect(harnessInternals(valid).activeStages).toBe(
       HARNESS_STAGE.call |
         HARNESS_STAGE.instructions |
         HARNESS_STAGE.provideTools |
@@ -124,6 +125,7 @@ describe("defineHarness and stack composition", () => {
     const makeCtx = vi.fn((): HarnessRequestContext => ({
       attempt: 1,
       channel: { kind: "unknown", metadata: {} },
+      getSandbox: () => Promise.reject(new Error("unused")),
       history: [],
       input: "",
       instructions: [{ text: "base" }],
@@ -181,7 +183,7 @@ describe("defineHarness and stack composition", () => {
     });
     const companyPolicy = defineHarness({ instructions: "Company." });
     const validNested = defineHarness({ use: [companyPolicy, standalone] });
-    expect(validNested.layers).toHaveLength(1);
+    expect(harnessInternals(validNested).layers).toHaveLength(1);
 
     const wrapper = defineHarness({ use: [concise, standalone] });
     expect(() => defineHarness({ use: [standalone, companyPolicy] })).toThrow(
@@ -657,6 +659,7 @@ describe("runRequestStage", () => {
   const makeRequestCtx = (): HarnessRequestContext => ({
     attempt: 1,
     channel: { kind: "unknown", metadata: {} },
+    getSandbox: () => Promise.reject(new Error("unused")),
     history: [],
     input: "",
     instructions: [{ text: "Base." }],

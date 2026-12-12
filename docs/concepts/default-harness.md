@@ -8,7 +8,7 @@ related:
   - /docs/memory
 ---
 
-The default harness is eve's built-in agent loop. It manages model calls, compaction, and tool execution. See [Built-in tools](./built-in-tools) for its model-facing defaults and opt-ins, and [Execution model and durability](./execution-model-and-durability) for how turns checkpoint and resume.
+The default harness is eve's built-in agent loop. It manages model calls, compaction, and tool execution. See [Built-in tools](./built-in-tools) for its model-facing defaults and opt-ins, [Execution model and durability](./execution-model-and-durability) for how turns checkpoint and resume, and [Experimental harness](../experimental/harness) to compose custom policy layers with `defineHarness`.
 
 ## Compaction
 

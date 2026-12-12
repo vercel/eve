@@ -41,6 +41,7 @@ export type {
   AgentToolExposure,
   EveLanguageModel,
 } from "#shared/agent-definition.js";
+export type { Harness } from "#shared/harness-definition.js";
 export type { TokenUsage } from "#shared/token-usage.js";
 export type {
   ApprovalContext,

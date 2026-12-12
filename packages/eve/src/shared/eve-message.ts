@@ -1,22 +1,26 @@
 import type { HistoryMessageKind } from "#shared/history-message.js";
 
+/** Media payload source for an {@link EveFilePart}. */
 export type EveFileSource =
   | { readonly kind: "base64"; readonly data: string }
   | { readonly kind: "url"; readonly url: string }
   | { readonly kind: "blob"; readonly ref: string }
   | { readonly kind: "provider"; readonly references: Readonly<Record<string, string>> };
 
+/** Plain text content part in an {@link EveMessage}. */
 export interface EveTextPart {
   readonly type: "text";
   readonly text: string;
 }
 
+/** Model reasoning content part in an {@link EveMessage}. */
 export interface EveReasoningPart {
   readonly type: "reasoning";
   readonly text: string;
   readonly signature?: string;
 }
 
+/** File or image attachment part in an {@link EveMessage}. */
 export interface EveFilePart {
   readonly type: "file";
   readonly mediaType: string;
@@ -24,6 +28,7 @@ export interface EveFilePart {
   readonly source: EveFileSource;
 }
 
+/** Tool invocation part emitted by an assistant message. */
 export interface EveToolCallPart {
   readonly type: "tool-call";
   readonly callId: string;
@@ -32,6 +37,7 @@ export interface EveToolCallPart {
   readonly providerExecuted?: boolean;
 }
 
+/** Tool execution result part in a tool or assistant message. */
 export interface EveToolResultPart {
   readonly type: "tool-result";
   readonly callId: string;
@@ -41,6 +47,7 @@ export interface EveToolResultPart {
   readonly outputKind?: "text" | "json" | "content" | "execution-denied";
 }
 
+/** Provider-owned opaque content part preserved verbatim across history round-trips. */
 export interface EveProviderOpaquePart {
   readonly type: "provider-opaque";
   readonly provider: string;
@@ -48,6 +55,7 @@ export interface EveProviderOpaquePart {
   readonly payload: unknown;
 }
 
+/** Union of structured content parts supported inside an {@link EveMessage}. */
 export type EvePart =
   | EveTextPart
   | EveReasoningPart
@@ -56,10 +64,13 @@ export type EvePart =
   | EveToolResultPart
   | EveProviderOpaquePart;
 
+/** Text or structured part sequence carried by an {@link EveMessage}. */
 export type EveMessageContent = string | readonly EvePart[];
 
+/** Provenance marker distinguishing framework- or harness-injected messages from conversation turns. */
 export type EveMessageOrigin = "injected";
 
+/** Author- or framework-assigned classification for an {@link EveMessage}. */
 export type EveMessageKind = HistoryMessageKind | (string & {});
 
 interface EveMessageEnvelope {
@@ -69,26 +80,31 @@ interface EveMessageEnvelope {
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
+/** System-role message in eve working history. */
 export interface EveSystemMessage extends EveMessageEnvelope {
   readonly role: "system";
   readonly content: EveMessageContent;
 }
 
+/** User-role message in eve working history. */
 export interface EveUserMessage extends EveMessageEnvelope {
   readonly role: "user";
   readonly content: EveMessageContent;
 }
 
+/** Assistant-role message in eve working history. */
 export interface EveAssistantMessage extends EveMessageEnvelope {
   readonly role: "assistant";
   readonly content: EveMessageContent;
 }
 
+/** Tool-role message carrying tool results or provider-opaque parts. */
 export interface EveToolMessage extends EveMessageEnvelope {
   readonly role: "tool";
   readonly content: readonly (EveToolResultPart | EveProviderOpaquePart)[];
 }
 
+/** Canonical eve-owned message stored in working history and passed to harness stages. */
 export type EveMessage = EveSystemMessage | EveUserMessage | EveAssistantMessage | EveToolMessage;
 
 const FRAMEWORK_MESSAGE_KINDS: ReadonlySet<string> = new Set([
@@ -107,10 +123,12 @@ export function isEveMessage(value: unknown): value is EveMessage {
   return role === "system" || role === "user" || role === "assistant" || role === "tool";
 }
 
+/** Returns `true` when `message` was injected rather than authored as conversation input. */
 export function isInjectedMessage(message: EveMessage): boolean {
   return message.origin === "injected";
 }
 
+/** Filters working history to conversation messages, omitting injected and framework-only messages. */
 export function filterConversationHistory(messages: readonly EveMessage[]): EveMessage[] {
   return messages.filter(
     (message) =>
@@ -123,6 +141,7 @@ export function filterConversationHistory(messages: readonly EveMessage[]): EveM
   );
 }
 
+/** Concatenates all text parts of an {@link EveMessage}. */
 export function eveMessageText(message: EveMessage): string {
   if (typeof message.content === "string") return message.content;
   return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");

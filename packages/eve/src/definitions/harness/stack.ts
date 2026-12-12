@@ -39,6 +39,7 @@ import { isObject } from "#shared/guards.js";
 import { isEveMessage, type EveMessage } from "#shared/eve-message.js";
 import {
   HARNESS_STAGE,
+  harnessInternals,
   isBrandedTool,
   normalizeInstructionsInput,
   stagesOf,
@@ -470,7 +471,7 @@ export function stackOf(
   for (const { harness, implicit, label } of entries) {
     if (terminalPath !== undefined && implicit === true) continue;
     terminalPath = visitHarnessLayers(
-      harness.layers,
+      harnessInternals(harness).layers,
       label,
       (definition) => {
         const stages = stagesOf(definition);

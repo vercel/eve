@@ -6,8 +6,12 @@ import { createAgent } from "#embed/create-agent.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { createSession } from "#hosts/local/dev-session.js";
+import { markMockModel } from "#internal/mock-model-identity.js";
 import { defineMemory } from "#public/memory/index.js";
+import { defineHarness } from "#public/experimental/harness/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("a compiled agent's definitions", () => {
@@ -69,5 +73,31 @@ describe("a compiled agent's definitions", () => {
         "hook:audit",
       ]
     `);
+  });
+
+  it("mounts experimental.harness through inline createAgent() and shapes instructions", async () => {
+    const scripted = createScriptedModel(["model reply"]);
+    const model = markMockModel(scripted.model);
+    const agent = await createAgent({
+      defaultTools: false,
+      experimental: {
+        harness: defineHarness({
+          instructions: async (_ctx, below) => [...(await below()), "INLINE_HARNESS_MARKER"],
+        }),
+      },
+      model: defineDynamic(() => ({ model, modelContextWindowTokens: 128_000 })),
+      name: "inline-harness",
+    });
+
+    const session = await createSession(agent);
+    try {
+      const normal = await (await session.send("hello")).result();
+      expect(normal.reply).toBe("model reply");
+    } finally {
+      await session.end().catch(() => {});
+    }
+
+    expect(scripted.calls).toHaveLength(1);
+    expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain("INLINE_HARNESS_MARKER");
   });
 });

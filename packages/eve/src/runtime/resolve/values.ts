@@ -1014,6 +1014,7 @@ export function resolveAgentConfig(
 ): ResolvedAgentDefinition {
   let approval: ResolvedAgentDefinition["approval"];
   let compactionStrategy: NonNullable<ResolvedAgentDefinition["experimental"]>["compaction"];
+  let harness: NonNullable<ResolvedAgentDefinition["experimental"]>["harness"];
   let liveModelId: string | undefined;
   let compactionLiveModelId: string | undefined;
   let dynamicModelDef: PublicAgentDynamicModelDefinition | undefined;
@@ -1028,6 +1029,7 @@ export function resolveAgentConfig(
     );
     approval = authored.approval;
     compactionStrategy = authored.experimental?.compaction;
+    harness = authored.experimental?.harness;
     const toLive = (v: unknown) =>
       isDefinedModel(v) || isRuntimeLanguageModel(v) ? registerLiveRuntimeModel(v) : undefined;
     if (facts.model?.source !== undefined) liveModelId = toLive(authored.model);
@@ -1044,12 +1046,13 @@ export function resolveAgentConfig(
     ...(m.source !== undefined && { source: sourceRefOf(m.source) }),
   });
   const experimental =
-    facts.experimental !== undefined || compactionStrategy !== undefined
+    facts.experimental !== undefined || compactionStrategy !== undefined || harness !== undefined
       ? {
           ...(compactionStrategy !== undefined && { compaction: compactionStrategy }),
           ...(facts.experimental?.eagerToolExecution !== undefined && {
             eagerToolExecution: facts.experimental.eagerToolExecution,
           }),
+          ...(harness !== undefined && { harness }),
           ...(facts.experimental?.workflow !== undefined && {
             workflow: { ...facts.experimental.workflow },
           }),
