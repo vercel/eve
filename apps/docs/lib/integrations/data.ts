@@ -3228,6 +3228,99 @@ vercel env pull
 
 Each user signs in to their own Fireflies account, and write tools act as that user. The Fred session tools appear only when the user keeps the Fred permissions on the Fireflies consent screen, and Fred calls count against Fred usage limits. Available tools vary by Fireflies plan and feature rollout. See the [Fireflies MCP tools reference](https://docs.fireflies.ai/mcp-tools/overview) and [Connections docs](/docs/connections).`,
   },
+  fly: {
+    logo: "fly",
+    docsHref: "https://mcp.fly.io",
+    keywords: [
+      "mcp",
+      "fly",
+      "fly.io",
+      "sprites",
+      "machines",
+      "volumes",
+      "postgres",
+      "infrastructure",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { service: "mcp.fly.io", name: "fly" } },
+    quickStart: `Create \`agent/connections/fly.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/fly.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const NO_APPROVAL_TOOLS = new Set([
+  // Account and context reads
+  "get_fly_context",
+  "list_organizations",
+  "get_organization",
+  "get_launch_requirements",
+  // App, Machine, volume, secret metadata, network, and Postgres reads
+  "list_apps",
+  "get_app",
+  "list_machines",
+  "get_machine",
+  "get_machine_configuration",
+  "list_machine_events",
+  "list_machine_versions",
+  "list_machine_processes",
+  "wait_for_machine_state",
+  "get_machine_lease",
+  "get_machine_metadata",
+  "get_machine_metadata_key",
+  "get_machine_memory",
+  "list_volumes",
+  "get_volume",
+  "list_volume_snapshots",
+  "list_app_secrets",
+  "get_app_secret",
+  "list_app_ips",
+  "list_app_certificates",
+  "get_app_certificate",
+  "list_postgres_clusters",
+  "get_postgres_plans",
+  "get_postgres_cluster",
+  "list_postgres_backups",
+  "list_postgres_databases",
+  "list_postgres_extensions",
+  "list_postgres_users",
+  "list_postgres_active_queries",
+  "list_postgres_slow_queries",
+  // Sprite reads
+  "list_sprites",
+  "search_sprite_mentions",
+  "open_sprite_inspector",
+  "get_sprite_info",
+  "exec_list",
+  "file_read",
+  "file_list",
+  "service_list",
+  "service_get",
+  "service_logs",
+  "checkpoint_list",
+  "checkpoint_get",
+  "policy_network_get",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://mcp.fly.io",
+  description:
+    "Fly.io: manage Sprites, apps, Machines, volumes, app secrets, and Managed Postgres.",
+  auth: connect("fly"),
+  approval: ({ toolName }) =>
+    NO_APPROVAL_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Only the read-only tools listed above run without an approval prompt. Sprites are persistent environments, so running or stopping commands, changing files or services, and creating or restoring checkpoints require user approval. All other tools not listed above, including tools Fly.io adds later, also require approval.`,
+    configureNote:
+      'Authorization requires an authenticated eve user; during OAuth consent the user chooses organizations, apps, and Sprite scopes on one screen. Start with a read-only prompt such as `"List the Sprites I can access and show the organization name."` Secret tools return metadata only (never secret values).',
+  },
   gitlab: {
     logo: "gitlab",
     docsHref: "https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_server/",

@@ -1568,6 +1568,39 @@
       ]
     },
     {
+      "name": "connection/fly",
+      "type": "registry:item",
+      "title": "Fly.io",
+      "description": "Manage Sprites, apps, Machines, and Managed Postgres through Fly.io's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "fly",
+              "mcp.fly.io",
+              "fly"
+            ]
+          },
+          "requires": ">=0.29.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/fly.ts",
+          "type": "registry:file",
+          "target": "agent/connections/fly.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/gitlab",
       "type": "registry:item",
       "title": "GitLab",
