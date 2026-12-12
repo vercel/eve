@@ -57,17 +57,17 @@ test("resolveSubjectEve handles releases, canary URLs, and local tarballs", asyn
   await assert.rejects(resolveSubjectEve("https://evil.example/eve.tgz", dir), /Unsupported --eve/);
 });
 
-test("authoring dataset lock syncs and loads all 14 tasks with setup scripts and graders", async (t) => {
+test("authoring dataset lock syncs and loads all 15 tasks with setup scripts and graders", async (t) => {
   const generated = await mkdtemp(join(tmpdir(), "eve-authoring-sync-"));
   t.after(() => rm(generated, { recursive: true, force: true }));
   const lock = await readDatasetLock(join(packageRoot, "datasets", "authoring.json"));
   const names = datasetTaskNames(lock);
-  assert.equal(names.length, 14);
+  assert.equal(names.length, 15);
   assert.ok(!names.includes("author-000-imessage"));
 
   await syncDataset(generated, lock, { repoRoot: packageRoot });
   const resolved = await taskDirs(lock, names, generated);
-  assert.equal(resolved.length, 14);
+  assert.equal(resolved.length, 15);
   for (const entry of resolved) {
     const task = await loadTask(entry.dir);
     assert.equal(task.name, entry.name);
