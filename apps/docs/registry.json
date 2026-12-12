@@ -2067,6 +2067,22 @@
       ]
     },
     {
+      "name": "connection/parallel",
+      "type": "registry:item",
+      "title": "Parallel",
+      "description": "Search the web and fetch page content through Parallel's hosted MCP server.",
+      "envVars": {
+        "PARALLEL_API_KEY": ""
+      },
+      "files": [
+        {
+          "path": "registry/connections/parallel.ts",
+          "type": "registry:file",
+          "target": "agent/connections/parallel.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/planetscale",
       "type": "registry:item",
       "title": "PlanetScale",

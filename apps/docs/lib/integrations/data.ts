@@ -3652,6 +3652,38 @@ Keep the fail-closed approval policy unless you have reviewed a tool's effects. 
     keywords: ["mcp", "books", "courses", "learning", "oauth", "connect"],
     authModes: ["user"],
   },
+  parallel: {
+    logo: "parallel",
+    docsHref: "https://docs.parallel.ai/integrations/mcp/quickstart",
+    keywords: ["mcp", "web search", "fetch", "extract", "research", "api key"],
+    authModes: ["apiKey"],
+    apiKey: {
+      env: "PARALLEL_API_KEY",
+      header: "authorization",
+    },
+    quickStart: `Create \`agent/connections/parallel.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/parallel.ts
+import { defineMcpClientConnection } from "eve/connections";
+
+const apiKey = process.env.PARALLEL_API_KEY;
+
+export default defineMcpClientConnection({
+  url: "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch",
+  description:
+    "Parallel: search the web and fetch page content as LLM-ready excerpts or full Markdown.",
+  auth: apiKey ? { getToken: async () => ({ token: apiKey }) } : undefined,
+  tools: { allow: ["web_search", "web_fetch"] },
+});
+\`\`\`
+
+The URL query and tool allowlist pin the connection to Parallel's search and page fetch tools, \`parallel__web_search\` and \`parallel__web_fetch\`. Research, decisions, image search, and vertical search stay out of the default surface.
+
+**Overlap with \`web_search\`:** Models running through Vercel AI Gateway already have Parallel-backed web search via \`tool/web_search\`. This connection is mainly useful for direct-provider agents and for page fetch; on a Gateway agent, adding both exposes two search tools.`,
+    configureNote:
+      "Create an API key on [Parallel Platform](https://platform.parallel.ai), or install the [Parallel integration](https://vercel.com/marketplace/parallel) from the Vercel Marketplace, which adds `PARALLEL_API_KEY` to your project. eve sends the key as an Authorization Bearer token, and calls are billed to your Parallel account at API rates. Without a key, the connection still works on Parallel's free tier at lower rate limits. Add `approval: always()` from `eve/tools/approval` if you want user confirmation before billed calls. Vercel Connect is not required.",
+  },
   planetscale: {
     logo: "planetscale",
     docsHref: "/docs/connections/mcp",

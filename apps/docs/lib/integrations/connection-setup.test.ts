@@ -17,6 +17,7 @@ import gitlabConnection from "../../registry/connections/gitlab";
 import inkboxConnection from "../../registry/connections/inkbox";
 import incidentIoConnection from "../../registry/connections/incident-io";
 import jiraConnection from "../../registry/connections/jira";
+import parallelConnection from "../../registry/connections/parallel";
 import resendConnection from "../../registry/connections/resend";
 import sentConnection from "../../registry/connections/sent";
 import tinyfish from "../../registry/connections/tinyfish";
@@ -79,6 +80,41 @@ describe("Context7 connection setup", () => {
 
     expect(quickStart).toContain(source.trim());
     expect(quickStart).toContain('tools: { allow: ["resolve-library-id", "query-docs"] }');
+  });
+});
+
+describe("Parallel connection setup", () => {
+  it("installs with an API key instead of Connect, matches the installed file, and limits tools to search and fetch", () => {
+    const integration = getIntegration("parallel")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/parallel.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(buildConnectionInstall(integration)).toContain("eve add connection/parallel");
+    expect(markdown).not.toContain("vercel connect create");
+    expect(integration.quickStart).toContain(source.trim());
+    expect(parallelConnection.url).toBe("https://mcp.parallel.ai/mcp?tools=web_search,web_fetch");
+    expect(parallelConnection.tools).toEqual({ allow: ["web_search", "web_fetch"] });
+  });
+
+  it("sends PARALLEL_API_KEY as the bearer token and falls back to the free tier without one", async () => {
+    try {
+      vi.stubEnv("PARALLEL_API_KEY", "");
+      vi.resetModules();
+      const anonymous = (await import("../../registry/connections/parallel")).default;
+      expect(anonymous.auth).toBeUndefined();
+
+      vi.stubEnv("PARALLEL_API_KEY", "test-parallel-key");
+      vi.resetModules();
+      const keyed = (await import("../../registry/connections/parallel")).default;
+      const auth = keyed.auth as { getToken: () => Promise<{ token: string }> };
+      await expect(auth.getToken()).resolves.toEqual({ token: "test-parallel-key" });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
   });
 });
 
