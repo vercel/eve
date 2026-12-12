@@ -6,6 +6,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { MockScreen, MockUserInput } from "#testing/tui/mock-terminal.js";
+import { withinDeadline } from "#testing/dev-server-harness.js";
 import { TerminalRenderer } from "#cli/dev/tui/terminal-renderer.js";
 import { EveTUIRunner } from "#cli/dev/tui/runner.js";
 import { createDevBootProgressReporter } from "#cli/dev/boot-progress.js";
@@ -168,21 +169,6 @@ async function createHostProject(
   );
   await writeFile(join(projectRoot, "pnpm-lock.yaml"), "lockfileVersion: 9.0\n", "utf8");
   return projectRoot;
-}
-
-async function withinDeadline<T>(work: Promise<T>, message: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), 5_000);
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
 }
 
 async function drainPendingTasks(turns = 3): Promise<void> {
@@ -363,7 +349,11 @@ describe("runInitCommand", () => {
         expect(stripAnsi(screen.rawOutput())).toContain("☰eve v");
         input.type("/exit");
         input.enter();
-        await withinDeadline(run, "eve dev did not exit after /exit reached the armed composer");
+        await withinDeadline(
+          run,
+          "eve dev did not exit after /exit reached the armed composer",
+          5_000,
+        );
         expect(modelTurns).toBe(1);
         expect(handle).toHaveBeenCalledOnce();
         expect(screen.snapshot()).not.toContain("Starting your agent");
@@ -376,6 +366,7 @@ describe("runInitCommand", () => {
         await withinDeadline(
           run.catch(() => undefined),
           "eve dev did not settle after the test stopped it",
+          5_000,
         ).catch(() => undefined);
       }
     },

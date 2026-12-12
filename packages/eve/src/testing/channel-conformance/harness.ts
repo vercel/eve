@@ -711,10 +711,7 @@ async function converse(
         failures.push(error);
         throw error;
       });
-      const settled = Promise.all(pending).catch((error: unknown) => {
-        failures.push(error);
-        throw error;
-      });
+      const settled = Promise.all(pending);
       background.push(settled);
       return { response, settled };
     };

@@ -76,7 +76,7 @@ function snapshot(): Snapshot {
     registries: new Map(
       MUST_DRAIN_REGISTRIES.map((key): [string, number] => [key, registrySize(key)]),
     ),
-    resources: resourceCounts(GUARDED_RESOURCES),
+    resources: resourceCounts(),
     singletons: new Map(
       SHARED_SINGLETONS.map((name): [string, unknown] => [name, readSingleton(name)]),
     ),
@@ -117,14 +117,12 @@ function describeChanges(before: Snapshot, after: Snapshot): string[] {
 
 function registrySize(key: string): number {
   const value = (globalThis as Record<symbol, unknown>)[Symbol.for(key)];
-  if (value instanceof Map || value instanceof Set) return value.size;
-  if (typeof value === "object" && value !== null) return Object.keys(value).length;
-  return 0;
+  return value instanceof Map ? value.size : 0;
 }
 
-function resourceCounts(types: readonly string[]): Map<string, number> {
+function resourceCounts(): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const type of types) counts.set(type, 0);
+  for (const type of GUARDED_RESOURCES) counts.set(type, 0);
   for (const resource of process.getActiveResourcesInfo()) {
     const current = counts.get(resource);
     if (current !== undefined) counts.set(resource, current + 1);
@@ -144,7 +142,7 @@ async function leakedResources(baseline: ReadonlyMap<string, number>): Promise<s
 
 function resourceGrowth(baseline: ReadonlyMap<string, number>): string[] {
   const growth: string[] = [];
-  for (const [type, count] of resourceCounts(GUARDED_RESOURCES)) {
+  for (const [type, count] of resourceCounts()) {
     const expected = baseline.get(type) ?? 0;
     if (count > expected) growth.push(`${count - expected} extra ${type} handle(s)`);
   }

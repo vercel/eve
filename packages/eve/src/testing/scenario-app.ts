@@ -25,7 +25,7 @@ import { resolvePackageRoot } from "#internal/application/package.js";
 import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
 const SCENARIO_APP_CLEANUP_TIMEOUT_MS = 60_000;
-const PACK_LOCK_WAIT_MS = 600_000;
+const PACK_LOCK_WAIT_MS = 90_000;
 const PACK_LOCK_POLL_MS = 100;
 const PACK_LOCK_GRACE_MS = 30_000;
 
@@ -60,7 +60,10 @@ function isProcessAlive(pid: number): boolean {
 
 async function packLockIsStale(lockDir: string, ownerPath: string): Promise<boolean> {
   const owner = await readPackLockOwner(ownerPath);
-  if (owner !== undefined) return !isProcessAlive(owner.pid);
+  if (owner !== undefined) {
+    if (!isProcessAlive(owner.pid)) return true;
+    return owner.startedAt > 0 && Date.now() - owner.startedAt > PACK_LOCK_WAIT_MS;
+  }
   try {
     return Date.now() - (await stat(lockDir)).mtimeMs > PACK_LOCK_GRACE_MS;
   } catch {

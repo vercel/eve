@@ -555,8 +555,6 @@ describe("Docker provider create", () => {
       () => expect(findCall(calls, (args) => args.includes("eve-kill-tree"))).toBeDefined(),
       { timeout: 10_000 },
     );
-
-    expect(findCall(calls, (args) => args.includes("eve-kill-tree"))).toBeDefined();
   });
 
   it("returns null from readFile for a missing path via the sentinel exit code", async () => {

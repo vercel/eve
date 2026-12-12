@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createCodexTokenBroker } from "#models/openai/chatgpt/token-broker.js";
 import type { ChatGptCredentialStore } from "#models/openai/chatgpt/credential-store.js";
@@ -16,8 +16,12 @@ import { ChatGptSignedOutError } from "#models/openai/chatgpt/token.js";
 import { ensureChatGptAuth } from "./chatgpt-auth.js";
 
 const controllers: AbortController[] = [];
+beforeEach(() => {
+  vi.stubEnv("EVE_CHATGPT_CALLBACK_PORT", "0");
+});
 afterEach(() => {
   for (const controller of controllers.splice(0)) controller.abort();
+  vi.unstubAllEnvs();
 });
 
 function callbackEndpoint(url: string): { readonly port: number; readonly path: string } {
@@ -53,7 +57,6 @@ function setup() {
     broker: createCodexTokenBroker({ appServer: missingCodexAppServer(), store, fetch }),
     log: vi.fn(),
     headless: false,
-    port: 0,
   };
 }
 

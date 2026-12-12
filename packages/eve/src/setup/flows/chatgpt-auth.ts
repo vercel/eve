@@ -29,6 +29,13 @@ const LOGIN_TIMEOUT_MS = 5 * 60_000;
 const CALLBACK_PORT = 1455;
 const REDIRECT_URI = `http://localhost:${CALLBACK_PORT}/auth/callback`;
 
+function resolveCallbackPort(): number {
+  const raw = process.env.EVE_CHATGPT_CALLBACK_PORT;
+  if (raw === undefined || raw === "") return CALLBACK_PORT;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed >= 0 && parsed <= 65_535 ? parsed : CALLBACK_PORT;
+}
+
 interface ChatGptAuthOptions {
   readonly signal?: AbortSignal;
   readonly broker?: CodexTokenBroker;
@@ -38,7 +45,6 @@ interface ChatGptAuthOptions {
   readonly open?: (url: string) => void;
   readonly log?: (message: string) => void;
   readonly headless?: boolean;
-  readonly port?: number;
 }
 
 export async function ensureChatGptAuth(options: ChatGptAuthOptions = {}): Promise<void> {
@@ -196,7 +202,7 @@ async function browserLogin(options: LoginOptions): Promise<ChatGptCredentials> 
   options.signal.addEventListener("abort", abort, { once: true });
   try {
     options.signal.throwIfAborted();
-    const requestedPort = options.port ?? CALLBACK_PORT;
+    const requestedPort = resolveCallbackPort();
     try {
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);

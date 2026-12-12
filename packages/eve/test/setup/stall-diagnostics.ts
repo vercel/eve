@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 
-import { afterAll, afterEach, beforeEach, type TestContext } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, type TestContext } from "vitest";
 
 const PREFIX = "[eve-stall]";
 const BLOCK_WARN_MS = 5_000;
@@ -9,7 +9,6 @@ const SLOW_TEST_WARN_MS = 20_000;
 const WATCHDOG_INTERVAL_MS = 250;
 const HISTOGRAM_RESOLUTION_MS = 20;
 const TIMEOUT_PATTERN = /^(?:Hook|Test) timed out in (\d+)ms/;
-const VERBOSE = process.env.EVE_STALL_VERBOSE === "1";
 
 interface RunningTest {
   readonly baselineHeapUsed: number;
@@ -20,11 +19,24 @@ interface RunningTest {
 }
 
 const histogram = monitorEventLoopDelay({ resolution: HISTOGRAM_RESOLUTION_MS });
-histogram.enable();
-
 const reported = new Set<string>();
 let running: RunningTest | undefined;
 let lastTick = performance.now();
+let watchdog: ReturnType<typeof setInterval> | undefined;
+
+beforeAll(() => {
+  histogram.enable();
+  lastTick = performance.now();
+  watchdog ??= setInterval(() => {
+    const now = performance.now();
+    const gap = now - lastTick;
+    lastTick = now;
+    if (gap < BLOCK_WARN_MS || running === undefined) return;
+    emit(`event loop blocked for ${Math.round(gap)}ms`);
+    histogram.reset();
+  }, WATCHDOG_INTERVAL_MS);
+  watchdog.unref();
+});
 
 beforeEach((context) => {
   histogram.reset();
@@ -54,18 +66,11 @@ afterEach((context) => {
   running = undefined;
 });
 
-const watchdog = setInterval(() => {
-  const now = performance.now();
-  const gap = now - lastTick;
-  lastTick = now;
-  if (gap < BLOCK_WARN_MS || running === undefined) return;
-  emit(`event loop blocked for ${Math.round(gap)}ms`);
-  histogram.reset();
-}, WATCHDOG_INTERVAL_MS);
-watchdog.unref();
-
 afterAll(() => {
-  clearInterval(watchdog);
+  if (watchdog !== undefined) {
+    clearInterval(watchdog);
+    watchdog = undefined;
+  }
   histogram.disable();
 }, 5_000);
 
@@ -97,16 +102,10 @@ function emit(reason: string, context?: TestContext): void {
 
   const fileDescriptors = openFileDescriptors();
   if (fileDescriptors !== undefined) lines.push(`${PREFIX} open fds (linux): ${fileDescriptors}`);
-  if (VERBOSE) lines.push(`${PREFIX} active libuv handles: ${libuvSummary()}`);
 
-  const errors = context?.task.result?.errors;
-  if (errors !== undefined && errors.length > 0) {
-    const first = errors[0];
-    if (first !== undefined) {
-      const timedOut = TIMEOUT_PATTERN.test(first.message);
-      const message = first.message.split("\n", 1)[0] ?? "";
-      lines.push(`${PREFIX} error: ${timedOut ? "timed out" : message}`);
-    }
+  const firstError = context?.task.result?.errors?.[0];
+  if (firstError !== undefined) {
+    lines.push(`${PREFIX} error: ${firstError.message.split("\n", 1)[0]}`);
   }
 
   try {
@@ -142,24 +141,5 @@ function openFileDescriptors(): number | undefined {
     return readdirSync("/proc/self/fd").length;
   } catch {
     return undefined;
-  }
-}
-
-function libuvSummary(): string {
-  try {
-    const raw: unknown = Reflect.get(process.report.getReport(), "libuv");
-    const handles = Array.isArray(raw) ? raw : [];
-    const counts = new Map<string, number>();
-    for (const handle of handles) {
-      if (typeof handle !== "object" || handle === null) continue;
-      if (Reflect.get(handle, "is_active") !== true) continue;
-      const type = Reflect.get(handle, "type");
-      const key = typeof type === "string" ? type : "unknown";
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    if (counts.size === 0) return "none";
-    return [...counts].map(([type, count]) => `${type}:${count}`).join(" ");
-  } catch {
-    return "unavailable";
   }
 }
