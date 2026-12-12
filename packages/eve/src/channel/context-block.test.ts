@@ -35,7 +35,8 @@ describe("createContextTagNeutralizer", () => {
     const start = performance.now();
     expect(neutralizer.block(adversarialWhitespace)).toBe(adversarialWhitespace);
     expect(neutralizer.block(repeatedOpeners)).toBe(repeatedOpeners);
-    expect(performance.now() - start).toBeLessThan(200);
+    // @timing-ok: linear-time guard; a quadratic scan over 50k openers takes minutes, so this bound only sees complexity regressions
+    expect(performance.now() - start).toBeLessThan(2_000);
   });
 });
 

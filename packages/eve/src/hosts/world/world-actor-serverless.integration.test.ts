@@ -338,7 +338,7 @@ describe("WorldActor serverless lifecycle on @workflow/world-local", () => {
     expect(turn?.error?.code).toMatch(/TURN_DEADLINE_EXCEEDED|STEP_INTERRUPTED/);
     expect(record?.consecutiveCutoffs).toBeUndefined();
     expect(starts).toBeLessThanOrEqual(3);
-    await sleep(650);
+    await settledOutcome(runtime, sessionId);
     expect((await checkedReplay(runtime, sessionId)).violations).toEqual([]);
   });
 

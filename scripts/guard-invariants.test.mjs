@@ -32,6 +32,7 @@ import {
   checkRule90,
   checkRule91,
   checkRule94,
+  checkRule95,
   checkWorkflowBoundary,
   WORKFLOW_ENTRY_CALLERS,
 } from "./guard-syntax-rules.mjs";
@@ -926,4 +927,92 @@ test("rule 94 counts ambient ALS calls and ignores comments, strings, tests, and
   );
   checkRule94(makeFile("packages/eve/src/testing/helper.ts", `contextStorage.getStore();`), state);
   assert.equal(state.ambientContextByFile.size, 1);
+});
+
+test("rule 95 flags wall-clock upper bounds in tests and stays quiet everywhere else", () => {
+  const violations = [];
+  checkRule95(
+    makeFile(
+      "packages/eve/src/cli/commands/init.integration.test.ts",
+      `it("chat", async () => {
+        const startedAt = Date.now();
+        expect(performance.now() - started).toBeLessThan(200);
+        expect(elapsed).toBeLessThan(1_000);
+        expect(exit.durationMs).toBeLessThan(1_000);
+        expect(performance.now() - startedAt <= 500).toBe(true);
+        assert.ok(Date.now() - sentAt < 1_000);
+      });`,
+    ),
+    violations,
+  );
+  assert.deepEqual(
+    violations.map((violation) => violation.rule),
+    [95, 95, 95, 95, 95],
+  );
+  assert.equal(violations[0].file, "packages/eve/src/cli/commands/init.integration.test.ts");
+  assert.deepEqual(
+    violations.map((violation) => violation.line),
+    [3, 4, 5, 6, 7],
+  );
+});
+
+test("rule 95 ignores lower bounds, non-literal bounds, and bounded-wait guard loops", () => {
+  const violations = [];
+  checkRule95(
+    makeFile(
+      "packages/eve/src/cli/commands/wait.integration.test.ts",
+      `while (Date.now() < deadline) { await tick(); }
+       expect(elapsed).toBeGreaterThan(0);
+       expect(performance.now() - start).toBeGreaterThan(10);
+       expect(exit.durationMs).toBeLessThan(deadlineMs);
+       expect(bytes).toBeLessThan(1_000);
+       expect(view.count).toBeLessThan(1_000);
+       expect(tasks).toHaveLength(3_000);`,
+    ),
+    violations,
+  );
+  assert.deepEqual(violations, []);
+});
+
+test("rule 95 honors the @timing-ok directive on the assertion or the statement above it", () => {
+  const violations = [];
+  checkRule95(
+    makeFile(
+      "packages/eve/src/channel/context-block.test.ts",
+      `const start = performance.now();
+       neutralizer.block(adversarialWhitespace);
+       // @timing-ok: linear-time guard: quadratic scanning takes minutes on 50k openers
+       expect(performance.now() - start).toBeLessThan(200);
+       expect(performance.now() - start).toBeLessThan(200); // @timing-ok: deep ref chain expands exponentially
+       expect(performance.now() - start).toBeLessThan(200);`,
+    ),
+    violations,
+  );
+  assert.deepEqual(
+    violations.map((violation) => violation.rule),
+    [95],
+  );
+  assert.equal(violations[0].line, 6);
+});
+
+test("rule 95 never reads fixture strings, source files, or non-test scaffolding", () => {
+  const violations = [];
+  checkRule95(
+    makeFile(
+      "packages/eve/test/scenarios/packed-public-types.scenario.test.ts",
+      `const files = {
+         "agent/tool.ts": "const a = performance.now(); expect(performance.now() - a).toBeLessThan(100);",
+       };`,
+    ),
+    violations,
+  );
+  checkRule95(
+    makeFile(
+      "packages/eve/src/tools/signature.ts",
+      `const started = performance.now();
+       if (performance.now() - started > 1_000) throw new Error("too slow");`,
+    ),
+    violations,
+  );
+  assert.deepEqual(violations, []);
 });

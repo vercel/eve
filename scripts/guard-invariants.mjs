@@ -315,6 +315,15 @@
  *             reading ambient ALS. Permanent allowlist covers only the ALS
  *             boundary (`context/container.ts`, `definitions/authoring/state.ts`,
  *             `context/workflow-step.ts`).
+ *   rule 95 — Test files never assert an upper bound on wall-clock elapsed time
+ *             (`expect(performance.now() - start).toBeLessThan(200)`,
+ *             `expect(elapsed).toBeLessThan(1_000)`,
+ *             `assert.ok(Date.now() - sentAt < 1_000)`). Such an assertion
+ *             measures the CI machine, not the product: it passes on an idle
+ *             laptop and fails whenever the runner is oversubscribed. Assert the
+ *             observable state change, await the event that proves completion, or
+ *             compare two runs of the same code. A genuine algorithmic-complexity
+ *             guard states its reason inline: `// @timing-ok: <reason>`.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file

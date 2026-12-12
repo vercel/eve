@@ -185,6 +185,9 @@ describe("reactions", () => {
               const text = JSON.stringify(deliveries(ctx.view));
               if (text.includes("[cancel]")) ctx.cancel("Asked to stop.");
             },
+            "turn.settled": (fact) => {
+              log.push(`turn:${fact.data.outcome}`);
+            },
           },
         }),
         compactor: defineHook({
@@ -228,7 +231,7 @@ describe("reactions", () => {
           payload: { message: "[cancel] Look up a third thing." },
         });
         await until(log, "hook:turn", 3);
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await until(log, "turn:cancelled", 1);
       } finally {
         await run.cancel().catch(() => {});
       }
@@ -995,7 +998,6 @@ describe("reactions", () => {
             stream.nextUntil((event) => event.type === "turn.paused"),
             "turn paused",
           );
-          await new Promise((resolve) => setTimeout(resolve, 20));
           gc();
           expect(getBuilt()?.deref()).toBeDefined();
           await resumeRoutedHook(sessionInboxHookToken(continuationToken), {

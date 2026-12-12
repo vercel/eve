@@ -122,14 +122,17 @@ async function waitForOpenInteraction(
   sessionId: string,
   settle: () => Promise<void>,
 ) {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
+  const deadline = Date.now() + 15_000;
+  for (;;) {
     const events = await readAllEvents(runtime, sessionId);
     const open = openInteractions(foldEvents(emptySessionView(), events));
     if (open.length > 0) return open[0]!;
+    if (Date.now() >= deadline) {
+      throw new Error(`Expected an open interaction on session ${sessionId}.`);
+    }
     await settle();
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  throw new Error(`Expected an open interaction on session ${sessionId}.`);
 }
 
 async function runHostFeatureTrajectory(

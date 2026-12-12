@@ -127,7 +127,6 @@ describe("hook ctx.continue()", () => {
     const { inputs, log, prompts } = await runSession({
       drive: async ({ log }) => {
         await until(log, "turn:completed", 3);
-        await new Promise((resolve) => setTimeout(resolve, 300));
       },
       hooks: {
         "until-done": defineHook({
@@ -175,7 +174,6 @@ describe("hook ctx.continue()", () => {
     const { inputs, log } = await runSession({
       drive: async ({ log }) => {
         await until(log, "turn:completed", 1);
-        await new Promise((resolve) => setTimeout(resolve, 500));
       },
       hooks: {
         every: defineHook({
@@ -217,7 +215,6 @@ describe("hook ctx.continue()", () => {
         await new Promise((resolve) => setTimeout(resolve, 300));
         release();
         await until(log, "turn:completed", 2);
-        await new Promise((resolve) => setTimeout(resolve, 500));
       },
       firstCall,
       hooks: {
@@ -249,7 +246,6 @@ describe("hook ctx.continue()", () => {
         await until(log, "turn:cancelled", 1);
         release();
         await until(log, 'admitted:{"control":"clear"}', 1);
-        await new Promise((resolve) => setTimeout(resolve, 500));
       },
       firstCall,
       hooks: {
@@ -275,7 +271,6 @@ describe("hook ctx.continue()", () => {
     const { inputs, log, prompts } = await runSession({
       drive: async ({ log }) => {
         await until(log, "turn:completed", 2);
-        await new Promise((resolve) => setTimeout(resolve, 500));
       },
       hooks: {
         goal: defineHook({
@@ -345,7 +340,6 @@ describe("hook ctx.continue()", () => {
       const { inputs, log } = await runSession({
         drive: async ({ log }) => {
           await until(log, "turn:completed", 1);
-          await new Promise((resolve) => setTimeout(resolve, 500));
         },
         hooks: {
           guard: defineHook({

@@ -122,6 +122,7 @@ describe("compilePortableBundle", () => {
       });
       await (await alice.send("What's in the release?", { auth: null })).result();
     } finally {
+      delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
       await runtime.dispose();
     }
 

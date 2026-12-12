@@ -605,6 +605,7 @@ describe("eve/experimental/runtime browser chaos suite (real Chromium)", () => {
 
       const wake = await page.evaluate(() => window.__chaos.wakeDueSessions());
       expect(wake.woken).toEqual(["sess-reload-wake"]);
+      // @timing-ok: recovery-latency ceiling in a live browser; the wake path completes in milliseconds, so this only catches a hang
       expect(wake.elapsedMs).toBeLessThan(2_000);
       expect(sideEffects).toBe(1);
 
@@ -680,6 +681,7 @@ describe("eve/experimental/runtime browser chaos suite (real Chromium)", () => {
       expect(followUp.ok).toBe(true);
       expect(followUp.status).toBe("completed");
       expect(followUp.reply).toBe("Answered follow-up right after reload.");
+      // @timing-ok: recovery-latency ceiling in a live browser; a follow-up after reload answers in milliseconds
       expect(followUp.elapsedMs).toBeLessThan(2_000);
       expect(sideEffects).toBe(1);
       expect(prompts[1]).toContain(
@@ -1041,6 +1043,7 @@ describe("eve/experimental/runtime browser chaos suite (real Chromium)", () => {
         window.__chaos.sendAndWait("corrupt-json", "Try broken json"),
       );
       expect(corruptJsonSend.ok).toBe(false);
+      // @timing-ok: failure-latency ceiling in a live browser; rejecting corrupt state is immediate
       expect(corruptJsonSend.elapsedMs).toBeLessThan(2_000);
 
       const corruptSchemaSend = await page.evaluate(() =>
@@ -1048,6 +1051,7 @@ describe("eve/experimental/runtime browser chaos suite (real Chromium)", () => {
       );
       expect(corruptSchemaSend.ok).toBe(false);
       expect(corruptSchemaSend.error).toContain("schemaVersion");
+      // @timing-ok: failure-latency ceiling in a live browser; rejecting a bad schema is immediate
       expect(corruptSchemaSend.elapsedMs).toBeLessThan(2_000);
 
       const corruptSnap = await page.evaluate(() => window.__chaos.snapshot("corrupt-json"));
@@ -1056,6 +1060,7 @@ describe("eve/experimental/runtime browser chaos suite (real Chromium)", () => {
       await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 75)));
       const wake = await page.evaluate(() => window.__chaos.wakeDueSessions());
       expect(wake.woken).toEqual(["healthy-due"]);
+      // @timing-ok: recovery-latency ceiling in a live browser after corrupt-state cleanup; the wake path is immediate
       expect(wake.elapsedMs).toBeLessThan(2_000);
 
       const healthyDueRes = await page.evaluate(

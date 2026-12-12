@@ -450,7 +450,7 @@ describe("idle sandbox stop on the in-process host", () => {
   });
 
   it("starts the idle window again after a turn that arrives inside it", async () => {
-    const windowMs = 500;
+    const windowMs = 1_500;
     await withSession(
       {
         input: { message: "Alice opens the project notes." },
@@ -467,12 +467,12 @@ describe("idle sandbox stop on the in-process host", () => {
 
         await vi.waitFor(() => expect(session.events()).toEqual(["definition", "start", "idle"]), {
           interval: 10,
-          timeout: 5_000,
+          timeout: 10_000,
         });
         expect(Date.now() - secondTurnEndedAt).toBeGreaterThanOrEqual(windowMs - 80);
       },
     );
-  });
+  }, 30_000);
 
   it("keeps the sandbox running while a turn waits for an approval", async () => {
     await withSession(

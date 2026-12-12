@@ -1,6 +1,5 @@
-import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { tmpdir } from "node:os";
 import { describe, expect, test } from "vitest";
 
 import {
@@ -17,9 +16,12 @@ import {
 import { PNPM_WORKSPACE_CONTENT } from "../primitives/pm/pnpm.js";
 import { WEB_CHANNEL_TEMPLATES } from "./create/web-template.js";
 import { pathExists } from "../path-exists.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
+
+const createTemporaryDirectory = useTemporaryDirectories({ scope: "file" });
 
 async function createTempDir(): Promise<string> {
-  return mkdtemp(join(tmpdir(), "eve-scaffold-"));
+  return createTemporaryDirectory("eve-scaffold-");
 }
 
 const TEST_EVE_PACKAGE = { version: "0.25.0", nodeEngine: ">=24" } as const;
@@ -399,7 +401,7 @@ describe("ensureChannel", () => {
     expect(accountSource).toContain("Sign in to start a session");
     expect(accountSource).toContain("Log out");
     expect(accountSource).not.toContain("__EVE_INIT_APP_NAME__");
-  });
+  }, 60_000);
 
   test("overrides an incompatible node engine when adding Web Chat", async () => {
     const projectRoot = await createTempDir();

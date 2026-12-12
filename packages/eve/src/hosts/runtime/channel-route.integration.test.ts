@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { createChannelRoute as createNextChannelRoute } from "#framework/adapters/next/runtime.js";
@@ -1029,9 +1029,7 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
 
     const resAlice = await reqAlice;
     expect(((await resAlice.json()) as { status: string }).status).toBe("awaiting-input");
-    for (let i = 0; i < 40 && openedApprovals.length === 0; i += 1) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
+    await vi.waitFor(() => expect(openedApprovals).toHaveLength(1), { timeout: 10_000 });
     expect(openedApprovals).toEqual([{ principal: "U_ALICE", triggeringUserId: "U_ALICE" }]);
 
     const resAnswer = await nextPost(
@@ -1206,6 +1204,10 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     const sawTurn1 = new Promise<void>((resolve) => {
       turn1Started = resolve;
     });
+    let secondDeliveryAdmitted!: () => void;
+    const sawSecondDelivery = new Promise<void>((resolve) => {
+      secondDeliveryAdmitted = resolve;
+    });
     const completedTexts: string[] = [];
     const committedPositions: number[] = [];
     const seenTags: string[][] = [];
@@ -1257,6 +1259,7 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
             }),
             turnPolicy: "queue",
           });
+          if (body.text === "Second overlapping msg") secondDeliveryAdmitted();
           await delivery.result();
           return Response.json({ ok: true });
         }),
@@ -1280,7 +1283,7 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       const req1 = post({ dest: "room-a", text: "First slow msg" });
       await sawTurn1;
       const req2 = post({ text: "Second overlapping msg" });
-      await new Promise((r) => setTimeout(r, 30));
+      await sawSecondDelivery;
       releaseTurn1();
       const [r1, r2] = await Promise.all([req1, req2]);
       expect(r1.status).toBe(200);
@@ -1305,6 +1308,10 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       releaseFirstTurnStarted = r;
     });
     let gatedOnce = false;
+    let secondDeliveryAdmitted!: () => void;
+    const sawSecondDelivery = new Promise<void>((resolve) => {
+      secondDeliveryAdmitted = resolve;
+    });
     const completedOrder: Array<{ readonly dest: string; readonly text: string }> = [];
     const committedPositions: number[] = [];
 
@@ -1354,6 +1361,7 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
             auth: null,
             turnPolicy: "queue",
           });
+          if (body.text === "second msg") secondDeliveryAdmitted();
           await delivery.result();
           return Response.json({ ok: true });
         }),
@@ -1377,7 +1385,7 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       const req1 = post("first msg");
       await firstTurnStarted;
       const req2 = post("second msg");
-      await new Promise((r) => setTimeout(r, 40));
+      await sawSecondDelivery;
       releaseFirstTurnStarted();
       const [r1, r2] = await Promise.all([req1, req2]);
       expect(r1.status).toBe(200);
@@ -1559,7 +1567,11 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       defineAgent({
         model: createScriptedModel(
           blockFirst
-            ? [{ toolCall: { id: "c-wait", input: {}, name: "wait_step" } }, "Turn 1 done", "Turn 2 done"]
+            ? [
+                { toolCall: { id: "c-wait", input: {}, name: "wait_step" } },
+                "Turn 1 done",
+                "Turn 2 done",
+              ]
             : ["Turn 2 done"],
         ).model,
         modelContextWindowTokens: 128_000,
@@ -1717,8 +1729,14 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
           }),
         ),
       ]);
-      const bodyA = (await resA.json()) as { readonly created: boolean; readonly sessionId: string };
-      const bodyB = (await resB.json()) as { readonly created: boolean; readonly sessionId: string };
+      const bodyA = (await resA.json()) as {
+        readonly created: boolean;
+        readonly sessionId: string;
+      };
+      const bodyB = (await resB.json()) as {
+        readonly created: boolean;
+        readonly sessionId: string;
+      };
       expect(bodyA.sessionId).toBe(bodyB.sessionId);
       expect([bodyA.created, bodyB.created].filter(Boolean)).toHaveLength(1);
       const winnerLabel = bodyA.created ? "alice" : "bob";

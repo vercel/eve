@@ -76,7 +76,8 @@ describe("extractTextFromHtml", () => {
   ])("processes 256 KiB of repeated %j in linear time", (_label, html) => {
     const start = performance.now();
     extractTextFromHtml(html);
-    expect(performance.now() - start).toBeLessThan(1000);
+    // @timing-ok: linear-time guard; quadratic parsing of 256 KiB of repeated openers takes minutes
+    expect(performance.now() - start).toBeLessThan(5_000);
   });
 });
 

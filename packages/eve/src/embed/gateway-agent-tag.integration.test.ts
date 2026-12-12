@@ -61,7 +61,8 @@ describe("gatewayAgentTag", () => {
     try {
       await (await session.send("Check the release notes.")).result();
     } finally {
-      await session.end().catch(() => {});
+      delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
+      await (await session.end()).result().catch(() => {});
     }
 
     expect(tags.slice(0, 2)).toEqual([["agent:release-desk"], ["agent:reviewer"]]);

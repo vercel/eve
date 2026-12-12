@@ -34,13 +34,26 @@ import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
 const dirs: string[] = [];
+const runtimes: ReturnType<typeof createRuntime>[] = [];
 const mktemp = (prefix: string) => {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   dirs.push(dir);
   return dir;
 };
 
-afterEach(() => {
+function trackRuntime(options: Parameters<typeof createRuntime>[0]) {
+  const runtime = createRuntime(options);
+  runtimes.push(runtime);
+  return runtime;
+}
+
+afterEach(async () => {
+  while (runtimes.length > 0) {
+    await runtimes
+      .pop()!
+      .close()
+      .catch(() => undefined);
+  }
   while (dirs.length > 0) {
     rmSync(dirs.pop()!, { force: true, recursive: true });
   }
@@ -111,7 +124,7 @@ describe("embedded runtime security and correctness hardening", () => {
       ["memory", memory()],
       ["vercel", vercel({ dataDir })],
     ] as const) {
-      const rt = createRuntime({
+      const rt = trackRuntime({
         agent: defineAgent({
           model: createScriptedModel(["ok"]).model,
           modelContextWindowTokens: 128_000,
@@ -177,7 +190,7 @@ describe("embedded runtime security and correctness hardening", () => {
   });
 
   it("blocks all internal URI schemes on createFetchHandler and createUIMessageHandler", async () => {
-    const rt = createRuntime({
+    const rt = trackRuntime({
       agent: defineAgent({
         model: createScriptedModel(["ok"]).model,
         modelContextWindowTokens: 128_000,
@@ -229,7 +242,7 @@ describe("embedded runtime security and correctness hardening", () => {
   });
 
   it("enforces strict inline allowlist + CSP sandbox on blob responses (blocking XML/HTML/SVG XSS)", async () => {
-    const rt = createRuntime({
+    const rt = trackRuntime({
       agent: defineAgent({
         model: createScriptedModel(["ok", "ok", "ok"]).model,
         modelContextWindowTokens: 128_000,
@@ -307,7 +320,7 @@ describe("embedded runtime security and correctness hardening", () => {
         },
       },
     });
-    const rt = createRuntime({
+    const rt = trackRuntime({
       agent: defineAgent({
         connections: { demo: conn },
         model: createScriptedModel([
@@ -348,10 +361,12 @@ describe("embedded runtime security and correctness hardening", () => {
       }),
     );
     expect(aRes.status).toBe(202);
-    for (let i = 0; i < 40; i += 1) {
-      if ((await rt.session("s-legit-a").snapshot()).pending.length > 0) break;
-      await new Promise((r) => setTimeout(r, 15));
-    }
+    await vi.waitFor(
+      async () => {
+        expect((await rt.session("s-legit-a").snapshot()).pending.length).toBeGreaterThan(0);
+      },
+      { timeout: 10_000 },
+    );
     const snapA = await rt.session("s-legit-a").snapshot();
     const signInA = snapA.pending.find((item) => item.request.kind === "sign-in");
     expect(signInA?.request.signIn?.url).toContain(
@@ -369,10 +384,12 @@ describe("embedded runtime security and correctness hardening", () => {
       }),
     );
     expect(bRes.status).toBe(202);
-    for (let i = 0; i < 40; i += 1) {
-      if ((await rt.session("s-legit-b").snapshot()).pending.length > 0) break;
-      await new Promise((r) => setTimeout(r, 15));
-    }
+    await vi.waitFor(
+      async () => {
+        expect((await rt.session("s-legit-b").snapshot()).pending.length).toBeGreaterThan(0);
+      },
+      { timeout: 10_000 },
+    );
     const snapB = await rt.session("s-legit-b").snapshot();
     const signInB = snapB.pending.find((item) => item.request.kind === "sign-in");
     expect(signInB?.request.signIn?.url).toContain(
@@ -385,7 +402,7 @@ describe("embedded runtime security and correctness hardening", () => {
 
   it("enforces fail-closed queue wake webhooks, chunked 413 caps, auth-before-body, and single authorize()", async () => {
     const pglite = await PGlite.create();
-    const closedRt = createRuntime({
+    const closedRt = trackRuntime({
       agent: defineAgent({
         model: createScriptedModel(["ok"]).model,
         modelContextWindowTokens: 128_000,
@@ -399,7 +416,7 @@ describe("embedded runtime security and correctness hardening", () => {
     expect(deniedNoSecret.status).toBe(503);
     await closedRt.close();
 
-    const secretRt = createRuntime({
+    const secretRt = trackRuntime({
       agent: defineAgent({
         model: createScriptedModel(["ok"]).model,
         modelContextWindowTokens: 128_000,
@@ -433,7 +450,7 @@ describe("embedded runtime security and correctness hardening", () => {
     await pglite.close();
 
     let authCalls = 0;
-    const rt = createRuntime({
+    const rt = trackRuntime({
       agent: defineAgent({
         model: createScriptedModel(["ok"]).model,
         modelContextWindowTokens: 128_000,
@@ -510,7 +527,7 @@ describe("embedded runtime security and correctness hardening", () => {
       inputSchema: z.object({ amount: z.number() }),
     });
 
-    const rt = createRuntime({
+    const rt = trackRuntime({
       agent: defineAgent({
         model: createScriptedModel([
           { toolCall: { id: "c-who", input: {}, name: "whoami" } },
@@ -604,11 +621,12 @@ describe("embedded runtime security and correctness hardening", () => {
           subject: "user-42",
         },
       });
-    for (let i = 0; i < 40; i += 1) {
-      const mid = await rt.session("ui-auth-1").snapshot();
-      if (mid.pending.length === 0) break;
-      await new Promise((r) => setTimeout(r, 5));
-    }
+    await vi.waitFor(
+      async () => {
+        expect((await rt.session("ui-auth-1").snapshot()).pending.length).toBe(0);
+      },
+      { timeout: 10_000 },
+    );
     const getRes = await uiRoute(new Request("https://eve.test/api/chat?id=ui-auth-1"));
     expect(getRes.status).toBe(200);
     const getText = await getRes.text();
@@ -639,7 +657,7 @@ describe("embedded runtime security and correctness hardening", () => {
     const spy = createSpyBlobStore();
     const pglite = await PGlite.create();
 
-    const rt = createRuntime({
+    const rt = trackRuntime({
       agent: defineAgent({
         model: createScriptedModel(["ok"]).model,
         modelContextWindowTokens: 128_000,
@@ -688,7 +706,7 @@ describe("embedded runtime security and correctness hardening", () => {
     let clock = 10_000;
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock);
     try {
-      const rt1 = createRuntime({
+      const rt1 = trackRuntime({
         resolveAgent: () =>
           defineAgent({
             model: createScriptedModel([
@@ -701,15 +719,19 @@ describe("embedded runtime security and correctness hardening", () => {
       });
 
       const d1 = await rt1.session("cold-sleep-1").send("nap for 5s");
-      for (let i = 0; i < 40; i += 1) {
-        const snap = await rt1.session("cold-sleep-1").snapshot();
-        if (Object.values(snap.view.calls).some((c) => c.capability.name === "sleep")) break;
-        await new Promise((r) => setTimeout(r, 10));
-      }
+      await vi.waitFor(
+        async () => {
+          const snap = await rt1.session("cold-sleep-1").snapshot();
+          expect(Object.values(snap.view.calls).some((c) => c.capability.name === "sleep")).toBe(
+            true,
+          );
+        },
+        { timeout: 10_000 },
+      );
       await rt1.close();
 
       clock += 10_000;
-      const rt2 = createRuntime({
+      const rt2 = trackRuntime({
         resolveAgent: () =>
           defineAgent({
             model: createScriptedModel(["Awake!"]).model,
@@ -732,7 +754,7 @@ describe("embedded runtime security and correctness hardening", () => {
     const schema = z
       .object({ count: z.number().int() })
       .refine((v) => v.count % 2 === 0, { message: "count must be even" });
-    const rt = createRuntime({
+    const rt = trackRuntime({
       agent: defineAgent({
         model: createScriptedModel([
           { toolCall: { id: "c-out", input: { count: 3 }, name: REPLY_TOOL_NAME } },
@@ -782,7 +804,7 @@ describe("embedded runtime security and correctness hardening", () => {
         }),
       ).then((r) => r.json() as Promise<{ readonly sessionId?: string; readonly reset?: boolean }>);
 
-    const rt1 = createRuntime({
+    const rt1 = trackRuntime({
       agent: defineAgent({
         model: createScriptedModel(["r0", "r1", "r2"]).model,
         modelContextWindowTokens: 128_000,
@@ -799,7 +821,7 @@ describe("embedded runtime security and correctness hardening", () => {
     expect(new Set([s0, s1, s2]).size).toBe(3);
     await rt1.close();
 
-    const rt2 = createRuntime({
+    const rt2 = trackRuntime({
       agent: defineAgent({
         model: createScriptedModel(["r3"]).model,
         modelContextWindowTokens: 128_000,
