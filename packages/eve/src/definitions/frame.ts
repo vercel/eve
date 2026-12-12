@@ -37,9 +37,9 @@ export function channelOf(ctx: ContextReader): SessionFrame["channel"] {
 
 export function sessionFrameOf(
   ctx: ContextReader,
-  input: { readonly view?: SessionView; readonly at?: string } = {},
+  input: { readonly view?: SessionView; readonly at?: string; readonly sessionId?: string } = {},
 ): SessionFrame {
-  const id = ctx.get(SessionIdKey);
+  const id = ctx.get(SessionIdKey) ?? input.sessionId;
   if (!isNonEmptyString(id)) throw new Error("Reaction state requires a session ID.");
   const conversation = ctx.get(ConversationContextKey);
   const parent = ctx.get(ParentSessionKey);

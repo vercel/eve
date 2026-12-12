@@ -369,7 +369,7 @@ describe("evaluateValues", () => {
       };
       const deploy = (note: string, reasoning: "low" | "high", extraLayer = false) => {
         const policy = defineHarness({
-          context: () => [{ content: note, role: "user" }],
+          turnContext: () => [{ content: note, role: "user" }],
           model: async (_ctx, below) => {
             const model = await below();
             return typeof model === "string" ? { model, reasoning } : model;

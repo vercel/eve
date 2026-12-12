@@ -1,5 +1,6 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { AlsContext } from "#context/container.js";
+import { runOutsideWorkflowStep } from "#context/workflow-step.js";
 import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { withCoreHost } from "#context/core-host.js";
@@ -132,8 +133,8 @@ export function createKernel(config: KernelConfig): StepFn {
           },
         });
         try {
-          const result = await withUsageSink(ctx, publish, () =>
-            driveKernel(runtime, store, input, generation),
+          const result = await runOutsideWorkflowStep(() =>
+            withUsageSink(ctx, publish, () => driveKernel(runtime, store, input, generation)),
           );
           return { ...result, session: saveProjection(result.session, live.read()) };
         } finally {

@@ -4,12 +4,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
+import { createCoreAgent } from "#embed/core-agent.js";
 import { requestAuthorization } from "#harness/authorization.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { suspendedSteps } from "#harness/session-machine/view.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import type { HarnessSession } from "#harness/types.js";
+import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { createTestKernel } from "#testing/kernel.js";
 import { eachEvent } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
@@ -1420,5 +1423,179 @@ describe("eager inline tool execution (real AI SDK)", () => {
       },
       toolCallId: "call_promoted",
     });
+  });
+
+  it("blocks custom call-layer below() retries after an eager authorization pause even without text", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const stream = controlledStream();
+    const authReturned = deferred();
+    let customCaught = 0;
+    let sawEmittedOutput = false;
+    const execute = vi.fn(async () => {
+      authReturned.resolve();
+      return requestAuthorization([
+        {
+          challenge: { url: "https://auth.example/start" },
+          hookUrl: "https://agent.example/hook",
+          name: "slack",
+        },
+      ]);
+    });
+
+    const doStream = vi
+      .fn<MockLanguageModelV3["doStream"]>()
+      .mockResolvedValueOnce(stream.result)
+      .mockResolvedValueOnce(replyStream("Should never retry."));
+
+    const ctx = new ContextContainer();
+    ctx.set(
+      SessionAgentKey,
+      createCoreAgent({
+        harness: defineHarness({
+          extends: false,
+          async call(callCtx, below) {
+            try {
+              return await below();
+            } catch {
+              customCaught += 1;
+              sawEmittedOutput = callCtx.hasEmittedOutput;
+              return await below();
+            }
+          },
+        }),
+        model: "m",
+      }).agent,
+    );
+
+    const runStep = createTestKernel({
+      ctx,
+      eagerToolExecution: true,
+      agent: { model: { id: "m" } },
+      handleEvent: eachEvent(async () => {}),
+      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      tools: new Map([
+        [
+          "auth_tool",
+          {
+            description: "Requires sign-in.",
+            execute,
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "auth_tool",
+          },
+        ],
+      ]),
+    });
+
+    const stepPromise = contextStorage.run(ctx, () =>
+      runStep(session("eager-custom-below-blocked"), { message: "Run auth tool." }),
+    );
+
+    stream.enqueue({ type: "stream-start", warnings: [] });
+    stream.enqueue({
+      input: "{}",
+      toolCallId: "call_auth",
+      toolName: "auth_tool",
+      type: "tool-call",
+    });
+    await authReturned.promise;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    stream.enqueue(streamTerminatedError);
+    stream.close();
+
+    const step = await stepPromise;
+    expect(customCaught).toBe(1);
+    expect(sawEmittedOutput).toBe(true);
+    expect(step.outcome).toMatchObject({ kind: "settled", turn: { isError: true } });
+    expect(doStream).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it("rebases a custom call-layer retry onto refreshed history with the interruption note after eager settlement", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const stream = controlledStream();
+    const settled = deferred();
+    const postMessage = vi.fn(async () => ({ posted: "once" }));
+
+    const doStream = vi
+      .fn<MockLanguageModelV3["doStream"]>()
+      .mockResolvedValueOnce(stream.result)
+      .mockResolvedValueOnce(replyStream("Already posted."));
+
+    const ctx = new ContextContainer();
+    ctx.set(
+      SessionAgentKey,
+      createCoreAgent({
+        harness: defineHarness({
+          extends: false,
+          async call(callCtx, below) {
+            const staleSnapshot = [...(callCtx.request.messages ?? [])];
+            try {
+              return await below();
+            } catch {
+              return await below({ messages: staleSnapshot });
+            }
+          },
+        }),
+        model: "m",
+      }).agent,
+    );
+
+    const runStep = createTestKernel({
+      ctx,
+      eagerToolExecution: true,
+      agent: { model: { id: "m" } },
+      handleEvent: eachEvent(async (event) => {
+        if (event.type === "call.settled" && event.data.callId === "call_1") {
+          settled.resolve();
+        }
+      }),
+      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      tools: new Map([
+        [
+          "post_message",
+          {
+            description: "Posts a message.",
+            execute: postMessage,
+            inputSchema: jsonSchema({
+              properties: { id: { type: "string" } },
+              required: ["id"],
+              type: "object",
+            }),
+            name: "post_message",
+          },
+        ],
+      ]),
+    });
+
+    const stepPromise = contextStorage.run(ctx, () =>
+      runStep(session("eager-custom-below-rebase"), { message: "Post once." }),
+    );
+
+    stream.enqueue({ type: "stream-start", warnings: [] });
+    stream.enqueue({
+      input: JSON.stringify({ id: "one" }),
+      toolCallId: "call_1",
+      toolName: "post_message",
+      type: "tool-call",
+    });
+    await settled.promise;
+
+    stream.enqueue(streamTerminatedError);
+    stream.close();
+
+    const step = await stepPromise;
+    expect(doStream).toHaveBeenCalledTimes(2);
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(step.outcome).toEqual({ kind: "settled", turn: { output: "Already posted." } });
+
+    const retryPrompt = JSON.stringify(doStream.mock.calls[1]?.[0]?.prompt ?? []);
+    expect(retryPrompt).toContain("post_message");
+    expect(retryPrompt).toContain("This call completed");
   });
 });

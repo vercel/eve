@@ -1,15 +1,30 @@
-import type { SystemModelMessage, ToolSet } from "ai";
+import type { ModelMessage, SystemModelMessage, ToolSet } from "ai";
 
 import type { HarnessModelMessage } from "#harness/messages.js";
+import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { nativeCompactionFor } from "#execution/model-port/model-profile.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
-import type {
-  CompactionCallRequest,
-  CompactionCallResult,
-  CompactionContext,
+import {
+  copyCompactionInternals,
+  type CompactionContext,
+  type CompactionStrategy,
+  withCompactionInternals,
 } from "#shared/compaction-strategy.js";
-import { withCompactionInternals } from "#shared/compaction-strategy.js";
+import type { EveMessage } from "#shared/eve-message.js";
+import type {
+  HarnessCompactContext,
+  HarnessCompactionCallRequest,
+  HarnessCompactionCallResult,
+  HarnessCompactionStrategy,
+  HarnessContext,
+  HarnessModelSnapshot,
+} from "#shared/harness-definition.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
+import type { JsonObject } from "#shared/json.js";
+
+export interface CompactionCallOptions {
+  readonly promptCache?: "turn" | "none";
+}
 
 export type RequestInstructions = string | SystemModelMessage | SystemModelMessage[] | undefined;
 
@@ -19,56 +34,131 @@ export interface RequestPrefix {
 }
 
 export interface StrategyRun extends Pick<
-  CompactionContext,
+  HarnessCompactContext,
   "abortSignal" | "fixedTokens" | "overflow" | "requested"
 > {
-  readonly defaultOptions?: {
-    readonly model?: import("#shared/agent-definition.js").PublicAgentStaticModelDefinition;
-    readonly threshold?: number;
-  };
+  readonly base: () => Promise<HarnessContext>;
+  readonly defaultThreshold?: number;
   readonly estimateRatio: number;
   readonly summaryRatio: number;
-  readonly model: Pick<CompactionContext["model"], "contextWindowTokens" | "maxOutputTokens">;
+  readonly model: Pick<
+    HarnessModelSnapshot,
+    "contextWindowTokens" | "maxOutputTokens" | "reasoning"
+  >;
   readonly recompacting: boolean;
-  readonly sessionId: string;
-  call(request: CompactionCallRequest): Promise<CompactionCallResult>;
-  identity(): Promise<Pick<CompactionContext["model"], "provider" | "modelId">>;
+  call(
+    request: HarnessCompactionCallRequest,
+    options?: CompactionCallOptions,
+  ): Promise<HarnessCompactionCallResult>;
+  identity(): Promise<{
+    readonly allowNative?: boolean;
+    readonly isNativeEnabled?: () => Promise<boolean>;
+    readonly modelId: string;
+    readonly provider: string;
+  }>;
 }
 
 export async function compactionContext(
   run: StrategyRun,
   input: { readonly history: readonly HarnessModelMessage[]; readonly tokens: number },
-): Promise<CompactionContext> {
+): Promise<HarnessCompactContext> {
   if (run.requested && run.overflow) {
     throw new Error("A compaction is either requested or an overflow retry, never both.");
   }
-  const identity = await run.identity();
-  const nativeCompaction = nativeCompactionFor(identity);
-  let history: StoredHistoryMessage[] | undefined;
-  return withCompactionInternals(
+  const { allowNative, isNativeEnabled, modelId, provider } = await run.identity();
+  const base = await run.base();
+  const baseNative = allowNative === false ? undefined : nativeCompactionFor({ modelId, provider });
+  const nativeCompaction =
+    baseNative === undefined || isNativeEnabled === undefined
+      ? baseNative
+      : { ...baseNative, isEnabled: isNativeEnabled };
+  let history: EveMessage[] | undefined;
+  const call: StrategyRun["call"] = (request, options) => run.call(request, options);
+  return withCompactionInternals<HarnessCompactContext>(
     {
+      ...base,
       abortSignal: run.abortSignal,
-      call: (request) => run.call(request),
-      estimate: (messages: readonly StoredHistoryMessage[]) =>
-        estimateTokens(messages as HarnessModelMessage[]) * run.estimateRatio,
+      call,
+      estimate: (messages: readonly EveMessage[]) =>
+        estimateTokens(toAiSdkMessages(messages) as HarnessModelMessage[]) * run.estimateRatio,
       fixedTokens: run.fixedTokens * run.estimateRatio,
       get history() {
-        return (history ??= cloneValue(input.history) as StoredHistoryMessage[]);
+        return (history ??= cloneValue(fromAiSdkMessages(input.history)));
       },
-      model: { ...run.model, ...identity },
+      model: {
+        ...run.model,
+        id: modelId,
+        provider,
+      },
       overflow: run.overflow,
       requested: run.requested,
-      session: { id: run.sessionId },
       tokens: input.tokens,
     },
     {
-      ...(run.defaultOptions !== undefined && { defaultOptions: run.defaultOptions }),
+      ...(run.defaultThreshold !== undefined && { defaultThreshold: run.defaultThreshold }),
       estimateRatio: run.estimateRatio,
       ...(nativeCompaction !== undefined && { nativeCompaction }),
       recompacting: run.recompacting,
       summaryRatio: run.summaryRatio,
     },
   );
+}
+
+export function toCompactionContext(ctx: HarnessCompactContext): CompactionContext {
+  let history: StoredHistoryMessage[] | undefined;
+  const call: StrategyRun["call"] = ctx.call.bind(ctx);
+  const adapted: CompactionContext = {
+    abortSignal: ctx.abortSignal,
+    call: async (request) => {
+      const { promptCache, providerOptions, system, ...rest } = request;
+      const bridged: HarnessCompactionCallRequest = {
+        ...rest,
+        ...(system !== undefined && { instructions: system === "" ? [] : system }),
+        ...(providerOptions !== undefined && {
+          providerOptions: providerOptions as Readonly<Record<string, JsonObject>>,
+        }),
+        messages: fromAiSdkMessages(request.messages as readonly ModelMessage[]),
+      };
+      const result = await call(bridged, { promptCache: promptCache ?? "none" });
+      return {
+        finishReason: result.finishReason,
+        messages: toAiSdkMessages(result.messages) as StoredHistoryMessage[],
+        text: result.text,
+      };
+    },
+    estimate: (messages) => ctx.estimate(fromAiSdkMessages(messages as readonly ModelMessage[])),
+    fixedTokens: ctx.fixedTokens,
+    get history() {
+      return (history ??= toAiSdkMessages(ctx.history) as StoredHistoryMessage[]);
+    },
+    model: {
+      ...(ctx.model.contextWindowTokens !== undefined && {
+        contextWindowTokens: ctx.model.contextWindowTokens,
+      }),
+      ...(ctx.model.maxOutputTokens !== undefined && {
+        maxOutputTokens: ctx.model.maxOutputTokens,
+      }),
+      modelId: ctx.model.id,
+      provider: ctx.model.provider ?? "unknown",
+    },
+    overflow: ctx.overflow,
+    requested: ctx.requested,
+    session: { id: ctx.session.id },
+    tokens: ctx.tokens,
+  };
+  return copyCompactionInternals(ctx, adapted);
+}
+
+export function adaptCompactionStrategy(strategy: CompactionStrategy): HarnessCompactionStrategy {
+  return async (ctx, below) => {
+    let lowerPromise: Promise<readonly StoredHistoryMessage[] | undefined> | undefined;
+    const adaptedBelow = () =>
+      (lowerPromise ??= below().then((lower) =>
+        lower === undefined ? undefined : (toAiSdkMessages(lower) as StoredHistoryMessage[]),
+      ));
+    const result = await strategy(toCompactionContext(ctx), adaptedBelow);
+    return result === undefined ? undefined : fromAiSdkMessages(result as readonly ModelMessage[]);
+  };
 }
 
 function cloneValue<T>(value: T): T {

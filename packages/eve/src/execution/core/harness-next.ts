@@ -1,18 +1,18 @@
 import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 
-import { harnessContext } from "#definitions/harness/context.js";
+import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
+  currentModel,
+  hasStage,
+  modelSnapshotOf,
   once,
   runOnion,
   sessionHarness,
   stepCatalog,
   stepDraft,
 } from "#definitions/harness/stack.js";
-import {
-  DefaultModelRetryLayer,
-  type ModelRetryDefinition,
-} from "#execution/core/default-model-retry-layer.js";
 import { enforceBudget, humanInputContext, parkBatch } from "#execution/hitl/intake.js";
+import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { callsEndTurn } from "#execution/step/after-model.js";
@@ -30,11 +30,7 @@ import {
   getTurnClientContextState,
   setTurnClientContextState,
 } from "#harness/turn-client-context.js";
-import {
-  anchorToTurn,
-  createFrameworkUserMessage,
-  type HarnessModelMessage,
-} from "#harness/messages.js";
+import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import { requestCalls } from "#harness/session-machine/calls.js";
 import { completeParts } from "#harness/session-machine/content.js";
 import { changeHistory } from "#harness/session-machine/history.js";
@@ -42,14 +38,17 @@ import { setNextState } from "#harness/session-machine/transitions.js";
 import type { StepResult } from "#harness/types.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { CallRow } from "#protocol/session-projection/tables.js";
-import type { AfterModelRetry } from "#kernel/after-model.js";
 import { nextTaskHold } from "#kernel/session-state.js";
+import type { EveMessage } from "#shared/eve-message.js";
 import {
   type HarnessAction,
   type HarnessContext,
   type HarnessLastStep,
+  type HarnessModelSnapshot,
   type HarnessNextCall,
   type HarnessNextContext,
+  type HarnessTool,
+  type InstructionBlock,
 } from "#shared/harness-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
@@ -57,11 +56,17 @@ import type { JsonObject } from "#shared/json.js";
 
 const MAX_HARNESS_NEXT_STEPS = 25;
 
+export interface NextStageSnapshot {
+  readonly instructions: readonly InstructionBlock[];
+  readonly model: HarnessModelSnapshot | undefined;
+  readonly tools: Readonly<Record<string, HarnessTool>>;
+}
+
 export interface RunNextInput {
   readonly reason: "input" | "model" | "call" | "tasks";
   readonly defaultAction: () => HarnessAction;
   readonly lastStep?: () => HarnessLastStep;
-  readonly modelRetry?: AfterModelRetry;
+  readonly snapshot?: NextStageSnapshot;
   readonly clientContext?: readonly string[];
   readonly turnInput?: readonly ModelMessage[];
   readonly modelResult?: HarnessStepResult;
@@ -80,19 +85,12 @@ export async function runNextStage(
   input: RunNextInput,
 ): Promise<StepResult> {
   const stack = await sessionHarness(runtime.ctx);
-  const nextLayers = stack.layers.flatMap((layer, index) => {
-    const definition: ModelRetryDefinition | undefined = layer.definition;
-    if (typeof definition?.next !== "function") return [];
-    const retry = definition[DefaultModelRetryLayer];
-    if (retry !== undefined && retry.reason !== input.modelRetry) return [];
-    return [
-      {
-        fn: definition.next,
-        key: (retry === undefined ? undefined : definition.name) ?? `${layer.label}:${index}`,
-        retry,
-      },
-    ];
-  });
+  const nextLayers = hasStage(stack, "next")
+    ? stack.layers.flatMap((layer, index) => {
+        const fn = layer.definition?.next;
+        return typeof fn === "function" ? [{ fn, key: `${layer.label}:${index}` }] : [];
+      })
+    : [];
   const workingTasks = runtime.hostPorts.backgroundTasks.workingTaskIds(store.session());
   const currentState = store.view().turn.next ?? {
     continuations: {},
@@ -105,48 +103,60 @@ export async function runNextStage(
   const calls = settledTurnCalls(view.calls, turnStart, currentState.tags);
   const lastStep = input.lastStep?.();
 
-  const loadDraft = once(() => stepDraft(stepSourceOf(runtime, store)));
   const history = store.session().history;
   let baseCtx: HarnessContext | undefined;
-  const contextOf = () =>
-    (baseCtx ??= harnessContext(runtime.ctx, {
+  const contextOf = async () => {
+    if (baseCtx !== undefined) return baseCtx;
+    let snapshot = input.snapshot;
+    if (snapshot === undefined) {
+      const draft = await stepDraft(stepSourceOf(runtime, store));
+      snapshot = {
+        instructions: partsOf(await draft.system()),
+        model: modelSnapshotOf(currentModel(runtime.ctx)),
+        tools: toPublicTools(await draft.tools()),
+      };
+    }
+    return (baseCtx = harnessContext(runtime.ctx, {
+      ...snapshot,
       history: input.turnInput === undefined ? history : [...history, ...input.turnInput],
-      system: async () => await (await loadDraft()).system(),
-      tools: async () => await (await loadDraft()).tools(),
+      sessionId: store.session().sessionId,
       view,
     }));
+  };
 
   const incremented = new Set<string>();
   const defaultAction = once(input.defaultAction);
   let action: HarnessAction;
   try {
-    action = await runOnion(
-      nextLayers,
-      undefined,
-      async (layer, _, below) => {
-        let belowAction: HarnessAction | undefined;
-        const context: HarnessNextContext = {
-          ...contextOf(),
-          calls,
-          continuations: currentState.continuations[layer.key] ?? 0,
-          lastStep,
-          reason: input.reason,
-          workingTasks,
-        };
-        const chosen = validateAction(
-          await layer.fn(context, async () => (belowAction = await below())),
-        );
-        if (
-          layer.retry === undefined &&
-          ("model" in chosen || "call" in chosen) &&
-          !("model" in (belowAction ?? (await defaultAction())))
-        ) {
-          incremented.add(layer.key);
-        }
-        return chosen;
-      },
-      defaultAction,
-    );
+    action =
+      nextLayers.length === 0
+        ? await defaultAction()
+        : await runOnion(
+            nextLayers,
+            undefined,
+            async (layer, _, below) => {
+              let belowAction: HarnessAction | undefined;
+              const context: HarnessNextContext = {
+                ...(await contextOf()),
+                calls,
+                continuations: currentState.continuations[layer.key] ?? 0,
+                lastStep,
+                reason: input.reason,
+                workingTasks,
+              };
+              const chosen = validateAction(
+                await layer.fn(context, async () => (belowAction = await below())),
+              );
+              if (
+                ("model" in chosen || "call" in chosen) &&
+                !("model" in (belowAction ?? (await defaultAction())))
+              ) {
+                incremented.add(layer.key);
+              }
+              return chosen;
+            },
+            defaultAction,
+          );
   } catch (error) {
     if (!(error instanceof InvalidHarnessActionError)) throw error;
     return failTurn(runtime, store, error, "HARNESS_FAILED");
@@ -233,19 +243,7 @@ export async function runNextStage(
 
   if ("model" in action) {
     const message = action.model === true ? undefined : action.model.message;
-    const retryLayer = nextLayers.find(
-      (layer) => layer.retry?.notice === message && layer.retry !== undefined,
-    );
-    if (retryLayer !== undefined) {
-      const { key } = retryLayer;
-      nextContinuations[key] = (nextContinuations[key] ?? 0) + 1;
-    }
-    const appended =
-      retryLayer?.retry?.anchorNotice === true &&
-      typeof message === "string" &&
-      turnId !== undefined
-        ? anchorToTurn(createFrameworkUserMessage("execution.retry", message), turnId)
-        : harnessMessage(message);
+    const appended = harnessMessage(message);
     if (
       nextLayers.length > 0 ||
       incremented.size > 0 ||
@@ -293,13 +291,11 @@ function commitNextInput(store: SessionStore, input: RunNextInput): void {
   }
 }
 
-function harnessMessage(
-  message: string | ModelMessage | undefined,
-): HarnessModelMessage | undefined {
+function harnessMessage(message: string | EveMessage | undefined): HarnessModelMessage | undefined {
   if (message === undefined) return undefined;
   return typeof message === "string"
     ? createFrameworkUserMessage("execution.retry", message)
-    : (message as HarnessModelMessage);
+    : (toAiSdkMessage(message) as HarnessModelMessage);
 }
 
 async function executeHarnessCalls(

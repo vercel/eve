@@ -11,7 +11,7 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import type { HarnessSession } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
-import { defineHarness, defineInternalHarness } from "#shared/harness-definition.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
 
@@ -58,7 +58,7 @@ describe("createCoreAgent", () => {
     const { model } = scripted;
 
     const core = createCoreAgent({
-      harness: defineInternalHarness({
+      harness: defineHarness({
         async call(ctx, below) {
           if (scripted.callCount() > 0) return await below();
           originalCallMessages = ctx.request.messages;
@@ -135,7 +135,7 @@ describe("createCoreAgent", () => {
     const scripted = createScriptedModel(["The answer is 42."]);
     const rejected: unknown[] = [];
     const core = createCoreAgent({
-      harness: defineInternalHarness({
+      harness: defineHarness({
         async call(_ctx, below) {
           const result = await below();
           try {
@@ -175,5 +175,35 @@ describe("createCoreAgent", () => {
     const keyOf = (tool: object) => Reflect.get(tool, sourceKey);
     expect(keyOf(first)).toContain("first");
     expect(keyOf(second)).toContain("second");
+  });
+
+  it("runs a 6-line model fallback chain in defineHarness({ call }) end-to-end", async () => {
+    const primary = createScriptedModel([
+      () => {
+        throw Object.assign(new Error("primary model down"), { isRetryable: false });
+      },
+    ]);
+    const backup = createScriptedModel(["Answered by fallback model."]);
+    const core = createCoreAgent({
+      harness: defineHarness({
+        async call(ctx, below) {
+          try {
+            return await below();
+          } catch (error) {
+            if (ctx.hasEmittedOutput) throw error;
+            return await below({ model: backup.model });
+          }
+        },
+      }),
+      model: primary.model,
+    });
+
+    const { result } = await runCoreTurn(core, "Check order status.");
+    expect(result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Answered by fallback model." },
+    });
+    expect(primary.callCount()).toBe(1);
+    expect(backup.callCount()).toBe(1);
   });
 });

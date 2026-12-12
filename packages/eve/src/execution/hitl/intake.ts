@@ -8,8 +8,7 @@ import { type Clearance } from "#harness/clearance.js";
 import { committedMessages, type Transition } from "#harness/session-machine/commit.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
-import { runIntakeStage, sessionHarness, stepCatalog } from "#definitions/harness/stack.js";
-import { coalesceTurnInputs } from "#harness/messages.js";
+import { stepCatalog } from "#definitions/harness/stack.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { CoordinationToolCall } from "#execution/tool-port/coordination.js";
 import { cancelPromotedTasks, type PromotedTaskCall } from "#tools/task-handoff.js";
@@ -61,6 +60,7 @@ import {
   queueInput,
   requestLimit,
   requireSignIn,
+  resolveHumanIntake,
   responsePolicyRequestIds,
   settleApprovals,
   settleLimit,
@@ -162,27 +162,13 @@ export async function admitHumanInput(
   const typedAnswers = config.typedAnswers !== false;
   const priorQueued = options.takeQueued ? store.view().turn.queued : undefined;
   const limit = openLimit(store.view());
-  const stack = await sessionHarness(runtime.ctx);
-  const intakeResult = await runIntakeStage(
-    stack,
-    {
-      hasOpenLimit: limit !== undefined,
-      input,
-      queued: priorQueued,
-      takeQueued: options.takeQueued,
-      typedAnswersAllowed: typedAnswers,
-      view: store.view(),
-    },
-    async ({ input: incoming, queued }) => {
-      const merged =
-        queued === undefined
-          ? incoming
-          : incoming === undefined
-            ? queued
-            : coalesceTurnInputs(queued, incoming);
-      return { input: merged, rawInput: merged };
-    },
-  );
+  const intakeResult = resolveHumanIntake({
+    hasOpenLimit: limit !== undefined,
+    input,
+    queued: priorQueued,
+    typedAnswersAllowed: typedAnswers,
+    view: store.view(),
+  });
   if (options.takeQueued && store.view().turn.queued !== undefined) {
     await store.apply(clearQueuedInput(store.view()));
   }
