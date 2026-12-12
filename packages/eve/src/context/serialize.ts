@@ -43,9 +43,10 @@ export function serializeContext(ctx: AlsContext): Record<string, unknown> {
 
 export async function deserializeContext(
   serialized: Record<string, unknown>,
+  initial?: ContextContainer,
 ): Promise<ContextContainer> {
   let data = serialized;
-  const ctx = new ContextContainer();
+  const ctx = initial ?? new ContextContainer();
 
   if (data[STATE_LAYOUT_KEY] !== undefined && data[STATE_LAYOUT_KEY] !== STATE_LAYOUT_VERSION) {
     throw new IncompatibleStateLayoutError();

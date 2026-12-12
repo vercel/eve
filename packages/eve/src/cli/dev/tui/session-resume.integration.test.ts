@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
@@ -6,6 +10,7 @@ import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
 import { EveTUIRunner, type AgentTUIRenderer } from "#cli/dev/tui/runner.js";
 import { Client } from "#client/index.js";
 import { createAgent } from "#embed/create-agent.js";
+import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#testing/approval-resume.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -128,6 +133,79 @@ describe("EveTUIRunner --session reattachment", () => {
     } finally {
       await server?.close();
       vi.unstubAllEnvs();
+    }
+  });
+
+  it("resumes a SQLite-persisted session across full HTTP dev server restarts", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "eve-http-sqlite-resume-"));
+    const dbPath = join(dir, "dev.db");
+    const makeAgent = () =>
+      createAgent({
+        model: markMockModel(
+          new MockLanguageModelV4({
+            doStream: async (options: LanguageModelV4CallOptions) => {
+              const text = JSON.stringify(options.prompt);
+              if (text.includes("What was the code word?")) {
+                return textStreamResult(
+                  text.includes("nebula") ? "The code word is nebula." : "I do not remember.",
+                );
+              }
+              return textStreamResult("Noted: nebula.");
+            },
+            modelId: "session-resume-sqlite-scripted",
+            provider: "eve-test",
+          }),
+        ),
+        modelContextWindowTokens: 200_000,
+        name: "resume-agent",
+        sandbox: JustBashSandbox.environment(),
+      });
+
+    try {
+      vi.stubEnv("EVE_DEV", "1");
+      let sessionId = "";
+      const storage1 = createSqliteStorage(dbPath);
+      const server1 = await startInProcessHttpServer({
+        agent: await makeAgent(),
+        storage: storage1,
+      });
+      try {
+        const client1 = new Client({ baseUrl: server1.url });
+        const created = await client1.sessions.create({ message: "Remember code word: nebula" });
+        sessionId = created.session.id;
+        expect((await created.delivery.result()).reply).toBe("Noted: nebula.");
+      } finally {
+        await server1.close();
+        await storage1.close?.();
+      }
+
+      const storage2 = createSqliteStorage(dbPath);
+      const server2 = await startInProcessHttpServer({
+        agent: await makeAgent(),
+        storage: storage2,
+      });
+      try {
+        const client2 = new Client({ baseUrl: server2.url });
+        const resumed = await runResumeScenario({
+          client: client2,
+          initialSessionId: sessionId,
+          prompt: "What was the code word?",
+          serverUrl: server2.url,
+          waitForText: "The code word is nebula.",
+        });
+        const combined = resumed.snapshots.join("\n");
+        expect(resumed.errors).toEqual([]);
+        expect(combined).toContain("Remember code word: nebula");
+        expect(combined).toContain("Noted: nebula.");
+        expect(combined).toContain("The code word is nebula.");
+        expect(new Set(resumed.observedSessionIds)).toEqual(new Set([sessionId]));
+      } finally {
+        await server2.close();
+        await storage2.close?.();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(dir, { force: true, recursive: true });
     }
   });
 });
