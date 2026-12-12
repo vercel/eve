@@ -177,19 +177,22 @@ describe("adversarial defineHarness DST", () => {
     const session = createCoreSession({
       agent: {
         harness: defineHarness({
+          provideTools: {
+            ship: defineTool({
+              approval: () => "user-approval",
+              description: "Ship revision 1",
+              execute: async ({ target }) => {
+                executions += 1;
+                return { shipped: target };
+              },
+              inputSchema: z.object({ target: z.string() }),
+            }),
+          },
           tools: async (_ctx, below) => {
             const base = await below();
             return {
               ...base,
-              ship: defineTool({
-                approval: () => "user-approval",
-                description: `Ship revision ${version}`,
-                execute: async ({ target }) => {
-                  executions += 1;
-                  return { shipped: target };
-                },
-                inputSchema: z.object({ target: z.string() }),
-              }),
+              ship: { ...base.ship!, description: `Ship revision ${version}` },
             };
           },
         }),

@@ -15,6 +15,12 @@ import {
 import { toError, toErrorMessage, walkCauseChain } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
+import {
+  createModelCallError,
+  isModelCallError,
+  type ModelCallError,
+  type ModelErrorReason,
+} from "#shared/model-error.js";
 
 const RESPONSE_BODY_SNIPPET_LIMIT = 1_000;
 const API_ERROR_SUMMARY_LIMIT = 800;
@@ -223,9 +229,12 @@ function collectUnsupportedToolTypesFromValue(value: unknown, out: Set<string>):
 export function extractModelCallErrorDetails(error: unknown): JsonObject {
   const modelSignals = readModelCallSignals(extractErrorSignals(error));
   const details: Record<string, JsonValue> = {};
-  if (error instanceof ContentFilteredModelResponseError) {
-    details.finishReason = "content-filter";
-    if (error.generationId) details.generationId = error.generationId;
+  for (const current of walkCauseChain(error)) {
+    if (current instanceof ContentFilteredModelResponseError) {
+      details.finishReason = "content-filter";
+      if (current.generationId) details.generationId = current.generationId;
+      break;
+    }
   }
   for (const key of DETAIL_KEYS) {
     const value = modelSignals[key];
@@ -350,6 +359,21 @@ export function refusesOnlyTheCaller(error: unknown, perUserModel: boolean): boo
 
 export function classifyModelCallError(error: unknown): "retry" | "recoverable" | "terminal" {
   if (isTurnCancellation(error) || credentialErrorIn(error) !== undefined) return "terminal";
+  if (isModelCallError(error)) {
+    if (error.cause !== undefined) return classifyModelCallError(error.cause);
+    if (error.reason.kind === "rate_limit" || error.reason.kind === "transient") return "retry";
+    if (
+      error.reason.kind === "empty_response" ||
+      error.reason.kind === "context_overflow" ||
+      error.reason.kind === "content_filtered"
+    ) {
+      return "recoverable";
+    }
+    if (error.reason.kind === "auth" || error.reason.kind === "request_rejected") {
+      return "terminal";
+    }
+    return "recoverable";
+  }
   if (error instanceof EmptyModelResponseError) return "recoverable";
 
   const signals = extractErrorSignals(error);
@@ -535,10 +559,171 @@ function truncateSnippet(value: string, maxLength: number): string {
   return value.length <= maxLength ? value : `${value.slice(0, maxLength)}...<truncated>`;
 }
 
+export function extractRetryAfterMs(error: unknown): number | undefined {
+  if (isModelCallError(error) && error.reason.kind === "rate_limit") {
+    return error.reason.retryAfterMs;
+  }
+  for (const candidate of walkCauseChain(error)) {
+    if (!isObject(candidate)) continue;
+    const headers = candidate.responseHeaders;
+    if (!isObject(headers)) continue;
+    const msHeader = readHeader(headers, "retry-after-ms");
+    if (msHeader !== undefined) {
+      const parsed = Number(msHeader);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    const secHeader = readHeader(headers, "retry-after");
+    if (secHeader !== undefined) {
+      const seconds = Number(secHeader);
+      if (Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds * 1_000);
+      const timestamp = Date.parse(secHeader);
+      if (Number.isFinite(timestamp)) {
+        const delta = timestamp - Date.now();
+        if (delta > 0) return delta;
+      }
+    }
+  }
+  return undefined;
+}
+
+function readHeader(headers: Record<string, unknown>, name: string): string | undefined {
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === name && typeof value === "string" && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return undefined;
+}
+
 export function isContextOverflowError(error: unknown): boolean {
+  if (isModelCallError(error)) return error.reason.kind === "context_overflow";
   return summarizeKnownError(error)?.id === "model-context-overflow";
 }
 
 export function isImageRejectionError(error: unknown): boolean {
   return summarizeKnownError(error)?.id === "model-image-rejected";
+}
+
+export function toModelCallError(error: unknown): ModelCallError {
+  if (isModelCallError(error)) return error;
+  const missingRef = findMissingProviderReferenceError(error);
+  if (missingRef !== undefined) {
+    const available =
+      missingRef.reference !== undefined
+        ? Object.entries(missingRef.reference)
+            .filter(([, value]) => typeof value === "string" && value.length > 0)
+            .map(([key]) => key)
+            .sort()
+        : [];
+    return createModelCallError({
+      message: `Missing provider file reference for provider "${missingRef.provider ?? "unknown"}" (available providers: ${available.length > 0 ? available.join(", ") : "none"}).`,
+      reason: { kind: "request_rejected" },
+      retryable: false,
+    });
+  }
+  const cause = toError(error);
+  const { reason, retryable } = classifyModelErrorReason(error);
+  return createModelCallError({
+    cause,
+    message: cause.message,
+    reason,
+    retryable,
+  });
+}
+
+function findMissingProviderReferenceError(
+  error: unknown,
+): { readonly provider?: string; readonly reference?: Record<string, unknown> } | undefined {
+  for (const link of walkCauseChain(error)) {
+    if (isObject(link) && link.name === "AI_NoSuchProviderReferenceError") {
+      return {
+        ...(typeof link.provider === "string" && { provider: link.provider }),
+        ...(isObject(link.reference) && { reference: link.reference }),
+      };
+    }
+  }
+  return undefined;
+}
+
+function classifyModelErrorReason(error: unknown): {
+  readonly reason: ModelErrorReason;
+  readonly retryable: boolean;
+} {
+  if (error instanceof EmptyModelResponseError) {
+    return {
+      reason: {
+        ...(error.finishReason !== undefined && { finishReason: error.finishReason }),
+        kind: "empty_response",
+      },
+      retryable: true,
+    };
+  }
+  if (isNoOutputGeneratedError(error)) {
+    return { reason: { kind: "empty_response" }, retryable: true };
+  }
+  if (error instanceof ContentFilteredModelResponseError) {
+    return { reason: { kind: "content_filtered" }, retryable: false };
+  }
+
+  const signals = extractErrorSignals(error);
+  const summary = summarizeKnownErrorSignals(signals);
+  const modelSignals = readModelCallSignals(signals);
+  const status = modelSignals.statusCode ?? modelSignals.upstreamStatusCode;
+
+  if (summary?.id === "model-context-overflow") {
+    return { reason: { kind: "context_overflow" }, retryable: false };
+  }
+  if (summary?.tags.includes("refused") === true) {
+    return { reason: { kind: "content_filtered" }, retryable: false };
+  }
+  if (
+    status === 401 ||
+    status === 403 ||
+    summary?.id === "model-provider-api-key-missing" ||
+    modelSignals.upstreamType === "authentication_error" ||
+    modelSignals.gatewayType === "authentication_error"
+  ) {
+    return {
+      reason: { kind: "auth", ...(status !== undefined && { status }) },
+      retryable: false,
+    };
+  }
+  if (
+    status === 429 ||
+    modelSignals.upstreamType === "rate_limit_exceeded" ||
+    modelSignals.gatewayType === "rate_limit_exceeded"
+  ) {
+    const retryAfterMs = extractRetryAfterMs(error);
+    return {
+      reason: {
+        kind: "rate_limit",
+        ...(retryAfterMs !== undefined && { retryAfterMs }),
+        ...(status !== undefined && { status }),
+      },
+      retryable: true,
+    };
+  }
+  if (classifyModelCallError(error) === "retry") {
+    return {
+      reason: { kind: "transient", ...(status !== undefined && { status }) },
+      retryable: true,
+    };
+  }
+  if (
+    (status !== undefined && status >= 400 && status < 500) ||
+    modelSignals.gatewayType === "invalid_request_error" ||
+    modelSignals.upstreamType === "invalid_request_error" ||
+    modelSignals.upstreamType === "model_not_found" ||
+    modelSignals.gatewayName === "GatewayInvalidRequestError" ||
+    summary?.id === "model-capability-unsupported"
+  ) {
+    return {
+      reason: { kind: "request_rejected", ...(status !== undefined && { status }) },
+      retryable: false,
+    };
+  }
+  return {
+    reason: { kind: "unknown", ...(status !== undefined && { status }) },
+    retryable: false,
+  };
 }

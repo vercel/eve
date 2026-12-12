@@ -1,4 +1,5 @@
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { decodeStoredMessage, fromAiSdkMessages } from "#execution/model-port/message-codec.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
@@ -596,7 +597,7 @@ export async function saveHistoryChunks(
   const writeId = crypto.randomUUID();
   const chunkIds: string[] = [];
   for (let start = 0; start < history.length; start += HISTORY_CHUNK_SIZE) {
-    const slice = history.slice(start, start + HISTORY_CHUNK_SIZE);
+    const slice = fromAiSdkMessages(history.slice(start, start + HISTORY_CHUNK_SIZE));
     const payload = JSON.stringify(slice);
     const digest = (await sha256HexAsync(`${sessionId}\n${payload}`)).slice(0, 32);
     let chunkId = known.get(digest);
@@ -644,7 +645,8 @@ export async function loadHistoryChunks(
     if (entry === undefined) {
       throw new Error(`Missing history chunk "${chunkIds[index]}" in session storage.`);
     }
-    out.push(...(JSON.parse(entry.value) as HarnessModelMessage[]));
+    const parsed = JSON.parse(entry.value) as readonly unknown[];
+    out.push(...parsed.map((message) => decodeStoredMessage(message) as HarnessModelMessage));
   }
   return out;
 }

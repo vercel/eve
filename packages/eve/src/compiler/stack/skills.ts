@@ -60,7 +60,7 @@ export const skillsLayer: HarnessLayer = {
     const bundle = compiledBundleOf(run.container);
     const own = bundle?.resolvedAgent.skills ?? [];
     const skillRoot = modelSkillRootOf(run.container);
-    const lower = await run.tools();
+    const lower = run.tools;
     const listed = skillsSection(
       own.map((skill) => lower.skills.get(skill.name) ?? skill),
       skillRoot,
@@ -124,7 +124,7 @@ function skillsSection(
   );
   return listed === null
     ? undefined
-    : section("eve.skills", listed, { order: SECTION_ORDER.skills });
+    : section("eve.skills", listed, { order: SECTION_ORDER.skills, staticPrefix: true });
 }
 
 export function skillLayer(resolver: ResolvedDynamicDefinition<"skill">): HarnessLayer {

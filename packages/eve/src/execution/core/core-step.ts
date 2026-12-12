@@ -24,8 +24,8 @@ export const AnswerRespondersKey = new ContextKey<
 >("eve.answerResponders");
 import { runInReadOnlyState } from "#context/read-only-state.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
-import { harnessContext } from "#definitions/harness/context.js";
-import { EMPTY_TOOLS } from "#definitions/harness/stack.js";
+import { harnessObserverContext } from "#definitions/harness/context.js";
+import { hasStage } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { withCoreHost, type HostPorts, type StepLifecycleScope } from "#context/core-host.js";
@@ -681,16 +681,14 @@ async function reactTo(
 ): Promise<void> {
   if (facts.length === 0) return;
   try {
-    const layers = (await agent.harness()).layers.filter((layer) => layer.definition?.on);
+    const stack = await agent.harness();
+    if (!hasStage(stack, "on")) return;
+    const layers = stack.layers.filter((layer) => layer.definition?.on);
     if (layers.length === 0) return;
     const run = () =>
       contextStorage.run(ctx, () =>
         runInReadOnlyState(async () => {
-          const { harness: _harness, ...eventCtx } = harnessContext(ctx, {
-            history,
-            system: async () => [],
-            tools: async () => EMPTY_TOOLS,
-          });
+          const eventCtx = harnessObserverContext(ctx, { history });
           for (const layer of layers.toReversed()) {
             const handlers = layer.definition!.on as Readonly<
               Record<string, ((event: SessionEvent, ctx: unknown) => unknown) | undefined>

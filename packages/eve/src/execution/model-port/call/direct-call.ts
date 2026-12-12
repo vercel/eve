@@ -1,8 +1,18 @@
-import { type LanguageModel, type ModelMessage, streamText, type ToolSet } from "ai";
+import type { LanguageModel, ModelMessage, ToolSet } from "ai";
 
 import { AuthKey } from "#context/keys.js";
-import { runCallStage, sessionHarness } from "#definitions/harness/stack.js";
+import { harnessContext } from "#definitions/harness/context.js";
 import {
+  mergeProviderOptionsShallow,
+  type ModelChoice,
+  modelSnapshotOf,
+  runCallStage,
+  runRequestStage,
+  sessionHarness,
+} from "#definitions/harness/stack.js";
+import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
+import {
+  modelIdentity,
   prepareNativeCompactionRequest,
   resolveModelProfile,
 } from "#execution/model-port/model-profile.js";
@@ -10,24 +20,33 @@ import { resolveCallProviderOptions } from "#execution/model-port/provider-safet
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
+import type {
+  AgentReasoningDefinition,
+  PublicAgentStaticModelDefinition,
+} from "#shared/agent-definition.js";
+import type { HarnessRequest, HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 
 import type { CredentialedModel } from "./credential.js";
 import { credentialedModelOf } from "./credentialed-model.js";
 import { normalizeModelStreamError } from "./errors.js";
 import {
-  COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
-  materializeAttempt,
-  modelAttempts,
-  streamModelAttempt,
-} from "./run.js";
-import {
   buildGatewayAttributionHeaders,
   gatewayAgentTag,
   withGatewayTraceContext,
 } from "./model.js";
-import { resolveMaxOutputTokens } from "./recovery.js";
+import {
+  modelInstructions,
+  publicToolsFromToolSet,
+  stripDisabledProviderToolOptions,
+} from "./request.js";
+import {
+  type AttemptModelTarget,
+  materializeAttempt,
+  modelAttempts,
+  resolveAttemptModel,
+  streamModelAttempt,
+} from "./run.js";
 import {
   extractGatewayCostUsd,
   extractTokenUsageDelta,
@@ -37,19 +56,13 @@ import {
 
 export interface DirectModelRequest {
   readonly messages: readonly ModelMessage[];
+  readonly instructions?: readonly InstructionBlock[];
   readonly tools?: ToolSet;
-  readonly system: Parameters<typeof streamText>[0]["system"];
-  readonly providerOptions?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  readonly publicTools?: Readonly<Record<string, HarnessTool>>;
+  readonly reasoning?: AgentReasoningDefinition;
+  readonly maxOutputTokens?: number | null;
+  readonly providerOptions?: Readonly<Record<string, JsonObject>>;
   readonly promptCache?: "turn" | "none";
-}
-
-function compactionInstructions(system: DirectModelRequest["system"], note?: string) {
-  if (!note) return system;
-  if (typeof system === "string") return `${system}\n\n${note}`;
-  return [
-    ...(system === undefined ? [] : Array.isArray(system) ? system : [system]),
-    { content: note, role: "system" as const },
-  ];
 }
 
 export interface DirectModelResult {
@@ -64,33 +77,43 @@ export async function createDirectModelCaller(
   store: SessionStore,
   input: {
     readonly runId: string;
+    readonly turnLiveModel?: LanguageModel;
     readonly turnModel: () => Promise<CredentialedModel>;
     readonly turnReference: RuntimeModelReference;
     readonly telemetryTurnId?: string;
     readonly model?: PublicAgentStaticModelDefinition;
-    readonly defaultReference?: RuntimeModelReference;
+    readonly defaultChoice?: ModelChoice;
   },
 ): Promise<{
+  readonly model: LanguageModel;
   readonly modelId: string;
   run(prompt: DirectModelRequest): Promise<DirectModelResult>;
 }> {
   const { config } = runtime;
   const session = store.session();
-  const { defaultReference, model: which, turnReference } = input;
+  const { defaultChoice, model: which, turnLiveModel, turnReference } = input;
   const reference =
     typeof which === "string"
-      ? defaultReference?.id === which
-        ? defaultReference
+      ? defaultChoice?.reference.id === which
+        ? defaultChoice.reference
         : { id: which }
       : which !== undefined
         ? undefined
-        : turnReference;
-  const { model, renew } =
+        : (defaultChoice?.reference ?? turnReference);
+  const reusesTurnModel =
+    which === undefined &&
+    (reference === turnReference ||
+      (reference?.id === turnReference.id &&
+        reference.sourceField !== "compaction.model" &&
+        (defaultChoice?.model === undefined || defaultChoice.model === turnLiveModel)));
+  const { model, renew, scoped } =
     which !== undefined && typeof which !== "string"
-      ? { model: which as LanguageModel, renew: undefined }
-      : reference === turnReference
+      ? { model: which as LanguageModel, renew: undefined, scoped: undefined }
+      : reusesTurnModel
         ? await input.turnModel()
-        : await credentialedModelOf(await config.resolveModel(reference!));
+        : which === undefined && defaultChoice?.model !== undefined
+          ? await credentialedModelOf(defaultChoice.model)
+          : await credentialedModelOf(await config.resolveModel(reference!));
   const profile = resolveModelProfile(model);
   const stack = await sessionHarness(runtime.ctx);
   const headers = buildGatewayAttributionHeaders(profile, config.runtimeIdentity);
@@ -98,118 +121,262 @@ export async function createDirectModelCaller(
     reference?.gatewayAgentTag ?? turnReference.gatewayAgentTag,
     headers,
   );
-  const tracedModel = withGatewayTraceContext(
-    model,
-    profile,
-    runtime.instrumentation?.gatewayTraceContextHeaders,
-  );
+  const baseReference = reference ?? { id: modelIdentity(model).modelId };
+
   const run = async (prompt: DirectModelRequest): Promise<DirectModelResult> => {
-    const { promptCache, providerOptions, tools, ...rest } = prompt;
+    const {
+      instructions: initialInstructions = [],
+      maxOutputTokens: initialMaxOutputTokens,
+      messages: initialAiMessages,
+      promptCache,
+      providerOptions,
+      publicTools,
+      reasoning: initialReasoning,
+      tools,
+    } = prompt;
     const isNative = profile.nativeCompaction?.isTrigger(providerOptions) === true;
     let attemptIndex = 0;
-    const mergedOpts = resolveCallProviderOptions({
-      agentTag,
-      auth: runtime.ctx.get(AuthKey) ?? null,
-      overrides: providerOptions,
-      profile,
-      promptCache: promptCache === "turn" ? undefined : "none",
-      providerOptions: reference?.providerOptions,
-      session,
-    });
+    let activeRenew: CredentialedModel["renew"] = renew;
     const strippedTools =
       tools === undefined
         ? undefined
         : (Object.fromEntries(
             Object.entries(tools).map(([k, t]) => [k, { ...t, execute: undefined }]),
           ) as ToolSet);
-    let lastMaxOutputTokens: number | undefined;
-    return runCallStage(
+    const initialTools = publicTools ?? publicToolsFromToolSet(strippedTools);
+    const initialMessages = fromAiSdkMessages(initialAiMessages);
+    const estimatedInputTokens =
+      estimateTokens(modelInstructions({ instructions: initialInstructions, profile }) ?? "") +
+      estimateTokens(initialAiMessages) +
+      (strippedTools !== undefined ? estimateTokens(strippedTools) : 0);
+
+    const baseTarget: AttemptModelTarget = {
+      model,
+      profile,
+      reference: baseReference,
+      ...(renew !== undefined && { renew }),
+      ...(scoped !== undefined && { scoped }),
+    };
+
+    const directAttempts = modelAttempts<DirectModelResult, AttemptModelTarget>(
+      async (override, meta) => {
+        const active = meta.resolvedTarget ?? baseTarget;
+        activeRenew = active.renew;
+        const switched = active.model !== model;
+        const activeHeaders = switched
+          ? buildGatewayAttributionHeaders(active.profile, config.runtimeIdentity)
+          : headers;
+        const activeAgentTag = switched
+          ? gatewayAgentTag(
+              active.reference.gatewayAgentTag ?? turnReference.gatewayAgentTag,
+              activeHeaders,
+            )
+          : agentTag;
+
+        const attemptNumber = attemptIndex++;
+        const activeSnapshot = modelSnapshotOf(active.reference, modelIdentity(active.model))!;
+        const shaped = await runRequestStage(
+          stack,
+          () => ({
+            ...harnessContext(runtime.ctx, {
+              history: initialAiMessages,
+              instructions: initialInstructions,
+              model: activeSnapshot,
+              sessionId: session.sessionId,
+              tools: initialTools,
+              view: store.view().projection.view,
+            }),
+            attempt: attemptNumber + 1,
+            model: activeSnapshot,
+            purpose: "compaction",
+            step: store.position().stepIndex,
+          }),
+          async () => ({
+            instructions: override.instructions,
+            messages: override.messages,
+            tools: override.tools,
+            ...(override.reasoning !== undefined && { reasoning: override.reasoning }),
+            ...(override.maxOutputTokens !== undefined && {
+              maxOutputTokens: override.maxOutputTokens,
+            }),
+            ...(override.providerOptions !== undefined && {
+              providerOptions: override.providerOptions,
+            }),
+          }),
+        );
+
+        const system = modelInstructions({
+          instructions: shaped.instructions,
+          profile: active.profile,
+        });
+        const encodedMessages =
+          shaped.messages === initialMessages
+            ? initialAiMessages
+            : toAiSdkMessages(shaped.messages);
+        let effectiveTools: ToolSet | undefined;
+        let removedTools: Set<string> | undefined;
+        if (strippedTools !== undefined) {
+          const kept: ToolSet = {};
+          const removed = new Set<string>();
+          for (const [name, tool] of Object.entries(strippedTools)) {
+            if (Object.hasOwn(shaped.tools, name)) {
+              kept[name] = tool;
+            } else {
+              removed.add(name);
+            }
+          }
+          effectiveTools = Object.keys(kept).length > 0 ? kept : undefined;
+          if (removed.size > 0) removedTools = removed;
+        }
+        const resolvedProviderOptions = resolveCallProviderOptions({
+          agentTag: activeAgentTag,
+          auth: runtime.ctx.get(AuthKey) ?? null,
+          overrides: shaped.providerOptions,
+          profile: active.profile,
+          promptCache: promptCache === "turn" ? undefined : "none",
+          providerOptions: active.reference.providerOptions,
+          session,
+        }) as Record<string, JsonObject> | undefined;
+        const cleanedProviderOptions =
+          removedTools !== undefined
+            ? stripDisabledProviderToolOptions(resolvedProviderOptions, removedTools)
+            : resolvedProviderOptions;
+        const nativePrepared = prepareNativeCompactionRequest(active.profile, {
+          messages: encodedMessages,
+          providerOptions: cleanedProviderOptions as Record<string, JsonObject> | undefined,
+        });
+        const messages = await materializeAttempt(
+          nativePrepared.messages,
+          active.profile,
+          runtime.ctx,
+        );
+        const activeIsNative =
+          active.profile.nativeCompaction?.isTrigger(nativePrepared.providerOptions) === true;
+        const maxOutputTokens =
+          typeof shaped.maxOutputTokens === "number" ? shaped.maxOutputTokens : undefined;
+        const reasoning = shaped.reasoning ?? (activeIsNative ? undefined : "none");
+        const runtimeContext = {
+          "eve.compaction.request": isNative || activeIsNative ? "native" : "summary",
+        };
+        const attempt = runtime.instrumentation?.prepareAttempt({
+          attempt: attemptNumber,
+          runId: input.runId,
+          runtimeContext,
+          turnId: input.telemetryTurnId,
+        });
+        const stream = streamModelAttempt(
+          { ...(reasoning !== undefined && { reasoning }) },
+          {
+            abortSignal: config.abortSignal,
+            headers: activeHeaders,
+            ...(maxOutputTokens !== undefined && { maxOutputTokens }),
+            messages,
+            model: withGatewayTraceContext(
+              active.model,
+              active.profile,
+              runtime.instrumentation?.gatewayTraceContextHeaders,
+            ),
+            onError: () => {},
+            onLanguageModelCallEnd: attempt?.onLanguageModelCallEnd,
+            ...(nativePrepared.providerOptions !== undefined && {
+              providerOptions: nativePrepared.providerOptions,
+            }),
+            runtimeContext,
+            ...(system !== undefined && { system }),
+            telemetry: attempt?.telemetry,
+            ...(effectiveTools !== undefined && { tools: effectiveTools }),
+          },
+        );
+        for await (const part of stream.fullStream) {
+          if (part.type === "error") throw normalizeModelStreamError(part.error);
+        }
+        const [text, finishReason, usage, providerMetadata, response] = await Promise.all([
+          stream.text,
+          stream.finishReason,
+          stream.usage,
+          stream.providerMetadata,
+          stream.response,
+        ]);
+        return {
+          finishReason,
+          messages: response.messages,
+          text,
+          usage: extractTokenUsageDelta({
+            costUsd: extractGatewayCostUsd(providerMetadata),
+            usage,
+          }),
+        };
+      },
+      { abortSignal: config.abortSignal, renew: () => activeRenew },
+    );
+
+    return runCallStage<DirectModelResult, AttemptModelTarget>(
       stack,
       {
         abortSignal: config.abortSignal,
-        attemptedMaxOutputTokens: () => lastMaxOutputTokens,
-        canCompactOverflow: () => false,
-        modelId: reference?.id ?? "",
+        estimatedInputTokens,
+        hasEmittedOutput: false,
+        model: modelSnapshotOf(baseReference, modelIdentity(model))!,
         purpose: "compaction",
-        request: { messages: rest.messages },
-        requestOverflowCompaction: () => {},
-        rewriteHistory: () => {},
+        request: {
+          instructions: initialInstructions,
+          ...(initialMaxOutputTokens !== undefined && {
+            maxOutputTokens: initialMaxOutputTokens,
+          }),
+          messages: initialMessages,
+          ...(providerOptions !== undefined && { providerOptions }),
+          ...(initialReasoning !== undefined && { reasoning: initialReasoning }),
+          tools: initialTools,
+        },
         sessionId: session.sessionId,
-        store: runtime.ctx,
         turnId: store.position().turnId,
       },
-      modelAttempts(
-        async (override) => {
-          const { extraSystemNote, messages } = await materializeAttempt(
-            override,
-            override.messages ?? rest.messages,
-            profile,
-            runtime.ctx,
-          );
-          const system = compactionInstructions(rest.system, extraSystemNote);
-          const maxOutputTokens = (lastMaxOutputTokens = resolveMaxOutputTokens(
-            reference?.contextWindowTokens,
-            estimateTokens(system ?? "") + estimateTokens(messages),
-            override.maxOutputTokens,
-            COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
-          ));
-          const runtimeContext = {
-            "eve.compaction.request": isNative ? "native" : "summary",
-            ...(override.retryReason !== undefined && { "eve.retry.reason": override.retryReason }),
-          };
-          const attempt = runtime.instrumentation?.prepareAttempt({
-            attempt: attemptIndex++,
-            runId: input.runId,
-            runtimeContext,
-            turnId: input.telemetryTurnId,
-          });
-          const stream = streamModelAttempt(override, {
-            abortSignal: config.abortSignal,
-            headers,
-            system,
-            maxOutputTokens,
-            model: tracedModel,
-            onError: () => {},
-            onLanguageModelCallEnd: attempt?.onLanguageModelCallEnd,
-            ...prepareNativeCompactionRequest(profile, {
-              messages,
-              providerOptions: mergedOpts as Record<string, JsonObject> | undefined,
-            }),
-            reasoning: isNative ? undefined : "none",
-            runtimeContext,
-            telemetry: attempt?.telemetry,
-            tools:
-              strippedTools === undefined || override.disabledProviderTools === undefined
-                ? strippedTools
-                : Object.fromEntries(
-                    Object.entries(strippedTools).filter(
-                      ([name]) => !override.disabledProviderTools?.has(name),
-                    ),
-                  ),
-          });
-          for await (const part of stream.fullStream) {
-            if (part.type === "error") throw normalizeModelStreamError(part.error);
+      directAttempts.run,
+      {
+        resolveModelSwitch: async ({
+          current,
+          explicit,
+          explicitProviderOptions,
+          model: nextModel,
+        }) => {
+          const active = await resolveAttemptModel(nextModel, baseTarget, config.resolveModel);
+          const activeSnapshot = modelSnapshotOf(active.reference, modelIdentity(active.model))!;
+          if (active.model === baseTarget.model) {
+            return {
+              model: activeSnapshot,
+              request: current,
+              target: active,
+            };
           }
-          const [text, finishReason, usage, providerMetadata, response] = await Promise.all([
-            stream.text,
-            stream.finishReason,
-            stream.usage,
-            stream.providerMetadata,
-            stream.response,
-          ]);
+          const destProviderOptions = mergeProviderOptionsShallow(
+            providerOptions,
+            explicitProviderOptions,
+          );
+          const refreshed: HarnessRequest = {
+            instructions: current.instructions,
+            messages: current.messages,
+            tools: current.tools,
+            ...(explicit.has("reasoning")
+              ? current.reasoning !== undefined && { reasoning: current.reasoning }
+              : initialReasoning !== undefined && { reasoning: initialReasoning }),
+            ...(explicit.has("maxOutputTokens")
+              ? current.maxOutputTokens !== undefined && {
+                  maxOutputTokens: current.maxOutputTokens,
+                }
+              : initialMaxOutputTokens !== undefined && {
+                  maxOutputTokens: initialMaxOutputTokens,
+                }),
+            ...(destProviderOptions !== undefined && { providerOptions: destProviderOptions }),
+          };
           return {
-            finishReason,
-            messages: response.messages,
-            text,
-            usage: extractTokenUsageDelta({
-              costUsd: extractGatewayCostUsd(providerMetadata),
-              usage,
-            }),
+            model: activeSnapshot,
+            request: refreshed,
+            target: active,
           };
         },
-        { renew },
-      ),
+      },
     );
   };
-  return { modelId: gatewayModelId(model) ?? "unknown", run };
+
+  return { model, modelId: gatewayModelId(model) ?? "unknown", run };
 }

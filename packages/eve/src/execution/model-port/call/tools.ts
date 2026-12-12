@@ -8,6 +8,7 @@ import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { applyLastToolCacheBreakpoint } from "#execution/model-port/prompt-cache.js";
 import { buildToolSetWithProviderTools } from "#harness/tools.js";
+import type { HarnessTool } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import { toModelSchema } from "#tools/schema.js";
 
@@ -17,13 +18,23 @@ export async function prepareModelTools(input: {
   readonly disabledProviderTools?: ReadonlySet<string>;
   readonly outputSchema?: JsonObject;
   readonly profile: ModelProfile;
+  readonly selectedTools?: Readonly<Record<string, HarnessTool>>;
 }): Promise<ToolSet> {
-  const { catalog, profile } = input;
+  const { catalog, profile, selectedTools } = input;
+  const advertised =
+    selectedTools === undefined
+      ? catalog.advertised
+      : new Map([...catalog.advertised].filter(([name]) => Object.hasOwn(selectedTools, name)));
+  const describe =
+    selectedTools === undefined
+      ? catalog.describe
+      : (definition: HarnessToolDefinition) =>
+          selectedTools[definition.name]?.description ?? catalog.describe(definition);
   const modelTools = await buildToolSetWithProviderTools({
-    describe: catalog.describe,
+    describe,
     disabledProviderTools: input.disabledProviderTools,
     profile,
-    tools: catalog.advertised,
+    tools: advertised,
   });
   if (input.outputSchema !== undefined) {
     modelTools[REPLY_TOOL_NAME] = buildFinalOutputTool(input.outputSchema);

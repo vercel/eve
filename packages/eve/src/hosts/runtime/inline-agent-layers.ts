@@ -700,7 +700,7 @@ function inlineWorkspaceLayer(provider: string | undefined): HarnessLayer | unde
     ...spec,
     resolveSystem: async (run, below) => {
       const existing = await below();
-      const tools = await run.tools();
+      const tools = run.tools;
       const hasSandboxTool = [...tools.entries.keys()].some((name) => SANDBOX_TOOL_NAMES.has(name));
       if (!hasSandboxTool) return existing;
       let cwd: string | undefined;
@@ -723,6 +723,7 @@ function inlineWorkspaceLayer(provider: string | undefined): HarnessLayer | unde
         ...existing,
         section("eve.workspace", `Current working directory: ${cwd}`, {
           order: SECTION_ORDER.workspace,
+          staticPrefix: true,
         }),
       ];
     },
@@ -784,7 +785,7 @@ function inlineStaticSkillsLayer(
     label: "the agent's skills",
     resolveSystem: async (run, below) => {
       const existing = await below();
-      const lower = await run.tools();
+      const lower = run.tools;
       const listed = formatAvailableSkillsSection(
         skills
           .map((skill) => lower.skills.get(skill.name) ?? skill)
@@ -794,7 +795,10 @@ function inlineStaticSkillsLayer(
       );
       return listed === null
         ? existing
-        : [...existing, section("eve.skills", listed, { order: SECTION_ORDER.skills })];
+        : [
+            ...existing,
+            section("eve.skills", listed, { order: SECTION_ORDER.skills, staticPrefix: true }),
+          ];
     },
     resolveTools: async (run, below) => {
       const lower = await below();
