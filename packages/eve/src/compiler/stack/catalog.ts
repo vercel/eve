@@ -75,6 +75,24 @@ export function catalogLayerFor(options?: { readonly trackDynamicTools?: boolean
 
 export const catalogLayer: HarnessLayer = catalogLayerFor();
 
+export const standaloneCatalogLayer: HarnessLayer = {
+  id: "eve.tools.runtime",
+  label: "eve's tool runtime",
+  resolveTools: async (run, below) => {
+    const table = await below();
+    const step = run.where.step;
+    if (step === undefined) return table;
+    const built = buildStepCatalog({
+      ctx: run.container,
+      defer: false,
+      endsTurn: step.endsTurn,
+      session: step.session,
+      table,
+    });
+    return { ...table, catalog: built };
+  },
+};
+
 async function reached(run: InternalLayerRun, step: StepInfo, table: ToolTable) {
   const callable = callableOf({
     ctx: run.container,

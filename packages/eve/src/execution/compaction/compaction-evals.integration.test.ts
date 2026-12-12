@@ -29,8 +29,8 @@ describe("compaction defineEval suites (in-process over createAgent)", () => {
           return "Earlier seed turns recorded evidence. Continue with the current request.";
         }
         if (request.lastUserMessage?.includes("[expand-envelope]")) {
-          const compacted = request.messages.some(
-            (message) => message.text === "Summary of our conversation so far:",
+          const compacted = request.messages.some((message) =>
+            message.text.startsWith("Summary of our conversation so far:"),
           );
           const instructionsGrew = request.messages.some(
             (message) => message.role === "system" && message.text.includes("EXPANDED_POLICY"),
@@ -146,8 +146,8 @@ describe("compaction defineEval suites (in-process over createAgent)", () => {
         const message = request.lastUserMessage ?? "";
         if (message.includes("verify")) {
           return {
-            text: request.messages.some(
-              (entry) => entry.text === "Summary of our conversation so far:",
+            text: request.messages.some((entry) =>
+              entry.text.startsWith("Summary of our conversation so far:"),
             )
               ? "MEASURED_COMPACTION_OK"
               : "MEASURED_COMPACTION_MISSING",

@@ -25,7 +25,7 @@ import type {
 } from "#tools/agent-models.js";
 import { builtinsLayer } from "./builtins.js";
 import { authoredEvaluate, cachedSlot, dynamicSlotLayer } from "#definitions/cached-slot.js";
-import { catalogLayerFor } from "./catalog.js";
+import { catalogLayerFor, standaloneCatalogLayer } from "./catalog.js";
 import { connectionsLayer } from "./connections.js";
 import {
   DynamicModelSelectionError,
@@ -266,7 +266,7 @@ export function buildAgentStack(contents: AgentLayers): HarnessStack {
     activeStages: harness.activeStages,
     layers: [
       parentModelLayer,
-      catalogLayerFor({ trackDynamicTools }),
+      harness.naked ? standaloneCatalogLayer : catalogLayerFor({ trackDynamicTools }),
       ...harness.layers,
       ...(!harness.naked ? [builtinsLayer] : []),
       approvalsLayer,

@@ -1091,7 +1091,6 @@ describe("createCoreSession observers and durable steps", () => {
             hydrated.push(messages.length);
             return [...messages];
           },
-          moveToolResultFilesToUserMessages: (messages) => [...messages],
           stageAttachmentsToSandbox: async (message) => message,
           stageHistoryAttachments: async (messages) => [...messages],
           stageToolResultMedia: async (messages) => [...messages],

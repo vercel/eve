@@ -403,9 +403,11 @@ export async function decideHistory(
       input.size,
     );
     callFailures.forEach(throwIfSessionStreamDead);
-    if (kept === undefined || deepEqual(kept, fromAiSdkMessages(before))) return undefined;
+    if (kept === undefined) return undefined;
+    const next = toAiSdkMessages(kept) as HarnessModelMessage[];
+    if (deepEqual(next, before)) return undefined;
     await openChange();
-    const checked = checkHistory(before, toAiSdkMessages(kept) as HarnessModelMessage[], {
+    const checked = checkHistory(before, next, {
       limit: fitLimit(input),
     });
     await assertFixpoint(
@@ -512,7 +514,7 @@ async function assertFixpoint(
     history,
     estimateTokens(history) * estimateScale(input.compaction) + aroundHistory(input),
   );
-  if (kept !== undefined && !deepEqual(kept, fromAiSdkMessages(history))) {
+  if (kept !== undefined && !deepEqual(toAiSdkMessages(kept), history)) {
     throw new Error(
       "The compaction strategy changes what it returned when asked again. Return the history as it is when nothing needs to change.",
     );
