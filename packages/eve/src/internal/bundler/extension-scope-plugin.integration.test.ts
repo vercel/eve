@@ -216,6 +216,31 @@ describe("extension-scope plugin (bundled)", () => {
     expect((await import(`data:text/javascript,${encodeURIComponent(code)}`)).value).toBe(1);
   });
 
+  it.fails("resolves a package helper outside the source root when the package is mounted twice", async () => {
+    const { sourceRoot } = scratchModule("export const value = 1;");
+    const packageRoot = join(sourceRoot, "..");
+    writeFileSync(join(packageRoot, "package.json"), JSON.stringify({ name: "@acme/test" }));
+    const helper = join(packageRoot, "helper.ts");
+    writeFileSync(helper, 'export { value } from "./extension/tools/budget.ts";');
+    const code = await bundle(helper, [
+      createExtensionMountPlugin([
+        {
+          mountId: "extensions/test",
+          sourceRoot,
+          packageName: "@acme/test",
+          specifier: "@acme/test",
+        },
+        {
+          mountId: "subagents/helper/extensions/test",
+          sourceRoot,
+          packageName: "@acme/test",
+          specifier: "@acme/test",
+        },
+      ]),
+    ]);
+    expect((await import(`data:text/javascript,${encodeURIComponent(code)}`)).value).toBe(1);
+  });
+
   afterAll(() => {});
 
   it("bakes the package namespace into an extension-owned module's defineState", async () => {
