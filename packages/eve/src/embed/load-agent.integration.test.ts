@@ -150,15 +150,12 @@ describe("loadAgent", () => {
     );
 
     const global = globalThis as Record<string, unknown>;
-    const previousModel = global[MODEL_GLOBAL];
     const run = async (lane: string, body: () => Promise<void>) => {
       global[TOOL_PHASE_GLOBAL] = () => trace.mark(`${lane}:tool lookup`);
       try {
         return await requestsOf(body, (call) => trace.mark(`${lane}:model call ${call}`));
       } finally {
         delete global[TOOL_PHASE_GLOBAL];
-        if (previousModel === undefined) delete global[MODEL_GLOBAL];
-        else global[MODEL_GLOBAL] = previousModel;
       }
     };
     const compiled = await run("compiled", async () => {

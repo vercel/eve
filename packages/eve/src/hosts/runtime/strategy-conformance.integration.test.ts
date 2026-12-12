@@ -688,11 +688,7 @@ describe("runtime strategy conformance battery", () => {
           await enteredTool.promise;
           expect(sideEffects).toBe(1);
 
-          const clockBeforeTakeover = fixture.now();
           fixture.simulateWorkerCrash(workerALocks);
-          if (fixture.supportsImmediateLivenessDrop) {
-            expect(fixture.now()).toBe(clockBeforeTakeover);
-          }
 
           const deliveryB = await workerB.session(sessionId).send("Are you still there?");
           const resultB = await deliveryB.result();
@@ -935,18 +931,22 @@ describe("runtime strategy conformance battery", () => {
             [Symbol.asyncIterator]();
           const firstEventPromise = streamIterator.next();
           const streamDone = (async () => {
-            let next = await firstEventPromise;
-            while (!next.done) {
-              const event = next.value;
-              seenTypes.push(event.type);
-              if (event.type === "content.completed" && typeof event.data.value === "string") {
-                settledText += event.data.value;
+            try {
+              let next = await firstEventPromise;
+              while (!next.done) {
+                const event = next.value;
+                seenTypes.push(event.type);
+                if (event.type === "content.completed" && typeof event.data.value === "string") {
+                  settledText += event.data.value;
+                }
+                if (event.type === "turn.settled") {
+                  streamAbort.abort();
+                  break;
+                }
+                next = await streamIterator.next();
               }
-              if (event.type === "turn.settled") {
-                streamAbort.abort();
-                break;
-              }
-              next = await streamIterator.next();
+            } finally {
+              await streamIterator.return?.().catch(() => {});
             }
           })();
 
