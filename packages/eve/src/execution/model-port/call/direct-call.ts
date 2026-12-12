@@ -1,7 +1,7 @@
 import { type LanguageModel, type ModelMessage, streamText, type ToolSet } from "ai";
 
 import { AuthKey } from "#context/keys.js";
-import { runCallStage, sessionHarness } from "#definitions/harness/stack.js";
+import { runCallStage, sessionHarness, type ModelChoice } from "#definitions/harness/stack.js";
 import {
   prepareNativeCompactionRequest,
   resolveModelProfile,
@@ -69,6 +69,7 @@ export async function createDirectModelCaller(
     readonly telemetryTurnId?: string;
     readonly model?: PublicAgentStaticModelDefinition;
     readonly defaultReference?: RuntimeModelReference;
+    readonly choice?: Promise<ModelChoice | undefined>;
   },
 ): Promise<{
   readonly modelId: string;
@@ -77,21 +78,28 @@ export async function createDirectModelCaller(
   const { config } = runtime;
   const session = store.session();
   const { defaultReference, model: which, turnReference } = input;
+  const choice = await input.choice;
   const reference =
-    typeof which === "string"
+    choice?.reference ??
+    (typeof which === "string"
       ? defaultReference?.id === which
         ? defaultReference
         : { id: which }
       : which !== undefined
         ? undefined
-        : turnReference;
+        : turnReference);
   const { model, renew } =
-    which !== undefined && typeof which !== "string"
-      ? { model: which as LanguageModel, renew: undefined }
-      : reference === turnReference
-        ? await input.turnModel()
-        : await credentialedModelOf(await config.resolveModel(reference!));
+    choice?.model !== undefined
+      ? await credentialedModelOf(choice.model)
+      : which !== undefined && typeof which !== "string"
+        ? { model: which as LanguageModel, renew: undefined }
+        : reference === turnReference
+          ? await input.turnModel()
+          : await credentialedModelOf(await config.resolveModel(reference!));
   const profile = resolveModelProfile(model);
+  if (choice?.reference.providerOptions?.gateway?.zeroDataRetention === true && !profile.gateway) {
+    throw new Error("Use AI Gateway for zero-data-retention compaction.");
+  }
   const stack = await sessionHarness(runtime.ctx);
   const headers = buildGatewayAttributionHeaders(profile, config.runtimeIdentity);
   const agentTag = gatewayAgentTag(

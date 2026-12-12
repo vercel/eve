@@ -19,6 +19,7 @@ import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 import {
   buildAgentStack,
+  dynamicCompactionModelLayer,
   loadDynamicModelLayer,
   resolveEveDynamicModel,
   settingsOf,
@@ -215,7 +216,9 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
       ),
     },
     instructions: declared(agent, "instructions").map(dynamicInstructionsLayer),
-    model: [staticModel, model].filter((layer) => layer !== undefined),
+    model: [staticModel, model, dynamicCompactionModelLayer(bundle)].filter(
+      (layer) => layer !== undefined,
+    ),
     skills: declared(agent, "skill").map(skillLayer),
     tools: declared(agent, "tool").map(toolLayer),
   };

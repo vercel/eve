@@ -174,16 +174,36 @@ export async function decideHistory(
   );
   const callFailures: unknown[] = [];
   const settings = agentSettings(runtime);
+  const stack = await sessionHarness(runtime.ctx);
+  const selectModel = stack.layers.find(
+    (layer) => layer.resolveCompactionModel !== undefined,
+  )?.resolveCompactionModel;
+  const dynamicModelKey = Symbol();
   const executors = new Map<
-    PublicAgentStaticModelDefinition | undefined,
+    PublicAgentStaticModelDefinition | undefined | typeof dynamicModelKey,
     ReturnType<typeof createDirectModelCaller>
   >();
-  const call = async (request: CompactionCallRequest): Promise<CompactionCallResult> => {
+  const call = async (
+    request: CompactionCallRequest,
+    dynamic = false,
+  ): Promise<CompactionCallResult> => {
     callFailures.forEach(throwIfSessionStreamDead);
     await openChange();
+    const key =
+      dynamic && selectModel !== undefined && request.model === undefined
+        ? dynamicModelKey
+        : request.model;
     const executor =
-      executors.get(request.model) ??
+      executors.get(key) ??
       createDirectModelCaller(runtime, store, {
+        choice:
+          key === dynamicModelKey
+            ? selectModel?.(
+                runtime.ctx,
+                { history: before, signal: runtime.config.abortSignal },
+                input.turnReference,
+              )
+            : undefined,
         defaultReference: settings.compactionModel,
         model: request.model,
         runId: change.runId,
@@ -191,7 +211,7 @@ export async function decideHistory(
         turnModel,
         turnReference: input.turnReference,
       });
-    executors.set(request.model, executor);
+    executors.set(key, executor);
     const { modelId, run } = await executor;
     await openRun(modelId);
     const system =
@@ -231,17 +251,17 @@ export async function decideHistory(
   };
   const fixedTokens = aroundHistory(input);
   const turnIdentity = async () => modelIdentity((await turnModel()).model);
-  const builtInIdentity = async () =>
-    settings.compactionModel === undefined
-      ? turnIdentity()
-      : { modelId: settings.compactionModel.id, provider: "compaction.model" };
-  const runAt = (run: DecideRun, identity: StrategyRun["identity"]): StrategyRun => ({
+  const summaryId = settings.compactionModel?.id ?? (selectModel && "dynamic");
+  const runAt = (run: DecideRun, builtIn: boolean): StrategyRun => ({
     abortSignal: runtime.config.abortSignal ?? new AbortController().signal,
-    call: run.call,
+    call: (request) => run.call(request, builtIn),
     defaultOptions,
     estimateRatio: estimateScale(compaction),
     fixedTokens,
-    identity,
+    identity: async () =>
+      builtIn && summaryId !== undefined
+        ? { modelId: summaryId, provider: "compaction.model" }
+        : turnIdentity(),
     overflow: run.overflow,
     requested: run.requested,
     summaryRatio: estimateRatio(compaction),
@@ -256,7 +276,6 @@ export async function decideHistory(
     recompacting: compaction.recentRewrite === true,
     sessionId: store.session().sessionId,
   });
-  const stack = await sessionHarness(runtime.ctx);
   const compactLayers = stack.layers.flatMap((layer) =>
     typeof layer.definition?.compact === "function"
       ? [{ fn: layer.definition.compact, name: layer.definition.name }]
@@ -272,10 +291,7 @@ export async function decideHistory(
       undefined,
       async (layer, _, below) =>
         layer.fn(
-          await compactionContext(
-            runAt(run, layer.name === "eve/compaction" ? builtInIdentity : turnIdentity),
-            { history, tokens },
-          ),
+          await compactionContext(runAt(run, layer.name === "eve/compaction"), { history, tokens }),
           () => below(),
         ),
       (): readonly StoredHistoryMessage[] | undefined => undefined,
@@ -351,7 +367,10 @@ export async function decideHistory(
 }
 
 interface DecideRun {
-  readonly call: StrategyRun["call"];
+  readonly call: (
+    request: CompactionCallRequest,
+    builtIn: boolean,
+  ) => Promise<CompactionCallResult>;
   readonly overflow: boolean;
   readonly requested: boolean;
 }
