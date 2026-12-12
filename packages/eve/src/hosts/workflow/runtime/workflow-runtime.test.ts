@@ -494,6 +494,22 @@ describe("createWorkflowRuntime#resolveContinuation", () => {
     expect(getHookByTokenMock).toHaveBeenCalledWith(sessionInboxHookToken("test:token"));
   });
 
+  it("scopes continuation lookups to the served agent for every runtime built from its source", async () => {
+    getHookByTokenMock.mockResolvedValue(currentSessionHook("slack@alpha:C1", "alpha-session"));
+    const served = createWorkflowRuntime({
+      compiledArtifactsSource: { agentId: "alpha" } as RuntimeCompiledArtifactsSource,
+    });
+
+    await expect(served.resolveContinuation("slack:C1")).resolves.toEqual({
+      sessionId: "alpha-session",
+    });
+    expect(getHookByTokenMock).toHaveBeenCalledWith(sessionInboxHookToken("slack@alpha:C1"));
+
+    getHookByTokenMock.mockClear();
+    await buildRuntime().resolveContinuation("slack:C1");
+    expect(getHookByTokenMock).toHaveBeenCalledWith(sessionInboxHookToken("slack:C1"));
+  });
+
   it("returns undefined for an unknown token", async () => {
     const { HookNotFoundError } = await import("#compiled/@workflow/errors/index.js");
     getHookByTokenMock.mockRejectedValue(new HookNotFoundError("test:token"));
@@ -635,6 +651,42 @@ describe("createWorkflowRuntime#createSession", () => {
         world: expect.any(Object),
       },
     );
+  });
+
+  it("stamps a session with the agent its source names, so a child session stays with its parent's agent", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
+    const compiledArtifactsSource = {
+      agentId: "tenant-1/alpha",
+      appRoot: "/agents/alpha",
+      kind: "disk",
+    } satisfies RuntimeCompiledArtifactsSource;
+    mockBundleAndRun(compiledArtifactsSource);
+    startMock.mockResolvedValue({ runId: OWNER_RUN_ID });
+
+    await buildRuntime(compiledArtifactsSource).createSession({
+      adapter,
+      auth: null,
+      input: { message: "hello" },
+    });
+
+    expect(startMock.mock.calls[0]?.[2]).toMatchObject({
+      attributes: { "$eve.session_agent": "tenant-1/alpha" },
+    });
+  });
+
+  it("leaves a session unstamped when its source names no agent", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
+    const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
+    mockBundleAndRun(compiledArtifactsSource);
+    startMock.mockResolvedValue({ runId: OWNER_RUN_ID });
+
+    await buildRuntime(compiledArtifactsSource).createSession({
+      adapter,
+      auth: null,
+      input: { message: "hello" },
+    });
+
+    expect(startMock.mock.calls[0]?.[2]?.attributes).not.toHaveProperty("$eve.session_agent");
   });
 
   it("refuses to start a session on a world without atomic start hooks", async () => {

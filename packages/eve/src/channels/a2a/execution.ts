@@ -67,6 +67,7 @@ export interface A2aExecutionOptions {
   readonly createSession: RouteSessionCreator;
   readonly attachSession: AttachSessionFn;
   readonly resolveSession: ChannelResolveSession;
+  readonly request: Request;
   readonly maxBlockingMs: number;
   readonly uploadPolicy: UploadPolicy;
   readonly toolActivity: boolean;
@@ -176,7 +177,7 @@ export class A2aTaskExecution {
       throw new A2aError(A2A_JSON_RPC_ERRORS.invalidParams, "Invalid pageToken.");
     }
     const empty = { nextPageToken: "", pageSize, tasks: [], totalSize: 0 };
-    const run = await readOwnedInvocationRun(request.contextId, call.auth);
+    const run = await readOwnedInvocationRun(request.contextId, call.auth, this.#options.request);
     if (run === undefined) return empty;
 
     const view = await readSessionView(request.contextId);
@@ -275,7 +276,7 @@ export class A2aTaskExecution {
     call: A2aCallContext,
     delivery: DeliveryKeys,
   ): Promise<SentDelivery> {
-    const run = await readOwnedInvocationRun(contextId, call.auth);
+    const run = await readOwnedInvocationRun(contextId, call.auth, this.#options.request);
     const token = run === undefined ? undefined : invocationContinuationToken(run);
     if (run === undefined || token === undefined) {
       throw new A2aError(A2A_JSON_RPC_ERRORS.invalidParams, "Unknown contextId.");
@@ -396,7 +397,7 @@ export class A2aTaskExecution {
     if (ref === undefined || messageIdOfDelivery(ref.deliveryId) === undefined) {
       throw A2aError.taskNotFound();
     }
-    const run = await readOwnedInvocationRun(ref.sessionId, auth);
+    const run = await readOwnedInvocationRun(ref.sessionId, auth, this.#options.request);
     const token = run === undefined ? undefined : invocationContinuationToken(run);
     if (run === undefined || token === undefined) throw A2aError.taskNotFound();
     const view = await readSessionView(ref.sessionId);

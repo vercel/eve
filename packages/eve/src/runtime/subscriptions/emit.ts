@@ -34,11 +34,12 @@ export function createEmitChannelEventFn(
         | undefined);
     if (owners === undefined)
       throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
+    const source = compiledArtifactsSource();
     return owners.emit(
       channelName,
-      scopes.map((scope) => channelEventKey(event, scope)),
+      scopes.map((scope) => channelEventKey(event, scope, source.agentId)),
       occurrence,
-      compiledArtifactsSource(),
+      source,
     );
   };
 }

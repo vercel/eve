@@ -12,7 +12,8 @@
         "agent-tools-sandbox",
         "world-canary-extensions-bundling",
         "agent-session-timeout",
-        "agent-workflow-stress"
+        "agent-workflow-stress",
+        "agent-served-agents"
       ]
     },
     {

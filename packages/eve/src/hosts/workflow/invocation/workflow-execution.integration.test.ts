@@ -61,6 +61,7 @@ function execution() {
     from: () => {
       throw new Error("Dispatch is not used by reads");
     },
+    request: new Request("https://example.test/mcp"),
   });
 }
 

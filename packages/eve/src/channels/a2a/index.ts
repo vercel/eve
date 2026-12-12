@@ -157,6 +157,7 @@ export function a2aChannel(input: A2aChannelConfig): A2aChannel {
       attachSession: args.attachSession,
       maxBlockingMs,
       resolveSession: args.resolveSession,
+      request,
       toolActivity: input.toolActivity ?? true,
       ...(input.failureText !== undefined && { failureText: input.failureText }),
       uploadPolicy,

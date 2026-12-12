@@ -79,7 +79,7 @@ const CHATGPT_INFO_DATA = {
 async function requestAgentInfo(): Promise<Response> {
   const { handleAgentInfoRequest } = await import("#internal/nitro/routes/info.js");
 
-  return await handleAgentInfoRequest(ROUTE_INPUT);
+  return await handleAgentInfoRequest(ROUTE_INPUT, { appRoot: "/tmp/app", kind: "disk" });
 }
 
 describe("handleAgentInfoRequest", () => {
@@ -99,11 +99,10 @@ describe("handleAgentInfoRequest", () => {
     vi.unstubAllEnvs();
   });
 
-  it("resolves info from the dev runtime artifact source", async () => {
+  it("loads info from the artifact source it is given", async () => {
     const response = await requestAgentInfo();
 
     expect(response.status).toBe(200);
-    expect(mocks.resolveNitroCompiledArtifactsSource).toHaveBeenCalledWith(ROUTE_INPUT);
     expect(mocks.loadAgentInfoData).toHaveBeenCalledWith({
       compiledArtifactsSource: {
         appRoot: "/tmp/app",
@@ -115,6 +114,16 @@ describe("handleAgentInfoRequest", () => {
       gatewayCredentials: { apiKey: false, oidc: false },
     });
     expect(mocks.getVercelOidcToken).toHaveBeenCalledOnce();
+  });
+
+  it("builds info from the selected agent's artifacts, not the host's", async () => {
+    const { handleAgentInfoRequest } = await import("#internal/nitro/routes/info.js");
+    const served = { appRoot: "/tmp/served", kind: "disk" } as const;
+
+    await handleAgentInfoRequest(ROUTE_INPUT, served);
+
+    expect(mocks.loadAgentInfoData).toHaveBeenCalledWith({ compiledArtifactsSource: served });
+    expect(mocks.resolveNitroCompiledArtifactsSource).not.toHaveBeenCalled();
   });
 
   it("reports linked-project OIDC resolved by the Vercel SDK", async () => {

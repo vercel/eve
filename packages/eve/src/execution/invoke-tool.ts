@@ -125,7 +125,12 @@ export async function invokeTool(
       const sessionId =
         key === undefined
           ? runSessionId
-          : deriveToolSessionId({ current: options.auth, forwardedBy: options.forwardedBy, key });
+          : deriveToolSessionId({
+              current: options.auth,
+              forwardedBy: options.forwardedBy,
+              key,
+              servedAgent: runtime.compiledArtifactsSource?.agentId,
+            });
       return await runInvocation({
         callId,
         definition,
