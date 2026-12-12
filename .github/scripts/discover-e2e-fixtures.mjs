@@ -148,10 +148,19 @@ function packModelSuiteShards(modelMatrix, fixturesByName) {
   const groupOf = (leg) => leg.dir;
 
   const toShards = (legs, targetCount, prefix, isOptional) => {
+    const dedicated = isOptional
+      ? []
+      : legs
+          .filter((leg) => leg.name === "agent-self-modification" && leg.shard === "repair")
+          .slice(0, targetCount - 1);
+    const sharedLegs = legs.filter((leg) => !dedicated.includes(leg));
+    const sharedCount = targetCount - dedicated.length;
     let bins;
-    if (!isOptional && targetCount > 1) {
-      const extensionLegs = legs.filter((leg) => LOCAL_EXTENSION_BUILD_FIXTURES.has(leg.name));
-      const otherLegs = legs.filter((leg) => !LOCAL_EXTENSION_BUILD_FIXTURES.has(leg.name));
+    if (!isOptional && sharedCount > 1) {
+      const extensionLegs = sharedLegs.filter((leg) =>
+        LOCAL_EXTENSION_BUILD_FIXTURES.has(leg.name),
+      );
+      const otherLegs = sharedLegs.filter((leg) => !LOCAL_EXTENSION_BUILD_FIXTURES.has(leg.name));
       const distinctExtensionDirs = new Set(extensionLegs.map((leg) => leg.dir)).size;
       if (
         extensionLegs.length > 0 &&
@@ -163,11 +172,13 @@ function packModelSuiteShards(modelMatrix, fixturesByName) {
         );
         bins = [
           sortedExtensionBin,
-          ...packByWeight(otherLegs, targetCount - 1, weightOf, keyOf, groupOf),
-        ].sort((a, b) => keyOf(a[0]).localeCompare(keyOf(b[0])));
+          ...packByWeight(otherLegs, sharedCount - 1, weightOf, keyOf, groupOf),
+        ];
       }
     }
-    bins ??= packByWeight(legs, targetCount, weightOf, keyOf, groupOf);
+    bins ??= packByWeight(sharedLegs, sharedCount, weightOf, keyOf, groupOf);
+    bins.push(...dedicated.map((leg) => [leg]));
+    bins.sort((a, b) => keyOf(a[0]).localeCompare(keyOf(b[0])));
     const total = String(bins.length).padStart(2, "0");
     return bins.map((items, index) => {
       const num = String(index + 1).padStart(2, "0");

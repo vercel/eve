@@ -1169,15 +1169,12 @@ describe("UI Message Stream v1 adapter (useChat)", () => {
     }
   });
 
-  it("suppresses unannounced reasoning deltas on GET reconnect when sendReasoning is false", async () => {
-    let emitRest!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      emitRest = resolve;
-    });
-    let firstReasoningSent!: () => void;
-    const sawFirstReasoning = new Promise<void>((resolve) => {
-      firstReasoningSent = resolve;
-    });
+  it("suppresses unannounced reasoning deltas on GET reconnect when sendReasoning is false", async ({
+    signal,
+  }) => {
+    const { promise: gate, resolve: emitRest } = Promise.withResolvers<void>();
+    const releaseOnAbort = () => emitRest();
+    signal.addEventListener("abort", releaseOnAbort, { once: true });
 
     const streamingModel = new MockLanguageModelV3({
       doStream: async () => ({
@@ -1185,7 +1182,6 @@ describe("UI Message Stream v1 adapter (useChat)", () => {
           async start(controller) {
             controller.enqueue({ id: "r-1", type: "reasoning-start" });
             controller.enqueue({ delta: "SECRET-STEP-1 ", id: "r-1", type: "reasoning-delta" });
-            firstReasoningSent();
             await gate;
             controller.enqueue({ delta: "SECRET-STEP-2", id: "r-1", type: "reasoning-delta" });
             controller.enqueue({ id: "r-1", type: "reasoning-end" });
@@ -1220,40 +1216,51 @@ describe("UI Message Stream v1 adapter (useChat)", () => {
     });
 
     try {
-      const postPromise = handler(
+      const sessionId = "chat-reason-reconnect";
+      const posted = await handler(
         new Request("https://app.test/api/chat", {
           body: JSON.stringify({
-            id: "chat-reason-reconnect",
+            id: sessionId,
             messages: [
               { id: "u-1", parts: [{ text: "Solve privately", type: "text" }], role: "user" },
             ],
           }),
           headers: { "content-type": "application/json" },
           method: "POST",
+          signal,
         }),
       );
-      await sawFirstReasoning;
-      await new Promise((r) => setTimeout(r, 25));
+      expect(posted.status).toBe(200);
+      const postParsed = parseResponseToChunksAndMessage(posted);
+      void postParsed.catch(() => {});
+
+      let sawReasoning = false;
+      for await (const event of runtime.session(sessionId).stream({ follow: true, signal })) {
+        if (event.type === "content.delta" && event.data.delta.includes("SECRET-STEP-1")) {
+          sawReasoning = true;
+          break;
+        }
+        if (event.type === "turn.settled" || event.type === "session.ended") break;
+      }
+      expect(sawReasoning).toBe(true);
 
       const reconnectRes = await handler(
-        new Request("https://app.test/api/chat?id=chat-reason-reconnect", { method: "GET" }),
+        new Request(`https://app.test/api/chat?id=${sessionId}`, { method: "GET", signal }),
       );
       expect(reconnectRes.status).toBe(200);
       const reconnectRead = parseResponseToChunksAndMessage(reconnectRes);
 
       emitRest();
-      const postRes = await postPromise;
-      const [postParsed, reconnectParsed] = await Promise.all([
-        parseResponseToChunksAndMessage(postRes),
-        reconnectRead,
-      ]);
+      const [post, reconnectParsed] = await Promise.all([postParsed, reconnectRead]);
 
       const serializedReconnect = JSON.stringify(reconnectParsed.chunks);
       expect(serializedReconnect).not.toContain("SECRET-STEP-1");
       expect(serializedReconnect).not.toContain("SECRET-STEP-2");
       expect(serializedReconnect).toContain("Visible answer.");
-      expect(JSON.stringify(postParsed.chunks)).not.toContain("SECRET-STEP");
+      expect(JSON.stringify(post.chunks)).not.toContain("SECRET-STEP");
     } finally {
+      emitRest();
+      signal.removeEventListener("abort", releaseOnAbort);
       await runtime.close();
     }
   });
@@ -1548,9 +1555,7 @@ describe("UI Message Stream v1 adapter (useChat)", () => {
         new Request("https://eve.local/api/chat", {
           body: JSON.stringify({
             id: "chat-delegated-approvals",
-            messages: [
-              { id: "u1", parts: [{ text: "Run cleanup", type: "text" }], role: "user" },
-            ],
+            messages: [{ id: "u1", parts: [{ text: "Run cleanup", type: "text" }], role: "user" }],
           }),
           headers: { "content-type": "application/json" },
           method: "POST",

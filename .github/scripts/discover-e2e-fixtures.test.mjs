@@ -464,7 +464,7 @@ test("packModelSuiteShards conserves every leg, isolates optional legs, and omit
   );
 });
 
-test("packModelSuiteShards enforces leg.dir anti-affinity across required shards", () => {
+test("packModelSuiteShards gives the repair eval a dedicated shard and separates fixture directories", () => {
   const selfModShards = [
     { name: "repair", evals: ["e1"] },
     { name: "edit-order-total", evals: ["e2"] },
@@ -516,6 +516,12 @@ test("packModelSuiteShards enforces leg.dir anti-affinity across required shards
         evals: ["s1", "s2", "s3", "s4"],
         realModelEvals: ["s1", "s2", "s3", "s4"],
       },
+      ...Array.from({ length: 60 }, (_, index) => ({
+        name: `light-fixture-${index}`,
+        dir: `e2e/fixtures/light-fixture-${index}`,
+        packageJson: { e2e: { worlds: [] } },
+        evals: ["short"],
+      })),
     ],
     undefined,
     twoModels,
@@ -523,6 +529,10 @@ test("packModelSuiteShards enforces leg.dir anti-affinity across required shards
 
   const requiredShards = JSON.parse(result.lines.match(/^model_shards_required=(.*)$/m)[1]);
   assert.equal(requiredShards.length, 12);
+  const repairShard = requiredShards.find((shard) =>
+    shard.legs.some((leg) => leg.name === "agent-self-modification" && leg.shard === "repair"),
+  );
+  assert.equal(repairShard?.legs.length, 1);
   for (const shard of requiredShards) {
     const dirs = shard.legs.map((leg) => leg.dir);
     assert.equal(
