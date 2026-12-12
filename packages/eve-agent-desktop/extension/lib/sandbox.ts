@@ -62,6 +62,8 @@ export interface InstallAgentDesktopOptions {
 /** Options for `startDesktop`: the X display to start, defaulting to `:100`, and the screen size in pixels, defaulting to 1280x800. */
 export interface StartDesktopOptions {
   readonly signal?: AbortSignal;
+  /** Budget in milliseconds the `signal` carries, reported when it times out. Defaults to the tool-call budget. */
+  readonly deadlineMs?: number;
   readonly display?: string;
   readonly width?: number;
   readonly height?: number;
@@ -103,7 +105,13 @@ export async function startDesktop(
   sandbox: DesktopSandbox,
   options: StartDesktopOptions = {},
 ): Promise<void> {
-  await runOrThrow(sandbox, startDesktopScript(options), "Starting the desktop", options.signal);
+  await runOrThrow(
+    sandbox,
+    startDesktopScript(options),
+    "Starting the desktop",
+    options.signal,
+    options.deadlineMs,
+  );
 }
 
 /** A command that exits 0 when the display, session bus and window manager are all live. */
@@ -193,8 +201,9 @@ async function runOrThrow(
   command: string,
   label: string,
   signal?: AbortSignal,
+  deadlineMs?: number,
 ): Promise<void> {
-  const result = await runCommand(sandbox, command, signal);
+  const result = await runCommand(sandbox, command, signal, deadlineMs);
   if ((result.exitCode ?? 0) !== 0) {
     const detail = [result.stderr, result.stdout]
       .map((stream) => (stream ?? "").trim())
