@@ -1,7 +1,9 @@
+import { refineFailureSignature } from "./classify.js";
 import { digest } from "./config.js";
 import { metricPriority } from "./gates.js";
 import type {
   Evidence,
+  FailureCoverage,
   Finding,
   FindingEvidence,
   Observation,
@@ -188,7 +190,13 @@ function errorKey(o: Observation): string | undefined {
   return undefined;
 }
 function callsFor(observations: readonly Observation[], target: string): Observation[] {
-  return observations.filter((o) => isCall(o) && o.target === target);
+  return observations
+    .filter((o) => isCall(o) && o.target === target)
+    .map((o) => {
+      if (!isFailure(o) || !o.attributes) return o;
+      const failure = refineFailureSignature(target, o.attributes);
+      return failure === undefined ? o : { ...o, attributes: { ...o.attributes, failure } };
+    });
 }
 
 export function withObservedPrincipals(finding: Finding, evidence: FindingEvidence): Finding {
@@ -353,28 +361,51 @@ export function describeFinding(
 export function uncategorizedFailures(
   observations: readonly Observation[],
   excludedRoots: ReadonlySet<string> = new Set(),
-): {
-  failures: number;
-  uncategorized: number;
-  shapes: { shape: string; count: number }[];
-} {
+): FailureCoverage {
   const failed = withoutRoots(observations, excludedRoots).filter(
     (o) => o.kind === "tool" && isFailure(o),
   );
   const shapes = new Map<string, number>();
-  let uncategorized = 0;
+  type Group = FailureCoverage["groups"][number];
+  const groups = new Map<string, Group>();
+  let uncategorized = 0,
+    withShape = 0,
+    missingText = 0;
   for (const o of failed) {
     const category = o.attributes?.errorCategory;
     if (o.error?.code && o.error.code !== "ACTION_RESULT_FAILED" && category === undefined)
       continue;
     if (category !== undefined && category !== "other") continue;
     uncategorized++;
-    const shape = o.attributes?.errorShape;
-    if (typeof shape === "string") shapes.set(shape, (shapes.get(shape) ?? 0) + 1);
+    const { failure, exitCode, status, errorShape, errorTextMissing } = o.attributes ?? {};
+    const group: Omit<Group, "count"> = { target: o.target };
+    if (typeof failure === "string") group.signature = failure;
+    if (typeof exitCode === "number") group.exitCode = exitCode;
+    if (typeof status === "string") group.status = status;
+    if (typeof errorShape === "string") {
+      group.shape = errorShape;
+      withShape++;
+      shapes.set(errorShape, (shapes.get(errorShape) ?? 0) + 1);
+    } else if (errorTextMissing === true) {
+      group.missingText = true;
+      missingText++;
+    }
+    const key = JSON.stringify(group);
+    const existing = groups.get(key);
+    if (existing) existing.count++;
+    else groups.set(key, { ...group, count: 1 });
   }
+  const common = top(groups, MAX_ATTRIBUTE_VALUES, (group) => group.count).map(
+    ([, group]) => group,
+  );
   return {
     failures: failed.length,
     uncategorized,
+    withShape,
+    missingText,
+    unrecorded: uncategorized - withShape - missingText,
+    groups: common,
+    remaining: uncategorized - common.reduce((sum, group) => sum + group.count, 0),
     shapes: top(shapes, 5, (count) => count).map(([shape, count]) => ({ shape, count })),
   };
 }

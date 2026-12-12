@@ -381,10 +381,14 @@ export async function prepare(
         `${gaps} observation(s) could not be written; counts are lower bounds and rates may be overstated`,
       );
     const unexplained = uncategorizedFailures(evidence.observations, excludedRoots);
-    if (unexplained.uncategorized >= 5 && unexplained.uncategorized * 4 >= unexplained.failures)
+    if (unexplained.uncategorized >= 5 && unexplained.uncategorized * 4 >= unexplained.failures) {
+      const { uncategorized, failures, withShape, missingText, unrecorded, shapes } = unexplained;
+      const common = shapes.map(({ shape, count }) => `${shape} (${count})`).join(", ");
       evidence.reasons.push(
-        `${unexplained.uncategorized} of ${unexplained.failures} tool failures have no error category${unexplained.shapes.length ? `; most common unknown error shapes: ${unexplained.shapes.map(({ shape, count }) => `${shape} (${count})`).join(", ")}` : ""}`,
+        `${uncategorized} of ${failures} tool failures have no error category: ${withShape} with an error shape, ${missingText} without usable error text, ${unrecorded} with neither signal recorded` +
+          (common ? `; most common unknown error shapes: ${common}` : ""),
       );
+    }
     const findings = rankFindings(evidence, baseline, extraFindings, excludedRoots);
     const base = await new GitHub(c).main();
     let selected;
@@ -443,7 +447,10 @@ export async function prepare(
           reasons: evidence.reasons,
           checks: [tracesCheck, signalsCheck].filter((check) => check !== undefined),
         },
-        overview: overview(evidence, excludedRoots),
+        overview: {
+          ...overview(evidence, excludedRoots),
+          ...(unexplained.uncategorized > 0 && { failureCoverage: unexplained }),
+        },
         otherFindings: findings.filter((f) => f.id !== selected.id),
         history: history.map((e) => ({
           id: e.id,
