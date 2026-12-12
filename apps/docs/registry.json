@@ -2363,6 +2363,39 @@
       ]
     },
     {
+      "name": "connection/specstream",
+      "type": "registry:item",
+      "title": "SpecStream",
+      "description": "Search the live web and read pages as markdown through SpecStream's MCP server.",
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "connect",
+              "specstream",
+              "specstream",
+              "specstream"
+            ]
+          },
+          "requires": ">=0.29.0"
+        }
+      },
+      "dependencies": [
+        "@vercel/connect"
+      ],
+      "files": [
+        {
+          "path": "registry/connections/specstream.ts",
+          "type": "registry:file",
+          "target": "agent/connections/specstream.ts"
+        }
+      ]
+    },
+    {
       "name": "connection/stripe",
       "type": "registry:item",
       "title": "Stripe",
