@@ -18,6 +18,7 @@ import { resolveCoreHost, resolvedCoreHost, type ResolvedCoreHost } from "#conte
 import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { withClientContext, type Prompt } from "#execution/step/prompt.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
+import type { EveMessage } from "#shared/eve-message.js";
 import {
   applyTransition,
   dropClosedRecords,
@@ -244,14 +245,20 @@ export async function prepareModelCall(
   runtime: StepRuntime,
   store: SessionStore,
   preview: Prompt,
+  onTurnContext?: (messages: readonly EveMessage[]) => void,
 ): Promise<StepResult | undefined> {
   throwIfTurnAborted(runtime.config.abortSignal);
   const conversation = validateHarnessModelMessages(withClientContext(preview));
   try {
-    await evaluateStepValues(stepSourceOf(runtime, store), {
-      abortSignal: runtime.config.abortSignal,
-      conversation,
-    });
+    const turnContext = await evaluateStepValues(
+      stepSourceOf(runtime, store),
+      {
+        abortSignal: runtime.config.abortSignal,
+        conversation,
+      },
+      { evaluateTurnContext: onTurnContext !== undefined },
+    );
+    onTurnContext?.(turnContext);
   } catch (error) {
     if (!(error instanceof DefinitionFailedError)) throw error;
     return failTurn(runtime, store, error, "REACTION_FAILED");

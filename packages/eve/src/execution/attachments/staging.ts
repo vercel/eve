@@ -8,7 +8,7 @@ import { getAdapterKind } from "#channel/adapter.js";
 import { buildChannelContext } from "#channel/session.js";
 import type { ContextAccessor } from "#context/key.js";
 import { SandboxKey, SessionIdKey, UploadPolicyKey } from "#context/keys.js";
-import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
+import type { HarnessModelMessage } from "#harness/messages.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import { isUnresolvedFileData, readFileData } from "#attachments/data.js";
 import { EveAttachmentError } from "#attachments/errors.js";
@@ -470,47 +470,6 @@ function renderMissingSandboxRef(ref: SandboxRef): TextPart {
     text: `FileNotFound: Current snapshot may be newer and does not contain ${ref.path}.`,
     type: "text",
   };
-}
-
-export function moveToolResultFilesToUserMessages(
-  messages: readonly ModelMessage[],
-): ModelMessage[] {
-  const moved: ModelMessage[] = [];
-  let files: FilePart[] = [];
-  for (const message of messages) {
-    if (message.role !== "tool" && files.length > 0) {
-      moved.push(createReturnedFilesMessage(files));
-      files = [];
-    }
-    if (message.role !== "tool") {
-      moved.push(message);
-      continue;
-    }
-    const content = message.content.map((part) => {
-      if (part.type !== "tool-result" || part.output.type !== "content") return part;
-      const value = part.output.value.map((entry): ToolOutputContentPart => {
-        if (entry.type !== "file") return entry;
-        const file = { data: entry.data, mediaType: entry.mediaType, type: "file" } as FilePart;
-        if (entry.filename !== undefined) file.filename = entry.filename;
-        files.push(file);
-        return {
-          text: `Attached file ${entry.filename ?? "file"} (${entry.mediaType}) follows this tool result.`,
-          type: "text",
-        };
-      });
-      return { ...part, output: { ...part.output, value } };
-    });
-    moved.push({ ...message, content });
-  }
-  if (files.length > 0) moved.push(createReturnedFilesMessage(files));
-  return moved;
-}
-
-function createReturnedFilesMessage(files: readonly FilePart[]): ModelMessage {
-  return createFrameworkUserMessage("context.state", [
-    { text: "Files returned by the preceding tool results:", type: "text" },
-    ...files,
-  ]);
 }
 
 function renderSandboxRefAsTextPart(ref: SandboxRef): TextPart {

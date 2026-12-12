@@ -206,4 +206,74 @@ describe("createCoreAgent", () => {
     expect(primary.callCount()).toBe(1);
     expect(backup.callCount()).toBe(1);
   });
+
+  it("advertises deferred tools directly when no catalog policy is active and gates optional catalogLayer on extends: false while keeping approval preLayers", async () => {
+    const ordinaryScripted = createScriptedModel([
+      { toolCall: { id: "c0", input: {}, name: "deferred_check" } },
+      "Checked directly without catalog.",
+    ]);
+    const ordinaryCore = createCoreAgent({
+      defaultTools: false,
+      model: ordinaryScripted.model,
+      tools: {
+        deferred_check: defineTool({
+          deferred: true,
+          description: "Run a direct check.",
+          execute: async () => "ok",
+          inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+        }),
+      },
+    });
+    const ordinaryTurn = await runCoreTurn(ordinaryCore, "Run check.");
+    expect(ordinaryTurn.result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Checked directly without catalog." },
+    });
+    expect((ordinaryScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([
+      "deferred_check",
+    ]);
+
+    const catalogLayer = { id: "eve.catalog", label: "catalog" };
+    const approvalLayer = { id: "inline-agent-approval", label: "approval" };
+    const defaultWithCatalog = createCoreAgent({
+      catalogLayer,
+      defaultTools: false,
+      model: createScriptedModel(["ok"]).model,
+      preLayers: [approvalLayer],
+    });
+    const defaultLayerIds = (await defaultWithCatalog.agent.harness()).layers.map(({ id }) => id);
+    expect(defaultLayerIds.slice(0, 2)).toEqual(["eve.catalog", "inline-agent-approval"]);
+
+    const standaloneScripted = createScriptedModel([
+      { toolCall: { id: "c1", input: {}, name: "deferred_check" } },
+      "Checked standalone.",
+    ]);
+    const standaloneCore = createCoreAgent({
+      catalogLayer,
+      defaultTools: false,
+      harness: defineHarness({ extends: false }),
+      model: standaloneScripted.model,
+      preLayers: [approvalLayer],
+      tools: {
+        deferred_check: defineTool({
+          deferred: true,
+          description: "Run a direct check.",
+          execute: async () => "ok",
+          inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+        }),
+      },
+    });
+    const standaloneLayerIds = (await standaloneCore.agent.harness()).layers.map(({ id }) => id);
+    expect(standaloneLayerIds).not.toContain("eve.catalog");
+    expect(standaloneLayerIds).toContain("inline-agent-approval");
+
+    const standaloneTurn = await runCoreTurn(standaloneCore, "Run check.");
+    expect(standaloneTurn.result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Checked standalone." },
+    });
+    expect((standaloneScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([
+      "deferred_check",
+    ]);
+  });
 });

@@ -15,7 +15,6 @@ import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/con
 import {
   DefinitionFailedError,
   evaluateStepValues,
-  harnessStepDraft,
   hasStage,
   mergeProviderOptionsShallow,
   modelSnapshotOf,
@@ -90,6 +89,7 @@ import type { GenerationSteering } from "#harness/generation-steering.js";
 import { interruptedAttemptNote } from "#harness/interrupted-attempt.js";
 import {
   isUserModelMessage,
+  messageOriginOf,
   type HarnessModelMessage,
   turnAnchorOf,
   validateHarnessModelMessages,
@@ -207,8 +207,7 @@ export function modelAttempts<TResult, TTarget = unknown>(
   options: {
     readonly abortSignal?: AbortSignal;
     readonly beforeAttempt?: () => void;
-    readonly getRenew?: () => CredentialedModel["renew"];
-    readonly renew?: () => CredentialedModel["renew"];
+    readonly renew: () => CredentialedModel["renew"];
     readonly checkFailure?: (error: unknown) => void;
     readonly beforeRetry?: (error: unknown) => Promise<void>;
   },
@@ -234,7 +233,7 @@ export function modelAttempts<TResult, TTarget = unknown>(
         } catch (error) {
           throwIfSessionStreamDead(error);
           options.checkFailure?.(error);
-          const renew = (options.getRenew ?? options.renew)?.();
+          const renew = options.renew();
           if (renew === undefined || !rejectsCredential(error)) {
             const classified = classifyAttemptError(error, options.abortSignal);
             failure = { error: classified };
@@ -253,28 +252,8 @@ export async function materializeAttempt(
   profile: ModelProfile,
   ctx: ContextAccessor,
 ): Promise<ModelMessage[]> {
-  let hydrated = await coreAttachments().hydrateSandboxAttachments(messages, ctx);
-  if (profile.filesOutsideToolResults) {
-    hydrated = coreAttachments().moveToolResultFilesToUserMessages(hydrated);
-  }
+  const hydrated = await coreAttachments().hydrateSandboxAttachments(messages, ctx);
   return withTrailingUserNote(hydrated, undefined, profile);
-}
-
-export function extraInstructionSuffix(
-  override: readonly InstructionBlock[] | undefined,
-  initial: readonly InstructionBlock[],
-): string | null | undefined {
-  if (override === undefined || override === initial) return undefined;
-  return override.length >= initial.length &&
-    initial.every(
-      (part, index) =>
-        override[index]?.text === part.text && override[index]?.cacheControl === part.cacheControl,
-    )
-    ? override
-        .slice(initial.length)
-        .map((part) => part.text)
-        .join("\n\n")
-    : null;
 }
 
 export interface AttemptModelTarget {
@@ -342,9 +321,23 @@ export async function runModelStep(
 ): Promise<StepResult> {
   const { generation } = input;
   const prepared = await previewPrompt(stepSourceOf(runtime, store), input.turn);
-  const failed = await prepareModelCall(runtime, store, prepared);
+  const needsTurnContext =
+    input.turn.messages.length > 0 &&
+    store.position().stepIndex === 0 &&
+    !store.session().history.some((message) => turnAnchorOf(message) === input.turn.turnId);
+  let turnContext: readonly EveMessage[] = [];
+  const failed = await prepareModelCall(
+    runtime,
+    store,
+    prepared,
+    needsTurnContext
+      ? (messages) => {
+          turnContext = messages;
+        }
+      : undefined,
+  );
   if (failed !== undefined) return failed;
-  const committed = commitTurnInput(prepared);
+  const committed = commitTurnInput(prepared, turnContext);
   store.setSession(committed.session);
   const { prompt } = committed;
   const overBudget = await enforceBudget(runtime, store, prompt.messages);
@@ -549,7 +542,7 @@ export async function runModelStep(
       await evaluateStepValues(
         stepSourceOf(runtime, store),
         { abortSignal: runtime.config.abortSignal, conversation },
-        { keepModel: true },
+        { evaluateTurnContext: false, keepModel: true },
       );
       catalog = await stepCatalog(stepSourceOf(runtime, store));
     } catch (error) {
@@ -603,6 +596,9 @@ export async function runModelStep(
     readonly activeSnapshot: NonNullable<ReturnType<typeof modelSnapshotOf>>;
   }
 
+  const envelopeOf = (tokens: number) =>
+    Math.max(0, tokens - (estimateTokens(request.history) - estimateTokens(prompt.messages)));
+
   let result: HarnessStepResult | undefined;
   try {
     await prepareMessages();
@@ -642,11 +638,7 @@ export async function runModelStep(
       }),
     };
     const initialPrepared = await prepare(baseRequest, baseTarget, catalog, draftTools);
-    requestEnvelopeTokens = Math.max(
-      0,
-      initialPrepared.envelopeTokens -
-        (estimateTokens(request.history) - estimateTokens(prompt.messages)),
-    );
+    requestEnvelopeTokens = envelopeOf(initialPrepared.envelopeTokens);
     const initialCompaction = store.session().compaction;
     entryEstimatedInputTokens = getInputTokenCount(
       request.history,
@@ -687,6 +679,7 @@ export async function runModelStep(
                 message.role !== original.role ||
                 (originalIndex !== undefined && originalIndex !== index && message !== original) ||
                 turnAnchorOf(message) !== turnAnchorOf(original) ||
+                messageOriginOf(message) !== messageOriginOf(original) ||
                 (isUserModelMessage(message) &&
                   isUserModelMessage(original) &&
                   message.kind !== original.kind)
@@ -728,7 +721,7 @@ export async function runModelStep(
         bindCompact: (refresh) => {
           refreshCallStage = refresh;
           return async (options) => {
-            if (prompt.messages.length <= 1 || acceptedOutput || retryBlocked !== undefined)
+            if (prompt.messages.length === 0 || acceptedOutput || retryBlocked !== undefined)
               return false;
             await attempts.flushRetry();
             if (draft === undefined) await prepareMessages();
@@ -772,22 +765,7 @@ export async function runModelStep(
             };
           }
           const destStep = stepSourceOf(runtime, store);
-          const destDraft = harnessStepDraft(stack, {
-            container: runtime.ctx,
-            mode: "read",
-            model: activeSnapshot,
-            where: {
-              history: prompt.messages,
-              signal: runtime.config.abortSignal,
-              step: {
-                agentTools: destStep.config.tools,
-                endsTurn: destStep.endsTurn ?? false,
-                finalReplyOnly: destStep.finalReplyOnly,
-                session: destStep.session,
-                ...(destStep.view !== undefined && { view: () => destStep.view!() }),
-              },
-            },
-          });
+          const destDraft = await stepDraft(destStep, undefined, activeSnapshot);
           const destTable = await destDraft.tools();
           const activeDraftTools = toPublicTools(destTable);
           const activeCatalog = stepCatalogFromTable(
@@ -974,10 +952,7 @@ export async function runModelStep(
     if (runId !== undefined)
       await store.apply(startRunFact({ attempt, modelId: active.reference.id, runId }));
     started = attempt;
-    requestEnvelopeTokens = Math.max(
-      0,
-      preparedTokens - (estimateTokens(request.history) - estimateTokens(prompt.messages)),
-    );
+    requestEnvelopeTokens = envelopeOf(preparedTokens);
     generation.begin();
     let instructions = preparedInstructions;
     let callMessages: ModelMessage[];
@@ -1072,15 +1047,13 @@ export async function runModelStep(
           active.profile.anthropicCache,
         );
       }
-      requestEnvelopeTokens = Math.max(
-        0,
-        (await estimateRequestEnvelope({
+      requestEnvelopeTokens = envelopeOf(
+        await estimateRequestEnvelope({
           history: projectedMessages,
           instructions,
           messages: callMessages,
           tools: effectiveTools,
-        })) -
-          (estimateTokens(request.history) - estimateTokens(prompt.messages)),
+        }),
       );
     }
 

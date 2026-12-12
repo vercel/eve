@@ -1,7 +1,6 @@
 import { adoptLegacyStateLayout } from "#backcompat/state-layout/adopt-legacy-state-layout.js";
 import {
   hydrateSandboxAttachments,
-  moveToolResultFilesToUserMessages,
   stageAttachmentsToSandbox,
   stageHistoryAttachments,
   stageToolResultMedia,
@@ -54,7 +53,6 @@ export function ensureEveCoreHostRegistered(): void {
       bindSandboxAbortSignal,
       forwardSessionFastPaths,
       hydrateSandboxAttachments,
-      moveToolResultFilesToUserMessages,
       stageAttachmentsToSandbox,
       stageHistoryAttachments,
       stageToolResultMedia,

@@ -34,4 +34,22 @@ describe("withoutInjected", () => {
       assistant("Continuing."),
     ]);
   });
+
+  it("drops a single summary:true checkpoint without dropping a real assistant message after it", () => {
+    const history: StoredHistoryMessage[] = [
+      {
+        content: "Summary of our conversation so far:\n\nAlice asked for the report.",
+        kind: "context.compaction",
+        role: "user",
+        summary: true,
+      } as StoredHistoryMessage,
+      assistant("Here is the next step."),
+      user("Thanks."),
+    ];
+
+    expect(withoutInjected(history)).toEqual([
+      assistant("Here is the next step."),
+      user("Thanks."),
+    ]);
+  });
 });

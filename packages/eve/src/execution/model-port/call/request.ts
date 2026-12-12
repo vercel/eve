@@ -1,4 +1,11 @@
-import type { ModelMessage, PrepareStepFunction, SystemModelMessage, ToolSet } from "ai";
+import type {
+  FilePart,
+  ModelMessage,
+  PrepareStepFunction,
+  SystemModelMessage,
+  ToolResultPart,
+  ToolSet,
+} from "ai";
 
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { HistoryState } from "#context/keys.js";
@@ -14,6 +21,7 @@ import {
   CONTINUATION_MESSAGE,
   createFrameworkUserMessage,
   type HarnessModelMessage,
+  TOOL_RESULT_BOUNDARY,
 } from "#harness/messages.js";
 import type { HarnessSession } from "#harness/types.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
@@ -122,13 +130,9 @@ export function modelInstructions(input: {
   for (const entry of raw) {
     const text = typeof entry === "string" ? entry : entry.text;
     if (text === "") continue;
-    const cacheControl = typeof entry === "string" ? undefined : entry.cacheControl;
-    if (cacheControl === true) {
-      hasExplicitCacheControl = true;
-      blocks.push({ cacheControl: true, text });
-    } else {
-      blocks.push({ text });
-    }
+    const cacheControl = typeof entry !== "string" && entry.cacheControl === true;
+    if (cacheControl) hasExplicitCacheControl = true;
+    blocks.push(cacheControl ? { cacheControl: true, text } : { text });
   }
   if (note !== "") blocks.push({ text: note });
   if (blocks.length === 0) return undefined;
@@ -145,19 +149,96 @@ export function modelInstructions(input: {
   return messages.length > 1 ? messages : messages[0];
 }
 
+type ToolOutputContentPart = Extract<
+  ToolResultPart["output"],
+  { readonly type: "content" }
+>["value"][number];
+
+export function moveToolResultFilesToUserMessages(
+  messages: readonly ModelMessage[],
+): ModelMessage[] {
+  const moved: ModelMessage[] = [];
+  let files: FilePart[] = [];
+  for (const message of messages) {
+    if (message.role !== "tool" && files.length > 0) {
+      moved.push(createReturnedFilesMessage(files));
+      files = [];
+    }
+    if (message.role !== "tool") {
+      moved.push(message);
+      continue;
+    }
+    const content = message.content.map((part) => {
+      if (part.type !== "tool-result" || part.output.type !== "content") return part;
+      const value = part.output.value.map((entry): ToolOutputContentPart => {
+        if (entry.type !== "file") return entry;
+        const file = { data: entry.data, mediaType: entry.mediaType, type: "file" } as FilePart;
+        if (entry.filename !== undefined) file.filename = entry.filename;
+        files.push(file);
+        return {
+          text: `Attached file ${entry.filename ?? "file"} (${entry.mediaType}) follows this tool result.`,
+          type: "text",
+        };
+      });
+      return { ...part, output: { ...part.output, value } };
+    });
+    moved.push({ ...message, content });
+  }
+  if (files.length > 0) moved.push(createReturnedFilesMessage(files));
+  return moved;
+}
+
+function createReturnedFilesMessage(files: readonly FilePart[]): ModelMessage {
+  return createFrameworkUserMessage("context.state", [
+    { text: "Files returned by the preceding tool results:", type: "text" },
+    ...files,
+  ]);
+}
+
+function isRealUserMessage(message: ModelMessage): boolean {
+  if (message.role !== "user") return false;
+  const kind = (message as { readonly kind?: string }).kind;
+  return kind === undefined || kind === "user";
+}
+
+export function withToolResultBoundary(
+  messages: readonly ModelMessage[],
+  profile?: Partial<Pick<ModelProfile, "rejectsAssistantFinalPrompt">>,
+): ModelMessage[] {
+  if (profile?.rejectsAssistantFinalPrompt !== true) return [...messages];
+  const out: ModelMessage[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i]!;
+    if (message.role === "user" && out.at(-1)?.role === "tool") {
+      for (let j = i; j < messages.length && messages[j]!.role === "user"; j += 1) {
+        if (isRealUserMessage(messages[j]!)) {
+          out.push({ content: TOOL_RESULT_BOUNDARY, role: "assistant" });
+          break;
+        }
+      }
+    }
+    out.push(message);
+  }
+  return out;
+}
+
 export function withTrailingUserNote(
   messages: readonly ModelMessage[],
   note?: string,
-  profile?: Pick<ModelProfile, "rejectsAssistantFinalPrompt">,
+  profile?: Partial<Pick<ModelProfile, "filesOutsideToolResults" | "rejectsAssistantFinalPrompt">>,
 ): ModelMessage[] {
+  const base: readonly ModelMessage[] = profile?.filesOutsideToolResults
+    ? moveToolResultFilesToUserMessages(messages)
+    : messages;
+  const encoded: ModelMessage[] =
+    profile?.rejectsAssistantFinalPrompt === true
+      ? withToolResultBoundary(base, profile)
+      : [...base];
   if (note) {
-    return [...messages, createFrameworkUserMessage("execution.retry", note)];
+    return [...encoded, createFrameworkUserMessage("execution.retry", note)];
   }
-  if (profile?.rejectsAssistantFinalPrompt && messages.at(-1)?.role === "assistant") {
-    return [
-      ...messages,
-      createFrameworkUserMessage("execution.continuation", CONTINUATION_MESSAGE),
-    ];
+  if (profile?.rejectsAssistantFinalPrompt && encoded.at(-1)?.role === "assistant") {
+    return [...encoded, createFrameworkUserMessage("execution.continuation", CONTINUATION_MESSAGE)];
   }
-  return [...messages];
+  return encoded;
 }

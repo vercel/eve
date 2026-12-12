@@ -1,8 +1,12 @@
 import type { ModelMessage, SystemModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
 
-import { CONTINUATION_MESSAGE, createFrameworkUserMessage } from "#harness/messages.js";
-import { modelInstructions, withTrailingUserNote } from "./request.js";
+import {
+  CONTINUATION_MESSAGE,
+  createFrameworkUserMessage,
+  TOOL_RESULT_BOUNDARY,
+} from "#harness/messages.js";
+import { modelInstructions, withToolResultBoundary, withTrailingUserNote } from "./request.js";
 
 const other = { anthropicCache: undefined, gateway: false, provider: "openai" } as const;
 const gatewayAuto = { anthropicCache: undefined, gateway: true, provider: "anthropic" } as const;
@@ -225,5 +229,82 @@ describe("withTrailingUserNote", () => {
     expect(
       withTrailingUserNote(userTail, undefined, { rejectsAssistantFinalPrompt: true }),
     ).toEqual(userTail);
+  });
+
+  it("inserts a synthetic assistant separator between tool results and real user input only when the profile needs it", () => {
+    const toolResult: ModelMessage = {
+      content: [
+        {
+          output: { type: "text", value: "ok" },
+          toolCallId: "call_1",
+          toolName: "lookup",
+          type: "tool-result",
+        },
+      ],
+      role: "tool",
+    };
+    const contextNote = createFrameworkUserMessage("context.instruction", "Context");
+    const userMsg: ModelMessage = { content: "Any update?", role: "user" };
+
+    expect(
+      withToolResultBoundary([toolResult, contextNote, userMsg], {
+        rejectsAssistantFinalPrompt: true,
+      }),
+    ).toEqual([
+      toolResult,
+      { content: TOOL_RESULT_BOUNDARY, role: "assistant" },
+      contextNote,
+      userMsg,
+    ]);
+
+    expect(
+      withToolResultBoundary([toolResult, userMsg], {
+        rejectsAssistantFinalPrompt: false,
+      }),
+    ).toEqual([toolResult, userMsg]);
+
+    expect(
+      withToolResultBoundary([toolResult, createFrameworkUserMessage("context.state", "State")], {
+        rejectsAssistantFinalPrompt: true,
+      }),
+    ).toEqual([toolResult, createFrameworkUserMessage("context.state", "State")]);
+
+    const literalEllipsis: ModelMessage = { content: TOOL_RESULT_BOUNDARY, role: "assistant" };
+    expect(
+      withToolResultBoundary([toolResult, literalEllipsis, userMsg], {
+        rejectsAssistantFinalPrompt: true,
+      }),
+    ).toEqual([toolResult, literalEllipsis, userMsg]);
+  });
+
+  it("relocates tool-result files to a user message when filesOutsideToolResults is set", () => {
+    const messages: readonly ModelMessage[] = [
+      {
+        content: [
+          {
+            output: {
+              type: "content",
+              value: [
+                {
+                  data: { data: "iVBORw0KGgo=", type: "data" },
+                  filename: "chart.png",
+                  mediaType: "image/png",
+                  type: "file",
+                },
+              ],
+            },
+            toolCallId: "call_1",
+            toolName: "render",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+    const encoded = withTrailingUserNote(messages, undefined, {
+      filesOutsideToolResults: true,
+      rejectsAssistantFinalPrompt: false,
+    });
+    expect(encoded.map((m) => m.role)).toEqual(["tool", "user"]);
   });
 });

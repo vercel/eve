@@ -69,6 +69,9 @@ export function placeAnchored(
 
 function checkpointLength(messages: readonly HarnessModelMessage[]): number {
   const [marker, summary] = messages;
+  if ((marker as { readonly summary?: unknown } | undefined)?.summary === true) {
+    return 1;
+  }
   return marker?.role === "user" &&
     marker.kind === "context.compaction" &&
     summary?.role === "assistant"
