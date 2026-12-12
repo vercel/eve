@@ -34,21 +34,36 @@ const hostLoadedSpecifiers = new Set([
   "@ai-sdk/provider-utils/experimental-decision",
 ]);
 
-const versions: Readonly<Record<string, Readonly<Record<string, string>>>> = bundle.versions;
-
-function bundleDigest(files: Readonly<Record<string, string>>): string {
-  return createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 12);
+interface ServedVersion {
+  readonly files: Readonly<Record<string, string>>;
+  readonly source: {
+    readonly agentId: string;
+    readonly appRoot: string;
+    readonly kind: "disk";
+    readonly materializationRef: string;
+  };
 }
 
-function servedSource(version: string, files: Readonly<Record<string, string>>) {
-  const digest = bundleDigest(files);
-  return {
-    agentId: SERVED_AGENT_NAME,
-    appRoot: join(SERVED_ROOT, `${digest}-${version}`),
-    kind: "disk",
-    materializationRef: `${SERVED_AGENT_NAME}@${digest}-${version}`,
-  } as const;
-}
+const servedVersions = new Map<string, ServedVersion>(
+  Object.entries(bundle.versions).map(([version, files]) => {
+    const digest = createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 12);
+    return [
+      version,
+      {
+        files,
+        source: {
+          agentId: SERVED_AGENT_NAME,
+          appRoot: join(SERVED_ROOT, `${digest}-${version}`),
+          kind: "disk",
+          materializationRef: `${SERVED_AGENT_NAME}@${digest}-${version}`,
+        },
+      },
+    ];
+  }),
+);
+const servedByRef = new Map(
+  [...servedVersions.values()].map((served) => [served.source.materializationRef, served]),
+);
 
 async function exists(path: string): Promise<boolean> {
   return await access(path).then(
@@ -111,21 +126,18 @@ registerHooks({
 installCompiledArtifactsOverride({
   materialize: async (source) => {
     if (await exists(join(source.appRoot, ".eve", "compile", "compile-metadata.json"))) return;
-    const match = Object.entries(versions).find(
-      ([version, files]) =>
-        servedSource(version, files).materializationRef === source.materializationRef,
-    );
-    if (match === undefined)
+    const served = servedByRef.get(source.materializationRef);
+    if (served === undefined) {
       throw new Error(`Unknown served bundle "${source.materializationRef}".`);
-    const files = match[1];
-    await writeBundle(source.appRoot, files);
+    }
+    await writeBundle(source.appRoot, served.files);
   },
   resolve: (request) => {
     if (request.headers.get(SERVED_AGENT_HEADER) !== SERVED_AGENT_NAME) return undefined;
     const version = request.headers.get(SERVED_VERSION_HEADER) ?? "1";
-    const files = versions[version];
-    if (files === undefined) throw new Error(`Unknown served version "${version}".`);
-    return servedSource(version, files);
+    const served = servedVersions.get(version);
+    if (served === undefined) throw new Error(`Unknown served version "${version}".`);
+    return served.source;
   },
 });
 

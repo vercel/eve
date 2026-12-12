@@ -25,7 +25,10 @@ export default defineEval({
 
     const afterRepublish = await v2.sessions.attach(started.session.id).send("after");
     const resumedReply = (await afterRepublish.result()).reply;
-    await t.require(resumedReply?.endsWith(":after") === true, equals(true));
+    await t.require(
+      resumedReply === "served:after" || resumedReply === "served-v2:after",
+      equals(true),
+    );
 
     const fresh = await v2.sessions.create({ message: "fresh" });
     await t.require((await fresh.delivery.result()).reply, equals("served-v2:fresh"));

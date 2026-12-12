@@ -57,12 +57,13 @@ async function runMaterializer(
     );
   }
   const returned = (await override.materialize(source)) ?? source;
+  const sandboxScope = returned.sandboxScope ?? source.sandboxScope;
+  const scheduleCollectionsSource =
+    returned.scheduleCollectionsSource ?? source.scheduleCollectionsSource;
   const materialized: RuntimeDiskCompiledArtifactsSource = {
-    ...(source.sandboxScope !== undefined && { sandboxScope: source.sandboxScope }),
-    ...(source.scheduleCollectionsSource !== undefined && {
-      scheduleCollectionsSource: source.scheduleCollectionsSource,
-    }),
     ...returned,
+    ...(sandboxScope !== undefined && { sandboxScope }),
+    ...(scheduleCollectionsSource !== undefined && { scheduleCollectionsSource }),
     ...(source.agentId !== undefined && { agentId: source.agentId }),
   };
   if (materialized.scheduleCollectionsSource !== undefined) return materialized;

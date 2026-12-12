@@ -13,7 +13,10 @@ import {
   materializeCompiledArtifactsSource,
   readCompiledArtifactsOverride,
 } from "#runtime/compiled-artifacts-override.js";
-import type { RuntimeDiskCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import {
+  createDiskRuntimeCompiledArtifactsSource,
+  type RuntimeDiskCompiledArtifactsSource,
+} from "#runtime/compiled-artifacts-source.js";
 import {
   type BundledCompiledArtifacts,
   withBundledCompiledArtifacts,
@@ -244,15 +247,22 @@ describe("compiled artifacts override", () => {
       );
     };
 
+    const relocations: readonly Partial<RuntimeDiskCompiledArtifactsSource>[] = [
+      {},
+      createDiskRuntimeCompiledArtifactsSource("/relocated", { sandboxAppRoot: "/sandbox" }),
+      { sandboxScope: undefined, scheduleCollectionsSource: undefined },
+    ];
     for (const withBundle of [false, true]) {
-      expect(await relocate({}, withBundle)).toEqual({
-        agentId: "alpha",
-        appRoot: "/relocated",
-        kind: "disk",
-        materializationRef: "ws@v1",
-        sandboxScope: "scope",
-        scheduleCollectionsSource: hostSource,
-      });
+      for (const relocated of relocations) {
+        expect(await relocate(relocated, withBundle)).toMatchObject({
+          agentId: "alpha",
+          appRoot: "/relocated",
+          kind: "disk",
+          materializationRef: "ws@v1",
+          sandboxScope: "scope",
+          scheduleCollectionsSource: hostSource,
+        });
+      }
     }
 
     const own = { kind: "bundled", sandboxScope: "own" } as const;
