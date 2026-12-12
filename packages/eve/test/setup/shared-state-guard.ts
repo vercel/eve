@@ -4,7 +4,12 @@ const OTEL_API = Symbol.for("opentelemetry.js.api.1");
 const SETTLE_DEADLINE_MS = 1_000;
 const SETTLE_POLL_MS = 25;
 const GUARDED_RESOURCES = ["FSEventWrap", "TCPServerWrap"] as const;
-const IGNORED_GLOBAL_NAMES = new Set(["AI_SDK_LOG_WARNINGS", "AI_SDK_TELEMETRY_INTEGRATIONS"]);
+const IGNORED_GLOBAL_NAMES = new Set([
+  "AI_SDK_LOG_WARNINGS",
+  "AI_SDK_TELEMETRY_INTEGRATIONS",
+  "__zod_globalConfig",
+  "__zod_globalRegistry",
+]);
 
 const MUST_DRAIN_REGISTRIES = [
   "eve.harness-instrumentation-providers",
