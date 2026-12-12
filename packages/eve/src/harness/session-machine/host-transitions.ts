@@ -1,6 +1,8 @@
 import { type ApprovalDecisionRecord, rememberDecisions } from "#approval/evaluation.js";
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import {
+  APPROVAL_EXPIRED_MESSAGE,
+  approvalDenial,
   resolveApprovalOutcome,
   TOOL_EXECUTION_DENIED_MESSAGE,
 } from "#harness/approval-outcome.js";
@@ -570,6 +572,17 @@ function settledRequestResult(
   const { callId, toolName } = request.call;
   const interaction =
     request.interactionId === undefined ? undefined : tables.interactions[request.interactionId];
+  if (interaction?.outcome === "expired") {
+    return {
+      output: {
+        type: "error-json",
+        value: approvalDenial(interaction.interactionId, "expired", APPROVAL_EXPIRED_MESSAGE),
+      },
+      toolCallId: callId,
+      toolName,
+      type: "tool-result",
+    };
+  }
   const output: ToolResultPart["output"] =
     interaction?.outcome === "declined" ||
     interaction?.outcome === "invalid" ||

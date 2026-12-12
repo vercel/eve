@@ -8,6 +8,7 @@ export function resolvedPromptAnswer(
   options: readonly PromptOption[] = [],
 ): string | undefined {
   const decided = resolution.outcome === "accepted" || resolution.outcome === "declined";
+  if (resolution.outcome === "expired") return "Expired";
   if (!decided) return "No longer needed";
   if (resolution.kind === "approval") {
     return resolution.outcome === "accepted" ? "Approved" : "Cancelled";

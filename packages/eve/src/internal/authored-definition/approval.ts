@@ -2,6 +2,7 @@ import {
   expectFunction,
   expectObjectRecord,
   expectOnlyKnownKeys,
+  expectPositiveInteger,
 } from "#internal/authored-module.js";
 import type {
   Approval,
@@ -14,7 +15,7 @@ export function normalizeApproval(value: unknown, message: string): Approval {
   if (typeof value === "function") return value as Approval;
 
   const approval = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(approval, ["request", "prompt", "response"], message);
+  expectOnlyKnownKeys(approval, ["request", "prompt", "response", "expiresAfterMs"], message);
   const request = expectFunction<ApprovalPolicy>(approval.request, message);
   const prompt =
     approval.prompt === undefined
@@ -24,7 +25,14 @@ export function normalizeApproval(value: unknown, message: string): Approval {
     approval.response === undefined
       ? undefined
       : expectFunction<ApprovalResponsePolicy>(approval.response, message);
-  return { request, prompt, response };
+  const expiresAfterMs =
+    approval.expiresAfterMs === undefined
+      ? undefined
+      : expectPositiveInteger(
+          approval.expiresAfterMs,
+          `${message} Expected "expiresAfterMs" to be a positive integer number of milliseconds.`,
+        );
+  return { request, prompt, response, ...(expiresAfterMs !== undefined && { expiresAfterMs }) };
 }
 
 export function normalizeAgentApproval(value: unknown, message: string): ApprovalPolicy {

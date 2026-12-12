@@ -1053,6 +1053,77 @@ describe("SessionExecution checkpoints", () => {
     },
   );
 
+  it("runs another step when a held approval reaches its deadline", async () => {
+    const inbox: SessionInbox = {
+      claimedTokens: [],
+      ownerRunId: () => "run_owner",
+      takeLeading: () => [],
+      claimSessionHook: vi.fn(),
+      claimSessionHooks: vi.fn(),
+      drain: vi.fn(() => []),
+      hasPending: vi.fn(() => false),
+      whenPending: () => new Promise<void>(() => {}),
+      next: vi.fn(() => new Promise<never>(() => {})),
+      onDelivery: vi.fn(() => () => {}),
+      onInterrupt: vi.fn(() => () => {}),
+      restore: vi.fn(),
+    };
+    const deadlines: number[] = [];
+    let elapse: () => void = () => {};
+    const host: SessionTurnHost = {
+      ...WORKFLOW_TURN_HOST,
+      until: (at) => {
+        deadlines.push(at);
+        return new Promise<void>((resolve) => {
+          elapse = resolve;
+        });
+      },
+    };
+    let woke: TurnStepInput | undefined;
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "paused",
+          ...({
+            attemptIds: [],
+            on: "interaction",
+            requestIds: ["approval_1"],
+            wakeAt: 1_060_000,
+          } satisfies TurnPause),
+          serializedContext: input.serializedContext,
+          sessionState: input.sessionState,
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          woke = input;
+          return {
+            action: "done",
+            output: "The refund approval expired.",
+            serializedContext: input.serializedContext,
+            sessionState: input.sessionState,
+          };
+        }),
+      );
+
+    const running = createExecution({
+      capabilities: { requestInput: true },
+      host,
+      inbox,
+      sessionState: state(""),
+    }).runTurn({ delivery: { kind: "deliver", payloads: [{ message: "Refund ch_1." }] } });
+    await vi.waitFor(() => expect(deadlines).toEqual([1_060_000]));
+    expect(turnStep).toHaveBeenCalledTimes(1);
+    elapse();
+
+    await expect(running).resolves.toMatchObject({
+      kind: "done",
+      output: "The refund approval expired.",
+    });
+    expect(woke?.input).toBeUndefined();
+  });
+
   it.each([
     { attemptIds: [], requestIds: ["request_1"] },
     { attemptIds: ["attempt_1"], requestIds: [] },

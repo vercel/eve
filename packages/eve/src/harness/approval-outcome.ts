@@ -5,9 +5,23 @@ import type { ResponseValue } from "#protocol/session-events/families/response.j
 
 const IGNORED_INPUT_REASON = "Ignored because the user continued without responding.";
 export const TOOL_EXECUTION_DENIED_MESSAGE = "Tool execution was denied.";
+export const APPROVAL_EXPIRED_MESSAGE = "The approval request expired, so the call didn't run.";
 const TOOL_EXECUTION_INVALID_APPROVAL_MESSAGE = "Invalid approval response.";
 
-type ApprovalTerminalStatus = "approved" | "denied" | "ignored" | "invalid";
+export type ApprovalTerminalStatus = "approved" | "denied" | "expired" | "ignored" | "invalid";
+
+export function approvalDenial(
+  interactionId: string,
+  status: ApprovalTerminalStatus,
+  message = TOOL_EXECUTION_DENIED_MESSAGE,
+) {
+  return {
+    approval: { interactionId, status },
+    code: "TOOL_EXECUTION_DENIED",
+    message,
+    tool: { result: "not_run" },
+  };
+}
 
 export function resolveApprovalOutcome(response: ResponseValue | undefined): {
   readonly approved: boolean;

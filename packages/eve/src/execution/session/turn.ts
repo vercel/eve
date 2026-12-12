@@ -79,6 +79,8 @@ function earlierRemoteCaller(serializedContext: Record<string, unknown>): number
   return typeof version === "number" ? version : undefined;
 }
 
+const APPROVAL_EXPIRY_TIMER = "eve:approval-expiry";
+
 const NO_INPUT_CAPABILITY_ERROR_MESSAGE =
   "This session cannot request human input, so it cannot wait for a tool approval or question. " +
   "Configure unattended tools with an approval policy that does not require human input.";
@@ -317,6 +319,10 @@ export class SessionExecution {
         ? { attemptIds: new Set(paused.attemptIds), requestIds: new Set(paused.requestIds) }
         : undefined;
     const calls = paused.on === "calls" ? await this.startCallWait(paused) : undefined;
+    const expiry =
+      paused.on === "interaction" && paused.wakeAt !== undefined
+        ? this.input.host.until(paused.wakeAt).then(() => APPROVAL_EXPIRY_TIMER)
+        : undefined;
     let interrupted = false;
     while (true) {
       if (
@@ -344,7 +350,8 @@ export class SessionExecution {
       const runtimeResults = await calls?.ready(interrupted);
       if (runtimeResults !== undefined) return this.withSteering(turn, { runtimeResults });
 
-      const next = await turn.nextRuntimeEvent(calls?.timers() ?? []);
+      const timers = calls?.timers() ?? [];
+      const next = await turn.nextRuntimeEvent(expiry === undefined ? timers : [...timers, expiry]);
       if (next === "cancelled") return next;
       switch (next.kind) {
         case "steering":
@@ -352,6 +359,7 @@ export class SessionExecution {
           interrupted = true;
           continue;
         case "timeout":
+          if (next.callId === APPROVAL_EXPIRY_TIMER) return this.withSteering(turn, {});
           calls?.timedOut(next.callId);
           continue;
         case "runtime-action-result":

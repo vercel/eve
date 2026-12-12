@@ -19,12 +19,14 @@ import {
 } from "#approval/evaluation.js";
 
 import { pendingApprovals } from "./approval-prompt.js";
+import { approvalExpiries } from "./deadlines.js";
 import type { ResponderCheck } from "./responders.js";
 
 import {
+  APPROVAL_EXPIRED_MESSAGE,
+  approvalDenial,
   failedCall,
   resolveApprovalOutcome,
-  TOOL_EXECUTION_DENIED_MESSAGE,
   unavailableToolMessage,
 } from "#harness/approval-outcome.js";
 
@@ -251,7 +253,7 @@ export function settleApprovals(
     answered ||= complete;
     let next = batch;
     for (const request of pending) {
-      const { callId, toolName } = request.call;
+      const { callId } = request.call;
       const { approved: approves, reason, status } = resolveApprovalOutcome(answerOf(request));
       if (approves) {
         const responder = view.responders[standing.get(request.interactionId)?.responseId ?? ""];
@@ -264,25 +266,7 @@ export function settleApprovals(
       if (status === "ignored") decide(request, "withdrawn", SUPERSEDED_BY_MESSAGE);
       else decide(request, status === "invalid" ? "invalid" : "declined");
       next = setWorkPhase(next, callId, () => settledPhase({ reason, type: "execution-denied" }));
-      const settled = callSettledFrom(
-        {
-          callId,
-          isError: true,
-          kind: "tool-result",
-          output: {
-            approval: { interactionId: request.interactionId, status },
-            code: "TOOL_EXECUTION_DENIED",
-            message: reason ?? TOOL_EXECUTION_DENIED_MESSAGE,
-            tool: { result: "not_run" },
-          },
-          toolName,
-        },
-        { rejected: true },
-      );
-      events.push({
-        ...settled,
-        data: { ...settled.data, cause: { interactionId: request.interactionId } },
-      });
+      events.push(deniedCall(request, approvalDenial(request.interactionId, status, reason)));
     }
     return next;
   });
@@ -294,6 +278,78 @@ export function settleApprovals(
   });
 }
 
+function deniedCall(request: ApprovalAsk, output: ReturnType<typeof approvalDenial>): SessionEvent {
+  const { callId, toolName } = request.call;
+  return callSettledFrom(
+    { callId, isError: true, kind: "tool-result", output, toolName },
+    { cause: { interactionId: request.interactionId }, rejected: true },
+  );
+}
+
+interface ApprovalClosing {
+  readonly outcome: InteractionOutcome;
+  readonly reason: string;
+  readonly result: Parameters<typeof settledPhase>[0];
+  readonly settled: SessionEvent;
+}
+
+function closeApprovals(
+  view: SessionView,
+  close: (request: ApprovalAsk) => ApprovalClosing | undefined,
+): Transition {
+  const tables = view.projection.view;
+  const responses = responseLedger(tables);
+  const closed = new Map<string, string>();
+  const events: SessionEvent[] = [];
+  const batches = view.turn.batches.map((batch) => {
+    let next = batch;
+    for (const request of pendingApprovals(view, batch)) {
+      const closing = close(request);
+      if (closing === undefined) continue;
+      closed.set(request.interactionId, closing.reason);
+      next = setWorkPhase(next, request.call.callId, () => settledPhase(closing.result));
+      responses.closeOthers(request.interactionId, undefined);
+      events.push(
+        interactionSettled(request.interactionId, closing.outcome, { reason: closing.reason }),
+        closing.settled,
+      );
+    }
+    return next;
+  });
+  if (closed.size > 0) {
+    for (const { interactionId, request, status, subject } of Object.values(tables.interactions)) {
+      if (status !== "open" || request.kind !== "sign-in" || !("responseId" in subject)) continue;
+      const approval = tables.responses[subject.responseId];
+      const reason = approval === undefined ? undefined : closed.get(approval.interactionId);
+      if (reason !== undefined)
+        events.push(interactionSettled(interactionId, "withdrawn", { reason }));
+    }
+  }
+  return transition({
+    events: [...responses.facts(), ...events],
+    turn: { ...view.turn, batches },
+  });
+}
+
+export function expireApprovals(view: SessionView, now: number): Transition {
+  const expired = new Set(
+    approvalExpiries(view).flatMap(({ expiresAt, request }) =>
+      expiresAt > now ? [] : [request.interactionId],
+    ),
+  );
+  const reason = APPROVAL_EXPIRED_MESSAGE;
+  return closeApprovals(view, (request) => {
+    if (!expired.has(request.interactionId)) return undefined;
+    const output = approvalDenial(request.interactionId, "expired", reason);
+    return {
+      outcome: "expired",
+      reason,
+      result: { type: "error-json", value: output },
+      settled: deniedCall(request, output),
+    };
+  });
+}
+
 export function withdrawUnavailable(
   view: SessionView,
   input: {
@@ -301,29 +357,18 @@ export function withdrawUnavailable(
     readonly searchable: boolean;
   },
 ): Transition {
-  const tables = view.projection.view;
-  const responses = responseLedger(tables);
   const gone = new Set(input.interactionIds);
-  const events: SessionEvent[] = [];
-  const batches = view.turn.batches.map((batch) => {
-    let next = batch;
-    for (const request of pendingApprovals(view, batch)) {
-      if (!gone.has(request.interactionId)) continue;
-      const { callId, toolName } = request.call;
-      const message = unavailableToolMessage(toolName, input.searchable);
-      const failed = failedCall({ callId, message, toolName });
-      next = setWorkPhase(next, callId, () => settledPhase(failed.part.output));
-      responses.closeOthers(request.interactionId, undefined);
-      events.push(
-        interactionSettled(request.interactionId, "withdrawn", { reason: message }),
-        callSettledFrom(failed.result),
-      );
-    }
-    return next;
-  });
-  return transition({
-    events: [...responses.facts(), ...events],
-    turn: { ...view.turn, batches },
+  return closeApprovals(view, (request) => {
+    if (!gone.has(request.interactionId)) return undefined;
+    const { callId, toolName } = request.call;
+    const reason = unavailableToolMessage(toolName, input.searchable);
+    const failed = failedCall({ callId, message: reason, toolName });
+    return {
+      outcome: "withdrawn",
+      reason,
+      result: failed.part.output,
+      settled: callSettledFrom(failed.result),
+    };
   });
 }
 
