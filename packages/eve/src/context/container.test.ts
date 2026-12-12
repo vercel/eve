@@ -470,4 +470,185 @@ describe("createFallbackScopeStorage", () => {
     expect(events).toEqual(["A:before:session-a", "A:after:session-a", "B:run:session-b"]);
     expect(fallback.getStore()).toBeUndefined();
   });
+
+  it("wakes queued exclusive waiters during async suspend and waits to re-acquire before restoring frames", async () => {
+    const fallback = createFallbackScopeStorage<{ readonly context?: ContextContainer }>();
+    const ctxA = new ContextContainer();
+    const ctxB = new ContextContainer();
+
+    let arrived = 0;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+    const arrive = async () => {
+      arrived += 1;
+      if (arrived === 2) releaseBarrier();
+      await barrier;
+    };
+
+    let releaseBResume!: () => void;
+    const bHoldGate = new Promise<void>((resolve) => {
+      releaseBResume = resolve;
+    });
+    let bHolding!: () => void;
+    const bEnteredHold = new Promise<void>((resolve) => {
+      bHolding = resolve;
+    });
+    let releaseAResume!: () => void;
+    const aWaitGate = new Promise<void>((resolve) => {
+      releaseAResume = resolve;
+    });
+
+    const pA = fallback.runExclusive!(async () =>
+      fallback.run({ context: ctxA }, async () => {
+        await fallback.suspend!(async () => {
+          await arrive();
+          await aWaitGate;
+        });
+        return fallback.getStore()?.context;
+      }),
+    );
+
+    const pB = fallback.runExclusive!(async () =>
+      fallback.run({ context: ctxB }, async () => {
+        await fallback.suspend!(async () => {
+          await arrive();
+        });
+        expect(fallback.getStore()?.context).toBe(ctxB);
+        bHolding();
+        await bHoldGate;
+        return fallback.getStore()?.context;
+      }),
+    );
+
+    await bEnteredHold;
+    releaseAResume();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fallback.getStore()?.context).toBe(ctxB);
+    releaseBResume();
+
+    expect(await Promise.all([pA, pB])).toEqual([ctxA, ctxB]);
+    expect(arrived).toBe(2);
+    expect(fallback.getStore()).toBeUndefined();
+  });
+
+  it("restores frames cleanly after an async suspend rejects while a sibling holds the exclusive scope", async () => {
+    const fallback = createFallbackScopeStorage<{ readonly context?: ContextContainer }>();
+    const ctxA = new ContextContainer();
+    const ctxB = new ContextContainer();
+    const ctxC = new ContextContainer();
+
+    let rejectA!: (reason: Error) => void;
+    const aGate = new Promise<void>((_resolve, reject) => {
+      rejectA = reject;
+    });
+    let bEntered!: () => void;
+    const bActive = new Promise<void>((resolve) => {
+      bEntered = resolve;
+    });
+    let releaseB!: () => void;
+    const bGate = new Promise<void>((resolve) => {
+      releaseB = resolve;
+    });
+
+    let caughtCtx: ContextContainer | undefined;
+    let finallyCtx: ContextContainer | undefined;
+
+    const pA = fallback.runExclusive!(async () =>
+      fallback.run({ context: ctxA }, async () => {
+        try {
+          await fallback.suspend!(() => aGate);
+          return "unreachable";
+        } catch (error) {
+          caughtCtx = fallback.getStore()?.context;
+          return (error as Error).message;
+        } finally {
+          finallyCtx = fallback.getStore()?.context;
+        }
+      }),
+    );
+
+    const pB = fallback.runExclusive!(async () =>
+      fallback.run({ context: ctxB }, async () => {
+        bEntered();
+        await bGate;
+        return fallback.getStore()?.context;
+      }),
+    );
+
+    await bActive;
+    rejectA(new Error("stream boom"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fallback.getStore()?.context).toBe(ctxB);
+    releaseB();
+
+    expect(await Promise.all([pA, pB])).toEqual(["stream boom", ctxB]);
+    expect(caughtCtx).toBe(ctxA);
+    expect(finallyCtx).toBe(ctxA);
+    expect(fallback.getStore()).toBeUndefined();
+
+    const after = await fallback.runExclusive!(async () =>
+      fallback.run({ context: ctxC }, async () => fallback.getStore()?.context),
+    );
+    expect(after).toBe(ctxC);
+    expect(fallback.getStore()).toBeUndefined();
+  });
+
+  it("preserves background priority when a suspended background scope re-acquires the exclusive lock", async () => {
+    const fallback = createFallbackScopeStorage<{ readonly context?: ContextContainer }>();
+    const ctxBg = new ContextContainer();
+    const ctxHold = new ContextContainer();
+    const ctxFg = new ContextContainer();
+    const order: string[] = [];
+
+    const bgSuspended = Promise.withResolvers<void>();
+    const resumeBg = Promise.withResolvers<void>();
+    const holderActive = Promise.withResolvers<void>();
+    const releaseHolder = Promise.withResolvers<void>();
+
+    const pBg = fallback.runExclusive!(
+      async () =>
+        fallback.run({ context: ctxBg }, async () => {
+          await fallback.suspend!(async () => {
+            bgSuspended.resolve();
+            await resumeBg.promise;
+          });
+          order.push("bg-resumed");
+          return fallback.getStore()?.context;
+        }),
+      { priority: "background" },
+    );
+
+    await bgSuspended.promise;
+
+    const pHold = fallback.runExclusive!(async () =>
+      fallback.run({ context: ctxHold }, async () => {
+        holderActive.resolve();
+        await releaseHolder.promise;
+        return fallback.getStore()?.context;
+      }),
+    );
+
+    await holderActive.promise;
+    resumeBg.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const pFg = fallback.runExclusive!(
+      async () =>
+        fallback.run({ context: ctxFg }, async () => {
+          order.push("fg-ran");
+          return fallback.getStore()?.context;
+        }),
+      { priority: "foreground" },
+    );
+
+    releaseHolder.resolve();
+    expect(await Promise.all([pBg, pHold, pFg])).toEqual([ctxBg, ctxHold, ctxFg]);
+    expect(order).toEqual(["fg-ran", "bg-resumed"]);
+    expect(fallback.getStore()).toBeUndefined();
+  });
 });

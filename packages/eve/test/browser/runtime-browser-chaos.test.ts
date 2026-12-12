@@ -1,22 +1,12 @@
-import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-const PACKAGE_ROOT = fileURLToPath(new URL("../..", import.meta.url));
-const SRC_ROOT = join(PACKAGE_ROOT, "src");
-const COMPILED_ROOT = join(PACKAGE_ROOT, ".generated", "compiled");
+import { buildBrowserBundle, type CoreBrowserBundle } from "#testing/core-browser-bundle.js";
 
-interface RuntimeBrowserBundle {
-  readonly code: string;
-  readonly exports: readonly string[];
-  readonly imports: readonly string[];
-}
+type RuntimeBrowserBundle = CoreBrowserBundle;
 
 const BROWSER_ENTRY = "\0eve-runtime-browser-entry";
 const BROWSER_ENTRY_SOURCE = [
@@ -26,60 +16,11 @@ const BROWSER_ENTRY_SOURCE = [
 ].join("\n");
 
 async function buildRuntimeBrowserBundle(): Promise<RuntimeBrowserBundle> {
-  const require = createRequire(import.meta.url);
-  const { rolldown } = require("rolldown") as {
-    rolldown(input: Record<string, unknown>): Promise<{
-      generate(output: Record<string, unknown>): Promise<{
-        readonly output: readonly {
-          readonly type: string;
-          readonly code?: string;
-          readonly exports?: readonly string[];
-          readonly imports?: readonly string[];
-        }[];
-      }>;
-      close(): Promise<void>;
-    }>;
-  };
-  const bundle = await rolldown({
+  return await buildBrowserBundle({
     input: BROWSER_ENTRY,
-    platform: "browser",
-    plugins: [
-      {
-        name: "eve-runtime-browser-resolve",
-        load(id: string) {
-          return id === BROWSER_ENTRY ? BROWSER_ENTRY_SOURCE : null;
-        },
-        resolveId(source: string) {
-          if (source === BROWSER_ENTRY) return BROWSER_ENTRY;
-          if (source.startsWith("#compiled/")) {
-            const target = join(COMPILED_ROOT, source.slice("#compiled/".length));
-            if (existsSync(target)) return target;
-          }
-          if (source.startsWith("#")) {
-            const target = join(SRC_ROOT, source.slice(1).replace(/\.js$/, ".ts"));
-            if (existsSync(target)) return target;
-          }
-          return null;
-        },
-      },
-    ],
+    label: "eve/experimental/runtime",
+    source: BROWSER_ENTRY_SOURCE,
   });
-  try {
-    const generated = await bundle.generate({ codeSplitting: false, format: "esm" });
-    const chunk = generated.output.find((entry) => entry.type === "chunk");
-    if (chunk?.code === undefined) {
-      throw new Error(
-        "Expected Rolldown to emit a single chunk for eve/experimental/runtime browser bundle.",
-      );
-    }
-    return {
-      code: chunk.code,
-      exports: chunk.exports ?? [],
-      imports: chunk.imports ?? [],
-    };
-  } finally {
-    await bundle.close();
-  }
 }
 
 interface MockModelTurn {

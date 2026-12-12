@@ -1,5 +1,6 @@
 import type { ToolResultPart, ToolSet } from "ai";
 
+import { hasNativeAsyncContext } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import {
@@ -58,6 +59,7 @@ export function createToolPrewarmer(
   runtime: StepRuntime,
   signal: AbortSignal,
 ): (toolName: string) => void {
+  if (!hasNativeAsyncContext) return () => {};
   const prewarmed = new Set<string>();
   return (toolName) => {
     if (signal.aborted) return;

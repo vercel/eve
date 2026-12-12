@@ -7,6 +7,8 @@ import type {
   TypedToolResult,
 } from "ai";
 
+import { hasNativeAsyncContext } from "#context/container.js";
+
 import {
   createInvalidToolCallInputError,
   createRejectedToolCallError,
@@ -80,6 +82,28 @@ interface StreamActionEmissionOptions {
 }
 
 function createCoalescingEmitter(emitFn: HarnessEmitFn) {
+  if (!hasNativeAsyncContext) {
+    let failed = false;
+    let failure: unknown;
+    const emit = async (publication: SessionPublication, messages?: readonly ModelMessage[]) => {
+      if (failed) throw failure;
+      try {
+        await emitFn(publication, messages);
+      } catch (error) {
+        failed = true;
+        failure = error;
+        throw error;
+      }
+    };
+    return {
+      emit,
+      emitAndAwait: emit,
+      failureSignal: undefined,
+      async drain() {
+        if (failed) throw failure;
+      },
+    };
+  }
   const pending: PendingEmission[] = [];
   const capacityWaiters = new Set<() => void>();
   const idleWaiters = new Set<() => void>();
@@ -257,8 +281,12 @@ export async function emitStreamContent(
     await emitPendingProviders();
   };
 
-  const observeProvider = (action: RuntimeActionRequestProjection) => {
+  const observeProvider = async (action: RuntimeActionRequestProjection) => {
     pendingProvider.set(action.action.callId, action);
+    if (!hasNativeAsyncContext) {
+      await emitPendingProviders();
+      return;
+    }
     if (providerTimer !== undefined) return;
     providerTimer = setTimeout(() => {
       providerTimer = undefined;
@@ -355,7 +383,7 @@ export async function emitStreamContent(
     if (resolved.toolError !== undefined) return emitInvalidCall(resolved.toolError);
     await flushPart("text");
     actionInputs.set(resolved.request.action.callId, resolved.request.action.input);
-    observeProvider(resolved.request);
+    await observeProvider(resolved.request);
   };
 
   const settleProviderCall = async (
@@ -408,7 +436,11 @@ export async function emitStreamContent(
 
   try {
     try {
-      for await (const part of interruptStreamOnFailure(fullStream, emitter.failureSignal)) {
+      const stream =
+        emitter.failureSignal !== undefined
+          ? interruptStreamOnFailure(fullStream, emitter.failureSignal)
+          : fullStream;
+      for await (const part of stream) {
         if (streamError !== undefined) continue;
         switch (part.type) {
           case "reasoning-delta":

@@ -845,8 +845,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         }
         if (liveProgress && run.buffered.length > 0) {
           run.buffered.push([publication, messages, new Date(now()).toISOString(), true]);
-          opening.openSoon(runningStepCheckpoint());
-          return;
+          return opening.openSoon(runningStepCheckpoint());
         }
         if (liveProgress) {
           const seq = run.nextSeq;

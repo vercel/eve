@@ -1,13 +1,27 @@
-export async function* interruptStreamOnFailure<T>(
+import { hasNativeAsyncContext, withoutActiveContextScope } from "#context/container.js";
+
+export function suspendAcrossStreamReads<T>(stream: AsyncIterable<T>): AsyncIterable<T> {
+  if (hasNativeAsyncContext) return stream;
+  return driveStream(stream, (iterator) => withoutActiveContextScope(() => iterator.next()));
+}
+
+export function interruptStreamOnFailure<T>(
   stream: AsyncIterable<T>,
   failureSignal: AbortSignal,
+): AsyncIterable<T> {
+  return driveStream(stream, (iterator) => nextOrFailure(iterator, failureSignal));
+}
+
+async function* driveStream<T>(
+  stream: AsyncIterable<T>,
+  readNext: (iterator: AsyncIterator<T>) => Promise<IteratorResult<T>>,
 ): AsyncIterable<T> {
   const iterator = stream[Symbol.asyncIterator]();
   let completed = false;
 
   try {
     while (true) {
-      const result = await nextOrFailure(iterator, failureSignal);
+      const result = await readNext(iterator);
       if (result.done) {
         completed = true;
         return;
