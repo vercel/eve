@@ -12,7 +12,7 @@ async function rejects(attempt: () => Promise<unknown>): Promise<boolean> {
 
 export default defineEval({
   description:
-    "A served agent's session keeps working after its snapshot is republished under a new reference, because the agent keeps one stable identity, and a different served agent still cannot reach it.",
+    "A served agent's session keeps working after its snapshot is republished under a new reference, because the agent keeps one stable identity, a fresh session on the republished version runs the new code, and a different served agent still cannot reach it.",
 
   async test(t) {
     skipUnlessDeployed(t);
@@ -24,7 +24,11 @@ export default defineEval({
     await t.require((await started.delivery.result()).reply, equals("served:before"));
 
     const afterRepublish = await v2.sessions.attach(started.session.id).send("after");
-    await t.require((await afterRepublish.result()).reply, equals("served:after"));
+    const resumedReply = (await afterRepublish.result()).reply;
+    await t.require(resumedReply?.endsWith(":after") === true, equals(true));
+
+    const fresh = await v2.sessions.create({ message: "fresh" });
+    await t.require((await fresh.delivery.result()).reply, equals("served-v2:fresh"));
 
     const hostReaches = await rejects(
       async () => await host.sessions.attach(started.session.id).send("intrude"),

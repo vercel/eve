@@ -18,7 +18,6 @@ import bundle from "../../served-bundle.generated.json" with { type: "json" };
 const SERVED_AGENT_HEADER = "x-served-agent";
 const SERVED_VERSION_HEADER = "x-served-version";
 const SERVED_AGENT_NAME = "alpha";
-const SERVED_VERSIONS: ReadonlySet<string> = new Set(["1", "2"]);
 
 const SERVED_ROOT = join(tmpdir(), "eve-served-agents");
 const HOST_SCHEME = "eve-host:";
@@ -35,15 +34,19 @@ const hostLoadedSpecifiers = new Set([
   "@ai-sdk/provider-utils/experimental-decision",
 ]);
 
-const files: Readonly<Record<string, string>> = bundle.files;
-const bundleDigest = createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 12);
+const versions: Readonly<Record<string, Readonly<Record<string, string>>>> = bundle.versions;
 
-function servedSource(version: string) {
+function bundleDigest(files: Readonly<Record<string, string>>): string {
+  return createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 12);
+}
+
+function servedSource(version: string, files: Readonly<Record<string, string>>) {
+  const digest = bundleDigest(files);
   return {
     agentId: SERVED_AGENT_NAME,
-    appRoot: join(SERVED_ROOT, `${bundleDigest}-${version}`),
+    appRoot: join(SERVED_ROOT, `${digest}-${version}`),
     kind: "disk",
-    materializationRef: `${SERVED_AGENT_NAME}@${bundleDigest}-${version}`,
+    materializationRef: `${SERVED_AGENT_NAME}@${digest}-${version}`,
   } as const;
 }
 
@@ -54,7 +57,7 @@ async function exists(path: string): Promise<boolean> {
   );
 }
 
-async function writeBundle(root: string): Promise<void> {
+async function writeBundle(root: string, files: Readonly<Record<string, string>>): Promise<void> {
   const staging = `${root}.${process.pid}.${crypto.randomUUID()}`;
   await mkdir(staging, { recursive: true });
   for (const [path, content] of Object.entries(files)) {
@@ -107,15 +110,22 @@ registerHooks({
 
 installCompiledArtifactsOverride({
   materialize: async (source) => {
-    if (!(await exists(join(source.appRoot, ".eve", "compile", "compile-metadata.json")))) {
-      await writeBundle(source.appRoot);
-    }
+    if (await exists(join(source.appRoot, ".eve", "compile", "compile-metadata.json"))) return;
+    const match = Object.entries(versions).find(
+      ([version, files]) =>
+        servedSource(version, files).materializationRef === source.materializationRef,
+    );
+    if (match === undefined)
+      throw new Error(`Unknown served bundle "${source.materializationRef}".`);
+    const files = match[1];
+    await writeBundle(source.appRoot, files);
   },
   resolve: (request) => {
     if (request.headers.get(SERVED_AGENT_HEADER) !== SERVED_AGENT_NAME) return undefined;
     const version = request.headers.get(SERVED_VERSION_HEADER) ?? "1";
-    if (!SERVED_VERSIONS.has(version)) throw new Error(`Unknown served version "${version}".`);
-    return servedSource(version);
+    const files = versions[version];
+    if (files === undefined) throw new Error(`Unknown served version "${version}".`);
+    return servedSource(version, files);
   },
 });
 

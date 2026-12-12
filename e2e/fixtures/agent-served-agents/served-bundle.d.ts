@@ -1,4 +1,6 @@
 declare module "*.generated.json" {
-  const bundle: { readonly files: Readonly<Record<string, string>> };
+  const bundle: {
+    readonly versions: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  };
   export default bundle;
 }

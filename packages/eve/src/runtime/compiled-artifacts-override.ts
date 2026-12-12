@@ -57,8 +57,14 @@ async function runMaterializer(
     );
   }
   const returned = (await override.materialize(source)) ?? source;
-  const materialized =
-    source.agentId === undefined ? returned : { ...returned, agentId: source.agentId };
+  const materialized: RuntimeDiskCompiledArtifactsSource = {
+    ...(source.sandboxScope !== undefined && { sandboxScope: source.sandboxScope }),
+    ...(source.scheduleCollectionsSource !== undefined && {
+      scheduleCollectionsSource: source.scheduleCollectionsSource,
+    }),
+    ...returned,
+    ...(source.agentId !== undefined && { agentId: source.agentId }),
+  };
   if (materialized.scheduleCollectionsSource !== undefined) return materialized;
   if (readBundledCompiledArtifacts() === null) return materialized;
   return {

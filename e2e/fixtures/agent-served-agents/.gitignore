@@ -9,4 +9,5 @@ dist
 .DS_Store
 *.tsbuildinfo
 served-bundle.generated.json
-.served-build
+.served-build*
+.served-src-*

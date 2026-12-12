@@ -212,6 +212,75 @@ describe("compiled artifacts override", () => {
     ).toEqual(named);
   });
 
+  it("keeps the host's schedule source and sandbox scope when the materializer only relocates the files", async () => {
+    const hosted = { manifest: {}, moduleMap: {} } as never as BundledCompiledArtifacts;
+    const hostSource = { kind: "bundled", sandboxScope: "host" } as const;
+    const recorded: RuntimeDiskCompiledArtifactsSource = {
+      agentId: "alpha",
+      appRoot: "/recorded",
+      kind: "disk",
+      materializationRef: "ws@v1",
+      sandboxScope: "scope",
+      scheduleCollectionsSource: hostSource,
+    };
+    const relocate = async (
+      relocated: Partial<RuntimeDiskCompiledArtifactsSource>,
+      withBundle: boolean,
+    ) => {
+      installCompiledArtifactsOverride({
+        materialize: async () => ({
+          appRoot: "/relocated",
+          kind: "disk",
+          materializationRef: "ws@v1",
+          ...relocated,
+        }),
+        resolve: () => undefined,
+      });
+      const session = createRuntimeSession(`relocate-${Math.random()}`);
+      return await withRuntimeSession(session, () =>
+        withBundle
+          ? withBundledCompiledArtifacts(hosted, () => materializeCompiledArtifactsSource(recorded))
+          : materializeCompiledArtifactsSource(recorded),
+      );
+    };
+
+    for (const withBundle of [false, true]) {
+      expect(await relocate({}, withBundle)).toEqual({
+        agentId: "alpha",
+        appRoot: "/relocated",
+        kind: "disk",
+        materializationRef: "ws@v1",
+        sandboxScope: "scope",
+        scheduleCollectionsSource: hostSource,
+      });
+    }
+
+    const own = { kind: "bundled", sandboxScope: "own" } as const;
+    expect(
+      await relocate({ sandboxScope: "returned", scheduleCollectionsSource: own }, true),
+    ).toMatchObject({ sandboxScope: "returned", scheduleCollectionsSource: own });
+
+    const { scheduleCollectionsSource: _omitted, ...withoutSchedule } = recorded;
+    installCompiledArtifactsOverride({
+      materialize: async () => ({
+        appRoot: "/relocated",
+        kind: "disk",
+        materializationRef: "ws@v1",
+      }),
+      resolve: () => undefined,
+    });
+    expect(
+      await withRuntimeSession(createRuntimeSession("relocate-default"), () =>
+        withBundledCompiledArtifacts(hosted, () =>
+          materializeCompiledArtifactsSource(withoutSchedule),
+        ),
+      ),
+    ).toMatchObject({
+      sandboxScope: "scope",
+      scheduleCollectionsSource: { kind: "bundled", sandboxScope: "scope" },
+    });
+  });
+
   it("materializes a reference once per session however many lookups and requests ask", async () => {
     const { appRoot } = await compileFixtureApp();
     const materialize = vi.fn(async () => {});
