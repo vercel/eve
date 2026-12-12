@@ -5,6 +5,10 @@ const PAGE_SIZE = 1_000;
 const MAX_LIST_PAGES = 1_000;
 const DELETE_BATCH_SIZE = 200;
 
+/**
+ * One-step Postgres DDL creating the default `eve_kv` table for `supabase()`.
+ * Run once in the Supabase SQL Editor or a migration before serving requests.
+ */
 export const SUPABASE_STORAGE_SQL = `CREATE TABLE IF NOT EXISTS "eve_kv" (
   key text COLLATE "C" PRIMARY KEY,
   value text NOT NULL,
@@ -12,35 +16,57 @@ export const SUPABASE_STORAGE_SQL = `CREATE TABLE IF NOT EXISTS "eve_kv" (
 );
 ALTER TABLE "eve_kv" ENABLE ROW LEVEL SECURITY;`;
 
+/** Error envelope returned by `@supabase/supabase-js` PostgREST queries. */
 export interface SupabaseErrorLike {
+  /** Postgres or PostgREST error code (for example `"23505"` for unique violation). */
   readonly code?: string;
+  /** Human-readable error message. */
   readonly message: string;
+  /** Optional additional diagnostic detail. */
   readonly details?: string | null;
 }
 
+/** Result envelope resolved by `@supabase/supabase-js` PostgREST builders and RPC calls. */
 export interface SupabaseResponseLike<T = unknown> {
+  /** Returned row, row array, or RPC result payload. */
   readonly data: T | null;
+  /** Error object when the request failed, or `null` on success. */
   readonly error: SupabaseErrorLike | null;
 }
 
+/** Structural PostgREST query builder interface matching `@supabase/supabase-js` filter builders. */
 export interface SupabaseQueryBuilderLike extends PromiseLike<SupabaseResponseLike<unknown>> {
+  /** Selects columns to return from a query or mutation. */
   select(columns?: string): SupabaseQueryBuilderLike;
+  /** Inserts one or more rows into the table. */
   insert?(
     values: Record<string, unknown> | readonly Record<string, unknown>[],
   ): SupabaseQueryBuilderLike;
+  /** Updates matching rows in the table. */
   update?(values: Record<string, unknown>): SupabaseQueryBuilderLike;
+  /** Deletes matching rows from the table. */
   delete?(): SupabaseQueryBuilderLike;
+  /** Filters rows where `column = value`. */
   eq(column: string, value: unknown): SupabaseQueryBuilderLike;
+  /** Filters rows where `column >= value`. */
   gte?(column: string, value: unknown): SupabaseQueryBuilderLike;
+  /** Filters rows where `column < value`. */
   lt?(column: string, value: unknown): SupabaseQueryBuilderLike;
+  /** Filters rows where `column` is contained in `values`. */
   in?(column: string, values: readonly unknown[]): SupabaseQueryBuilderLike;
+  /** Filters rows matching a SQL `LIKE` pattern. */
   like(column: string, pattern: string): SupabaseQueryBuilderLike;
+  /** Orders rows by `column`. */
   order(column: string, options?: { readonly ascending?: boolean }): SupabaseQueryBuilderLike;
+  /** Slices returned rows to an inclusive `[from, to]` page window. */
   range?(from: number, to: number): SupabaseQueryBuilderLike;
+  /** Resolves zero or one row instead of an array. */
   maybeSingle?(): PromiseLike<SupabaseResponseLike<unknown>>;
 }
 
+/** Structural interface matching `@supabase/supabase-js` `SupabaseClient`. */
 export interface SupabaseClientLike {
+  /** Opens a PostgREST table builder for the specified table name. */
   from(table: string): {
     select(columns?: string): SupabaseQueryBuilderLike;
     insert(
@@ -49,7 +75,9 @@ export interface SupabaseClientLike {
     update(values: Record<string, unknown>): SupabaseQueryBuilderLike;
     delete(): SupabaseQueryBuilderLike;
   };
+  /** Optional PostgREST RPC caller for custom SQL functions. */
   rpc?(fn: string, args?: Record<string, unknown>): PromiseLike<SupabaseResponseLike<unknown>>;
+  /** Optional PostgREST schema selector used when `table` is schema-qualified (`"schema.table"`). */
   schema?(schema: string): Pick<SupabaseClientLike, "from" | "rpc">;
 }
 

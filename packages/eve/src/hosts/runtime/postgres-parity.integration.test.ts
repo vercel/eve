@@ -115,73 +115,82 @@ describe("postgres() parity with world(): LISTEN/NOTIFY, wake webhooks, and >64K
     }
   });
 
-  it("spills >64 KB tool outputs into chunked encrypted blob rows and restores them on another replica", async () => {
-    const table = "eve_pg_blob_spill";
-    const key = new Uint8Array(32).fill(11);
-    const bigPayload = `BIG-BLOB-MARKER-${"X".repeat(90_000)}`;
-    let sawPayloadLength = 0;
+  it.each([
+    { mode: "native", spillThresholdBytes: undefined },
+    { mode: "chunked", spillThresholdBytes: 32 * 1024 },
+  ])(
+    "restores encrypted >64 KB tool outputs on another replica with $mode storage",
+    async ({ mode, spillThresholdBytes }) => {
+      const table = `eve_pg_blob_${mode}`;
+      const key = new Uint8Array(32).fill(11);
+      const bigPayload = `BIG-BLOB-MARKER-${"X".repeat(90_000)}`;
+      let sawPayloadLength = 0;
 
-    const makeAgent = () => {
-      let step = 0;
-      return defineAgent({
-        instructions: "Read large payload.",
-        model: createScriptedModel((options) => {
-          step += 1;
-          if (step === 1) {
-            return { toolCall: { id: "big-1", input: {}, name: "fetch_large" } };
-          }
-          const promptJson = JSON.stringify(options.prompt);
-          if (promptJson.includes("BIG-BLOB-MARKER-")) sawPayloadLength = promptJson.length;
-          return `Restored large payload (${bigPayload.length} chars).`;
-        }).model,
-        modelContextWindowTokens: 128_000,
-        tools: {
-          fetch_large: defineTool({
-            description: "Returns a >64KB payload.",
-            execute: async () => ({ body: bigPayload }),
-            inputSchema: z.object({}),
-          }),
-        },
+      const makeAgent = () => {
+        let step = 0;
+        return defineAgent({
+          instructions: "Read large payload.",
+          model: createScriptedModel((options) => {
+            step += 1;
+            if (step === 1) {
+              return { toolCall: { id: "big-1", input: {}, name: "fetch_large" } };
+            }
+            const promptJson = JSON.stringify(options.prompt);
+            if (promptJson.includes("BIG-BLOB-MARKER-")) sawPayloadLength = promptJson.length;
+            return `Restored large payload (${bigPayload.length} chars).`;
+          }).model,
+          modelContextWindowTokens: 128_000,
+          tools: {
+            fetch_large: defineTool({
+              description: "Returns a >64KB payload.",
+              execute: async () => ({ body: bigPayload }),
+              inputSchema: z.object({}),
+            }),
+          },
+        });
+      };
+
+      const rt1 = createRuntime({
+        agent: makeAgent(),
+        sessions: postgres(pglite, {
+          encryption: { key },
+          listen: false,
+          spillThresholdBytes,
+          table,
+        }),
       });
-    };
 
-    const rt1 = createRuntime({
-      agent: makeAgent(),
-      sessions: postgres(pglite, {
-        encryption: { key },
-        listen: false,
-        spillThresholdBytes: 32 * 1024,
-        table,
-      }),
-    });
+      const res = await (await rt1.session("pg-blob-1").send("Fetch large")).result();
+      expect(res.reply).toBe(`Restored large payload (${bigPayload.length} chars).`);
+      expect(sawPayloadLength).toBeGreaterThan(90_000);
 
-    const res = await (await rt1.session("pg-blob-1").send("Fetch large")).result();
-    expect(res.reply).toBe(`Restored large payload (${bigPayload.length} chars).`);
-    expect(sawPayloadLength).toBeGreaterThan(90_000);
+      const rows = await pglite.query<{ key: string; value: string }>(
+        `SELECT key, value FROM "${table}"`,
+      );
+      const blobRows = rows.rows.filter((row) => row.key.startsWith("blob:"));
+      if (mode === "native") expect(blobRows).toHaveLength(0);
+      else expect(blobRows.length).toBeGreaterThan(1);
+      for (const row of rows.rows) {
+        expect(row.value).not.toContain("BIG-BLOB-MARKER-");
+        expect(row.value.startsWith("enc1:")).toBe(true);
+      }
 
-    const rows = await pglite.query<{ key: string; value: string }>(
-      `SELECT key, value FROM "${table}"`,
-    );
-    const blobRows = rows.rows.filter((row) => row.key.startsWith("blob:"));
-    expect(blobRows.length).toBeGreaterThan(1);
-    for (const row of rows.rows) {
-      expect(row.value).not.toContain("BIG-BLOB-MARKER-");
-      expect(row.value.startsWith("enc1:")).toBe(true);
-    }
+      const restored = createScriptedModel(["Still here."]);
+      const rt2 = createRuntime({
+        agent: defineAgent({ model: restored.model, modelContextWindowTokens: 128_000 }),
+        sessions: postgres(pglite, {
+          encryption: { key },
+          listen: false,
+          spillThresholdBytes,
+          table,
+        }),
+      });
+      const followUp = await rt2.session("pg-blob-1").send("What did the tool return?");
+      expect((await followUp.result()).reply).toBe("Still here.");
+      expect(JSON.stringify(restored.calls[0]?.prompt)).toContain(bigPayload);
 
-    const rt2 = createRuntime({
-      agent: makeAgent(),
-      sessions: postgres(pglite, {
-        encryption: { key },
-        listen: false,
-        spillThresholdBytes: 32 * 1024,
-        table,
-      }),
-    });
-    const snap = await rt2.session("pg-blob-1").snapshot();
-    expect(snap.events.length).toBeGreaterThan(0);
-
-    await rt1.close();
-    await rt2.close();
-  });
+      await rt1.close();
+      await rt2.close();
+    },
+  );
 });

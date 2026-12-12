@@ -28,7 +28,7 @@ import {
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
-import { coreAttachments, coreHost } from "#context/core-host.js";
+import type { AttachmentStager } from "#context/core-host.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import { enforceBudget, humanInputContext } from "#execution/hitl/intake.js";
 import {
@@ -219,11 +219,12 @@ export async function materializeAttempt(
   messages: readonly ModelMessage[],
   profile: ModelProfile,
   ctx: ContextAccessor,
+  attachments: AttachmentStager,
 ) {
-  let hydrated = await coreAttachments().hydrateSandboxAttachments(messages, ctx);
+  let hydrated = await attachments.hydrateSandboxAttachments(messages, ctx);
   if (override.strippedImages) hydrated = stripInlineImages(hydrated);
   if (profile.filesOutsideToolResults) {
-    hydrated = coreAttachments().moveToolResultFilesToUserMessages(hydrated);
+    hydrated = attachments.moveToolResultFilesToUserMessages(hydrated);
   }
   return callFraming(override, hydrated, profile);
 }
@@ -548,7 +549,7 @@ export async function runModelStep(
     const credentialError = credentialErrorIn(error);
     if (credentialError !== undefined) {
       if (generation.interrupted) return await steered();
-      const creds = coreHost().modelCredentials;
+      const creds = runtime.hostPorts.modelCredentials;
       if (creds === undefined) throw error;
       return await handleModelCredentialError(runtime, store, creds, credentialError, async () => {
         generation.end();
@@ -634,7 +635,13 @@ export async function runModelStep(
       preparedTokens - (estimateTokens(request.history) - estimateTokens(prompt.messages)),
     );
     generation.begin();
-    const framed = await materializeAttempt(override, messages, profile, runtime.ctx);
+    const framed = await materializeAttempt(
+      override,
+      messages,
+      profile,
+      runtime.ctx,
+      runtime.hostPorts.attachments,
+    );
     let instructions = turnInstructions(framed.extraSystemNote);
     let callMessages = framed.messages;
     let effectiveTools = tools;
@@ -781,6 +788,7 @@ export async function runModelStep(
           prepareStepRequest({
             agentTag: gatewayAgentTag(reference.gatewayAgentTag, attributionHeaders),
             auth,
+            ctx: runtime.ctx,
             messages,
             profile,
             providerOptions: requestProviderOptions ?? providerOptions,
@@ -831,7 +839,7 @@ export async function runModelStep(
             finalReplyOnly: runtime.finalReplyOnly,
             held:
               runtime.finalReplyOnly &&
-              (coreHost().backgroundTasks?.workingTaskIds(store.session()).length ?? 0) > 0,
+              runtime.hostPorts.backgroundTasks.workingTaskIds(store.session()).length > 0,
             interruptSignal: generation.signal,
             ...(eager !== undefined && {
               onToolCall: (toolCall, streamPublish) => eager.observe(toolCall, streamPublish),

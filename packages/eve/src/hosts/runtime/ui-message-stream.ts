@@ -136,44 +136,62 @@ function buildMessageMetadata(
   };
 }
 
+/** Input accepted by {@link toUIMessageStreamResponse}: either a {@link Delivery} or an event stream. */
 export type UIMessageStreamSource = Delivery | AsyncIterable<SessionStreamEvent>;
 
+/** Options accepted by {@link toUIMessageStreamResponse}. */
 export interface UIMessageStreamResponseOptions {
+  /** Optional assistant message ID included on the initial `start` chunk. */
   readonly messageId?: string;
+  /** Additional HTTP headers merged onto the SSE response. */
   readonly headers?:
     | Headers
     | Readonly<Record<string, string>>
     | readonly (readonly [string, string])[];
+  /** HTTP status code for the response. Defaults to `200`. */
   readonly status?: number;
+  /** Aborts reading from the underlying eve event stream. */
   readonly signal?: AbortSignal;
+  /** Emit reasoning parts (`reasoning-start`/`reasoning-delta`/`reasoning-end`). Defaults to `true`. */
   readonly sendReasoning?: boolean;
+  /** Optional session ID attached via the `x-eve-session-id` header. */
   readonly sessionId?: string;
 }
 
+/** Context passed to {@link UIMessageHandlerOptions.resolveSessionId}. */
 export interface UIMessageHandlerSessionContext {
+  /** HTTP method of the incoming request (`"GET"` or `"POST"`). */
   readonly method: "GET" | "POST";
+  /** Parsed JSON request body on `POST` requests. */
   readonly body?: Readonly<Record<string, unknown>>;
 }
 
+/** Options accepted by {@link createUIMessageHandler}. Fail-closed: pass `authorize` + `canAccessSession`, or `public: true`. */
 export type UIMessageHandlerOptions = {
+  /** Custom session ID resolver overriding body `id` / query `id` / `/:id/stream` extraction. */
   readonly resolveSessionId?: (
     request: Request,
     context: UIMessageHandlerSessionContext,
   ) => Promise<string | undefined> | string | undefined;
+  /** Emit reasoning chunks in the UI Message Stream. Defaults to `true`. */
   readonly sendReasoning?: boolean;
+  /** Additional HTTP headers merged onto streaming responses. */
   readonly headers?:
     | Headers
     | Readonly<Record<string, string>>
     | readonly (readonly [string, string])[];
 } & (
   | {
+      /** Authenticates each incoming request. Returning `null` or `undefined` rejects with `401`. */
       readonly authorize: (
         request: Request,
       ) => Promise<AuthorizedCaller | null | undefined> | AuthorizedCaller | null | undefined;
+      /** Per-session authorization check run after `authorize()` (returning `false` yields `403`), or `"any"` to explicitly allow all authenticated callers. */
       readonly canAccessSession: SessionAccessPolicy;
       readonly public?: never;
     }
   | {
+      /** Explicitly allows unauthenticated requests (for local demos, tests, or browser-local handlers). */
       readonly public: true;
       readonly authorize?: never;
       readonly canAccessSession?: never;
@@ -648,7 +666,12 @@ function createUIMessageStreamResponseInternal(
                 }
               } else {
                 enqueue({
-                  data: { interactionId, ...(origin !== undefined && { origin }), request, subject },
+                  data: {
+                    interactionId,
+                    ...(origin !== undefined && { origin }),
+                    request,
+                    subject,
+                  },
                   id: interactionId,
                   type: "data-eve-interaction",
                 });
@@ -786,6 +809,11 @@ function createUIMessageStreamResponseInternal(
   return new Response(body, { headers, status: options.status ?? 200 });
 }
 
+/**
+ * Projects an eve {@link Delivery} or {@link SessionStreamEvent} async iterable into a
+ * Web-standard SSE `Response` speaking the AI SDK UI Message Stream v1 protocol
+ * (`x-vercel-ai-ui-message-stream: v1`), directly consumable by `@ai-sdk/react`'s `useChat`.
+ */
 export function toUIMessageStreamResponse(
   deliveryOrStream: UIMessageStreamSource,
   options?: UIMessageStreamResponseOptions,
@@ -1032,6 +1060,7 @@ async function* sliceDeliveryStream(
   }
 }
 
+/** Structural UI message part projected by {@link toUIMessages} for `@ai-sdk/react` `useChat` hydration. */
 export type EveUIMessagePart =
   | {
       type: "step-start";
@@ -1117,31 +1146,55 @@ export type EveUIMessagePart =
       data: unknown;
     };
 
+/** Token and optional cost totals attached to {@link EveUIMessageMetadata.usage}. */
 export interface EveUIMessageUsage {
+  /** Summed input tokens billed across model calls in this turn. */
   readonly inputTokens: number;
+  /** Summed output tokens generated across model calls in this turn. */
   readonly outputTokens: number;
+  /** Total tokens (`inputTokens + outputTokens`) across model calls in this turn. */
   readonly totalTokens: number;
+  /** Summed cached input read tokens when reported by the provider. */
   readonly cacheReadTokens?: number;
+  /** Summed cache write tokens when reported by the provider. */
   readonly cacheWriteTokens?: number;
+  /** Summed USD cost when reported by the provider. */
   readonly costUsd?: number;
 }
 
+/** Optional model and usage metadata attached to assistant messages projected by {@link toUIMessages} and `finish` chunks. */
 export interface EveUIMessageMetadata {
+  /** Last model identifier executed during this turn. */
   readonly modelId?: string;
+  /** Aggregated token usage across model calls in this turn. */
   readonly usage?: EveUIMessageUsage;
 }
 
+/** Structural AI SDK `UIMessage`-compatible message projected by {@link toUIMessages}. */
 export interface EveUIMessage {
+  /** Stable message identifier matching the streamed UI Message Stream turn ID. */
   id: string;
+  /** Message author role (`"user"` or `"assistant"`). */
   role: "user" | "assistant";
+  /** Ordered text, reasoning, file, tool, data, and interaction parts for this message. */
   parts: EveUIMessagePart[];
+  /** Optional model and aggregated token usage metadata for assistant turns. */
   metadata?: EveUIMessageMetadata;
 }
 
+/** Input accepted by {@link toUIMessages}: a {@link RuntimeSessionSnapshot} or raw v27 event array. */
 export type UIMessagesSource =
   | { readonly events: readonly SessionStreamEvent[] }
   | readonly SessionStreamEvent[];
 
+/**
+ * Projects persisted eve v27 session events (for example `await runtime.session(id).snapshot()`)
+ * into AI SDK `UIMessage[]`-compatible messages for hydrating `@ai-sdk/react` `useChat({ messages })`
+ * on page load.
+ *
+ * Includes settled user/assistant messages, tool inputs/outputs/errors, pending tool approvals
+ * (`state: "approval-requested"`), and pending `data-eve-interaction` parts (`ask_question` / OAuth sign-in).
+ */
 export function toUIMessages(source: UIMessagesSource): EveUIMessage[] {
   const events = "events" in source ? source.events : source;
   interface TurnAssistantEntry {
@@ -1638,6 +1691,20 @@ export function toUIMessages(source: UIMessagesSource): EveUIMessage[] {
     .filter((msg) => msg.parts.length > 0);
 }
 
+/**
+ * Creates a Web-standard Fetch handler `(request, ctx?) => Promise<Response>` dispatching
+ * `GET` and `POST` requests speaking the AI SDK UI Message Stream v1 protocol
+ * (`@ai-sdk/react` `useChat`) backed by an embedded {@link EveRuntime}.
+ *
+ * Fail-closed by default: requires either `authorize(request)` with `canAccessSession`, or
+ * explicit `public: true`.
+ *
+ * - Hydrate initial history on page refresh with `toUIMessages(await runtime.session(id).snapshot())`
+ *   and pass the result to `useChat({ messages, resume: true })` (idle `GET` requests return `204`).
+ * - Render `data-eve-interaction` parts to display pending `ask_question` prompts or OAuth sign-in
+ *   links and submit answers via `POST` (`{ answers: [...] }`).
+ * - `trigger: "regenerate-message"` is not supported on durable append-only sessions and returns `400`.
+ */
 export function createUIMessageHandler(
   runtime: EveRuntime,
   options: UIMessageHandlerOptions,

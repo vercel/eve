@@ -1,6 +1,7 @@
 import {
   ContextContainer,
   contextStorage,
+  isActiveContext,
   runWithIsolatedAsyncContext,
 } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
@@ -33,7 +34,14 @@ import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { runSlice } from "#execution/core/model-call-batching.js";
 import { waitOf } from "#execution/core/step-session.js";
 import { withToolStartCheckpoint } from "#execution/tool-port/call-executor.js";
-import { createUserMessage, normalizeMessage, userContentOf } from "#harness/messages.js";
+import { activeStepAdmission } from "#kernel/admission.js";
+import { readClientContext } from "#shared/client-context.js";
+import {
+  createUserMessage,
+  mergeUploadPolicies,
+  normalizeMessage,
+  userContentOf,
+} from "#harness/messages.js";
 import {
   applyTransition,
   dropClosedRecords,
@@ -100,6 +108,7 @@ export type CoreStop = "cancel" | { readonly code: string; readonly message: str
 export type CoreControl = "clear" | "compact" | { readonly kind: "end"; readonly reason?: string };
 
 export interface CoreSnapshot {
+  readonly activeUploadPolicy?: UploadPolicy;
   readonly session: HarnessSession;
   readonly serializedContext: Record<string, unknown>;
   readonly react: (facts: readonly SessionEvent[]) => Promise<void>;
@@ -168,7 +177,6 @@ async function settleInterruptedCalls(
 export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult> {
   const hostPorts = input.hostPorts ?? EMPTY_HOST_PORTS;
   const stepLifecycle = hostPorts.stepLifecycle;
-  let inExecute = false;
   const execute = async (): Promise<CoreStepResult> => {
     const ctx = await hydrateCoreContext(input.serializedContext);
     ctx.set(SessionIdKey, input.session.sessionId);
@@ -229,8 +237,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       }
     };
     const snapshot = (session: HarnessSession): CoreSnapshot => ({
+      activeUploadPolicy: isBetweenTurns(currentProjection(ctx))
+        ? undefined
+        : ctx.get(UploadPolicyKey),
       react: (facts) =>
-        reactTo(ctx, input.agent, facts, session.history, !inExecute, input.priority),
+        reactTo(ctx, input.agent, facts, session.history, !isActiveContext(ctx), input.priority),
       serializedContext: serializeCoreContext(ctx),
       session: dropClosedRecords(saveSessionProjection(session, ctx), currentProjection(ctx)),
     });
@@ -273,12 +284,25 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       const prevSteered = ctx.get(SteeredByKey);
       const hadInit = ctx.has(InitiatorAuthKey);
       const between = isBetweenTurns(proj);
-      const openIds = new Set(openRequests(proj.view).map((r) => r.interactionId));
+      const open = openRequests(proj.view);
+      const openIds = new Set(open.map((r) => r.interactionId));
       const rawAnswers = effectiveInput?.answers;
       let hasMatchingAnswers = false;
       let hasConvertedStaleAnswers = false;
       let ignoredDroppedAnswerDelivery = false;
       if (rawAnswers !== undefined && rawAnswers.length > 0 && effectiveInput !== undefined) {
+        if (
+          !between &&
+          activeStepAdmission(effectiveInput, prevAuth, open, readClientContext(effectiveInput)) !==
+            "steer"
+        ) {
+          const { answers, auth, deliveries } = effectiveInput;
+          effectiveInput = {
+            answers,
+            auth,
+            deliveries: deliveries?.map(({ deliveryId }) => ({ deliveryId, parts: [] })),
+          };
+        }
         const explicitResponder = effectiveInput.auth;
         const matched = rawAnswers.filter((a) => openIds.has(a.interactionId));
         const stale = rawAnswers.filter((a) => !openIds.has(a.interactionId));
@@ -311,7 +335,6 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           }
         }
       }
-      const hasAnswers = hasMatchingAnswers;
       const hasMsg =
         hasConvertedStaleAnswers ||
         effectiveInput?.message !== undefined ||
@@ -321,7 +344,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         deliverySteeredBy: undefined,
         hasDelivery:
           effectiveInput !== undefined &&
-          (hasMsg || hasAnswers || (effectiveInput.deliveries?.length ?? 0) > 0),
+          (hasMsg || hasMatchingAnswers || (effectiveInput.deliveries?.length ?? 0) > 0),
         principalPolicy: effectiveInput?.principalPolicy ?? ("match" as const),
         previousAuth: prevAuth,
         previousSteeredBy: prevSteered,
@@ -331,8 +354,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       const pre = resolvePreDeliverPrincipal({
         ...base,
         hasMessagePayload: hasMsg,
-        hasOpenApproval:
-          !between && openRequests(proj.view).some((r) => r.request.kind === "approval"),
+        hasOpenApproval: !between && open.some((r) => r.request.kind === "approval"),
       });
       if (effectiveInput?.initiator !== undefined && !hadInit) {
         ctx.set(InitiatorAuthKey, effectiveInput.initiator);
@@ -345,7 +367,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         currentAuth: preAuth,
         deferCallerSteeredClear: pre.deferCallerSteeredClear,
         hadInitiator: hadInit,
-        hasAnswers,
+        hasAnswers: hasMatchingAnswers && !hasMsg,
         ignoredActiveDelivery: false,
         resolvedHasMessage: hasMsg,
       });
@@ -367,11 +389,16 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         },
         sessionId: input.session.sessionId,
       } as never);
-      const effectiveUploadPolicy = input.uploadPolicy ?? effectiveInput?.uploadPolicy;
+      const effectiveUploadPolicy = between
+        ? effectiveInput?.uploadPolicy
+        : mergeUploadPolicies(input.uploadPolicy, effectiveInput?.uploadPolicy);
       if (effectiveUploadPolicy !== undefined) {
         ctx.setVirtualContext(UploadPolicyKey, effectiveUploadPolicy);
+        if (effectiveInput !== undefined && effectiveInput.uploadPolicy !== effectiveUploadPolicy) {
+          effectiveInput = { ...effectiveInput, uploadPolicy: effectiveUploadPolicy };
+        }
       }
-      if (hasAnswers && effectiveInput?.answers !== undefined) {
+      if (hasMatchingAnswers && effectiveInput?.answers !== undefined) {
         const explicitResponder = effectiveInput.auth;
         if (explicitResponder !== undefined) {
           effectiveInput = {
@@ -658,17 +685,10 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       stepsRun: slice.stepsRun,
     };
   };
-  return runWithIsolatedAsyncContext(
-    async () => {
-      inExecute = true;
-      try {
-        return await withCoreHost(hostPorts, execute);
-      } finally {
-        inExecute = false;
-      }
-    },
-    { priority: input.priority, signal: input.abortSignal },
-  );
+  return runWithIsolatedAsyncContext(() => withCoreHost(hostPorts, execute), {
+    priority: input.priority,
+    signal: input.abortSignal,
+  });
 }
 
 async function reactTo(
