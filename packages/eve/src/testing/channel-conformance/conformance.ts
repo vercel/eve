@@ -288,7 +288,8 @@ const channelConformance = {
   ],
 } satisfies Record<string, readonly ConformanceChannel[]>;
 
-const BROKEN_WAIT_TIMEOUT_MS = 8_000;
+const BROKEN_TIMEOUT_SYMPTOM_MS = 2_500;
+const BROKEN_NON_TIMEOUT_MS = 8_000;
 
 type Cell =
   | { readonly kind: "pass" }
@@ -371,7 +372,7 @@ function describeConformanceForHost(
       const cell: Cell =
         gap === undefined ? cellOf(entry, rule) : { kind: "unsupported", reason: gap };
       const { agent } = rule as ContractRule;
-      const run = (options?: { readonly waitTimeoutMs: number }) =>
+      const run = (options?: { readonly waitTimeoutMs?: number }) =>
         withChannelConversation(driverFor(entry), (c) => rule.run(c), {
           ...agent,
           ...options,
@@ -382,12 +383,15 @@ function describeConformanceForHost(
       } else if (cell.kind === "pass") {
         it(rule.rule, () => run(), 60_000);
       } else {
+        const waitsForTimeout = cell.broken.symptom.source.includes("Timed out");
         it(
           `${rule.rule} (broken: ${cell.broken.reason})`,
           () =>
-            expect(run({ waitTimeoutMs: BROKEN_WAIT_TIMEOUT_MS })).rejects.toThrow(
-              cell.broken.symptom,
-            ),
+            expect(
+              run({
+                waitTimeoutMs: waitsForTimeout ? BROKEN_TIMEOUT_SYMPTOM_MS : BROKEN_NON_TIMEOUT_MS,
+              }),
+            ).rejects.toThrow(cell.broken.symptom),
           60_000,
         );
       }

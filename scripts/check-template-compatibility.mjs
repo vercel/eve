@@ -10,6 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, delimiter, join, relative, resolve } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -26,7 +27,12 @@ const templatesDirectory = join(repoRoot, "apps", "templates");
 // only one that binds a port. That makes it safe to run several templates at
 // once, bounded at one template per two CPUs (at least three) so an
 // install/build-heavy template cannot starve the others.
-const MAX_CONCURRENT_TEMPLATES = Math.max(3, Math.floor(availableParallelism() / 2));
+const CPU_COUNT = availableParallelism();
+const MAX_CONCURRENT_TEMPLATES = Math.max(3, Math.floor(CPU_COUNT / 2));
+// A lockfile check only installs the committed lockfile and typechecks, which
+// drops to 1-3s per template once the pnpm store is warm, so it can fill every
+// CPU instead of waiting out the waves a two-CPU-per-template bound creates.
+const MAX_CONCURRENT_LOCKFILE_TEMPLATES = Math.min(Math.max(4, CPU_COUNT), 12);
 
 const VALID_MODES = new Set(["all", "lockfile", "tarball"]);
 const VALID_PHASES = new Set(["all", "agent", "web"]);
@@ -222,8 +228,17 @@ const WEB_BUNDLE_SENSITIVE_PREFIXES = [
   "packages/eve/src/tool-stubs/",
 ];
 
-const NON_BUNDLE_SMOKE_SCRIPTS_BY_TEMPLATE = {
-  "personal-agent-template": ["test:markdown", "test:regression"],
+// Templates whose `test:smoke` chains the production-bundle smoke test with
+// scripts that only need `node_modules`. `bundle` is the segment that reads
+// `apps/web/.output`, so it stays in the `web` phase directly after the
+// production build; `nonBundleScripts` run in the `agent` phase instead, whose
+// shard finishes far earlier than the repository's longest task (the web
+// production bundle) and would otherwise idle until it ends.
+const SMOKE_SPLIT_BY_TEMPLATE = {
+  "personal-agent-template": {
+    bundle: "node scripts/smoke.mjs",
+    nonBundleScripts: ["test:markdown", "test:regression"],
+  },
 };
 
 const isTestFile = (file) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
@@ -578,6 +593,51 @@ const copyTemplateSource = (source, destination) => {
   });
 };
 
+// The part of `test:smoke` that has to run after a production build: the whole
+// script for most templates, only its bundle-dependent segment for templates in
+// SMOKE_SPLIT_BY_TEMPLATE. A table that no longer matches the template's script
+// falls back to the whole script so a renamed smoke entry point cannot silently
+// drop the server check.
+const runBundleSmoke = async (template, manifest, options) => {
+  const testSmoke = manifest.scripts?.["test:smoke"];
+  if (testSmoke === undefined) return;
+  const split = SMOKE_SPLIT_BY_TEMPLATE[template];
+  if (split === undefined) {
+    await run(template, "pnpm", ["test:smoke"], options);
+    return;
+  }
+  if (!testSmoke.includes(split.bundle)) {
+    process.stdout.write(
+      `[${template}] test:smoke no longer contains ${JSON.stringify(split.bundle)}, so the whole script runs after the production build. Update SMOKE_SPLIT_BY_TEMPLATE in scripts/check-template-compatibility.mjs to split it again.\n`,
+    );
+    await run(template, "pnpm", ["test:smoke"], options);
+    return;
+  }
+  await run(template, "sh", ["-c", split.bundle], options);
+};
+
+// The non-bundle half of a split `test:smoke`: scripts that import template
+// sources and need only `node_modules`, so they run on the agent shard (which has
+// CPU slack) instead of behind the production bundle.
+const runNonBundleScripts = async (template, manifest, options) => {
+  const split = SMOKE_SPLIT_BY_TEMPLATE[template];
+  if (split === undefined) return;
+  for (const scriptName of split.nonBundleScripts) {
+    if (manifest.scripts?.[scriptName]) {
+      await run(template, "pnpm", ["run", scriptName], options);
+    }
+  }
+};
+
+// `checkTemplate` creates `<template>` and, on the `buildCoversEve` path, a
+// `<template>-typecheck` sibling copy. `force` turns a missing path into a no-op.
+const removeTemplateCopies = (destination) =>
+  Promise.all(
+    [destination, `${destination}-typecheck`].map((path) =>
+      rm(path, { force: true, maxRetries: 3, recursive: true }),
+    ),
+  );
+
 const checkTemplate = async (
   template,
   destination,
@@ -637,6 +697,10 @@ const checkTemplate = async (
       run(template, "pnpm", ["typecheck"], { cwd: destination }),
       run(template, "pnpm", eveBuildArgs, buildOptions),
     ]);
+    // `test:regression` starts with `nuxt prepare`, which writes `apps/web/.nuxt`,
+    // so it runs after `typecheck` (which prepares the same directory) instead of
+    // beside it.
+    await runNonBundleScripts(template, manifest, { cwd: destination });
     return;
   }
 
@@ -645,20 +709,17 @@ const checkTemplate = async (
     const skipWebBundle = skipUnchangedWebBuild && shouldSkipUnchangedWebBuild(template);
     if (skipWebBundle) {
       process.stdout.write(
-        `[${template}] Skipping web production bundle (template, client/framework SDK, protocol/shared, and public exports unchanged; agent build, typecheck, and non-bundle tests still run)\n`,
+        `[${template}] Skipping web production bundle (template, client/framework SDK, protocol/shared, and public exports unchanged; agent build, typecheck, and non-bundle tests still run in the agent phase)\n`,
       );
       if (hasVercelTs) {
         const services = loadVercelServiceRunners(template, destination);
         await Promise.all(services.python.map((fn) => fn()));
       }
-      const nonBundleScripts = NON_BUNDLE_SMOKE_SCRIPTS_BY_TEMPLATE[template];
-      if (nonBundleScripts !== undefined) {
-        for (const scriptName of nonBundleScripts) {
-          if (manifest.scripts?.[scriptName]) {
-            await run(template, "pnpm", ["run", scriptName], { cwd: destination });
-          }
-        }
-      } else if (manifest.scripts?.["test:smoke"]) {
+      // Templates in SMOKE_SPLIT_BY_TEMPLATE run their non-bundle tests in the
+      // agent phase (which the same CI run always executes). Any other template
+      // with a `test:smoke` script still runs it here so skipping the web bundle
+      // never silently drops coverage.
+      if (SMOKE_SPLIT_BY_TEMPLATE[template] === undefined && manifest.scripts?.["test:smoke"]) {
         await run(template, "pnpm", ["test:smoke"], { cwd: destination });
       }
       return;
@@ -674,9 +735,7 @@ const checkTemplate = async (
     } else if (!vercelSandbox && build && build !== "eve build") {
       await run(template, "pnpm", ["build"], buildOptions);
     }
-    if (manifest.scripts?.["test:smoke"]) {
-      await run(template, "pnpm", ["test:smoke"], { cwd: destination });
-    }
+    await runBundleSmoke(template, manifest, { cwd: destination });
     return;
   }
 
@@ -809,9 +868,10 @@ try {
     const work = async () => {
       while (nextIndex < templates.length) {
         const template = templates[nextIndex++];
+        const destination = join(temporaryDirectory, template);
         const startedAt = Date.now();
         try {
-          await checkTemplate(template, join(temporaryDirectory, template), {
+          await checkTemplate(template, destination, {
             mode,
             phase,
             skipUnchangedWebBuild,
@@ -824,12 +884,17 @@ try {
         } catch (error) {
           process.stdout.write(`\n[${template}] FAILED\n`);
           failures.push({ template, error });
+        } finally {
+          // Deleting each copy as soon as its template finishes overlaps almost
+          // all of the deletion with templates still running, instead of paying
+          // one blocking removal of every copy after the last template passes.
+          await removeTemplateCopies(destination);
         }
       }
     };
-    await Promise.all(
-      Array.from({ length: Math.min(MAX_CONCURRENT_TEMPLATES, templates.length) }, work),
-    );
+    const maxConcurrency =
+      mode === "lockfile" ? MAX_CONCURRENT_LOCKFILE_TEMPLATES : MAX_CONCURRENT_TEMPLATES;
+    await Promise.all(Array.from({ length: Math.min(maxConcurrency, templates.length) }, work));
 
     if (failures.length > 0) {
       const lines = failures.map(
@@ -841,6 +906,9 @@ try {
     }
   }
 } finally {
+  // Template copies are gone by the time their worker finishes, so this only
+  // clears the packed tarball and anything left by a crash, and no longer
+  // dominates the end of the run.
   if (temporaryDirectory !== null) {
     rmSync(temporaryDirectory, { force: true, recursive: true });
   }
