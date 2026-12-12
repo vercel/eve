@@ -46,6 +46,10 @@ const fallbackSources = eveGlobal(
   () => new Map<string, FallbackDefinitionSource>(),
 );
 
+export function resetAuthoredDefinitionSources(): void {
+  dynamicNameClaims.clear();
+}
+
 export function stampDefinitionKey(definition: object, key: string): void {
   Object.defineProperty(definition, DEFINITION_KEY, { configurable: true, value: key });
 }

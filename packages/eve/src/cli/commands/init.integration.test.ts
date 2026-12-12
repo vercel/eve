@@ -170,6 +170,27 @@ async function createHostProject(
   return projectRoot;
 }
 
+async function withinDeadline<T>(work: Promise<T>, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), 5_000);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function drainPendingTasks(turns = 3): Promise<void> {
+  for (let turn = 0; turn < turns; turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -335,11 +356,14 @@ describe("runInitCommand", () => {
         input.enter();
         await screen.waitForText("Hello Alice, your agent is ready.", 10_000);
         await screen.waitForIdlePrompt(10_000);
+        await vi.waitFor(() => expect(readInput.mock.calls.length).toBeGreaterThanOrEqual(2), {
+          timeout: 10_000,
+        });
         expect(output.messages.join("\n")).not.toContain("☰eve");
         expect(stripAnsi(screen.rawOutput())).toContain("☰eve v");
         input.type("/exit");
         input.enter();
-        await run;
+        await withinDeadline(run, "eve dev did not exit after /exit reached the armed composer");
         expect(modelTurns).toBe(1);
         expect(handle).toHaveBeenCalledOnce();
         expect(screen.snapshot()).not.toContain("Starting your agent");
@@ -349,7 +373,10 @@ describe("runInitCommand", () => {
       } finally {
         lifecycle.requestStop();
         renderer.requestInterrupt();
-        await run.catch(() => {});
+        await withinDeadline(
+          run.catch(() => undefined),
+          "eve dev did not settle after the test stopped it",
+        ).catch(() => undefined);
       }
     },
     60_000,
@@ -1648,7 +1675,7 @@ describe("runInitCommand", () => {
     try {
       await Promise.race([waitingForGit.promise, run.catch(() => {})]);
       expect(settled).toHaveBeenCalledOnce();
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await drainPendingTasks();
       await expect(pathExists(projectPath)).resolves.toBe(true);
     } finally {
       gitSetup.resolve();
@@ -1810,16 +1837,20 @@ describe("runInitCommand", () => {
       };
     });
 
-    await runInitCommand(output, parentDirectory, "my-agent", {}, deps);
+    try {
+      await runInitCommand(output, parentDirectory, "my-agent", {}, deps);
 
-    expect(onboarding.close).toHaveBeenCalled();
-    expect(await pathExists(projectPath)).toBe(false);
-    expect(output.messages).toContain(
-      `Cancelled. eve removed the incomplete project at "${projectPath}".`,
-    );
-    expect(output.errors).toEqual([]);
-    expect(process.exitCode).toBe(130);
-    expect(deps.spawnPackageManager).not.toHaveBeenCalled();
+      expect(onboarding.close).toHaveBeenCalled();
+      expect(await pathExists(projectPath)).toBe(false);
+      expect(output.messages).toContain(
+        `Cancelled. eve removed the incomplete project at "${projectPath}".`,
+      );
+      expect(output.errors).toEqual([]);
+      expect(process.exitCode).toBe(130);
+      expect(deps.spawnPackageManager).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = undefined;
+    }
   });
 
   it.each([
@@ -1849,17 +1880,22 @@ describe("runInitCommand", () => {
         settled: async () => undefined,
       }));
 
-      await runInitCommand(output, parentDirectory, "my-agent", {}, deps);
+      try {
+        await runInitCommand(output, parentDirectory, "my-agent", {}, deps);
 
-      expect(deps.startGitInitialization).toHaveBeenCalledWith(projectPath);
-      expect(commit).toHaveBeenCalledOnce();
-      await expect(pathExists(join(projectPath, "agent", "agent.ts"))).resolves.toBe(true);
-      expect(output.messages.map(stripAnsi).join("\n")).toContain(
-        `Cancelled before starting eve dev. To start it: cd ${JSON.stringify(projectPath)} && pnpm exec eve dev`,
-      );
-      expect(process.exitCode).toBe(130);
-      expect(deps.spawnPackageManager).not.toHaveBeenCalled();
+        expect(deps.startGitInitialization).toHaveBeenCalledWith(projectPath);
+        expect(commit).toHaveBeenCalledOnce();
+        await expect(pathExists(join(projectPath, "agent", "agent.ts"))).resolves.toBe(true);
+        expect(output.messages.map(stripAnsi).join("\n")).toContain(
+          `Cancelled before starting eve dev. To start it: cd ${JSON.stringify(projectPath)} && pnpm exec eve dev`,
+        );
+        expect(process.exitCode).toBe(130);
+        expect(deps.spawnPackageManager).not.toHaveBeenCalled();
+      } finally {
+        process.exitCode = undefined;
+      }
     },
+    60_000,
   );
 
   it("makes the initial commit once onboarding finishes", async () => {
@@ -1885,7 +1921,7 @@ describe("runInitCommand", () => {
     try {
       await Promise.race([installStarted.promise, run]);
       expect(deps.runPackageManagerInstall).toHaveBeenCalled();
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await drainPendingTasks();
       expect(commit).not.toHaveBeenCalled();
     } finally {
       finished.resolve({ cancelled: false });

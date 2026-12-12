@@ -16,14 +16,15 @@ import { WORKFLOW_TEST_AGENT_NAME } from "./workflow-global-setup.js";
 
 const packageRoot = resolvePackageRoot();
 const poolId = process.env.VITEST_POOL_ID ?? "0";
+const worldInstance = `vitest-${process.pid}-${poolId}`;
 installEveWorkflowQueueNamespace(WORKFLOW_TEST_AGENT_NAME);
 resetWorkflowProcessCaches();
 const world = await openTestWorld({
   outDir: resolveWorkflowTestOutputDirectory(packageRoot),
   namespace: deriveEveWorkflowQueueNamespace(WORKFLOW_TEST_AGENT_NAME),
-  dataDir: join(resolveLocalWorkflowWorldDataDirectory(packageRoot), `vitest-${poolId}`),
+  dataDir: join(resolveLocalWorkflowWorldDataDirectory(packageRoot), worldInstance),
   prefix: deriveEveWorkflowQueuePrefix(WORKFLOW_TEST_AGENT_NAME),
-  tag: `vitest-${poolId}`,
+  tag: worldInstance,
 });
 
 afterAll(async () => {

@@ -100,7 +100,7 @@ describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)"
       expect(outputs[0]).toContain("42");
       expect(outputs[1]).toContain("release");
     } finally {
-      await session.end().catch(() => {});
+      await (await session.end()).result().catch(() => {});
     }
   });
 

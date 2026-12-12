@@ -12,6 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -24,6 +25,49 @@ import { resolvePackageRoot } from "#internal/application/package.js";
 import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
 const SCENARIO_APP_CLEANUP_TIMEOUT_MS = 60_000;
+const PACK_LOCK_WAIT_MS = 600_000;
+const PACK_LOCK_POLL_MS = 100;
+const PACK_LOCK_GRACE_MS = 30_000;
+
+interface PackLockOwner {
+  readonly pid: number;
+  readonly startedAt: number;
+  readonly token: string;
+}
+
+async function readPackLockOwner(path: string): Promise<PackLockOwner | undefined> {
+  try {
+    const parsed = JSON.parse(await readFile(path, "utf8")) as Partial<PackLockOwner>;
+    if (typeof parsed.pid !== "number" || typeof parsed.token !== "string") return undefined;
+    return {
+      pid: parsed.pid,
+      startedAt: typeof parsed.startedAt === "number" ? parsed.startedAt : 0,
+      token: parsed.token,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+async function packLockIsStale(lockDir: string, ownerPath: string): Promise<boolean> {
+  const owner = await readPackLockOwner(ownerPath);
+  if (owner !== undefined) return !isProcessAlive(owner.pid);
+  try {
+    return Date.now() - (await stat(lockDir)).mtimeMs > PACK_LOCK_GRACE_MS;
+  } catch {
+    return false;
+  }
+}
+
 const require = createRequire(import.meta.url);
 const SCENARIO_AI_PACKAGE_VERSION = resolvePackageVersion("ai");
 
@@ -318,22 +362,31 @@ async function packScenarioEveTarball(): Promise<string> {
   if (existing !== undefined) return existing;
 
   const lockDir = join(sharedRoot, ".pack.lock");
-  const deadline = Date.now() + 60_000;
-  let acquired = false;
-  while (!acquired) {
+  const lockOwnerPath = join(lockDir, "owner.json");
+  const lockOwner: PackLockOwner = { pid: process.pid, startedAt: Date.now(), token: randomUUID() };
+  const ownsLock = async (): Promise<boolean> =>
+    (await readPackLockOwner(lockOwnerPath))?.token === lockOwner.token;
+  const lockDeadline = Date.now() + PACK_LOCK_WAIT_MS;
+  while (true) {
+    const ready = await findTarball();
+    if (ready !== undefined) return ready;
     try {
       await mkdir(lockDir);
-      acquired = true;
+      await writeFile(lockOwnerPath, JSON.stringify(lockOwner), "utf8");
+      break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const ready = await findTarball();
-      if (ready !== undefined) return ready;
-      if (Date.now() >= deadline) {
-        await rm(lockDir, { force: true, recursive: true });
-        continue;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    if (await packLockIsStale(lockDir, lockOwnerPath)) {
+      await rm(lockDir, { force: true, recursive: true });
+      continue;
+    }
+    if (Date.now() >= lockDeadline) {
+      throw new Error(
+        `Timed out waiting for the shared eve tarball lock at "${lockDir}". Delete it and rerun if no scenario worker is packing.`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, PACK_LOCK_POLL_MS));
   }
 
   try {
@@ -367,13 +420,17 @@ async function packScenarioEveTarball(): Promise<string> {
       }
 
       const targetPath = join(sharedRoot, latestTarballName);
-      await rename(join(stagingDir, latestTarballName), targetPath);
+      try {
+        await rename(join(stagingDir, latestTarballName), targetPath);
+      } catch (error) {
+        if (!(await isFilePresent(targetPath))) throw error;
+      }
       return targetPath;
     } finally {
       await rm(stagingDir, { force: true, recursive: true });
     }
   } finally {
-    await rm(lockDir, { force: true, recursive: true });
+    if (await ownsLock()) await rm(lockDir, { force: true, recursive: true });
   }
 }
 

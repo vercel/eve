@@ -36,17 +36,24 @@ describe("postgres() parity with world(): LISTEN/NOTIFY, wake webhooks, and >64K
 
     const controller = new AbortController();
     const seen: string[] = [];
+    const streamIterator = replicaA
+      .session("pg-live-1")
+      .stream({ follow: true, signal: controller.signal })
+      [Symbol.asyncIterator]();
+    const firstEventPromise = streamIterator.next();
     const streaming = (async () => {
-      for await (const event of replicaA.session("pg-live-1").stream({
-        follow: true,
-        signal: controller.signal,
-      })) {
+      let next = await firstEventPromise;
+      while (!next.done) {
+        const event = next.value;
         seen.push(event.type);
-        if (event.type === "turn.settled") controller.abort();
+        if (event.type === "turn.settled") {
+          controller.abort();
+          break;
+        }
+        next = await streamIterator.next();
       }
     })();
 
-    await new Promise((resolve) => setTimeout(resolve, 60));
     const res = await (await replicaB.session("pg-live-1").send("Ping replica B")).result();
     expect(res.reply).toBe("Hello from replica B!");
 
@@ -77,11 +84,15 @@ describe("postgres() parity with world(): LISTEN/NOTIFY, wake webhooks, and >64K
       const delivery = await runtime.session("pg-sleep-1").send("Take a nap");
       const settledPromise = delivery.result();
 
-      for (let i = 0; i < 40; i += 1) {
-        const snap = await runtime.session("pg-sleep-1").snapshot();
-        if (Object.values(snap.view.calls).some((c) => c.capability.name === "sleep")) break;
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
+      await vi.waitFor(
+        async () => {
+          const snap = await runtime.session("pg-sleep-1").snapshot();
+          expect(Object.values(snap.view.calls).some((c) => c.capability.name === "sleep")).toBe(
+            true,
+          );
+        },
+        { timeout: 10_000 },
+      );
 
       const queue = createQueueHandler(runtime);
       const unauth = await queue(

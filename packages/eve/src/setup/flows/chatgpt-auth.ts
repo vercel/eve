@@ -26,7 +26,8 @@ import { openUrl } from "#setup/primitives/open-url.js";
 import { WizardCancelledError } from "#setup/step.js";
 
 const LOGIN_TIMEOUT_MS = 5 * 60_000;
-const REDIRECT_URI = "http://localhost:1455/auth/callback";
+const CALLBACK_PORT = 1455;
+const REDIRECT_URI = `http://localhost:${CALLBACK_PORT}/auth/callback`;
 
 interface ChatGptAuthOptions {
   readonly signal?: AbortSignal;
@@ -37,6 +38,7 @@ interface ChatGptAuthOptions {
   readonly open?: (url: string) => void;
   readonly log?: (message: string) => void;
   readonly headless?: boolean;
+  readonly port?: number;
 }
 
 export async function ensureChatGptAuth(options: ChatGptAuthOptions = {}): Promise<void> {
@@ -155,19 +157,6 @@ type LoginOptions = ChatGptAuthOptions & {
 async function browserLogin(options: LoginOptions): Promise<ChatGptCredentials> {
   const verifier = randomBytes(32).toString("base64url");
   const state = randomBytes(32).toString("base64url");
-  const authorization = new URL(`${CHATGPT_ISSUER}/oauth/authorize`);
-  authorization.search = new URLSearchParams({
-    response_type: "code",
-    client_id: CHATGPT_CLIENT_ID,
-    redirect_uri: REDIRECT_URI,
-    scope: "openid profile email offline_access",
-    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-    code_challenge_method: "S256",
-    id_token_add_organizations: "true",
-    codex_cli_simplified_flow: "true",
-    state,
-    originator: "eve",
-  }).toString();
   const callback = Promise.withResolvers<string>();
   void callback.promise.catch(() => {});
   const server = createServer(
@@ -207,20 +196,37 @@ async function browserLogin(options: LoginOptions): Promise<ChatGptCredentials> 
   options.signal.addEventListener("abort", abort, { once: true });
   try {
     options.signal.throwIfAborted();
+    const requestedPort = options.port ?? CALLBACK_PORT;
     try {
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
-        server.listen(1455, "127.0.0.1", resolve);
+        server.listen(requestedPort, "127.0.0.1", resolve);
       });
     } catch (error) {
       if (!isErrnoCode(error, "EADDRINUSE"))
         throw new Error(
-          "Could not start ChatGPT sign-in on localhost:1455. Free the port and retry from /model.",
+          `Could not start ChatGPT sign-in on localhost:${requestedPort}. Free the port and retry from /model.`,
         );
       options.log("Local sign-in port is in use. Continuing with a device code.");
       return await deviceLogin(options);
     }
     options.signal.throwIfAborted();
+    const address = server.address();
+    const port = typeof address === "object" && address !== null ? address.port : requestedPort;
+    const redirectUri = `http://localhost:${port}/auth/callback`;
+    const authorization = new URL(`${CHATGPT_ISSUER}/oauth/authorize`);
+    authorization.search = new URLSearchParams({
+      response_type: "code",
+      client_id: CHATGPT_CLIENT_ID,
+      redirect_uri: redirectUri,
+      scope: "openid profile email offline_access",
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+      id_token_add_organizations: "true",
+      codex_cli_simplified_flow: "true",
+      state,
+      originator: "eve",
+    }).toString();
     options.log(
       `Sign in to ChatGPT in your browser:\n${authorization.href}\nWaiting for sign-in. Press Ctrl+C to cancel.`,
     );
@@ -231,7 +237,7 @@ async function browserLogin(options: LoginOptions): Promise<ChatGptCredentials> 
         grant_type: "authorization_code",
         code,
         code_verifier: verifier,
-        redirect_uri: REDIRECT_URI,
+        redirect_uri: redirectUri,
       },
       options,
     );

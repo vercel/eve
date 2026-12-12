@@ -923,6 +923,11 @@ test("serializes credential leases across sessions that share one sandbox", asyn
   const firstStarted = new Promise<void>((resolve) => {
     started = resolve;
   });
+  let resolveSecondLeaseAttempt!: () => void;
+  const secondLeaseAttempt = new Promise<void>((resolve) => {
+    resolveSecondLeaseAttempt = resolve;
+  });
+  let firstHoldsLease = false;
   const sandboxFake: Pick<SandboxSession, "resolvePath" | "run" | "removePath"> &
     Pick<NetworkPolicySandboxSession, "setNetworkPolicy"> = {
     resolvePath: (path: string) => (path === "." ? "/workspace" : path),
@@ -932,12 +937,16 @@ test("serializes credential leases across sessions that share one sandbox", asyn
       active = policy;
     },
     async run(input: Parameters<SandboxSession["run"]>[0]) {
-      if (input.command.includes(LEASE_LOCK_PATH)) return runLockCommand(input.command, lockPath);
+      if (input.command.includes(LEASE_LOCK_PATH)) {
+        if (firstHoldsLease) resolveSecondLeaseAttempt();
+        return runLockCommand(input.command, lockPath);
+      }
       const name = input.command.includes("'1'") ? "first" : "second";
       const placeholder = input.env?.GH_TOKEN ?? "";
       assert.match(JSON.stringify(active), new RegExp(placeholder, "u"));
       events.push(`${name} start`);
       if (name === "first") {
+        firstHoldsLease = true;
         started();
         await firstCommandRunning;
         assert.match(JSON.stringify(active), new RegExp(placeholder, "u"));
@@ -962,7 +971,10 @@ test("serializes credential leases across sessions that share one sandbox", asyn
     const first = run("1", "child-1");
     await firstStarted;
     const second = run("2", "child-2");
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await withinDeadline(
+      secondLeaseAttempt,
+      "the second session never attempted the shared lease lock",
+    );
     assert.equal(policies.length, 1);
     release();
     await Promise.all([first, second]);
@@ -1169,8 +1181,10 @@ test(
     let maxConcurrent = 0;
     let inFlight = 0;
     let requireAuthCalls = 0;
+    let firstInFlight = false;
     const firstEntered = deferred();
     const releaseFirst = deferred();
+    const secondQueued = deferred();
 
     const sandboxFake: Pick<SandboxSession, "resolvePath" | "run" | "removePath"> &
       Pick<NetworkPolicySandboxSession, "setNetworkPolicy"> = {
@@ -1181,6 +1195,7 @@ test(
       },
       async run(input: Parameters<SandboxSession["run"]>[0]) {
         if (input.command.includes(LEASE_LOCK_PATH)) {
+          if (firstInFlight) secondQueued.resolve();
           return runShell(input.command.replaceAll(LEASE_LOCK_PATH, lockPath), racyEnv);
         }
         inFlight += 1;
@@ -1188,6 +1203,7 @@ test(
         const placeholder = input.env?.GH_TOKEN ?? "";
         try {
           if (input.command.includes("'1'")) {
+            firstInFlight = true;
             firstEntered.resolve();
             await releaseFirst.promise;
           }
@@ -1230,7 +1246,10 @@ test(
       const first = run("1", "uutils-child-1");
       await firstEntered.promise;
       const second = run("2", "uutils-child-2");
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await withinDeadline(
+        secondQueued.promise,
+        "the second session never queued on the shared lease lock",
+      );
       releaseFirst.resolve();
       const [res1, res2] = await Promise.all([first, second]);
       assert.equal(maxConcurrent, 1);
@@ -1877,6 +1896,21 @@ function deferred() {
     resolve = res;
   });
   return { promise, resolve };
+}
+
+async function withinDeadline(promise: Promise<void>, message: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), 60_000);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function runWorkDirLock(command: string, workDir: string, lockPath: string) {

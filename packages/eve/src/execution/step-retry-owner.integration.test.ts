@@ -80,7 +80,9 @@ async function converse(lost: number | undefined) {
           ({ data }) => deploys.has(data.callId) && data.outcome === "completed",
         ),
       ).toHaveLength(1);
-      await vi.waitFor(() => expect(session.interrupted()).toBe(lost === undefined ? 0 : 1));
+      await vi.waitFor(() => expect(session.interrupted()).toBe(lost === undefined ? 0 : 1), {
+        timeout: 10_000,
+      });
     },
   );
   expect(ran).toEqual(["lookup"]);
@@ -123,7 +125,7 @@ it("does not run an approved call again when the step that ran it is interrupted
       const [deploy] = ofType(session.events(), "interaction.opened");
       await session.answer(deploy!.data.interactionId, "approve");
       await session.next("notify approval");
-      await vi.waitFor(() => expect(session.interrupted()).toBe(1));
+      await vi.waitFor(() => expect(session.interrupted()).toBe(1), { timeout: 10_000 });
       await session.next("notify approval again");
       const opened = ofType(session.events(), "interaction.opened").map(
         (event) => event.data.interactionId,
@@ -270,7 +272,9 @@ it("cancels a turn stopped while its step kept failing, and the session goes on"
       tools: [],
     },
     async (session) => {
-      await vi.waitFor(() => expect(session.failedWrites()).toBeGreaterThan(0));
+      await vi.waitFor(() => expect(session.failedWrites()).toBeGreaterThan(0), {
+        timeout: 10_000,
+      });
       await session.cancel();
       const turn = await session.next("cancelled turn");
       expect(ofType(turn, "turn.settled")).toMatchObject([{ data: { outcome: "cancelled" } }]);
@@ -312,7 +316,7 @@ it("runs an approved workflow call after a crash between approval settlement and
       const { view } = viewOfEvents(session.events());
       expect(view.calls["deploy-1"]?.status).toBe("settled");
       expect(view.calls["deploy-1"]?.outcome).toBe("completed");
-      await vi.waitFor(() => expect(session.interrupted()).toBe(1));
+      await vi.waitFor(() => expect(session.interrupted()).toBe(1), { timeout: 10_000 });
     },
   );
   expect(prompts).toHaveLength(2);
@@ -579,7 +583,7 @@ it("keeps the running turn's caller when a mid-turn retain-policy steering step 
 
       const first = await session.next("Alice's steered turn");
       expect(ofType(first, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
-      await vi.waitFor(() => expect(session.interrupted()).toBe(1));
+      await vi.waitFor(() => expect(session.interrupted()).toBe(1), { timeout: 10_000 });
 
       await session.send("Verify caller", { auth: undefined });
       const second = await session.next("follow-up turn");

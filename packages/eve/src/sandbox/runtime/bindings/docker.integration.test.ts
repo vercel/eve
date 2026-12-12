@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   DockerDaemonUnavailableError,
@@ -551,7 +551,10 @@ describe("Docker provider create", () => {
     expect(findCall(calls, (args) => args.includes("eve-kill-tree"))).toBeUndefined();
 
     controller.abort();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.waitFor(
+      () => expect(findCall(calls, (args) => args.includes("eve-kill-tree"))).toBeDefined(),
+      { timeout: 10_000 },
+    );
 
     expect(findCall(calls, (args) => args.includes("eve-kill-tree"))).toBeDefined();
   });
