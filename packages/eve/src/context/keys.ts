@@ -23,6 +23,7 @@ import {
   STUB_CONTEXT_KEY,
 } from "#context/key-names.js";
 import type { HandleEventFn } from "#harness/types.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { Scope } from "#protocol/session-events/envelope.js";
 import type { DataEmittedData } from "#protocol/session-events/families/data.js";
 import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
@@ -79,6 +80,7 @@ export const ToolStubsKey = new ContextKey<StubScope>(STUB_CONTEXT_KEY);
 export const InitiatorAuthKey = new ContextKey<SessionAuthContext | null>("eve.initiatorAuth");
 export const SteeredByKey = new ContextKey<readonly SessionAuthContext[]>("eve.steeredBy");
 export const SessionIdKey = new ContextKey<string>("eve.sessionId");
+export const LiveCacheScopeKey = new ContextKey<string>("eve.liveCacheScope");
 export const ConversationIdKey = new ContextKey<string>("eve.conversationId");
 export const SessionInboxKey = new ContextKey<SessionInboxAddress>(SESSION_INBOX_CONTEXT_KEY);
 export const ContinuationTokenKey = new ContextKey<string>("eve.continuationToken");
@@ -196,3 +198,4 @@ export const PendingDataPublicationsKey = new ContextKey<
 >("eve.pendingDataPublications");
 
 export const ConnectionRegistryKey = new ContextKey<ConnectionRegistry>("eve.connectionRegistry");
+export const UploadPolicyKey = new ContextKey<UploadPolicy>("eve.uploadPolicy");

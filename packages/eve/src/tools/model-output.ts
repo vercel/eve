@@ -73,6 +73,19 @@ export interface WarnOnceContext {
   readonly [WARN_ONCE]: (id: string, message: string, fields?: Record<string, unknown>) => void;
 }
 
+export const CALL_SANDBOX = Symbol.for("eve.toolModelOutput.callSandbox");
+
+export interface CallSandboxContext {
+  readonly [CALL_SANDBOX]?: () => Promise<SandboxSession | undefined>;
+}
+
+export function getCallSandbox(
+  context: ToolModelOutputContext,
+): Promise<SandboxSession | undefined> {
+  const reader = (context as ToolModelOutputContext & CallSandboxContext)[CALL_SANDBOX];
+  return reader === undefined ? context.getSandbox() : reader();
+}
+
 export function defaultToolModelOutput(output: unknown): ToolModelOutput {
   return typeof output === "string"
     ? { type: "text", value: output }

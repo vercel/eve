@@ -6,6 +6,7 @@ import type { FactOf } from "#protocol/session-events/facts.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import type { ContextContainer } from "#context/container.js";
+import type { ContextReader } from "#context/key.js";
 import type { SessionFrame } from "#dynamic/definition.js";
 import { currentProjection } from "#harness/session-machine/current.js";
 import { activeTurnIdOf, latestTurnIdOf, turnCoordinatesOf } from "#protocol/session-projection.js";
@@ -166,7 +167,7 @@ async function captureTurn(
   const capture = memory.provider.capture!["turn.completed"]!;
   const container = ctx.container;
   const messages = requireHistory(ctx.history, memory.logicalPath);
-  const turnContext = activeTurn(messages);
+  const turnContext = activeTurn(messages, container);
   const scopeCtx = commitScopeContext(ctx);
   const resolved = await resolveTrackedMemoryScope(memory, scopeCtx);
   if (resolved === null) return;
@@ -207,7 +208,7 @@ async function recallOnce(
   cleared: number | null,
 ): Promise<RecallRecord | null> {
   const messages = requireHistory(ctx.history, memory.logicalPath);
-  const turnContext = activeTurn(messages);
+  const turnContext = activeTurn(messages, ctx.ctx);
   const resolved = await resolveTrackedMemoryScope(memory, ctx);
   if (resolved === null) return null;
   if (resolved.callerScoped && (ctx.session.auth.steeredBy ?? []).length > 0) return null;
@@ -273,7 +274,7 @@ async function captureBeforeCompaction(
     if (resolved === null) return;
     if (resolved.callerScoped && (scopeCtx.session.auth.steeredBy ?? []).length > 0) return;
     const { scope } = resolved;
-    const turn = started.data.turnId === undefined ? null : activeTurn(messages);
+    const turn = started.data.turnId === undefined ? null : activeTurn(messages, container);
     const id = [
       "eve-memory-operation-v1",
       sessionIdOf(container),
@@ -456,8 +457,10 @@ async function resolveTrackedMemoryScope(
         )
       : { used: false, value: memory.scope };
   if (scope === null) return disabled(memory.slot, "scope");
+  const fallbackAppRoot =
+    typeof process !== "undefined" && typeof process.cwd === "function" ? process.cwd() : "";
   const namespaceContext = {
-    appRoot: compiledBundleOf(ctx.ctx)?.resolvedAgent.metadata.appRoot ?? "",
+    appRoot: compiledBundleOf(ctx.ctx)?.resolvedAgent.metadata.appRoot ?? fallbackAppRoot,
     node: runtimeNodeId(ctx.ctx.get(SessionAgentKey) ?? {}),
     slot: memory.slot,
   };
@@ -488,8 +491,8 @@ export function principalOf(ctx: Pick<SessionFrame, "session">): SessionAuthCont
   return ctx.session.auth.current;
 }
 
-function activeTurn(messages: readonly ModelMessage[]): MemoryTurnContext {
-  const projection = currentProjection();
+function activeTurn(messages: readonly ModelMessage[], ctx: ContextReader): MemoryTurnContext {
+  const projection = currentProjection(ctx);
   const turnId = activeTurnIdOf(projection) ?? latestTurnIdOf(projection) ?? "";
   const { sequence } = turnCoordinatesOf(projection, turnId);
   let end = messages.length;

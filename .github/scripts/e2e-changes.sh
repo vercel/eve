@@ -13,7 +13,7 @@ paths+="|\\.github/workflows/e2e-$1\\.yml$"
 if [[ "$1" == local ]]; then
   paths+='|\.github/scripts/run-e2e-local-shard\.mjs$|packages/eve-self-improvement/|apps/docs/registry(\.json|/)'
 elif [[ "$1" == vercel ]]; then
-  paths+='|scripts/(build-profile-report\.mjs|workflow-stress-report\.(mjs|test\.mjs))$'
+  paths+='|\.github/scripts/run-e2e-vercel-shard\.sh$|scripts/(build-profile-report\.mjs|workflow-stress-report\.(mjs|test\.mjs))$'
 fi
 
 # HEAD is the PR merge commit; its first parent is the base branch tip.

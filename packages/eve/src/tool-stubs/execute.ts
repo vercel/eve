@@ -1,6 +1,6 @@
 import { findStubTarget, stubCallId } from "#tool-stubs/target.js";
 import { toolStubOutput } from "#tool-stubs/output.js";
-import { contextStorage } from "#context/container.js";
+import { contextStorage, type AlsContext } from "#context/container.js";
 import { SessionKey, ToolStubsKey } from "#context/keys.js";
 import {
   ToolStubPlaybackKey,
@@ -48,7 +48,7 @@ export function executeWithToolStub(
   options: ToolExecuteOptions,
   execute: () => unknown,
 ): unknown {
-  const stub = contextStubCall(tool, input, options.toolCallId);
+  const stub = contextStubCall(tool, input, options.toolCallId, options.ctx);
   if (stub === undefined) return execute();
   return executeStubbedTool(stub.playback, stub.call, options, execute);
 }
@@ -71,14 +71,18 @@ async function* executeStubbedTool(
   else yield output;
 }
 
-function contextStubCall(tool: string, input: unknown, callId: string) {
-  const context = contextStorage.getStore();
-  if (context === undefined) return undefined;
-  const target = findStubTarget(context.get(ToolStubsKey), tool);
+function contextStubCall(
+  tool: string,
+  input: unknown,
+  callId: string,
+  ctx: AlsContext | undefined,
+) {
+  if (ctx === undefined) return undefined;
+  const target = findStubTarget(ctx.get(ToolStubsKey), tool);
   if (target === undefined) return undefined;
-  const session = context.require(SessionKey);
+  const session = ctx.require(SessionKey);
   return {
-    playback: context.require(ToolStubPlaybackKey),
+    playback: ctx.require(ToolStubPlaybackKey),
     call: {
       tool: target.tool,
       input,

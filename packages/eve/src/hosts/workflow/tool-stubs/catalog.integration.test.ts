@@ -88,7 +88,7 @@ describe("tool stubs through eve__tool", () => {
             if (resolved === undefined || !isRunnableTool(resolved.definition)) {
               throw new Error(`eve__tool ${JSON.stringify(input)} reached no runnable entry.`);
             }
-            const options = { messages: [], toolCallId };
+            const options = { ctx, messages: [], toolCallId };
             return await settle(
               invokeTool(
                 resolved.definition,

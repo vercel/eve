@@ -54,6 +54,11 @@ interface MemoryProjectSourceInput {
 export function createMemoryProjectSource(input: MemoryProjectSourceInput): ProjectSource {
   const filesByNormalizedPath = new Map<string, string>();
   const directoriesByNormalizedPath = new Map<string, Map<string, "file" | "directory">>();
+  const preserveDriveLetters =
+    Object.keys(input.files).some((rawPath) => WINDOWS_DRIVE_PREFIX.test(rawPath)) ||
+    (input.directories ?? []).some((rawDirectoryPath) =>
+      WINDOWS_DRIVE_PREFIX.test(rawDirectoryPath),
+    );
 
   function registerDirectory(normalizedDirectoryPath: string): Map<string, "file" | "directory"> {
     let entries = directoriesByNormalizedPath.get(normalizedDirectoryPath);
@@ -81,7 +86,7 @@ export function createMemoryProjectSource(input: MemoryProjectSourceInput): Proj
   }
 
   for (const [rawPath, value] of Object.entries(input.files)) {
-    const normalizedPath = normalizeToPosix(rawPath);
+    const normalizedPath = normalizeToPosix(rawPath, preserveDriveLetters);
     const content = typeof value === "string" ? value : value.content;
 
     filesByNormalizedPath.set(normalizedPath, content);
@@ -116,7 +121,7 @@ export function createMemoryProjectSource(input: MemoryProjectSourceInput): Proj
   }
 
   for (const rawDirectoryPath of input.directories ?? []) {
-    const normalizedDirectoryPath = normalizeToPosix(rawDirectoryPath);
+    const normalizedDirectoryPath = normalizeToPosix(rawDirectoryPath, preserveDriveLetters);
     const directorySegments = splitPosixPath(normalizedDirectoryPath);
 
     registerDirectory(normalizedDirectoryPath);
@@ -139,7 +144,7 @@ export function createMemoryProjectSource(input: MemoryProjectSourceInput): Proj
   return {
     kind: "memory",
     async readDirectory(directoryPath) {
-      const normalized = normalizeToPosix(directoryPath);
+      const normalized = normalizeToPosix(directoryPath, preserveDriveLetters);
       const entries = directoriesByNormalizedPath.get(normalized);
 
       if (entries === undefined) {
@@ -153,7 +158,7 @@ export function createMemoryProjectSource(input: MemoryProjectSourceInput): Proj
       return [...entries.entries()].map(([name, kind]) => createMemoryEntry(name, kind));
     },
     async readTextFile(filePath) {
-      const normalized = normalizeToPosix(filePath);
+      const normalized = normalizeToPosix(filePath, preserveDriveLetters);
       const content = filesByNormalizedPath.get(normalized);
 
       if (content === undefined) {
@@ -167,7 +172,7 @@ export function createMemoryProjectSource(input: MemoryProjectSourceInput): Proj
       return content;
     },
     async stat(targetPath) {
-      const normalized = normalizeToPosix(targetPath);
+      const normalized = normalizeToPosix(targetPath, preserveDriveLetters);
 
       if (filesByNormalizedPath.has(normalized)) {
         return "file";
@@ -208,14 +213,26 @@ export async function readPackageJsonName(
   }
 }
 
-function normalizeToPosix(path: string): string {
-  const withPosixSeparators = sep === "/" ? path : path.replaceAll(sep, "/");
+const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:/;
+
+function normalizeToPosix(path: string, preserveDriveLetters: boolean): string {
+  const hasDrivePrefix = WINDOWS_DRIVE_PREFIX.test(path);
+  const withPosixSeparators =
+    sep === "/" && !hasDrivePrefix ? path : path.replaceAll("\\", "/").replaceAll(sep, "/");
 
   if (withPosixSeparators.length === 0) {
     return "/";
   }
 
-  const driveStripped = withPosixSeparators.replace(/^[A-Za-z]:/, "");
+  if (preserveDriveLetters && hasDrivePrefix) {
+    const drive = withPosixSeparators.slice(0, 2).toLowerCase();
+    const rest = withPosixSeparators.slice(2);
+    const normalizedRest = posix.normalize(rest.startsWith("/") ? rest : `/${rest}`);
+    const trimmedRest = normalizedRest === "/" ? "" : normalizedRest.replace(/\/+$/, "");
+    return `/${drive}${trimmedRest}`;
+  }
+
+  const driveStripped = withPosixSeparators.replace(WINDOWS_DRIVE_PREFIX, "");
   const withLeadingSlash = driveStripped.startsWith("/") ? driveStripped : `/${driveStripped}`;
 
   return posix.normalize(withLeadingSlash).replace(/\/+$/, "") || "/";

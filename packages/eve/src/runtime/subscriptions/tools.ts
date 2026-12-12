@@ -1,5 +1,5 @@
 import type { ApprovalPrompt } from "#approval/definition.js";
-import { contextStorage } from "#context/container.js";
+import type { AlsContext } from "#context/container.js";
 import { steeredModelCall, turnSteeredMessage } from "#connections/runtime/identity-hold.js";
 import { AuthKey, SessionIdKey, SessionTraceSeedKey } from "#context/keys.js";
 import { installedDurableHost } from "#execution/hosts.js";
@@ -148,8 +148,7 @@ function owners() {
   return host;
 }
 
-function scope() {
-  const ctx = contextStorage.getStore();
+function scope(ctx: AlsContext | undefined) {
   if (ctx === undefined) throw new Error("Subscriptions require an active eve session.");
   if (ctx.get(SessionAgentKey)?.nodeId !== undefined)
     throw new Error("Subscriptions currently require a root-agent session.");
@@ -167,8 +166,9 @@ export async function subscribeToChannel(
   offered: readonly OfferedSubscription[],
   input: SubscribeInput,
   signal: AbortSignal | undefined,
+  ctx: AlsContext | undefined,
 ): Promise<ReturnType<typeof active> | ReturnType<typeof pending>> {
-  const { ctx, auth, sessionId, executionPrincipal } = scope();
+  const { auth, sessionId, executionPrincipal, ctx: sessionCtx } = scope(ctx);
   const host = owners();
   const { source: channelName, event, input: eventInput } = input;
   const entry = offered.find((candidate) => candidate.channelName === channelName);
@@ -204,9 +204,9 @@ export async function subscribeToChannel(
     sessionId,
     executionPrincipal,
     auth: structuredClone(auth),
-    traceSeed: ctx.get(SessionTraceSeedKey),
+    traceSeed: sessionCtx.get(SessionTraceSeedKey),
   };
-  const opened = await host.start(binding, requireCompiledBundle(ctx), signal);
+  const opened = await host.start(binding, requireCompiledBundle(sessionCtx), signal);
   return opened === undefined ? pending(binding) : active(binding, opened);
 }
 
@@ -220,13 +220,13 @@ async function stopSubscription(
   const { binding } = found;
   if (binding.source.kind === "connection")
     return gate.run(binding.source.name, EVENT_STOP_ACTION, { id: binding.id }, options);
-  ownedByCaller(binding);
+  ownedByCaller(binding, options.ctx);
   if (!(await owners().retire(id))) throw unknownSubscription();
   return { id, status: "stopping" as const };
 }
 
-function ownedByCaller(binding: SubscriptionBinding): void {
-  if (!heldByCaller(binding, scope())) throw unknownSubscription();
+function ownedByCaller(binding: SubscriptionBinding, ctx: AlsContext | undefined): void {
+  if (!heldByCaller(binding, scope(ctx))) throw unknownSubscription();
 }
 
 function unknownSubscription(): Error {

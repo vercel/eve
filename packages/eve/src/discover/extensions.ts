@@ -11,8 +11,10 @@ import { parseExtensionMountSpecifier } from "#discover/extension-specifier.js";
 import { SUPPORTED_AUTHORED_MODULE_FILE_EXTENSIONS } from "#discover/filesystem.js";
 import type { ExtensionSourceRef } from "#discover/manifest.js";
 import { type ProjectSource, readPackageJsonName } from "#discover/project-source.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import { tryResolveExtensionExternalDependency } from "#internal/nitro/host/extension-external-dependencies.js";
+import {
+  resolveInstalledPackageInfo,
+  tryResolveExtensionExternalDependency,
+} from "#internal/application/package.js";
 import {
   parseBuiltInExtensionPackageRoots,
   parseExtensionPackageRoots,

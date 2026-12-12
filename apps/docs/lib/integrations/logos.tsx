@@ -4,15 +4,18 @@ import {
   SiBraintrust,
   SiBrex,
   SiClickhouse,
+  SiCloudflare,
   SiCloudinary,
   SiCoda,
   SiContentful,
   SiDatadog,
   SiEgnyte,
+  SiGitlab,
   SiGooglechat,
   SiResend,
   SiHuggingface,
   SiJaeger,
+  SiJira,
   SiMake,
   SiMessenger,
   SiMiro,
@@ -80,6 +83,37 @@ export const voiceLogo = (props: LogoProps) => (
       d="M8.5 1.5h-1C6.67 1.5 6 2.17 6 3v4c0 .83.67 1.5 1.5 1.5h1c.83 0 1.5-.67 1.5-1.5V3c0-.83-.67-1.5-1.5-1.5M7.5 0a3 3 0 0 0-3 3v4a3 3 0 0 0 3 3h1a3 3 0 0 0 3-3V3a3 3 0 0 0-3-3zm-.25 13.2V16h1.5v-2.79a6.8 6.8 0 0 0 5.79-5.02l.19-.73-1.46-.37-.18.72a5.25 5.25 0 0 1-10.17 0l-.2-.72-1.44.37.18.73a6.8 6.8 0 0 0 5.8 5.02"
       fill="currentColor"
       fillRule="evenodd"
+    />
+  </svg>
+);
+
+const firefliesLogo = (props: LogoProps) => (
+  <svg fill="none" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg" {...props}>
+    <defs>
+      <linearGradient
+        id="fireflies-logo"
+        x1="40"
+        y1="40"
+        x2="-28"
+        y2="-30"
+        gradientUnits="userSpaceOnUse"
+      >
+        <stop offset="0" stopColor="#E82A73" />
+        <stop offset="0.3" stopColor="#C5388F" />
+        <stop offset="0.54" stopColor="#9B4AB0" />
+        <stop offset="0.818" stopColor="#6262DE" />
+        <stop offset="1" stopColor="#3B73FF" />
+      </linearGradient>
+    </defs>
+    <path d="M15.78 0H0V15.664H15.78V0Z" fill="url(#fireflies-logo)" />
+    <path d="M34.4721 18.9101H18.6921V34.5741H34.4721V18.9101Z" fill="url(#fireflies-logo)" />
+    <path
+      d="M34.4722 0H18.6921V15.664H48V13.4257C47.9997 9.86484 46.5744 6.45002 44.0377 3.93226C41.501 1.41449 38.0607 0 34.4735 0H34.4722Z"
+      fill="url(#fireflies-logo)"
+    />
+    <path
+      d="M0 18.9103V34.5743C0.000360452 38.1351 1.42563 41.55 3.96231 44.0678C6.49898 46.5856 9.93929 48 13.5265 48H15.78V18.9103H0Z"
+      fill="url(#fireflies-logo)"
     />
   </svg>
 );
@@ -565,11 +599,33 @@ const kernelLogo = (props: LogoProps) => (
 
 const airtableLogo = (props: LogoProps) => <SiAirtable color="default" {...props} />;
 
+const attioLogo = (props: LogoProps) => (
+  <svg fill="currentColor" viewBox="0 0 69 56" xmlns="http://www.w3.org/2000/svg" {...props}>
+    <path d="M67.4863 39.0275L61.7897 29.9104C61.7897 29.9104 61.7685 29.8722 61.7558 29.8553L61.3065 29.139C60.4588 27.7784 58.9922 26.9646 57.39 26.9603L48.2135 26.9307L47.5735 27.9564L36.6083 45.5041L36.0022 46.4747L40.5968 53.8159C41.4445 55.1807 42.9111 55.9945 44.526 55.9945H57.3858C58.971 55.9945 60.4715 55.1596 61.3107 53.8202L61.7642 53.0954C61.7642 53.0954 61.7812 53.0742 61.7854 53.0657L67.4905 43.9358C68.4273 42.4438 68.4273 40.5153 67.4905 39.0275H67.4863ZM65.7485 42.8465L60.0434 51.9764C60.0179 52.0188 59.9883 52.0527 59.9628 52.0866C59.7636 52.3112 59.5051 52.3409 59.3906 52.3409C59.2592 52.3409 58.9371 52.3028 58.7294 51.9721L53.0243 42.8423C52.9607 42.7405 52.9056 42.6346 52.8548 42.5201C52.8039 42.4099 52.7657 42.2997 52.7318 42.1853C52.6047 41.7275 52.6047 41.2358 52.7318 40.7781C52.7954 40.5534 52.8929 40.3288 53.0201 40.1253L58.7167 31.0039C58.7167 31.0039 58.7252 30.9912 58.7294 30.9827C58.8651 30.7793 59.0346 30.686 59.1829 30.6564C59.2423 30.6394 59.2932 30.6352 59.3355 30.6267C59.3567 30.6267 59.3779 30.6267 59.3991 30.6267C59.5305 30.6267 59.8569 30.6691 60.0603 30.9997L65.757 40.1169C66.2783 40.9476 66.2783 42.0157 65.757 42.8465H65.7485Z" />
+    <path d="M50.6297 16.967C51.5622 15.4708 51.5622 13.5465 50.6297 12.0587L44.9331 2.94157L44.4584 2.17439C43.6064 0.813806 42.1399 0 40.5292 0H27.6694C26.063 0 24.5964 0.813805 23.7402 2.17863L0.71208 39.033C0.250076 39.7705 0 40.6225 0 41.4871C0 42.3518 0.245837 43.2038 0.707841 43.937L6.88344 53.8256C7.73539 55.1904 9.20194 56 10.8084 56H23.6682C25.2831 56 26.7496 55.1862 27.5973 53.8214L28.0678 53.0754C28.0678 53.0754 28.0678 53.0754 28.0678 53.0669C28.0678 53.0669 28.0763 53.0542 28.0763 53.05L32.6667 45.7088L46.2725 23.9352L50.6213 16.9712L50.6297 16.967ZM49.2861 14.5129C49.2861 14.9833 49.1547 15.4581 48.8877 15.8777L26.33 51.9818C26.1266 52.3082 25.8002 52.3464 25.6688 52.3464C25.5374 52.3464 25.2153 52.3082 25.0076 51.9818L19.3067 42.8477C18.7896 42.0212 18.7896 40.9573 19.3067 40.1223L41.8644 4.02664C42.0678 3.69603 42.3942 3.65789 42.5256 3.65789C42.657 3.65789 42.9834 3.69604 43.191 4.03088L48.8877 13.148C49.1547 13.5677 49.2861 14.0424 49.2861 14.5129V14.5129Z" />
+  </svg>
+);
+
 const bitlyLogo = (props: LogoProps) => <SiBitly color="default" {...props} />;
+
+const brightdataLogo = (props: LogoProps) => (
+  <svg fill="none" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" {...props}>
+    <path
+      d="M0 2.68C0 1.2 1.2 0 2.68 0h26.64C30.8 0 32 1.2 32 2.68v26.64C32 30.8 30.8 32 29.32 32H2.68A2.68 2.68 0 0 1 0 29.32z"
+      fill="#3D7FFC"
+    />
+    <path
+      d="M13.773 7.242c.31.592.155 1.09-.063 1.618-.342.872-.249 1.712.374 2.428.622.746 1.493.84 2.396.653 1.244-.28 1.96-1.463 1.773-2.77-.093-.622-.466-1.244-.124-1.929-.311.156-.311.156-.684.778-.343-.404-.654-.84-1.027-1.276-.312-.342-.623-.653-.436-1.213a1.33 1.33 0 0 0-.685.747c-.093.31-.155.622-.217.933-.063.311-.218.591-.53.778-.186-.342-.373-.591-.777-.747m-.736 19.172v-1.522l1.649-.215v-8.702l-1.52-.493v-1.694l4.154-.557.878-.087v11.512l1.627.236v1.522z"
+      fill="#FFFFFF"
+    />
+  </svg>
+);
 
 const brexLogo = (props: LogoProps) => <SiBrex {...props} />;
 
 const clickhouseLogo = (props: LogoProps) => <SiClickhouse color="default" {...props} />;
+
+const cloudflareLogo = (props: LogoProps) => <SiCloudflare color="default" {...props} />;
 
 const cloudinaryLogo = (props: LogoProps) => <SiCloudinary color="default" {...props} />;
 
@@ -631,7 +687,10 @@ export const sentryLogo = (props: LogoProps) => <SiSentry {...props} />;
 
 const similarwebLogo = (props: LogoProps) => <SiSimilarweb {...props} />;
 
+const gitlabLogo = (props: LogoProps) => <SiGitlab color="default" {...props} />;
+
 const stripeLogo = (props: LogoProps) => <SiStripe color="default" {...props} />;
+const jiraLogo = (props: LogoProps) => <SiJira color="default" {...props} />;
 
 export const linkLogo = (props: LogoProps) => (
   <svg fill="none" viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" {...props}>
@@ -1320,6 +1379,21 @@ const shopifyLogo = (props: LogoProps) => (
   </svg>
 );
 
+const incidentIoLogo = (props: LogoProps) => (
+  <svg fill="none" viewBox="-60 0 248 248" xmlns="http://www.w3.org/2000/svg" {...props}>
+    <path
+      clipRule="evenodd"
+      d="M48.8033 140.978V164.407C20.7882 157.71 0 133.023 0 103.594C0 86.6263 7.16815 73.1651 18.1312 59.9598C27.222 49.0096 49.6694 20.0107 56.7353 4.00899C58.4507 0.124172 62.8245 0.274296 64.7106 2.36166C70.7442 9.03895 78.181 23.6223 80.6134 40.1644C81.109 43.5349 81.313 46.2868 81.475 48.473C81.8228 53.1643 81.9774 55.25 84.4059 55.25C88.2214 55.25 90.7175 49.4553 91.2661 43.4739C91.6177 39.6414 95.4136 38.3585 98.0314 39.6414C110.621 45.8109 123.468 75.1784 126.574 89.5898C127.548 94.1091 128.183 98.7794 128.183 103.594C128.183 132.957 107.488 157.6 79.5673 164.362V140.978H48.8033ZM64.0917 131.64C73.9372 131.64 81.9185 124.073 81.9185 114.739C81.9185 99.8515 70.959 89.2129 65.4983 85.9791C65.1294 85.7607 64.945 85.6515 64.4432 85.6651C64.0758 85.675 63.5336 85.9053 63.2713 86.1627C62.913 86.5143 62.818 86.9145 62.6281 87.7148C61.6601 91.7928 58.6129 94.7005 55.4061 97.7604C50.9869 101.977 46.2649 106.483 46.2649 114.739C46.2649 124.073 54.2462 131.64 64.0917 131.64Z"
+      fill="#F25533"
+      fillRule="evenodd"
+    />
+    <path
+      d="M48.8044 243.508H79.5643V164.807C79.5643 164.807 48.8044 170.332 48.8044 199.802V243.508Z"
+      fill="currentColor"
+    />
+  </svg>
+);
+
 const inkboxLogo = (props: LogoProps) => (
   <svg viewBox="-10 -30.5 240 240" xmlns="http://www.w3.org/2000/svg" {...props}>
     <defs>
@@ -1453,18 +1527,25 @@ export const logos = {
   memco: memcoLogo,
   "claude-mem": claudeMemLogo,
   airtable: airtableLogo,
+  attio: attioLogo,
   bitly: bitlyLogo,
   brex: brexLogo,
+  brightdata: brightdataLogo,
   candid: candidLogo,
   clickhouse: clickhouseLogo,
+  cloudflare: cloudflareLogo,
   cloudinary: cloudinaryLogo,
   coda: codaLogo,
   egnyte: egnyteLogo,
   embat: embatLogo,
   exa: exaLogo,
   firecrawl: firecrawlLogo,
+  fireflies: firefliesLogo,
+  gitlab: gitlabLogo,
   "hugging-face": huggingFaceLogo,
+  "incident-io": incidentIoLogo,
   inkbox: inkboxLogo,
+  jira: jiraLogo,
   "local-falcon": localFalconLogo,
   make: makeLogo,
   manufact: manufactLogo,

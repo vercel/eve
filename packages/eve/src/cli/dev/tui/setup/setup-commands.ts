@@ -1,24 +1,21 @@
 import type { ModelAccessChange, ModelConnectionSelection } from "#shared/model-connection.js";
-import { runModelLogin } from "#setup/flows/model-login.js";
-import { LOGIN_CONNECTION_OPTIONS } from "#setup/flows/model-login-options.js";
 import { HumanActionRequiredError, type HumanAction } from "#setup/human-action.js";
 import { vercelAccessDeniedMessage } from "#setup/vercel-project-api.js";
-import { runLoginFlow } from "#setup/flows/login.js";
-import { runDeployFlow } from "#setup/flows/deploy.js";
-import {
-  runInstallVercelCliFlow,
-  type InstallVercelCliResult,
-} from "#setup/flows/install-vercel-cli.js";
-
-import {
-  RegistryFlowFailedError,
-  runRegistryFlow,
-  type RegistryFlowDeps,
-} from "#setup/flows/registry.js";
 import type { Prompter } from "#setup/prompter.js";
 import { WizardCancelledError } from "#setup/step.js";
 
-import type { RegistrySessionResult } from "#setup/flows/registry-session.js";
+import {
+  LOGIN_CONNECTION_OPTIONS,
+  RegistryFlowFailedError,
+  runDeployFlow,
+  runInstallVercelCliFlow,
+  runLoginFlow,
+  runModelLogin,
+  runRegistryFlow,
+  type InstallVercelCliResult,
+  type RegistryFlowDeps,
+  type RegistrySessionResult,
+} from "../../tui-setup-actions.js";
 
 import { registryCommandOutcome, registryItemProgress } from "./registry-result-message.js";
 import type { PromptCommandOutcome } from "../contracts.js";

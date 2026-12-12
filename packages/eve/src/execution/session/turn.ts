@@ -22,8 +22,9 @@ import {
   answerTaskCancel,
   cancelWorkingTasks,
   sessionTaskTable,
+  sessionTaskWaitResult,
 } from "#execution/tasks/session.js";
-import { taskWaitResult } from "#execution/tasks/table.js";
+import { taskPauseWake } from "#execution/tasks/table.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import type { SessionInboxReader } from "#execution/session-inbox/inbox.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
@@ -334,13 +335,10 @@ export class SessionExecution {
         if (steering !== undefined) return steering;
       }
       if (paused.on === "tasks") {
-        const ready = taskWaitResult(sessionTaskTable(this.input.cursor), {
-          interrupted,
-          timedOut: false,
-        });
-        if (ready !== undefined) {
+        const wake = taskPauseWake(sessionTaskTable(this.input.cursor), interrupted);
+        if (wake !== undefined) {
           const input = this.withSteering(turn, {});
-          return ready.status === "settled" ? { taskWake: true, input } : input;
+          return wake === "settled" ? { taskWake: true, input } : input;
         }
       }
       const runtimeResults = await calls?.ready(interrupted);
@@ -530,10 +528,9 @@ class CallWait {
   }
 
   private async resolveTaskWaits(interrupted: boolean): Promise<TaskWait[]> {
-    const table = sessionTaskTable(this.cursor);
     const waiting: TaskWait[] = [];
     for (const wait of this.taskWaits) {
-      const result = taskWaitResult(table, { interrupted, timedOut: wait.timedOut });
+      const result = sessionTaskWaitResult(this.cursor, { interrupted, timedOut: wait.timedOut });
       if (result === undefined) {
         waiting.push(wait);
         continue;

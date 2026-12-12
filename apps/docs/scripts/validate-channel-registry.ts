@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { channelEntries } from "@eve/catalog";
@@ -114,9 +114,11 @@ const docsRoot = join(import.meta.dirname, "..");
 const registry = JSON.parse(await readFile(join(docsRoot, "registry.json"), "utf8")) as Registry;
 const channelItems = registry.items.filter((item) => item.name.startsWith("channel/"));
 
-// Framework variants of Web Chat that `eve add channel/web` installs. They are
-// one catalog channel, so they stay hidden and share the Web Chat setup.
-const webChatVariantNames = new Set(["channel/web-tanstack"]);
+// Framework and auth variants of Web Chat derived from @eve/catalog. They share
+// the Web Chat catalog identity and stay hidden in registry.json.
+const eveCatalogEntry = channelEntries().find((entry) => entry.slug === "eve");
+const webChatVariantSlugs = eveCatalogEntry?.variants ?? [];
+const webChatVariantNames = new Set(webChatVariantSlugs.map((variant) => `channel/${variant}`));
 const items = channelItems.filter((item) => !webChatVariantNames.has(item.name));
 const webChatVariants = channelItems.filter((item) => webChatVariantNames.has(item.name));
 const registryEntries = channelEntries().filter((entry) => entry.surfaces.registry);
@@ -128,6 +130,31 @@ const actualSlugs = items.map((item) => item.name.slice("channel/".length));
 if (JSON.stringify(actualSlugs) !== JSON.stringify(expectedSlugs)) {
   throw new Error(
     `Channel registry entries do not match the catalog.\nExpected: ${expectedSlugs.join(", ")}\nActual: ${actualSlugs.join(", ")}`,
+  );
+}
+
+async function listFilesRecursively(dir: string, prefix = ""): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      files.push(...(await listFilesRecursively(join(dir, entry.name), rel)));
+    } else if (entry.isFile()) {
+      files.push(rel);
+    }
+  }
+  return files;
+}
+
+const channelDirs = (await readdir(join(docsRoot, "registry/channel"), { withFileTypes: true }))
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name)
+  .sort();
+const expectedChannelDirs = ["web", ...webChatVariantSlugs].sort();
+if (JSON.stringify(channelDirs) !== JSON.stringify(expectedChannelDirs)) {
+  throw new Error(
+    `apps/docs/registry/channel directories do not match @eve/catalog Web Chat variants.\nExpected: ${expectedChannelDirs.join(", ")}\nActual: ${channelDirs.join(", ")}`,
   );
 }
 
@@ -167,7 +194,8 @@ function assertWebChatItem(item: RegistryItem): void {
   }
 }
 
-for (const name of webChatVariantNames) {
+for (const slug of webChatVariantSlugs) {
+  const name = `channel/${slug}`;
   const item = webChatVariants.find((candidate) => candidate.name === name);
   if (item === undefined) throw new Error(`apps/docs/registry.json must define ${name}.`);
   if (item.meta?.eve?.hidden !== true) {
@@ -177,6 +205,20 @@ for (const name of webChatVariantNames) {
   }
   assertWebChatItem(item);
   assertDelegatesSetup(item, "web");
+
+  const variantPrefix = `registry/channel/${slug}/`;
+  const declaredVariantFiles = (item.files ?? [])
+    .map((file) => file.path)
+    .filter((filePath) => filePath.startsWith(variantPrefix))
+    .sort();
+  const diskVariantFiles = (
+    await listFilesRecursively(join(docsRoot, "registry/channel", slug), `registry/channel/${slug}`)
+  ).sort();
+  if (JSON.stringify(declaredVariantFiles) !== JSON.stringify(diskVariantFiles)) {
+    throw new Error(
+      `Registry item "${name}" files do not match apps/docs/registry/channel/${slug}.\nExpected: ${diskVariantFiles.join(", ")}\nActual: ${declaredVariantFiles.join(", ")}`,
+    );
+  }
 }
 
 for (const [index, item] of items.entries()) {

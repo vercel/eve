@@ -69,6 +69,7 @@ vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
 }));
 
 beforeEach(() => {
+  vi.stubEnv("WORKFLOW_ALLOW_SPECULATIVE_DECISIONS", "");
   cancelRunMock.mockResolvedValue(undefined);
   getHookByTokenMock.mockImplementation(async (token: string) => currentSessionHook(token));
   getWorldMock.mockResolvedValue(world);
@@ -612,6 +613,7 @@ describe("createWorkflowRuntime#createSession", () => {
       ],
       {
         allowReservedAttributes: true,
+        allowSpeculativeDecisions: true,
         attributes: {
           "$eve.direct_reply": "1",
           "$eve.is_otel_trace_enabled": "false",
@@ -858,6 +860,7 @@ describe("createWorkflowRuntime#createSession", () => {
       ],
       {
         allowReservedAttributes: true,
+        allowSpeculativeDecisions: true,
         attributes: {
           "$eve.channel_request_id": "req_run",
           "$eve.direct_reply": "1",
@@ -911,6 +914,7 @@ describe("createWorkflowRuntime#createSession", () => {
 
     expect(startMock).toHaveBeenCalledWith(workflowEntryReference, expect.any(Array), {
       allowReservedAttributes: true,
+      allowSpeculativeDecisions: true,
       attributes: {
         "$eve.direct_reply": "1",
         "$eve.is_otel_trace_enabled": "false",
@@ -951,6 +955,7 @@ describe("createWorkflowRuntime#createSession", () => {
     expect(startMock).toHaveBeenCalledTimes(1);
     expect(startMock).toHaveBeenCalledWith(workflowEntryReference, expect.any(Array), {
       allowReservedAttributes: true,
+      allowSpeculativeDecisions: true,
       attributes: {
         "$eve.direct_reply": "1",
         "$eve.is_otel_trace_enabled": "false",

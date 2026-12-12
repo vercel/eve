@@ -15,7 +15,7 @@ import { SandboxKey, SessionKey } from "#context/keys.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { mockSandbox, type MockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { defaultGitHubAuth } from "#channels/github/defaults.js";
-import { githubChannel } from "#channels/github/githubChannel.js";
+import { githubChannel, type GitHubChannelContext } from "#channels/github/githubChannel.js";
 import { type GitHubChannelState } from "#channels/github/state.js";
 import { signGitHubWebhookBody } from "#channels/github/verify.js";
 import { captureLogRecords } from "#testing/log-records.js";
@@ -1208,5 +1208,35 @@ describe("githubChannel", () => {
         }),
       }),
     );
+  });
+
+  it("preserves private repository visibility on rebuilt context and defaults to false when unknown", () => {
+    const adapter = getAdapter(githubChannel({ credentials: { installationToken: "ghs_test" } }));
+
+    const privateContext = buildAdapterContext(
+      withState(adapter, {
+        installationId: 7,
+        issueNumber: 12,
+        owner: "acme",
+        repo: "secret-repo",
+        repositoryId: 101,
+        repositoryPrivate: true,
+      }),
+      {} as never,
+    ) as GitHubChannelContext;
+    expect(privateContext.repository.private).toBe(true);
+    expect(privateContext.github.repository.private).toBe(true);
+
+    const unknownContext = buildAdapterContext(
+      withState(adapter, {
+        installationId: 7,
+        issueNumber: 12,
+        owner: "acme",
+        repo: "legacy-repo",
+        repositoryId: 102,
+      }),
+      {} as never,
+    ) as GitHubChannelContext;
+    expect(unknownContext.repository.private).toBe(false);
   });
 });

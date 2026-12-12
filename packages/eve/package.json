@@ -47,6 +47,26 @@
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "imports": {
+    "#hosts/runtime/load-agent-modules.js": {
+      "eve-source": "./src/hosts/runtime/load-agent-modules.ts",
+      "default": "./dist/src/hosts/runtime/load-agent-modules.dist.js"
+    },
+    "#hosts/runtime/inline-agent-layers-loader.js": {
+      "eve-source": "./src/hosts/runtime/inline-agent-layers-loader.ts",
+      "default": "./dist/src/hosts/runtime/inline-agent-layers-loader.js"
+    },
+    "#hosts/workflow/default-world-modules.js": {
+      "eve-source": "./src/hosts/workflow/default-world-modules.ts",
+      "default": "./dist/src/hosts/workflow/default-world-modules.dist.js"
+    },
+    "#framework/adapters/next/with-eve-loader.js": {
+      "eve-source": "./src/framework/adapters/next/with-eve-loader.ts",
+      "default": "./dist/src/framework/adapters/next/with-eve-loader.dist.js"
+    },
+    "#sandbox/runtime/bindings/just-bash-loader.js": {
+      "eve-source": "./src/sandbox/runtime/bindings/just-bash-loader.ts",
+      "default": "./dist/src/sandbox/runtime/bindings/just-bash-loader.dist.js"
+    },
     "#compiled/*": {
       "eve-source": "./.generated/compiled/*",
       "default": "./dist/src/compiled/*"
@@ -724,6 +744,7 @@
     "@chat-adapter/state-memory": "4.45.0",
     "@chat-adapter/twilio": "4.45.0",
     "@clack/core": "1.6.0",
+    "@electric-sql/pglite": "0.5.16",
     "@eve/catalog": "workspace:*",
     "@linqapp/chat-sdk-adapter": "^0.5.1",
     "@modelcontextprotocol/server": "2.4.0",
@@ -740,6 +761,7 @@
     "@standard-schema/spec": "1.1.0",
     "@sveltejs/kit": "^3.4.1",
     "@types/json-schema": "7.0.15",
+    "@types/pg": "8.23.1",
     "@types/react": "catalog:",
     "@types/react-test-renderer": "19.3.1",
     "@vercel/agent-runs": "workspace:*",
@@ -752,12 +774,13 @@
     "@vercel/sandbox": "catalog:",
     "@vercel/schedules": "0.0.3",
     "@vercel/sdk": "1.28.63",
-    "@workflow/core": "5.9.0",
-    "@workflow/errors": "5.2.2",
+    "@workflow/core": "5.10.1",
+    "@workflow/errors": "5.2.5",
     "@workflow/serde": "5.0.1",
-    "@workflow/world": "5.4.2",
-    "@workflow/world-local": "5.6.2",
-    "@workflow/world-vercel": "5.9.0",
+    "@workflow/world": "5.4.5",
+    "@workflow/world-local": "5.6.6",
+    "@workflow/world-postgres": "catalog:",
+    "@workflow/world-vercel": "5.10.1",
     "ai": "catalog:",
     "chat": "4.45.0",
     "chokidar": "6.0.0",
@@ -775,6 +798,7 @@
     "just-secrets": "0.0.2",
     "marked": "catalog:",
     "next": "catalog:",
+    "pg": "8.23.1",
     "picocolors": "catalog:",
     "playwright-core": "1.65.0",
     "react": "catalog:",

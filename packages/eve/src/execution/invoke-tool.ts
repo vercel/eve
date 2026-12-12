@@ -178,6 +178,7 @@ async function runInvocation(input: {
     return await contextStorage.run(context, () =>
       runCall({
         callId,
+        ctx: context,
         definition,
         input: validated.value,
         observer,
@@ -265,6 +266,7 @@ function createCallContext(input: {
 
 async function runCall(input: {
   readonly callId: string;
+  readonly ctx: ContextContainer;
   readonly definition: HarnessToolDefinition;
   readonly input: JsonObject;
   readonly observer: InvokeToolObserver;
@@ -296,6 +298,8 @@ async function runCall(input: {
 
   const executeOptions: ToolExecuteOptions = {
     abortSignal: signal,
+    allowTaskPromotion: false,
+    ctx: input.ctx,
     messages: [],
     toolCallId: callId,
   };
@@ -349,7 +353,7 @@ async function runCall(input: {
 
   try {
     return {
-      modelOutput: (await toolCallModelOutput(definition, json, callId, {
+      modelOutput: (await toolCallModelOutput(input.ctx, definition, json, callId, {
         sandboxOutlivesCall: input.sandboxOutlivesCall,
       })) as ToolModelOutput,
       output: json,

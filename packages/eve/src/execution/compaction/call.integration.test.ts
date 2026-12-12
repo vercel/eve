@@ -41,6 +41,7 @@ function withHarness(
   compactOnly = false,
 ) {
   const { agent, tools, modelReference } = createCoreAgent({
+    defaultTools: false,
     harness: defineHarness({ compact, use: [harness] }),
     instructions: "You help Alice.",
     model: "gpt-5",

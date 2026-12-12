@@ -9,7 +9,15 @@ import {
 } from "./connection-setup";
 import { getIntegration } from "./data";
 import { integrationMarkdown } from "./discovery";
+import brightdataConnection from "../../registry/connections/brightdata";
+import attioConnection from "../../registry/connections/attio";
+import cloudflareConnection from "../../registry/connections/cloudflare";
+import firefliesConnection from "../../registry/connections/fireflies";
+import gitlabConnection from "../../registry/connections/gitlab";
 import inkboxConnection from "../../registry/connections/inkbox";
+import incidentIoConnection from "../../registry/connections/incident-io";
+import jiraConnection from "../../registry/connections/jira";
+import resendConnection from "../../registry/connections/resend";
 import sentConnection from "../../registry/connections/sent";
 import tinyfish from "../../registry/connections/tinyfish";
 
@@ -74,6 +82,24 @@ describe("Context7 connection setup", () => {
   });
 });
 
+describe("Bright Data connection setup", () => {
+  it("pins the MCP Connect method, matches the installed file, and limits tools to search and fetch", () => {
+    const integration = getIntegration("brightdata")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/brightdata.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/brightdata");
+    expect(markdown).toContain(
+      "vercel connect create brightdata --name brightdata --connection-method mcp",
+    );
+    expect(markdown).toContain(source.trim());
+    expect(brightdataConnection.tools).toEqual({ allow: ["search_engine", "web_fetch"] });
+  });
+});
+
 describe("Stacktree connection setup", () => {
   it("keeps the installed approval and Bearer authorization policy in the gallery", () => {
     const integration = getIntegration("stacktree")!;
@@ -82,6 +108,33 @@ describe("Stacktree connection setup", () => {
     expect(quickStart).toContain("authorization: `Bearer ${process.env.STACKTREE_API_KEY!}`");
     expect(quickStart).toContain('import { always } from "eve/tools/approval"');
     expect(quickStart).toContain("approval: always()");
+  });
+});
+
+describe("Cloudflare connection setup", () => {
+  it("registers the API MCP server, matches the installed file, and gates execute", () => {
+    const integration = getIntegration("cloudflare")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/cloudflare.ts", import.meta.url),
+      "utf8",
+    );
+    const policy = cloudflareConnection.approval;
+
+    expect(markdown).toContain("eve add connection/cloudflare");
+    expect(markdown).toContain("vercel connect create mcp.cloudflare.com/mcp --name cloudflare");
+    expect(markdown).toContain(source.trim());
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function") throw new Error("Cloudflare must define an approval policy.");
+    const approvalFor = (toolName: string) => policy({ toolName } as Parameters<typeof policy>[0]);
+
+    for (const toolName of ["search", "docs", "whoami", "cloudflare__search"]) {
+      expect(approvalFor(toolName)).toBe("not-applicable");
+    }
+    for (const toolName of ["execute", "submit_feedback", "cloudflare__future_tool"]) {
+      expect(approvalFor(toolName)).toBe("user-approval");
+    }
   });
 });
 
@@ -138,6 +191,51 @@ describe("TinyFish connection setup", () => {
   });
 });
 
+describe("Attio connection setup", () => {
+  it("pins the MCP Connect method, matches the installed file, and gates CRM writes", () => {
+    const integration = getIntegration("attio")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/attio.ts", import.meta.url),
+      "utf8",
+    );
+    const policy = attioConnection.approval;
+
+    expect(markdown).toContain("eve add connection/attio");
+    expect(markdown).toContain("vercel connect create attio --name attio --connection-method mcp");
+    expect(markdown).toContain(source.trim());
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function") throw new Error("Attio must define an approval policy.");
+    const approvalFor = (toolName: string) => policy({ toolName } as Parameters<typeof policy>[0]);
+
+    for (const toolName of [
+      "search-records",
+      "list-records",
+      "get-records-by-ids",
+      "semantic-search-notes",
+      "run-basic-report",
+      "query-particle-sql",
+      "attio__whoami",
+    ]) {
+      expect(approvalFor(toolName)).toBe("not-applicable");
+    }
+    for (const toolName of [
+      "create-record",
+      "upsert-record",
+      "update-record",
+      "merge-records",
+      "add-record-to-list",
+      "delete-view",
+      "create-note",
+      "delete-task",
+      "attio__future-tool",
+    ]) {
+      expect(approvalFor(toolName)).toBe("user-approval");
+    }
+  });
+});
+
 describe("Context connection setup", () => {
   it("keeps the connector UID separate from its creation arguments", () => {
     const integration = getIntegration("context")!;
@@ -147,6 +245,51 @@ describe("Context connection setup", () => {
     expect(setup.configureVariants["mcp:user"]).toContain(
       "vercel connect create mcp.context.dev --name context",
     );
+  });
+});
+
+describe("Resend connection setup", () => {
+  it("pins the MCP Connect method, matches the installed file, and gates sends and account changes", () => {
+    const integration = getIntegration("resend")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/resend.ts", import.meta.url),
+      "utf8",
+    );
+    const policy = resendConnection.approval;
+
+    expect(markdown).toContain("eve add connection/resend");
+    expect(markdown).toContain(
+      "vercel connect create resend --name resend --connection-method mcp",
+    );
+    expect(markdown).toContain(source.trim());
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function") throw new Error("Resend must define an approval policy.");
+    const approvalFor = (toolName: string) => policy({ toolName } as Parameters<typeof policy>[0]);
+
+    for (const toolName of [
+      "list-emails",
+      "get-email",
+      "list-received-emails",
+      "search-inbox-threads",
+      "list-domains",
+      "resend__get-usage",
+    ]) {
+      expect(approvalFor(toolName)).toBe("not-applicable");
+    }
+    for (const toolName of [
+      "send-email",
+      "send-batch-emails",
+      "send-broadcast",
+      "reply-to-inbox-thread-email",
+      "create-api-key",
+      "remove-domain",
+      "update-webhook",
+      "resend__future-tool",
+    ]) {
+      expect(approvalFor(toolName)).toBe("user-approval");
+    }
   });
 });
 
@@ -199,6 +342,76 @@ describe("Sent connection setup", () => {
     }
 
     expect(integrationMarkdown(integration)).toContain(quickStart);
+  });
+});
+
+describe("Fireflies connection setup", () => {
+  it("pins the MCP Connect method, matches the installed file, and gates meeting changes and Fred writes", () => {
+    const integration = getIntegration("fireflies")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/fireflies.ts", import.meta.url),
+      "utf8",
+    );
+    const policy = firefliesConnection.approval;
+
+    expect(markdown).toContain("eve add connection/fireflies");
+    expect(markdown).toContain(
+      "vercel connect create fireflies --name fireflies --connection-method mcp",
+    );
+    expect(markdown).toContain(source.trim());
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function") throw new Error("Fireflies must define an approval policy.");
+    const approvalFor = (toolName: string) => policy({ toolName } as Parameters<typeof policy>[0]);
+
+    for (const toolName of [
+      "fireflies_get_transcripts",
+      "fireflies_get_transcript",
+      "fireflies_get_summary",
+      "fred_session_gather",
+      "fireflies__fireflies_search",
+    ]) {
+      expect(approvalFor(toolName)).toBe("not-applicable");
+    }
+    for (const toolName of [
+      "fireflies_share_meeting",
+      "fireflies_update_meeting_privacy",
+      "fireflies_create_soundbite",
+      "fireflies_create_upload_url",
+      "fred_session_create",
+      "fred_session_interact",
+      "fireflies__future_tool",
+    ]) {
+      expect(approvalFor(toolName)).toBe("user-approval");
+    }
+  });
+});
+
+describe("GitLab connection setup", () => {
+  it("registers the MCP server URL, matches the installed file, and gates tools that are not read-only", () => {
+    const integration = getIntegration("gitlab")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/gitlab.ts", import.meta.url),
+      "utf8",
+    );
+    const policy = gitlabConnection.approval;
+
+    expect(markdown).toContain("eve add connection/gitlab");
+    expect(markdown).toContain("vercel connect create gitlab.com/api/v4/mcp --name gitlab");
+    expect(markdown).toContain(source.trim());
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function") throw new Error("GitLab must define an approval policy.");
+    const approvalFor = (toolAnnotations?: Record<string, unknown>) =>
+      policy({ toolName: "gitlab__tool", toolAnnotations } as Parameters<typeof policy>[0]);
+
+    expect(approvalFor({ readOnlyHint: true })).toBe("not-applicable");
+    expect(approvalFor({ readOnlyHint: true, destructiveHint: true })).toBe("user-approval");
+    expect(approvalFor({ readOnlyHint: false })).toBe("user-approval");
+    expect(approvalFor({ destructiveHint: true })).toBe("user-approval");
+    expect(approvalFor(undefined)).toBe("user-approval");
   });
 });
 
@@ -291,6 +504,53 @@ describe("DataForSEO connection setup", () => {
   });
 });
 
+describe("Jira connection setup", () => {
+  it("matches the installed file, registers the v2 MCP server, and gates writes and Rovo-credit tools", () => {
+    const integration = getIntegration("jira")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/jira.ts", import.meta.url),
+      "utf8",
+    );
+    const policy = jiraConnection.approval;
+
+    expect(markdown).toContain("eve add connection/jira");
+    expect(markdown).toContain("vercel connect create mcp.atlassian.com/v2/mcp --name jira");
+    expect(markdown).toContain(source.trim());
+    expect(source).toContain('url: "https://mcp.atlassian.com/v2/mcp"');
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function") throw new Error("Jira must define an approval policy.");
+    const approvalFor = (toolName: string) => policy({ toolName } as Parameters<typeof policy>[0]);
+
+    for (const toolName of [
+      "getAccessibleAtlassianResources",
+      "discover",
+      "executeRead",
+      "getJiraIssue",
+      "searchJiraIssuesUsingJql",
+      "getConfluenceContent",
+      "jira__searchConfluence",
+    ]) {
+      expect(approvalFor(toolName)).toBe("not-applicable");
+    }
+    for (const toolName of [
+      "executeWrite",
+      "executeDestructive",
+      "createJiraIssue",
+      "editJiraIssue",
+      "transitionJiraIssue",
+      "addOrEditJiraIssueComment",
+      "updateConfluenceContent",
+      "search",
+      "getTeamworkGraphContext",
+      "jira__futureTool",
+    ]) {
+      expect(approvalFor(toolName)).toBe("user-approval");
+    }
+  });
+});
+
 describe("Inkbox connection setup", () => {
   it("pins the MCP Connect method, matches the installed file, and gates outbound and unknown tools", () => {
     const integration = getIntegration("inkbox")!;
@@ -316,6 +576,49 @@ describe("Inkbox connection setup", () => {
     expect(approval({ toolName: "inkbox__inkbox_call_place" } as never)).toBe("user-approval");
     expect(approval({ toolName: "inkbox__inkbox_email_delete" } as never)).toBe("user-approval");
     expect(approval({ toolName: "inkbox__future_tool" } as never)).toBe("user-approval");
+  });
+});
+
+describe("incident.io connection setup", () => {
+  it("registers the MCP server URL, matches the installed file, and gates incident changes", () => {
+    const integration = getIntegration("incident-io")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/incident-io.ts", import.meta.url),
+      "utf8",
+    );
+    const policy = incidentIoConnection.approval;
+
+    expect(markdown).toContain("eve add connection/incident-io");
+    expect(markdown).toContain("vercel connect create mcp.incident.io/mcp --name incident-io");
+    expect(markdown).toContain(source.trim());
+
+    expect(typeof policy).toBe("function");
+    if (typeof policy !== "function")
+      throw new Error("incident.io must define an approval policy.");
+    const approvalFor = (toolName: string) => policy({ toolName } as Parameters<typeof policy>[0]);
+
+    for (const toolName of [
+      "incident_list",
+      "incident_show",
+      "schedule_show",
+      "api_operation_read",
+      "incident-io__alert_stats",
+    ]) {
+      expect(approvalFor(toolName)).toBe("not-applicable");
+    }
+    for (const toolName of [
+      "incident_create",
+      "incident_update",
+      "escalation_create",
+      "escalation_respond",
+      "status_page_draft_publish",
+      "api_operation_write",
+      "workflow_test_run",
+      "incident-io__future_tool",
+    ]) {
+      expect(approvalFor(toolName)).toBe("user-approval");
+    }
   });
 });
 

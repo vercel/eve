@@ -1,6 +1,6 @@
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import { contextStorage, loadContext } from "#context/container.js";
-import { ContextKey } from "#context/key.js";
+import type { AlsContext } from "#context/container.js";
+import { ContextKey, type ContextReader } from "#context/key.js";
 import { SessionIdKey } from "#context/keys.js";
 import { createBrowserCallbackUrl } from "#execution/workflow-callback-url.js";
 import {
@@ -13,9 +13,12 @@ import { createUlid } from "#shared/ulid.js";
 
 export { CallbackBaseUrlKey };
 
-export function hasPendingAuthorizationResult(name: string, instanceId?: string): boolean {
-  const store = contextStorage.getStore();
-  const pending = store?.get(PendingAuthorizationResultKey);
+export function hasPendingAuthorizationResult(
+  name: string,
+  instanceId: string | undefined,
+  ctx: Pick<ContextReader, "get"> | undefined,
+): boolean {
+  const pending = ctx?.get(PendingAuthorizationResultKey);
   if (pending === undefined || pending.length === 0) return false;
   return pending.some(
     (entry) =>
@@ -28,9 +31,9 @@ export function hasPendingAuthorizationResult(name: string, instanceId?: string)
 
 export function consumeAuthorizationResult(
   name: string,
-  instanceId?: string,
+  instanceId: string | undefined,
+  ctx: Pick<AlsContext, "get" | "set" | "delete">,
 ): AuthorizationResult | undefined {
-  const ctx = loadContext();
   const results = ctx.get(PendingAuthorizationResultKey);
   if (!results || results.length === 0) return undefined;
 
@@ -57,8 +60,11 @@ export function consumeAuthorizationResult(
   return result;
 }
 
-export function getHookUrl(name: string, attemptId: string): string | undefined {
-  const ctx = loadContext();
+export function getHookUrl(
+  name: string,
+  attemptId: string,
+  ctx: Pick<ContextReader, "get">,
+): string | undefined {
   const sessionId = ctx.get(SessionIdKey);
   const baseUrl = ctx.get(CallbackBaseUrlKey);
   const token = ctx.get(AuthorizationHookKey) ?? (sessionId ? authHookToken(sessionId) : undefined);
@@ -71,9 +77,10 @@ export function getHookUrl(name: string, attemptId: string): string | undefined 
 
 export function createAuthorizationAttempt(
   name: string,
+  ctx: Pick<ContextReader, "get">,
 ): { readonly attemptId: string; readonly hookUrl: string } | undefined {
   const attemptId = createUlid();
-  const hookUrl = getHookUrl(name, attemptId);
+  const hookUrl = getHookUrl(name, attemptId, ctx);
   return hookUrl === undefined ? undefined : { attemptId, hookUrl };
 }
 

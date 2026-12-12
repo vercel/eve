@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
+import { NOOP_ATTACHMENTS, resolveCoreHost, withCoreHost } from "#context/core-host.js";
 import { SessionIdKey } from "#context/keys.js";
 import { createCoreAgent } from "#embed/core-agent.js";
-import { NOOP_ATTACHMENTS, resolveCoreHost, withCoreHost } from "#context/core-host.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import { callsEndTurn, handleStepResult, type EndingCall } from "#execution/step/after-model.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
@@ -115,8 +115,10 @@ describe("handleStepResult missing outputSchema retries", () => {
     ctx.set(SessionIdKey, initial.sessionId);
     ctx.set(SessionAgentKey, createCoreAgent({ model: "openai/gpt-5.4" }).agent);
     enterSessionProjection(ctx, initial.state);
+    const host = { attachments: NOOP_ATTACHMENTS };
     const runtime: StepRuntime = {
       config: {
+        ctx,
         resolveModel: async () => {
           throw new Error("unused");
         },
@@ -130,7 +132,7 @@ describe("handleStepResult missing outputSchema retries", () => {
       endsTurn: false,
       finalReplyOnly: false,
       hasDelegatedCaller: false,
-      hostPorts: resolveCoreHost({}),
+      hostPorts: resolveCoreHost(host),
       instrumentation: undefined,
       isFrameworkTool: () => false,
       setFrameworkTools: () => {},
@@ -182,11 +184,9 @@ describe("handleStepResult missing outputSchema retries", () => {
         toolResults: [],
       },
     };
-    return withCoreHost({ attachments: NOOP_ATTACHMENTS }, () =>
-      handleStepResult(runtime, store, prose as never),
-    ).then((step) => ({
+    return withCoreHost(host, async () => ({
       emitted,
-      step,
+      step: await handleStepResult(runtime, store, prose as never),
     }));
   }
 

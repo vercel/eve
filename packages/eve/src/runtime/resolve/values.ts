@@ -151,7 +151,10 @@ export type StaticAgentConfigFacts = Omit<
     readonly thresholdPercent?: number;
   };
   readonly dynamicModel?: ModuleSourceRef;
-  readonly experimental?: { readonly workflow?: AgentWorkflowDefinition };
+  readonly experimental?: {
+    readonly eagerToolExecution?: boolean;
+    readonly workflow?: AgentWorkflowDefinition;
+  };
   readonly limits?: { readonly sessionTimeoutMs?: number | false; readonly sessionUsage?: false };
   readonly model?: InternalAgentModelDefinition;
   readonly source: ModuleSourceRef;
@@ -596,6 +599,12 @@ export function resolveDynamicConnectionValue(
   return buildConnectionFromProtocol(protocol, value, source, { dynamic: true, message });
 }
 
+function cloneChannelAdapterWithKind<
+  T extends NonNullable<ReturnType<typeof normalizeChannelDefinition>["adapter"]>,
+>(adapter: T, kind: string): T {
+  return Object.assign(Object.create(Object.getPrototypeOf(adapter)), adapter, { kind }) as T;
+}
+
 function channelRouteFromNormalized(
   descriptor: ChannelRouteDescriptor,
   channelDef: ReturnType<typeof normalizeChannelDefinition>,
@@ -606,9 +615,10 @@ function channelRouteFromNormalized(
   );
   const channelKind = `channel:${descriptor.name}`;
   setChannelInstrumentationKind(channelDef, channelKind);
-  if (channelDef.adapter && channelDef.adapter.kind !== HTTP_ADAPTER_KIND) {
-    (channelDef.adapter as { kind: string }).kind = channelKind;
-  }
+  const adapter =
+    channelDef.adapter && channelDef.adapter.kind !== HTTP_ADAPTER_KIND
+      ? cloneChannelAdapterWithKind(channelDef.adapter, channelKind)
+      : channelDef.adapter;
   const httpRoute =
     matched !== undefined && descriptor.method !== "WEBSOCKET" && isHttpRouteDefinition(matched)
       ? matched
@@ -620,7 +630,7 @@ function channelRouteFromNormalized(
       ? matched
       : undefined;
   return {
-    adapter: channelDef.adapter,
+    adapter,
     ...(descriptor.adapterKind !== undefined && { adapterKind: descriptor.adapterKind }),
     cors: descriptor.cors,
     definition: channelDef,
@@ -1037,6 +1047,9 @@ export function resolveAgentConfig(
     facts.experimental !== undefined || compactionStrategy !== undefined
       ? {
           ...(compactionStrategy !== undefined && { compaction: compactionStrategy }),
+          ...(facts.experimental?.eagerToolExecution !== undefined && {
+            eagerToolExecution: facts.experimental.eagerToolExecution,
+          }),
           ...(facts.experimental?.workflow !== undefined && {
             workflow: { ...facts.experimental.workflow },
           }),

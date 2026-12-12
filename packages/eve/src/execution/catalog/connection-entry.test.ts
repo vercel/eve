@@ -283,6 +283,7 @@ describe("connection tool call", () => {
       turn: { id: "turn-1", sequence: 0 },
     });
     const options = {
+      ctx,
       messages: [],
       toolCallId: "call-1",
       ...(responder !== undefined && { approval: { responder } }),
@@ -406,7 +407,7 @@ describe("connection tool model output", () => {
     const entry = connectionEntry(registry, connection, "list_issues");
     const output = await contextStorage.run(ctx, async () => {
       const result = await entry.execute!({}, { messages: [], toolCallId: "call-1" });
-      return await toolCallModelOutput(entry, result, "call-1");
+      return await toolCallModelOutput(ctx, entry, result, "call-1");
     });
     return { files, output };
   }

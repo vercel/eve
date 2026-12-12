@@ -39,8 +39,8 @@ import { MCP_SERIALIZER } from "#instrumentation/tracing/eve/mcp.js";
 import { eveOutputMapping } from "#instrumentation/tracing/eve/profile.js";
 
 const log = createLogger("invoke-tool");
-const agentTelemetry = () =>
-  otelTelemetry({ tracerName: "eve.agent", mapping: eveOutputMapping() });
+const DIRECT_TOOL_SCHEMA_VERSION = 4;
+const agentTelemetry = otelTelemetry({ tracerName: "eve.agent", mapping: eveOutputMapping() });
 
 export interface InvokeToolTraceOrigin {
   readonly adapter: ChannelAdapter<any>;
@@ -89,7 +89,7 @@ async function traced(
 ): Promise<InvokeToolResult> {
   const runtime = getInstrumentationRuntime();
   if (runtime === undefined) return await run(silentObserver);
-  const telemetry = agentTelemetry();
+  const telemetry = agentTelemetry;
 
   const conversation = buildConversationContext(
     {
@@ -127,7 +127,10 @@ async function traced(
       }),
   );
   if (decision.action === "drop") {
-    return await telemetry.suppressed!(() => events.run(run, undefined));
+    const suppressed = telemetry.suppressed;
+    return await (suppressed !== undefined
+      ? suppressed(() => events.run(run, undefined))
+      : events.run(run, undefined));
   }
   const content = applyLiveDeliveryAudienceCeiling(
     decision,
@@ -151,10 +154,9 @@ async function traced(
     "operation.name": "execute_tool",
     "resource.name": spanName,
     "agent.run.id": input.sessionId,
-    "agent.trace.schema.version": 4,
+    "agent.trace.schema.version": DIRECT_TOOL_SCHEMA_VERSION,
     "gen_ai.conversation.id": operationConversationId({ sessionId: input.sessionId }),
   };
-  if (process.env.VERCEL_ENV !== undefined) attributes["vercel.session_id"] = input.sessionId;
   if (input.origin !== undefined) {
     attributes["eve.channel.kind"] = conversation.channel.kind;
     attributes["eve.channel.name"] = input.origin.channelName;

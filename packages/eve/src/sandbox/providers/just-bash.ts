@@ -1,4 +1,4 @@
-import { createJustBashSandboxProvider } from "#sandbox/runtime/bindings/local.js";
+import { createJustBashSandboxProvider } from "#sandbox/runtime/bindings/just-bash-loader.js";
 import type { JustBashSandboxCreateOptions } from "#sandbox/contracts/just-bash-sandbox.js";
 import { defineSandboxProvider, type WithPrepareOption } from "#public/sandbox/provider.js";
 import type { SandboxSession } from "#public/sandbox/index.js";

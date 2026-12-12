@@ -6,8 +6,15 @@ import type {
 import { bufferToStream } from "#sandbox/runtime/stream-utils.js";
 
 export type FakeResponse = Partial<DockerCommandResult> & {
-  readonly streamStdout?: string;
+  readonly streamStdout?: string | Uint8Array | ReadableStream<Uint8Array>;
 };
+
+function fakeStreamStdout(value: FakeResponse["streamStdout"]): ReadableStream<Uint8Array> {
+  if (value instanceof ReadableStream) return value;
+  return bufferToStream(
+    typeof value === "string" ? Buffer.from(value, "utf8") : (value ?? Buffer.alloc(0)),
+  );
+}
 
 export interface FakeDockerCall {
   readonly args: readonly string[];
@@ -59,7 +66,7 @@ export function createFakeDockerCli(
         calls.push({ args: [...args] });
         const partial = respond(args) ?? {};
         return {
-          stdout: bufferToStream(Buffer.from(partial.streamStdout ?? "", "utf8")),
+          stdout: fakeStreamStdout(partial.streamStdout),
           stderr: bufferToStream(Buffer.alloc(0)),
           async wait() {
             return { exitCode: partial.exitCode ?? 0 };

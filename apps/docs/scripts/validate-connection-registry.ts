@@ -54,9 +54,13 @@ const API_KEY_CONNECTIONS: Readonly<Record<string, readonly string[]>> = {
 const CONNECT_SERVICES: Readonly<Record<string, string>> = {
   agentcard: "mcp.agentcard.sh/mcp",
   vercel: "vercel",
+  jira: "mcp.atlassian.com/v2/mcp",
+  cloudflare: "mcp.cloudflare.com/mcp",
   linear: "mcp.linear.app",
+  gitlab: "gitlab.com/api/v4/mcp",
   sent: "mcp.sent.dm",
   notion: "mcp.notion.com",
+  "incident-io": "mcp.incident.io/mcp",
   datadog: "mcp.datadoghq.com",
   honeycomb: "mcp.honeycomb.io",
   context: "mcp.context.dev",
@@ -69,8 +73,12 @@ const CONNECT_CREATION_TYPES: Readonly<Record<string, string>> = {
 };
 const CONNECT_METHODS: Readonly<Record<string, "mcp" | "oauth">> = {
   agentcard: "mcp",
+  attio: "mcp",
+  brightdata: "mcp",
   exa: "mcp",
+  fireflies: "mcp",
   inkbox: "mcp",
+  resend: "mcp",
   sanity: "mcp",
   tavily: "mcp",
   vercel: "mcp",

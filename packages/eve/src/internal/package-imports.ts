@@ -1,5 +1,17 @@
 const distSourceUrl = new URL("../", import.meta.url).href;
 const COMPILED_PREFIX = "#compiled/";
+const DIST_IMPORT_OVERRIDES = new Map<string, string>([
+  ["#hosts/runtime/load-agent-modules.js", "hosts/runtime/load-agent-modules.dist.js"],
+  ["#hosts/workflow/default-world-modules.js", "hosts/workflow/default-world-modules.dist.js"],
+  [
+    "#framework/adapters/next/with-eve-loader.js",
+    "framework/adapters/next/with-eve-loader.dist.js",
+  ],
+  [
+    "#sandbox/runtime/bindings/just-bash-loader.js",
+    "sandbox/runtime/bindings/just-bash-loader.dist.js",
+  ],
+]);
 
 export function resolveEveDistImport(
   specifier: string,
@@ -17,6 +29,10 @@ export function resolveEveDistImport(
   if (specifier[0] !== "#" || conditions?.includes("eve-source") === true) return undefined;
   if (/[\\%*]|\/\/|(?:^|\/)(?:\.{1,2}|node_modules)(?:\/|$)/u.test(specifier.slice(1))) {
     return undefined;
+  }
+  const override = DIST_IMPORT_OVERRIDES.get(specifier);
+  if (override !== undefined) {
+    return new URL(override, root).href;
   }
   if (specifier.startsWith(COMPILED_PREFIX)) {
     return new URL(`compiled/${specifier.slice(COMPILED_PREFIX.length)}`, root).href;

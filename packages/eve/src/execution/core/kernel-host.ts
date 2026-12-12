@@ -1,5 +1,5 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
-import { type AlsContext, contextStorage } from "#context/container.js";
+import type { AlsContext } from "#context/container.js";
 import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { withCoreHost } from "#context/core-host.js";
@@ -98,8 +98,7 @@ export function createKernel(config: KernelConfig): StepFn {
     const run = async (): Promise<StepResult> => {
       const executeStep = async (instrumentation?: StepInstrumentation) => {
         const current = instrumentation?.session ?? initialSession;
-        const ctx: AlsContext | undefined = contextStorage.getStore();
-        if (ctx === undefined) throw new Error("A session step runs inside its session's context.");
+        const ctx: AlsContext = config.ctx;
         const live = stepProjection(ctx, current.state);
         const generation = new GenerationSteering({
           abortSignal: config.abortSignal,
@@ -133,7 +132,7 @@ export function createKernel(config: KernelConfig): StepFn {
           },
         });
         try {
-          const result = await withUsageSink(publish, () =>
+          const result = await withUsageSink(ctx, publish, () =>
             driveKernel(runtime, store, input, generation),
           );
           return { ...result, session: saveProjection(result.session, live.read()) };
@@ -213,7 +212,10 @@ async function driveKernel(
     await store.apply(queueInput(store.view(), compactInput(received)));
     return parkSession(runtime, store, earliestWakeAt(beforeTurn.continuations));
   }
-  const turn = await prepareTurnInput(store, received, { consumedMessage: intake.consumedMessage });
+  const turn = await prepareTurnInput(store, received, {
+    consumedMessage: intake.consumedMessage,
+    ctx: runtime.ctx,
+  });
   const deliveries = deliveriesOf(input, received);
   if (intake.opensTurn) {
     const failed = await openTurn(runtime, store, {

@@ -1,6 +1,7 @@
 import type { FlexibleSchema } from "ai";
 
 import type { Approval } from "#approval/definition.js";
+import type { AlsContext } from "#context/container.js";
 import type {
   InternalToolDefinition,
   InternalToolLabelDefinition,
@@ -29,7 +30,10 @@ export interface HarnessToolDefinition {
   readonly name: string;
   readonly approval?: Approval;
   readonly outputSchema?: FlexibleSchema;
-  readonly prewarm?: (options: { readonly abortSignal: AbortSignal }) => void | Promise<void>;
+  readonly prewarm?: (options: {
+    readonly abortSignal: AbortSignal;
+    readonly ctx?: AlsContext;
+  }) => void | Promise<void>;
   readonly prewarmKey?: string;
   readonly rootOnly?: boolean;
   readonly toModelOutput?: (output: unknown, ctx: ToolModelOutputContext) => unknown;

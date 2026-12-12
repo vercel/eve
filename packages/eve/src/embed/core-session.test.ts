@@ -1273,6 +1273,7 @@ describe("createCoreSession observers and durable steps", () => {
     const open = (durable: boolean) =>
       createCoreSession({
         agent: {
+          defaultTools: durable,
           model,
           modelContextWindowTokens: 128_000,
           tools: { sleep: durable ? sleep.tool : sleepWithoutBody },
@@ -1462,26 +1463,46 @@ describe("createCoreSession observers and durable steps", () => {
     expect(ran).toBe(false);
   });
 
-  it("persists defineState updates (including in-place object mutations) made by defineHarness({ on }) handlers across slices and turns", async () => {
+  it("keeps defineHarness({ on }) handlers strictly read-only: allows defineState.get(), rejects defineState.update() without failing the turn or issuing a second CAS write", async () => {
     const counter = defineState("lifecycle-handler-counter", () => ({ calls: 0, turns: 0 }));
+    const seenInOn: string[] = [];
+    const caughtErrors: string[] = [];
     const seenAtModelCall: string[] = [];
-    const storage = memory();
+    const inner = memory();
+    let inOn = false;
+    let casDuringOrAfterOn = 0;
+    const storage: typeof inner = {
+      ...inner,
+      cas: async (key, expectedVersion, value) => {
+        if (inOn && key.startsWith("session:")) casDuringOrAfterOn += 1;
+        return inner.cas(key, expectedVersion, value);
+      },
+    };
     const session = createCoreSession({
       agent: {
         harness: defineHarness({
           on: {
-            "call.settled": async () => {
-              await counter.update((value) => ({ ...value, calls: value.calls + 1 }));
+            "call.settled": () => {
+              inOn = true;
+              const snapshot = counter.get();
+              seenInOn.push(`call:${snapshot.calls}/${snapshot.turns}`);
+              snapshot.calls = 999;
+              try {
+                counter.update((value) => ({ ...value, calls: value.calls + 1 }));
+              } catch (error) {
+                caughtErrors.push(error instanceof Error ? error.message : String(error));
+                throw error;
+              }
             },
-            "turn.settled": async () => {
-              await counter.update((value) => {
-                value.turns += 1;
-                return value;
-              });
+            "turn.settled": () => {
+              inOn = true;
+              seenInOn.push(`turn:${counter.get().calls}/${counter.get().turns}`);
+              counter.update((value) => ({ ...value, turns: value.turns + 1 }));
             },
           },
           request: async (_ctx, below) => {
-            const current = await counter.get();
+            inOn = false;
+            const current = counter.get();
             seenAtModelCall.push(`${current.calls}/${current.turns}`);
             return await below();
           },
@@ -1495,7 +1516,10 @@ describe("createCoreSession observers and durable steps", () => {
         tools: {
           ping: defineTool({
             description: "Ping.",
-            execute: async () => ({ pong: true }),
+            execute: async () => {
+              counter.update((value) => ({ ...value, calls: value.calls + 1 }));
+              return { pong: true };
+            },
             inputSchema: z.object({}),
           }),
         },
@@ -1503,9 +1527,19 @@ describe("createCoreSession observers and durable steps", () => {
       storage,
     });
 
-    expect((await session.send("First")).settledTurn?.output).toBe("First done.");
-    expect((await session.send("Second")).settledTurn?.output).toBe("Second done.");
-    expect(seenAtModelCall).toEqual(["0/0", "1/0", "1/1"]);
+    const first = await session.send("First");
+    expect(first.settledTurn?.output).toBe("First done.");
+    expect(casDuringOrAfterOn).toBe(0);
+    inOn = false;
+    const second = await session.send("Second");
+    expect(second.settledTurn?.output).toBe("Second done.");
+
+    expect(seenAtModelCall).toEqual(["0/0", "1/0", "1/0"]);
+    expect(seenInOn).toEqual(["call:1/0", "turn:1/0", "turn:1/0"]);
+    expect(caughtErrors).toEqual([
+      "defineState() update() is unavailable inside defineHarness({ on }) event handlers. Event handlers are read-only observers; update state inside tools or harness hooks instead.",
+    ]);
+    expect(casDuringOrAfterOn).toBe(0);
   });
 
   it("applies toModelOutput redaction for defineBuiltinDurableTool across sleep/wake while preserving full output for observers", async () => {

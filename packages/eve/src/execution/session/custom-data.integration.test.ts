@@ -10,7 +10,6 @@ import { createChannelAddress } from "#channel/channel-address.js";
 import { createSession } from "#channel/session.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { conversationOf } from "#client/conversation.js";
-import { contextStorage } from "#context/container.js";
 import { HandleEventKey, SessionKey } from "#context/keys.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
@@ -583,8 +582,8 @@ describe("custom data events integration", () => {
       },
     });
 
-    await testRuntime.runAsSession({ sessionId: "session_flush" }, async () => {
-      contextStorage.getStore()?.setVirtualContext(HandleEventKey, async () => {
+    await testRuntime.runAsSession({ sessionId: "session_flush" }, async (ctx) => {
+      ctx.setVirtualContext(HandleEventKey, async () => {
         await deferred.promise;
         order.push("flushed");
       });
@@ -593,6 +592,7 @@ describe("custom data events integration", () => {
         {},
         {
           abortSignal: new AbortController().signal,
+          ctx,
           messages: [],
           toolCallId: "call_1",
         },
@@ -612,8 +612,8 @@ describe("custom data events integration", () => {
       expect(order).toEqual(["execute-returning", "flushed"]);
     });
 
-    await testRuntime.runAsSession({ sessionId: "session_write_fail" }, async () => {
-      contextStorage.getStore()?.setVirtualContext(HandleEventKey, async () => {
+    await testRuntime.runAsSession({ sessionId: "session_write_fail" }, async (ctx) => {
+      ctx.setVirtualContext(HandleEventKey, async () => {
         throw new Error("stream write failed");
       });
       await expect(
@@ -621,6 +621,7 @@ describe("custom data events integration", () => {
           {},
           {
             abortSignal: new AbortController().signal,
+            ctx,
             messages: [],
             toolCallId: "call_2",
           },
@@ -636,8 +637,8 @@ describe("custom data events integration", () => {
         throw new Error("tool boom");
       },
     });
-    await testRuntime.runAsSession({ sessionId: "session_tool_throws" }, async () => {
-      contextStorage.getStore()?.setVirtualContext(HandleEventKey, async () => {
+    await testRuntime.runAsSession({ sessionId: "session_tool_throws" }, async (ctx) => {
+      ctx.setVirtualContext(HandleEventKey, async () => {
         settledWrite();
         throw new Error("secondary write failure");
       });
@@ -646,6 +647,7 @@ describe("custom data events integration", () => {
           {},
           {
             abortSignal: new AbortController().signal,
+            ctx,
             messages: [],
             toolCallId: "call_3",
           },
@@ -667,14 +669,15 @@ describe("custom data events integration", () => {
         yield "chunk-2";
       },
     });
-    await testRuntime.runAsSession({ sessionId: "session_streaming" }, async () => {
-      contextStorage.getStore()?.setVirtualContext(HandleEventKey, async (publication) => {
+    await testRuntime.runAsSession({ sessionId: "session_streaming" }, async (ctx) => {
+      ctx.setVirtualContext(HandleEventKey, async (publication) => {
         emitted.push(publication);
       });
       const iterable = streamingExecute(
         {},
         {
           abortSignal: new AbortController().signal,
+          ctx,
           messages: [],
           toolCallId: "call_stream",
         },
@@ -692,8 +695,8 @@ describe("custom data events integration", () => {
         return "ok";
       },
     });
-    await testRuntime.runAsSession({ sessionId: "session_no_turn" }, async () => {
-      contextStorage.getStore()?.set(SessionKey, {
+    await testRuntime.runAsSession({ sessionId: "session_no_turn" }, async (ctx) => {
+      ctx.set(SessionKey, {
         auth: { current: null, initiator: null },
         sessionId: "session_no_turn",
         turn: undefined as never,
@@ -703,6 +706,7 @@ describe("custom data events integration", () => {
           {},
           {
             abortSignal: new AbortController().signal,
+            ctx,
             messages: [],
             toolCallId: "call_no_turn",
           },

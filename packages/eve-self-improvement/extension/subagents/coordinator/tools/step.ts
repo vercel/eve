@@ -12,6 +12,7 @@ import {
   fail,
   finish,
 } from "../../../lib/controller.js";
+import { nextAction } from "../../../lib/cycle/decide.js";
 
 export default defineTool({
   description:
@@ -58,10 +59,12 @@ export default defineTool({
         return finish(lease);
       case "abort":
         return finish(lease, await fail(lease));
-      case "next":
-        if (e.status === "analyzing") return { action: "analyze", payload: analysisPayload(e) };
-        if (e.status === "coding") return { action: "code", payload: JSON.stringify(e) };
+      case "next": {
+        const action = nextAction(e);
+        if (action === "analyze") return { action, payload: analysisPayload(e) };
+        if (action === "code") return { action, payload: JSON.stringify(e) };
         return advance(lease);
+      }
     }
   },
 });

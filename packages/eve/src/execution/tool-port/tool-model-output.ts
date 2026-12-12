@@ -2,13 +2,14 @@ import type { JSONValue } from "ai";
 
 import { z } from "#compiled/zod/index.js";
 import { createLogger } from "#context/logging.js";
-import { loadContext } from "#context/container.js";
-import { ContextKey } from "#context/key.js";
+import { ContextKey, type ContextAccessor } from "#context/key.js";
 import { SandboxKey } from "#context/keys.js";
 import type { ToolModelOutputPart } from "#tools/definition.js";
 import {
+  CALL_SANDBOX,
   defaultToolModelOutput,
   WARN_ONCE,
+  type CallSandboxContext,
   type ToolModelOutputContext,
   type WarnOnceContext,
 } from "#tools/model-output.js";
@@ -37,22 +38,23 @@ export interface ToolModelOutputContextOptions {
 }
 
 export function toolModelOutputContext(
+  ctx: Pick<ContextAccessor, "get" | "set">,
   toolName: string,
   callId: string,
   options: ToolModelOutputContextOptions = {},
-): ToolModelOutputContext & WarnOnceContext {
+): ToolModelOutputContext & WarnOnceContext & CallSandboxContext {
   const sandboxOutlivesCall = options.sandboxOutlivesCall ?? true;
+  const getActiveSandbox = async () => (await ctx.get(SandboxKey)?.get()) ?? undefined;
   return {
     callId,
     defaultModelOutput: defaultToolModelOutput,
-    getSandbox: async () =>
-      sandboxOutlivesCall ? ((await loadContext().get(SandboxKey)?.get()) ?? undefined) : undefined,
+    getSandbox: async () => (sandboxOutlivesCall ? await getActiveSandbox() : undefined),
     toolName,
+    [CALL_SANDBOX]: getActiveSandbox,
     [WARN_ONCE]: (id, message, fields) => {
-      const context = loadContext();
-      const seen = context.get(WarnedKey) ?? [];
+      const seen = ctx.get(WarnedKey) ?? [];
       if (seen.includes(id)) return;
-      context.set(WarnedKey, [...seen, id]);
+      ctx.set(WarnedKey, [...seen, id]);
       log.warn(message, { toolName, ...fields });
     },
   };

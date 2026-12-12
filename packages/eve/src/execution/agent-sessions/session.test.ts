@@ -527,3 +527,20 @@ it("ignores a duplicate reply from an earlier turn delivered to the reused local
   expect(usage.total()).toMatchObject({ inputTokens: 2, outputTokens: 2 });
   await sessions.close();
 });
+
+it("scopes each opened handle key to the agent name so speculative branches opening different agents do not collide", async () => {
+  const { openAgentSessionStep } = await import("#hosts/workflow/agent-sessions/steps.js");
+  vi.mocked(openAgentSessionStep).mockClear();
+
+  const first = serveRun();
+  const second = serveRun();
+  await first.sessions.open("reviewer").send("review");
+  await second.sessions.open("auditor").send("audit");
+  await Promise.all([first.sessions.close(), second.sessions.close()]);
+
+  const [reviewerOpen, auditorOpen] = vi
+    .mocked(openAgentSessionStep)
+    .mock.calls.map(([input]) => input.key);
+  expect(reviewerOpen).toBe("run:0:reviewer");
+  expect(auditorOpen).toBe("run:0:auditor");
+});

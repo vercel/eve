@@ -1,12 +1,34 @@
-import { ContextContainer, contextStorage } from "#context/container.js";
+import {
+  ContextContainer,
+  contextStorage,
+  runWithIsolatedAsyncContext,
+} from "#context/container.js";
+import { ContextKey } from "#context/key.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import { CapabilitiesKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import {
+  AuthKey,
+  CapabilitiesKey,
+  InitiatorAuthKey,
+  LiveCacheScopeKey,
+  PendingDataPublicationsKey,
+  SessionIdKey,
+  SessionKey,
+  SteeredByKey,
+  UploadPolicyKey,
+} from "#context/keys.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
+
+export const AnswerRespondersKey = new ContextKey<
+  Readonly<Record<string, SessionAuthContext | null>>
+>("eve.answerResponders");
+import { runInReadOnlyState } from "#context/read-only-state.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
 import { harnessContext } from "#definitions/harness/context.js";
 import { EMPTY_TOOLS } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
-import { withCoreHost, type HostPorts } from "#context/core-host.js";
+import { withCoreHost, type HostPorts, type StepLifecycleScope } from "#context/core-host.js";
 import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { runSlice } from "#execution/core/model-call-batching.js";
 import { waitOf } from "#execution/core/step-session.js";
@@ -26,6 +48,7 @@ import {
   recordAppliedSession,
   saveSessionProjection,
 } from "#harness/session-machine/current.js";
+import { commitDataFact } from "#harness/session-machine/data.js";
 import { admitDeliveries, endSession } from "#harness/session-machine/deliveries.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
@@ -34,14 +57,26 @@ import {
   fail,
   interruptStartedCalls,
 } from "#harness/session-machine/transitions.js";
-import { turnPosition } from "#harness/session-machine/view.js";
-import { isTurnCancellation } from "#harness/turn-cancellation.js";
+import { isBetweenTurns, turnPosition } from "#harness/session-machine/view.js";
+import { announceWaiting } from "#harness/session-machine/waiting.js";
+import {
+  isTurnCancellation,
+  throwIfTurnAborted,
+  TurnCancelledError,
+} from "#harness/turn-cancellation.js";
+import {
+  principalOf,
+  resolvePostDeliverPrincipal,
+  resolvePreDeliverPrincipal,
+} from "#kernel/principal.js";
 import {
   MAX_TURN_INTERRUPTIONS,
   turnInterruptions,
   withTurnInterruptions,
 } from "#kernel/session-state.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
+import { copyView } from "#protocol/session-projection/fold.js";
+import { openRequests } from "#protocol/session-projection/reader.js";
 import type {
   HarnessSession,
   HarnessStepInput,
@@ -67,7 +102,7 @@ export type CoreControl = "clear" | "compact" | { readonly kind: "end"; readonly
 export interface CoreSnapshot {
   readonly session: HarnessSession;
   readonly serializedContext: Record<string, unknown>;
-  readonly react: (facts: readonly SessionEvent[]) => Promise<Record<string, unknown> | undefined>;
+  readonly react: (facts: readonly SessionEvent[]) => Promise<void>;
 }
 
 export interface CoreStepInput {
@@ -90,14 +125,17 @@ export interface CoreStepInput {
   readonly checkpoint?: (snapshot: CoreSnapshot) => Promise<void>;
   readonly control?: CoreControl;
   readonly stop?: CoreStop;
+  readonly uploadPolicy?: UploadPolicy;
   readonly now?: () => number;
   readonly maxSteps?: number;
+  readonly priority?: "foreground" | "background";
 }
 
 export interface CoreStepResult extends CoreSnapshot {
   readonly outcome: StepOutcome;
   readonly stepsRun: number;
   readonly cancelled?: true;
+  readonly idleWakeAt?: number;
 }
 
 const DEFAULT_MAX_CORE_STEPS = 50;
@@ -129,39 +167,88 @@ async function settleInterruptedCalls(
 
 export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult> {
   const hostPorts = input.hostPorts ?? EMPTY_HOST_PORTS;
+  const stepLifecycle = hostPorts.stepLifecycle;
+  let inExecute = false;
   const execute = async (): Promise<CoreStepResult> => {
     const ctx = await hydrateCoreContext(input.serializedContext);
     ctx.set(SessionIdKey, input.session.sessionId);
     ctx.set(SessionAgentKey, input.agent);
+    if (input.agent.id !== undefined) {
+      ctx.setVirtualContext(LiveCacheScopeKey, input.agent.id);
+    }
     if (input.capabilities !== undefined) {
       ctx.set(CapabilitiesKey, input.capabilities);
     }
-    ctx.setVirtualContext(SessionKey, {
-      auth: { current: null, initiator: null },
-      sessionId: input.session.sessionId,
-    } as never);
+
+    const hookCancellation = new AbortController();
+    const effectiveAbortSignal =
+      input.abortSignal === undefined
+        ? hookCancellation.signal
+        : AbortSignal.any([input.abortSignal, hookCancellation.signal]);
+
+    let currentHistory: readonly import("ai").ModelMessage[] = input.session.history;
+    let lifecycleScope: StepLifecycleScope | undefined;
+
+    const flushPendingData = async (messages?: readonly import("ai").ModelMessage[]) => {
+      const pendingData = ctx.get(PendingDataPublicationsKey);
+      if (pendingData === undefined || pendingData.length === 0) return;
+      const queued = pendingData.splice(0);
+      if (currentProjection(ctx).view.session.status === "ended") return;
+      for (const { data, scope } of queued) {
+        const dataEvent = foldPublication(ctx, commitDataFact(data, scope));
+        await input.onEvent?.(dataEvent, messages);
+      }
+    };
 
     const publish = async (
       publication: SessionPublication,
       messages?: readonly import("ai").ModelMessage[],
     ) => {
+      if (messages !== undefined) currentHistory = messages;
+      await flushPendingData(messages);
       const materialized = foldPublication(ctx, publication);
       await input.onEvent?.(materialized, messages);
+      if (stepLifecycle?.onPublish !== undefined) {
+        const events = Array.isArray(materialized) ? materialized : [materialized];
+        const ends = events.some(
+          (event) => event.type === "turn.settled" || event.type === "session.ended",
+        );
+        const canCancel = !ends && input.control === undefined;
+        await stepLifecycle.onPublish({
+          abortSignal: effectiveAbortSignal,
+          cancelTurn: canCancel
+            ? ({ reason }) => hookCancellation.abort(new TurnCancelledError(reason))
+            : undefined,
+          ctx,
+          history: currentHistory,
+          publication: materialized,
+          view: currentProjection(ctx).view,
+        });
+        await flushPendingData(messages);
+        if (canCancel) throwIfTurnAborted(hookCancellation.signal);
+      }
     };
     const snapshot = (session: HarnessSession): CoreSnapshot => ({
-      react: (facts) => reactTo(ctx, input.agent, facts, session.history),
+      react: (facts) =>
+        reactTo(ctx, input.agent, facts, session.history, !inExecute, input.priority),
       serializedContext: serializeCoreContext(ctx),
       session: dropClosedRecords(saveSessionProjection(session, ctx), currentProjection(ctx)),
     });
+    const runCheckpoint =
+      input.checkpoint === undefined
+        ? undefined
+        : async (session: HarnessSession) => {
+            await lifecycleScope?.checkpoint?.(session);
+            await input.checkpoint!(snapshot(session));
+          };
 
     const kernelConfig: KernelConfig = {
-      abortSignal: input.abortSignal,
+      abortSignal: effectiveAbortSignal,
       capabilities: input.capabilities,
-      checkpoint:
-        input.checkpoint === undefined
-          ? undefined
-          : (session) => input.checkpoint!(snapshot(session)),
+      checkpoint: runCheckpoint,
       continuations: input.continuations,
+      ctx,
+      eagerToolExecution: input.agent.settings.eagerToolExecution === true,
       externalUsage: input.externalUsage,
       handleEvent: publish,
       hostPorts,
@@ -171,51 +258,195 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       steeringSignal: input.steeringSignal,
       tools: input.tools,
     };
-    const step = createKernel(kernelConfig);
 
     let session = input.session;
+    let effectiveInput = input.input;
     let slice!: Awaited<ReturnType<typeof runSlice>>;
     let cancelled = false as boolean;
+    let computedIdleWakeAt: number | undefined;
 
     await contextStorage.run(ctx, async () => {
       enterSessionProjection(ctx, session.state);
-      const cancelContinuations = async (from: HarnessSession): Promise<HarnessSession> => {
-        if (!input.continuations?.length) return from;
-        const pending = sessionView(currentProjection(ctx), from.state).turn.continuations ?? [];
-        if (pending.length === 0) return from;
-        return (
-          await createKernel({
-            ...kernelConfig,
-            control: async (runtime, store) => {
-              for (const { callId, kind } of pending) {
-                await input
-                  .continuations!.find((d) => d.kind === kind)
-                  ?.cancel(runtime, store, callId);
-              }
-              return { outcome: { kind: "idle" }, session: store.session() };
-            },
-          })(from)
-        ).session;
-      };
-      const recovery =
-        input.stop === undefined && (input.control === undefined || input.control === "compact")
-          ? await settleInterruptedCalls(ctx, session, publish, input.continuations)
-          : { exhausted: false, session };
-      session = recovery.session;
-      if (input.control !== undefined) {
-        if (currentProjection(ctx).view.session.status === "ended") {
-          slice = {
-            outcome: { kind: "ended", output: undefined },
-            session: saveSessionProjection(session, ctx),
-            stepsRun: 0,
-          };
-          return;
+      const beforeView = copyView(currentProjection(ctx).view);
+      const proj = currentProjection(ctx);
+      const prevAuth = ctx.get(AuthKey);
+      const prevSteered = ctx.get(SteeredByKey);
+      const hadInit = ctx.has(InitiatorAuthKey);
+      const between = isBetweenTurns(proj);
+      const openIds = new Set(openRequests(proj.view).map((r) => r.interactionId));
+      const rawAnswers = effectiveInput?.answers;
+      let hasMatchingAnswers = false;
+      let hasConvertedStaleAnswers = false;
+      let ignoredDroppedAnswerDelivery = false;
+      if (rawAnswers !== undefined && rawAnswers.length > 0 && effectiveInput !== undefined) {
+        const explicitResponder = effectiveInput.auth;
+        const matched = rawAnswers.filter((a) => openIds.has(a.interactionId));
+        const stale = rawAnswers.filter((a) => !openIds.has(a.interactionId));
+        hasMatchingAnswers = matched.length > 0;
+        if (stale.length > 0) {
+          const keptStale = stale.filter((a) => {
+            if (proj.view.interactions[a.interactionId] === undefined) return false;
+            const responder = a.responder !== undefined ? a.responder : (explicitResponder ?? null);
+            if (between) {
+              return (
+                (explicitResponder !== undefined &&
+                  principalOf(responder) === principalOf(explicitResponder)) ||
+                (explicitResponder === undefined && (prevAuth === undefined || prevAuth === null))
+              );
+            }
+            return responder !== null && principalOf(responder) === principalOf(prevAuth);
+          });
+          hasConvertedStaleAnswers = !hasMatchingAnswers && keptStale.length > 0;
+          const nextAnswers = [...matched, ...keptStale];
+          if (nextAnswers.length > 0) {
+            effectiveInput = { ...effectiveInput, answers: nextAnswers };
+          } else {
+            const { answers: _dropped, ...rest } = effectiveInput;
+            effectiveInput = rest;
+            ignoredDroppedAnswerDelivery =
+              rest.message === undefined &&
+              (rest.context === undefined || rest.context.length === 0) &&
+              (rest.runtimeActionResults === undefined || rest.runtimeActionResults.length === 0) &&
+              (rest.history === undefined || rest.history.length === 0);
+          }
         }
-        if (typeof input.control === "object") {
-          const current = await cancelContinuations(session);
+      }
+      const hasAnswers = hasMatchingAnswers;
+      const hasMsg =
+        hasConvertedStaleAnswers ||
+        effectiveInput?.message !== undefined ||
+        (effectiveInput?.context !== undefined && effectiveInput.context.length > 0);
+      const base = {
+        deliveryAuth: effectiveInput?.auth,
+        deliverySteeredBy: undefined,
+        hasDelivery:
+          effectiveInput !== undefined &&
+          (hasMsg || hasAnswers || (effectiveInput.deliveries?.length ?? 0) > 0),
+        principalPolicy: effectiveInput?.principalPolicy ?? ("match" as const),
+        previousAuth: prevAuth,
+        previousSteeredBy: prevSteered,
+        sessionStarted: turnPosition(proj).sessionStarted,
+        startedBetweenTurns: between,
+      };
+      const pre = resolvePreDeliverPrincipal({
+        ...base,
+        hasMessagePayload: hasMsg,
+        hasOpenApproval:
+          !between && openRequests(proj.view).some((r) => r.request.kind === "approval"),
+      });
+      if (effectiveInput?.initiator !== undefined && !hadInit) {
+        ctx.set(InitiatorAuthKey, effectiveInput.initiator);
+      } else if (pre.setInitiator !== undefined && !hadInit) {
+        ctx.set(InitiatorAuthKey, pre.setInitiator);
+      }
+      const preAuth = pre.turnAuth === undefined ? prevAuth : pre.turnAuth;
+      const post = resolvePostDeliverPrincipal({
+        ...base,
+        currentAuth: preAuth,
+        deferCallerSteeredClear: pre.deferCallerSteeredClear,
+        hadInitiator: hadInit,
+        hasAnswers,
+        ignoredActiveDelivery: false,
+        resolvedHasMessage: hasMsg,
+      });
+      if (post.clearInitiator) ctx.delete(InitiatorAuthKey);
+      const auth = post.turnAuth === undefined ? (preAuth ?? null) : post.turnAuth;
+      ctx.set(AuthKey, auth);
+      const steered = post.steeredBy ?? pre.steeredBy ?? effectiveInput?.steeredBy;
+      if (steered !== undefined) {
+        if (steered.length === 0) ctx.delete(SteeredByKey);
+        else ctx.set(SteeredByKey, steered);
+      }
+      const currentSteeredBy = ctx.get(SteeredByKey);
+      ctx.setVirtualContext(SessionKey, {
+        auth: {
+          current: auth,
+          initiator: ctx.has(InitiatorAuthKey) ? (ctx.get(InitiatorAuthKey) ?? null) : auth,
+          ...(currentSteeredBy !== undefined &&
+            currentSteeredBy.length > 0 && { steeredBy: currentSteeredBy }),
+        },
+        sessionId: input.session.sessionId,
+      } as never);
+      const effectiveUploadPolicy = input.uploadPolicy ?? effectiveInput?.uploadPolicy;
+      if (effectiveUploadPolicy !== undefined) {
+        ctx.setVirtualContext(UploadPolicyKey, effectiveUploadPolicy);
+      }
+      if (hasAnswers && effectiveInput?.answers !== undefined) {
+        const explicitResponder = effectiveInput.auth;
+        if (explicitResponder !== undefined) {
+          effectiveInput = {
+            ...effectiveInput,
+            answers: effectiveInput.answers.map((a) =>
+              a.responder === undefined ? { ...a, responder: explicitResponder } : a,
+            ),
+          };
+        }
+        const prevMap = ctx.get(AnswerRespondersKey) ?? {};
+        const entries = Object.entries(prevMap);
+        for (const a of effectiveInput.answers!) {
+          entries.push([
+            a.responseId,
+            a.responder !== undefined ? a.responder : (explicitResponder ?? null),
+          ]);
+        }
+        ctx.set(AnswerRespondersKey, Object.fromEntries(entries.slice(-32)));
+      }
+
+      const wasEnded = beforeView.session.status === "ended";
+      if (stepLifecycle?.openStep !== undefined) {
+        lifecycleScope = await stepLifecycle.openStep({
+          abortSignal: effectiveAbortSignal,
+          agent: input.agent,
+          ctx,
+          input: effectiveInput,
+          now: input.now,
+          session,
+        });
+        session = lifecycleScope.session;
+        if ("stepInput" in lifecycleScope) {
+          effectiveInput = lifecycleScope.stepInput;
+        }
+        currentHistory = session.history;
+      }
+
+      const activeKernelConfig: KernelConfig =
+        lifecycleScope?.signInCompletions === undefined
+          ? kernelConfig
+          : { ...kernelConfig, signInCompletions: lifecycleScope.signInCompletions };
+      const activeStep = createKernel(activeKernelConfig);
+
+      const runBody = async (): Promise<void> => {
+        const cancelContinuations = async (from: HarnessSession): Promise<HarnessSession> => {
+          if (!input.continuations?.length) return from;
+          const pending = sessionView(currentProjection(ctx), from.state).turn.continuations ?? [];
+          if (pending.length === 0) return from;
+          return (
+            await createKernel({
+              ...activeKernelConfig,
+              control: async (runtime, store) => {
+                for (const { callId, kind } of pending) {
+                  await input
+                    .continuations!.find((d) => d.kind === kind)
+                    ?.cancel(runtime, store, callId);
+                }
+                return { outcome: { kind: "idle" }, session: store.session() };
+              },
+            })(from)
+          ).session;
+        };
+        const recovery =
+          input.stop === undefined && (input.control === undefined || input.control === "compact")
+            ? await settleInterruptedCalls(ctx, session, publish, input.continuations)
+            : { exhausted: false, session };
+        session = recovery.session;
+        const endNow = async (
+          from: HarnessSession,
+          cause: { readonly hook: string } | { readonly policy: string } | undefined,
+          stepsRun: number,
+        ) => {
+          const current = await cancelContinuations(from);
           const projection = currentProjection(ctx);
           const view = sessionView(projection, current.state);
-          const { reason } = input.control;
           const ended =
             projection.view.session.status === "ended"
               ? current
@@ -224,8 +455,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                   unchangedBy(
                     endSession(
                       projection,
-                      reason !== undefined && reason.length > 0
-                        ? { cause: { policy: reason }, outcome: "completed" }
+                      cause !== undefined
+                        ? { cause, outcome: "completed" }
                         : { control: controlDeliveryFor(view), outcome: "completed" },
                     ),
                     { batches: [], remembered: view.turn.remembered },
@@ -235,128 +466,209 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           slice = {
             outcome: { kind: "ended", output: undefined },
             session: saveSessionProjection(ended, ctx),
+            stepsRun,
+          };
+        };
+        if (input.control !== undefined) {
+          if (currentProjection(ctx).view.session.status === "ended") {
+            slice = {
+              outcome: { kind: "ended", output: undefined },
+              session: saveSessionProjection(session, ctx),
+              stepsRun: 0,
+            };
+            return;
+          }
+          if (typeof input.control === "object") {
+            const { reason } = input.control;
+            await endNow(
+              session,
+              reason !== undefined && reason.length > 0 ? { policy: reason } : undefined,
+              0,
+            );
+            return;
+          }
+          let current = input.control === "clear" ? await cancelContinuations(session) : session;
+          if (!turnPosition(currentProjection(ctx)).sessionStarted) {
+            current = await applyTransition(
+              current,
+              unchangedBy(
+                admitDeliveries([], { start: {} }),
+                sessionView(currentProjection(ctx), current.state).turn,
+              ),
+              publish,
+            );
+          }
+          const controlled = await createKernel({
+            ...activeKernelConfig,
+            control:
+              input.control === "clear"
+                ? clearSession
+                : async (runtime, store) => {
+                    const compacted = await compactHistory(runtime, store);
+                    if (compacted.outcome.kind !== "idle") return compacted;
+                    const wait = waitOf(runtime, store);
+                    return wait.kind === "runnable"
+                      ? { outcome: { kind: "continue" }, session: compacted.session }
+                      : wait.kind === "waiting"
+                        ? {
+                            outcome: { kind: "waiting", wakeAt: wait.wakeAt },
+                            session: compacted.session,
+                          }
+                        : compacted;
+                  },
+          })(current);
+          slice = {
+            outcome: controlled.outcome,
+            session: saveSessionProjection(controlled.session, ctx),
             stepsRun: 0,
           };
           return;
         }
-        let current = input.control === "clear" ? await cancelContinuations(session) : session;
-        if (!turnPosition(currentProjection(ctx)).sessionStarted) {
-          current = await applyTransition(
+        const stopWith = async (stop: CoreStop, from: HarnessSession) => {
+          const current = stop === "cancel" ? await cancelContinuations(from) : from;
+          const view = sessionView(currentProjection(ctx), current.state);
+          const stopped = await applyTransition(
             current,
-            unchangedBy(
-              admitDeliveries([], { start: {} }),
-              sessionView(currentProjection(ctx), current.state).turn,
-            ),
+            stop === "cancel" ? cancel(view) : fail(view, stop),
             publish,
           );
-        }
-        const controlled = await createKernel({
-          ...kernelConfig,
-          control:
-            input.control === "clear"
-              ? clearSession
-              : async (runtime, store) => {
-                  const compacted = await compactHistory(runtime, store);
-                  if (compacted.outcome.kind !== "idle") return compacted;
-                  const wait = waitOf(runtime, store);
-                  return wait.kind === "runnable"
-                    ? { outcome: { kind: "continue" }, session: compacted.session }
-                    : wait.kind === "waiting"
-                      ? {
-                          outcome: { kind: "waiting", wakeAt: wait.wakeAt },
-                          session: compacted.session,
-                        }
-                      : compacted;
-                },
-        })(current);
-        slice = {
-          outcome: controlled.outcome,
-          session: saveSessionProjection(controlled.session, ctx),
-          stepsRun: 0,
+          const { outputSchema: _clearedSchema, ...settled } = saveSessionProjection(stopped, ctx);
+          slice = {
+            outcome: {
+              kind: "settled",
+              ...(stop !== "cancel" && { turn: { isError: true, output: stop.message } }),
+            },
+            session: settled,
+            stepsRun: 0,
+          };
         };
-        return;
-      }
-      if (input.input?.deliveries !== undefined && input.input.deliveries.length > 0) {
-        const projection = currentProjection(ctx);
-        const fresh = input.input.deliveries.filter(
-          (d) => projection.view.deliveries[d.deliveryId] === undefined,
-        );
-        if (fresh.length > 0) {
-          session = await applyTransition(
-            session,
-            unchangedBy(
-              admitDeliveries(
-                fresh.map((d) => ({ deliveryId: d.deliveryId })),
-                turnPosition(projection).sessionStarted ? {} : { start: {} },
-              ),
-              sessionView(projection, session.state).turn,
-            ),
-            publish,
+        if (effectiveInput?.deliveries !== undefined && effectiveInput.deliveries.length > 0) {
+          const projection = currentProjection(ctx);
+          const fresh = effectiveInput.deliveries.filter(
+            (d) => projection.view.deliveries[d.deliveryId] === undefined,
+          );
+          if (fresh.length > 0) {
+            try {
+              session = await applyTransition(
+                session,
+                unchangedBy(
+                  admitDeliveries(
+                    fresh.map((d) => ({
+                      deliveryId: d.deliveryId,
+                      ...(ignoredDroppedAnswerDelivery && {
+                        ignored: { reason: "unknown-or-unauthorized-response" },
+                      }),
+                    })),
+                    turnPosition(projection).sessionStarted ? {} : { start: {} },
+                  ),
+                  sessionView(projection, session.state).turn,
+                ),
+                publish,
+              );
+            } catch (error) {
+              if (!isTurnCancellation(error)) throw error;
+              cancelled = true;
+              await stopWith("cancel", session);
+              return;
+            }
+          }
+          if (ignoredDroppedAnswerDelivery) {
+            effectiveInput = undefined;
+          }
+        }
+        if (input.stop === "cancel") cancelled = true;
+        if (input.stop !== undefined) return await stopWith(input.stop, session);
+        if (recovery.exhausted) return await stopWith(TURN_INTERRUPTED, session);
+        recordAppliedSession(ctx, session);
+        const sliceOf = () =>
+          runSlice({
+            initialInput: effectiveInput,
+            initialSession:
+              effectiveInput?.outputSchema !== undefined
+                ? { ...session, outputSchema: effectiveInput.outputSchema }
+                : session,
+            maxSteps: input.maxSteps ?? DEFAULT_MAX_CORE_STEPS,
+            runStep: ({ session: current, stepInput }) => activeStep(current, stepInput),
+            steeringSignal: input.steeringSignal,
+          });
+        try {
+          slice = await (runCheckpoint === undefined
+            ? sliceOf()
+            : withToolStartCheckpoint(
+                () => runCheckpoint(appliedSession<HarnessSession>(ctx) ?? session),
+                sliceOf,
+              ));
+        } catch (error) {
+          if (!isTurnCancellation(error) && effectiveAbortSignal.aborted !== true) throw error;
+          cancelled = true;
+          const applied = appliedSession<HarnessSession>(ctx) ?? session;
+          const message = normalizeMessage(effectiveInput?.message);
+          await stopWith(
+            "cancel",
+            message === undefined || applied.history.length > session.history.length
+              ? applied
+              : changeHistory(applied, {
+                  append: [createUserMessage("user", userContentOf(message))],
+                }),
           );
         }
-      }
-      const stopWith = async (stop: CoreStop, from: HarnessSession) => {
-        const current = stop === "cancel" ? await cancelContinuations(from) : from;
-        const view = sessionView(currentProjection(ctx), current.state);
-        const stopped = await applyTransition(
-          current,
-          stop === "cancel" ? cancel(view) : fail(view, stop),
-          publish,
-        );
-        const settled = saveSessionProjection(stopped, ctx);
-        slice = {
-          outcome: {
-            kind: "settled",
-            ...(stop !== "cancel" && { turn: { isError: true, output: stop.message } }),
-          },
-          session: settled,
-          stepsRun: 0,
-        };
+        const announced = announceWaiting(beforeView, currentProjection(ctx).view);
+        if (announced.length > 0) {
+          await publish(announced);
+          slice = { ...slice, session: saveSessionProjection(slice.session, ctx) };
+        }
+        const endRequest =
+          currentProjection(ctx).view.session.status === "ended"
+            ? undefined
+            : lifecycleScope?.requestedEnd?.();
+        if (endRequest !== undefined) {
+          await endNow(slice.session, { hook: endRequest.hook }, slice.stepsRun);
+        }
       };
-      if (input.stop === "cancel") cancelled = true;
-      if (input.stop !== undefined) return await stopWith(input.stop, session);
-      if (recovery.exhausted) return await stopWith(TURN_INTERRUPTED, session);
-      recordAppliedSession(ctx, session);
-      const sliceOf = () =>
-        runSlice({
-          initialInput: input.input,
-          initialSession: session,
-          maxSteps: input.maxSteps ?? DEFAULT_MAX_CORE_STEPS,
-          runStep: ({ session: current, stepInput }) => step(current, stepInput),
-          steeringSignal: input.steeringSignal,
-        });
-      const { checkpoint } = input;
+      let idleWakeAt: number | undefined;
       try {
-        slice = await (checkpoint === undefined
-          ? sliceOf()
-          : withToolStartCheckpoint(
-              () => checkpoint(snapshot(appliedSession<HarnessSession>(ctx) ?? session)),
-              sliceOf,
-            ));
+        await runBody();
+        if (
+          lifecycleScope !== undefined &&
+          !wasEnded &&
+          currentProjection(ctx).view.session.status === "ended"
+        ) {
+          await lifecycleScope.onEnd?.("completed");
+        }
+        if (lifecycleScope !== undefined) {
+          slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
+          idleWakeAt = lifecycleScope.idleWakeAt?.();
+        }
       } catch (error) {
-        if (!isTurnCancellation(error) && input.abortSignal?.aborted !== true) throw error;
-        cancelled = true;
-        const applied = appliedSession<HarnessSession>(ctx) ?? session;
-        const message = normalizeMessage(input.input?.message);
-        await stopWith(
-          "cancel",
-          message === undefined || applied.history.length > session.history.length
-            ? applied
-            : changeHistory(applied, {
-                append: [createUserMessage("user", userContentOf(message))],
-              }),
-        );
+        await lifecycleScope?.rollback(error);
+        throw error;
+      } finally {
+        await lifecycleScope?.dispose();
+      }
+      if (idleWakeAt !== undefined) {
+        computedIdleWakeAt = idleWakeAt;
       }
     });
 
     return {
       ...snapshot(slice.session),
       ...(cancelled && { cancelled: true }),
+      ...(computedIdleWakeAt !== undefined && { idleWakeAt: computedIdleWakeAt }),
       outcome: slice.outcome,
       stepsRun: slice.stepsRun,
     };
   };
-  return withCoreHost(hostPorts, execute);
+  return runWithIsolatedAsyncContext(
+    async () => {
+      inExecute = true;
+      try {
+        return await withCoreHost(hostPorts, execute);
+      } finally {
+        inExecute = false;
+      }
+    },
+    { priority: input.priority, signal: input.abortSignal },
+  );
 }
 
 async function reactTo(
@@ -364,41 +676,49 @@ async function reactTo(
   agent: SessionAgent,
   facts: readonly SessionEvent[],
   history: HarnessSession["history"],
-): Promise<Record<string, unknown> | undefined> {
-  if (facts.length === 0) return undefined;
+  isolate: boolean,
+  priority?: "foreground" | "background",
+): Promise<void> {
+  if (facts.length === 0) return;
   try {
     const layers = (await agent.harness()).layers.filter((layer) => layer.definition?.on);
-    if (layers.length === 0) return undefined;
-    await contextStorage.run(ctx, async () => {
-      const { harness: _harness, ...eventCtx } = harnessContext(ctx, {
-        history,
-        system: async () => [],
-        tools: async () => EMPTY_TOOLS,
-      });
-      for (const layer of layers.toReversed()) {
-        const handlers = layer.definition!.on as Readonly<
-          Record<string, ((event: SessionEvent, ctx: unknown) => unknown) | undefined>
-        >;
-        for (const fact of facts) {
-          try {
-            await handlers[fact.type]?.(fact, eventCtx);
-          } catch (error) {
-            log.warn("a harness event handler failed", { error, event: fact.type });
+    if (layers.length === 0) return;
+    const run = () =>
+      contextStorage.run(ctx, () =>
+        runInReadOnlyState(async () => {
+          const { harness: _harness, ...eventCtx } = harnessContext(ctx, {
+            history,
+            system: async () => [],
+            tools: async () => EMPTY_TOOLS,
+          });
+          for (const layer of layers.toReversed()) {
+            const handlers = layer.definition!.on as Readonly<
+              Record<string, ((event: SessionEvent, ctx: unknown) => unknown) | undefined>
+            >;
+            for (const fact of facts) {
+              try {
+                await handlers[fact.type]?.(fact, eventCtx);
+              } catch (error) {
+                log.warn("a harness event handler failed", { error, event: fact.type });
+              }
+            }
           }
-        }
-      }
-    });
-    return serializeCoreContext(ctx);
+        }),
+      );
+    await (isolate ? runWithIsolatedAsyncContext(run, { priority }) : run());
   } catch (error) {
     log.warn("the harness event handlers could not run", { error });
-    return undefined;
   }
 }
+
+const STATE_LAYOUT_CONTEXT_KEY = "eve.stateLayout";
 
 function serializeCoreContext(ctx: ContextContainer): Record<string, unknown> {
   const serialized = serializeContext(ctx);
   delete serialized[SESSION_AGENT_CONTEXT_KEY_NAME];
   delete serialized[BUNDLE_CONTEXT_KEY_NAME];
+  delete serialized[STATE_LAYOUT_CONTEXT_KEY];
+  delete serialized[UploadPolicyKey.name];
   return serialized;
 }
 
@@ -409,5 +729,12 @@ async function hydrateCoreContext(
   const rest = { ...serializedContext };
   delete rest[SESSION_AGENT_CONTEXT_KEY_NAME];
   delete rest[BUNDLE_CONTEXT_KEY_NAME];
+  delete rest[UploadPolicyKey.name];
+  if (
+    rest[STATE_LAYOUT_CONTEXT_KEY] === undefined &&
+    Object.keys(rest).some((name) => rest[name] !== undefined && name.startsWith("eve:mount."))
+  ) {
+    rest[STATE_LAYOUT_CONTEXT_KEY] = 1;
+  }
   return await deserializeContext(rest);
 }

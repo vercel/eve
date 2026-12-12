@@ -636,20 +636,23 @@ describe("eve ID-addressed session routes", () => {
       return { events: new ReadableStream(), sessionId };
     });
     const create = (auth: Parameters<typeof eveChannel>[0]["auth"], operationId: string) => {
-      const args = attachRouteSessionCreator(createArgs(), createSession as never);
+      const args = attachRouteSessionCreator(
+        {
+          ...createArgs(),
+          resolveSession: async (token: string) => {
+            const id = created.get(token);
+            return id === undefined ? undefined : createFixedSession({ id });
+          },
+        } as RouteHandlerArgs,
+        createSession as never,
+      );
       return route("POST", "/eve/v1/session", { auth })(
         new Request("https://eve.test/eve/v1/session", {
           body: JSON.stringify({ message: "Deploy.", operationId }),
           headers: { "content-type": "application/json" },
           method: "POST",
         }),
-        {
-          ...args,
-          resolveSession: async (token: string) => {
-            const id = created.get(token);
-            return id === undefined ? undefined : createFixedSession({ id });
-          },
-        } as RouteHandlerArgs,
+        args,
       );
     };
     const asAlice = () => alice;

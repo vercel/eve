@@ -78,7 +78,6 @@
  *             must go through the `src/hosts/workflow/runtime/runtime.ts` facade and
  *             `queue-namespace.ts`. The generated agent bootstrap installs the
  *             agent-scoped namespace before queue-producing APIs can run.
- *   rule 34 — `phase` stays a runtime-only dependency. No file under the Eve\n *             logo renderer's GPU/runtime boundary (render/, shaders/, or the\n *             offline render harness) may import the `phase` package. This keeps\n *             the mechanical separation between the lifecycle layer and the GPU\n *             renderer enforceable.
  *   rule 37 — Instrumentation ownership stays provider-neutral and outside the
  *             harness. The lifecycle contract must not import from `ai`, harness
  *             code may import only runtime facade types, and execution may use
@@ -309,6 +308,13 @@
  *             and `build-rolldown.mjs`, and every sibling built-in extension package
  *             appears in `.github/workflows/{bundle-analysis,ci}.yml` without stale
  *             `src/extensions/computer-use/extension` paths.
+ *   rule 94 — Shrink-only ratchet on ambient ALS context access (`loadContext()`,
+ *             `contextStorage.getStore()`, `withContextScopeValue()`,
+ *             `contextScopeValue()`) in production `packages/eve/src/` files.
+ *             Thread explicit `ctx` / `ContextReader` parameters instead of
+ *             reading ambient ALS. Permanent allowlist covers only the ALS
+ *             boundary (`context/container.ts`, `definitions/authoring/state.ts`,
+ *             `context/workflow-step.ts`).
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
@@ -327,7 +333,7 @@ import { load as loadYaml } from "js-yaml";
 import { publishablePackages } from "../apps/package-artifacts/lib/package.mjs";
 import { parseSummary } from "./changeset-format.mjs";
 import { builtInExtensions, syncExtensions } from "../packages/eve/scripts/sync-extensions.mjs";
-import { createSourceFileCache, lineOf } from "./guard-ast.mjs";
+import { createSourceFileCache } from "./guard-ast.mjs";
 import { runSyntaxRules } from "./guard-syntax-rules.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -835,68 +841,6 @@ async function checkRule32ResearchFrontmatter() {
   return violations;
 }
 
-// ---------- Rule 34: no `phase` imports under GPU/shader boundaries ----------
-
-const PHASE_BOUNDARY_DIRS = [
-  "apps/docs/app/[lang]/(home)/components/eve-logo-shader/render",
-  "apps/docs/app/[lang]/(home)/components/eve-logo-shader/shaders",
-  "apps/docs/scripts/eve-render",
-];
-const PHASE_IMPORT_RE =
-  /(from\s+|import\s+)(?:type\s+)?['"]phase(?:\/[^'"]*)?['"]|require\(\s*['"]phase(?:\/[^'")]*)?['"]\s*\)|import\(\s*['"]phase(?:\/[^'")]*)?['"]\s*\)/;
-const JS_TS_RE = /\.(?:[cm]?[jt]sx?)$/;
-
-/**
- * @param {ReturnType<typeof createSourceFileCache>} sourceFileCache
- * @returns {Promise<Violation[]>}
- */
-async function checkRule34PhaseBoundary(sourceFileCache) {
-  /** @type {Violation[]} */
-  const violations = [];
-  for (const relDir of PHASE_BOUNDARY_DIRS) {
-    const absDir = join(REPO_ROOT, relDir);
-    let files;
-    try {
-      files = await collectFilesUnder(absDir);
-    } catch (error) {
-      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
-        continue;
-      }
-      throw error;
-    }
-    for (const { absPath, posix } of files) {
-      const content = await readFile(absPath, "utf8");
-      if (!content.includes("phase")) continue;
-      if (JS_TS_RE.test(posix)) {
-        const ast = sourceFileCache.getOrParse(absPath, content);
-        for (const imp of sourceFileCache.getImports(ast).imports) {
-          if (imp.specifier === "phase" || imp.specifier.startsWith("phase/")) {
-            violations.push({
-              rule: 34,
-              file: posix,
-              line: lineOf(ast, imp.node),
-              message:
-                "imports the `phase` package inside the GPU/shader boundary. Phase must stay in the lifecycle/runtime layer — add lifecycle hooks above render/ and keep render/, shaders/, and scripts/eve-render/ free of `phase` imports.",
-            });
-          }
-        }
-      } else {
-        const match = content.match(PHASE_IMPORT_RE);
-        if (!match) continue;
-        const line = content.slice(0, match.index ?? 0).split(/\r?\n/).length;
-        violations.push({
-          rule: 34,
-          file: posix,
-          line,
-          message:
-            "imports the `phase` package inside the GPU/shader boundary. Phase must stay in the lifecycle/runtime layer — add lifecycle hooks above render/ and keep render/, shaders/, and scripts/eve-render/ free of `phase` imports.",
-        });
-      }
-    }
-  }
-  return violations;
-}
-
 // ---------- Rule 38: one owner for the eve package build ----------
 
 const NESTED_EVE_BUILD_RE = /\bpnpm\s+(?:--filter(?:=|\s+)eve|-F\s+eve)\s+(?:run\s+)?build\b/;
@@ -1375,6 +1319,10 @@ async function main() {
       baseline: baseline.rule91_workflowDeepImportsByFile ?? {},
       workflowDeepImportsByFile: /** @type {Map<string, number>} */ (new Map()),
     },
+    rule94: {
+      baseline: baseline.rule94_ambientContextByFile ?? {},
+      ambientContextByFile: /** @type {Map<string, number>} */ (new Map()),
+    },
     symlinks: /** @type {string[]} */ ([]),
   };
 
@@ -1486,12 +1434,23 @@ async function main() {
     });
   }
 
+  // Rule 94 shrink-only ratchet (ambient ALS context reads/scopes)
+  for (const { file, was, now } of diffCounts(
+    state.rule94.ambientContextByFile,
+    state.rule94.baseline,
+  )) {
+    violations.push({
+      rule: 94,
+      file,
+      message: `has ${now} ambient ALS context call${now === 1 ? "" : "s"} (\`loadContext\`, \`contextStorage.getStore\`, \`withContextScopeValue\`, \`contextScopeValue\`) (baseline: ${was}). Thread an explicit \`ctx\` / \`ContextReader\` parameter instead.`,
+    });
+  }
+
   const workspacePackageNames = await readWorkspacePackageNames(workspacePackageDirs);
   const [
     rule29,
     rule30,
     rule32,
-    rule34,
     rule38,
     rule65,
     rule69,
@@ -1503,7 +1462,6 @@ async function main() {
     checkRule29ChangesetPackageNames(workspacePackageNames),
     checkRule30VendoredCompiledPackageJson(),
     checkRule32ResearchFrontmatter(),
-    checkRule34PhaseBoundary(sourceFileCache),
     checkRule38NoNestedEveBuild(workspacePackageDirs),
     checkRule65(sourceFileCache),
     checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames),
@@ -1517,7 +1475,6 @@ async function main() {
     ...rule29,
     ...rule30,
     ...rule32,
-    ...rule34,
     ...rule38,
     ...rule65,
     ...rule69,
