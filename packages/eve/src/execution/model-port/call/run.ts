@@ -1,4 +1,5 @@
 import {
+  type LanguageModel,
   type LanguageModelCallEndEvent,
   type LanguageModelCallStartEvent,
   type ModelMessage,
@@ -10,19 +11,25 @@ import {
 import { hasNativeAsyncContext } from "#context/container.js";
 import type { ContextAccessor } from "#context/key.js";
 import { AgentSessionRuntimeOverridesKey, AuthKey, HistoryStateKey } from "#context/keys.js";
-import { harnessContext, partsOf, sectionsOf } from "#definitions/harness/context.js";
+import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
   DefinitionFailedError,
   evaluateStepValues,
+  harnessStepDraft,
   hasStage,
-  renderSystem,
+  mergeProviderOptionsShallow,
+  modelSnapshotOf,
+  rebaseCallRequest,
   runCallStage,
-  runStage,
+  runRequestStage,
   sessionHarness,
   stepCatalog,
+  stepCatalogFromTable,
   stepDraft,
   stepMessages,
-  stepSystem,
+  type CallAttemptMeta,
+  type CallAttemptRequest,
+  type CallRequestTransition,
   type HarnessStepDraft,
 } from "#definitions/harness/stack.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
@@ -30,7 +37,13 @@ import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
 import { coreAttachments, coreHost } from "#context/core-host.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
+import type { NextStageSnapshot } from "#execution/core/harness-next.js";
 import { enforceBudget, humanInputContext } from "#execution/hitl/intake.js";
+import {
+  fromAiSdkMessages,
+  toAiSdkMessage,
+  toAiSdkMessages,
+} from "#execution/model-port/message-codec.js";
 import {
   modelIdentity,
   type ModelProfile,
@@ -94,8 +107,7 @@ import {
   findSessionStreamWriteError,
   throwIfSessionStreamDead,
 } from "#harness/session-stream-write-error.js";
-import { stripInlineImages } from "#harness/strip-inline-images.js";
-import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
+import { isTurnCancellation, throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { StepResult } from "#harness/types.js";
 import { createLogger, logError } from "#context/logging.js";
 import { CALL_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
@@ -103,12 +115,13 @@ import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextRunId } from "#protocol/session-projection.js";
 
+import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import { CompactionOverflowError } from "#shared/compaction-strategy.js";
-import type { HarnessCallRequest, HarnessRequest } from "#shared/harness-definition.js";
+import type { EveMessage } from "#shared/eve-message.js";
+import type { HarnessRequest, HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import { readEnv } from "#shared/node-runtime.js";
-import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 import { toModelSchema } from "#tools/schema.js";
 import { cancelPromotedTasks } from "#tools/task-handoff.js";
 import {
@@ -119,29 +132,34 @@ import {
   narrowRequestTools,
 } from "./call.js";
 import type { CredentialedModel } from "./credential.js";
-import { handleModelCredentialError, resolveModel } from "./credentialed-model.js";
+import {
+  credentialedModelOf,
+  handleModelCredentialError,
+  resolveModel,
+} from "./credentialed-model.js";
 import {
   credentialErrorIn,
   EmptyModelResponseError,
   isNoOutputGeneratedError,
   ModelStreamStalledError,
   rejectsCredential,
+  toModelCallError,
 } from "./errors.js";
+import { isModelCallError } from "#shared/model-error.js";
 import { modelCallErrorInfo, reportCompactionFailure, reportModelCallFailure } from "./failure.js";
 import {
   buildGatewayAttributionHeaders,
   gatewayAgentTag,
   withGatewayTraceContext,
 } from "./model.js";
-import { resolveMaxOutputTokens } from "./recovery.js";
 import {
   modelInstructions,
   prepareStepRequest,
+  stripDisabledProviderToolOptions,
   type RequestMessages,
   withTrailingUserNote,
 } from "./request.js";
 import { answerSkippedToolCalls, extractToolResultCallIds, withCallResults } from "./response.js";
-import { ALLOW_RETRY, STOP_RETRY } from "./retry.js";
 import {
   type EndsTurnTools,
   endsTurnTools,
@@ -154,10 +172,9 @@ import { extractGatewayCostUsd, modelUsageRecorder, runUsageOf } from "./usage.j
 const environment = readEnv("NODE_ENV") ?? "unknown";
 const log = createLogger("harness.tool-loop");
 const MODEL_OUTPUT_TIMEOUT_MS = 10 * 60_000;
-export const COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS = 8_192;
 
 export function streamModelAttempt(
-  override: HarnessCallRequest,
+  override: Pick<CallAttemptRequest, "reasoning">,
   options: Parameters<typeof streamText<ToolSet>>[0],
 ): ReturnType<typeof streamText<ToolSet>> {
   return streamText({
@@ -168,64 +185,124 @@ export function streamModelAttempt(
   });
 }
 
-export function modelAttempts<TResult>(
-  execute: (override: HarnessCallRequest) => Promise<TResult>,
+function classifyAttemptError(error: unknown, abortSignal?: AbortSignal): unknown {
+  if (
+    abortSignal?.aborted === true ||
+    isModelCallError(error) ||
+    error instanceof CompactionStageError ||
+    error instanceof DefinitionFailedError ||
+    isTurnCancellation(error) ||
+    credentialErrorIn(error) !== undefined ||
+    (error instanceof Error && error.name === "AbortError")
+  ) {
+    return error;
+  }
+  return toModelCallError(error);
+}
+
+const EMPTY_META: CallAttemptMeta = { explicit: new Set() };
+
+export function modelAttempts<TResult, TTarget = unknown>(
+  execute: (override: CallAttemptRequest, meta: CallAttemptMeta<TTarget>) => Promise<TResult>,
   options: {
-    readonly renew: CredentialedModel["renew"];
+    readonly abortSignal?: AbortSignal;
+    readonly beforeAttempt?: () => void;
+    readonly getRenew?: () => CredentialedModel["renew"];
+    readonly renew?: () => CredentialedModel["renew"];
     readonly checkFailure?: (error: unknown) => void;
     readonly beforeRetry?: (error: unknown) => Promise<void>;
   },
-): (override: HarnessCallRequest) => Promise<TResult> {
+): {
+  readonly flushRetry: () => Promise<void>;
+  readonly run: (override: CallAttemptRequest, meta?: CallAttemptMeta<TTarget>) => Promise<TResult>;
+} {
   let failure: { readonly error: unknown } | undefined;
-  return async (override) => {
-    if (failure !== undefined) {
-      await options.beforeRetry?.(failure.error);
-      failure = undefined;
-    }
-    for (;;) {
-      try {
-        return await execute(override);
-      } catch (error) {
-        throwIfSessionStreamDead(error);
-        options.checkFailure?.(error);
-        if (options.renew === undefined || !rejectsCredential(error)) {
-          failure = { error };
-          throw error;
-        }
-        await options.renew(error);
-        await options.beforeRetry?.(error);
-      }
-    }
+  const flushRetry = async () => {
+    if (failure === undefined) return;
+    const error = failure.error;
+    failure = undefined;
+    await options.beforeRetry?.(error);
   };
-}
-
-function callFraming(
-  override: HarnessCallRequest,
-  messages: readonly ModelMessage[],
-  profile: ModelProfile,
-) {
-  const note = override.trailingUserNote;
-  const asSystem = note !== undefined && awaitsProviderToolResult(messages);
   return {
-    extraSystemNote: asSystem
-      ? [override.extraSystemNote, note].filter((part) => part !== undefined).join("\n\n")
-      : override.extraSystemNote,
-    messages: asSystem ? [...messages] : withTrailingUserNote(messages, note, profile),
+    flushRetry,
+    run: async (override, meta = EMPTY_META as CallAttemptMeta<TTarget>) => {
+      options.beforeAttempt?.();
+      await flushRetry();
+      for (;;) {
+        try {
+          return await execute(override, meta);
+        } catch (error) {
+          throwIfSessionStreamDead(error);
+          options.checkFailure?.(error);
+          const renew = (options.getRenew ?? options.renew)?.();
+          if (renew === undefined || !rejectsCredential(error)) {
+            const classified = classifyAttemptError(error, options.abortSignal);
+            failure = { error: classified };
+            throw classified;
+          }
+          await renew(error);
+          await options.beforeRetry?.(error);
+        }
+      }
+    },
   };
 }
 
 export async function materializeAttempt(
-  override: HarnessCallRequest,
   messages: readonly ModelMessage[],
   profile: ModelProfile,
   ctx: ContextAccessor,
-) {
+): Promise<ModelMessage[]> {
   let hydrated = await coreAttachments().hydrateSandboxAttachments(messages, ctx);
-  if (override.strippedImages) hydrated = stripInlineImages(hydrated);
   if (profile.filesOutsideToolResults) {
     hydrated = coreAttachments().moveToolResultFilesToUserMessages(hydrated);
   }
-  return callFraming(override, hydrated, profile);
+  return withTrailingUserNote(hydrated, undefined, profile);
+}
+
+export function extraInstructionSuffix(
+  override: readonly InstructionBlock[] | undefined,
+  initial: readonly InstructionBlock[],
+): string | null | undefined {
+  if (override === undefined || override === initial) return undefined;
+  return override.length >= initial.length &&
+    initial.every(
+      (part, index) =>
+        override[index]?.text === part.text && override[index]?.cacheControl === part.cacheControl,
+    )
+    ? override
+        .slice(initial.length)
+        .map((part) => part.text)
+        .join("\n\n")
+    : null;
+}
+
+export interface AttemptModelTarget {
+  readonly model: LanguageModel;
+  readonly profile: ModelProfile;
+  readonly reference: RuntimeModelReference;
+  readonly renew?: CredentialedModel["renew"];
+  readonly scoped?: CredentialedModel["scoped"];
+}
+
+export async function resolveAttemptModel(
+  override: CallAttemptRequest["model"],
+  base: AttemptModelTarget,
+  resolveRuntimeModel: StepRuntime["config"]["resolveModel"],
+): Promise<AttemptModelTarget> {
+  if (override === undefined || override === base.reference.id) return base;
+  const loaded = await credentialedModelOf(
+    typeof override === "string" ? await resolveRuntimeModel({ id: override }) : override,
+  );
+  return {
+    model: loaded.model,
+    profile: resolveModelProfile(loaded.model),
+    reference: {
+      id: typeof override === "string" ? override : modelIdentity(loaded.model).modelId,
+    },
+    ...(loaded.renew !== undefined && { renew: loaded.renew }),
+    ...(loaded.scoped !== undefined && { scoped: loaded.scoped }),
+  };
 }
 
 export interface ModelResponse {
@@ -237,6 +314,7 @@ export interface ModelResponse {
   readonly promptMessages: readonly HarnessModelMessage[];
   readonly requestEnvelopeTokens?: number;
   readonly result: HarnessStepResult;
+  readonly snapshot?: NextStageSnapshot;
 }
 
 class CompactionStageError {
@@ -306,17 +384,28 @@ export async function runModelStep(
   };
   let requestEnvelopeTokens = 0;
   let draft: HarnessStepDraft | undefined;
-  let initialMessages: readonly ModelMessage[] | undefined;
-  let system: string | readonly string[] = "";
+  let initialInstructions: readonly InstructionBlock[] = [];
+  let draftTools: Readonly<Record<string, HarnessTool>> = {};
+  let initialMessages: readonly EveMessage[] | undefined;
+  let entryEstimatedInputTokens: number | undefined;
   let unkeptUsage: Usage | undefined;
   let compactionFailure: { readonly error: unknown } | undefined;
-  let overflow: "requested" | "compacted" | undefined;
-  let retryBlocked = false;
+  let retryBlocked: { readonly error: unknown } | undefined;
   let attemptIndex = 0;
   let started: number | undefined;
   let acceptedOutput = false;
-  let lastMaxOutputTokens: number | undefined;
   let earlyUsageRecord: Promise<boolean> | undefined;
+  const baseTarget: AttemptModelTarget = {
+    model,
+    profile,
+    reference,
+    ...(renewCredential !== undefined && { renew: renewCredential }),
+    ...(resolved.scoped !== undefined && { scoped: resolved.scoped }),
+  };
+  let activeRenew: CredentialedModel["renew"] = renewCredential;
+  let succeededModel: AttemptModelTarget = baseTarget;
+  let succeededSnapshot: NextStageSnapshot | undefined;
+  let succeededCatalog: StepCatalog = catalog;
 
   const takeUnkeptUsage = () => {
     const usage = unkeptUsage;
@@ -358,8 +447,6 @@ export async function runModelStep(
       await store.apply(retryRun({ attempt, error: modelCallErrorInfo(error), runId, usage }));
     }
   };
-  const turnInstructions = (extraSystemNote: string | undefined, instructions = system) =>
-    modelInstructions({ extraSystemNote, instructions, profile });
   const shapeRequest = hasStage(stack, "request");
 
   const prepareMessages = async () => {
@@ -370,7 +457,8 @@ export async function runModelStep(
       skillCatalog: catalog.advertised.has(SKILL_TOOL_NAME) ? catalog.skills : undefined,
     };
     draft = await stepDraft(stepSourceOf(runtime, store), call);
-    system = await stepSystem(stepSourceOf(runtime, store), draft);
+    draftTools = toPublicTools(await draft.tools());
+    initialInstructions = partsOf(await draft.system());
     const messages = await stepMessages(draft, {
       call,
       project: (record) =>
@@ -385,58 +473,71 @@ export async function runModelStep(
       nonSystemMessages: messages.view,
     };
   };
-  const prepare = async (override: HarnessCallRequest) => {
-    runtime.setFrameworkTools(frameworkToolNames(catalog));
+  const prepare = async (
+    override: CallAttemptRequest,
+    active: AttemptModelTarget,
+    activeCatalog: StepCatalog,
+    activeDraftTools: Readonly<Record<string, HarnessTool>>,
+  ) => {
+    runtime.setFrameworkTools(frameworkToolNames(activeCatalog));
+    const selectedTools = override.tools === activeDraftTools ? undefined : override.tools;
     const tools = await prepareModelTools({
       applyCacheBreakpoint: !shapeRequest,
-      catalog,
-      disabledProviderTools: override.disabledProviderTools,
+      catalog: activeCatalog,
       outputSchema: store.session().outputSchema,
-      profile,
+      profile: active.profile,
+      selectedTools,
     });
-    const native = prepareNativeCompactionRequest(profile, {
+    const native = prepareNativeCompactionRequest(active.profile, {
       messages:
-        overflow !== undefined || override.messages === initialMessages
+        override.messages === initialMessages
           ? request.nonSystemMessages
-          : (override.messages ?? request.nonSystemMessages),
-      providerOptions: reference.providerOptions,
+          : toAiSdkMessages(override.messages),
+      providerOptions: override.providerOptions ?? active.reference.providerOptions,
     });
-    const framed = callFraming(override, native.messages, profile);
-    const instructions = turnInstructions(framed.extraSystemNote);
+    const instructions = modelInstructions({
+      instructions: override.instructions,
+      profile: active.profile,
+    });
     const envelopeTokens = await estimateRequestEnvelope({
-      history: prepareNativeCompactionRequest(profile, {
+      history: prepareNativeCompactionRequest(active.profile, {
         messages: projectedMessages,
         providerOptions: undefined,
       }).messages,
       instructions,
-      messages: framed.messages,
+      messages: native.messages,
       tools,
     });
     return { ...native, envelopeTokens, instructions, tools };
   };
 
-  const compact = async (
-    override: HarnessCallRequest,
+  let refreshCallStage: ((transition: CallRequestTransition) => void) | undefined;
+  const runCompaction = async (
+    active: AttemptModelTarget,
     attempt: Awaited<ReturnType<typeof prepare>>,
-  ) => {
+    overflow?: true,
+  ): Promise<CallRequestTransition | undefined> => {
     let compacted: HarnessModelMessage[] | undefined;
     try {
       compacted = await historyBeforeCall(runtime, store, {
         messages: prompt.messages,
-        model,
+        model: active.model,
+        ...(overflow && { overflow }),
         promptMessages: withClientContext(prompt),
-        reference,
-        renew: renewCredential,
+        reference: active.reference,
+        renew: active.renew,
         request: attempt,
         requestEnvelopeTokens: attempt.envelopeTokens,
-        ...(overflow === "requested" && { overflow: true as const }),
+        snapshot: { instructions: initialInstructions, tools: draftTools },
       });
     } catch (error) {
       compactionFailure = { error };
-      throw error;
+      throw new CompactionStageError(error);
     }
-    if (compacted === undefined) return attempt;
-    if (overflow === "requested") overflow = "compacted";
+    if (compacted === undefined) return undefined;
+    const prevInstructions = initialInstructions;
+    const prevMessages = initialMessages ?? [];
+    const prevTools = draftTools;
     store.setSession(compactPrompt(store.session(), prompt, compacted));
     const turnInput = compactedTurnInput(prompt.messages);
     turnMessages =
@@ -453,32 +554,128 @@ export async function runModelStep(
       catalog = await stepCatalog(stepSourceOf(runtime, store));
     } catch (error) {
       compactionFailure = { error };
-      throw error;
+      throw new CompactionStageError(error);
     }
     await prepareMessages();
-    return await prepare(override);
+    initialMessages = fromAiSdkMessages(request.nonSystemMessages);
+    const refreshedCompaction = store.session().compaction;
+    entryEstimatedInputTokens = getInputTokenCount(
+      request.history,
+      refreshedCompaction,
+      requestEnvelopeTokens,
+      refreshedCompaction.requestEnvelopeTokens,
+    );
+    const transition: CallRequestTransition = {
+      next: { instructions: initialInstructions, messages: initialMessages, tools: draftTools },
+      prev: { instructions: prevInstructions, messages: prevMessages, tools: prevTools },
+    };
+    refreshCallStage?.(transition);
+    return transition;
   };
+
+  const compact = async (
+    override: CallAttemptRequest,
+    active: AttemptModelTarget,
+    attempt: Awaited<ReturnType<typeof prepare>>,
+    activeCatalog: StepCatalog,
+    activeDraftTools: Readonly<Record<string, HarnessTool>>,
+  ) => {
+    const transition = await runCompaction(active, attempt);
+    if (transition === undefined) {
+      return { ...attempt, catalog: activeCatalog, draftTools: activeDraftTools, override };
+    }
+    const rebased = rebaseCallRequest(override, transition.prev, transition.next);
+    const nextCatalog = active.model === baseTarget.model ? catalog : activeCatalog;
+    const nextDraftTools = active.model === baseTarget.model ? draftTools : activeDraftTools;
+    return {
+      ...(await prepare(rebased, active, nextCatalog, nextDraftTools)),
+      catalog: nextCatalog,
+      draftTools: nextDraftTools,
+      override: rebased,
+    };
+  };
+
+  interface ResolvedTurnTarget {
+    readonly active: AttemptModelTarget;
+    readonly activeCatalog: StepCatalog;
+    readonly activeDraftTools: Readonly<Record<string, HarnessTool>>;
+    readonly activeInitialInstructions: readonly InstructionBlock[];
+    readonly activeSnapshot: NonNullable<ReturnType<typeof modelSnapshotOf>>;
+  }
 
   let result: HarnessStepResult | undefined;
   try {
     await prepareMessages();
-    initialMessages = request.nonSystemMessages;
+    initialMessages = fromAiSdkMessages(request.nonSystemMessages);
+    const baseReasoning =
+      runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
+      reference.reasoning ??
+      agentSettings(runtime).reasoning;
+    const attempts = modelAttempts<HarnessStepResult, ResolvedTurnTarget>(runAttempt, {
+      abortSignal: runtime.config.abortSignal,
+      beforeAttempt: () => {
+        if (compactionFailure !== undefined)
+          throw new CompactionStageError(compactionFailure.error);
+        if (retryBlocked !== undefined) throw new EagerRetryBlockedError(retryBlocked.error);
+      },
+      beforeRetry: prepareRetry,
+      checkFailure: (error) => {
+        if (compactionFailure !== undefined)
+          throw new CompactionStageError(compactionFailure.error);
+        if (retryBlocked !== undefined) {
+          throw error instanceof EagerRetryBlockedError
+            ? error
+            : new EagerRetryBlockedError(retryBlocked.error);
+        }
+        throwIfTurnAborted(runtime.config.abortSignal);
+        generation.check();
+      },
+      renew: () => activeRenew,
+    });
+    const baseRequest: HarnessRequest = {
+      instructions: initialInstructions,
+      messages: initialMessages,
+      tools: draftTools,
+      ...(baseReasoning !== undefined && { reasoning: baseReasoning }),
+      ...(reference.providerOptions !== undefined && {
+        providerOptions: reference.providerOptions as Readonly<Record<string, JsonObject>>,
+      }),
+    };
+    const initialPrepared = await prepare(baseRequest, baseTarget, catalog, draftTools);
+    requestEnvelopeTokens = Math.max(
+      0,
+      initialPrepared.envelopeTokens -
+        (estimateTokens(request.history) - estimateTokens(prompt.messages)),
+    );
+    const initialCompaction = store.session().compaction;
+    entryEstimatedInputTokens = getInputTokenCount(
+      request.history,
+      initialCompaction,
+      requestEnvelopeTokens,
+      initialCompaction.requestEnvelopeTokens,
+    );
     result = await runCallStage(
       stack,
       {
         abortSignal: generation.signal,
-        attemptedMaxOutputTokens: () => lastMaxOutputTokens,
-        canCompactOverflow: () => prompt.messages.length > 1 && !acceptedOutput && !retryBlocked,
-        modelId: reference.id,
+        compact: async () => false,
+        get estimatedInputTokens() {
+          return entryEstimatedInputTokens;
+        },
+        get hasEmittedOutput() {
+          return acceptedOutput || retryBlocked !== undefined;
+        },
+        model: modelSnapshotOf(reference, modelIdentity(model))!,
         purpose: "turn" as const,
-        request: { messages: initialMessages },
-        requestOverflowCompaction: () => void (overflow = "requested"),
-        retryPolicies: [
-          () => (compactionFailure === undefined && !retryBlocked ? ALLOW_RETRY : STOP_RETRY),
-        ],
+        request: baseRequest,
         rewriteHistory: (transform) => {
           const previous = prompt.messages;
-          const rewritten = validateHarnessModelMessages(transform([...previous]));
+          const previousEve = fromAiSdkMessages(previous);
+          const byEve = new Map(previousEve.map((message, index) => [message, previous[index]!]));
+          const rewrittenEve = transform([...previousEve]);
+          const rewritten = validateHarnessModelMessages(
+            rewrittenEve.map((message) => byEve.get(message) ?? toAiSdkMessage(message)),
+          );
           const originalIndices = new Map(previous.map((message, index) => [message, index]));
           if (
             rewritten.length !== previous.length ||
@@ -500,6 +697,7 @@ export async function runModelStep(
               'Harness "call" history rewrites must preserve message order and identity.',
             );
           }
+          const prevMessages = initialMessages ?? [];
           const replaced = new Map(rewritten.map((message, index) => [previous[index], message]));
           turnMessages = turnMessages.map((msg) => replaced.get(msg) ?? msg);
           store.setSession(
@@ -510,23 +708,138 @@ export async function runModelStep(
             ),
           );
           projectedMessages = projectPrompt(prompt);
+          request = {
+            ...request,
+            history: prompt.messages,
+            nonSystemMessages: projectedMessages,
+          };
+          initialMessages = fromAiSdkMessages(request.nonSystemMessages);
           draft = undefined;
+          refreshCallStage?.({
+            next: { instructions: initialInstructions, messages: initialMessages },
+            prev: { instructions: initialInstructions, messages: prevMessages },
+          });
         },
         sessionId: store.session().sessionId,
-        store: runtime.ctx,
         turnId: store.position().turnId,
       },
-      modelAttempts(runAttempt, {
-        beforeRetry: prepareRetry,
-        checkFailure: (error) => {
-          if (compactionFailure !== undefined)
-            throw new CompactionStageError(compactionFailure.error);
-          if (retryBlocked) throw new EagerRetryBlockedError(error);
-          throwIfTurnAborted(runtime.config.abortSignal);
-          generation.check();
+      attempts.run,
+      {
+        bindCompact: (refresh) => {
+          refreshCallStage = refresh;
+          return async (options) => {
+            if (prompt.messages.length <= 1 || acceptedOutput || retryBlocked !== undefined)
+              return false;
+            await attempts.flushRetry();
+            if (draft === undefined) await prepareMessages();
+            const currentBase: CallAttemptRequest = {
+              instructions: initialInstructions,
+              messages: initialMessages ?? [],
+              tools: draftTools,
+            };
+            return (
+              (await runCompaction(
+                baseTarget,
+                await prepare(currentBase, baseTarget, catalog, draftTools),
+                options?.overflow === true ? true : undefined,
+              )) !== undefined
+            );
+          };
         },
-        renew: renewCredential,
-      }),
+        resolveModelSwitch: async ({
+          current,
+          explicit,
+          explicitProviderOptions,
+          model: nextModel,
+        }) => {
+          const active = await resolveAttemptModel(
+            nextModel,
+            baseTarget,
+            runtime.config.resolveModel,
+          );
+          const activeSnapshot = modelSnapshotOf(active.reference, modelIdentity(active.model))!;
+          if (active.model === baseTarget.model) {
+            return {
+              model: activeSnapshot,
+              request: current,
+              target: {
+                active,
+                activeCatalog: catalog,
+                activeDraftTools: draftTools,
+                activeInitialInstructions: initialInstructions,
+                activeSnapshot,
+              },
+            };
+          }
+          const destStep = stepSourceOf(runtime, store);
+          const destDraft = harnessStepDraft(stack, {
+            container: runtime.ctx,
+            mode: "read",
+            model: activeSnapshot,
+            where: {
+              history: prompt.messages,
+              signal: runtime.config.abortSignal,
+              step: {
+                agentTools: destStep.config.tools,
+                endsTurn: destStep.endsTurn ?? false,
+                finalReplyOnly: destStep.finalReplyOnly,
+                session: destStep.session,
+                ...(destStep.view !== undefined && { view: () => destStep.view!() }),
+              },
+            },
+          });
+          const destTable = await destDraft.tools();
+          const activeDraftTools = toPublicTools(destTable);
+          const activeCatalog = stepCatalogFromTable(
+            destTable,
+            destStep.session.rootSessionId !== undefined,
+          );
+          const activeInitialInstructions = partsOf(await destDraft.system());
+          const destReasoning =
+            runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
+            active.reference.reasoning ??
+            agentSettings(runtime).reasoning;
+          const destProviderOptions = mergeProviderOptionsShallow(
+            active.reference.providerOptions as Readonly<Record<string, JsonObject>> | undefined,
+            explicitProviderOptions,
+          );
+          if (explicit.has("tools")) {
+            for (const [name, tool] of Object.entries(current.tools)) {
+              if (!Object.hasOwn(activeDraftTools, name) || tool.name !== name) {
+                throw new Error(
+                  `Harness "call" offered tool "${tool.name}" which is not available for fallback model "${active.reference.id}".`,
+                );
+              }
+            }
+          }
+          const refreshed: HarnessRequest = {
+            instructions: explicit.has("instructions")
+              ? current.instructions
+              : activeInitialInstructions,
+            messages: current.messages,
+            tools: explicit.has("tools") ? current.tools : activeDraftTools,
+            ...(explicit.has("reasoning")
+              ? current.reasoning !== undefined && { reasoning: current.reasoning }
+              : destReasoning !== undefined && { reasoning: destReasoning }),
+            ...(explicit.has("maxOutputTokens") &&
+              current.maxOutputTokens !== undefined && {
+                maxOutputTokens: current.maxOutputTokens,
+              }),
+            ...(destProviderOptions !== undefined && { providerOptions: destProviderOptions }),
+          };
+          return {
+            model: activeSnapshot,
+            request: refreshed,
+            target: {
+              active,
+              activeCatalog,
+              activeDraftTools,
+              activeInitialInstructions,
+              activeSnapshot,
+            },
+          };
+        },
+      },
     );
   } catch (rawError) {
     const error =
@@ -586,17 +899,22 @@ export async function runModelStep(
     await recordUsage({ tools: catalog.advertised.size });
     generation.check();
     stepResult = await input.onResponse({
-      catalog,
+      catalog: succeededCatalog,
       durableModelPromptMessageCount:
         prompt.clientContext === undefined || prompt.clientContext.messages.length === 0
           ? request.history.length
           : undefined,
-      endsTurnTools: endsTurnTools(catalog, runtime.endsTurn),
-      modelId: reference.id,
-      profile,
+      endsTurnTools: endsTurnTools(succeededCatalog, runtime.endsTurn),
+      modelId: succeededModel.reference.id,
+      profile: succeededModel.profile,
       promptMessages: request.history,
       requestEnvelopeTokens,
       result,
+      snapshot: succeededSnapshot ?? {
+        instructions: initialInstructions,
+        model: modelSnapshotOf(succeededModel.reference, modelIdentity(succeededModel.model)),
+        tools: draftTools,
+      },
     });
   } catch (error) {
     const promoted = result.promotedTasks ?? [];
@@ -616,96 +934,154 @@ export async function runModelStep(
   runtime.ctx.set(HistoryStateKey, request.historyState);
   return stepResult;
 
-  async function runAttempt(override: HarnessCallRequest): Promise<HarnessStepResult> {
+  async function runAttempt(
+    override: CallAttemptRequest,
+    meta: CallAttemptMeta<ResolvedTurnTarget>,
+  ): Promise<HarnessStepResult> {
     if (draft === undefined) await prepareMessages();
+    const resolvedTarget = meta.resolvedTarget;
+    const active = resolvedTarget?.active ?? baseTarget;
+    activeRenew = active.renew;
+
+    const initialCatalog = resolvedTarget?.activeCatalog ?? catalog;
+    const initialDraftTools = resolvedTarget?.activeDraftTools ?? draftTools;
+    const activeInitialInstructions =
+      resolvedTarget?.activeInitialInstructions ?? initialInstructions;
+    const activeSnapshot =
+      resolvedTarget?.activeSnapshot ??
+      modelSnapshotOf(active.reference, modelIdentity(active.model))!;
+
     const {
+      catalog: compactedCatalog,
+      draftTools: compactedDraftTools,
       envelopeTokens: preparedTokens,
-      messages,
-      providerOptions,
-      tools,
-    } = await compact(override, await prepare(override));
+      instructions: preparedInstructions,
+      messages: preparedMessages,
+      override: effectiveOverride,
+      providerOptions: preparedProviderOptions,
+      tools: preparedTools,
+    } = await compact(
+      override,
+      active,
+      await prepare(override, active, initialCatalog, initialDraftTools),
+      initialCatalog,
+      initialDraftTools,
+    );
+    let attemptCatalog = compactedCatalog;
+    const activeDraftTools = compactedDraftTools;
     const attempt = attemptIndex++;
     const runId = store.position().runId;
     if (runId !== undefined)
-      await store.apply(startRunFact({ attempt, modelId: reference.id, runId }));
+      await store.apply(startRunFact({ attempt, modelId: active.reference.id, runId }));
     started = attempt;
     requestEnvelopeTokens = Math.max(
       0,
       preparedTokens - (estimateTokens(request.history) - estimateTokens(prompt.messages)),
     );
     generation.begin();
-    const framed = await materializeAttempt(override, messages, profile, runtime.ctx);
-    let instructions = turnInstructions(framed.extraSystemNote);
-    let callMessages = framed.messages;
-    let effectiveTools = tools;
-    let attemptCatalog = catalog;
+    let instructions = preparedInstructions;
+    let callMessages: ModelMessage[];
+    let effectiveTools = preparedTools;
     let excludedTools: ReadonlySet<string> | undefined;
-    let requestProviderOptions: Record<string, JsonObject> | undefined;
-    let envelopeTokens = requestEnvelopeTokens;
+    let effectiveProviderOptions = preparedProviderOptions as
+      | Record<string, JsonObject>
+      | undefined;
+    let effectiveReasoning = effectiveOverride.reasoning;
+    let effectiveMaxOutputTokens = effectiveOverride.maxOutputTokens;
+
     if (shapeRequest) {
-      const activeDraft = draft ?? (await stepDraft(stepSourceOf(runtime, store)));
-      const draftSections = await activeDraft.system();
-      const shaped = await runStage<ReturnType<typeof harnessContext>, HarnessRequest>(
+      const bottomTools: Record<string, HarnessTool> = {};
+      for (const [name, tool] of Object.entries(effectiveOverride.tools)) {
+        if (Object.hasOwn(preparedTools, name)) bottomTools[name] = tool;
+      }
+      const shaped = await runRequestStage(
         stack,
-        "request",
-        () =>
-          harnessContext(runtime.ctx, {
+        () => ({
+          ...harnessContext(runtime.ctx, {
             history: request.history,
-            system: async () => draftSections,
-            tools: activeDraft.tools,
+            instructions: activeInitialInstructions,
+            model: activeSnapshot,
+            tools: activeDraftTools,
             view: store.view().projection.view,
           }),
+          attempt: attempt + 1,
+          model: activeSnapshot,
+          purpose: "turn",
+          step: store.position().stepIndex,
+        }),
         async () => ({
-          instructions: partsOf(draftSections),
-          messages: framed.messages,
-          ...(providerOptions !== undefined && { providerOptions }),
-          tools: Object.fromEntries(
-            Object.entries(tools)
-              .filter(([name]) => name !== REPLY_TOOL_NAME)
-              .map(([name, tool]) => [
-                name,
-                {
-                  deferred: false,
-                  description: typeof tool.description === "string" ? tool.description : "",
-                  name,
-                },
-              ]),
-          ),
+          instructions: effectiveOverride.instructions,
+          messages: effectiveOverride.messages,
+          tools: bottomTools,
+          ...(effectiveOverride.reasoning !== undefined && {
+            reasoning: effectiveOverride.reasoning,
+          }),
+          ...(effectiveOverride.maxOutputTokens !== undefined && {
+            maxOutputTokens: effectiveOverride.maxOutputTokens,
+          }),
+          ...(effectiveProviderOptions !== undefined && {
+            providerOptions: effectiveProviderOptions,
+          }),
         }),
       );
-      instructions = turnInstructions(
-        framed.extraSystemNote,
-        renderSystem(sectionsOf(draftSections, shaped.instructions, "harness:request")),
-      );
-      callMessages = [...shaped.messages];
-      effectiveTools = narrowRequestTools(tools, shaped.tools);
-      const removed = new Set(
-        Object.keys(tools).filter((name) => !Object.hasOwn(effectiveTools, name)),
-      );
-      if (removed.size > 0) {
-        excludedTools = removed;
-        attemptCatalog = catalog.narrow(removed);
-        const narrowedCall = attemptCatalog.advertised.get(CALL_TOOL_NAME);
-        if (narrowedCall !== undefined && effectiveTools[CALL_TOOL_NAME] !== undefined) {
-          effectiveTools = {
-            ...effectiveTools,
-            [CALL_TOOL_NAME]: {
-              ...effectiveTools[CALL_TOOL_NAME],
-              inputSchema: toModelSchema(narrowedCall.inputSchema, "input"),
-            },
-          };
-        }
-      }
-      if (profile.anthropicCache) {
-        effectiveTools = applyLastToolCacheBreakpoint(effectiveTools, profile.anthropicCache);
-      }
-      requestProviderOptions = shaped.providerOptions;
-      envelopeTokens = await estimateRequestEnvelope({
-        history: projectedMessages,
-        instructions,
-        messages: callMessages,
-        tools: effectiveTools,
+      instructions = modelInstructions({
+        instructions: shaped.instructions,
+        profile: active.profile,
       });
+      const encoded = toAiSdkMessages(shaped.messages);
+      const nativeShaped = prepareNativeCompactionRequest(active.profile, {
+        messages: encoded,
+        providerOptions: shaped.providerOptions,
+      });
+      callMessages = await materializeAttempt(nativeShaped.messages, active.profile, runtime.ctx);
+      effectiveTools = narrowRequestTools(preparedTools, shaped.tools);
+      effectiveProviderOptions = nativeShaped.providerOptions as
+        | Record<string, JsonObject>
+        | undefined;
+      effectiveReasoning = shaped.reasoning;
+      effectiveMaxOutputTokens = shaped.maxOutputTokens;
+    } else {
+      callMessages = await materializeAttempt(preparedMessages, active.profile, runtime.ctx);
+    }
+
+    const removed = new Set(
+      [...attemptCatalog.advertised.keys()].filter((name) => !Object.hasOwn(effectiveTools, name)),
+    );
+    if (removed.size > 0) {
+      excludedTools = removed;
+      attemptCatalog = attemptCatalog.narrow(removed);
+      const narrowedCall = attemptCatalog.advertised.get(CALL_TOOL_NAME);
+      if (narrowedCall !== undefined && effectiveTools[CALL_TOOL_NAME] !== undefined) {
+        effectiveTools = {
+          ...effectiveTools,
+          [CALL_TOOL_NAME]: {
+            ...effectiveTools[CALL_TOOL_NAME],
+            inputSchema: toModelSchema(narrowedCall.inputSchema, "input"),
+          },
+        };
+      }
+      effectiveProviderOptions = stripDisabledProviderToolOptions(
+        effectiveProviderOptions,
+        removed,
+      );
+    }
+    if (shapeRequest) {
+      if (active.profile.anthropicCache) {
+        effectiveTools = applyLastToolCacheBreakpoint(
+          effectiveTools,
+          active.profile.anthropicCache,
+        );
+      }
+      requestEnvelopeTokens = Math.max(
+        0,
+        (await estimateRequestEnvelope({
+          history: projectedMessages,
+          instructions,
+          messages: callMessages,
+          tools: effectiveTools,
+        })) -
+          (estimateTokens(request.history) - estimateTokens(prompt.messages)),
+      );
     }
 
     const runtimeContext =
@@ -716,7 +1092,6 @@ export async function runModelStep(
         modelInput: { instructions, messages: callMessages },
         session: store.session(),
       }) ?? {};
-    if (override.retryReason) runtimeContext["eve.retry.reason"] = override.retryReason;
 
     const position = store.position();
     const attemptInstrumentation = runtime.instrumentation?.prepareAttempt({
@@ -727,73 +1102,70 @@ export async function runModelStep(
       stepIndex: position.stepIndex,
       turnId: activeTurnId(position),
     });
-    const compaction = store.session().compaction;
-    const maxOutputTokens = resolveMaxOutputTokens(
-      reference.contextWindowTokens,
-      getInputTokenCount(
-        request.history,
-        compaction,
-        envelopeTokens,
-        compaction.requestEnvelopeTokens,
-      ),
-      override.maxOutputTokens,
-    );
-    lastMaxOutputTokens = maxOutputTokens;
+    const maxOutputTokens =
+      typeof effectiveMaxOutputTokens === "number" ? effectiveMaxOutputTokens : undefined;
 
+    const activeHeaders =
+      active.profile === profile
+        ? attributionHeaders
+        : buildGatewayAttributionHeaders(active.profile, runtime.config.runtimeIdentity);
     const auth = runtime.ctx.get(AuthKey) ?? null;
     const session = store.session();
     let modelCallId: string | undefined;
     try {
-      const streamResult = streamModelAttempt(override, {
-        abortSignal: generation.signal,
-        messages: callMessages,
-        headers: attributionHeaders,
-        instructions,
-        ...(maxOutputTokens !== undefined && { maxOutputTokens }),
-        model: withUniqueCallIds(
-          withGatewayTraceContext(
-            model,
-            profile,
-            runtime.instrumentation?.gatewayTraceContextHeaders,
+      const streamResult = streamModelAttempt(
+        { reasoning: effectiveReasoning },
+        {
+          abortSignal: generation.signal,
+          messages: callMessages,
+          headers: activeHeaders,
+          instructions,
+          ...(maxOutputTokens !== undefined && { maxOutputTokens }),
+          model: withUniqueCallIds(
+            withGatewayTraceContext(
+              active.model,
+              active.profile,
+              runtime.instrumentation?.gatewayTraceContextHeaders,
+            ),
+            [
+              ...Object.keys(store.view().projection.view.calls),
+              ...historyCallNames(callMessages).keys(),
+            ],
           ),
-          [
-            ...Object.keys(store.view().projection.view.calls),
-            ...historyCallNames(callMessages).keys(),
-          ],
-        ),
-        onError(event: { error: unknown }) {
-          if (generation.interrupted) return;
-          if (summarizeKnownError(event.error)?.tags.includes("config") === true) return;
-          logError(log, "tool-loop stream error", event.error);
+          onError(event: { error: unknown }) {
+            if (generation.interrupted) return;
+            if (summarizeKnownError(event.error)?.tags.includes("config") === true) return;
+            logError(log, "tool-loop stream error", event.error);
+          },
+          onLanguageModelCallStart: (event: LanguageModelCallStartEvent) => {
+            modelCallId = event.callId;
+          },
+          onLanguageModelCallEnd: (event: LanguageModelCallEndEvent) => {
+            attemptInstrumentation?.onLanguageModelCallEnd(event);
+            if (generation.interrupted) return;
+            unkeptUsage = runUsageOf({
+              costUsd: extractGatewayCostUsd(event.providerMetadata),
+              usage: event.usage,
+            });
+          },
+          prepareStep: async ({ messages }) =>
+            prepareStepRequest({
+              agentTag: gatewayAgentTag(active.reference.gatewayAgentTag, activeHeaders),
+              auth,
+              messages,
+              profile: active.profile,
+              providerOptions: effectiveProviderOptions,
+              session,
+            }),
+          reasoning:
+            runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
+            active.reference.reasoning ??
+            agentSettings(runtime).reasoning,
+          runtimeContext,
+          telemetry: attemptInstrumentation?.telemetry,
+          tools: effectiveTools,
         },
-        onLanguageModelCallStart: (event: LanguageModelCallStartEvent) => {
-          modelCallId = event.callId;
-        },
-        onLanguageModelCallEnd: (event: LanguageModelCallEndEvent) => {
-          attemptInstrumentation?.onLanguageModelCallEnd(event);
-          if (generation.interrupted) return;
-          unkeptUsage = runUsageOf({
-            costUsd: extractGatewayCostUsd(event.providerMetadata),
-            usage: event.usage,
-          });
-        },
-        prepareStep: async ({ messages }) =>
-          prepareStepRequest({
-            agentTag: gatewayAgentTag(reference.gatewayAgentTag, attributionHeaders),
-            auth,
-            messages,
-            profile,
-            providerOptions: requestProviderOptions ?? providerOptions,
-            session,
-          }),
-        reasoning:
-          runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
-          reference.reasoning ??
-          agentSettings(runtime).reasoning,
-        runtimeContext,
-        telemetry: attemptInstrumentation?.telemetry,
-        tools: effectiveTools,
-      });
+      );
 
       let attemptAbandoned = false;
       const publish: typeof store.publish = async (publication, published) => {
@@ -946,6 +1318,13 @@ export async function runModelStep(
           responseMessages,
           stepResult,
         });
+        succeededModel = active;
+        succeededCatalog = attemptCatalog;
+        succeededSnapshot = {
+          instructions: activeInitialInstructions,
+          model: activeSnapshot,
+          tools: activeDraftTools,
+        };
         return excludedTools === undefined ? step : { ...step, excludedTools: [...excludedTools] };
       } catch (error) {
         if (eager === undefined) throw error;
@@ -963,33 +1342,45 @@ export async function runModelStep(
           await abandonEager(error);
           throw error;
         }
+        let settled: Awaited<ReturnType<typeof eager.settleStarted>>;
         try {
-          const settled = await eager.settleStarted(store.publish);
+          settled = await eager.settleStarted(store.publish);
           attemptAbandoned = true;
-          if (settled.hasSignIn) {
-            retryBlocked = true;
-            log.warn("suppressing model retry after eager authorization signal", {
-              sessionId: store.session().sessionId,
-              turnId: store.position().turnId,
-            });
-          }
-          const note = interruptedAttemptNote(settledEagerCallsToInterrupted(settled.calls));
-          if (note !== undefined) {
-            const nextHistory = [...request.history, note];
-            prompt.messages = nextHistory;
-            projectedMessages = projectPrompt(prompt);
-            request = { ...request, history: nextHistory };
-            draft = undefined;
-            store.setSession(changeHistory(store.session(), { extend: nextHistory }));
-          }
         } catch (settleError) {
-          retryBlocked = true;
+          retryBlocked = { error };
           log.warn("suppressing model retry after eager settlement failure", {
             sessionId: store.session().sessionId,
             turnId: store.position().turnId,
           });
           await abandonEager(settleError);
           throwIfTurnAborted(runtime.config.abortSignal);
+          throw error;
+        }
+        if (settled.hasSignIn) {
+          retryBlocked = { error };
+          log.warn("suppressing model retry after eager authorization signal", {
+            sessionId: store.session().sessionId,
+            turnId: store.position().turnId,
+          });
+        }
+        const note = interruptedAttemptNote(settledEagerCallsToInterrupted(settled.calls));
+        if (note !== undefined) {
+          const prevMessages = initialMessages ?? [];
+          const nextHistory = [...request.history, note];
+          prompt.messages = nextHistory;
+          projectedMessages = projectPrompt(prompt);
+          request = {
+            ...request,
+            history: nextHistory,
+            nonSystemMessages: [...request.nonSystemMessages, note],
+          };
+          draft = undefined;
+          store.setSession(changeHistory(store.session(), { extend: nextHistory }));
+          initialMessages = fromAiSdkMessages(request.nonSystemMessages);
+          refreshCallStage?.({
+            next: { instructions: initialInstructions, messages: initialMessages },
+            prev: { instructions: initialInstructions, messages: prevMessages },
+          });
         }
         throw error;
       }

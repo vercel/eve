@@ -1,6 +1,7 @@
 import type { LanguageModel } from "ai";
 
 import { z } from "#compiled/zod/index.js";
+import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
@@ -16,6 +17,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessToolMap, KernelConfig } from "#harness/types.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import type { SessionAgent, SessionAgentSettings } from "#runtime/sessions/session-agent.js";
 import type {
   AgentReasoningDefinition,
@@ -257,7 +259,7 @@ export function createCoreAgent(input: CoreAgentInput): {
 
   const userHarness = stackOf([
     ...(input.harness === undefined ? [] : [{ harness: input.harness, label: id }]),
-    { harness: defaultEveHarness, label: "eve" },
+    { harness: defaultEveHarness, implicit: true, label: "eve" },
   ]);
 
   const baseLayers: HarnessLayer[] = [
@@ -289,21 +291,26 @@ export function createCoreAgent(input: CoreAgentInput): {
           } satisfies HarnessLayer,
         ]
       : []),
-    ...(input.model !== undefined
-      ? [
-          {
-            id: "core.model",
-            label: "core#model",
-            resolveModel: () =>
-              typeof input.model === "string"
-                ? { reference: modelReference }
-                : { model: input.model, reference: modelReference },
-          } satisfies HarnessLayer,
-        ]
-      : []),
+    {
+      id: "core.model",
+      label: "core#model",
+      resolveModel: (run, below) => {
+        if (run.where.model?.purpose === "compaction") {
+          const reference =
+            run.container.get(DynamicSubagentAgentConfigKey)?.compaction?.model ??
+            run.container.get(SessionAgentKey)?.settings.compaction?.model;
+          return reference !== undefined ? { reference } : below();
+        }
+        if (input.model === undefined) return below();
+        return typeof input.model === "string"
+          ? { reference: modelReference }
+          : { model: input.model, reference: modelReference };
+      },
+    } satisfies HarnessLayer,
   ];
 
   const stack: HarnessStack = {
+    activeStages: userHarness.activeStages,
     layers: [
       ...(input.preLayers ?? []),
       ...userHarness.layers,

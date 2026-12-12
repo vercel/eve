@@ -1,68 +1,78 @@
+import { coalesceTurnInputs } from "#harness/messages.js";
 import {
   awaitedRequestIds,
   resolveTextInput,
   resolveTypedApproval,
+  type ResolvedStepInput,
 } from "#harness/hitl/delivery.js";
 import {
   convertStaleResponsesToUserMessage,
   dropStaleSessionLimitContinuationResponses,
 } from "#harness/hitl/stale-responses.js";
-import { defineInternalHarness, type Harness } from "#shared/harness-definition.js";
+import type { SessionView } from "#harness/session-machine/view.js";
+import type { HarnessStepInput } from "#harness/types.js";
+import type { MessageContent } from "#shared/message-content.js";
 
-export function textAnswersPolicy(): Harness {
-  return defineInternalHarness({
-    name: "eve/text-answers",
-    async intake(ctx, below) {
-      if (!ctx.typedAnswersAllowed) return await below();
-      const tables = ctx.view.projection.view;
-      const incoming =
-        ctx.queued !== undefined && ctx.hasOpenLimit
-          ? resolveTextInput(tables, ctx.input)
-          : ctx.input;
-      const result = await below(incoming === ctx.input ? undefined : { input: incoming });
-      const typed = resolveTypedApproval(ctx.view, result.input);
-      const answered = ctx.hasOpenLimit ? resolveTextInput(tables, typed) : typed;
-      return {
-        ...result,
-        input: answered,
-        rawInput: result.rawInput ?? result.input,
-        typedMessage: typed?.message,
-      };
-    },
-  });
+export interface HumanIntakeInput {
+  readonly input: HarnessStepInput | undefined;
+  readonly queued: HarnessStepInput | undefined;
+  readonly hasOpenLimit: boolean;
+  readonly typedAnswersAllowed: boolean;
+  readonly view: SessionView;
 }
 
-export function staleAnswersPolicy(): Harness {
-  return defineInternalHarness({
-    name: "eve/stale-answers",
-    async intake(ctx, below) {
-      const result = await below();
-      const tables = ctx.view.projection.view;
-      const pendingRequestIds = awaitedRequestIds(ctx.view);
-      const converted = convertStaleResponsesToUserMessage({
-        awaitingPerson: pendingRequestIds.size > 0 || ctx.view.signIns.length > 0,
-        pendingRequestIds,
-        stepInput: dropStaleSessionLimitContinuationResponses({
-          pendingRequestIds,
-          stepInput: result.input,
-        }),
-        view: tables,
-      });
-      return converted.kind === "converted"
-        ? {
-            ...result,
-            displayMessage: converted.displayMessage,
-            input: converted.stepInput,
-            rawInput: converted.stepInput,
-          }
-        : {
-            ...result,
-            ...(converted.ignoredDeliveryIds !== undefined && {
-              ignoredDeliveryIds: converted.ignoredDeliveryIds,
-            }),
-            input: converted.stepInput,
-            rawInput: converted.stepInput,
-          };
-    },
+export interface HumanIntakeResult {
+  readonly displayMessage?: MessageContent;
+  readonly ignoredDeliveryIds?: readonly string[];
+  readonly input?: ResolvedStepInput;
+  readonly rawInput?: HarnessStepInput;
+  readonly typedMessage?: HarnessStepInput["message"];
+}
+
+export function resolveHumanIntake(ctx: HumanIntakeInput): HumanIntakeResult {
+  const tables = ctx.view.projection.view;
+  const incoming =
+    ctx.typedAnswersAllowed && ctx.queued !== undefined && ctx.hasOpenLimit
+      ? resolveTextInput(tables, ctx.input)
+      : ctx.input;
+  const merged =
+    ctx.queued === undefined
+      ? incoming
+      : incoming === undefined
+        ? ctx.queued
+        : coalesceTurnInputs(ctx.queued, incoming);
+  const pendingRequestIds = awaitedRequestIds(ctx.view);
+  const converted = convertStaleResponsesToUserMessage({
+    awaitingPerson: pendingRequestIds.size > 0 || ctx.view.signIns.length > 0,
+    pendingRequestIds,
+    stepInput: dropStaleSessionLimitContinuationResponses({
+      pendingRequestIds,
+      stepInput: merged,
+    }),
+    view: tables,
   });
+  const baseInput = converted.stepInput;
+  const normalized: HumanIntakeResult =
+    converted.kind === "converted"
+      ? {
+          displayMessage: converted.displayMessage,
+          input: baseInput,
+          rawInput: baseInput,
+        }
+      : {
+          ...(converted.ignoredDeliveryIds !== undefined && {
+            ignoredDeliveryIds: converted.ignoredDeliveryIds,
+          }),
+          input: baseInput,
+          rawInput: baseInput,
+        };
+  if (!ctx.typedAnswersAllowed) return normalized;
+  const typed = resolveTypedApproval(ctx.view, normalized.input);
+  const answered = ctx.hasOpenLimit ? resolveTextInput(tables, typed) : typed;
+  return {
+    ...normalized,
+    input: answered,
+    rawInput: normalized.rawInput ?? normalized.input,
+    typedMessage: typed?.message,
+  };
 }
