@@ -591,11 +591,10 @@ describe("eager inline tool execution (real AI SDK)", () => {
     stream.enqueue(streamTerminatedError);
     stream.close();
 
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(firstAborted).toBe(false);
     releaseFirst.resolve();
 
     const step = await stepPromise;
+    expect(firstAborted).toBe(false);
     expect(doStream).toHaveBeenCalledTimes(2);
     expect(postMessage).toHaveBeenCalledTimes(2);
     expect(step.outcome).toEqual({ kind: "settled", turn: { output: "Both already posted." } });
@@ -920,7 +919,6 @@ describe("eager inline tool execution (real AI SDK)", () => {
     stream.enqueue(finish("tool-calls"));
     stream.close();
 
-    await new Promise((resolve) => setTimeout(resolve, 10));
     fastGate.resolve();
 
     await expect(stepPromise).rejects.toBeInstanceOf(SessionStreamWriteError);

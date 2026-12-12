@@ -133,7 +133,7 @@ vi.mock("#runtime/sandbox/prewarm.js", () => ({
   prewarmAppSandboxes: prewarmAppSandboxesMock,
 }));
 
-const createScratchDirectory = useTemporaryDirectories();
+const createScratchDirectory = useTemporaryDirectories({ scope: "file" });
 const DEPLOYABLE_BUILD_OPTIONS = { skipSandboxPrewarm: false } as const;
 
 async function createPreparedHost(appRoot: string): Promise<PreparedApplicationHost> {

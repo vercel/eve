@@ -127,7 +127,6 @@ describe("hook ctx.continue()", () => {
     const { inputs, log, prompts } = await runSession({
       drive: async ({ log }) => {
         await until(log, "turn:completed", 3);
-        await new Promise((resolve) => setTimeout(resolve, 300));
       },
       hooks: {
         "until-done": defineHook({
@@ -175,7 +174,6 @@ describe("hook ctx.continue()", () => {
     const { inputs, log } = await runSession({
       drive: async ({ log }) => {
         await until(log, "turn:completed", 1);
-        await new Promise((resolve) => setTimeout(resolve, 500));
       },
       hooks: {
         every: defineHook({
@@ -204,7 +202,7 @@ describe("hook ctx.continue()", () => {
       release = resolve;
     });
     let settled = 0;
-    const { inputs } = await runSession({
+    const { inputs, log } = await runSession({
       drive: async ({ inbox, log }) => {
         await until(log, 'admitted:{"channel":"http"}', 1);
         await resumeRoutedHook(inbox, {
@@ -217,7 +215,13 @@ describe("hook ctx.continue()", () => {
         await new Promise((resolve) => setTimeout(resolve, 300));
         release();
         await until(log, "turn:completed", 2);
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await resumeRoutedHook(inbox, {
+          auth: ALICE,
+          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+          kind: "send",
+          payload: { message: "Alice checks in." },
+        });
+        await until(log, "turn:completed", 3);
       },
       firstCall,
       hooks: {
@@ -233,7 +237,12 @@ describe("hook ctx.continue()", () => {
       name: "hook-continue-yields",
     });
 
-    expect(inputs).toEqual(["Alice asks for the report.", "Bob asks for the appendix."]);
+    expect(inputs).toEqual([
+      "Alice asks for the report.",
+      "Bob asks for the appendix.",
+      "Alice checks in.",
+    ]);
+    expect(log).not.toContain('admitted:{"channel":"http","hook":"until-done"}');
   }, 90_000);
 
   it("runs no continuation when a clear cancels the turn that asked for it", async () => {
@@ -249,7 +258,6 @@ describe("hook ctx.continue()", () => {
         await until(log, "turn:cancelled", 1);
         release();
         await until(log, 'admitted:{"control":"clear"}', 1);
-        await new Promise((resolve) => setTimeout(resolve, 500));
       },
       firstCall,
       hooks: {
@@ -275,7 +283,6 @@ describe("hook ctx.continue()", () => {
     const { inputs, log, prompts } = await runSession({
       drive: async ({ log }) => {
         await until(log, "turn:completed", 2);
-        await new Promise((resolve) => setTimeout(resolve, 500));
       },
       hooks: {
         goal: defineHook({
@@ -345,7 +352,6 @@ describe("hook ctx.continue()", () => {
       const { inputs, log } = await runSession({
         drive: async ({ log }) => {
           await until(log, "turn:completed", 1);
-          await new Promise((resolve) => setTimeout(resolve, 500));
         },
         hooks: {
           guard: defineHook({

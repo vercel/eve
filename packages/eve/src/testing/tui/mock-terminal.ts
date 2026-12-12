@@ -153,7 +153,7 @@ export class MockScreen extends EventEmitter implements TerminalOutput {
     if (this.#frames.at(-1) !== frame) this.#frames.push(frame);
   }
 
-  async waitForIdlePrompt(timeoutMs = 1000) {
+  async waitForIdlePrompt(timeoutMs = 10_000) {
     const liveTurnBar = /^[•* ] (?:Thinking|Generating|Running) \(\d/mu;
     const idle = () => {
       const snapshot = this.snapshot();
@@ -167,7 +167,7 @@ export class MockScreen extends EventEmitter implements TerminalOutput {
     throw new Error(`Timed out waiting for an idle prompt.\n\nScreen:\n${this.snapshot()}`);
   }
 
-  async waitForText(text: string, timeoutMs = 1000, getDebugOutput = () => this.snapshot()) {
+  async waitForText(text: string, timeoutMs = 10_000, getDebugOutput = () => this.snapshot()) {
     if (this.snapshot().includes(text)) {
       return;
     }

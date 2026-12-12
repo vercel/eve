@@ -275,6 +275,31 @@ export function recordingFetch(
   };
 }
 
+const FORWARDED_FETCHES = new WeakMap<typeof globalThis.fetch, typeof globalThis.fetch>();
+
+export function patchGlobalFetch(
+  build: (forward: typeof globalThis.fetch) => typeof globalThis.fetch,
+): () => void {
+  const current = globalThis.fetch;
+  const forward = FORWARDED_FETCHES.get(current) ?? current;
+  const patched = build(forward);
+  FORWARDED_FETCHES.set(patched, forward);
+  globalThis.fetch = patched;
+  return () => {
+    if (globalThis.fetch === patched) globalThis.fetch = forward;
+  };
+}
+
+function formatFailure(error: unknown): string {
+  if (error instanceof Error) return error.stack ?? `${error.name}: ${error.message}`;
+  return typeof error === "string" ? error : JSON.stringify(error);
+}
+
+function describeFailures(failures: readonly unknown[]): string {
+  if (failures.length === 0) return "";
+  return `\nFailures:\n${failures.map((failure) => formatFailure(failure)).join("\n")}`;
+}
+
 export async function withChannelConversation(
   driver: ChannelDriver | ClientDriver,
   body: (conversation: ChannelConversation) => Promise<void>,
@@ -283,18 +308,33 @@ export async function withChannelConversation(
   const waitTimeoutMs = options.waitTimeoutMs ?? WAIT_TIMEOUT_MS;
   const wait: Wait = (label, select, describe) =>
     poll(`${label} on ${driver.name}`, select, describe, waitTimeoutMs);
+  const failures: unknown[] = [];
   if (isClientDriver(driver)) {
     const channel = eveChannel({ auth: () => CLIENT_PERSON });
-    await converse(driver.name, "eve", channel, body, options, wait, (dispatch) =>
-      openClient(driver, dispatch, wait),
+    await converse(
+      driver.name,
+      "eve",
+      channel,
+      body,
+      options,
+      wait,
+      (dispatch) => openClient(driver, dispatch, wait, failures),
+      failures,
     );
     return;
   }
   const calls: PlatformCall[] = [];
   try {
     const channel = driver.createChannel((call) => void calls.push(call));
-    await converse(driver.name, driver.name, channel, body, options, wait, async (dispatch) =>
-      webhookView(driver, calls, dispatch, wait),
+    await converse(
+      driver.name,
+      driver.name,
+      channel,
+      body,
+      options,
+      wait,
+      async (dispatch) => webhookView(driver, calls, dispatch, wait, failures),
+      failures,
     );
   } finally {
     driver.dispose?.();
@@ -327,10 +367,11 @@ function webhookView(
   calls: readonly PlatformCall[],
   dispatch: Dispatch,
   wait: Wait,
+  failures: readonly unknown[] = [],
 ): ClientView {
   const answered: ShownMessage[] = [];
   const describe = () =>
-    `Platform calls:\n${JSON.stringify(calls, null, 2)}\nWebhook answers:\n${JSON.stringify(answered, null, 2)}`;
+    `Platform calls:\n${JSON.stringify(calls, null, 2)}\nWebhook answers:\n${JSON.stringify(answered, null, 2)}${describeFailures(failures)}`;
   async function post(request: Request): Promise<void> {
     const { response, settled } = await dispatch(request);
     await settled;
@@ -436,18 +477,18 @@ async function openClient(
   driver: ClientDriver,
   dispatch: Dispatch,
   wait: Wait,
+  failures: readonly unknown[] = [],
 ): Promise<ClientView> {
-  const original = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
+  const restore = patchGlobalFetch((forward) => async (input, init) => {
     const request = new Request(input, init);
-    if (new URL(request.url).origin !== CLIENT_HOST) return await original(input, init);
+    if (new URL(request.url).origin !== CLIENT_HOST) return await forward(input, init);
     return (await dispatch(request)).response;
-  };
-  const restore = () => void (globalThis.fetch = original);
+  });
   try {
     const view = await driver.open(CLIENT_HOST, wait);
     return {
       ...view,
+      describe: () => view.describe() + describeFailures(failures),
       async close() {
         try {
           await view.close();
@@ -470,6 +511,7 @@ async function converse(
   options: ConversationOptions,
   wait: Wait,
   open: (dispatch: Dispatch) => Promise<ClientView>,
+  failures: unknown[],
 ): Promise<void> {
   if (!isCompiledChannel(created)) throw new Error(`${label} is not a compiled channel.`);
   const channel: CompiledChannel = created;
@@ -634,7 +676,13 @@ async function converse(
           experimental: { subscriptions: { emit: async () => false } },
           requestIp: null,
           to: unsupported("to"),
-          waitUntil: (task) => void pending.push(task),
+          waitUntil: (task) =>
+            void pending.push(
+              task.catch((error: unknown) => {
+                failures.push(error);
+                throw error;
+              }),
+            ),
         },
         async (input) => {
           const generated = createChannelDeliveryMetadata({
@@ -659,8 +707,14 @@ async function converse(
           return { ...handle, deliveryId: delivery.deliveryId };
         },
       );
-      const response = await route.handler(request, args);
-      const settled = Promise.all(pending);
+      const response = await route.handler(request, args).catch((error: unknown) => {
+        failures.push(error);
+        throw error;
+      });
+      const settled = Promise.all(pending).catch((error: unknown) => {
+        failures.push(error);
+        throw error;
+      });
       background.push(settled);
       return { response, settled };
     };

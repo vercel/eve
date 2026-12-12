@@ -1,7 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { setTimeout } from "node:timers/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { Pool } from "pg";
 import { Store, databaseConnection, type Sql } from "../../extension/lib/store.js";
@@ -184,8 +183,7 @@ test("feedback completeness survives Postgres JSONB storage without hiding omitt
 });
 test("expired holders cannot save or release a newer fenced claim", async () => {
   const db = makeStore(),
-    first = (await db.acquire("old", 60))!;
-  await setTimeout(85);
+    first = (await db.acquire("old", 0))!;
   const second = (await db.acquire("new"))!;
   await assert.rejects(db.save(first.lease, experiment()), /lease/);
   await db.release(first.lease);

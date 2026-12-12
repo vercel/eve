@@ -24,12 +24,24 @@ import { z } from "#compiled/zod/index.js";
 
 const dirs: string[] = [];
 const servers: Server[] = [];
+const runtimes: ReturnType<typeof createRuntime>[] = [];
+const closedRuntimes = new WeakSet<object>();
 
 const mktemp = (prefix: string) => {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   dirs.push(dir);
   return dir;
 };
+
+function trackRuntime(runtime: ReturnType<typeof createRuntime>): void {
+  runtimes.push(runtime);
+}
+
+async function closeRuntime(runtime: ReturnType<typeof createRuntime>): Promise<void> {
+  if (closedRuntimes.has(runtime)) return;
+  closedRuntimes.add(runtime);
+  await runtime.close();
+}
 
 async function startApiServer(options: { readonly requiredToken?: string } = {}) {
   const receivedHeaders: (string | undefined)[] = [];
@@ -83,6 +95,9 @@ const CRM_OPENAPI_SPEC = {
 };
 
 afterEach(async () => {
+  for (const runtime of runtimes.splice(0).reverse()) {
+    await closeRuntime(runtime).catch(() => undefined);
+  }
   for (const server of servers.splice(0)) {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -141,6 +156,7 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       }),
       sessions: memory(),
     });
+    trackRuntime(rt);
 
     const result = await (await rt.session("s-conn").send("Look up acme")).result();
     expect(result.status).toBe("completed");
@@ -148,7 +164,7 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
     const toolResultMessage = JSON.stringify(scripted.calls[2]?.prompt.at(-1) ?? "");
     expect(toolResultMessage).toContain("enterprise");
     expect(toolResultMessage).toContain("42");
-    await rt.close();
+    await closeRuntime(rt);
   });
 
   it("parks on interactive OAuth sign-in, rejects forged callbacks, and resumes via createFetchHandler callback on memory()", async () => {
@@ -212,6 +228,7 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       }),
       sessions: memory(),
     });
+    trackRuntime(rt);
 
     const handler = createFetchHandler(rt, {
       authorize: (req) =>
@@ -271,7 +288,7 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
     const toolResult = JSON.stringify(scripted.calls[1]?.prompt.at(-1) ?? "");
     expect(toolResult).toContain("enterprise");
 
-    await rt.close();
+    await closeRuntime(rt);
   });
 
   it("parks and resumes interactive OAuth sign-in on vercel({ dataDir })", async () => {
@@ -335,6 +352,7 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       callbackBaseUrl: "https://world-app.test",
       sessions: vercel({ dataDir }),
     });
+    trackRuntime(rt);
 
     const handler = createFetchHandler(rt, { public: true });
 
@@ -367,7 +385,7 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
     });
 
     expect(api.receivedHeaders).toContain("Bearer tok_world-99");
-    await rt.close();
+    await closeRuntime(rt);
   });
 
   it("preserves requester AuthKey and user-scoped credentials on cross-user approval while attributing responder", async () => {
@@ -464,6 +482,7 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       }),
       sessions: memory(),
     });
+    trackRuntime(rt);
 
     const parked = await (
       await rt.session("s-cross-approval").send("Fetch acme", { auth: alice })
@@ -480,7 +499,7 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
     expect(seenApprovers).toEqual(["user_bob"]);
     expect(seenToolCallers).toEqual(["user_alice"]);
     expect(api.receivedHeaders).toEqual(["Bearer tok_alice"]);
-    await rt.close();
+    await closeRuntime(rt);
   });
 
   it("enforces agent-wide denial and user-approval on inline connection operations through eve__tool", async () => {
@@ -524,12 +543,13 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       }),
       sessions: memory(),
     });
+    trackRuntime(deniedRuntime);
     const deniedResult = await (
       await deniedRuntime.session("s-conn-deny").send("Get acme")
     ).result();
     expect(deniedResult.status).toBe("completed");
     expect(api.receivedHeaders).toEqual([]);
-    await deniedRuntime.close();
+    await closeRuntime(deniedRuntime);
 
     const gatedRuntime = createRuntime({
       agent: defineAgent({
@@ -557,6 +577,7 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       }),
       sessions: memory(),
     });
+    trackRuntime(gatedRuntime);
     const parked = await (await gatedRuntime.session("s-conn-approve").send("Get acme")).result();
     expect(parked.status).toBe("awaiting-input");
     expect(api.receivedHeaders).toEqual([]);
@@ -568,7 +589,7 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
     ).result();
     expect(approved.status).toBe("completed");
     expect(api.receivedHeaders).toEqual(["Bearer tok_static"]);
-    await gatedRuntime.close();
+    await closeRuntime(gatedRuntime);
   });
 
   it("isolates MCP tool catalog caches across independent inline runtimes using the same endpoint", async () => {
@@ -650,6 +671,7 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       }),
       sessions: memory(),
     });
+    trackRuntime(rtA);
     const rtB = createRuntime({
       agent: defineAgent({
         connections: {
@@ -667,6 +689,7 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       }),
       sessions: memory(),
     });
+    trackRuntime(rtB);
 
     try {
       await (await rtA.session("s-mcp-a").send("List tools")).result();
@@ -677,8 +700,8 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
       expect(promptB).toContain("tenant_b_public_tool");
       expect(promptB).not.toContain("tenant_a_secret_tool");
     } finally {
-      await rtA.close();
-      await rtB.close();
+      await closeRuntime(rtA);
+      await closeRuntime(rtB);
     }
   });
 

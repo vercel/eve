@@ -307,6 +307,7 @@ describe("WorldActor serverless lifecycle on @workflow/world-local", () => {
   it("fails the turn closed after three consecutive maxDuration cutoffs (poison-pill guard)", async () => {
     const { world } = localWorld();
     let starts = 0;
+    const inflight: Promise<void>[] = [];
     const runtime = createWorldAgentRuntime(
       {
         instructions: "Always call slow.",
@@ -320,7 +321,9 @@ describe("WorldActor serverless lifecycle on @workflow/world-local", () => {
             description: "Slow.",
             execute: async () => {
               starts += 1;
-              await sleep(600);
+              const work = sleep(600);
+              inflight.push(work);
+              await work;
               return "late";
             },
             inputSchema: z.object({}),
@@ -338,7 +341,7 @@ describe("WorldActor serverless lifecycle on @workflow/world-local", () => {
     expect(turn?.error?.code).toMatch(/TURN_DEADLINE_EXCEEDED|STEP_INTERRUPTED/);
     expect(record?.consecutiveCutoffs).toBeUndefined();
     expect(starts).toBeLessThanOrEqual(3);
-    await sleep(650);
+    await Promise.allSettled(inflight);
     expect((await checkedReplay(runtime, sessionId)).violations).toEqual([]);
   });
 

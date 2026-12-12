@@ -20,6 +20,11 @@ afterEach(() => {
   for (const controller of controllers.splice(0)) controller.abort();
 });
 
+function callbackEndpoint(url: string): { readonly port: number; readonly path: string } {
+  const redirect = new URL(new URL(url).searchParams.get("redirect_uri") ?? "http://localhost/");
+  return { path: redirect.pathname, port: Number(redirect.port) };
+}
+
 function setup() {
   let credentials: ChatGptCredentials | undefined;
   const store: ChatGptCredentialStore = {
@@ -48,6 +53,7 @@ function setup() {
     broker: createCodexTokenBroker({ appServer: missingCodexAppServer(), store, fetch }),
     log: vi.fn(),
     headless: false,
+    port: 0,
   };
 }
 
@@ -73,14 +79,15 @@ describe("native ChatGPT browser login", () => {
           const auth = new URL(url);
           state = auth.searchParams.get("state");
           challenge = auth.searchParams.get("code_challenge");
+          const callback = callbackEndpoint(url);
           expect(auth.searchParams.get("code_challenge_method")).toBe("S256");
           expect(state?.length).toBeGreaterThanOrEqual(32);
           const wrong = await globalThis.fetch(
-            "http://127.0.0.1:1455/auth/callback?state=wrong&error=denied",
+            `http://127.0.0.1:${callback.port}${callback.path}?state=wrong&error=denied`,
           );
           expect(wrong.status).toBe(400);
           const valid = await globalThis.fetch(
-            `http://127.0.0.1:1455/auth/callback?state=${state}&code=authorization-code`,
+            `http://127.0.0.1:${callback.port}${callback.path}?state=${state}&code=authorization-code`,
           );
           expect(valid.status).toBe(200);
         })();
@@ -107,18 +114,25 @@ describe("native ChatGPT browser login", () => {
 
   it("cancels the listener without storing credentials, allowing the next login", async () => {
     const options = setup();
+    let callbackPort: number | undefined;
     await expect(
       ensureChatGptAuth({
         ...options,
         signal: options.controller.signal,
-        open: () => options.controller.abort(new Error("cancelled")),
+        open: (url) => {
+          callbackPort = callbackEndpoint(url).port;
+          options.controller.abort(new Error("cancelled"));
+        },
       }),
     ).rejects.toThrow("cancelled");
     expect(options.store.update).not.toHaveBeenCalled();
+    const port = callbackPort;
+    if (port === undefined) throw new Error("the sign-in flow never opened a callback URL");
+    expect(port).toBeGreaterThan(0);
     const server = createServer();
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
-      server.listen(1455, "127.0.0.1", resolve);
+      server.listen(port, "127.0.0.1", resolve);
     });
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
@@ -131,8 +145,9 @@ describe("native ChatGPT browser login", () => {
         ...options,
         open: (url) => {
           const state = new URL(url).searchParams.get("state");
+          const callback = callbackEndpoint(url);
           browser = globalThis.fetch(
-            `http://127.0.0.1:1455/auth/callback?state=${state}&error=denied&error_description=secret`,
+            `http://127.0.0.1:${callback.port}${callback.path}?state=${state}&error=denied&error_description=secret`,
           );
         },
       }),

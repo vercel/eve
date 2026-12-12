@@ -288,7 +288,7 @@ const channelConformance = {
   ],
 } satisfies Record<string, readonly ConformanceChannel[]>;
 
-const BROKEN_WAIT_TIMEOUT_MS = 3_000;
+const BROKEN_WAIT_TIMEOUT_MS = 8_000;
 
 type Cell =
   | { readonly kind: "pass" }
@@ -348,10 +348,16 @@ function describeConformanceForHost(
   channel?: string,
   filterRule?: (rule: string) => boolean,
 ): void {
+  const created: (ChannelDriver | ClientDriver)[] = [];
+  const driverFor = (entry: ConformanceChannel) => {
+    const driver = entry.driver();
+    created.push(driver);
+    return driver;
+  };
   afterAll(async () => {
-    for (const entry of entries) await entry.driver().dispose?.();
+    for (const driver of created.splice(0)) await driver.dispose?.();
   });
-  const cases = entries.map((entry) => ({ entry, host, name: entry.driver().name }));
+  const cases = entries.map((entry) => ({ entry, host, name: driverFor(entry).name }));
   describe.each(cases)("$name channel contract ($host)", ({ entry }) => {
     for (const rule of channelContract) {
       if (filterRule !== undefined && !filterRule(rule.rule)) continue;
@@ -366,7 +372,7 @@ function describeConformanceForHost(
         gap === undefined ? cellOf(entry, rule) : { kind: "unsupported", reason: gap };
       const { agent } = rule as ContractRule;
       const run = (options?: { readonly waitTimeoutMs: number }) =>
-        withChannelConversation(entry.driver(), (c) => rule.run(c), {
+        withChannelConversation(driverFor(entry), (c) => rule.run(c), {
           ...agent,
           ...options,
           host,

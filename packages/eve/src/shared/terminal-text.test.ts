@@ -90,6 +90,7 @@ describe("editable input geometry", () => {
     const line = JSON.stringify({ excerpts: "x".repeat(64 * 1024) });
     const start = performance.now();
     const lines = wrapVisibleLine(line, 120);
+    // @timing-ok: linear-time guard; a quadratic wrap over a 64 KiB payload takes minutes
     expect(performance.now() - start).toBeLessThan(500);
     expect(lines.length).toBeGreaterThan(500);
     expect(lines.join("")).toBe(line);

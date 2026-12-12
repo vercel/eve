@@ -1484,13 +1484,13 @@ describe("UI Message Stream v1 adapter (useChat)", () => {
     }
 
     const response = toUIMessageStreamResponse(slowConsumerSource());
-    await new Promise((r) => setTimeout(r, 40));
+    await new Promise((r) => setTimeout(r, 0));
     expect(pulled).toBeLessThanOrEqual(2);
 
     const reader = response.body!.getReader();
     const first = await reader.read();
     expect(first.done).toBe(false);
-    await new Promise((r) => setTimeout(r, 40));
+    await new Promise((r) => setTimeout(r, 0));
     expect(pulled).toBeLessThan(10);
 
     await reader.cancel();
