@@ -24,6 +24,7 @@ import { createSession } from "#hosts/local/dev-session.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { traceTestPhases } from "#testing/test-phase-trace.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
@@ -37,6 +38,7 @@ import {
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 
 const MODEL_GLOBAL = "__eveLoadAgentModel";
+const TOOL_PHASE_GLOBAL = "__eveLoadAgentToolPhase";
 
 const dynamicModelSource = (extra = "") => `import { defineAgent, defineDynamic } from "eve";
 
@@ -55,7 +57,10 @@ const FIXTURE: Readonly<Record<string, string>> = {
 
 export default defineTool({
   description: "Look up a change.",
-  execute: async () => ({ changes: 3 }),
+  execute: async () => {
+    (globalThis as Record<string, (() => void) | undefined>).${TOOL_PHASE_GLOBAL}?.();
+    return { changes: 3 };
+  },
   inputSchema: { type: "object", properties: {} },
 });
 `,
@@ -74,7 +79,7 @@ export default defineDynamic(() =>
 
 type Call = { readonly prompt: unknown; readonly tools: readonly string[] };
 
-function recordingModel() {
+function recordingModel(onModelCall?: (number: number) => void) {
   const calls: Call[] = [];
   const script = [
     () => toolCallStreamResult({ input: "{}", toolCallId: "call-lookup", toolName: "lookup" }),
@@ -84,6 +89,7 @@ function recordingModel() {
     new MockLanguageModelV4({
       doStream: async (options: LanguageModelV4CallOptions) => {
         calls.push({ prompt: options.prompt, tools: (options.tools ?? []).map((t) => t.name) });
+        onModelCall?.(calls.length);
         return script[Math.min(calls.length - 1, script.length - 1)]!();
       },
       modelId: "layout",
@@ -106,8 +112,11 @@ function normalize(calls: readonly Call[]): unknown {
   );
 }
 
-async function requestsOf(run: () => Promise<void>): Promise<readonly Call[]> {
-  const recorded = recordingModel();
+async function requestsOf(
+  run: () => Promise<void>,
+  onModelCall?: (number: number) => void,
+): Promise<readonly Call[]> {
+  const recorded = recordingModel(onModelCall);
   (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = recorded.model;
   await run();
   return recorded.calls;
@@ -116,11 +125,28 @@ async function requestsOf(run: () => Promise<void>): Promise<readonly Call[]> {
 describe("loadAgent", () => {
   const createAppRoot = useTemporaryAppRoots();
 
-  it("sends the model what the same directory sends compiled, with default tools and subagents", async () => {
-    const app = await createAppRoot("eve-load-agent-", { files: FIXTURE });
+  it("sends the model what the same directory sends compiled, with default tools and subagents", async ({
+    signal,
+  }) => {
+    const trace = traceTestPhases("loadAgent parity", signal);
+    const app = await trace.run("fixture setup", () =>
+      createAppRoot("eve-load-agent-", { files: FIXTURE }),
+    );
 
-    const compiled = await requestsOf(async () => {
-      await compileAgent({ startPath: app.appRoot });
+    const global = globalThis as Record<string, unknown>;
+    const previousModel = global[MODEL_GLOBAL];
+    const run = async (lane: string, body: () => Promise<void>) => {
+      global[TOOL_PHASE_GLOBAL] = () => trace.mark(`${lane}:tool lookup`);
+      try {
+        return await requestsOf(body, (call) => trace.mark(`${lane}:model call ${call}`));
+      } finally {
+        delete global[TOOL_PHASE_GLOBAL];
+        if (previousModel === undefined) delete global[MODEL_GLOBAL];
+        else global[MODEL_GLOBAL] = previousModel;
+      }
+    };
+    const compiled = await run("compiled", async () => {
+      await trace.run("compiled:compile", () => compileAgent({ startPath: app.appRoot }));
       const runtime = createLocalRuntime({
         compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
       });
@@ -131,17 +157,23 @@ describe("loadAgent", () => {
           continuationToken: "alice",
           runtime,
         });
-        await (await alice.send("What's in the release?", { auth: null })).result();
+        await trace.run("compiled:turn result", async () =>
+          (await alice.send("What's in the release?", { auth: null })).result(),
+        );
       } finally {
-        await runtime.dispose();
+        await trace.run("compiled:runtime cleanup", () => runtime.dispose());
       }
     });
-    const loaded = await requestsOf(async () => {
-      const session = await createSession(await loadAgent(app.agentRoot));
+    const loaded = await run("loaded", async () => {
+      const agent = await trace.run("loaded:compile", () => loadAgent(app.agentRoot));
+      const session = await trace.run("loaded:session setup", () => createSession(agent));
       try {
-        await (await session.send("What's in the release?")).result();
+        await trace.run("loaded:turn result", async () =>
+          (await session.send("What's in the release?")).result(),
+        );
       } finally {
-        await session.end().catch(() => {});
+        const end = await trace.run("loaded:session end admission", () => session.end());
+        await trace.run("loaded:session end and runtime cleanup", () => end.result());
       }
     });
 

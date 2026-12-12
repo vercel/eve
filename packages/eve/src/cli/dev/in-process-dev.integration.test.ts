@@ -77,10 +77,20 @@ export default defineSandbox(() => environment.open());
     );
     (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = model;
 
-    const dev = await startInProcessDev({ appRoot: app.appRoot });
+    const instructionsPath = join(app.agentRoot, "instructions.md");
+    const reloaded = Promise.withResolvers<{ error?: unknown }>();
+    const dev = await startInProcessDev({
+      appRoot: app.appRoot,
+      onError: (error) => reloaded.resolve({ error }),
+      onReload: ({ changedPath }) => {
+        if (changedPath === instructionsPath) reloaded.resolve({});
+      },
+    });
     const renderedSnapshots: string[] = [];
     const replyV1 = Promise.withResolvers<void>();
     const replyV2 = Promise.withResolvers<void>();
+    const errors: string[] = [];
+    let firstTurnId: string | undefined;
     let turnIndex = 0;
     let exit = false;
     const renderer: AgentTUIRenderer = {
@@ -91,8 +101,11 @@ export default defineSandbox(() => environment.open());
         if (current === 0) return { text: "First turn", type: "submit" };
         if (current === 1) {
           await replyV1.promise;
-          await writeFile(join(app.agentRoot, "instructions.md"), "Updated dev instructions.\n");
-          await dev.watched.reload("instructions.md");
+          if (exit) return undefined;
+          await writeFile(instructionsPath, "Updated dev instructions.\n");
+          const { error } = await reloaded.promise;
+          if (error !== undefined) throw error;
+          if (exit) return undefined;
           return { text: "Second turn", type: "submit" };
         }
         await replyV2.promise;
@@ -102,10 +115,20 @@ export default defineSandbox(() => environment.open());
       renderConversation: (view) => {
         const serialized = JSON.stringify(view);
         renderedSnapshots.push(serialized);
-        if (serialized.includes("Reply v1")) replyV1.resolve();
-        if (serialized.includes("Reply v2")) replyV2.resolve();
+        const { session, turns } = view.data.view;
+        const turnId = session.latestTurnId;
+        if (turnId === undefined || turns[turnId]?.status !== "settled") return;
+        firstTurnId ??= turnId;
+        if (turnId === firstTurnId) replyV1.resolve();
+        else replyV2.resolve();
       },
-      renderError: () => {},
+      renderError: (title, detail) => {
+        errors.push(`${title}: ${detail}`);
+        exit = true;
+        replyV1.resolve();
+        replyV2.resolve();
+        reloaded.resolve({});
+      },
       renderNotice: () => {},
     };
 
@@ -116,6 +139,7 @@ export default defineSandbox(() => environment.open());
       });
       await runner.run();
 
+      expect(errors).toEqual([]);
       expect(seenSystem).toHaveLength(2);
       expect(seenSystem[0]).toContain("Initial dev instructions.");
       expect(seenSystem[1]).toContain("Updated dev instructions.");
