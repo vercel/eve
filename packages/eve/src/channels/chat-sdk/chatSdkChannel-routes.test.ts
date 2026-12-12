@@ -336,6 +336,82 @@ describe("chatSdkChannel completing a streamed reply", () => {
   });
 });
 
+describe("chatSdkChannel replying from a fresh instance", () => {
+  function freshInstance(adapter: TestAdapter & Adapter) {
+    const bridge = chatSdkChannel({
+      adapters: { test: adapter },
+      logger: "warn",
+      state: memoryState(),
+      streaming: false,
+      userName: "bot",
+    });
+    const compiled = compiledChannel<ChatSdkChannelState>(bridge.channel);
+    const channel = { ...compiled.adapter, state: { thread: THREAD } };
+    const ctx = buildAdapterContext(channel, stubSessionAccessor());
+    return {
+      delta: () =>
+        callChannelEvent(
+          channel,
+          channelEvent("content.delta", { delta: "Hel", kind: "text", partId: "part-1" }),
+          ctx,
+        ),
+      reply: (value: string) =>
+        callChannelEvent(
+          channel,
+          channelEvent("content.completed", {
+            kind: "text",
+            partId: "part-1",
+            phase: "reply",
+            runId: "run-1",
+            value,
+          }),
+          ctx,
+        ),
+    };
+  }
+
+  it("initializes adapters before posting, as adapters that unlock keys need", async () => {
+    const adapter = testAdapter();
+    adapter.requireInitialize = true;
+
+    await freshInstance(adapter).reply("Hello");
+
+    expect(adapter.chat).not.toBeNull();
+    expect(adapter.posted).toEqual([{ message: { markdown: "Hello" }, threadId: THREAD_ID }]);
+  });
+
+  it("still posts when initialization fails", async () => {
+    const adapter = testAdapter();
+    adapter.initializeError = new Error("identity lookup failed");
+
+    await freshInstance(adapter).reply("Hello");
+
+    expect(adapter.posted).toEqual([{ message: { markdown: "Hello" }, threadId: THREAD_ID }]);
+  });
+
+  it("retries initialization on the next event after it fails", async () => {
+    const logs = captureLogRecords();
+    const adapter = testAdapter();
+    adapter.requireInitialize = true;
+    adapter.initializeError = new Error("key unlock failed");
+    const instance = freshInstance(adapter);
+
+    await instance.reply("First");
+    await instance.delta();
+    adapter.initializeError = null;
+    await instance.reply("Second");
+
+    expect(adapter.initializeCalls).toBe(2);
+    expect(adapter.posted).toContainEqual({
+      message: { markdown: "Second" },
+      threadId: THREAD_ID,
+    });
+    expect(
+      logs.records.filter((record) => record.message.startsWith("Chat SDK initialization failed")),
+    ).toHaveLength(1);
+  });
+});
+
 describe("chatSdkChannel call status", () => {
   it("shows top-level tool calls and ignores nested calls made inside a program", async () => {
     const adapter = testAdapter();
@@ -390,6 +466,9 @@ class TestAdapter {
   edited: Array<{ message: AdapterPostableMessage; messageId: string; threadId: string }> = [];
   typing: string[] = [];
   editError: Error | null = null;
+  initializeCalls = 0;
+  initializeError: Error | null = null;
+  requireInitialize = false;
   postEphemeral?: (
     threadId: string,
     userId: string,
@@ -397,6 +476,8 @@ class TestAdapter {
   ) => Promise<EphemeralMessage | null>;
 
   async initialize(chat: ChatInstance): Promise<void> {
+    this.initializeCalls += 1;
+    if (this.initializeError) throw this.initializeError;
     this.chat = chat;
   }
 
@@ -471,6 +552,7 @@ class TestAdapter {
   }
 
   async postMessage(threadId: string, posted: AdapterPostableMessage): Promise<RawMessage> {
+    if (this.requireInitialize && !this.chat) throw new Error("adapter not initialized");
     this.posted.push({ message: posted, threadId });
     return { id: `posted-${this.posted.length}`, raw: posted, threadId };
   }
