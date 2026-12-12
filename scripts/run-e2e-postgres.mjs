@@ -101,10 +101,6 @@ const waitForServerExit = (timeoutMs) =>
       resolvePromise(true);
     });
   });
-const cleanUp = () => {
-  stopServer("SIGTERM");
-  releaseWorkTree();
-};
 const cleanUpAsync = async () => {
   const startedAt = Date.now();
   stopServer("SIGTERM");
@@ -118,8 +114,7 @@ const cleanUpAsync = async () => {
 };
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
-    cleanUp();
-    process.exit(1);
+    void cleanUpAsync().finally(() => process.exit(1));
   });
 }
 

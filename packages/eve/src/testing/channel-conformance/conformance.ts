@@ -289,6 +289,7 @@ const channelConformance = {
 } satisfies Record<string, readonly ConformanceChannel[]>;
 
 const BROKEN_TIMEOUT_SYMPTOM_MS = 2_500;
+const BROKEN_NON_TIMEOUT_MS = 8_000;
 
 type Cell =
   | { readonly kind: "pass" }
@@ -387,7 +388,9 @@ function describeConformanceForHost(
           `${rule.rule} (broken: ${cell.broken.reason})`,
           () =>
             expect(
-              run(waitsForTimeout ? { waitTimeoutMs: BROKEN_TIMEOUT_SYMPTOM_MS } : undefined),
+              run({
+                waitTimeoutMs: waitsForTimeout ? BROKEN_TIMEOUT_SYMPTOM_MS : BROKEN_NON_TIMEOUT_MS,
+              }),
             ).rejects.toThrow(cell.broken.symptom),
           60_000,
         );

@@ -32,7 +32,7 @@ const MAX_CONCURRENT_TEMPLATES = Math.max(3, Math.floor(CPU_COUNT / 2));
 // A lockfile check only installs the committed lockfile and typechecks, which
 // drops to 1-3s per template once the pnpm store is warm, so it can fill every
 // CPU instead of waiting out the waves a two-CPU-per-template bound creates.
-const MAX_CONCURRENT_LOCKFILE_TEMPLATES = Math.max(4, CPU_COUNT);
+const MAX_CONCURRENT_LOCKFILE_TEMPLATES = Math.min(Math.max(4, CPU_COUNT), 12);
 
 const VALID_MODES = new Set(["all", "lockfile", "tarball"]);
 const VALID_PHASES = new Set(["all", "agent", "web"]);
@@ -598,28 +598,22 @@ const copyTemplateSource = (source, destination) => {
 // SMOKE_SPLIT_BY_TEMPLATE. A table that no longer matches the template's script
 // falls back to the whole script so a renamed smoke entry point cannot silently
 // drop the server check.
-const resolveBundleSmoke = (template, manifest) => {
+const runBundleSmoke = async (template, manifest, options) => {
   const testSmoke = manifest.scripts?.["test:smoke"];
-  if (testSmoke === undefined) return null;
+  if (testSmoke === undefined) return;
   const split = SMOKE_SPLIT_BY_TEMPLATE[template];
-  if (split === undefined) return { scriptName: "test:smoke" };
+  if (split === undefined) {
+    await run(template, "pnpm", ["test:smoke"], options);
+    return;
+  }
   if (!testSmoke.includes(split.bundle)) {
     process.stdout.write(
       `[${template}] test:smoke no longer contains ${JSON.stringify(split.bundle)}, so the whole script runs after the production build. Update SMOKE_SPLIT_BY_TEMPLATE in scripts/check-template-compatibility.mjs to split it again.\n`,
     );
-    return { scriptName: "test:smoke" };
-  }
-  return { command: split.bundle };
-};
-
-const runBundleSmoke = async (template, manifest, options) => {
-  const smoke = resolveBundleSmoke(template, manifest);
-  if (smoke === null) return;
-  if (smoke.command !== undefined) {
-    await run(template, "sh", ["-c", smoke.command], options);
+    await run(template, "pnpm", ["test:smoke"], options);
     return;
   }
-  await run(template, "pnpm", [smoke.scriptName], options);
+  await run(template, "sh", ["-c", split.bundle], options);
 };
 
 // The non-bundle half of a split `test:smoke`: scripts that import template
@@ -721,9 +715,13 @@ const checkTemplate = async (
         const services = loadVercelServiceRunners(template, destination);
         await Promise.all(services.python.map((fn) => fn()));
       }
-      // Nothing else is left to run here: templates in SMOKE_SPLIT_BY_TEMPLATE
-      // keep their non-bundle tests in the agent phase, which the same CI run
-      // always executes, and the rest have no bundle-independent smoke step.
+      // Templates in SMOKE_SPLIT_BY_TEMPLATE run their non-bundle tests in the
+      // agent phase (which the same CI run always executes). Any other template
+      // with a `test:smoke` script still runs it here so skipping the web bundle
+      // never silently drops coverage.
+      if (SMOKE_SPLIT_BY_TEMPLATE[template] === undefined && manifest.scripts?.["test:smoke"]) {
+        await run(template, "pnpm", ["test:smoke"], { cwd: destination });
+      }
       return;
     }
     if (hasVercelTs) {

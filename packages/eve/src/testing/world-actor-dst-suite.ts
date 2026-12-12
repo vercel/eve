@@ -832,41 +832,41 @@ async function runSeed(seed: number, stats: Stats, verbose = false): Promise<See
   return { seed, trace, violations };
 }
 
-export const WORLD_ACTOR_DST_ALL_BATCHES: readonly number[] = Array.from(
-  { length: BATCHES },
-  (_, index) => index,
-);
+const DST_PARTS: readonly (readonly number[])[] = [
+  [0, 1, 2],
+  [3, 4, 5],
+  [6, 7],
+  [8, 9],
+];
 
-export interface WorldActorDstBatchesOptions {
-  readonly batches: readonly number[];
-  readonly label: string;
-  readonly assertChaosCoverage?: boolean;
-  readonly runThisPart?: boolean;
-}
+const ALL_BATCHES: readonly number[] = Array.from({ length: BATCHES }, (_, index) => index);
 
-export function describeWorldActorDstSingleSeed(): void {
+export function describeWorldActorDst(part: number, dstSeedsEnv: string | undefined): void {
   const onlySeed = process.env.DST_SEED === undefined ? undefined : Number(process.env.DST_SEED);
-  if (onlySeed === undefined) return;
-  it(`replays seed ${onlySeed}`, async () => {
-    const result = await runSeed(onlySeed, emptyStats(), true);
-    console.log(result.trace.join("\n"));
-    expect(result.violations).toEqual([]);
-  }, 600_000);
-}
-
-export function describeWorldActorDstBatches(options: WorldActorDstBatchesOptions): void {
-  const freshSeedCount = Number(process.env.DST_SEEDS ?? DEFAULT_SEEDS);
-  const onlySeed = process.env.DST_SEED === undefined ? undefined : Number(process.env.DST_SEED);
+  if (part === 0 && onlySeed !== undefined) {
+    it(`replays seed ${onlySeed}`, async () => {
+      const result = await runSeed(onlySeed, emptyStats(), true);
+      console.log(result.trace.join("\n"));
+      expect(result.violations).toEqual([]);
+    }, 600_000);
+  }
+  const fullRun = dstSeedsEnv !== undefined;
+  const freshSeedCount = Number(dstSeedsEnv ?? DEFAULT_SEEDS);
+  const batches = fullRun && part === 0 ? ALL_BATCHES : (DST_PARTS[part] ?? []);
   const perBatch = Math.ceil(freshSeedCount / BATCHES);
-  const seedCount = options.batches.reduce((total, batch) => {
+  const seedCount = batches.reduce((total, batch) => {
     const first = batch * perBatch;
     return total + Math.max(0, Math.min(perBatch, freshSeedCount - first));
   }, 0);
-  const skipped = onlySeed !== undefined || options.runThisPart === false;
-  describe.skipIf(skipped)(`${options.label} (${seedCount} seeds)`, () => {
+  const skipped = onlySeed !== undefined || (fullRun && part !== 0);
+  const label =
+    fullRun && part === 0
+      ? `WorldActor SimulatedWorld DST (${seedCount} seeds)`
+      : `WorldActor SimulatedWorld DST part ${part + 1} (${seedCount} seeds)`;
+  describe.skipIf(skipped)(label, () => {
     const stats = emptyStats();
     const failures: Seed[] = [];
-    for (const batch of options.batches) {
+    for (const batch of batches) {
       const first = batch * perBatch;
       const count = Math.max(0, Math.min(perBatch, freshSeedCount - first));
       if (count === 0) continue;
@@ -891,7 +891,7 @@ export function describeWorldActorDstBatches(options: WorldActorDstBatchesOption
     it("reports chaos coverage", () => {
       process.stdout.write(`WORLD_ACTOR_DST_STATS=${JSON.stringify(stats)}\n`);
       expect(stats.seeds).toBe(seedCount);
-      if (options.assertChaosCoverage !== true) return;
+      if (part > 1) return;
       expect(stats.kills).toBeGreaterThan(0);
       expect(stats.steals).toBeGreaterThan(0);
       expect(stats.cutoffs).toBeGreaterThan(0);

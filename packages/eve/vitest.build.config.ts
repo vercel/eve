@@ -1,6 +1,4 @@
 import { defineConfig } from "vitest/config";
-import { BaseSequencer } from "vitest/node";
-import type { TestSpecification } from "vitest/node";
 
 import {
   FRAMEWORK_SCENARIO_FILES,
@@ -10,6 +8,7 @@ import {
   SCENARIO_TARBALL_GLOBAL_SETUP,
   SCENARIO_TEST_OPTIONS,
 } from "./vitest.scenario-shared.ts";
+import { createWeightFirstSequencer, lptShardLists, parseShard } from "./vitest.shard.ts";
 
 const DEFAULT_BUILD_WEIGHT_MS = 5_000;
 
@@ -56,12 +55,6 @@ const MEASURED_BUILD_WEIGHTS_MS: Readonly<Record<string, number>> = {
   "test/scenarios/web-chat-service-build.scenario.test.ts": 9_000,
 };
 
-const SHARDED_BUILD_FILES = [
-  ...FRAMEWORK_SCENARIO_FILES,
-  ...PRODUCTION_BUILD_SCENARIO_FILES,
-  ...PACKAGING_SCENARIO_FILES,
-];
-
 function buildFileWeight(file: string): number {
   const normalized = file.replaceAll("\\", "/");
   const measured = MEASURED_BUILD_WEIGHTS_MS[normalized];
@@ -72,69 +65,15 @@ function buildFileWeight(file: string): number {
   return DEFAULT_BUILD_WEIGHT_MS;
 }
 
-function parseBuildShard(raw: string | undefined): readonly [number, number] | undefined {
-  if (raw === undefined || raw === "") return undefined;
-  const match = /^(\d+)\/(\d+)$/u.exec(raw.trim());
-  if (match === null) throw new Error(`Invalid EVE_BUILD_SHARD: ${raw}`);
-  const index = Number(match[1] ?? "");
-  const total = Number(match[2] ?? "");
-  if (total < 1 || index < 1 || index > total) throw new Error(`Invalid EVE_BUILD_SHARD: ${raw}`);
-  return [index - 1, total];
-}
+const BUILD_SHARD = parseShard(process.env.EVE_BUILD_SHARD, "EVE_BUILD_SHARD");
+const [SHARD_FRAMEWORK_BUILDS, SHARD_PRODUCTION_BUILD, SHARD_PACKAGING] = lptShardLists(
+  [FRAMEWORK_SCENARIO_FILES, PRODUCTION_BUILD_SCENARIO_FILES, PACKAGING_SCENARIO_FILES],
+  BUILD_SHARD,
+  buildFileWeight,
+  "EVE_BUILD_SHARD",
+) as [string[], string[], string[]];
 
-function packBuildShardFiles(total: number): readonly (readonly string[])[] {
-  const shards = Array.from({ length: total }, () => ({ files: [] as string[], weight: 0 }));
-  const ordered = [...SHARDED_BUILD_FILES].sort(
-    (left, right) => buildFileWeight(right) - buildFileWeight(left) || left.localeCompare(right),
-  );
-  for (const file of ordered) {
-    let target = shards[0]!;
-    for (const shard of shards) if (shard.weight < target.weight) target = shard;
-    target.files.push(file);
-    target.weight += buildFileWeight(file);
-  }
-  return shards.map((shard) => shard.files);
-}
-
-function assertBuildShardPartition(shards: readonly (readonly string[])[]): void {
-  const assigned = shards.flat();
-  const unique = new Set(assigned);
-  if (unique.size !== assigned.length) {
-    const duplicated = assigned.filter((file, index) => assigned.indexOf(file) !== index);
-    throw new Error(
-      `EVE_BUILD_SHARD would run ${[...new Set(duplicated)].join(", ")} more than once. A build scenario file belongs to exactly one shard.`,
-    );
-  }
-  const missing = SHARDED_BUILD_FILES.filter((file) => !unique.has(file));
-  if (missing.length > 0) {
-    throw new Error(
-      `EVE_BUILD_SHARD never runs ${missing.join(", ")}. Every build scenario file belongs to exactly one shard.`,
-    );
-  }
-}
-
-const BUILD_SHARD = parseBuildShard(process.env.EVE_BUILD_SHARD);
-
-const BUILD_SHARD_FILES = (() => {
-  if (BUILD_SHARD === undefined) return undefined;
-  const shards = packBuildShardFiles(BUILD_SHARD[1]);
-  assertBuildShardPartition(shards);
-  return new Set(shards[BUILD_SHARD[0]] ?? []);
-})();
-
-function buildShardInclude(files: readonly string[]): string[] {
-  if (BUILD_SHARD_FILES === undefined) return [...files];
-  return files.filter((file) => BUILD_SHARD_FILES.has(file));
-}
-
-class WeightFirstSequencer extends BaseSequencer {
-  override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
-    return [...files].sort((left, right) => {
-      const difference = buildFileWeight(right.moduleId) - buildFileWeight(left.moduleId);
-      return difference === 0 ? left.moduleId.localeCompare(right.moduleId) : difference;
-    });
-  }
-}
+const WeightFirstSequencer = createWeightFirstSequencer(buildFileWeight);
 
 export default defineConfig({
   resolve: {
@@ -158,7 +97,7 @@ export default defineConfig({
         test: {
           ...SCENARIO_TEST_OPTIONS,
           globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
-          include: buildShardInclude(FRAMEWORK_SCENARIO_FILES),
+          include: SHARD_FRAMEWORK_BUILDS,
           name: "framework-builds",
         },
       },
@@ -167,7 +106,7 @@ export default defineConfig({
         test: {
           ...SCENARIO_TEST_OPTIONS,
           globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
-          include: buildShardInclude(PRODUCTION_BUILD_SCENARIO_FILES),
+          include: SHARD_PRODUCTION_BUILD,
           name: "production-build",
         },
       },
@@ -176,7 +115,7 @@ export default defineConfig({
         test: {
           ...SCENARIO_TEST_OPTIONS,
           globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
-          include: buildShardInclude(PACKAGING_SCENARIO_FILES),
+          include: SHARD_PACKAGING,
           name: "packaging",
         },
       },

@@ -4,11 +4,11 @@ import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { defineConfig } from "vitest/config";
-import { BaseSequencer, type TestSpecification } from "vitest/node";
 
 import { SHARED_STATE_USE_FORKS } from "./test/setup/shared-state-use.js";
 import { isWorkflowIntegrationTest } from "./test/setup/workflow-use.js";
 import { workspaceChannelPackages } from "./test/setup/workspace-channel-packages.js";
+import { createWeightFirstSequencer, lptShardLists, parseShard } from "./vitest.shard.ts";
 
 import { workflow } from "./src/testing/workflow-vitest-plugin.js";
 
@@ -46,28 +46,9 @@ function integrationWeight(path: string): number {
   return HEAVY_INTEGRATION_WEIGHTS_MS[path] ?? DEFAULT_INTEGRATION_WEIGHT_MS;
 }
 
-function compareByWeightThenPath(left: string, right: string): number {
-  const weightDiff = integrationWeight(right) - integrationWeight(left);
-  if (weightDiff !== 0) return weightDiff;
-  if (left === right) return 0;
-  return left < right ? -1 : 1;
-}
-
-function weightOfModule(moduleId: string): number {
-  return integrationWeight(relative(ROOT, moduleId).replaceAll("\\", "/"));
-}
-
-class WeightFirstSequencer extends BaseSequencer {
-  override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
-    const sorted = await super.sort(files);
-    return [...sorted].sort((left, right) => {
-      const weightDiff = weightOfModule(right.moduleId) - weightOfModule(left.moduleId);
-      if (weightDiff !== 0) return weightDiff;
-      if (left.moduleId === right.moduleId) return 0;
-      return left.moduleId < right.moduleId ? -1 : 1;
-    });
-  }
-}
+const WeightFirstSequencer = createWeightFirstSequencer((moduleId) =>
+  integrationWeight(relative(ROOT, moduleId).replaceAll("\\", "/")),
+);
 
 const linuxOnlyTests: string[] = [];
 const fastIsolatedTests: string[] = [];
@@ -121,46 +102,19 @@ const SHARED_SETUP_FILES = [
   "./test/setup/mock-ai-gateway.ts",
 ];
 
-function parseShard(raw: string | undefined): readonly [number, number] | undefined {
-  if (raw === undefined || raw === "") return undefined;
-  const match = /^(\d+)\/(\d+)$/.exec(raw.trim());
-  if (match === null) throw new Error(`Invalid EVE_INTEGRATION_SHARD: ${raw}`);
-  const index = Number(match[1]);
-  const total = Number(match[2]);
-  if (total < 1 || index < 1 || index > total) {
-    throw new Error(`Invalid EVE_INTEGRATION_SHARD: ${raw}`);
-  }
-  return [index - 1, total];
-}
+const INTEGRATION_SHARD = parseShard(process.env.EVE_INTEGRATION_SHARD, "EVE_INTEGRATION_SHARD");
 
-function lptShard(
-  lists: ReadonlyArray<readonly string[]>,
-  shard: readonly [number, number] | undefined,
-): string[][] {
-  if (shard === undefined) return lists.map((files) => [...files]);
-  const [slot, total] = shard;
-  const loads: number[] = Array.from({ length: total }, () => 0);
-  const placed = new Map<string, number>();
-  for (const file of lists.flat().sort(compareByWeightThenPath)) {
-    let target = 0;
-    for (let index = 1; index < total; index += 1) {
-      if (loads[index]! < loads[target]!) target = index;
-    }
-    loads[target]! += integrationWeight(file);
-    placed.set(file, target);
-  }
-  return lists.map((files) => files.filter((file) => placed.get(file) === slot));
-}
-
-const INTEGRATION_SHARD = parseShard(process.env.EVE_INTEGRATION_SHARD);
-
-const [SHARD_FAST_ISOLATED, SHARD_FAST_SHARED] = lptShard(
+const [SHARD_FAST_ISOLATED, SHARD_FAST_SHARED] = lptShardLists(
   [fastIsolatedTests, fastSharedTests],
   INTEGRATION_SHARD,
+  integrationWeight,
+  "EVE_INTEGRATION_SHARD",
 ) as [string[], string[]];
-const [SHARD_WORKFLOW_ISOLATED, SHARD_WORKFLOW_SHARED] = lptShard(
+const [SHARD_WORKFLOW_ISOLATED, SHARD_WORKFLOW_SHARED] = lptShardLists(
   [workflowIsolatedTests, workflowSharedTests],
   INTEGRATION_SHARD,
+  integrationWeight,
+  "EVE_INTEGRATION_SHARD",
 ) as [string[], string[]];
 
 const PROJECT_SPECS: ReadonlyArray<readonly [string, string[], boolean, boolean]> = [
