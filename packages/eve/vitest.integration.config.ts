@@ -1,8 +1,10 @@
 import { globSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
+import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { defineConfig } from "vitest/config";
+import { BaseSequencer, type TestSpecification } from "vitest/node";
 
 import { SHARED_STATE_USE_FORKS } from "./test/setup/shared-state-use.js";
 import { isWorkflowIntegrationTest } from "./test/setup/workflow-use.js";
@@ -13,6 +15,58 @@ import { workflow } from "./src/testing/workflow-vitest-plugin.js";
 const INTEGRATION_TESTS = ["src/**/*.integration.test.ts", "test/**/*.integration.test.ts"];
 const LINUX_ONLY_MARKER = "// @linux-only:";
 const ROOT = fileURLToPath(new URL(".", import.meta.url));
+
+const DEFAULT_INTEGRATION_WEIGHT_MS = 1_000;
+
+const HEAVY_INTEGRATION_WEIGHTS_MS: Readonly<Record<string, number>> = {
+  "src/channels/chat-sdk/conformance.integration.test.ts": 6_000,
+  "src/channels/chat-sdk/registry-templates.integration.test.ts": 9_000,
+  "src/channels/discord/conformance.integration.test.ts": 10_000,
+  "src/channels/linq/conformance.integration.test.ts": 34_000,
+  "src/cli/dev/in-process-dev.integration.test.ts": 15_000,
+  "src/embed/load-agent.integration.test.ts": 38_000,
+  "src/embed/watch-agent.integration.test.ts": 11_000,
+  "src/execution/session-stranded.integration.test.ts": 18_000,
+  "src/execution/session/edge-cases.integration.test.ts": 30_000,
+  "src/execution/session/entry-prewarm.integration.test.ts": 9_000,
+  "src/harness/hitl/hitl-evals.integration.test.ts": 19_000,
+  "src/hosts/fenced/storage.integration.test.ts": 15_000,
+  "src/hosts/local/cancellation-evals.integration.test.ts": 18_000,
+  "src/hosts/local/subagents-evals.integration.test.ts": 19_000,
+  "src/hosts/local/subagents-hitl-evals.integration.test.ts": 18_000,
+  "src/hosts/local/workflow-tools-evals.integration.test.ts": 14_000,
+  "src/internal/portable/portable.integration.test.ts": 10_000,
+  "src/models/decide-evals.integration.test.ts": 13_000,
+  "src/testing/session-host/workflow.integration.test.ts": 9_000,
+  "test/channels/recall/conformance.integration.test.ts": 30_000,
+};
+
+function integrationWeight(path: string): number {
+  return HEAVY_INTEGRATION_WEIGHTS_MS[path] ?? DEFAULT_INTEGRATION_WEIGHT_MS;
+}
+
+function compareByWeightThenPath(left: string, right: string): number {
+  const weightDiff = integrationWeight(right) - integrationWeight(left);
+  if (weightDiff !== 0) return weightDiff;
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
+function weightOfModule(moduleId: string): number {
+  return integrationWeight(relative(ROOT, moduleId).replaceAll("\\", "/"));
+}
+
+class WeightFirstSequencer extends BaseSequencer {
+  override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {
+    const sorted = await super.sort(files);
+    return [...sorted].sort((left, right) => {
+      const weightDiff = weightOfModule(right.moduleId) - weightOfModule(left.moduleId);
+      if (weightDiff !== 0) return weightDiff;
+      if (left.moduleId === right.moduleId) return 0;
+      return left.moduleId < right.moduleId ? -1 : 1;
+    });
+  }
+}
 
 const linuxOnlyTests: string[] = [];
 const fastIsolatedTests: string[] = [];
@@ -78,32 +132,41 @@ function parseShard(raw: string | undefined): readonly [number, number] | undefi
   return [index - 1, total];
 }
 
-function roundRobinShard(
-  files: readonly string[],
+function lptShard(
+  lists: ReadonlyArray<readonly string[]>,
   shard: readonly [number, number] | undefined,
-): string[] {
-  if (shard === undefined) return [...files];
+): string[][] {
+  if (shard === undefined) return lists.map((files) => [...files]);
   const [slot, total] = shard;
-  return files.filter((_, index) => index % total === slot);
+  const loads: number[] = Array.from({ length: total }, () => 0);
+  const placed = new Map<string, number>();
+  for (const file of lists.flat().sort(compareByWeightThenPath)) {
+    let target = 0;
+    for (let index = 1; index < total; index += 1) {
+      if (loads[index]! < loads[target]!) target = index;
+    }
+    loads[target]! += integrationWeight(file);
+    placed.set(file, target);
+  }
+  return lists.map((files) => files.filter((file) => placed.get(file) === slot));
 }
 
 const INTEGRATION_SHARD = parseShard(process.env.EVE_INTEGRATION_SHARD);
 
+const SHARD_LISTS = lptShard(
+  [fastIsolatedTests, fastSharedTests, workflowIsolatedTests, workflowSharedTests],
+  INTEGRATION_SHARD,
+);
+const SHARD_FAST_ISOLATED = SHARD_LISTS[0]!;
+const SHARD_FAST_SHARED = SHARD_LISTS[1]!;
+const SHARD_WORKFLOW_ISOLATED = SHARD_LISTS[2]!;
+const SHARD_WORKFLOW_SHARED = SHARD_LISTS[3]!;
+
 const PROJECT_SPECS: ReadonlyArray<readonly [string, string[], boolean, boolean]> = [
-  ["integration-fast-isolated", roundRobinShard(fastIsolatedTests, INTEGRATION_SHARD), true, false],
-  ["integration-fast-shared", roundRobinShard(fastSharedTests, INTEGRATION_SHARD), false, false],
-  [
-    "integration-workflow-isolated",
-    roundRobinShard(workflowIsolatedTests, INTEGRATION_SHARD),
-    true,
-    true,
-  ],
-  [
-    "integration-workflow-shared",
-    roundRobinShard(workflowSharedTests, INTEGRATION_SHARD),
-    false,
-    true,
-  ],
+  ["integration-fast-isolated", SHARD_FAST_ISOLATED, true, false],
+  ["integration-fast-shared", SHARD_FAST_SHARED, false, false],
+  ["integration-workflow-isolated", SHARD_WORKFLOW_ISOLATED, true, true],
+  ["integration-workflow-shared", SHARD_WORKFLOW_SHARED, false, true],
 ];
 
 export default defineConfig({
@@ -129,6 +192,7 @@ export default defineConfig({
     globalSetup: ["./test/setup/sandbox-image.ts"],
     hookTimeout: 60_000,
     maxWorkers: Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2))),
+    sequence: { sequencer: WeightFirstSequencer },
     server: {
       deps: {
         inline: [/@beeper\/chat-adapter-matrix/u],

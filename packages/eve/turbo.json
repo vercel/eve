@@ -29,7 +29,7 @@
         "!test/**"
       ],
       "outputs": ["$TURBO_EXTENDS$", "docs/**"],
-      "tags": ["ci", "ci:cpus:8"]
+      "tags": ["ci", "ci:cpus:16"]
     },
     "build:compiled": {
       "dependsOn": ["^build"],
@@ -133,7 +133,7 @@
       "tags": []
     },
     "test:unit:1": {
-      "dependsOn": ["build"],
+      "dependsOn": ["build:compiled"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.eve/**",
@@ -152,7 +152,7 @@
       "tags": ["ci", "ci:cpus:8"]
     },
     "test:unit:2": {
-      "dependsOn": ["build"],
+      "dependsOn": ["build:compiled"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.eve/**",
