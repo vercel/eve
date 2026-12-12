@@ -4,6 +4,7 @@ import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import { activeStepAdmission } from "#kernel/admission.js";
 import type { PrincipalAuth } from "#kernel/principal.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
@@ -13,6 +14,7 @@ import {
   type SessionEndRequest,
 } from "#shared/continuation.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
+import type { JsonObject } from "#shared/json.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { sha256HexAsync } from "#shared/sha256.js";
@@ -99,7 +101,14 @@ export const mergeCancelRequested = (
       : incoming;
 
 export function alarmWakeAtOf(record: SessionRecord, ended: boolean): number | undefined {
-  if (ended) return undefined;
+  if (ended) {
+    if (hasUndispatchedChannelLines(record)) {
+      return record.ownerId !== undefined && record.leaseExpiresAt !== undefined
+        ? record.leaseExpiresAt
+        : 0;
+    }
+    return undefined;
+  }
   if (record.ownerId !== undefined && record.leaseExpiresAt !== undefined) {
     return record.leaseExpiresAt;
   }
@@ -107,7 +116,8 @@ export function alarmWakeAtOf(record: SessionRecord, ended: boolean): number | u
   if (
     record.hasRunnableWork === true ||
     hasAdmittablePendingInput(record) ||
-    hasActiveCancel(record)
+    hasActiveCancel(record) ||
+    hasUndispatchedChannelLines(record)
   ) {
     return 0;
   }
@@ -233,7 +243,7 @@ export async function scanAlarmIndex(
       }
       const record = parseSessionRecord(sessionEntry.value);
       const ended = isEnded(record);
-      if (ended) {
+      if (ended && !hasUndispatchedChannelLines(record)) {
         await storage.delete(key).catch(() => undefined);
         checked.add(sessionId);
         continue;
@@ -308,10 +318,27 @@ export interface SessionContextSlice {
   readonly userState?: Readonly<Record<string, unknown>>;
 }
 
+export interface ChannelDeliveryMeta {
+  readonly channelKey: string;
+  readonly continuationToken?: string;
+  readonly statePatch?: JsonObject;
+}
+
+export interface ChannelBindingRecord {
+  readonly channelKey: string;
+  readonly continuationToken?: string;
+  readonly state: JsonObject;
+  readonly auth: SessionAuthContext | null;
+  readonly turnId?: string;
+  readonly dispatchedSeq: number;
+  readonly retired?: true;
+}
+
 export interface PendingDelivery extends HarnessStepInput {
   readonly deliveryId?: string;
   readonly inputText?: string;
   readonly clientContext?: readonly string[];
+  readonly channelMeta?: ChannelDeliveryMeta;
 }
 
 const EPHEMERAL_CONTEXT_KEYS: ReadonlySet<string> = new Set([
@@ -347,8 +374,11 @@ export function toPendingDelivery(input: HarnessStepInput | PendingDelivery): Pe
             maxBytes: input.uploadPolicy.maxBytes,
           }
         : undefined;
+  const channelMeta =
+    "channelMeta" in input && input.channelMeta !== undefined ? input.channelMeta : undefined;
   return {
     ...(deliveryId !== undefined && { deliveryId }),
+    ...(channelMeta !== undefined && { channelMeta }),
     ...(input.message !== undefined && { message: input.message }),
     ...(inputText !== undefined && { inputText }),
     ...(clientContext !== undefined && { clientContext }),
@@ -377,7 +407,13 @@ export function fromPendingDelivery(
   pending: PendingDelivery | undefined,
 ): HarnessStepInput | undefined {
   if (pending === undefined) return undefined;
-  const { clientContext, deliveryId: _deliveryId, inputText, ...rest } = pending;
+  const {
+    channelMeta: _channelMeta,
+    clientContext,
+    deliveryId: _deliveryId,
+    inputText,
+    ...rest
+  } = pending;
   return attachClientContext(attachInputText({ ...rest }, inputText), clientContext);
 }
 
@@ -511,7 +547,41 @@ export interface SessionRecord extends SessionContextSlice {
   readonly pendingLines?: readonly { readonly seq: number; readonly encoded: string }[];
   readonly linesClosed?: boolean;
   readonly turnSteps?: { readonly turnId: string; readonly steps: number };
+  readonly channel?: ChannelBindingRecord;
   readonly updatedAt: number;
+}
+
+export function hasUndispatchedChannelLines(
+  record: Pick<SessionRecord, "channel" | "nextLineSeq">,
+): boolean {
+  if (record.channel === undefined || record.channel.retired === true) return false;
+  return record.channel.dispatchedSeq < (record.nextLineSeq ?? 0) - 1;
+}
+
+export function projectChannelBinding(
+  current: ChannelBindingRecord | undefined,
+  taken: PendingDelivery | undefined,
+  facts: readonly SessionEvent[],
+): ChannelBindingRecord | undefined {
+  const meta = taken?.channelMeta;
+  if (!meta) return current;
+  if (current && current.channelKey !== meta.channelKey)
+    throw new Error("Channel binding mismatch.");
+  const start = facts.find((fact) => fact.type === "turn.started");
+  if (
+    !start ||
+    !("deliveryId" in start.data.cause) ||
+    start.data.cause.deliveryId !== deliveryIdOf(taken)
+  )
+    return current;
+  return {
+    channelKey: meta.channelKey,
+    continuationToken: meta.continuationToken ?? current?.continuationToken,
+    auth: taken.auth === undefined ? (current?.auth ?? null) : taken.auth,
+    state: { ...current?.state, ...meta.statePatch },
+    turnId: start.data.turnId,
+    dispatchedSeq: current?.dispatchedSeq ?? -1,
+  };
 }
 
 export function deliveryIdOf(
@@ -544,10 +614,12 @@ function hasQueuedWork(record: SessionRecord): boolean {
   const ended =
     record.state !== undefined && storedProjection(record.state).view.session.status === "ended";
   return (
-    hasAdmittablePendingInput(record) ||
-    record.hasRunnableWork === true ||
-    hasActiveCancel(record) ||
-    (!ended && record.reactions?.sessionEnd !== undefined)
+    hasUndispatchedChannelLines(record) ||
+    (!ended &&
+      (hasAdmittablePendingInput(record) ||
+        record.hasRunnableWork === true ||
+        hasActiveCancel(record) ||
+        record.reactions?.sessionEnd !== undefined))
   );
 }
 

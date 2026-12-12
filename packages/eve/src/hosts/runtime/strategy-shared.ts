@@ -223,6 +223,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
   const drivePromise = track(
     rt
       .deliver(sessionId, stepPayload, {
+        ...(input.channelMeta !== undefined && { channelMeta: input.channelMeta }),
         onAccepted(info) {
           acceptedNextLineSeq = info?.nextLineSeq;
           resolveAccepted();

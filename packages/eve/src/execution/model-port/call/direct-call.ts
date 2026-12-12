@@ -90,7 +90,10 @@ export async function createDirectModelCaller(
       ? { model: which as LanguageModel, renew: undefined }
       : reference === turnReference
         ? await input.turnModel()
-        : await credentialedModelOf(await config.resolveModel(reference!));
+        : await credentialedModelOf(
+            await config.resolveModel(reference!),
+            runtime.hostPorts.modelCredentials,
+          );
   const profile = resolveModelProfile(model);
   const stack = await sessionHarness(runtime.ctx);
   const headers = buildGatewayAttributionHeaders(profile, config.runtimeIdentity);
@@ -110,6 +113,7 @@ export async function createDirectModelCaller(
     const mergedOpts = resolveCallProviderOptions({
       agentTag,
       auth: runtime.ctx.get(AuthKey) ?? null,
+      ctx: runtime.ctx,
       overrides: providerOptions,
       profile,
       promptCache: promptCache === "turn" ? undefined : "none",
@@ -145,6 +149,7 @@ export async function createDirectModelCaller(
             override.messages ?? rest.messages,
             profile,
             runtime.ctx,
+            runtime.hostPorts.attachments,
           );
           const system = compactionInstructions(rest.system, extraSystemNote);
           const maxOutputTokens = (lastMaxOutputTokens = resolveMaxOutputTokens(
