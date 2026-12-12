@@ -53,6 +53,7 @@ import {
 import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
 import {
   applyStreamDelta,
+  closeActiveTextStream,
   editChatSdkMessage,
   finalizeStream,
   ignoreNotImplemented,
@@ -144,7 +145,7 @@ export interface ChatSdkChannelContext<TAdapters extends ChatSdkAdapters = ChatS
   readonly bot: Chat<TAdapters>;
   readonly thread: Thread | null;
   state: ChatSdkChannelState;
-  /** Whether streamed deltas are delivered via a post+edit fallback. */
+  /** Whether streamed deltas are delivered as they arrive. */
   readonly streaming: boolean;
   /** Minimum interval between streaming edits, in ms. */
   readonly streamingEditIntervalMs: number;
@@ -240,10 +241,10 @@ export interface ChatSdkChannelConfig<
     event: ActionEvent,
   ) => SessionAuthContext | null | Promise<SessionAuthContext | null>;
   /**
-   * Whether the default handlers stream assistant output by posting an initial
-   * message and editing it as deltas arrive. Defaults to `true`. Set to `false`
-   * for adapters that only deliver a single message per turn (e.g. email), so
-   * replies post once on completion.
+   * Whether the default handlers stream assistant output as deltas arrive,
+   * using native adapter streaming when available and post+edit otherwise.
+   * Defaults to `true`. Set to `false` for adapters that only deliver one
+   * message per turn (e.g. email), so replies post once on completion.
    */
   readonly streaming?: boolean;
   /**
@@ -311,7 +312,10 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
   const inputActionPrefix = config.inputActionPrefix ?? DEFAULT_INPUT_ACTION_PREFIX;
   const streaming = config.streaming ?? true;
   const streamingEditIntervalMs =
-    config.streamingEditIntervalMs ?? DEFAULT_STREAMING_EDIT_INTERVAL_MS;
+    config.streamingEditIntervalMs ??
+    config.streamingUpdateIntervalMs ??
+    DEFAULT_STREAMING_EDIT_INTERVAL_MS;
+  const fallbackStreamingPlaceholderText = config.fallbackStreamingPlaceholderText ?? null;
   const mergedEvents: ChatSdkChannelEvents<TAdapters> = {
     ...defaultEvents<TAdapters>(inputActionPrefix),
     ...config.events,
@@ -366,7 +370,12 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
         state,
         streaming,
         streamingEditIntervalMs,
-        thread: threadFromState(bot, state),
+        thread: threadFromState(
+          bot,
+          state,
+          streamingEditIntervalMs,
+          fallbackStreamingPlaceholderText,
+        ),
       };
     },
     routes: adapterNames(config.adapters).flatMap((adapterName) => {
@@ -487,9 +496,13 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
   return {
     async "turn.started"(event, { channel, view }) {
       channel.state.pendingToolCallMessage = null;
+      await closeActiveTextStream(channel.state);
       resetStream(channel.state);
       if (startsReplyTurn(event, view)) return;
       await safeStartTyping(channel.thread, "Working...");
+    },
+    async "model.settled"(_event, { channel }) {
+      if (await closeActiveTextStream(channel.state)) resetStream(channel.state);
     },
     async "call.requested"({ data }, { channel }) {
       if ("callId" in data.owner) return;
@@ -529,19 +542,21 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
       if (contentPhase(data.phase) === "narration") {
         channel.state.pendingToolCallMessage = text ? (firstNonEmptyLine(text) ?? null) : null;
         if (text) {
-          await ignoreNotImplemented(() => finalizeStream(channel, text, false));
+          await ignoreNotImplemented(() => finalizeStream(channel, data.partId, text, false));
         } else {
+          await closeActiveTextStream(channel.state);
           resetStream(channel.state);
         }
         return;
       }
       channel.state.pendingToolCallMessage = null;
       if (!text) {
+        await closeActiveTextStream(channel.state);
         resetStream(channel.state);
         return;
       }
       try {
-        await finalizeStream(channel, text, true);
+        await finalizeStream(channel, data.partId, text, true);
       } catch (error) {
         await reportUndeliveredReply(
           {
@@ -556,10 +571,12 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
       }
     },
     async "turn.settled"({ data }, { channel }) {
+      await closeActiveTextStream(channel.state);
       const notice = failureNotice(data, "turn");
       if (notice !== undefined) await channel.thread?.post(notice);
     },
     async "session.ended"({ data }, { channel }) {
+      await closeActiveTextStream(channel.state);
       const notice = failureNotice(data, { restart: "message" });
       if (notice !== undefined) await channel.thread?.post(notice);
     },
@@ -749,6 +766,8 @@ async function fetchAttachment<TAdapters extends ChatSdkAdapters>(
 function threadFromState<TAdapters extends ChatSdkAdapters>(
   bot: Chat<TAdapters>,
   state: ChatSdkChannelState,
+  streamingUpdateIntervalMs: number,
+  fallbackStreamingPlaceholderText: string | null,
 ): Thread | null {
   if (!state.thread) return null;
   try {
@@ -760,9 +779,11 @@ function threadFromState<TAdapters extends ChatSdkAdapters>(
       currentMessage: serialized.currentMessage
         ? Message.fromJSON(serialized.currentMessage)
         : undefined,
+      fallbackStreamingPlaceholderText,
       id: serialized.id,
       isDM: serialized.isDM,
       stateAdapter: bot.getState(),
+      streamingUpdateIntervalMs,
     });
   } catch (error) {
     log.warn("failed to rebuild Chat SDK thread from channel state", { error });

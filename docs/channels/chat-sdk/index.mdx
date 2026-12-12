@@ -56,7 +56,7 @@ Each adapter serves its webhook at `/eve/v1/{adapterName}`, so this one is `/eve
 
 ## Configure streaming
 
-Replies stream by default: eve posts a message and edits it as text arrives. Set `streaming: false` for surfaces that can't edit sent messages, such as email and WhatsApp, so the reply posts once.
+Replies stream by default, using the adapter's native streaming when available and post-then-edit otherwise. Set `streaming: false` for surfaces that send one message per turn, such as email and WhatsApp, so the reply posts once.
 
 ## Human-in-the-loop interactions
 
