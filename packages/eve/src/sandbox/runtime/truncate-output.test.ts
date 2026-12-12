@@ -102,6 +102,15 @@ describe("truncateHead", () => {
 describe("truncateOutput", () => {
   it.each([
     { input: "", budget: 0, value: "", originalBytes: 0, keptBytes: 0, truncated: false },
+    { input: "🙂A", budget: 3, value: "", originalBytes: 5, keptBytes: 0, truncated: true },
+    {
+      input: "\uD800A",
+      budget: 3,
+      value: "\uD800",
+      originalBytes: 4,
+      keptBytes: 3,
+      truncated: true,
+    },
     {
       input: "Aé水🙂Z",
       budget: 11,
