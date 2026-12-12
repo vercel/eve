@@ -74,7 +74,6 @@ import {
 } from "#hosts/fenced/session-record.js";
 import {
   absorb,
-  createLineFilter,
   createRunIo,
   queuePrefixOf,
   registerWorldQueueHandler,
@@ -88,11 +87,12 @@ import {
   type Plan,
   type RunHandle,
   type RunIo,
+  type StreamSeek,
   type WakeInput,
   type WorldIoConfig,
   type WorldSessionRecord,
 } from "./world-actor-io.js";
-import type { WorldPort, WorldQueueResult } from "./world-port.js";
+import type { WorldPort, WorldQueueOptions, WorldQueueResult } from "./world-port.js";
 
 const log = createLogger("execution.world-actor");
 
@@ -184,6 +184,7 @@ interface LocalSession extends BaseLocalSession<WorldDeliverResult> {
 
 interface Claim {
   readonly acquired: boolean;
+  readonly appended?: true;
   readonly duplicate?: true;
   readonly ended?: true;
   readonly takeover?: true;
@@ -249,10 +250,28 @@ function sameDurableState(before: WorldSessionRecord, after: WorldSessionRecord)
   const durable = ({
     leaseExpiresAt: _lease,
     stagedLines: _lines,
+    streamSeek: _seek,
     updatedAt: _updated,
     ...rest
   }: WorldSessionRecord) => JSON.stringify(rest);
   return durable(before) === durable(after);
+}
+
+function advanceStreamSeek(
+  current: StreamSeek | undefined,
+  candidate: StreamSeek | undefined,
+): StreamSeek | undefined {
+  if (candidate === undefined) return current;
+  if (current === undefined) return candidate;
+  if (candidate.seq < current.seq || candidate.chunkIndex < current.chunkIndex) return current;
+  if (
+    candidate.epoch > current.epoch ||
+    candidate.seq > current.seq ||
+    candidate.chunkIndex > current.chunkIndex
+  ) {
+    return candidate;
+  }
+  return current;
 }
 
 const earliest = (...times: readonly (number | undefined)[]): number | undefined => {
@@ -272,13 +291,17 @@ export class WorldAgentKeyMismatchError extends Error {
 const delayUntil = (at: number, from: number) =>
   Math.min(MAX_QUEUE_DELAY_SECONDS, Math.max(1, Math.ceil((at - from) / 1000)));
 
-export async function scanWorldAlarms(
+interface WorldAlarmEntry {
+  readonly agentKey?: string;
+  readonly sessionId: string;
+}
+
+export async function scanWorldAlarmEntries(
   world: WorldPort,
   io: RunIo,
   at: number,
-  agentKey?: string,
-): Promise<string[]> {
-  const due: string[] = [];
+): Promise<WorldAlarmEntry[]> {
+  const due: WorldAlarmEntry[] = [];
   let cursor: string | undefined;
   do {
     const page = await world.runs.list({
@@ -293,13 +316,11 @@ export async function scanWorldAlarms(
       try {
         const handle = (await io.adopt(sessionId, run))!;
         const { record } = await io.load(handle);
-        if (
-          record !== undefined &&
-          record.agentKey === agentKey &&
-          !isSessionEnded(record) &&
-          isSessionDue(record, at)
-        ) {
-          due.push(sessionId);
+        if (record !== undefined && !isSessionEnded(record) && isSessionDue(record, at)) {
+          due.push({
+            ...(record.agentKey !== undefined && { agentKey: record.agentKey }),
+            sessionId,
+          });
         }
       } catch (error) {
         log.warn("skipped an unreadable session run while scanning alarms", {
@@ -415,14 +436,25 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         };
   };
 
-  const leaseFor = (current: WorldSessionRecord, ts: number): WorldSessionRecord => ({
-    ...current,
-    ...(agentKey !== undefined && { agentKey }),
-    fence: current.fence + 1,
-    leaseExpiresAt: ts + leaseMs,
-    ownerId,
-    updatedAt: ts,
-  });
+  const leaseFor = (
+    handle: RunHandle,
+    current: WorldSessionRecord,
+    ts: number,
+  ): WorldSessionRecord => {
+    const isTakeover = current.ownerId !== undefined || current.linesDirty === true;
+    const streamSeek = isTakeover
+      ? current.streamSeek
+      : advanceStreamSeek(current.streamSeek, io.confirmedSeek(handle, current.fence));
+    return {
+      ...current,
+      ...(agentKey !== undefined && { agentKey }),
+      fence: current.fence + 1,
+      leaseExpiresAt: ts + leaseMs,
+      ownerId,
+      ...(streamSeek !== undefined && { streamSeek }),
+      updatedAt: ts,
+    };
+  };
 
   const takeoverOf = (current: WorldSessionRecord) =>
     current.ownerId !== undefined || current.linesDirty === true ? { takeover: true as const } : {};
@@ -433,8 +465,9 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     cancel?: true,
     alreadyPosted = false,
     onlyIfDue = false,
+    existingHandle?: RunHandle,
   ): Promise<Claim | undefined> {
-    const handle = await io.open(sessionId, input !== undefined);
+    const handle = existingHandle ?? (await io.open(sessionId, input !== undefined));
     if (handle === undefined) return undefined;
     const id = deliveryIdOf(input);
     let posted = alreadyPosted;
@@ -458,22 +491,27 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             record: current,
           });
         }
-        const pendingInputs =
-          input === undefined || queued ? current.pendingInputs : [...current.pendingInputs, input];
+        const appended = input !== undefined && !queued;
+        const pendingInputs = appended ? [...current.pendingInputs, input] : current.pendingInputs;
         if (active) {
           const requestCancel =
             cancel === true && current.ownerId !== ownerId && current.cancelRequested !== true;
-          if ((input !== undefined && !queued) || requestCancel) return done("post");
+          if (appended || requestCancel) return done("post");
           return done({ acquired: false, record: { ...current, pendingInputs } });
         }
         if (onlyIfDue && !isSessionDue(current, ts)) {
           return done({ acquired: false, record: current });
         }
-        const record = leaseFor({ ...current, pendingInputs }, ts);
+        const record = leaseFor(handle, { ...current, pendingInputs }, ts);
         return {
           kind: "write",
           record,
-          result: { acquired: true, record, ...takeoverOf(current) },
+          result: {
+            acquired: true,
+            ...((appended || posted) && { appended: true as const }),
+            record,
+            ...takeoverOf(current),
+          },
         };
       });
       if (outcome.result !== "post") {
@@ -499,7 +537,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       const ts = now();
       const current = existing ?? initialRecord(sessionId, ts);
       if (isSessionLeaseActive(current, ts)) return done({ acquired: false, record: current });
-      const record = leaseFor(current, ts);
+      const record = leaseFor(handle, current, ts);
       return { kind: "write", record, result: { acquired: true, record, ...takeoverOf(current) } };
     });
     return claimOf(handle, outcome)!;
@@ -538,36 +576,65 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     ...(wakeAt !== undefined && { wakeAt }),
   });
 
+  const enqueueStrict = async (
+    handle: RunHandle,
+    input: WakeInput,
+    options: Parameters<typeof io.enqueue>[2],
+  ): Promise<WorldQueueResult> => {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await io.enqueue(handle, input, options);
+      } catch (error) {
+        if (attempt >= QUEUE_SEND_ATTEMPTS) throw error;
+      }
+    }
+  };
+
   const enqueueQuietly = async (
     handle: RunHandle,
     input: WakeInput,
     options: Parameters<typeof io.enqueue>[2],
   ): Promise<WorldQueueResult | undefined> => {
-    for (let attempt = 1; ; attempt += 1) {
-      try {
-        return await io.enqueue(handle, input, options);
-      } catch (error) {
-        if (attempt >= QUEUE_SEND_ATTEMPTS) {
-          log.warn("a WorldActor queue send failed", {
-            error,
-            reason: input.reason,
-            sessionId: input.sessionId,
-          });
-          return undefined;
-        }
-      }
+    try {
+      return await enqueueStrict(handle, input, options);
+    } catch (error) {
+      log.warn("a WorldActor queue send failed", {
+        error,
+        reason: input.reason,
+        sessionId: input.sessionId,
+      });
+      return undefined;
     }
   };
 
   async function openWriter(handle: RunHandle, claim: Claim) {
     const { record } = claim;
     const pending = record.stagedLines ?? [];
+    if (claim.takeover === true) io.invalidateLocalFeed(handle);
     const fenced = claim.takeover === true ? await io.fenceStream(handle, record.fence) : undefined;
-    const allocated = Math.max(record.nextLineSeq ?? 0, fenced ?? 0);
-    const confirmedThrough = io.confirmedLines(handle, record.fence - 1) ?? 0;
+    const allocated = Math.max(record.nextLineSeq ?? 0, fenced?.next ?? 0);
+    const prevSeek = io.confirmedSeek(handle, record.fence - 1);
+    const confirmedThrough = prevSeek?.seq ?? 0;
     const start =
-      fenced ?? Math.min(Math.max(pending[0]?.seq ?? allocated, confirmedThrough), allocated);
-    const writer = io.createLineWriter(handle, record.fence, start, config.streamFlushMs);
+      fenced?.next ?? Math.min(Math.max(pending[0]?.seq ?? allocated, confirmedThrough), allocated);
+    const baseSeek = record.streamSeek;
+    const startChunkIndex =
+      fenced !== undefined
+        ? fenced.chunkIndex
+        : prevSeek !== undefined && prevSeek.seq === start
+          ? prevSeek.chunkIndex
+          : baseSeek !== undefined && start >= baseSeek.seq
+            ? baseSeek.chunkIndex + (start - baseSeek.seq)
+            : start;
+    const initialSeek: StreamSeek | undefined =
+      fenced !== undefined
+        ? { chunkIndex: fenced.chunkIndex, epoch: record.fence, seq: fenced.next }
+        : undefined;
+    if (claim.takeover !== true) io.beginLocalFeed(handle, record.fence, start);
+    const writer = io.createLineWriter(handle, record.fence, start, startChunkIndex, {
+      flushMs: config.streamFlushMs,
+      initialSeek,
+    });
     const covered = new Set(pending.map(({ seq }) => seq));
     for (let seq = start; seq < allocated; seq += 1) {
       if (!covered.has(seq)) writer.put(seq, undefined);
@@ -599,6 +666,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         if (!isSuperseded(error)) throw error;
         run.leaseLost.abort();
         run.writer?.stop();
+        io.invalidateLocalFeed(handle);
         throw lostLease(run);
       }
     };
@@ -739,6 +807,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         () => false,
       );
       run.writer!.stop();
+      if (reason === "cutoff" || !flushed) io.invalidateLocalFeed(handle);
       run.record = await lease.writeOwned({
         ...absorb(run.record, local.inbox.splice(0)),
         ...(reason === "cutoff" && {
@@ -762,6 +831,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     const abandon = async (error: unknown) => {
       stopDriving(run);
       run.writer?.stop();
+      io.invalidateLocalFeed(handle);
       run.failed = true;
       if (local.driving === 0) local.slice = local.steering = undefined;
       settlement.rejectFailed(error);
@@ -852,7 +922,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           const seq = run.nextSeq;
           run.nextSeq += 1;
           const [line] = linesOf(eventsOf(publication), new Date(now()).toISOString());
-          run.writer!.put(seq, lineJson(line!));
+          run.writer!.put(seq, lineJson(line!), false);
         }
         return observe(sessionId, publication, messages);
       };
@@ -914,8 +984,14 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         );
         local.auth = nextContext.auth;
         local.state = snapshot.session.state;
-        if (!leased) await run.writer!.flush();
+        const confirmedBefore = run.writer!.confirmed();
+        const earliestStaged =
+          latest.stagedLines?.find(({ seq }) => seq >= confirmedBefore)?.seq ?? first;
+        if (!leased && confirmedBefore < earliestStaged) {
+          await run.writer!.flush();
+        }
         const confirmed = run.writer!.confirmed();
+        const streamSeek = advanceStreamSeek(latest.streamSeek, run.writer!.confirmedSeek());
         const stagedLines = [
           ...(latest.stagedLines?.filter(({ seq }) => seq >= confirmed && seq < first) ?? []),
           ...staged.filter(({ seq }) => seq >= confirmed),
@@ -946,6 +1022,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           schemaVersion: latest.schemaVersion,
           sessionId,
           stagedLines: stagedLines.length > 0 ? stagedLines : undefined,
+          ...(streamSeek !== undefined && { streamSeek }),
           state: snapshot.session.state,
           turnSteps: ended ? undefined : turnSteps,
           updatedAt: ts,
@@ -963,6 +1040,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         if (ended) {
           await run.writer!.flush();
           await world.streams.close(handle.runId, handle.streamName);
+          io.endLocalFeed(handle, fence, true);
         }
         if (config.onEvent !== undefined && flushed.length > 0) {
           const context = { beforeView: storedProjection(previous.state).view };
@@ -1228,6 +1306,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       unsubscribeShutdown?.();
       lease.stop();
       releaseChannel?.();
+      io.endLocalFeed(handle, run.fence, run.record.linesClosed === true);
       await scheduler.finish();
     }
   }
@@ -1244,20 +1323,58 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     };
   }
 
+  const driveWake = (
+    sessionId: string,
+    key: string,
+  ): readonly [input: WakeInput, options: WorldQueueOptions] =>
+    world.capabilities?.experimental_queueHold === true
+      ? [
+          wakeInput(sessionId, "drive"),
+          {
+            experimental_hold: config.queueConsumerGroup
+              ? { consumerGroup: config.queueConsumerGroup }
+              : true,
+            idempotencyKey: `drive:${key}`,
+          },
+        ]
+      : [
+          wakeInput(sessionId, "backstop"),
+          {
+            delaySeconds: Math.max(1, Math.ceil(leaseMs / 1000)),
+            idempotencyKey: `backstop:${key}`,
+          },
+        ];
+
+  const releaseUnusedHold = (
+    sent: WorldQueueResult | undefined,
+    sessionId: string,
+  ): Promise<void> | undefined => {
+    const hold = sent?.experimental_hold;
+    if (hold?.status !== "held") return undefined;
+    const releasing = hold
+      .consume(async () => undefined)
+      .catch((error: unknown) => {
+        log.warn("failed to release unused WorldActor queue hold", { error, sessionId });
+      });
+    config.waitUntil?.(releasing);
+    return releasing;
+  };
+
   async function driveInRequest(
     sessionId: string,
     claim: Claim,
     local: LocalSession,
     drive: Drive,
+    preSent?: WorldQueueResult,
   ): Promise<WorldDeliverResult> {
     const handle = claim.handle!;
     if (world.capabilities?.experimental_queueHold === true) {
-      const sent = await enqueueQuietly(handle, wakeInput(sessionId, "drive"), {
-        experimental_hold: config.queueConsumerGroup
-          ? { consumerGroup: config.queueConsumerGroup }
-          : true,
-        idempotencyKey: `drive:${handle.runId}:${claim.record.fence}`,
-      });
+      const sent =
+        preSent ??
+        (await enqueueQuietly(
+          handle,
+          ...driveWake(sessionId, `${handle.runId}:${claim.record.fence}`),
+        ));
       const hold = sent?.experimental_hold;
       if (hold?.status === "held") {
         let result!: WorldDeliverResult;
@@ -1269,10 +1386,13 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       }
       return driveClaimed(sessionId, claim, local, drive);
     }
-    const backstop = enqueueQuietly(handle, wakeInput(sessionId, "backstop"), {
-      delaySeconds: Math.max(1, Math.ceil(leaseMs / 1000)),
-      idempotencyKey: `backstop:${handle.runId}:${claim.record.fence}`,
-    });
+    if (preSent !== undefined) {
+      return await driveClaimed(sessionId, claim, local, drive);
+    }
+    const backstop = enqueueQuietly(
+      handle,
+      ...driveWake(sessionId, `${handle.runId}:${claim.record.fence}`),
+    );
     try {
       return await driveClaimed(sessionId, claim, local, drive);
     } finally {
@@ -1296,6 +1416,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     const handle = await io.open(sessionId, false);
     if (handle === undefined || signal?.aborted) return;
     let startIndex = options.startIndex ?? 0;
+    let loadedRecord: WorldSessionRecord | undefined;
     if (!verifiedRunIds.has(handle.runId) || startIndex < 0) {
       const pause = () =>
         new Promise<void>((resolve) => {
@@ -1326,14 +1447,18 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       }
       if (loaded === undefined || signal?.aborted) return;
       assertAgentKey(loaded, handle.runId);
+      loadedRecord = loaded;
       if (startIndex < 0) {
         const total = loaded.nextLineSeq ?? 0;
         startIndex = Math.max(0, total + startIndex);
       }
     }
-    const filter = createLineFilter(sessionId);
-    for await (const entry of io.readStream(handle, { follow, signal })) {
-      if (!filter.accept(entry) || entry.kind !== "line" || entry.seq < startIndex) continue;
+    for await (const entry of io.readStream(handle, {
+      fallbackSeek: loadedRecord?.streamSeek,
+      follow,
+      signal,
+      startIndex,
+    })) {
       const line: unknown = JSON.parse(entry.json);
       if (isStoredLine(line)) yield { epoch: entry.epoch, line, seq: entry.seq };
     }
@@ -1472,21 +1597,86 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           local.nextLineSeq,
         );
       } else {
-        const claim = await acquireOrEnqueue(sessionId, addressed, undefined, posted).catch(
-          (error: unknown) => {
-            leave();
-            throw error;
-          },
-        );
-        if (claim === undefined) {
+        const handle = await io.open(sessionId, true).catch((error: unknown) => {
+          leave();
+          throw error;
+        });
+        if (handle === undefined) {
           leave();
           throw new Error(`WorldActor could not open session "${sessionId}".`);
+        }
+        const attemptKey = `${handle.runId}:${deliveryId}:${crypto.randomUUID()}`;
+        const canSpeculateEnqueue = agentKey === undefined || verifiedRunIds.has(handle.runId);
+        let claim: Claim;
+        let sent: WorldQueueResult | undefined;
+        let enqueueError: unknown;
+        if (canSpeculateEnqueue) {
+          const [claimResult, enqueueResult] = await Promise.allSettled([
+            acquireOrEnqueue(sessionId, addressed, undefined, posted, false, handle),
+            enqueueStrict(handle, ...driveWake(sessionId, attemptKey)),
+          ]);
+          sent = enqueueResult.status === "fulfilled" ? enqueueResult.value : undefined;
+          if (claimResult.status === "rejected") {
+            await releaseUnusedHold(sent, sessionId);
+            leave();
+            throw claimResult.reason;
+          }
+          claim = claimResult.value!;
+          if (enqueueResult.status === "rejected") enqueueError = enqueueResult.reason;
+        } else {
+          claim = (await acquireOrEnqueue(
+            sessionId,
+            addressed,
+            undefined,
+            posted,
+            false,
+            handle,
+          ).catch((error: unknown) => {
+            leave();
+            throw error;
+          }))!;
+          if (claim.acquired) {
+            try {
+              sent = await enqueueStrict(handle, ...driveWake(sessionId, attemptKey));
+            } catch (error) {
+              enqueueError = error;
+            }
+          }
+        }
+        if (claim.acquired && enqueueError !== undefined) {
+          const rolledBackInputs =
+            claim.appended === true || posted
+              ? claim.record.pendingInputs.filter((entry) => deliveryIdOf(entry) !== deliveryId)
+              : claim.record.pendingInputs;
+          await io
+            .write(handle, claim.cursor!, {
+              ...claim.record,
+              ...(claim.takeover === true && { linesDirty: true as const }),
+              leaseExpiresAt: undefined,
+              ownerId: undefined,
+              pendingInputs: rolledBackInputs,
+              updatedAt: now(),
+            })
+            .catch((rollbackError: unknown) => {
+              log.warn("failed to roll back WorldActor lease after queue admission failure", {
+                deliveryId,
+                error: rollbackError,
+                sessionId,
+              });
+            });
+          leave();
+          throw enqueueError;
+        }
+        if (!claim.acquired) releaseUnusedHold(sent, sessionId);
+        if (claim.acquired && claim.takeover !== true) {
+          io.beginLocalFeed(handle, claim.record.fence, claim.record.nextLineSeq ?? 0);
         }
         accept(report(claim.record, !claim.acquired, { deliveryId }), claim.record.nextLineSeq);
         if (claim.acquired) {
           waiter.fence = claim.record.fence;
-          driveInRequest(sessionId, claim, local, driveOptions(options, startedAt)).catch(
+          driveInRequest(sessionId, claim, local, driveOptions(options, startedAt), sent).catch(
             (error: unknown) => {
+              io.endLocalFeed(handle, claim.record.fence);
               leave();
               waiter.reject(error);
             },
@@ -1595,7 +1785,10 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
 
     runIdOf: async (sessionId) => (await io.open(sessionId, false))?.runId,
 
-    scanDueAlarms: (at = now()) => scanWorldAlarms(world, io, at, agentKey),
+    scanDueAlarms: async (at = now()) =>
+      (await scanWorldAlarmEntries(world, io, at))
+        .filter((entry) => entry.agentKey === agentKey)
+        .map((entry) => entry.sessionId),
 
     stream,
 

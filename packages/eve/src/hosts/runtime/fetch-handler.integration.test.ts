@@ -2,16 +2,22 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "#compiled/zod/index.js";
 
+import { Client } from "#client/index.js";
 import { createQueueRoute, createRouteHandler } from "#framework/adapters/next/runtime.js";
 import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
 import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";
+import { getRuntimeBackend } from "#hosts/runtime/internal.js";
 import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
 import { createRuntime } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
+import type { WorldPort } from "#hosts/world/world-port.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
+import { createSimulatedWorld } from "#testing/simulated-world.js";
+import { defineTool } from "#tools/definition.js";
 
 const dirs: string[] = [];
 const mktemp = (prefix: string) => {
@@ -21,6 +27,7 @@ const mktemp = (prefix: string) => {
 };
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) rmSync(dir, { force: true, recursive: true });
 });
 
@@ -176,5 +183,247 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
     expect(deleteRes.status).toBe(202);
     expect(typeof queuePost).toBe("function");
     await runtime.close();
+  });
+
+  it("streams POST /session and POST /session/:id inline with Accept: application/x-ndjson, scans snapshot tails once, and keeps waitUntil work alive on client abort", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now(), queueHold: true });
+    const baseWorld: WorldPort = world;
+    let streamGetCalls = 0;
+    let getChunksCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      streams: {
+        ...baseWorld.streams,
+        async get(runId, name, startIndex) {
+          streamGetCalls += 1;
+          return await baseWorld.streams.get(runId, name, startIndex);
+        },
+        async getChunks(runId, name, opts) {
+          getChunksCalls += 1;
+          return await baseWorld.streams.getChunks(runId, name, opts);
+        },
+      },
+    };
+
+    const gate = Promise.withResolvers<void>();
+    const toolStarted = Promise.withResolvers<void>();
+    let turnCount = 0;
+    const runtime = createRuntime({
+      agent: defineAgent({
+        instructions: "Reply.",
+        model: createScriptedModel(() => {
+          turnCount += 1;
+          if (turnCount === 1) return "Reply 1";
+          if (turnCount === 2) return "Reply 2";
+          if (turnCount === 3) {
+            return { toolCall: { id: "slow-1", input: {}, name: "slow" } };
+          }
+          return "Reply 3 after disconnect";
+        }).model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          slow: defineTool({
+            description: "Slow work.",
+            execute: async () => {
+              toolStarted.resolve();
+              await gate.promise;
+              return "done";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      }),
+      sessions: vercel({ world: spiedWorld }),
+    });
+
+    const pendingWork: Promise<unknown>[] = [];
+    const handle = createFetchHandler(runtime, { public: true });
+    const httpCalls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request =
+        input instanceof Request ? input : new Request(String(input), init as RequestInit);
+      const url = new URL(request.url);
+      httpCalls.push(`${request.method} ${url.pathname}`);
+      return await handle(request, {
+        waitUntil: (promise) => {
+          pendingWork.push(promise);
+        },
+      });
+    });
+
+    try {
+      const client = new Client({ baseUrl: "https://eve.local" });
+      const created = await client.sessions.create({ message: "First" });
+      expect((await created.delivery.result()).reply).toBe("Reply 1");
+
+      const second = await created.session.send("Second");
+      expect((await second.result()).reply).toBe("Reply 2");
+
+      expect(httpCalls).toEqual([
+        "POST /eve/v1/session",
+        `POST /eve/v1/session/${created.session.id}`,
+      ]);
+      expect(streamGetCalls).toBe(0);
+
+      getChunksCalls = 0;
+      const snap = await created.session.snapshot();
+      expect(snap.events.some((event) => event.type === "turn.settled")).toBe(true);
+      expect(getChunksCalls).toBe(1);
+
+      getChunksCalls = 0;
+      const tailRes = await handle(
+        new Request(
+          `https://eve.local/eve/v1/session/${created.session.id}/stream?follow=false&startIndex=-2`,
+        ),
+      );
+      expect(tailRes.status).toBe(200);
+      expect(getChunksCalls).toBe(1);
+      const tailText = await tailRes.text();
+      expect(tailText).toContain("turn_1");
+      expect(tailText).toContain("delivery.settled");
+      expect(tailText).not.toContain("turn_0");
+      expect(tailText).not.toContain("Reply 1");
+
+      const abortController = new AbortController();
+      const responsePromise = handle(
+        new Request(`https://eve.local/eve/v1/session/${created.session.id}`, {
+          body: JSON.stringify({ message: "Third" }),
+          headers: {
+            accept: "application/x-ndjson, application/json",
+            "content-type": "application/json",
+            "x-eve-stream-start-index": String(created.session.state.streamIndex),
+          },
+          method: "POST",
+          signal: abortController.signal,
+        }),
+        {
+          waitUntil: (promise) => {
+            pendingWork.push(promise);
+          },
+        },
+      );
+      const res3 = await responsePromise;
+      expect(res3.status).toBe(200);
+      await toolStarted.promise;
+      abortController.abort();
+      await res3.body?.cancel().catch(() => undefined);
+      gate.resolve();
+      await Promise.allSettled(pendingWork);
+
+      const finalSnap = await created.session.snapshot();
+      const replies = finalSnap.events
+        .filter((event) => event.type === "content.completed" && event.data.kind === "text")
+        .map((event) => (event.type === "content.completed" ? event.data.value : undefined));
+      expect(replies).toContain("Reply 3 after disconnect");
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it("forwards agentKey in vercel() strategy across same-runtime isolation, cold queue wakes, and wakeDueSessions", async () => {
+    let clock = 50_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const { queued, world } = createSimulatedWorld({ now: () => clock });
+    const baseWorld: WorldPort = world;
+    const queueCapableWorld: WorldPort = {
+      ...baseWorld,
+      createQueueHandler(_prefix, handler) {
+        return async (request) => {
+          const payload = await request.json();
+          await handler(payload, { deliveryCount: 1, invocationStartedAt: clock });
+          return new Response(null, { status: 204 });
+        };
+      },
+    };
+    const makeRuntime = (
+      responses: readonly (
+        | string
+        | {
+            readonly toolCall: {
+              readonly id: string;
+              readonly input: Record<string, unknown>;
+              readonly name: string;
+            };
+          }
+      )[],
+    ) =>
+      createRuntime({
+        resolveAgent: (_sessionId, { agentKey }) =>
+          defineAgent({
+            instructions: `Agent ${agentKey ?? "default"}.`,
+            model: createScriptedModel(
+              responses.map((entry) =>
+                typeof entry === "string" ? `${entry} ${agentKey ?? "default"}` : entry,
+              ),
+            ).model,
+            modelContextWindowTokens: 128_000,
+          }),
+        sessions: vercel({ world: queueCapableWorld }),
+      });
+
+    const runtime = makeRuntime([
+      { toolCall: { id: "nap-1", input: { seconds: 10 }, name: "sleep" } },
+      "Resumed",
+    ]);
+    const coldQueueRuntime = makeRuntime(["Queue-resumed"]);
+    const wakerRuntime = makeRuntime(["Sweep-resumed"]);
+
+    try {
+      const running = runtime.run("sleep", { agentKey: "alpha", id: "s-keyed" });
+      await expect
+        .poll(async () => {
+          const snap = await runtime.session("s-keyed").snapshot();
+          return Object.values(snap.view.calls).some((c) => c.capability.name === "sleep");
+        })
+        .toBe(true);
+
+      await expect(runtime.run("wrong", { agentKey: "beta", id: "s-keyed" })).rejects.toThrow(
+        /different agentKey/,
+      );
+      await expect(
+        getRuntimeBackend(runtime).session("s-keyed", { agentKey: "beta" }).snapshot(),
+      ).rejects.toThrow(/different agentKey/);
+
+      const coldProbeRuntime = makeRuntime(["Cold-ok"]);
+      try {
+        await expect(
+          coldProbeRuntime.run("wrong", { agentKey: "beta", id: "s-keyed" }),
+        ).rejects.toThrow(/different agentKey/);
+        const coldAlphaSnap = await getRuntimeBackend(coldProbeRuntime)
+          .session("s-keyed", { agentKey: "alpha" })
+          .snapshot();
+        expect(coldAlphaSnap.events.length).toBeGreaterThan(0);
+      } finally {
+        await coldProbeRuntime.close();
+      }
+
+      const alarmMsg = queued.find((entry) => entry.key?.startsWith("wake:"));
+      expect(alarmMsg).toBeDefined();
+      clock += 15_000;
+      const queueRes = await createQueueHandler(coldQueueRuntime)(
+        new Request("https://eve.local/.well-known/workflow/v1/flow", {
+          body: JSON.stringify(alarmMsg!.message),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }),
+      );
+      expect(queueRes.status).toBe(204);
+      expect((await running).text).toBe("Queue-resumed alpha");
+
+      const running2 = runtime.run("sleep-2", { agentKey: "gamma", id: "s-keyed-2" });
+      await expect
+        .poll(async () => {
+          const snap = await runtime.session("s-keyed-2").snapshot();
+          return Object.values(snap.view.calls).some((c) => c.capability.name === "sleep");
+        })
+        .toBe(true);
+      clock += 15_000;
+      const woken = await wakerRuntime.wakeDueSessions();
+      expect(woken).toContain("s-keyed-2");
+      expect((await running2).text).toBe("Sweep-resumed gamma");
+    } finally {
+      nowSpy.mockRestore();
+      await Promise.all([runtime.close(), coldQueueRuntime.close(), wakerRuntime.close()]);
+    }
   });
 });

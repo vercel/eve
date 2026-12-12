@@ -270,6 +270,32 @@ export interface OpenedStream {
   readonly tailIndex: number | undefined;
 }
 
+export function openedStreamFromResponse(response: Response, onClose?: () => void): OpenedStream {
+  if (!response.body) {
+    throw new ClientError(response.status, "Response body is null.", response.headers);
+  }
+  const { body } = response;
+  try {
+    readMessageStreamVersion(response.headers);
+  } catch (error) {
+    cancelUnlockedStream(body);
+    onClose?.();
+    throw error;
+  }
+  let closed = false;
+  return {
+    headers: response.headers,
+    body,
+    close: () => {
+      if (closed) return;
+      closed = true;
+      cancelUnlockedStream(body);
+      onClose?.();
+    },
+    tailIndex: parseTailIndexHeader(response.headers),
+  };
+}
+
 export async function openStreamBody(
   input: OpenStreamInput & { readonly retryPolicy?: ResolvedStreamReconnectPolicy },
 ): Promise<OpenedStream> {
@@ -342,29 +368,7 @@ export async function openStreamBody(
     }
 
     if (response.ok) {
-      if (!response.body) {
-        throw new ClientError(response.status, "Response body is null.", response.headers);
-      }
-      const { body } = response;
-      try {
-        readMessageStreamVersion(response.headers);
-      } catch (error) {
-        cancelUnlockedStream(body);
-        connectionController.abort();
-        throw error;
-      }
-      let closed = false;
-      return {
-        headers: response.headers,
-        body,
-        close: () => {
-          if (closed) return;
-          closed = true;
-          cancelUnlockedStream(body);
-          connectionController.abort();
-        },
-        tailIndex: parseTailIndexHeader(response.headers),
-      };
+      return openedStreamFromResponse(response, () => connectionController.abort());
     }
 
     lastStatus = response.status;
