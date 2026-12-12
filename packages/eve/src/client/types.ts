@@ -92,6 +92,12 @@ export interface ClientOptions {
    * `"follow"` explicitly permits forwarding custom headers on redirects.
    */
   readonly redirect?: ClientRedirectPolicy;
+
+  /**
+   * Custom fetch implementation used for every HTTP request, including streams
+   * and session controls. Defaults to `globalThis.fetch`.
+   */
+  readonly fetch?: typeof fetch;
 }
 
 /**

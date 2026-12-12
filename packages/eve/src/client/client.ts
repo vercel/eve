@@ -32,6 +32,7 @@ export class Client {
   readonly #auth: ClientAuth | undefined;
   readonly #headers: HeadersValue | undefined;
   readonly #baseUrl: string;
+  readonly #fetch: typeof fetch | undefined;
   readonly #redirect: ClientRedirectPolicy;
   /** Explicit create/attach surface for ID-addressed sessions. */
   readonly sessions: ClientSessions;
@@ -40,9 +41,11 @@ export class Client {
     this.#baseUrl = options.baseUrl;
     this.#auth = options.auth;
     this.#headers = options.headers;
+    this.#fetch = options.fetch;
     this.#redirect = options.redirect ?? "error";
     this.sessions = new ClientSessions({
       baseUrl: this.#baseUrl,
+      fetch: this.#fetch,
       redirect: this.#redirect,
       resolveHeaders: (perRequest) => this.#resolveHeaders(perRequest),
     });
@@ -56,7 +59,8 @@ export class Client {
   async health(): Promise<HealthResult> {
     const url = createClientUrl(this.#baseUrl, EVE_HEALTH_ROUTE_PATH);
     const headers = await this.#resolveHeaders();
-    const response = await fetch(url, withRedirectPolicy({ headers }, this.#redirect));
+    const fetchImpl = this.#fetch ?? globalThis.fetch;
+    const response = await fetchImpl(url, withRedirectPolicy({ headers }, this.#redirect));
 
     if (!response.ok) {
       const body = await response.text();
@@ -138,7 +142,8 @@ export class Client {
   async fetch(path: string, init: RequestInit = {}): Promise<Response> {
     const url = createClientUrl(this.#baseUrl, path);
     const headers = await this.#resolveHeaders(headersInitToRecord(init.headers));
-    return await fetch(url, withRedirectPolicy({ ...init, headers }, this.#redirect));
+    const fetchImpl = this.#fetch ?? globalThis.fetch;
+    return await fetchImpl(url, withRedirectPolicy({ ...init, headers }, this.#redirect));
   }
 
   async #resolveHeaders(perRequest?: Readonly<Record<string, string>>): Promise<Headers> {

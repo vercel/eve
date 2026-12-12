@@ -115,6 +115,13 @@ export interface UseEveAgentOptions<
    * @default ""
    */
   readonly baseUrl?: string;
+  /**
+   * Custom fetch implementation for HTTP requests and streams. Defaults to
+   * `globalThis.fetch`. Refreshes on every render so inline wrappers and
+   * updated transports take effect without recreating the session store.
+   * Ignored when `session` is supplied.
+   */
+  readonly fetch?: typeof fetch;
   /** Ordered prefix of the session stream used to rehydrate projected state. */
   readonly initialEvents?: readonly SessionStreamEvent[];
   readonly initialSession?: ClientSessionState;
@@ -164,14 +171,16 @@ export interface UseEveAgentOptions<
  *
  * Session-shaping options (`baseUrl`, `session`, `initialEvents`,
  * `initialSession`, `auth`, `headers`, `optimistic`, `resume`) are read once
- * when the store is created; remount to change them. `prewarm` and lifecycle
- * callbacks (`onError`, `onEvent`, `onFinish`, `onSessionChange`, `prepareSend`)
- * and `followWhile` refresh on every render.
+ * when the store is created; remount to change them. `prewarm`, `fetch`,
+ * lifecycle callbacks (`onError`, `onEvent`, `onFinish`, `onSessionChange`,
+ * `prepareSend`), and `followWhile` refresh on every render.
  */
 export function useEveAgent<TData extends AppDataMap = AppDataMap>(
   options: UseEveAgentOptions<TData> = {},
 ): UseEveAgentReturn<TData> {
   const storeRef = useRef<SessionStore<TData> | undefined>(undefined);
+  const fetchRef = useRef(options.fetch);
+  fetchRef.current = options.fetch;
   const followWhileRef = useRef(options.followWhile);
   followWhileRef.current = options.followWhile;
   const mountedRef = useRef(false);
@@ -192,6 +201,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
       auth: options.auth,
       headers: options.headers,
       baseUrl: resolveEveAgentBaseUrl({ agent: options.agent, baseUrl: options.baseUrl }),
+      fetch: (input, init) => (fetchRef.current ?? globalThis.fetch)(input, init),
       initialEvents: options.initialEvents,
       initialSession: options.initialSession,
       optimistic: options.optimistic,
