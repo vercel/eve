@@ -204,9 +204,12 @@ jobs:
               '--filter=@eve/video' '--filter=@eve/agent-browser' `
               '--filter=@eve/agent-desktop' '--filter=@eve/self-improvement' --concurrency=4
           } elseif ($env:SHARD -eq "wf") {
-            Invoke-Turbo test:integration --filter=eve '--' --project integration-workflow-shared --project integration-workflow-isolated
+            Invoke-Turbo build:runtime --filter=eve
+            Invoke-Turbo test:integration --only --filter=eve '--' --project integration-workflow-shared --project integration-workflow-isolated
           } else {
-            Invoke-Turbo test:integration --filter=eve '--' --project integration-fast-shared --project integration-fast-isolated "--shard=$env:SHARD"
+            $env:EVE_INTEGRATION_SHARD = $env:SHARD
+            Invoke-Turbo build:runtime --filter=eve
+            Invoke-Turbo test:integration --only --filter=eve '--' --project integration-fast-shared --project integration-fast-isolated
           }
 
       - name: Save compiled eve assets
