@@ -379,4 +379,164 @@ describe("hosted graph substitutions", () => {
     expect(await bundleWithAppOtel(undefined)).toContain("vendored-1.9.1");
     expect(await bundleWithAppOtel("2.0.0")).toContain("vendored-1.9.1");
   });
+
+  it("uses the slim undici facade for internal eve imports without altering app imports", async () => {
+    const appRoot = await createDirectory("eve-hosted-graph-undici-");
+    const eveRoot = resolvePackageRoot();
+    const internalEntry = join(eveRoot, "src", "execution", "__virtual_undici_test.js");
+    const appEntry = join(appRoot, "app-undici.js");
+    const virtualEntries = {
+      name: "test:virtual-undici-entries",
+      resolveId(source: string) {
+        if (source === internalEntry || source === appEntry) return source;
+        if (source === "undici") return "\0app-full-undici";
+        return null;
+      },
+      load(id: string) {
+        if (id === internalEntry)
+          return 'export { Agent, Dispatcher1Wrapper, fetch } from "undici";\n';
+        if (id === appEntry) return 'export { MockAgent } from "undici";\n';
+        if (id === "\0app-full-undici") return 'export const MockAgent = "app-undici-mock";\n';
+        return null;
+      },
+    };
+
+    const internalChunk = await buildSingleRolldownChunk("hosted-graph internal undici test", {
+      input: internalEntry,
+      output: { comments: false, format: "esm" },
+      platform: "node",
+      plugins: [
+        createHostedGraphPlugin({
+          appRoot,
+          authoredPackageRoot: appRoot,
+          externals: NO_EXTERNALS,
+        }),
+        virtualEntries,
+      ],
+    });
+    expect(internalChunk.code).not.toContain("app-undici-mock");
+    expect(internalChunk.code).not.toContain("MockAgent");
+    expect(internalChunk.code).toContain("Dispatcher1Wrapper");
+
+    const appChunk = await buildSingleRolldownChunk("hosted-graph app undici test", {
+      input: appEntry,
+      output: { comments: false, format: "esm" },
+      platform: "node",
+      plugins: [
+        createHostedGraphPlugin({
+          appRoot,
+          authoredPackageRoot: appRoot,
+          externals: NO_EXTERNALS,
+        }),
+        virtualEntries,
+      ],
+    });
+    expect(appChunk.code).toContain("app-undici-mock");
+  });
+
+  it("redirects @ai-sdk/gateway @vercel/oidc imports to compiled @vercel/oidc without touching app imports", async () => {
+    const appRoot = await createDirectory("eve-hosted-graph-oidc-");
+    const gatewayEntry = join(appRoot, "node_modules", "@ai-sdk", "gateway", "dist", "index.js");
+    const appEntry = join(appRoot, "app-oidc.js");
+    const virtualEntries = {
+      name: "test:virtual-oidc-entries",
+      resolveId(source: string) {
+        if (source === gatewayEntry || source === appEntry) return source;
+        if (source === "@vercel/oidc") return "\0app-oidc";
+        return null;
+      },
+      load(id: string) {
+        if (id === gatewayEntry || id === appEntry) {
+          return 'export { getVercelOidcToken } from "@vercel/oidc";\n';
+        }
+        if (id === "\0app-oidc") return 'export const getVercelOidcToken = () => "app-oidc";\n';
+        return null;
+      },
+    };
+
+    const gatewayChunk = await buildSingleRolldownChunk("hosted-graph gateway oidc test", {
+      input: gatewayEntry,
+      output: { comments: false, format: "esm" },
+      platform: "node",
+      plugins: [
+        createHostedGraphPlugin({
+          appRoot,
+          authoredPackageRoot: appRoot,
+          externals: NO_EXTERNALS,
+        }),
+        virtualEntries,
+      ],
+    });
+    expect(gatewayChunk.code).not.toContain("app-oidc");
+    expect(gatewayChunk.code).toContain("VERCEL_OIDC_TOKEN");
+
+    const appChunk = await buildSingleRolldownChunk("hosted-graph app oidc test", {
+      input: appEntry,
+      output: { comments: false, format: "esm" },
+      platform: "node",
+      plugins: [
+        createHostedGraphPlugin({
+          appRoot,
+          authoredPackageRoot: appRoot,
+          externals: NO_EXTERNALS,
+        }),
+        virtualEntries,
+      ],
+    });
+    expect(appChunk.code).toContain("app-oidc");
+  });
+
+  it("prunes compiled @vercel/oidc/cli-refresh only when pruneVercelCliOidcRefresh is enabled", async () => {
+    const appRoot = await createDirectory("eve-hosted-graph-oidc-refresh-");
+    const entry = join(appRoot, "entry.js");
+    await writeFile(
+      entry,
+      'export { getVercelToken, refreshToken } from "#compiled/@vercel/oidc/cli-refresh.js";\n',
+    );
+    const fallback = {
+      name: "test:cli-refresh-fallback",
+      resolveId(source: string) {
+        return source === "#compiled/@vercel/oidc/cli-refresh.js" ? "\0real-cli-refresh" : null;
+      },
+      load(id: string) {
+        return id === "\0real-cli-refresh"
+          ? 'export const getVercelToken = () => "real-token"; export const refreshToken = () => "real-refresh";\n'
+          : null;
+      },
+    };
+
+    const prunedChunk = await buildSingleRolldownChunk("hosted-graph pruned cli-refresh test", {
+      input: entry,
+      output: { comments: false, format: "esm" },
+      platform: "node",
+      plugins: [
+        createHostedGraphPlugin({
+          appRoot,
+          authoredPackageRoot: appRoot,
+          externals: { ...NO_EXTERNALS, pruneVercelCliOidcRefresh: true },
+        }),
+        fallback,
+      ],
+    });
+    expect(prunedChunk.code).toContain(
+      "Vercel CLI OIDC token refresh is unavailable in hosted Vercel deployments.",
+    );
+    expect(prunedChunk.code).not.toContain("real-token");
+
+    const keptChunk = await buildSingleRolldownChunk("hosted-graph kept cli-refresh test", {
+      input: entry,
+      output: { comments: false, format: "esm" },
+      platform: "node",
+      plugins: [
+        createHostedGraphPlugin({
+          appRoot,
+          authoredPackageRoot: appRoot,
+          externals: { ...NO_EXTERNALS, pruneVercelCliOidcRefresh: false },
+        }),
+        fallback,
+      ],
+    });
+    expect(keptChunk.code).toContain("real-token");
+    expect(keptChunk.code).not.toContain("unavailable in hosted Vercel deployments");
+  });
 });
