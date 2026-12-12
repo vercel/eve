@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { context } from "@opentelemetry/api";
+import { context, createContextKey } from "@opentelemetry/api";
 import { createAgentDelegationTransport } from "@vercel/agent-runs/delegation";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
@@ -642,5 +642,59 @@ describe("turn content", () => {
     expect(invocation.attributes["agent.trace.content.input"]).toBe(true);
     expect(invocation.attributes["agent.trace.content.output"]).toBe(true);
     expect(invocation.attributes["gen_ai.input.messages"]).toContain("Alice's long email thread.");
+  });
+
+  it("runs concurrent checkpoint writes in each caller's AsyncLocalStorage context", async () => {
+    const manager = new AsyncLocalStorageContextManager();
+    context.setGlobalContextManager(manager.enable());
+    const storeKey = createContextKey("test-checkpoint-store");
+    const currentStore = () =>
+      context.active().getValue(storeKey) as Map<string, string> | undefined;
+    const ctxA = new Map<string, string>();
+    const ctxB = new Map<string, string>();
+    const checkpointer: TraceCheckpointer = {
+      get: (key) => {
+        const value = currentStore()?.get(key);
+        return value === undefined ? undefined : JSON.parse(value);
+      },
+      set: (key, value) => void currentStore()?.set(key, JSON.stringify(value)),
+      delete: (key) => void currentStore()?.delete(key),
+    };
+    const exporter = new InMemorySpanExporter();
+    const first = worker(checkpointer, exporter);
+
+    try {
+      const { attempt, turn } = await context.with(
+        context.active().setValue(storeKey, ctxA),
+        async () => {
+          const createdTurn = await first.turn({ agentName: "support", identity, sequence: 0 });
+          const createdAttempt = await createdTurn.attempt({ stepIndex: 0, attempt: 0 });
+          return { attempt: createdAttempt, turn: createdTurn };
+        },
+      );
+
+      const [toolA, toolB] = await Promise.all([
+        context.with(context.active().setValue(storeKey, ctxA), () =>
+          attempt.tool({ callId: "call-a", name: "lookup" }),
+        ),
+        context.with(context.active().setValue(storeKey, ctxB), () =>
+          attempt.tool({ callId: "call-b", name: "lookup" }),
+        ),
+      ]);
+
+      expect(ctxA.size).toBe(1);
+      expect(ctxB.size).toBe(1);
+      expect([...ctxB.values()][0]).toContain("call-b");
+
+      await context.with(context.active().setValue(storeKey, ctxB), async () => {
+        await toolA.complete({ outcome: "completed", output: "a" });
+        await toolB.complete({ outcome: "completed", output: "b" });
+        await attempt.complete();
+        await turn.complete();
+      });
+      expect(ctxB.size).toBe(0);
+    } finally {
+      context.disable();
+    }
   });
 });

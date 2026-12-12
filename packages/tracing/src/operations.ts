@@ -222,7 +222,7 @@ export function operationHandle(
   const found = <T>(operation: LiveOperation | undefined): T | undefined =>
     operation === undefined
       ? undefined
-      : (operationHandle(operation, operation.record().data, onError) as T);
+      : (operationHandle(operation, operation.data, onError) as T);
   const memory = wrappedOperation(
     async (options: MemoryInput) => child({ type: "memory", options }),
     undefined,
