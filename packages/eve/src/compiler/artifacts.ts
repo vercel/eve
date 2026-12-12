@@ -3,6 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { relative, resolve } from "node:path";
 
 import { createAgentEntrySource } from "#compiler/agent-entry.js";
+import { BUNDLE_FORMAT_VERSION } from "#shared/bundle-format.js";
 import {
   COMPILE_METADATA_KIND,
   COMPILE_METADATA_VERSION,
@@ -60,6 +61,7 @@ export function createCompileMetadata(input: {
   const discoveryManifestHash = sha256(input.discoveryManifestJson);
   const diagnosticsHash = sha256(input.diagnosticsArtifactJson);
   return {
+    bundleFormatVersion: BUNDLE_FORMAT_VERSION,
     compile: {
       agentEntry: {
         path: relPath(input.appRoot, input.paths.agentEntryPath),

@@ -95,7 +95,7 @@ describe("compiler artifacts", () => {
     expect(declared(compiled.graph.root.agent, "tool")).toEqual([]);
     const script = [
       "const loaded = await import(process.argv[1]);",
-      "const graph = await loaded.default.buildGraph();",
+      "const graph = await loaded.createAgentEntry(loaded.agentEntryData).buildGraph();",
       "const memories = graph.root.agent.definitions.filter((d) => d.kind === 'memory');",
       "const memory = memories[0];",
       "console.log(JSON.stringify({",

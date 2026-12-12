@@ -1,3 +1,4 @@
+import { IncompatibleBundleFormatError } from "#shared/bundle-format.js";
 import {
   getRuntimeCompiledArtifactsCacheKey,
   type RuntimeCompiledArtifactsSource,
@@ -63,7 +64,11 @@ async function resolveVersionedKey(
       loaded: true,
     };
   } catch (error) {
-    if (error instanceof CompileMetadataVersionMismatchError) throw error;
+    if (
+      error instanceof CompileMetadataVersionMismatchError ||
+      error instanceof IncompatibleBundleFormatError
+    )
+      throw error;
     return { key: `${baseKey}${mtimeSuffix}`, loaded: false };
   }
 }

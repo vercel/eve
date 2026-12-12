@@ -1155,6 +1155,14 @@ test("a selected finding carries its pseudonymous breakdown into the ledger and 
       observation(4, { at: now - 800, session: "s", turn: "t", target: "git__gh" }),
       observation(5, { at: now - 700, session: "s", turn: "t", kind: "turn", target: "agent" }),
       observation(6, { at: now - 600, kind: "gap", target: "telemetry", count: 4 }),
+      ...[7, 8].map((i) =>
+        observation(i, {
+          at: now - 500 + i,
+          target: "bash",
+          degraded: true,
+          attributes: { failure: "rg:other", exitCode: 1, errorTextMissing: true },
+        }),
+      ),
     ],
   };
   t.mock.method(GitHub.prototype, "main", async () => BASE);
@@ -1171,6 +1179,17 @@ test("a selected finding carries its pseudonymous breakdown into the ledger and 
   assert.deepEqual(e.evidence?.turnImpact, { completed: 1 });
   const payload = JSON.parse(result.payload!);
   assert.equal(payload.overview.tools[0].target, "git__gh");
+  assert.match(
+    payload.source.reasons.join(" "),
+    /5 of 6 tool failures have no error category: 0 with an error shape, 2 without usable error text, 3 with neither signal recorded/,
+  );
+  assert.deepEqual(payload.overview.failureCoverage.groups[1], {
+    target: "bash",
+    signature: "rg:other",
+    exitCode: 1,
+    missingText: true,
+    count: 2,
+  });
   assert.match(payload.source.reasons.join(" "), /4 observation\(s\) could not be written/);
   assert.equal(payload.experiment.context, undefined);
   assert.equal(e.context?.overview.tools[0]?.target, "git__gh");
