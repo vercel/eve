@@ -30,6 +30,9 @@ const ROUTER_AUTH = "Bearer e2e-subagents-router";
 const BOB_AUTH = "Bearer e2e-subagents-bob";
 const TENANT_ALPHA_AUTH = "Bearer e2e-subagents-tenant-alpha";
 const REMOTE_AUTH_TOKEN = "remote-auth-token-9X4M";
+const TASK_WAIT_CALL = {
+  toolCalls: [{ input: { timeoutSeconds: 20 }, name: "eve__task_wait" }],
+};
 
 function hasToolAfterLastUser(request: MockModelRequest): boolean {
   const roles = request.messages.map((m) => m.role);
@@ -194,7 +197,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const res = latestTaskResult(request, "nested-worker");
           if (res !== undefined) return `NESTED_APPROVAL_DONE:${res}`;
           if (request.toolResults.some((r) => r.name === "nested-worker")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: "RUN_NESTED_GATE" }, name: "nested-worker" }],
@@ -208,7 +211,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
             trace.mark(res === undefined ? "root model call" : "root model saw child result");
           if (res !== undefined) return res;
           if (request.toolResults.some((r) => r.name === "echo-marker")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           if (inLocalDelegation) trace.mark("root model requested delegation tool");
           return {
@@ -219,7 +222,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const res = latestTaskResult(request, "agent");
           if (res !== undefined) return res;
           if (request.toolResults.some((r) => r.name === "agent")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: "CHECK_ROOT_ONLY_CHILD" }, name: "agent" }],
@@ -230,7 +233,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const res = latestTaskResult(request, "notebook-keeper");
           if (res !== undefined) return res;
           if (request.toolResults.some((r) => r.name === "notebook-keeper")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: `NOTEBOOK_STORE:${fact}` }, name: "notebook-keeper" }],
@@ -243,7 +246,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           );
           if (recalled !== undefined) return recalled.text;
           if (request.toolResults.filter((r) => r.name === "notebook-keeper").length >= 2) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: "NOTEBOOK_RECALL", taskId }, name: "notebook-keeper" }],
@@ -254,7 +257,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const res = latestTaskResult(request, "remote-loopback");
           if (res !== undefined) return res;
           if (request.toolResults.some((r) => r.name === "remote-loopback")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: `NOTEBOOK_STORE:${fact}` }, name: "remote-loopback" }],
@@ -267,7 +270,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           );
           if (recalled !== undefined) return recalled.text;
           if (request.toolResults.filter((r) => r.name === "remote-loopback").length >= 2) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: "NOTEBOOK_RECALL", taskId }, name: "remote-loopback" }],
@@ -284,7 +287,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const res = latestTaskResult(request, "limited-worker");
           if (res !== undefined) return res;
           if (request.toolResults.some((r) => r.name === "limited-worker")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: "Do two steps." }, name: "limited-worker" }],
@@ -301,7 +304,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const selRes = latestTaskResult(request, "model_agent");
           if (defRes !== undefined && selRes !== undefined) return `${defRes}\n${selRes}`;
           if (request.toolResults.some((r) => r.name === "agent" || r.name === "model_agent")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [
@@ -335,7 +338,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           if (
             request.toolResults.filter((r) => r.name === "remote-loopback").length >= expectedCount
           ) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [
@@ -350,7 +353,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const res = latestTaskResult(request, "tenant-remote");
           if (res !== undefined) return res;
           if (request.toolResults.some((r) => r.name === "tenant-remote")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [{ input: { message: "WHOAMI_PROBE" }, name: "tenant-remote" }],
@@ -400,7 +403,7 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           const res = latestTaskResult(request, "workflow");
           if (res !== undefined) return res;
           if (request.toolResults.some((r) => r.name === "workflow")) {
-            return { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
+            return TASK_WAIT_CALL;
           }
           return {
             toolCalls: [

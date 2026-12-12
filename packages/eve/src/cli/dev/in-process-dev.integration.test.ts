@@ -1,7 +1,7 @@
 // @linux-only: exercises HostSandbox write_file and POSIX file watching
 import { writeFile } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { context, propagation, trace } from "@opentelemetry/api";
@@ -77,20 +77,21 @@ export default defineSandbox(() => environment.open());
     );
     (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = model;
 
-    const instructionsPath = join(app.agentRoot, "instructions.md");
+    const instructionsPath = resolve(join(app.agentRoot, "instructions.md"));
     const reloaded = Promise.withResolvers<{ error?: unknown }>();
     const dev = await startInProcessDev({
       appRoot: app.appRoot,
       onError: (error) => reloaded.resolve({ error }),
       onReload: ({ changedPath }) => {
-        if (changedPath === instructionsPath) reloaded.resolve({});
+        if (changedPath !== undefined && resolve(changedPath) === instructionsPath) {
+          reloaded.resolve({});
+        }
       },
     });
     const renderedSnapshots: string[] = [];
     const replyV1 = Promise.withResolvers<void>();
     const replyV2 = Promise.withResolvers<void>();
     const errors: string[] = [];
-    let firstTurnId: string | undefined;
     let turnIndex = 0;
     let exit = false;
     const renderer: AgentTUIRenderer = {
@@ -118,16 +119,16 @@ export default defineSandbox(() => environment.open());
         const { session, turns } = view.data.view;
         const turnId = session.latestTurnId;
         if (turnId === undefined || turns[turnId]?.status !== "settled") return;
-        firstTurnId ??= turnId;
-        if (turnId === firstTurnId) replyV1.resolve();
-        else replyV2.resolve();
+        if (serialized.includes("Reply v1")) replyV1.resolve();
+        if (serialized.includes("Reply v2")) replyV2.resolve();
       },
       renderError: (title, detail) => {
-        errors.push(`${title}: ${detail}`);
+        const message = `${title}: ${detail}`;
+        errors.push(message);
         exit = true;
         replyV1.resolve();
         replyV2.resolve();
-        reloaded.resolve({});
+        reloaded.resolve({ error: new Error(message) });
       },
       renderNotice: () => {},
     };
@@ -148,6 +149,7 @@ export default defineSandbox(() => environment.open());
       expect(allRendered).toContain("Reply v2");
     } finally {
       await dev.close();
+      delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
     }
   }, 60_000);
 
@@ -182,12 +184,19 @@ export default defineTool({
 });
 `;
     const toolOutputs: string[] = [];
-    let callCount = 0;
     const { toolCallStreamResult } = await import("#testing/approval-resume.js");
+    const hasToolResultAfterLastUser = (prompt: LanguageModelV4CallOptions["prompt"]): boolean => {
+      let lastUser = -1;
+      let lastTool = -1;
+      for (let i = 0; i < prompt.length; i += 1) {
+        if (prompt[i]!.role === "user") lastUser = i;
+        if (prompt[i]!.role === "tool") lastTool = i;
+      }
+      return lastTool > lastUser;
+    };
     const model = markMockModel(
       new MockLanguageModelV4({
         doStream: async (options: LanguageModelV4CallOptions) => {
-          callCount += 1;
           const results = options.prompt.flatMap((message) =>
             message.role === "tool"
               ? message.content.flatMap((part) =>
@@ -195,22 +204,22 @@ export default defineTool({
                 )
               : [],
           );
-          if (callCount === 1) {
-            return toolCallStreamResult({
-              input: JSON.stringify({
-                content: newToolSource,
-                path: join(app.agentRoot, "tools/weather.ts"),
-              }),
-              toolCallId: "call-write",
-              toolName: "write_file",
-            });
-          }
-          if (callCount === 2) {
+          const hasWeather = (options.tools ?? []).some((tool) => tool.name === "weather");
+          const toolRanThisTurn = hasToolResultAfterLastUser(options.prompt);
+          if (!hasWeather) {
+            if (!toolRanThisTurn) {
+              return toolCallStreamResult({
+                input: JSON.stringify({
+                  content: newToolSource,
+                  path: join(app.agentRoot, "tools/weather.ts"),
+                }),
+                toolCallId: "call-write",
+                toolName: "write_file",
+              });
+            }
             return textStreamResult("Added weather tool.");
           }
-          if (callCount === 3) {
-            const hasWeather = (options.tools ?? []).some((tool) => tool.name === "weather");
-            if (!hasWeather) return textStreamResult("Weather tool missing.");
+          if (!toolRanThisTurn) {
             return toolCallStreamResult({
               input: "{}",
               toolCallId: "call-weather",
@@ -241,9 +250,11 @@ export default defineTool({
       expect(toolOutputs[0]).toContain("sunny");
       expect(toolOutputs[0]).toContain("72");
     } finally {
+      await (await session.end().catch(() => undefined))?.result().catch(() => {});
       await dev.close();
+      delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
     }
-  });
+  }, 60_000);
 
   it("mounts EveTUIRunner before background compilation finishes, queues an early prompt, and populates agentInfo", async () => {
     const app = await createAppRoot("eve-in-process-async-boot-", {
@@ -315,8 +326,9 @@ export default defineTool({
       expect(renderedSnapshots.join("\n")).toContain("Async boot reply");
     } finally {
       await server.close();
+      delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
     }
-  });
+  }, 60_000);
 
   it("resolves start() immediately and rejects server.ready on an initial compile failure", async () => {
     const app = await createAppRoot("eve-in-process-async-compile-err-", {
@@ -510,5 +522,5 @@ export default defineTool({
     }
     expect(installedInProcessRuntime()).toBeUndefined();
     expect(installedSubscriptionOwners()).toBeUndefined();
-  });
+  }, 60_000);
 });

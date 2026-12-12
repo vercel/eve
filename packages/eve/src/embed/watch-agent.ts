@@ -49,6 +49,12 @@ export async function watchAgent(
   const reload = async (changedPath?: string, forceFull?: boolean): Promise<SessionAgent> => {
     const run = async (): Promise<SessionAgent> => {
       if (closed) return current;
+      if (forceFull === true && timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+        pendingTimerPath = undefined;
+        pendingNonMarkdown = false;
+      }
       const nextGeneration = generation + 1;
       const token = `${nextGeneration}-${Date.now()}`;
       try {

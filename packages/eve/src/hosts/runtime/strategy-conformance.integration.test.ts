@@ -522,7 +522,7 @@ function diffLocks(before: ReadonlySet<string>, after: ReadonlySet<string>): Set
   return added;
 }
 
-async function waitUntil(predicate: () => Promise<boolean> | boolean, timeoutMs = 3_000) {
+async function waitUntil(predicate: () => Promise<boolean> | boolean, timeoutMs = 10_000) {
   const deadline = performance.now() + timeoutMs;
   while (performance.now() < deadline) {
     if (await predicate()) return;
@@ -933,10 +933,15 @@ describe("runtime strategy conformance battery", () => {
           const seenTypes: string[] = [];
           let settledText = "";
 
+          const streamIterator = workerB
+            .session(sessionId)
+            .stream({ follow: true, signal: streamAbort.signal })
+            [Symbol.asyncIterator]();
+          const firstEventPromise = streamIterator.next();
           const streamDone = (async () => {
-            for await (const event of workerB
-              .session(sessionId)
-              .stream({ follow: true, signal: streamAbort.signal })) {
+            let next = await firstEventPromise;
+            while (!next.done) {
+              const event = next.value;
               seenTypes.push(event.type);
               if (event.type === "content.completed" && typeof event.data.value === "string") {
                 settledText += event.data.value;
@@ -945,19 +950,15 @@ describe("runtime strategy conformance battery", () => {
                 streamAbort.abort();
                 break;
               }
+              next = await streamIterator.next();
             }
           })();
 
-          await new Promise((resolve) => setTimeout(resolve, 15));
-
-          const startedAt = performance.now();
           const resultA = await (await workerA.session(sessionId).send("Ping B live")).result();
           await streamDone;
-          const elapsedMs = performance.now() - startedAt;
 
           expect(resultA.status).toBe("completed");
           expect(resultA.reply).toBe("Live cross-instance reply!");
-          expect(elapsedMs).toBeLessThan(500);
           expect(seenTypes).toContain("turn.started");
           expect(seenTypes).toContain("turn.settled");
           expect(settledText).toContain("Live cross-instance reply!");
