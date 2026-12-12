@@ -11,6 +11,7 @@ import {
 import type { CompilerDiagnostic } from "#compiler/diagnostics.js";
 import { loadFrameworkProgrammaticModule } from "#framework/sources/registry.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineHarness } from "#public/experimental/harness/index.js";
 import { defineChannel, GET, POST, WS } from "#definitions/authoring/channel.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineHook } from "#definitions/authoring/hook.js";
@@ -956,6 +957,25 @@ describe("buildAgentGraph source graph", () => {
     const direct = await compileWithModules(directRegistry);
     expect(direct.config.model?.source?.sourceId).toBe(direct.config.source.sourceId);
     expect(direct.bindings[direct.config.source.sourceId]?.usage).toEqual({
+      compile: true,
+      runtimeEntry: true,
+    });
+
+    const harnessRegistry = registry([
+      {
+        logicalPath: "agent.ts",
+        loadNamespace: async () => ({
+          default: defineAgent({
+            experimental: {
+              harness: defineHarness({ instructions: "Mounted harness." }),
+            },
+            model: "openai/gpt-5.4",
+          }),
+        }),
+      },
+    ]);
+    const withHarness = await compileWithModules(harnessRegistry);
+    expect(withHarness.bindings[withHarness.config.source.sourceId]?.usage).toEqual({
       compile: true,
       runtimeEntry: true,
     });

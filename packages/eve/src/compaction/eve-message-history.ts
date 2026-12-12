@@ -12,6 +12,7 @@ import {
   isInjectedMessage,
 } from "#shared/eve-message.js";
 
+/** Partition of working history returned by {@link splitHistory}. */
 export interface EveHistorySplit {
   readonly system: readonly EveMessage[];
   readonly opaque: readonly EveMessage[];
@@ -19,6 +20,7 @@ export interface EveHistorySplit {
   readonly recent: readonly EveMessage[];
 }
 
+/** Options controlling how {@link splitHistory} retains recent exchanges. */
 export interface SplitHistoryOptions {
   readonly keepRecentExchanges?: number;
   readonly maxRecentTokens?: number;
@@ -26,6 +28,7 @@ export interface SplitHistoryOptions {
   readonly keepCurrentTurn?: boolean;
 }
 
+/** Splits working history into leading system/opaque messages, older compactable messages, and recent turns. */
 export function splitHistory(
   messages: readonly EveMessage[],
   options: SplitHistoryOptions = {},
@@ -69,6 +72,7 @@ export function splitHistory(
   };
 }
 
+/** Metadata passed to the {@link mapToolResults} transform callback. */
 export interface EveToolResultContext {
   readonly part: EveToolResultPart;
   readonly toolName: string;
@@ -78,6 +82,7 @@ export interface EveToolResultContext {
   readonly exchangesFromEnd: number;
 }
 
+/** Transforms tool-result parts across working history while preserving call identity. */
 export function mapToolResults(
   messages: readonly EveMessage[],
   transform: (context: EveToolResultContext) => EveToolResultPart | undefined,
@@ -139,24 +144,29 @@ export function mapToolResults(
   });
 }
 
+/** Marks a message as a compaction summary. */
 export function markSummaryMessage<Message extends EveMessage>(message: Message): Message {
   return { ...message, summary: true };
 }
 
+/** Returns `true` when `message` is marked as a compaction summary. */
 export function isSummaryMessage(message: EveMessage): boolean {
   return message.summary === true;
 }
 
+/** Creates a user-role compaction summary message with `kind: "context.compaction"` and `summary: true`. */
 export function createSummaryMessage(content: EveMessageContent): EveUserMessage {
   return markSummaryMessage({ content, kind: "context.compaction", role: "user" });
 }
 
+/** Result of separating existing summary messages from working history via {@link extractSummary}. */
 export interface ExtractedSummary {
   readonly summary: EveMessage | undefined;
   readonly summaryIndex: number;
   readonly messages: readonly EveMessage[];
 }
 
+/** Separates marked summary messages from `messages`, returning the latest summary and remaining messages. */
 export function extractSummary(messages: readonly EveMessage[]): ExtractedSummary {
   let summary: EveMessage | undefined;
   let summaryIndex = -1;

@@ -747,4 +747,49 @@ export default defineParentSandbox();
     expect(fromCreateAgent).toEqual(expected);
     expect(bundled).toEqual(expected);
   });
+
+  it("retains static-model experimental.harness in a compiled disk build and settles via next() without calling a provider", async () => {
+    const app = await createAppRoot("eve-built-harness-", {
+      files: {
+        "agent/agent.ts": [
+          'import { defineAgent } from "eve";',
+          'import { defineHarness } from "eve/experimental/harness";',
+          "",
+          "const customHarness = defineHarness({",
+          "  next: async (ctx, below) => {",
+          '    if (ctx.reason === "input" && ctx.input.trim() === "/status") {',
+          '      return { settle: "built-harness-ok" };',
+          "    }",
+          "    return await below();",
+          "  },",
+          "});",
+          "",
+          "export default defineAgent({",
+          "  defaultTools: false,",
+          "  experimental: { harness: customHarness },",
+          '  model: "openai/gpt-5.4",',
+          "  modelContextWindowTokens: 128_000,",
+          "});",
+        ].join("\n"),
+        "agent/instructions.md": "Base authored instructions.\n",
+      },
+    });
+
+    await compileAgent({ startPath: app.appRoot });
+    const runtime = createLocalRuntime({
+      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
+    });
+    try {
+      const alice = createChannelAddress({
+        adapter: { kind: "http" },
+        channelName: "http",
+        continuationToken: "built-harness-alice",
+        runtime,
+      });
+      const slash = await (await alice.send("/status", { auth: null })).result();
+      expect(slash.reply).toBe("built-harness-ok");
+    } finally {
+      await runtime.dispose();
+    }
+  });
 });

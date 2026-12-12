@@ -276,4 +276,14 @@ describe("createCoreAgent", () => {
       "deferred_check",
     ]);
   });
+
+  it("rejects a non-harness value passed to createCoreAgent({ harness })", () => {
+    expect(() =>
+      createCoreAgent({
+        harness: {} as never,
+        model: createScriptedModel(["ok"]).model,
+        name: "bad-harness",
+      }),
+    ).toThrow('Core agent "bad-harness" "harness" must be a harness returned by defineHarness().');
+  });
 });

@@ -27,6 +27,7 @@ import {
 } from "#shared/agent-definition.js";
 import { assertDynamicSentinelKeys, isDynamicSentinel } from "#dynamic/definition.js";
 import { isDefinedModel } from "#models/definition.js";
+import { isHarness } from "#shared/harness-definition.js";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
@@ -274,7 +275,12 @@ function normalizeAgentExperimentalDefinition(
   message: string,
 ): NonNullable<NormalizedAgentDefinition["experimental"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["compaction", "eagerToolExecution", "workflow"], message);
+  expectOnlyKnownKeys(record, ["compaction", "eagerToolExecution", "harness", "workflow"], message);
+  if (record.compaction !== undefined && record.harness !== undefined) {
+    throw new Error(
+      `${message} Cannot set both "experimental.compaction" and "experimental.harness". Pass the compaction strategy as "compact" inside defineHarness({ compact }).`,
+    );
+  }
   const normalizedDefinition: Mutable<NonNullable<NormalizedAgentDefinition["experimental"]>> = {};
 
   if (record.compaction !== undefined) {
@@ -290,6 +296,15 @@ function normalizeAgentExperimentalDefinition(
 
   if (record.eagerToolExecution !== undefined) {
     normalizedDefinition.eagerToolExecution = expectBoolean(record.eagerToolExecution, message);
+  }
+
+  if (record.harness !== undefined) {
+    if (!isHarness(record.harness)) {
+      throw new Error(
+        `${message} "experimental.harness" must be a harness returned by defineHarness().`,
+      );
+    }
+    normalizedDefinition.harness = record.harness;
   }
 
   if (record.workflow !== undefined) {

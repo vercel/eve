@@ -175,6 +175,148 @@ async function inferred(client: Client, store: SessionStore) {
 }
 `;
 
+const harnessConsumer = `
+import { defineAgent } from "eve";
+import { defineTool } from "eve/tools";
+import {
+  defineHarness,
+  isModelCallError,
+  type EveMessage,
+  type Harness,
+  type InstructionBlock,
+} from "eve/experimental/harness";
+import {
+  CompactionOverflowError,
+  createSummaryMessage,
+  mapToolResults,
+  splitHistory,
+} from "eve/experimental/compaction";
+
+const providedToolsLayer = defineHarness({
+  provideTools: {
+    lookup: defineTool({
+      description: "Look up a record by id.",
+      inputSchema: z.object({ id: z.string() }),
+      execute: async ({ id }) => ({ found: true, id }),
+    }),
+    conclude: defineTool({
+      description: "Finish the task with a status.",
+      endsTurn: (output) => output.done,
+      inputSchema: z.object({ summary: z.string() }),
+      outputSchema: z.object({ done: z.boolean(), summary: z.string() }),
+      execute: async ({ summary }) => ({ done: true, summary }),
+    }),
+  },
+});
+
+// @ts-expect-error A tool descriptor without an executor cannot stand in for defineTool().
+defineHarness({
+  provideTools: {
+    descriptorOnly: {
+      description: "Missing executor.",
+      inputSchema: z.object({ id: z.string() }),
+    },
+  },
+});
+
+const instructionsLayer = defineHarness({
+  async instructions(ctx, below) {
+    const base: readonly InstructionBlock[] = await below();
+    const firstText: string | undefined = base[0]?.text;
+    void ctx.model;
+    void firstText;
+    return [...base, { cacheControl: true, text: "Answer concisely." }, "Cite sources."];
+  },
+});
+
+const recoveryLayer = defineHarness({
+  async call(ctx, below) {
+    // @ts-expect-error compact() is gated on ctx.purpose === "turn".
+    ctx.compact();
+    // @ts-expect-error rewriteHistory() is gated on ctx.purpose === "turn".
+    ctx.rewriteHistory((messages) => messages);
+    try {
+      return await below();
+    } catch (error) {
+      if (ctx.purpose === "compaction") {
+        // @ts-expect-error Compaction call context does not expose compact().
+        ctx.compact();
+        // @ts-expect-error Compaction call context does not expose rewriteHistory().
+        ctx.rewriteHistory((messages) => messages);
+        throw error;
+      }
+      if (
+        isModelCallError(error) &&
+        error.reason.kind === "context_overflow" &&
+        !ctx.hasEmittedOutput &&
+        (await ctx.compact({ overflow: true }))
+      ) {
+        return await below();
+      }
+      if (isModelCallError(error) && error.reason.kind === "rate_limit" && !ctx.hasEmittedOutput) {
+        ctx.rewriteHistory((messages) => messages);
+        return await below({ maxOutputTokens: null, model: "openai/gpt-5", reasoning: "low" });
+      }
+      throw error;
+    }
+  },
+});
+
+const compactLayer = defineHarness({
+  async compact(ctx, below) {
+    if (!ctx.requested && !ctx.overflow) return await below();
+    const split = splitHistory(ctx.history, {
+      estimate: ctx.estimate,
+      keepRecentExchanges: 1,
+      maxRecentTokens: 4096,
+    });
+    const prunedOlder = mapToolResults(split.older, ({ exchangesFromEnd, part }) =>
+      exchangesFromEnd > 2 ? { ...part, output: "[pruned]" } : undefined,
+    );
+    try {
+      const result = await ctx.call({
+        instructions: [{ text: "Summarize progress." }],
+        maxOutputTokens: 2048,
+        messages: prunedOlder,
+        tools: "turn",
+      });
+      const kept: readonly EveMessage[] = [
+        ...split.system,
+        ...split.opaque,
+        createSummaryMessage(result.text),
+        ...split.recent,
+      ];
+      return kept;
+    } catch (error) {
+      if (error instanceof CompactionOverflowError) return await below();
+      throw error;
+    }
+  },
+});
+
+const standaloneHarness: Harness = defineHarness({
+  extends: false,
+  instructions: "You are a research assistant.",
+  turnContext: () => [{ content: "Workspace ready.", kind: "environment", role: "user" }],
+  use: [providedToolsLayer, instructionsLayer, recoveryLayer, compactLayer],
+});
+
+// @ts-expect-error Public Harness is opaque and does not expose internal layers.
+standaloneHarness.layers;
+// @ts-expect-error Public Harness is opaque and does not expose internal activeStages.
+standaloneHarness.activeStages;
+
+const composedHarness: Harness = defineHarness({
+  use: [instructionsLayer, standaloneHarness],
+});
+
+const harnessedAgent = defineAgent({
+  experimental: { harness: composedHarness },
+  model: "anthropic/claude-sonnet-4-5",
+});
+void harnessedAgent;
+`;
+
 function version(name: string): string {
   for (const resolver of [require, ...frameworkRequires]) {
     const paths = [
@@ -228,7 +370,7 @@ describe("packed public declarations", () => {
               ? `import "eve/workflow-modules";`
               : `import type * as Entry${index} from ${JSON.stringify(entry)};`,
           )
-          .join("\n") + (group.name === "core" ? sessionConsumer : ""),
+          .join("\n") + (group.name === "core" ? sessionConsumer + harnessConsumer : ""),
       );
       await writeFile(
         join(app, "tsconfig.json"),

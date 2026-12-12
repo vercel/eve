@@ -186,14 +186,20 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
   const model = await loadDynamicModelLayer(bundle);
   const staticModel = staticModelLayer(bundle);
   const compactionModel = compactionModelLayer(bundle.turnAgent.compactionModel);
+  const agentHarness = agent.config?.experimental?.harness;
   const compaction = agent.config?.experimental?.compaction;
+  const authoredHarness =
+    agentHarness ??
+    (compaction === undefined
+      ? undefined
+      : defineHarness({ compact: adaptCompactionStrategy(compaction) }));
   const harness = stackOf(
     [
-      ...(compaction === undefined
+      ...(authoredHarness === undefined
         ? []
         : [
             {
-              harness: defineHarness({ compact: adaptCompactionStrategy(compaction) }),
+              harness: authoredHarness,
               label: agent.config?.source?.logicalPath ?? "agent.ts",
             },
           ]),

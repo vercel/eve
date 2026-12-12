@@ -1,4 +1,16 @@
 export {
+  createSummaryMessage,
+  extractSummary,
+  isSummaryMessage,
+  mapToolResults,
+  markSummaryMessage,
+  splitHistory,
+  type EveHistorySplit,
+  type EveToolResultContext,
+  type ExtractedSummary,
+  type SplitHistoryOptions,
+} from "#compaction/eve-message-history.js";
+export {
   defaultCompaction,
   type DefaultCompactionOptions,
 } from "#execution/compaction/strategies/default.js";

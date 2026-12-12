@@ -506,6 +506,12 @@
       "import": "./dist/src/public/experimental/compaction/index.js",
       "default": "./dist/src/public/experimental/compaction/index.js"
     },
+    "./experimental/harness": {
+      "eve-source": "./src/public/experimental/harness/index.ts",
+      "types": "./dist/src/public/experimental/harness/index.d.ts",
+      "import": "./dist/src/public/experimental/harness/index.js",
+      "default": "./dist/src/public/experimental/harness/index.js"
+    },
     "./experimental/schedules/testing": {
       "eve-source": "./src/public/schedules/testing.ts",
       "types": "./dist/src/public/schedules/testing.d.ts",

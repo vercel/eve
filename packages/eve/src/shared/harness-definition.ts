@@ -1,3 +1,4 @@
+import type { SessionContext } from "#context/session-context.js";
 import type { SessionFrame } from "#dynamic/session-frame.js";
 import type {
   AgentReasoningDefinition,
@@ -7,7 +8,6 @@ import type {
 import type { EveMessage } from "#shared/eve-message.js";
 import type { HookEvent, HookEventType } from "#shared/hook-events.js";
 import type { JsonObject } from "#shared/json.js";
-import type { DynamicToolEntry } from "#tools/dynamic.js";
 
 export {
   isModelCallError,
@@ -41,11 +41,13 @@ export const HARNESS_STAGE = {
 
 export type HarnessStage = keyof typeof HARNESS_STAGE;
 
+/** Ordered system instruction block with an optional prompt-cache breakpoint hint. */
 export interface InstructionBlock {
   readonly text: string;
   readonly cacheControl?: true;
 }
 
+/** Static or returned instruction input accepted by harness stages and call overrides. */
 export type InstructionsInput = string | readonly (string | InstructionBlock)[];
 
 export function normalizeInstructionsInput(
@@ -91,12 +93,21 @@ export function normalizeInstructionsInput(
   return blocks;
 }
 
+/** Executable tool definition accepted by {@link HarnessDefinition.provideTools}, preserving type inference across mixed tool maps. */
+export interface HarnessProvidedTool {
+  readonly description: string;
+  readonly inputSchema: unknown;
+  readonly execute: (...args: never[]) => unknown;
+}
+
+/** Public tool menu entry visible to harness stages. */
 export interface HarnessTool {
   readonly name: string;
   readonly description: string;
   readonly deferred: boolean;
 }
 
+/** Read-only snapshot of the effective model for a turn or compaction step. */
 export interface HarnessModelSnapshot {
   readonly id: string;
   readonly provider?: string;
@@ -105,40 +116,49 @@ export interface HarnessModelSnapshot {
   readonly reasoning?: AgentReasoningDefinition;
 }
 
+/** Shared generation options supported on requests, call overrides, and compaction calls. */
 export interface HarnessModelOptions {
   readonly reasoning?: AgentReasoningDefinition;
   readonly maxOutputTokens?: number | null;
   readonly providerOptions?: Readonly<Record<string, JsonObject>>;
 }
 
+/** Assembled model request projected by the `request` stage and inspected by `call`. */
 export interface HarnessRequest extends HarnessModelOptions {
   readonly instructions: readonly InstructionBlock[];
   readonly messages: readonly EveMessage[];
   readonly tools: Readonly<Record<string, HarnessTool>>;
 }
 
+/** Read-only context passed to `on` event observers and extended by stage contexts. */
 export interface HarnessObserverContext extends SessionFrame {
   readonly input: string;
   readonly history: readonly EveMessage[];
 }
 
+/** Read-only context passed to the `model` stage. */
 export interface HarnessModelContext extends HarnessObserverContext {
   readonly purpose: "turn" | "compaction";
   readonly turnModel?: HarnessModelSnapshot;
 }
 
+/** Read-only context passed to the `tools` stage. */
 export interface HarnessToolsContext extends HarnessObserverContext {
   readonly model: HarnessModelSnapshot | undefined;
 }
 
+/** Read-only context passed to the `instructions` stage. */
 export interface HarnessInstructionsContext extends HarnessToolsContext {
   readonly tools: Readonly<Record<string, HarnessTool>>;
 }
 
+/** Full turn-level context passed to `turnContext` and extended by `compact`, `request`, and `next`. */
 export interface HarnessContext extends HarnessInstructionsContext {
   readonly instructions: readonly InstructionBlock[];
+  readonly getSandbox: SessionContext["getSandbox"];
 }
 
+/** Request payload accepted by {@link HarnessCompactContext.call}. */
 export interface HarnessCompactionCallRequest extends HarnessModelOptions {
   readonly messages: readonly EveMessage[];
   readonly model?: PublicAgentStaticModelDefinition;
@@ -146,12 +166,14 @@ export interface HarnessCompactionCallRequest extends HarnessModelOptions {
   readonly tools?: "turn";
 }
 
+/** Result returned by {@link HarnessCompactContext.call}. */
 export interface HarnessCompactionCallResult {
   readonly messages: EveMessage[];
   readonly text: string;
   readonly finishReason: string;
 }
 
+/** Context passed to the `compact` stage. */
 export interface HarnessCompactContext extends HarnessContext {
   readonly model: HarnessModelSnapshot;
   readonly requested: boolean;
@@ -163,11 +185,13 @@ export interface HarnessCompactContext extends HarnessContext {
   readonly abortSignal: AbortSignal;
 }
 
+/** Compaction stage callback returning replacement history or `undefined` for no change. */
 export type HarnessCompactionStrategy = (
   ctx: HarnessCompactContext,
   below: Below<readonly EveMessage[] | undefined>,
 ) => Maybe<readonly EveMessage[] | undefined>;
 
+/** Settled tool call outcome visible to the `next` stage. */
 export interface HarnessNextCall {
   readonly callId: string;
   readonly tool: string;
@@ -178,6 +202,7 @@ export interface HarnessNextCall {
   readonly tag?: string;
 }
 
+/** Summary of the most recent model step visible to the `next` stage. */
 export interface HarnessLastStep {
   readonly text: string;
   readonly finishReason: string;
@@ -187,6 +212,7 @@ export interface HarnessLastStep {
   readonly endedTurn?: boolean;
 }
 
+/** Next-step decision returned by the `next` stage. */
 export type HarnessAction =
   | { readonly model: true | { readonly message?: string | EveMessage } }
   | {
@@ -200,6 +226,7 @@ export type HarnessAction =
   | { readonly fail: string | { readonly message: string } }
   | { readonly wait: "tasks" };
 
+/** Context passed to the `next` stage. */
 export interface HarnessNextContext extends HarnessContext {
   readonly reason: "input" | "model" | "call" | "tasks";
   readonly calls: readonly HarnessNextCall[];
@@ -208,6 +235,7 @@ export interface HarnessNextContext extends HarnessContext {
   readonly workingTasks: readonly string[];
 }
 
+/** Map of read-only committed event observers for the `on` stage. */
 export type HarnessOn = {
   readonly [K in HookEventType]?: (
     event: HookEvent<K>,
@@ -215,10 +243,12 @@ export type HarnessOn = {
   ) => void | Promise<void>;
 };
 
+/** Delegates a stage evaluation to the next layer below. */
 export type Below<T> = () => Promise<T>;
 
 type Maybe<T> = T | Promise<T>;
 
+/** Context passed to the `request` stage on each provider attempt. */
 export interface HarnessRequestContext extends HarnessContext {
   readonly model: HarnessModelSnapshot;
   readonly purpose: "turn" | "compaction";
@@ -226,6 +256,7 @@ export interface HarnessRequestContext extends HarnessContext {
   readonly attempt: number;
 }
 
+/** Per-attempt overrides passed to `below(overrides?)` inside the `call` stage. */
 export interface HarnessCallOverrides extends HarnessModelOptions {
   readonly model?: PublicAgentStaticModelDefinition;
   readonly instructions?: InstructionsInput;
@@ -243,22 +274,26 @@ interface HarnessCallContextBase {
   readonly turnId: string;
 }
 
+/** Context passed to the `call` stage for turn model operations. */
 export interface HarnessTurnCallContext extends HarnessCallContextBase {
   readonly purpose: "turn";
   compact(options?: { readonly overflow?: boolean }): Promise<boolean>;
   rewriteHistory(fn: (messages: readonly EveMessage[]) => readonly EveMessage[]): void;
 }
 
+/** Context passed to the `call` stage for compaction model operations. */
 export interface HarnessCompactionCallContext extends HarnessCallContextBase {
   readonly purpose: "compaction";
 }
 
+/** Context passed to the `call` stage, discriminated by `purpose`. */
 export type HarnessCallContext = HarnessTurnCallContext | HarnessCompactionCallContext;
 
+/** Single policy layer definition accepted by {@link defineHarness}. */
 export interface HarnessDefinition {
   readonly use?: readonly Harness[];
   readonly extends?: false;
-  readonly provideTools?: Readonly<Record<string, DynamicToolEntry>>;
+  readonly provideTools?: Readonly<Record<string, HarnessProvidedTool>>;
   readonly model?: (
     ctx: HarnessModelContext,
     below: Below<PublicAgentDynamicModelResult | undefined>,
@@ -290,10 +325,18 @@ export interface HarnessDefinition {
   readonly on?: HarnessOn;
 }
 
+/** Opaque composable policy harness returned by {@link defineHarness}. */
 export interface Harness {
   readonly [HARNESS]: true;
+}
+
+export interface InternalHarness extends Harness {
   readonly activeStages: number;
   readonly layers: readonly HarnessDefinition[];
+}
+
+export function harnessInternals(harness: Harness): InternalHarness {
+  return harness as InternalHarness;
 }
 
 const STAGES: ReadonlySet<string> = new Set(Object.keys(HARNESS_STAGE));
@@ -312,6 +355,7 @@ export function stagesOf(definition: HarnessDefinition): number {
   return mask;
 }
 
+/** Composes one or more policy layers into an opaque {@link Harness}. */
 export function defineHarness(
   definition: HarnessDefinition | Harness | readonly (HarnessDefinition | Harness)[],
 ): Harness {
@@ -319,17 +363,19 @@ export function defineHarness(
   const layers = (Array.isArray(definition) ? definition : [definition]).flatMap(
     (entry: HarnessDefinition | Harness) => {
       if (isHarness(entry)) {
-        activeStages |= entry.activeStages;
-        return entry.layers;
+        const internal = harnessInternals(entry);
+        activeStages |= internal.activeStages;
+        return internal.layers;
       }
       const layer = check(entry);
       activeStages |= stagesOf(layer);
-      for (const child of layer.use ?? []) activeStages |= child.activeStages;
+      for (const child of layer.use ?? []) activeStages |= harnessInternals(child).activeStages;
       return [layer];
     },
   );
   visitHarnessLayers(layers, "");
-  return { [HARNESS]: true, activeStages, layers };
+  const built: InternalHarness = { [HARNESS]: true, activeStages, layers };
+  return built;
 }
 
 export function visitHarnessLayers(
@@ -354,7 +400,7 @@ export function visitHarnessLayers(
         for (let j = 0; j < layer.use.length; j += 1) {
           const childPath = itemPath === "" ? `use[${j}]` : `${itemPath}.use[${j}]`;
           if (terminalPath !== undefined) fail(childPath);
-          walk(layer.use[j]!.layers, childPath);
+          walk(harnessInternals(layer.use[j]!).layers, childPath);
         }
       }
       if (terminalPath === undefined && layer.extends === false) {

@@ -1,3 +1,4 @@
+/** Structured classification for a failed model call. */
 export type ModelErrorReason =
   | { readonly kind: "rate_limit"; readonly retryAfterMs?: number; readonly status?: number }
   | { readonly kind: "transient"; readonly status?: number }
@@ -8,12 +9,14 @@ export type ModelErrorReason =
   | { readonly kind: "request_rejected"; readonly status?: number }
   | { readonly kind: "unknown"; readonly status?: number };
 
+/** Structured error thrown when a model call attempt fails. */
 export interface ModelCallError extends Error {
   readonly kind: "eve.model_error";
   readonly retryable: boolean;
   readonly reason: ModelErrorReason;
 }
 
+/** Returns `true` when `error` is a structured {@link ModelCallError}. */
 export function isModelCallError(error: unknown): error is ModelCallError {
   return (
     typeof error === "object" &&

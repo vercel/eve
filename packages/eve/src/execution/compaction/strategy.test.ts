@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 
+import { ContextContainer } from "#context/container.js";
+import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import { harnessContext, harnessObserverContext } from "#definitions/harness/context.js";
 import {
   compactionContext,
   toCompactionContext,
@@ -7,10 +10,13 @@ import {
 } from "#execution/compaction/strategy.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
+import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { emptySessionView } from "#protocol/session-projection/public-view.js";
 import { isRecompacting } from "#shared/compaction-strategy.js";
 import type { EveMessage } from "#shared/eve-message.js";
 import type { HarnessContext } from "#shared/harness-definition.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { withPublished } from "#testing/session-machine.js";
 
 const history: HarnessModelMessage[] = [{ content: "hello", kind: "user", role: "user" }];
 const eveHistory: EveMessage[] = [{ content: "hello", kind: "user", role: "user" }];
@@ -18,6 +24,7 @@ const eveHistory: EveMessage[] = [{ content: "hello", kind: "user", role: "user"
 function baseContext(overrides: Partial<HarnessContext> = {}): HarnessContext {
   return {
     channel: { kind: "unknown", metadata: {} },
+    getSandbox: () => Promise.reject(new Error("unused")),
     history: eveHistory,
     input: "hello",
     instructions: [{ text: "Be concise." }],
@@ -275,5 +282,43 @@ describe("compactionContext", () => {
       expect(request).not.toHaveProperty("system");
       expect(request).not.toHaveProperty("promptCache");
     }
+  });
+
+  it("exposes getSandbox() on HarnessContext and HarnessCompactContext via SandboxKey, but not on HarnessObserverContext", async () => {
+    const container = new ContextContainer();
+    container.set(SessionIdKey, "s-sandbox");
+    container.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "s-sandbox",
+      turn: { id: "turn_0", sequence: 0 },
+    });
+    const activeSession = withPublished(
+      { compaction: {}, continuationToken: "test:sandbox", history: [], sessionId: "s-sandbox" },
+      [
+        { data: {}, type: "session.started" },
+        { data: { deliveryId: "d_0" }, type: "delivery.admitted" },
+        {
+          data: { cause: { deliveryId: "d_0" }, follows: null, turnId: "turn_0" },
+          type: "turn.started",
+        },
+      ],
+    );
+    enterSessionProjection(container, activeSession.state);
+    const sandbox = mockSandbox({ initialFiles: { "README.md": "workspace-readme" } });
+    container.set(SandboxKey, sandbox.access);
+
+    const observer = harnessObserverContext(container, { history });
+    expect("getSandbox" in observer).toBe(false);
+
+    const working = harnessContext(container, { history });
+    const liveFromWorking = await working.getSandbox();
+    expect(await liveFromWorking.readTextFile({ path: "README.md" })).toBe("workspace-readme");
+
+    const compact = await compactionContext(
+      run({ base: async () => harnessContext(container, { history }) }),
+      { history, tokens: 10 },
+    );
+    const liveFromCompact = await compact.getSandbox();
+    expect(await liveFromCompact.readTextFile({ path: "README.md" })).toBe("workspace-readme");
   });
 });

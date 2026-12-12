@@ -26,7 +26,7 @@ import type {
 } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
-import type { Harness } from "#shared/harness-definition.js";
+import { isHarness, type Harness } from "#shared/harness-definition.js";
 import type { defineTool as DefineToolFn, ToolDefinition } from "#tools/definition.js";
 
 const TOOL_BRAND = Symbol.for("eve:tool-brand");
@@ -193,6 +193,9 @@ export function createCoreAgent(input: CoreAgentInput): {
   readonly tools: HarnessToolMap;
 } {
   const id = input.id ?? input.name ?? "agent";
+  if (input.harness !== undefined && !isHarness(input.harness)) {
+    throw new Error(`Core agent "${id}" "harness" must be a harness returned by defineHarness().`);
+  }
   const modelId =
     typeof input.model === "string"
       ? input.model

@@ -1,6 +1,7 @@
 import type { ModelMessage } from "ai";
 
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
+import { sandboxOf } from "#context/build-callback-context.js";
 import { contextStorage } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import { PendingDataPublicationsKey } from "#context/keys.js";
@@ -75,6 +76,7 @@ export function harnessObserverContext(
 export function harnessContext(container: ContextReader, where: HarnessWhere): HarnessContext {
   return {
     ...harnessObserverContext(container, where),
+    getSandbox: sandboxOf(container),
     instructions: where.instructions ?? [],
     model: where.model,
     tools: where.tools ?? {},
