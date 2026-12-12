@@ -245,6 +245,46 @@ export const benchmarksStructuredData = ({
   return { "@context": "https://schema.org", "@graph": graph };
 };
 
+export const enterpriseStructuredData = ({
+  description,
+  faqs,
+}: {
+  description: string;
+  faqs: ReadonlyArray<{ answer: string; question: string }>;
+}): JsonLdNode => {
+  const url = absoluteUrl("/enterprise");
+  const graph: JsonLdNode[] = [
+    {
+      "@type": "WebPage",
+      "@id": `${url}#webpage`,
+      url,
+      name: "eve for Enterprise",
+      description,
+      inLanguage: defaultLanguage,
+      isPartOf: webSiteReference(),
+      about: { "@id": absoluteUrl("/#software") },
+      publisher: publisher(),
+    },
+    {
+      "@type": "FAQPage",
+      mainEntity: faqs.map(({ question, answer }) => ({
+        "@type": "Question",
+        name: question,
+        acceptedAnswer: {
+          "@type": "Answer",
+          text: answer,
+        },
+      })),
+    },
+  ];
+  const breadcrumbList = breadcrumbListNode([
+    { name: "Home", pathname: "/" },
+    { name: "Enterprise", pathname: "/enterprise" },
+  ]);
+  if (breadcrumbList) graph.push(breadcrumbList);
+  return { "@context": "https://schema.org", "@graph": graph };
+};
+
 export const challengeStructuredData = ({
   faqs,
   title,
