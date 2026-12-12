@@ -196,6 +196,7 @@ interface CreateConnectConnectorOptions<
   stdin?: string;
   createWithTriggers?: boolean;
   triggerEvents?: readonly string[];
+  triggerInput?: Readonly<Record<string, unknown>>;
   requireAppSubject?: boolean;
   onOutput?: ProcessOutputHandler;
   parse?: (stdout: string) => T | undefined;
@@ -239,6 +240,9 @@ export async function createConnectConnector<
     command.push(
       "--triggers",
       ...(options.triggerEvents ?? []).flatMap((event) => ["--trigger-event", event]),
+      ...(options.triggerInput === undefined
+        ? []
+        : ["--trigger-input", JSON.stringify(options.triggerInput)]),
     );
   }
   command.push("-F", "json", "--scope", options.project.orgId);

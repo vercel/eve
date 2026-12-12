@@ -296,6 +296,29 @@ export default telegramChannel({
 \`\`\``,
     configure: `Create a bot by sending \`/newbot\` to [@BotFather](https://t.me/BotFather). Connect-backed setup stores the bot token in a Telegram connector, registers the bot's webhook, and routes verified updates to \`/eve/v1/telegram\`. With portable credentials, deploy first, then call \`setWebhook\` for that route with your secret token. See the [Telegram channel docs](/docs/channels/telegram) for group privacy and command setup.`,
   },
+  "resend-channel": {
+    logo: "resend",
+    docsHref: "/docs/channels/resend",
+    keywords: ["email", "inbound email", "threads", "mail"],
+    install: `Add Resend from eve's registry, then follow the guided Connect or portable credential setup:
+
+\`\`\`bash
+eve add channel/resend
+\`\`\``,
+    quickStart: `Create \`agent/channels/resend.ts\`. \`allowFrom\` is required and gates who can email the agent:
+
+\`\`\`ts
+import { connectResendCredentials } from "@vercel/connect/eve";
+import { resendChannel } from "eve/channels/resend";
+
+export default resendChannel({
+  allowFrom: "@acme.com",
+  fromAddress: "agent@acme.com",
+  credentials: connectResendCredentials("resend/my-agent"),
+});
+\`\`\``,
+    configure: `Use a Resend API key with Full access and a domain that can send and receive. Connect-backed setup stores the key in a Resend connector, registers an \`email.received\` webhook, and routes verified email to \`/eve/v1/resend\`. With portable credentials, deploy first, then add the webhook in Resend and set \`RESEND_WEBHOOK_SECRET\`. See the [Resend channel docs](/docs/channels/resend) for sender policy and threading.`,
+  },
   twilio: {
     logo: "twilio",
     docsHref: "/docs/channels/twilio",
@@ -3785,7 +3808,7 @@ vercel env pull
 
 The MCP method signs each user in to their own Resend account with OAuth. For a single-account setup without Vercel Connect, replace \`auth: connect("resend")\` with the commented \`headers\` line and set \`RESEND_API_KEY\` to a key from [Resend API keys](https://resend.com/api-keys).
 
-Sending requires a verified domain. Keep the fail-closed approval policy unless you have reviewed a tool's effects. To receive email as a channel instead of calling tools, use [\`channel/chat-sdk-resend\`](/integrations/chat-sdk-resend). See the [Resend MCP docs](https://resend.com/docs/mcp-server) and [Connections docs](/docs/connections).`,
+Sending requires a verified domain. Keep the fail-closed approval policy unless you have reviewed a tool's effects. To receive email as a channel instead of calling tools, use [\`channel/resend\`](/integrations/resend-channel). See the [Resend MCP docs](https://resend.com/docs/mcp-server) and [Connections docs](/docs/connections).`,
   },
   sanity: {
     logo: "sanity",

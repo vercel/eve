@@ -3475,6 +3475,35 @@
       }
     },
     {
+      "name": "channel/resend",
+      "type": "registry:item",
+      "title": "Resend",
+      "description": "Give your agent an email address: threaded email conversations through Resend, with guided Connect setup.",
+      "dependencies": [
+        "@vercel/connect@>=2.9.0"
+      ],
+      "devDependencies": [
+        "vercel@>=68.5.0"
+      ],
+      "meta": {
+        "eve": {
+          "setup": {
+            "command": "eve",
+            "package": "eve",
+            "bin": "eve",
+            "args": [
+              "integration",
+              "setup",
+              "resend"
+            ]
+          },
+          "docs": "/docs/channels/resend",
+          "implementation": "native",
+          "requires": ">=1.11.0"
+        }
+      }
+    },
+    {
       "name": "channel/recall",
       "type": "registry:item",
       "title": "Recall.ai",

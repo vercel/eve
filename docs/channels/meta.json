@@ -12,6 +12,7 @@
     "linear",
     "teams",
     "twilio",
+    "resend",
     "board",
     "recall",
     "chat-sdk",
