@@ -52,4 +52,5 @@ Some tasks differ from the build-time pattern of the first six:
 - `loca-woocommerce-new-welcome` generates its store, mailbox and BigQuery data when the sidecar starts, because every order date is relative to the generation time and the task asks about the past 7 days.
 - `loca-canvas-list-test` has deadlines relative to the build date, so it has no committed expected output. The evaluator computes it.
 - `loca-excel-market-research` reads about 7.5K characters and `loca-machine-operating` about 20K to 25K tokens, so neither reliably fills a 32K window. They stay for completeness of the 64K set.
+- `loca-excel-market-research/tests/check_local.py` is modified. Upstream skips years and columns that the agent's workbook lacks, so a workbook with one correct year passes. This copy counts every missing required cell as a miss. `release/loca_excel_market_research_test.py` covers it.
 - LOCA-bench's memory server is replaced by a `memory/memory.json` file in the workspace where a task used it.

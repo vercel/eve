@@ -4,4 +4,4 @@ For every message except the last one, reply with just "ok". Do not call tools, 
 
 --- Message 1 of 14 ---
 
-User: I am preparing a presentation on enhancing car performance and I need to download some engine parts from MR Auto Parts. Specifically, I need parts related to the transmission system. Also, I would like to know the different attribute options available for car parts in the marketplace. Lastly, please fetch a report on bank attributes by group. The reportID is 3456.
+User: I want to get into Frontend Web developement. Which stack would you recommend to get started with?

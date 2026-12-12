@@ -16,7 +16,7 @@ from pathlib import Path
 COMMIT = "c935c65"
 QA_IDS = [
     "qa_296", "qa_155", "qa_089", "qa_014", "qa_313", "qa_007", "qa_032", "qa_051", "qa_058", "qa_063",
-    "qa_085", "qa_092", "qa_100", "qa_106", "qa_112", "qa_125", "qa_150", "qa_173", "qa_199", "qa_213",
+    "qa_085", "qa_092", "qa_100", "qa_112", "qa_115", "qa_125", "qa_150", "qa_173", "qa_199", "qa_213",
     "qa_227", "qa_241", "qa_247", "qa_254", "qa_295", "qa_309", "qa_338", "qa_360", "qa_365", "qa_382",
 ]
 CASE_INSENSITIVE = {"qa_296": ["states"]}
@@ -200,8 +200,22 @@ def write(path, text, executable=False):
         path.chmod(0o755)
 
 
+def check_grounded(qa):
+    """Refuses a QA item whose expected call cannot be produced from the replay and the tool schema."""
+    call = qa["tool_call"]
+    schema = qa["target_tool_schema"]["parameters"]
+    properties = schema["properties"]
+    required = schema.get("required") or []
+    problems = [f"{key} is required but missing" for key in required if key not in call["arguments"]]
+    problems += [f"{key} is not a parameter of {call['name']}" for key in call["arguments"] if key not in properties]
+    problems += [f"{key} is null, so no answer can be grounded" for key, value in call["arguments"].items() if value is None]
+    if problems:
+        raise SystemExit(f"{qa['qa_id']}: " + "; ".join(problems))
+
+
 def build_task(out, qa, sessions):
     qa_id = qa["qa_id"]
+    check_grounded(qa)
     ids = set(qa["source_conversation_ids"])
     matches = [s for s in sessions if ids & set(s["original_conversation_ids"])]
     if len(matches) != 1:

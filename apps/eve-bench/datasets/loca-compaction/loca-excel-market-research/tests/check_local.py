@@ -211,23 +211,27 @@ def check_local(agent_workspace: str, groundtruth_workspace: str):
         successful_matches = 0
         failed_comparisons = []
         
+        # Build list of columns to check (growth_rate + all categories)
+        # But skip categories with 0 weight
+        columns_to_check = ['growth_rate']
+        for cat_col in category_cols_gt.keys():
+            if cat_col not in categories_to_skip:
+                columns_to_check.append(cat_col)
+        
         for year in correct_data.keys():
             if year not in agent_data:
+                # Every required cell of a missing year counts as a miss
+                total_comparisons += len(columns_to_check)
                 failed_comparisons.append(f"Year {year} missing in agent data")
                 continue
             
             correct_year_data = correct_data[year]
             agent_year_data = agent_data[year]
             
-            # Build list of columns to check (growth_rate + all categories)
-            # But skip categories with 0 weight
-            columns_to_check = ['growth_rate']
-            for cat_col in category_cols_gt.keys():
-                if cat_col not in categories_to_skip:
-                    columns_to_check.append(cat_col)
-            
             for column in columns_to_check:
                 if column not in correct_year_data or column not in agent_year_data:
+                    total_comparisons += 1
+                    failed_comparisons.append(f"Year {year}, {column}: missing in agent data")
                     continue
                 
                 total_comparisons += 1

@@ -1,0 +1,10 @@
+{
+  "tool": "Get Definitions",
+  "arguments": {
+    "mot": "cell"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["mot"]
+}
