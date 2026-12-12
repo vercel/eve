@@ -22,9 +22,11 @@ export function deriveToolSessionId(input: {
   readonly current: SessionAuthContext;
   readonly forwardedBy?: SessionAuthContext;
   readonly key: string;
+  readonly servedAgent?: string;
 }): string {
   const identity: unknown[] = ["eve.tool-session.v1", principalIdentity(input.current), input.key];
   if (input.forwardedBy !== undefined) identity.push(principalIdentity(input.forwardedBy));
+  if (input.servedAgent !== undefined) identity.push({ servedAgent: input.servedAgent });
   const encoded = JSON.stringify(identity);
   return `${TOOL_SESSION_ID_PREFIX}${createHash("sha256").update(encoded, "utf8").digest("hex")}`;
 }

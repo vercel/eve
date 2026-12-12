@@ -71,7 +71,7 @@ import {
 } from "#execution/session-commands.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
-import { SESSION_AGENT_ATTRIBUTE } from "#execution/request-agent.js";
+import { SESSION_AGENT_ATTRIBUTE, scopeRuntimeContinuations } from "#execution/request-agent.js";
 import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import { isAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import {
@@ -278,7 +278,7 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
     }
   };
 
-  return {
+  const runtime: Runtime = {
     async createSession(input: RunInput): Promise<RunHandle> {
       return await startSession(input);
     },
@@ -352,6 +352,7 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
 
     resolveContinuation,
   };
+  return servedAgent === undefined ? runtime : scopeRuntimeContinuations(runtime, servedAgent);
 }
 
 async function dispatchWorkflowCommand<TCommand extends SessionCommand>(

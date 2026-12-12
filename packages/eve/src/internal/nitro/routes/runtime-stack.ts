@@ -4,11 +4,7 @@ import { resolveRemoteAgentStreamHeaders } from "#execution/agent-sessions/remot
 import type { RemoteAgentStreamHeadersResolver } from "#channel/route-context.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { readCompiledArtifactsOverride } from "#runtime/compiled-artifacts-override.js";
-import {
-  bindRequestToAgent,
-  scopeRuntimeContinuations,
-  servedAgentId,
-} from "#execution/request-agent.js";
+import { bindRequestToAgent, servedAgentId } from "#execution/request-agent.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import {
@@ -60,11 +56,7 @@ export async function resolveNitroChannelRuntimeBundle(
   const bundle = await getCompiledRuntimeAgentBundle({
     compiledArtifactsSource,
   });
-  const workflowRuntime = createWorkflowRuntime({ compiledArtifactsSource });
-  const runtime =
-    servedAgent === undefined
-      ? workflowRuntime
-      : scopeRuntimeContinuations(workflowRuntime, servedAgent);
+  const runtime = createWorkflowRuntime({ compiledArtifactsSource });
   if (request !== undefined) bindRequestToAgent(request, servedAgent);
   return {
     agentName: bundle.resolvedAgent.config?.name ?? "eve",
