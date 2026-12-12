@@ -1,10 +1,9 @@
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { supabase } from "#hosts/runtime/node-strategies.js";
 import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import {
   createSupabaseStorage,
@@ -421,23 +420,25 @@ describe("supabase() storage driver and session strategy", () => {
   it("runs createRuntime() end-to-end with encryption and wake webhook on supabase()", async () => {
     const { client, tables } = createFakeSupabaseClient();
     const key = new Uint8Array(32).fill(9);
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Reply via Supabase.",
         model: createScriptedModel(["Persisted in Supabase."]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: supabase(client, {
-        encryption: { key },
-        table: "custom_eve_kv",
-        wakeSecret: "supa-secret",
-      }),
-    });
+      },
+      {
+        storage: supabase(client, {
+          encryption: { key },
+          table: "custom_eve_kv",
+          wakeSecret: "supa-secret",
+        }),
+      },
+    );
 
     try {
-      const res = await rt.run("Secret prompt XYZ", { id: "supa-1" });
+      const res = await rt.run("Secret prompt XYZ", { sessionId: "supa-1" });
       expect(res.status).toBe("completed");
-      expect(res.text).toBe("Persisted in Supabase.");
+      expect(res.reply).toBe("Persisted in Supabase.");
 
       const rows = tables.get("custom_eve_kv");
       expect(rows).toBeDefined();

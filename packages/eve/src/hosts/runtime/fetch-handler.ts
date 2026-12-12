@@ -45,34 +45,48 @@ const SESSION_STREAM_HEARTBEAT_MS = 10_000;
 const SESSION_STREAM_LEASE_MS = 60_000;
 const utf8 = new TextEncoder();
 
+/** Authenticated caller identity returned by {@link FetchHandlerOptions.authorize}. */
 export interface AuthorizedCaller {
+  /** Stable principal identifier (for example user or tenant ID). */
   readonly id: string;
+  /** Optional display name. */
   readonly name?: string;
+  /** Optional application-specific attributes passed to `canAccessSession`. */
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
+/** Optional host context passed alongside a Web `Request` to a {@link FetchHandler}. */
 export interface FetchHandlerContext {
+  /** Keeps detached turn execution alive after the HTTP response returns (for example Next.js `after()`). */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
+/** Standard Web Fetch handler serving the `/eve/v1/*` protocol. */
 export type FetchHandler = (request: Request, ctx?: FetchHandlerContext) => Promise<Response>;
 
+/** Per-session authorization check required alongside {@link FetchHandlerOptions.authorize}, or explicit `"any"` opt-in. */
 export type SessionAccessPolicy =
   | "any"
   | ((sessionId: string, caller: AuthorizedCaller, request: Request) => Promise<boolean> | boolean);
 
+/** Options accepted by {@link createFetchHandler}. Fail-closed: pass `authorize` + `canAccessSession`, or `public: true`. */
 export type FetchHandlerOptions = {
+  /** Optional upload byte, count, and blob-spill limits for file and image attachments. */
   readonly attachments?: FetchAttachmentOptions;
+  /** Optional mount prefix stripped before matching `/eve/v1/...` (for example `"/api/agent"`). */
   readonly basePath?: string;
 } & (
   | {
+      /** Authenticates each incoming request. Returning `null` or `undefined` rejects with `401`. */
       readonly authorize: (
         request: Request,
       ) => Promise<AuthorizedCaller | null | undefined> | AuthorizedCaller | null | undefined;
+      /** Per-session authorization check run after `authorize()` (returning `false` yields `403`), or `"any"` to explicitly allow all authenticated callers. */
       readonly canAccessSession: SessionAccessPolicy;
       readonly public?: never;
     }
   | {
+      /** Explicitly allows unauthenticated requests (for local demos, tests, or browser-local handlers). */
       readonly public: true;
       readonly authorize?: never;
       readonly canAccessSession?: never;
@@ -203,6 +217,12 @@ function parseDescendantTarget(rootSessionId: string, raw: string | null): strin
   return target;
 }
 
+/**
+ * Creates a Web-standard Fetch handler serving eve's `/eve/v1/*` HTTP and v27 NDJSON
+ * streaming protocol for an embedded {@link EveRuntime}.
+ *
+ * Fail-closed by default: requires either `authorize(request)` or explicit `public: true`.
+ */
 export function createFetchHandler(
   runtime: EveRuntime,
   options: FetchHandlerOptions,

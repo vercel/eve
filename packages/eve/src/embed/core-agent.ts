@@ -18,6 +18,7 @@ import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import type { SessionAgent, SessionAgentSettings } from "#runtime/sessions/session-agent.js";
 import type {
+  AgentModelOptionsDefinition,
   AgentReasoningDefinition,
   EveLanguageModel,
   SessionUsageLimit,
@@ -70,6 +71,7 @@ export interface CoreAgentInput {
   readonly nodeId?: string;
   readonly model?: string | LanguageModel;
   readonly modelContextWindowTokens?: number;
+  readonly modelOptions?: AgentModelOptionsDefinition;
   readonly defaultTools?: boolean;
   readonly instructions?: string | readonly string[];
   readonly tools?: Readonly<Record<string, ToolDefinition<any, any>>>;
@@ -202,6 +204,12 @@ export function createCoreAgent(input: CoreAgentInput): {
       contextWindowTokens: input.modelContextWindowTokens,
     }),
     ...(input.reasoning !== undefined && { reasoning: input.reasoning }),
+    ...(input.modelOptions?.providerOptions !== undefined && {
+      providerOptions: input.modelOptions.providerOptions,
+    }),
+    ...(input.modelOptions?.promptCache !== undefined && {
+      promptCache: input.modelOptions.promptCache,
+    }),
   };
 
   const toolMap = new Map<string, HarnessToolDefinition>();

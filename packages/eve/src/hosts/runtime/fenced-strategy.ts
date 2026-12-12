@@ -34,10 +34,9 @@ import { createKvRuntimeBlobBackend } from "./attachments.js";
 import { toCoreAgentInput } from "./blueprint.js";
 import { createIndexedDbStorage } from "./indexeddb-storage.js";
 import {
-  getLoadedAgentInternals,
+  unwrapAgent,
   registerSessionStrategy,
   type RuntimeBackend,
-  type RuntimeSessionOpenOptions,
   type StrategyInit,
 } from "./internal.js";
 import {
@@ -50,8 +49,8 @@ import {
   hasRuntimePendingSignIn,
 } from "./strategy-shared.js";
 import type {
-  EncryptionConfig,
   IndexedDbStrategyOptions,
+  KvEncryptionConfig,
   RuntimeAgentInput,
   SessionStrategy,
 } from "./types.js";
@@ -66,7 +65,7 @@ export interface StorageStrategyOptions {
   readonly blobs?: PlatformBlobStore;
   readonly createOwnerLiveness?: () => OwnerLivenessHandle | undefined;
   readonly createPubSub?: () => PlatformPubSub | undefined;
-  readonly encryption?: EncryptionConfig;
+  readonly encryption?: KvEncryptionConfig;
   readonly handoverReserveMs?: number;
   readonly leaseMs?: number;
   readonly maxDurationMs?: number;
@@ -83,9 +82,27 @@ export interface StorageStrategyOptions {
   readonly onClose?: () => Promise<void> | void;
 }
 
+function validateKvEncryption(
+  encryption: KvEncryptionConfig | undefined,
+): KvEncryptionConfig | undefined {
+  if (encryption === undefined) return undefined;
+  if (
+    typeof encryption !== "object" ||
+    encryption === null ||
+    encryption.key == null ||
+    "getKey" in encryption ||
+    "required" in encryption
+  ) {
+    throw new Error(
+      "KV storage encryption requires { key } with a static 32-byte key or HKDF CryptoKey. Only vercel() accepts getKey.",
+    );
+  }
+  return encryption;
+}
+
 function wrapEncryptedBlobs(
   blobs: PlatformBlobStore | undefined,
-  encryption: EncryptionConfig | undefined,
+  encryption: KvEncryptionConfig | undefined,
 ): PlatformBlobStore | undefined {
   if (blobs === undefined || encryption?.key === undefined) return blobs;
   return encryptedBlobStore(blobs, { secret: encryption.key });
@@ -93,21 +110,9 @@ function wrapEncryptedBlobs(
 
 function wrapEncrypted(
   storage: SessionStorage,
-  encryption: EncryptionConfig | undefined,
+  encryption: KvEncryptionConfig | undefined,
 ): SessionStorage {
-  if (encryption === undefined) return storage;
-  if (encryption.key !== undefined) {
-    return encryptedStorage(storage, { secret: encryption.key });
-  }
-  if (encryption.getKey !== undefined) {
-    throw new Error(
-      "KV storage encryption requires a static 32-byte key or HKDF CryptoKey (`encryption: { key }`).",
-    );
-  }
-  if (encryption.required === true) {
-    throw new Error("encryption.required is true, but no `key` was provided.");
-  }
-  return storage;
+  return encryption === undefined ? storage : encryptedStorage(storage, { secret: encryption.key });
 }
 
 function buildActorRuntime(
@@ -117,10 +122,9 @@ function buildActorRuntime(
   init: StrategyInit,
   options: StorageStrategyOptions,
   liveness?: OwnerLivenessHandle,
-  agentKey?: string,
 ): CoreActorRuntime {
-  const loaded = getLoadedAgentInternals(agentInput);
-  if (loaded !== undefined) {
+  const loaded = unwrapAgent(agentInput);
+  if (!("model" in loaded)) {
     const fenced = createFencedActorRuntime({
       agent: loaded.sessionAgent,
       capabilities: init.capabilities,
@@ -145,7 +149,7 @@ function buildActorRuntime(
       tasksOf: async () => [],
     });
   }
-  const coreInput = (init.toCoreAgent ?? toCoreAgentInput)(agentInput, agentKey);
+  const coreInput = (init.toCoreAgent ?? toCoreAgentInput)(loaded);
   return createCoreActorRuntime(coreInput, {
     capabilities: init.capabilities,
     ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
@@ -169,12 +173,12 @@ export function createStorageStrategy(
   openStorage: () => SessionStorage,
   options: StorageStrategyOptions = {},
 ): SessionStrategy {
+  const encryption = validateKvEncryption(options.encryption);
   return registerSessionStrategy({
     createBackend(init: StrategyInit): RuntimeBackend {
-      const encrypted = wrapEncrypted(openStorage(), options.encryption);
+      const encrypted = wrapEncrypted(openStorage(), encryption);
       const blobStore =
-        wrapEncryptedBlobs(options.blobs, options.encryption) ??
-        createChunkedKvBlobStore(encrypted);
+        wrapEncryptedBlobs(options.blobs, encryption) ?? createChunkedKvBlobStore(encrypted);
       const storage = options.wrapStorage ? options.wrapStorage(encrypted, blobStore) : encrypted;
       const blobBackend = createKvRuntimeBlobBackend(encrypted, blobStore);
       const inflight = createInflightTracker();
@@ -198,8 +202,8 @@ export function createStorageStrategy(
             };
       const rootOf = (sessionId: string) => sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
 
-      const cache = createAgentRuntimeCache(init, rootOf, (resolved, agentKey) =>
-        buildActorRuntime(resolved, storage, actorLines, init, options, liveness, agentKey),
+      const cache = createAgentRuntimeCache(init, rootOf, (resolved) =>
+        buildActorRuntime(resolved, storage, actorLines, init, options, liveness),
       );
 
       const streamEventsFor = (
@@ -208,17 +212,15 @@ export function createStorageStrategy(
       ): AsyncIterable<SessionStreamEvent> =>
         streamStoredEvents(lines, sessionId, streamOptions, subscribeSession);
 
-      const sessionHandle = (sessionId: string, sessionOptions?: RuntimeSessionOpenOptions) =>
+      const sessionHandle = (sessionId: string) =>
         createStrategySessionHandle({
           afterCancel: (rt, id) => rt.stopTasks(id),
           afterEnd: (id) => cache.forget(id),
           beforeEnd: (rt, id) => rt.stopTasks(id),
           fallbackStartIndex: (id) => storedLineCount(storage, id),
           openStream: streamEventsFor,
-          rememberAgentKey: cache.rememberAgentKey,
           runtimeFor: cache.runtimeFor,
           sessionId,
-          sessionOptions,
           startIndexForControl: (id) => storedLineCount(storage, id),
           track: inflight.track,
         });
@@ -334,24 +336,43 @@ export function createStorageStrategy(
   });
 }
 
+/** Optional real-time pub/sub adapter for waking live streams across replicas in `kv()`. */
 export interface SessionPubSub {
+  /** Broadcasts that new lines or state updates were committed for `sessionId`. */
   publish(sessionId: string): Promise<void> | void;
+  /** Subscribes to updates for `sessionId` and returns an unsubscribe callback. */
   subscribe(sessionId: string, onNotify: () => void): () => void;
+  /** Optional cleanup hook invoked when `agent.close()` runs. */
   close?(): Promise<void> | void;
 }
 
+/** Options accepted by `kv()` when adapting a custom {@link SessionStorage} backend. */
 export interface CustomStorageStrategyOptions {
+  /** Optional external blob store for spilled large values and binary attachments. */
   readonly blobs?: PlatformBlobStore;
-  readonly encryption?: EncryptionConfig;
+  /** Optional encryption wrapper applied to stored KV rows and spilled blobs. */
+  readonly encryption?: KvEncryptionConfig;
+  /** Milliseconds reserved before `maxDurationMs` for checkpointing and lease handover. */
   readonly handoverReserveMs?: number;
+  /** Actor lease duration in milliseconds. Defaults to `30_000`. */
   readonly leaseMs?: number;
+  /** Optional soft execution budget in milliseconds before proactive handover. */
   readonly maxDurationMs?: number;
+  /** Optional UTF-8 byte threshold above which KV values automatically spill into `blobs` (or chunked KV). */
   readonly maxValueBytes?: number;
+  /** Optional hook invoked after a proactive handover checkpoint releases the session lease. */
   readonly onHandover?: (sessionId: string, wakeAt?: number) => Promise<void> | void;
+  /** Optional real-time pub/sub adapter to notify other replicas of new session lines. */
   readonly pubsub?: SessionPubSub;
+  /** Optional platform shutdown signal (for example `SIGTERM`) triggering proactive handover. */
   readonly shutdownSignal?: AbortSignal;
 }
 
+/**
+ * Custom KV+CAS storage strategy wrapping any {@link SessionStorage} implementation.
+ *
+ * Validate your adapter against {@link verifySessionStorage} before production use.
+ */
 export function storage(
   adapter: SessionStorage,
   options: CustomStorageStrategyOptions = {},
@@ -359,7 +380,7 @@ export function storage(
   const thresholdBytes = options.maxValueBytes;
   if (thresholdBytes !== undefined && (!Number.isFinite(thresholdBytes) || thresholdBytes <= 0)) {
     throw new RangeError(
-      `storage({ maxValueBytes }) must be a positive finite number (received ${String(thresholdBytes)}).`,
+      `kv({ maxValueBytes }) must be a positive finite number (received ${String(thresholdBytes)}).`,
     );
   }
   return createStorageStrategy("storage", () => adapter, {
@@ -390,6 +411,9 @@ export function storage(
   });
 }
 
+/**
+ * In-memory session strategy for tests, prototypes, and ephemeral agents.
+ */
 export function memory(): SessionStrategy {
   return createStorageStrategy("memory", () => createMemoryStorage());
 }
@@ -513,6 +537,10 @@ function createWebLocksOwnerLiveness(databaseName: string): OwnerLivenessHandle 
   };
 }
 
+/**
+ * Browser-local IndexedDB session strategy that persists turns, approvals, questions,
+ * and subagent state across page reloads with zero server backend.
+ */
 export function indexedDb(nameOrOptions?: string | IndexedDbStrategyOptions): SessionStrategy {
   const opts: IndexedDbStrategyOptions =
     typeof nameOrOptions === "string" ? { databaseName: nameOrOptions } : (nameOrOptions ?? {});

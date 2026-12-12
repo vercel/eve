@@ -64,6 +64,11 @@ const groups = [
 ];
 
 const sessionConsumer = `
+import { defineAgent } from "eve";
+import { createAgent, type AgentConfig } from "eve/experimental/agent";
+import { createAgent as createBrowserAgent } from "eve/experimental/agent/browser";
+import { indexedDb, kv, vercel, type SessionStorage } from "eve/experimental/agent/storage";
+import type { DeliveryResult } from "eve/sessions";
 import { Client, SessionStore } from "eve/client";
 import type { SessionStoreSnapshot } from "eve/client";
 import { emptySessionView, foldEvents, calls } from "eve/events";
@@ -77,6 +82,32 @@ import { rateLimit, RateLimitMaxWaitError, type RateLimitOptions } from "eve/exp
 import { start, getRun, resumeHook, type WorkflowRun } from "eve/workflow/api";
 import { eveChannel, eveVercelOidc, type EveAuthFn } from "eve/channels/eve";
 import { vercelOidc } from "eve/channels/auth";
+const inline = { model: "example/model", tools: {} } satisfies AgentConfig;
+// @ts-expect-error Filesystem agents must still declare their tools on disk.
+defineAgent(inline);
+// @ts-expect-error An embedded agent must have a real definition or loader.
+createAgent(42);
+// @ts-expect-error A resolver must return an agent, not an arbitrary value.
+createAgent(async () => false);
+// @ts-expect-error Browser agents cannot install server hooks.
+createBrowserAgent({ model: "example/model", hooks: [] });
+// @ts-expect-error Channel registration requires a server.
+createBrowserAgent(inline, { channels: {} });
+createBrowserAgent(inline, { storage: indexedDb("demo") });
+declare const adapter: SessionStorage;
+createAgent(inline, { storage: kv(adapter) });
+// @ts-expect-error Empty encryption settings must not silently allow plaintext.
+kv(adapter, { encryption: {} });
+// @ts-expect-error Inline execution has no filesystem build settings.
+createAgent({ model: "example/model", build: {} });
+const embedded = createAgent(async (sessionId) => ({ ...inline, instructions: sessionId }), { storage: vercel() });
+async function runEmbedded() {
+  const result: DeliveryResult<{ ok: boolean }> = await embedded.run("hello", {
+    outputSchema: z.object({ ok: z.boolean() }), sessionId: "s", deliveryId: "d",
+  });
+  const reply: string | undefined = result.reply;
+  await embedded.close();
+}
 const stubAuth: EveAuthFn = eveVercelOidc({
   subjects: [{ subject: "owner:acme:project:eval-runner:environment:production", allowToolStubs: true }],
 });

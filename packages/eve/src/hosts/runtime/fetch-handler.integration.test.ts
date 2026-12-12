@@ -7,14 +7,13 @@ import { z } from "#compiled/zod/index.js";
 
 import { Client, SessionStore } from "#client/index.js";
 import { createQueueRoute, createRouteHandler } from "#framework/adapters/next/runtime.js";
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
 import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";
-import { getRuntimeBackend } from "#hosts/runtime/internal.js";
 import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
+import { createWorldAgentRuntime } from "#hosts/world/world-subagents.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { createSimulatedWorld } from "#testing/simulated-world.js";
 import { defineTool } from "#tools/definition.js";
@@ -33,14 +32,14 @@ afterEach(() => {
 
 describe("createFetchHandler auth, controls, queue handler, and Next wrappers", () => {
   it("fails closed without authorize/public, returns 401/403, and blocks cross-session descendant IDOR", async () => {
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         instructions: "Echo.",
         model: createScriptedModel(["Hi."]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     expect(() => createFetchHandler(runtime, {} as never)).toThrow(/fail-closed/);
     expect(() =>
@@ -108,17 +107,17 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
 
   it("rejects unauthenticated OAuth callbacks for nonexistent sessions without calling resolveAgent", async () => {
     let resolveCalls = 0;
-    const runtime = createRuntime({
-      resolveAgent: async () => {
+    const runtime = createAgent(
+      async () => {
         resolveCalls += 1;
-        return defineAgent({
+        return {
           instructions: "Never built for invalid OAuth callbacks.",
           model: createScriptedModel(["ok"]).model,
           modelContextWindowTokens: 128_000,
-        });
+        };
       },
-      sessions: memory(),
-    });
+      { storage: memory() },
+    );
     const handle = createFetchHandler(runtime, {
       authorize: () => ({ id: "alice" }),
       canAccessSession: "any",
@@ -139,14 +138,14 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
   });
 
   it("wires createRouteHandler and createQueueRoute cleanly", async () => {
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         instructions: "Echo.",
         model: createScriptedModel(["Next ok."]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: vercel({ dataDir: mktemp("eve-next-world-") }),
-    });
+      },
+      { storage: vercel({ dataDir: mktemp("eve-next-world-") }) },
+    );
 
     const { DELETE, GET, POST } = createRouteHandler(runtime, { public: true });
     const { POST: queuePost } = createQueueRoute(runtime);
@@ -188,31 +187,28 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
   it("does not widen a stale or malformed HTTP cancellation to the active turn", async () => {
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<string>();
-    const runtime = createRuntime({
-      agent: defineAgent({
-        model: createScriptedModel([
-          () => {
-            started.resolve();
-            return finish.promise;
-          },
-        ]).model,
-        modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
+    const agent = createAgent({
+      model: createScriptedModel([
+        () => {
+          started.resolve();
+          return finish.promise;
+        },
+      ]).model,
+      modelContextWindowTokens: 128_000,
     });
-    const handle = createFetchHandler(runtime, { public: true });
+    const handle = createFetchHandler(agent, { public: true });
     const pending: Promise<unknown>[] = [];
     const cancel = (turnId: unknown) =>
       handle(
         new Request("https://eve.local/eve/v1/session/current/cancel", {
-          body: JSON.stringify({ turnId }),
-          headers: { "content-type": "application/json" },
           method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ turnId }),
         }),
         { waitUntil: (work) => pending.push(work) },
       );
     try {
-      const delivery = await runtime.session("current").send("Continue");
+      const delivery = await agent.session("current").send("Continue");
       await started.promise;
       expect((await cancel("stale")).status).toBe(202);
       await Promise.all(pending);
@@ -222,19 +218,19 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
       expect((await cancel("")).status).toBe(400);
     } finally {
       finish.resolve("cleanup");
-      await runtime.close();
+      await agent.close();
     }
   });
 
   it("streams fenced progress without advancing durable cursor across turn 2, hydration, and reconnect", async () => {
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         instructions: "Reply.",
         model: createScriptedModel(["Reply 1", "Reply 2", "Reply 3"]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
     const handle = createFetchHandler(runtime, { public: true });
     let dropNextProgressStream = false;
     const reconnectStarts: number[] = [];
@@ -333,8 +329,8 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
     const gate = Promise.withResolvers<void>();
     const toolStarted = Promise.withResolvers<void>();
     let turnCount = 0;
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         instructions: "Reply.",
         model: createScriptedModel(() => {
           turnCount += 1;
@@ -357,9 +353,9 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
             inputSchema: z.object({}),
           }),
         },
-      }),
-      sessions: vercel({ world: spiedWorld }),
-    });
+      },
+      { storage: vercel({ world: spiedWorld }) },
+    );
 
     const pendingWork: Promise<unknown>[] = [];
     const handle = createFetchHandler(runtime, { public: true });
@@ -445,7 +441,7 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
     }
   });
 
-  it("forwards agentKey in vercel() strategy across same-runtime isolation, cold queue wakes, and wakeDueSessions", async () => {
+  it("routes vercel() sessions via app-owned resolveAgent across cold queue wakes and wakeDueSessions without taking over agentKey-pinned World sessions", async () => {
     let clock = 50_000;
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock);
     const { queued, world } = createSimulatedWorld({ now: () => clock });
@@ -460,6 +456,10 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
         };
       },
     };
+    const sessionAgents = new Map<string, string>([
+      ["s-alpha", "alpha"],
+      ["s-gamma", "gamma"],
+    ]);
     const makeRuntime = (
       responses: readonly (
         | string
@@ -472,20 +472,31 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
           }
       )[],
     ) =>
-      createRuntime({
-        resolveAgent: (_sessionId, { agentKey }) =>
-          defineAgent({
-            instructions: `Agent ${agentKey ?? "default"}.`,
+      createAgent(
+        (sessionId) => {
+          const agent = sessionAgents.get(sessionId) ?? "default";
+          return {
+            instructions: `Agent ${agent}.`,
             model: createScriptedModel(
-              responses.map((entry) =>
-                typeof entry === "string" ? `${entry} ${agentKey ?? "default"}` : entry,
-              ),
+              responses.map((entry) => (typeof entry === "string" ? `${entry} ${agent}` : entry)),
             ).model,
             modelContextWindowTokens: 128_000,
-          }),
-        sessions: vercel({ world: queueCapableWorld }),
-      });
+          };
+        },
+        { storage: vercel({ world: queueCapableWorld }) },
+      );
 
+    const pinnedWorldRuntime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel([
+          { toolCall: { id: "nap-pinned", input: { seconds: 10 }, name: "sleep" } },
+          "Pinned-resumed",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        name: "pinned-other",
+      },
+      { agentKey: "pinned-other", now: () => clock, world: queueCapableWorld },
+    );
     const runtime = makeRuntime([
       { toolCall: { id: "nap-1", input: { seconds: 10 }, name: "sleep" } },
       "Resumed",
@@ -494,37 +505,55 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
     const wakerRuntime = makeRuntime(["Sweep-resumed"]);
 
     try {
-      const running = runtime.run("sleep", { agentKey: "alpha", id: "s-keyed" });
+      await pinnedWorldRuntime.deliver("s-pinned", { message: "sleep" });
+
+      const running = runtime.run("sleep", { sessionId: "s-alpha" });
       await expect
         .poll(async () => {
-          const snap = await runtime.session("s-keyed").snapshot();
+          const snap = await runtime.session("s-alpha").snapshot();
           return Object.values(snap.view.calls).some((c) => c.capability.name === "sleep");
         })
         .toBe(true);
 
-      await expect(runtime.run("wrong", { agentKey: "beta", id: "s-keyed" })).rejects.toThrow(
+      await expect(runtime.run("wrong", { sessionId: "s-pinned" })).rejects.toThrow(
         /different agentKey/,
       );
-      await expect(
-        getRuntimeBackend(runtime).session("s-keyed", { agentKey: "beta" }).snapshot(),
-      ).rejects.toThrow(/different agentKey/);
+      await expect(runtime.session("s-pinned").snapshot()).rejects.toThrow(/different agentKey/);
 
       const coldProbeRuntime = makeRuntime(["Cold-ok"]);
       try {
-        await expect(
-          coldProbeRuntime.run("wrong", { agentKey: "beta", id: "s-keyed" }),
-        ).rejects.toThrow(/different agentKey/);
-        const coldAlphaSnap = await getRuntimeBackend(coldProbeRuntime)
-          .session("s-keyed", { agentKey: "alpha" })
-          .snapshot();
+        await expect(coldProbeRuntime.run("wrong", { sessionId: "s-pinned" })).rejects.toThrow(
+          /different agentKey/,
+        );
+        const coldAlphaSnap = await coldProbeRuntime.session("s-alpha").snapshot();
         expect(coldAlphaSnap.events.length).toBeGreaterThan(0);
       } finally {
         await coldProbeRuntime.close();
       }
 
-      const alarmMsg = queued.find((entry) => entry.key?.startsWith("wake:"));
+      const wakeMessageFor = (sessionId: string) =>
+        queued.find(
+          (entry) =>
+            entry.key?.startsWith("wake:") &&
+            (entry.message as { readonly input?: { readonly sessionId?: string } } | undefined)
+              ?.input?.sessionId === sessionId,
+        );
+      const pinnedAlarmMsg = wakeMessageFor("s-pinned");
+      expect(pinnedAlarmMsg).toBeDefined();
+      const alarmMsg = wakeMessageFor("s-alpha");
       expect(alarmMsg).toBeDefined();
+
       clock += 15_000;
+      const pinnedQueueRes = await createQueueHandler(coldQueueRuntime)(
+        new Request("https://eve.local/.well-known/workflow/v1/flow", {
+          body: JSON.stringify(pinnedAlarmMsg!.message),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }),
+      );
+      expect(pinnedQueueRes.status).toBe(204);
+      expect((await pinnedWorldRuntime.getRecord("s-pinned"))?.wakeAt).toBeDefined();
+
       const queueRes = await createQueueHandler(coldQueueRuntime)(
         new Request("https://eve.local/.well-known/workflow/v1/flow", {
           body: JSON.stringify(alarmMsg!.message),
@@ -533,19 +562,20 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
         }),
       );
       expect(queueRes.status).toBe(204);
-      expect((await running).text).toBe("Queue-resumed alpha");
+      expect((await running).reply).toBe("Queue-resumed alpha");
 
-      const running2 = runtime.run("sleep-2", { agentKey: "gamma", id: "s-keyed-2" });
+      const running2 = runtime.run("sleep-2", { sessionId: "s-gamma" });
       await expect
         .poll(async () => {
-          const snap = await runtime.session("s-keyed-2").snapshot();
+          const snap = await runtime.session("s-gamma").snapshot();
           return Object.values(snap.view.calls).some((c) => c.capability.name === "sleep");
         })
         .toBe(true);
       clock += 15_000;
       const woken = await wakerRuntime.wakeDueSessions();
-      expect(woken).toContain("s-keyed-2");
-      expect((await running2).text).toBe("Sweep-resumed gamma");
+      expect(woken).toContain("s-gamma");
+      expect(woken).not.toContain("s-pinned");
+      expect((await running2).reply).toBe("Sweep-resumed gamma");
     } finally {
       nowSpy.mockRestore();
       await Promise.all([runtime.close(), coldQueueRuntime.close(), wakerRuntime.close()]);

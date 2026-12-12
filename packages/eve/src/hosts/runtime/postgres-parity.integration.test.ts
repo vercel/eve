@@ -2,10 +2,10 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { postgres } from "#hosts/runtime/node-strategies.js";
 import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -19,19 +19,17 @@ describe("postgres() parity with world(): LISTEN/NOTIFY, wake webhooks, and >64K
   it("wakes cross-replica live stream({ follow: true }) subscribers via Postgres LISTEN/NOTIFY", async () => {
     const table = "eve_pg_pubsub_live";
     const makeAgent = (reply: string) =>
-      defineAgent({
+      ({
         instructions: "Reply briefly.",
         model: createScriptedModel([reply]).model,
         modelContextWindowTokens: 128_000,
-      });
+      }) satisfies RuntimeAgentDefinition;
 
-    const replicaA = createRuntime({
-      agent: makeAgent("unused"),
-      sessions: postgres(pglite, { listen: { channel: "eve_test_live" }, table }),
+    const replicaA = createAgent(makeAgent("unused"), {
+      storage: postgres(pglite, { listen: { channel: "eve_test_live" }, table }),
     });
-    const replicaB = createRuntime({
-      agent: makeAgent("Hello from replica B!"),
-      sessions: postgres(pglite, { listen: { channel: "eve_test_live" }, table }),
+    const replicaB = createAgent(makeAgent("Hello from replica B!"), {
+      storage: postgres(pglite, { listen: { channel: "eve_test_live" }, table }),
     });
 
     const controller = new AbortController();
@@ -62,17 +60,17 @@ describe("postgres() parity with world(): LISTEN/NOTIFY, wake webhooks, and >64K
     let clock = 50_000;
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock);
     const table = "eve_pg_wake_queue";
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         instructions: "Sleep then finish.",
         model: createScriptedModel([
           { toolCall: { id: "nap-pg", input: { seconds: 10 }, name: "sleep" } },
           "Woke from Postgres queue!",
         ]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: postgres(pglite, { listen: false, table, wakeSecret: "top-secret-token" }),
-    });
+      },
+      { storage: postgres(pglite, { listen: false, table, wakeSecret: "top-secret-token" }) },
+    );
     try {
       const delivery = await runtime.session("pg-sleep-1").send("Take a nap");
       const settledPromise = delivery.result();
@@ -128,7 +126,7 @@ describe("postgres() parity with world(): LISTEN/NOTIFY, wake webhooks, and >64K
 
       const makeAgent = () => {
         let step = 0;
-        return defineAgent({
+        return {
           instructions: "Read large payload.",
           model: createScriptedModel((options) => {
             step += 1;
@@ -147,12 +145,11 @@ describe("postgres() parity with world(): LISTEN/NOTIFY, wake webhooks, and >64K
               inputSchema: z.object({}),
             }),
           },
-        });
+        } satisfies RuntimeAgentDefinition;
       };
 
-      const rt1 = createRuntime({
-        agent: makeAgent(),
-        sessions: postgres(pglite, {
+      const rt1 = createAgent(makeAgent(), {
+        storage: postgres(pglite, {
           encryption: { key },
           listen: false,
           spillThresholdBytes,
@@ -176,15 +173,17 @@ describe("postgres() parity with world(): LISTEN/NOTIFY, wake webhooks, and >64K
       }
 
       const restored = createScriptedModel(["Still here."]);
-      const rt2 = createRuntime({
-        agent: defineAgent({ model: restored.model, modelContextWindowTokens: 128_000 }),
-        sessions: postgres(pglite, {
-          encryption: { key },
-          listen: false,
-          spillThresholdBytes,
-          table,
-        }),
-      });
+      const rt2 = createAgent(
+        { model: restored.model, modelContextWindowTokens: 128_000 },
+        {
+          storage: postgres(pglite, {
+            encryption: { key },
+            listen: false,
+            spillThresholdBytes,
+            table,
+          }),
+        },
+      );
       const followUp = await rt2.session("pg-blob-1").send("What did the tool return?");
       expect((await followUp.result()).reply).toBe("Still here.");
       expect(JSON.stringify(restored.calls[0]?.prompt)).toContain(bigPayload);

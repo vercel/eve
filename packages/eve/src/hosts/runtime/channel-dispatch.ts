@@ -84,7 +84,7 @@ export function createRuntimeChannelRegistry(
   const compiled = new Map<string, CompiledChannel<any, any, any>>();
   for (const [key, input] of Object.entries(channels)) {
     if (key.length === 0) {
-      throw new Error("createRuntime({ channels }) keys must be non-empty strings.");
+      throw new Error("createAgent(config, { channels }) keys must be non-empty strings.");
     }
     compiled.set(
       key,
@@ -103,7 +103,7 @@ export function createRuntimeChannelRegistry(
       if (channel === undefined) {
         const where = sessionId !== undefined ? ` for session "${sessionId}"` : "";
         throw new Error(
-          `Channel "${key}" is not registered on this EveRuntime${where}. Register it via createRuntime({ channels: { ${JSON.stringify(key)}: channel } }).`,
+          `Channel "${key}" is not registered on this agent${where}. Register it via createAgent(config, { channels: { ${JSON.stringify(key)}: channel } }).`,
         );
       }
       return channel;

@@ -6,10 +6,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { createChannelHandler } from "#hosts/runtime/channel-route.js";
 import { storage } from "#hosts/runtime/fenced-strategy.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import type { EveRuntime, SessionStrategy } from "#hosts/runtime/types.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { defineChannel, GET, POST } from "#public/channels/index.js";
@@ -192,10 +192,9 @@ function createChatChannel(
 }
 
 function makeAgent(responses: Parameters<typeof createScriptedModel>[0]) {
-  return defineAgent({
+  return {
     model: createScriptedModel(responses).model,
     modelContextWindowTokens: 128_000,
-    name: "channel-cold-agent",
     tools: {
       deploy: defineTool({
         approval: () => "user-approval",
@@ -204,7 +203,7 @@ function makeAgent(responses: Parameters<typeof createScriptedModel>[0]) {
         inputSchema: z.object({ target: z.string() }),
       }),
     },
-  });
+  } satisfies RuntimeAgentDefinition;
 }
 
 function spawnWorker(
@@ -212,10 +211,9 @@ function spawnWorker(
   agent: ReturnType<typeof makeAgent>,
   channel: ReturnType<typeof createChatChannel>["channel"],
 ) {
-  const runtime: EveRuntime = createRuntime({
-    agent,
+  const runtime: EveRuntime = createAgent(agent, {
     channels: { chat: channel },
-    sessions: sessions(),
+    storage: sessions(),
   });
   const handler = createChannelHandler(runtime, "chat");
   const tasks: Promise<unknown>[] = [];

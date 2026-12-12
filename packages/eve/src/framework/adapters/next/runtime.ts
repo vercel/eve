@@ -5,15 +5,8 @@ import {
 } from "#hosts/runtime/channel-route.js";
 import { createFetchHandler, type FetchHandlerOptions } from "#hosts/runtime/fetch-handler.js";
 import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
-import {
-  createUIMessageHandler,
-  toUIMessageStreamResponse,
-  toUIMessages,
-  type UIMessageHandlerOptions,
-} from "#hosts/runtime/ui-message-stream.js";
 import type { EveRuntime } from "#hosts/runtime/types.js";
 
-export { toUIMessageStreamResponse, toUIMessages };
 export type {
   ChannelHandlerInput as ChannelRouteInput,
   ChannelHandlerOptions as ChannelRouteOptions,
@@ -48,11 +41,6 @@ export interface NextRouteHandlers {
   readonly DELETE: (request: Request) => Promise<Response>;
 }
 
-export interface NextUIMessageRouteHandlers {
-  readonly GET: (request: Request) => Promise<Response>;
-  readonly POST: (request: Request) => Promise<Response>;
-}
-
 export interface NextQueueRouteHandlers {
   readonly POST: (request: Request) => Promise<Response>;
 }
@@ -78,21 +66,6 @@ export function createRouteHandler(
   };
   return {
     DELETE: run,
-    GET: run,
-    POST: run,
-  };
-}
-
-export function createUIMessageRoute(
-  runtime: EveRuntime,
-  options: UIMessageHandlerOptions,
-): NextUIMessageRouteHandlers {
-  const handle = createUIMessageHandler(runtime, options);
-  const run = async (request: Request): Promise<Response> => {
-    const waitUntil = await resolveNextWaitUntil();
-    return await handle(request, waitUntil === undefined ? undefined : { waitUntil });
-  };
-  return {
     GET: run,
     POST: run,
   };

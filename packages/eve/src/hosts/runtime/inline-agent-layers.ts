@@ -28,14 +28,12 @@ import {
   type SandboxEnvironmentIdentity,
   type SandboxSelector,
 } from "#context/sandbox-environment.js";
-import { isDefinedAgent, type DefinedAgent } from "#definitions/authoring/agent.js";
 import type {
-  InternalAgentDefinition as AgentDefinition,
+  RuntimeAgentDefinition as AgentDefinition,
   InlineInstructionsDefinition,
   InlineMemoryDefinition,
   InlineSandboxDefinition,
   InlineSkillsDefinition,
-  InlineSubagentDefinition,
 } from "./blueprint.js";
 import { assertHookForm } from "#definitions/authoring/hook.js";
 import {
@@ -614,7 +612,7 @@ function normalizeInlineSandbox(
     selector = sandbox;
     if (environment === undefined) {
       throw new Error(
-        `Agent "${agentName}" passed a SandboxSelector to defineAgent({ sandbox }) without an environment. Pass the SandboxEnvironment directly (for example JustBashSandbox.environment()) or { environment, select }.`,
+        `Agent "${agentName}" passed a SandboxSelector to createAgent({ sandbox }) without an environment. Pass the SandboxEnvironment directly (for example JustBashSandbox.environment()) or { environment, select }.`,
       );
     }
   } else if (
@@ -752,7 +750,7 @@ function normalizeInlineMemory(
     if (!hasStableIdentity && def.namespace === undefined) {
       throw new Error(
         `Inline agent "${agentName}" configures memory slot "${slot}" without an explicit \`namespace\` or stable agent identity. ` +
-          "Set `namespace` on `defineMemory({ namespace, ... })` (or resolve the agent with a stable `agentKey`) so distinct inline agents do not share default memory keys.",
+          "Set `namespace` on `defineMemory({ namespace, ... })` so distinct inline agents do not share default memory keys.",
       );
     }
     return {
@@ -1089,6 +1087,14 @@ function buildInlineDefinedModelLayer(
           def.reasoning !== undefined && {
             reasoning: def.reasoning,
           }),
+        ...(selection.reference.providerOptions === undefined &&
+          def.modelOptions?.providerOptions !== undefined && {
+            providerOptions: def.modelOptions.providerOptions,
+          }),
+        ...(selection.reference.promptCache === undefined &&
+          def.modelOptions?.promptCache !== undefined && {
+            promptCache: def.modelOptions.promptCache,
+          }),
       };
       return selection.model === undefined
         ? { reference }
@@ -1103,7 +1109,7 @@ function buildInlineHookLayers(
 ): readonly HarnessLayer[] {
   if (hooks === undefined || hooks.length === 0) return [];
   return hooks.map((hook, index) => {
-    assertHookForm(hook, `defineAgent().hooks[${index}]`);
+    assertHookForm(hook, `agent.hooks[${index}]`);
     const resolved: ResolvedHookDefinition = {
       events: hook.events as ResolvedHookDefinition["events"],
       exportName: "default",
@@ -1190,7 +1196,7 @@ type InheritedServerSessionUsage = NonNullable<CoreAgentInput["limits"]>["sessio
 
 function toServerSubagentInput(
   name: string,
-  def: InlineSubagentDefinition,
+  def: AgentDefinition,
   inheritedApproval?: ApprovalPolicy,
   parentNodeId = "inline:agent",
   runtimeInstanceId?: string,
@@ -1213,7 +1219,7 @@ function toServerSubagentInput(
 }
 
 export function toServerCoreAgentInput(
-  agent: DefinedAgent<any> | AgentDefinition,
+  agent: AgentDefinition,
   name = "agent",
   inheritedApproval?: ApprovalPolicy,
   nodeId?: string,
@@ -1221,12 +1227,16 @@ export function toServerCoreAgentInput(
   inheritedSessionUsage?: InheritedServerSessionUsage,
   parentHasStableIdentity?: boolean,
 ): CoreAgentInput {
-  if (!isDefinedAgent(agent) && typeof (agent as { model?: unknown })?.model === "undefined") {
+  if (
+    typeof agent !== "object" ||
+    agent === null ||
+    typeof (agent as { model?: unknown }).model === "undefined"
+  ) {
     throw new Error(
-      `Expected an agent created with defineAgent({...}) or loadAgent(dir) for "${name}".`,
+      `Expected an inline agent configuration with a "model" field or a loaded agent from loadAgent(dir) for "${name}".`,
     );
   }
-  const def = agent as AgentDefinition;
+  const def = agent;
   const effectiveApproval = combineServerApproval(inheritedApproval, def.approval);
   const effectiveSessionUsage =
     def.limits?.sessionUsage !== undefined ? def.limits.sessionUsage : inheritedSessionUsage;
@@ -1295,7 +1305,7 @@ export function toServerCoreAgentInput(
     ...hookLayers,
   ];
 
-  if (def.tool === "deferred") {
+  if ((def as { readonly tool?: unknown }).tool === "deferred") {
     throw new Error(
       `Agent "${name}" uses tool: "deferred", which is not supported by the inline embedded runtime.`,
     );
@@ -1306,7 +1316,7 @@ export function toServerCoreAgentInput(
       ? undefined
       : Object.fromEntries(
           Object.entries(def.subagents).flatMap(([subName, subDef]) => {
-            if (subDef.tool === "deferred") {
+            if ((subDef as { readonly tool?: unknown }).tool === "deferred") {
               throw new Error(
                 `Subagent "${subName}" uses tool: "deferred", which is not supported by the inline embedded runtime.`,
               );
@@ -1359,6 +1369,9 @@ export function toServerCoreAgentInput(
     ...(staticModel !== undefined && { model: staticModel }),
     ...(def.modelContextWindowTokens !== undefined && {
       modelContextWindowTokens: def.modelContextWindowTokens,
+    }),
+    ...(def.modelOptions !== undefined && {
+      modelOptions: def.modelOptions,
     }),
     name,
     nodeId: resolvedNodeId,

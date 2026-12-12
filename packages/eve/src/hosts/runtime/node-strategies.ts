@@ -30,9 +30,7 @@ import {
 import { createUpstashStorage, type UpstashRedisLike } from "#hosts/storage/upstash-storage.js";
 import { createStorageStrategy, type StorageStrategyOptions } from "./fenced-strategy.js";
 import { constantTimeEqual, PayloadTooLargeError, readLimitedText } from "./http-security.js";
-import { registerLoadedAgent } from "./internal.js";
-import type { EncryptionConfig, LoadedAgent, SessionStrategy } from "./types.js";
-import { loadNodeAgentModules } from "#hosts/runtime/load-agent-modules.js";
+import type { KvEncryptionConfig, SessionStrategy } from "./types.js";
 
 export { SUPABASE_STORAGE_SQL };
 export type {
@@ -51,7 +49,7 @@ export type {
 
 export interface SqliteStrategyOptions {
   readonly blobs?: PlatformBlobStore;
-  readonly encryption?: EncryptionConfig;
+  readonly encryption?: KvEncryptionConfig;
   readonly handoverReserveMs?: number;
   readonly leaseMs?: number;
   readonly maxDurationMs?: number;
@@ -62,7 +60,7 @@ export interface SqliteStrategyOptions {
 export interface PostgresStrategyOptions {
   readonly blobs?: PlatformBlobStore;
   readonly table?: string;
-  readonly encryption?: EncryptionConfig;
+  readonly encryption?: KvEncryptionConfig;
   readonly handoverReserveMs?: number;
   readonly leaseMs?: number;
   readonly maxDurationMs?: number;
@@ -78,7 +76,7 @@ export interface SupabaseStrategyOptions {
   readonly blobs?: PlatformBlobStore;
   readonly table?: string;
   readonly casRpc?: string;
-  readonly encryption?: EncryptionConfig;
+  readonly encryption?: KvEncryptionConfig;
   readonly handoverReserveMs?: number;
   readonly leaseMs?: number;
   readonly maxDurationMs?: number;
@@ -93,7 +91,7 @@ export interface UpstashStrategyOptions {
   readonly blobs?: PlatformBlobStore;
   readonly keyPrefix?: string;
   readonly ttlSeconds?: number;
-  readonly encryption?: EncryptionConfig;
+  readonly encryption?: KvEncryptionConfig;
   readonly handoverReserveMs?: number;
   readonly leaseMs?: number;
   readonly maxDurationMs?: number;
@@ -103,10 +101,6 @@ export interface UpstashStrategyOptions {
   readonly spillThresholdBytes?: number | false;
   readonly wakeSecret?: string;
   readonly publicWake?: boolean;
-}
-
-export interface RuntimeLoadAgentOptions {
-  readonly appRoot?: string;
 }
 
 const MAX_WAKE_BODY_BYTES = 64 * 1024;
@@ -368,19 +362,4 @@ export function upstash(
       wrapStorage: createSpillWrapper(options.spillThresholdBytes),
     },
   );
-}
-
-export async function loadAgent(
-  dir: string,
-  options: RuntimeLoadAgentOptions = {},
-): Promise<LoadedAgent> {
-  const { loadAgent: loadCompiledAgent, resolveRuntimeModelReference } =
-    await loadNodeAgentModules();
-  const sessionAgent = await loadCompiledAgent(dir, { appRoot: options.appRoot });
-  return registerLoadedAgent({
-    id: sessionAgent.id,
-    name: sessionAgent.name,
-    resolveModel: (reference) => resolveRuntimeModelReference(reference),
-    sessionAgent,
-  });
 }

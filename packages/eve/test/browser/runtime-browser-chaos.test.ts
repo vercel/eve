@@ -20,9 +20,8 @@ interface RuntimeBrowserBundle {
 
 const BROWSER_ENTRY = "\0eve-runtime-browser-entry";
 const BROWSER_ENTRY_SOURCE = [
-  'export { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";',
-  'export { createRuntime } from "#hosts/runtime/create-runtime.js";',
-  'export { indexedDb, memory, storage } from "#hosts/runtime/fenced-strategy.js";',
+  'export { createAgent, createFetchHandler } from "#public/experimental/agent/browser.js";',
+  'export { indexedDb, kv, memory } from "#public/experimental/agent/storage/browser.js";',
 ].join("\n");
 
 async function buildRuntimeBrowserBundle(): Promise<RuntimeBrowserBundle> {
@@ -69,7 +68,7 @@ async function buildRuntimeBrowserBundle(): Promise<RuntimeBrowserBundle> {
     const chunk = generated.output.find((entry) => entry.type === "chunk");
     if (chunk?.code === undefined) {
       throw new Error(
-        "Expected Rolldown to emit a single chunk for eve/experimental/runtime browser bundle.",
+        "Expected Rolldown to emit a single chunk for eve/experimental/agent/browser bundle.",
       );
     }
     return {
@@ -116,7 +115,7 @@ const HARNESS_HTML = `<!doctype html>
 <html>
 <body>
 <script type="module">
-import { createRuntime, defineAgent, indexedDb } from "/runtime.mjs";
+import { createAgent, indexedDb } from "/runtime.mjs";
 
 function makeHttpModel(scenario, tabId) {
   return {
@@ -197,20 +196,21 @@ window.__chaos = {
     if (activeRuntime !== null) {
       await activeRuntime.close().catch(() => undefined);
     }
-    const agent = defineAgent({
-      instructions: "Browser chaos test agent.",
-      model: makeHttpModel(scenario, tabId),
-      modelContextWindowTokens: 128000,
-      tools: {
-        charge_card: makeHttpTool("charge_card", "Side-effecting charge.", scenario, tabId),
-        hold_tool: makeHttpTool("hold_tool", "Holds active lease.", scenario, tabId),
-        slow_step: makeHttpTool("slow_step", "Slow multi-step tool.", scenario, tabId),
+    activeRuntime = createAgent(
+      {
+        instructions: "Browser chaos test agent.",
+        model: makeHttpModel(scenario, tabId),
+        modelContextWindowTokens: 128000,
+        tools: {
+          charge_card: makeHttpTool("charge_card", "Side-effecting charge.", scenario, tabId),
+          hold_tool: makeHttpTool("hold_tool", "Holds active lease.", scenario, tabId),
+          slow_step: makeHttpTool("slow_step", "Slow multi-step tool.", scenario, tabId),
+        },
       },
-    });
-    activeRuntime = createRuntime({
-      agent,
-      sessions: indexedDb(dbName),
-    });
+      {
+        storage: indexedDb(dbName),
+      },
+    );
     return { ok: true, hasWebLocks: typeof navigator?.locks?.request === "function" };
   },
 
@@ -462,7 +462,7 @@ function collectPageErrors(page: Page): string[] {
   return errors;
 }
 
-describe("eve/experimental/runtime browser chaos suite (real Chromium)", () => {
+describe("eve/experimental/agent/browser chaos suite (real Chromium)", () => {
   let browser: Browser;
   let server: Server;
   let baseUrl: string;

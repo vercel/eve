@@ -45,9 +45,13 @@ import type { EveRuntime } from "./types.js";
 
 export type { RuntimeChannelInput as ChannelHandlerInput } from "./types.js";
 
+/** Options accepted by {@link createChannelHandler}. */
 export interface ChannelHandlerOptions {
+  /** Mount prefix to strip before matching channel routes, such as `/api/slack`. */
   readonly basePath?: string;
+  /** Require an exact path match against the channel's declared routes instead of falling back to a single matching method route. */
   readonly strictPath?: boolean;
+  /** Optional fallback `waitUntil` scheduler used when no per-request `ctx.waitUntil` is provided. */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
@@ -259,6 +263,7 @@ async function resolveAdapterMessageFiles(
   return changed ? resolved : message;
 }
 
+/** Creates a Fetch handler for a channel registered by name in the second argument to `createAgent()`. */
 export function createChannelHandler(
   runtime: EveRuntime,
   channelName: string,
@@ -267,7 +272,7 @@ export function createChannelHandler(
   const backend = getRuntimeBackend(runtime);
   if (backend.channels === undefined) {
     throw new Error(
-      `Channel "${channelName}" is not registered on this EveRuntime. Register it via createRuntime({ channels: { ${JSON.stringify(channelName)}: channel } }).`,
+      `Channel "${channelName}" is not registered. Use createAgent(config, { channels: { ${JSON.stringify(channelName)}: channel } }).`,
     );
   }
   const compiled = backend.channels.require(channelName);

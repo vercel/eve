@@ -482,6 +482,30 @@
       "import": "./dist/src/public/experimental/workflow/index.js",
       "default": "./dist/src/public/experimental/workflow/index.js"
     },
+    "./experimental/agent": {
+      "eve-source": "./src/public/experimental/agent/index.ts",
+      "types": "./dist/src/public/experimental/agent/index.d.ts",
+      "import": "./dist/src/public/experimental/agent/index.js",
+      "default": "./dist/src/public/experimental/agent/index.js"
+    },
+    "./experimental/agent/browser": {
+      "eve-source": "./src/public/experimental/agent/browser.ts",
+      "types": "./dist/src/public/experimental/agent/browser.d.ts",
+      "import": "./dist/src/public/experimental/agent/browser.js",
+      "default": "./dist/src/public/experimental/agent/browser.js"
+    },
+    "./experimental/agent/storage": {
+      "browser": {
+        "eve-source": "./src/public/experimental/agent/storage/browser.ts",
+        "types": "./dist/src/public/experimental/agent/storage/browser.d.ts",
+        "import": "./dist/src/public/experimental/agent/storage/browser.js",
+        "default": "./dist/src/public/experimental/agent/storage/browser.js"
+      },
+      "eve-source": "./src/public/experimental/agent/storage/index.ts",
+      "types": "./dist/src/public/experimental/agent/storage/index.d.ts",
+      "import": "./dist/src/public/experimental/agent/storage/index.js",
+      "default": "./dist/src/public/experimental/agent/storage/index.js"
+    },
     "./experimental/sandbox/just-bash": {
       "eve-source": "./src/public/experimental/sandbox/just-bash.ts",
       "types": "./dist/src/public/experimental/sandbox/just-bash.d.ts",

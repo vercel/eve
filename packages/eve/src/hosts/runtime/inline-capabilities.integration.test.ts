@@ -6,9 +6,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { defineDynamic } from "#definitions/authoring/agent.js";
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
@@ -186,15 +186,15 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
       return "Read and verified notes.txt.";
     });
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Use sandbox tools.",
         model: scripted.model,
         modelContextWindowTokens: 128_000,
         sandbox: fixture.environment,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     const t1 = await (await rt.session("sb-mem").send("Create notes.txt")).result();
     expect(t1.status).toBe("completed");
@@ -226,7 +226,7 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
     let call = 0;
 
     const makeAgent = () =>
-      defineAgent({
+      ({
         instructions: "Use sandbox tools.",
         model: createScriptedModel(() => {
           call += 1;
@@ -253,15 +253,15 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
         }).model,
         modelContextWindowTokens: 128_000,
         sandbox: fixture.environment,
-      });
+      }) satisfies RuntimeAgentDefinition;
 
-    const rt1 = createRuntime({ agent: makeAgent(), sessions: vercel({ dataDir }) });
+    const rt1 = createAgent(makeAgent(), { storage: vercel({ dataDir }) });
     const r1 = await (await rt1.session("sb-world").send("Write state")).result();
     expect(r1.status).toBe("completed");
     expect(fixture.starts).toEqual(["sb_1"]);
     await rt1.close();
 
-    const rt2 = createRuntime({ agent: makeAgent(), sessions: vercel({ dataDir }) });
+    const rt2 = createAgent(makeAgent(), { storage: vercel({ dataDir }) });
     const r2 = await (await rt2.session("sb-world").send("Read state")).result();
     expect(r2.status).toBe("completed");
     expect(r2.reply).toBe("Loaded persisted state.txt.");
@@ -324,8 +324,8 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
       return "Applied your TypeScript preference.";
     });
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Use memory.",
         memory: defineMemory({
           namespace: "inline-mem-test",
@@ -334,9 +334,9 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
         }),
         model: scripted.model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     const r1 = await (await rt.session("s-mem").send("Remember my preference")).result();
     expect(r1.status).toBe("completed");
@@ -368,8 +368,8 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
       return "Checklist loaded.";
     });
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         hooks: [
           defineHook({
             events: {
@@ -404,9 +404,9 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
             }),
           })),
         ],
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     const r1 = await (await rt.session("s-dyn").send("Run release checklist")).result();
     expect(r1.status).toBe("completed");
@@ -440,8 +440,8 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
       return "Should never run after hook cancel.";
     });
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         hooks: [
           defineHook({
             events: {
@@ -460,9 +460,9 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
             inputSchema: z.object({}),
           }),
         },
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     const res = await (await rt.session("s-hook-cancel").send("Ping")).result();
     expect(res.status).toBe("cancelled");
@@ -549,8 +549,8 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
       { toolCall: { id: "b-1", input: { command: "cat secret.txt" }, name: "bash" } },
       "Read B.",
     ]);
-    const rtA = createRuntime({
-      agent: defineAgent({
+    const rtA = createAgent(
+      {
         instructions: "Read secret.txt.",
         model: readA.model,
         modelContextWindowTokens: 128_000,
@@ -562,11 +562,11 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
             });
           },
         }),
-      }),
-      sessions: memory(),
-    });
-    const rtB = createRuntime({
-      agent: defineAgent({
+      },
+      { storage: memory() },
+    );
+    const rtB = createAgent(
+      {
         instructions: "Read secret.txt.",
         model: readB.model,
         modelContextWindowTokens: 128_000,
@@ -578,9 +578,9 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
             });
           },
         }),
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     await (await rtA.session("s-iso-a").send("Read")).result();
     await (await rtB.session("s-iso-b").send("Read")).result();
@@ -612,8 +612,8 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
       },
       "Synced and verified.",
     ]);
-    const rtWithSandbox = createRuntime({
-      agent: defineAgent({
+    const rtWithSandbox = createAgent(
+      {
         instructions: "Load runbook and read its helper script.",
         model: withSandboxModel.model,
         modelContextWindowTokens: 128_000,
@@ -627,9 +627,9 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
             }),
           })),
         ],
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
     const r1 = await (await rtWithSandbox.session("s-dyn-skill-sb").send("Check")).result();
     expect(r1.status).toBe("completed");
     expect(JSON.stringify(withSandboxModel.calls[1]?.prompt ?? [])).toContain(
@@ -656,8 +656,8 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
       },
       "Loaded without sandbox.",
     ]);
-    const rtNoSandbox = createRuntime({
-      agent: defineAgent({
+    const rtNoSandbox = createAgent(
+      {
         instructions: "Load runbook.",
         model: noSandboxModel.model,
         modelContextWindowTokens: 128_000,
@@ -670,9 +670,9 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
             }),
           })),
         ],
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
     const r2 = await (await rtNoSandbox.session("s-dyn-skill-nosb").send("Check")).result();
     expect(r2.status).toBe("completed");
     expect(JSON.stringify(noSandboxModel.calls[1]?.prompt ?? [])).not.toContain("(path:");
@@ -702,8 +702,8 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
         scope: "shared",
       });
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Delegate.",
         memory: makeMemory(),
         model: createScriptedModel([
@@ -725,9 +725,9 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
             modelContextWindowTokens: 128_000,
           },
         },
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
     await (await rt.session("s-mem-iso").send("Go")).result();
     expect(seenAppRoots.every((root) => root.length > 0)).toBe(true);
     expect(seenNodes).toContain("inline:agent");
@@ -742,8 +742,8 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
       { toolCall: { id: "r-1", input: { path: "/workspace/secret.txt" }, name: "read_file" } },
       "Read checked.",
     ]);
-    const rtA = createRuntime({
-      agent: defineAgent({
+    const rtA = createAgent(
+      {
         instructions: "Write secret.",
         model: createScriptedModel([
           {
@@ -757,18 +757,18 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
         ]).model,
         modelContextWindowTokens: 128_000,
         sandbox: sharedEnv,
-      }),
-      sessions: memory(),
-    });
-    const rtB = createRuntime({
-      agent: defineAgent({
+      },
+      { storage: memory() },
+    );
+    const rtB = createAgent(
+      {
         instructions: "Read secret.",
         model: readModel.model,
         modelContextWindowTokens: 128_000,
         sandbox: sharedEnv,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     try {
       await (await rtA.session("same-id").send("Write")).result();
@@ -781,8 +781,8 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
   });
 
   it("flushes ctx.emitData() calls emitted from inline hooks onto the session event stream", async () => {
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         hooks: [
           defineHook({
             events: {
@@ -795,9 +795,9 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
         instructions: "Reply.",
         model: createScriptedModel(["Hello from hook."]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     try {
       const delivery = await rt.session("s-hook-emit-data").send("Hi");
@@ -855,8 +855,8 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
     } as const;
 
     let rtACalls = 0;
-    const rtA = createRuntime({
-      agent: defineAgent({
+    const rtA = createAgent(
+      {
         memory: [
           defineMemory({
             namespace: "inline-rt-a",
@@ -878,11 +878,11 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
           return "Removed from A.";
         }).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
-    const rtB = createRuntime({
-      agent: defineAgent({
+      },
+      { storage: memory() },
+    );
+    const rtB = createAgent(
+      {
         memory: [
           defineMemory({
             namespace: "inline-rt-b",
@@ -892,9 +892,9 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
         ],
         model: createScriptedModel([{ text: "B evaluated matching memory tools." }]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     try {
       const parked = await (
@@ -936,8 +936,8 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
     async (_name, makeSessions) => {
       const seenPrompts: string[] = [];
       let continueCalls = 0;
-      const rt = createRuntime({
-        agent: defineAgent({
+      const rt = createAgent(
+        {
           hooks: [
             defineHook({
               events: {
@@ -955,12 +955,12 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
             return `turn-${seenPrompts.length}-reply`;
           }).model,
           modelContextWindowTokens: 128_000,
-        }),
-        sessions: makeSessions(),
-      });
+        },
+        { storage: makeSessions() },
+      );
 
-      const rtEnd = createRuntime({
-        agent: defineAgent({
+      const rtEnd = createAgent(
+        {
           hooks: [
             defineHook({
               events: {
@@ -972,9 +972,9 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
           ],
           model: createScriptedModel(["Ending right after turn 1."]).model,
           modelContextWindowTokens: 128_000,
-        }),
-        sessions: makeSessions(),
-      });
+        },
+        { storage: makeSessions() },
+      );
 
       try {
         const res = await (await rt.session("s-hook-continue").send("Start turn 1")).result();
@@ -1038,8 +1038,8 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
 
   it("enforces inline sandbox idleTimeoutMs immediately for 0 and via scheduled idle wake for positive deadlines", async () => {
     const immediateFixture = createInMemorySandboxFixture({ idleTimeoutMs: 0 });
-    const rtImmediate = createRuntime({
-      agent: defineAgent({
+    const rtImmediate = createAgent(
+      {
         model: createScriptedModel([
           {
             toolCall: {
@@ -1052,9 +1052,9 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
         ]).model,
         modelContextWindowTokens: 128_000,
         sandbox: immediateFixture.environment,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
     try {
       const done = await (await rtImmediate.session("s-idle-0").send("write")).result();
       expect(done.status).toBe("completed");
@@ -1065,8 +1065,8 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
     }
 
     const delayedFixture = createInMemorySandboxFixture({ idleTimeoutMs: 60 });
-    const rtDelayed = createRuntime({
-      agent: defineAgent({
+    const rtDelayed = createAgent(
+      {
         model: createScriptedModel([
           {
             toolCall: {
@@ -1079,9 +1079,9 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
         ]).model,
         modelContextWindowTokens: 128_000,
         sandbox: delayedFixture.environment,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
     try {
       const done = await (await rtDelayed.session("s-idle-60").send("write")).result();
       expect(done.status).toBe("completed");
@@ -1115,17 +1115,17 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
         },
       });
 
-    const unnamedRt = createRuntime({
-      agent: defineAgent({
+    const unnamedRt = createAgent(
+      {
         memory: defineMemory({
           provider: makeSharedProvider(),
           scope: "shared-scope",
         }),
         model: createScriptedModel(["never"]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
     try {
       await expect(unnamedRt.session("s-unnamed").send("hi")).rejects.toThrow(
         /without an explicit `namespace`/,
@@ -1136,27 +1136,29 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
 
     const alphaPrompts: string[] = [];
     const betaPrompts: string[] = [];
-    const rt = createRuntime({
-      resolveAgent: (_sessionId, { agentKey }) => {
-        const prompts = agentKey === "alpha" ? alphaPrompts : betaPrompts;
-        return defineAgent({
+    const rt = createAgent(
+      (sessionId) => {
+        const namespace = sessionId.startsWith("s-alpha-") ? "alpha" : "beta";
+        const prompts = namespace === "alpha" ? alphaPrompts : betaPrompts;
+        return {
           memory: defineMemory({
+            namespace,
             provider: makeSharedProvider(),
             scope: "shared-scope",
           }),
           model: createScriptedModel((call) => {
             prompts.push(JSON.stringify(call.prompt));
-            return `ok-${agentKey}`;
+            return `ok-${namespace}`;
           }).model,
           modelContextWindowTokens: 128_000,
-        });
+        };
       },
-      sessions: memory(),
-    });
+      { storage: memory() },
+    );
     try {
-      await rt.run("Hi alpha", { agentKey: "alpha", id: "s-alpha-1" });
-      await rt.run("Hi beta", { agentKey: "beta", id: "s-beta-1" });
-      await rt.run("Again alpha", { agentKey: "alpha", id: "s-alpha-2" });
+      await rt.run("Hi alpha", { sessionId: "s-alpha-1" });
+      await rt.run("Hi beta", { sessionId: "s-beta-1" });
+      await rt.run("Again alpha", { sessionId: "s-alpha-2" });
 
       expect(sharedStore.size).toBe(2);
       expect(betaPrompts[0]).not.toContain("MEMORY:");

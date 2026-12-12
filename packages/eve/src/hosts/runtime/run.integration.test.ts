@@ -6,10 +6,10 @@ import { APICallError } from "@ai-sdk/provider";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
 import { sqlite } from "#hosts/runtime/node-strategies.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -26,15 +26,15 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { force: true, recursive: true });
 });
 
-describe("EveRuntime.run() headless durable execution", () => {
-  it("validates structured output with a Zod schema, auto-retries plain text, forwards agentKey, and retires on endAfter", async () => {
+describe("agent.run() headless durable execution", () => {
+  it("validates structured output with a Zod schema, auto-retries plain text, resolves agent by session ID, and supports explicit session.end()", async () => {
     const TriageSchema = z.object({
       priority: z.enum(["low", "medium", "high"]),
       summary: z.string(),
       tags: z.array(z.string()),
     });
 
-    const resolvedKeys: Array<{ readonly sessionId: string; readonly agentKey?: string }> = [];
+    const resolvedSessionIds: string[] = [];
     const scripted = createScriptedModel([
       "I think this is high priority.",
       {
@@ -50,23 +50,21 @@ describe("EveRuntime.run() headless durable execution", () => {
       },
     ]);
 
-    const runtime = createRuntime({
-      resolveAgent(sessionId, context) {
-        resolvedKeys.push({ agentKey: context.agentKey, sessionId });
-        return defineAgent({
+    const runtime = createAgent(
+      (sessionId) => {
+        resolvedSessionIds.push(sessionId);
+        return {
           instructions: "Classify support tickets using the structured reply tool.",
           model: scripted.model,
           modelContextWindowTokens: 128_000,
-        });
+        };
       },
-      sessions: memory(),
-    });
+      { storage: memory() },
+    );
 
     try {
       const result = await runtime.run("Checkout is throwing 500 errors", {
-        agentKey: "triage-v2",
-        endAfter: true,
-        id: "ticket-42",
+        sessionId: "ticket-42",
         outputSchema: TriageSchema,
       });
 
@@ -79,8 +77,10 @@ describe("EveRuntime.run() headless durable execution", () => {
         tags: ["checkout", "500"],
       });
       expect(scripted.callCount()).toBe(2);
-      expect(resolvedKeys).toEqual([{ agentKey: "triage-v2", sessionId: "ticket-42" }]);
+      expect(resolvedSessionIds).toEqual(["ticket-42"]);
 
+      const ended = await runtime.session("ticket-42").end();
+      await ended.result();
       const snap = await runtime.session("ticket-42").snapshot();
       expect(snap.view.session.status).toBe("ended");
     } finally {
@@ -88,7 +88,7 @@ describe("EveRuntime.run() headless durable execution", () => {
     }
   });
 
-  it("replays idempotently with the same { id, deliveryId } across restarts without double-running model or tools", async () => {
+  it("replays idempotently with the same { sessionId, deliveryId } across restarts without double-running model or tools", async () => {
     const dbPath = join(mktemp("eve-run-idem-"), "sessions.db");
     let toolRuns = 0;
     let modelRuns = 0;
@@ -99,7 +99,7 @@ describe("EveRuntime.run() headless durable execution", () => {
     });
 
     const makeAgent = () =>
-      defineAgent({
+      ({
         instructions: "Charge invoice once and report structured receipt.",
         model: createScriptedModel(() => {
           modelRuns += 1;
@@ -127,13 +127,12 @@ describe("EveRuntime.run() headless durable execution", () => {
             inputSchema: z.object({ amountCents: z.number() }),
           }),
         },
-      });
+      }) satisfies RuntimeAgentDefinition;
 
-    const rt1 = createRuntime({ agent: makeAgent(), sessions: sqlite(dbPath) });
+    const rt1 = createAgent(makeAgent(), { storage: sqlite(dbPath) });
     const first = await rt1.run("Charge $25", {
       deliveryId: "idem-charge-1",
-      endAfter: true,
-      id: "billing-job-1",
+      sessionId: "billing-job-1",
       outputSchema: InvoiceSchema,
     });
     expect(first.status).toBe("completed");
@@ -141,13 +140,13 @@ describe("EveRuntime.run() headless durable execution", () => {
     expect(first.data).toEqual({ amountCents: 2500, invoiceId: "inv_99" });
     expect(toolRuns).toBe(1);
     expect(modelRuns).toBe(2);
+    await (await rt1.session("billing-job-1").end()).result();
     await rt1.close();
 
-    const rt2 = createRuntime({ agent: makeAgent(), sessions: sqlite(dbPath) });
+    const rt2 = createAgent(makeAgent(), { storage: sqlite(dbPath) });
     const replayed = await rt2.run("Charge $25", {
       deliveryId: "idem-charge-1",
-      endAfter: true,
-      id: "billing-job-1",
+      sessionId: "billing-job-1",
       outputSchema: InvoiceSchema,
     });
     expect(replayed).toEqual(first);
@@ -156,7 +155,7 @@ describe("EveRuntime.run() headless durable execution", () => {
     await rt2.close();
   });
 
-  it("recovers a mid-turn crashed worker on retry with the same { id, deliveryId } without double-running committed tools", async () => {
+  it("recovers a mid-turn crashed worker on retry with the same { sessionId, deliveryId } without double-running committed tools", async () => {
     const dbPath = join(mktemp("eve-run-crash-"), "sessions.db");
     let clock = 1_000;
     let toolRuns = 0;
@@ -181,8 +180,8 @@ describe("EveRuntime.run() headless durable execution", () => {
 
     let worker1Step = 0;
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock);
-    const rt1 = createRuntime({
-      agent: defineAgent({
+    const rt1 = createAgent(
+      {
         instructions: "Run tool then finish.",
         model: createScriptedModel(async () => {
           worker1Step += 1;
@@ -195,14 +194,14 @@ describe("EveRuntime.run() headless durable execution", () => {
         }).model,
         modelContextWindowTokens: 128_000,
         tools: { run_job: makeTool() },
-      }),
-      sessions: sqlite(dbPath, { leaseMs: 100 }),
-    });
+      },
+      { storage: sqlite(dbPath, { leaseMs: 100 }) },
+    );
 
     const callerAbort = new AbortController();
     const firstAttempt = rt1.run("Run sync-db", {
       deliveryId: "crash-del-1",
-      id: "crash-job-1",
+      sessionId: "crash-job-1",
       signal: callerAbort.signal,
     });
 
@@ -213,24 +212,24 @@ describe("EveRuntime.run() headless durable execution", () => {
 
     clock += 500;
 
-    const rt2 = createRuntime({
-      agent: defineAgent({
+    const rt2 = createAgent(
+      {
         instructions: "Run tool then finish.",
         model: createScriptedModel(["Recovered sync-db on worker 2."]).model,
         modelContextWindowTokens: 128_000,
         tools: { run_job: makeTool() },
-      }),
-      sessions: sqlite(dbPath, { leaseMs: 100 }),
-    });
+      },
+      { storage: sqlite(dbPath, { leaseMs: 100 }) },
+    );
 
     try {
       const recovered = await rt2.run("Run sync-db", {
         deliveryId: "crash-del-1",
-        id: "crash-job-1",
+        sessionId: "crash-job-1",
       });
       expect(recovered.status).toBe("completed");
       expect(recovered.deliveryId).toBe("crash-del-1");
-      expect(recovered.text).toBe("Recovered sync-db on worker 2.");
+      expect(recovered.reply).toBe("Recovered sync-db on worker 2.");
       expect(toolRuns).toBe(1);
     } finally {
       releaseHungWorker();
@@ -261,30 +260,30 @@ describe("EveRuntime.run() headless durable execution", () => {
       return "Recovered after transient upstream error.";
     }).model;
 
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         instructions: "Summarize cleanly.",
         model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: vercel({ dataDir }),
-    });
+      },
+      { storage: vercel({ dataDir }) },
+    );
 
     try {
       const result = await runtime.run("Generate weekly report", {
         deliveryId: "report-del-1",
-        id: "weekly-report-1",
+        sessionId: "weekly-report-1",
       });
       expect(result.status).toBe("completed");
-      expect(result.text).toBe("Recovered after transient upstream error.");
+      expect(result.reply).toBe("Recovered after transient upstream error.");
       expect(attempts).toBe(2);
 
       const replayed = await runtime.run("Generate weekly report", {
         deliveryId: "report-del-1",
-        id: "weekly-report-1",
+        sessionId: "weekly-report-1",
       });
       expect(replayed.status).toBe("completed");
-      expect(replayed.text).toBe("Recovered after transient upstream error.");
+      expect(replayed.reply).toBe("Recovered after transient upstream error.");
       expect(attempts).toBe(2);
     } finally {
       await runtime.close();
@@ -293,7 +292,7 @@ describe("EveRuntime.run() headless durable execution", () => {
 
   it("enforces spend-cap limits.sessionUsage in headless and interactive modes", async () => {
     const makeLimitedAgent = (calls: { count: number }) =>
-      defineAgent({
+      ({
         instructions: "Use tool then reply.",
         limits: {
           sessionUsage: ({ window }) => window.inputTokens >= 50,
@@ -316,16 +315,15 @@ describe("EveRuntime.run() headless durable execution", () => {
             inputSchema: z.object({ q: z.string() }),
           }),
         },
-      });
+      }) satisfies RuntimeAgentDefinition;
 
     const headlessCalls = { count: 0 };
-    const headlessRt = createRuntime({
-      agent: makeLimitedAgent(headlessCalls),
+    const headlessRt = createAgent(makeLimitedAgent(headlessCalls), {
       capabilities: { requestInput: false },
-      sessions: memory(),
+      storage: memory(),
     });
     try {
-      const result = await headlessRt.run("Run capped job", { id: "cap-headless" });
+      const result = await headlessRt.run("Run capped job", { sessionId: "cap-headless" });
       expect(result.status).toBe("failed");
       expect(result.error).toBeDefined();
       expect(headlessCalls.count).toBe(1);
@@ -334,15 +332,13 @@ describe("EveRuntime.run() headless durable execution", () => {
     }
 
     const interactiveCalls = { count: 0 };
-    const interactiveRt = createRuntime({
-      agent: makeLimitedAgent(interactiveCalls),
+    const interactiveRt = createAgent(makeLimitedAgent(interactiveCalls), {
       capabilities: { requestInput: true },
-      sessions: memory(),
+      storage: memory(),
     });
     try {
       const result = await interactiveRt.run("Run interactive capped job", {
-        endAfter: true,
-        id: "cap-interactive",
+        sessionId: "cap-interactive",
       });
       expect(result.status).toBe("awaiting-input");
       expect(result.interactions).toHaveLength(1);

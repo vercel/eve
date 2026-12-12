@@ -13,12 +13,7 @@ import {
   userPartsOf,
 } from "./delivery.js";
 import { constantTimeEqual } from "./http-security.js";
-import {
-  getLoadedAgentInternals,
-  type RuntimeSessionOpenOptions,
-  type RuntimeStepDeliveryInput,
-  type StrategyInit,
-} from "./internal.js";
+import { unwrapAgent, type RuntimeStepDeliveryInput, type StrategyInit } from "./internal.js";
 import type { RuntimeAgentInput, RuntimeSessionHandle } from "./types.js";
 
 const DEFAULT_AGENT_KEY = "\u0000";
@@ -39,8 +34,8 @@ export function agentIdentity(agent: RuntimeAgentInput | undefined): {
   readonly agentName?: string;
 } {
   if (agent === undefined) return { agentId: "agent" };
-  const loaded = getLoadedAgentInternals(agent);
-  if (loaded !== undefined) return { agentId: loaded.id, agentName: loaded.name };
+  const loaded = unwrapAgent(agent);
+  if (!("model" in loaded)) return { agentId: loaded.id, agentName: loaded.name };
   return { agentId: "agent" };
 }
 
@@ -64,42 +59,22 @@ const MAX_CACHED_RUNTIMES = 256;
 export function createAgentRuntimeCache<TRuntime>(
   init: StrategyInit,
   keyForSession: (sessionId: string) => string,
-  build: (agent: RuntimeAgentInput, agentKey?: string) => Promise<TRuntime> | TRuntime,
+  build: (agent: RuntimeAgentInput) => Promise<TRuntime> | TRuntime,
 ) {
   const runtimes = new Map<string, Promise<TRuntime>>();
-  const agentKeys = new Map<string, string>();
 
   return {
     clear() {
       runtimes.clear();
-      agentKeys.clear();
     },
     forget(sessionId: string) {
-      const scopeKey = keyForSession(sessionId);
       if (init.agent === undefined) {
-        const prefix = `${scopeKey}\0`;
-        for (const key of runtimes.keys()) {
-          if (key.startsWith(prefix)) runtimes.delete(key);
-        }
-      }
-      agentKeys.delete(scopeKey);
-    },
-    rememberAgentKey(sessionId: string, agentKey: string | undefined) {
-      if (agentKey !== undefined) {
-        const key = keyForSession(sessionId);
-        if (!agentKeys.has(key)) {
-          agentKeys.set(key, agentKey);
-          if (agentKeys.size > MAX_CACHED_RUNTIMES) {
-            const oldest = agentKeys.keys().next().value;
-            if (oldest !== undefined) agentKeys.delete(oldest);
-          }
-        }
+        runtimes.delete(keyForSession(sessionId));
       }
     },
-    runtimeFor(sessionId: string, agentKey?: string): Promise<TRuntime> {
+    runtimeFor(sessionId: string): Promise<TRuntime> {
       const scopeKey = keyForSession(sessionId);
-      const resolvedAgentKey = agentKey ?? agentKeys.get(scopeKey);
-      const cacheKey = `${init.agent !== undefined ? DEFAULT_AGENT_KEY : scopeKey}\0${resolvedAgentKey ?? ""}`;
+      const cacheKey = init.agent !== undefined ? DEFAULT_AGENT_KEY : scopeKey;
       const cached = runtimes.get(cacheKey);
       if (cached !== undefined) {
         runtimes.delete(cacheKey);
@@ -107,14 +82,8 @@ export function createAgentRuntimeCache<TRuntime>(
         return cached;
       }
       const created = (async () => {
-        const resolved =
-          init.agent !== undefined
-            ? init.agent
-            : await init.resolveAgent!(
-                scopeKey,
-                resolvedAgentKey !== undefined ? { agentKey: resolvedAgentKey } : {},
-              );
-        return await build(resolved, resolvedAgentKey);
+        const resolved = init.agent !== undefined ? init.agent : await init.resolveAgent!(scopeKey);
+        return await build(resolved);
       })();
       created.catch(() => {
         if (runtimes.get(cacheKey) === created) runtimes.delete(cacheKey);
@@ -123,10 +92,6 @@ export function createAgentRuntimeCache<TRuntime>(
         const oldest = runtimes.keys().next().value;
         if (oldest === undefined) break;
         runtimes.delete(oldest);
-        if (init.agent === undefined) {
-          const sep = oldest.indexOf("\0");
-          agentKeys.delete(sep === -1 ? oldest : oldest.slice(0, sep));
-        }
       }
       runtimes.set(cacheKey, created);
       return created;
@@ -256,12 +221,9 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
   readonly openStream: (
     sessionId: string,
     options?: SessionStreamOptions,
-    agentKey?: string,
   ) => AsyncIterable<SessionStreamEvent>;
-  readonly rememberAgentKey: (sessionId: string, agentKey: string | undefined) => void;
-  readonly runtimeFor: (sessionId: string, agentKey?: string) => Promise<TRuntime>;
+  readonly runtimeFor: (sessionId: string) => Promise<TRuntime>;
   readonly sessionId: string;
-  readonly sessionOptions?: RuntimeSessionOpenOptions;
   readonly startIndexForControl: (sessionId: string, rt: TRuntime) => Promise<number>;
   readonly track: <T>(promise: Promise<T>, waitUntil?: (p: Promise<unknown>) => void) => Promise<T>;
 }): RuntimeSessionHandle {
@@ -271,21 +233,15 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
     beforeEnd,
     fallbackStartIndex,
     openStream: openStreamFor,
-    rememberAgentKey,
     runtimeFor,
     sessionId,
-    sessionOptions,
     startIndexForControl,
     track,
   } = deps;
 
-  const explicitAgentKey = sessionOptions?.agentKey;
-  const getRuntime = () => runtimeFor(sessionId, explicitAgentKey);
-  const openStream = (opts?: SessionStreamOptions) =>
-    openStreamFor(sessionId, opts, explicitAgentKey);
-  const readerOf = createChildSessionReader((id, opts) =>
-    openStreamFor(id, opts, explicitAgentKey),
-  );
+  const getRuntime = () => runtimeFor(sessionId);
+  const openStream = (opts?: SessionStreamOptions) => openStreamFor(sessionId, opts);
+  const readerOf = createChildSessionReader(openStreamFor);
 
   const assertNotAborted = (signal: AbortSignal | undefined) => {
     if (signal?.aborted === true) {
@@ -410,7 +366,6 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
         respondOptions?.waitUntil,
       );
       await awaitAcceptance(accepted, drivePromise, respondOptions?.signal);
-      rememberAgentKey(sessionId, explicitAgentKey);
       const startIndex =
         respondOptions?.deliveryId !== undefined
           ? 0
@@ -418,7 +373,7 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
       return createTrackedDelivery({
         deliveryId,
         drivePromise,
-        openStream: (opts) => openStreamFor(targetSessionId, opts, explicitAgentKey),
+        openStream: (opts) => openStreamFor(targetSessionId, opts),
         sessionId: targetSessionId,
         startIndex,
       });
@@ -468,7 +423,6 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
         sendOptions?.waitUntil,
       );
       await awaitAcceptance(accepted, drivePromise, sendOptions?.signal);
-      rememberAgentKey(sessionId, explicitAgentKey);
       const startIndex =
         sendOptions?.deliveryId !== undefined
           ? 0

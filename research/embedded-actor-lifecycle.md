@@ -1,7 +1,7 @@
 ---
 issue: https://github.com/vercel/eve/stack/7621
 status: proposed
-last_updated: "2026-12-11"
+last_updated: "2026-12-12"
 ---
 
 # One actor lifecycle for embedded eve sessions
@@ -17,6 +17,12 @@ HTTP / channel / queue → actor mailbox → admission → runCoreStep
                                                          │
                                         ordered publication → stream / adapter
 ```
+
+## Embedded authoring
+
+`createAgent` accepts an unbranded inline definition, a server-side `loadAgent` handle, or a resolver of the root session ID. The application owns the durable mapping. Cold workers resolve from the same ID without a request or a cached routing hint. Creating an agent does not install a process-global session target. Filesystem `defineAgent` keeps its separate, exact shape.
+
+`agent.run(message, { sessionId, deliveryId })` returns the same result shape as `delivery.result()`. Session termination is explicit. The browser entry accepts only portable agent definitions. Storage lives under `eve/experimental/agent/storage`; omit it for memory, or supply IndexedDB, a KV adapter, or Vercel World on the server.
 
 ## Who decides what
 
@@ -37,12 +43,14 @@ The resume cursor is the **next durable sequence**, not a count of received mess
 ## Channel registration and dispatch
 
 ```ts
-const runtime = createRuntime({
-  agent,
-  sessions: vercel(),
+import { createAgent, createChannelHandler } from "eve/experimental/agent";
+import { vercel } from "eve/experimental/agent/storage";
+
+const agent = createAgent(definition, {
+  storage: vercel(),
   channels: { slack: slackChannel(options) },
 });
-const handler = createChannelHandler(runtime, "slack");
+const handler = createChannelHandler(agent, "slack");
 ```
 
 HTTP and queue workers load the same registry. Persist the key, not executable code. A missing binding must not silently select another adapter, principal, or memory store. A history-only seed exists before the first event and doesn't invent a turn.

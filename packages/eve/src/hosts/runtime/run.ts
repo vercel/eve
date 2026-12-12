@@ -1,8 +1,9 @@
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { DeliveryResult } from "#shared/delivery.js";
 import type { MessageContent } from "#shared/message-content.js";
 import { getStandardSchemaProperties, serializeOutputSchema } from "#shared/schema-emission.js";
 import type { RuntimeBackend } from "./internal.js";
-import type { RuntimeRunOptions, RuntimeRunResult } from "./types.js";
+import type { RuntimeRunOptions } from "./types.js";
 
 async function parseStructuredOutput<TOutput>(
   schema: RuntimeRunOptions<TOutput>["outputSchema"],
@@ -42,18 +43,17 @@ export async function runRuntime<TOutput = unknown>(
   backend: RuntimeBackend,
   input: MessageContent,
   options: RuntimeRunOptions<TOutput> = {},
-): Promise<RuntimeRunResult<TOutput>> {
+): Promise<DeliveryResult<TOutput>> {
   if (options.signal?.aborted === true) {
     throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
   }
   const sessionId =
-    options.id !== undefined && options.id.length > 0 ? options.id : `run_${crypto.randomUUID()}`;
+    options.sessionId !== undefined && options.sessionId.length > 0
+      ? options.sessionId
+      : `run_${crypto.randomUUID()}`;
   const outputSchema =
     options.outputSchema === undefined ? undefined : serializeOutputSchema(options.outputSchema);
-  const session = backend.session(
-    sessionId,
-    options.agentKey !== undefined ? { agentKey: options.agentKey } : undefined,
-  );
+  const session = backend.session(sessionId);
   const delivery = await session.send(input, {
     ...(options.auth !== undefined && { auth: options.auth }),
     ...(options.deliveryId !== undefined && { deliveryId: options.deliveryId }),
@@ -62,45 +62,13 @@ export async function runRuntime<TOutput = unknown>(
     ...(options.waitUntil !== undefined && { waitUntil: options.waitUntil }),
   });
   const settled = await delivery.result({ signal: options.signal });
-  if (options.endAfter === true && settled.status !== "awaiting-input" && !settled.sessionEnded) {
-    const ended = await session.end({
-      ...(options.signal !== undefined && { signal: options.signal }),
-      ...(options.waitUntil !== undefined && { waitUntil: options.waitUntil }),
-    });
-    await ended.result({ signal: options.signal });
-  }
   const parsed = await parseStructuredOutput<TOutput>(options.outputSchema, settled.data);
-  if (settled.status === "failed") {
-    return {
-      data: parsed.ok ? parsed.value : undefined,
-      deliveryId: settled.deliveryId,
-      error: settled.error,
-      interactions: settled.interactions,
-      sessionId: settled.sessionId,
-      status: "failed",
-      text: settled.reply,
-    };
-  }
-  if (!parsed.ok) {
-    return {
-      data: undefined,
-      deliveryId: settled.deliveryId,
-      error: {
-        code: "invalid_structured_output",
-        message: parsed.message,
-      },
-      interactions: settled.interactions,
-      sessionId: settled.sessionId,
-      status: "failed",
-      text: settled.reply,
-    };
-  }
+  if (parsed.ok) return { ...settled, data: parsed.value };
+  if (settled.status === "failed") return { ...settled, data: undefined };
   return {
-    data: parsed.value,
-    deliveryId: settled.deliveryId,
-    interactions: settled.interactions,
-    sessionId: settled.sessionId,
-    status: settled.status,
-    text: settled.reply,
+    ...settled,
+    data: undefined,
+    error: { code: "invalid_structured_output", message: parsed.message },
+    status: "failed",
   };
 }
