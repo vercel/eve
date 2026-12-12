@@ -15,9 +15,11 @@ import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
 import {
+  assertChannelBindingMatch,
   fromPendingDelivery,
   joinSessionContext,
   parseSessionRecord,
+  projectChannelBinding,
   splitSessionContext,
   toPendingDelivery,
   type SessionRecord,
@@ -487,5 +489,32 @@ describe("SessionRecord v1 schema & context split", () => {
     expect(finalRecord.userState?.["golden-counter"]).toBe(1);
     expect(finalRecord.activeUploadPolicy).toBeUndefined();
     expect(sessionValidator.validate(finalRecord).valid).toBe(true);
+  });
+
+  it("rejects mismatched channel bindings at admission and preserves current binding on race", () => {
+    const bound = {
+      channel: {
+        auth: null,
+        channelKey: "a",
+        dispatchedSeq: 0,
+        state: {},
+      },
+      pendingInputs: [],
+    };
+    expect(() => assertChannelBindingMatch(bound, { channelKey: "b" })).toThrow(
+      "Channel binding mismatch.",
+    );
+    expect(() => assertChannelBindingMatch(bound, { channelKey: "a" })).not.toThrow();
+
+    const projected = projectChannelBinding(
+      bound.channel,
+      {
+        channelMeta: { channelKey: "b" },
+        deliveryId: "d-b",
+        message: [{ text: "hi", type: "text" }],
+      },
+      [],
+    );
+    expect(projected).toBe(bound.channel);
   });
 });

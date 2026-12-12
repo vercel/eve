@@ -3,8 +3,10 @@ import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
+import { createCoreAgent } from "#embed/core-agent.js";
 import { positiveUsageOf } from "#embed/core-subagents.js";
 import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
+import { createWorldActorRuntime } from "#hosts/world/world-actor.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
 import { createWorldAgentRuntime } from "#hosts/world/world-subagents.js";
 import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
@@ -1368,5 +1370,199 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       await delivery.result().catch(() => undefined);
       await rt.close();
     }
+  });
+
+  it("waits for released slice observers to finish before starting the next turn", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    const order: string[] = [];
+    const firstObserverEntered = Promise.withResolvers<void>();
+    const releaseFirstObserver = Promise.withResolvers<void>();
+    let firstReleased = false;
+    const actor = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["First reply.", "Second reply."]).model,
+        modelContextWindowTokens: 128_000,
+        name: "world-observer-order",
+      },
+      {
+        onEvent: async (_sessionId, publication) => {
+          if (!Array.isArray(publication)) return;
+          const settled = publication.find((event) => event.type === "turn.settled");
+          if (settled === undefined) return;
+          const turnId = settled.data.turnId;
+          order.push(`observer-start:${turnId}`);
+          if (turnId === "turn_0" && !firstReleased) {
+            firstReleased = true;
+            firstObserverEntered.resolve();
+            await releaseFirstObserver.promise;
+          }
+          order.push(`observer-end:${turnId}`);
+        },
+        world,
+      },
+    );
+
+    const first = actor.deliver("sess-observer-order", { message: "turn 1" });
+    await firstObserverEntered.promise;
+    const second = actor.deliver("sess-observer-order", { message: "turn 2" });
+    await new Promise((r) => setTimeout(r, 25));
+    expect(order).toEqual(["observer-start:turn_0"]);
+    releaseFirstObserver.resolve();
+    await Promise.all([first, second]);
+    expect(order).toEqual([
+      "observer-start:turn_0",
+      "observer-end:turn_0",
+      "observer-start:turn_1",
+      "observer-end:turn_1",
+    ]);
+  });
+
+  it("enqueues a post-commit backstop when a speculative queue hold is declined before acquisition commits", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    const enqueued: Array<{
+      readonly body: unknown;
+      readonly opts?: { readonly delaySeconds?: number; readonly idempotencyKey?: string };
+    }> = [];
+    let releaseAcquireGate: (() => void) | undefined;
+    const acquireGate = new Promise<void>((resolve) => {
+      releaseAcquireGate = resolve;
+    });
+    let delayedCreate = false;
+    let speculativeConsumerAcked = false;
+    let actorRef!: ReturnType<typeof createWorldActorRuntime>;
+    const baseEventsCreate = world.events.create.bind(
+      world.events,
+    ) as WorldPort["events"]["create"];
+    const baseQueue = world.queue.bind(world) as WorldPort["queue"];
+    const wrappedWorld: WorldPort = {
+      ...world,
+      capabilities: { ...world.capabilities, experimental_queueHold: true },
+      events: {
+        ...world.events,
+        async create(runId, data, params) {
+          if (!delayedCreate && data.eventType === "step_started") {
+            delayedCreate = true;
+            await acquireGate;
+          }
+          return baseEventsCreate(runId, data, params);
+        },
+      },
+      queue: async (queueName, message, opts) => {
+        const wake =
+          typeof message === "object" &&
+          message !== null &&
+          "input" in message &&
+          typeof message.input === "object" &&
+          message.input !== null &&
+          "reason" in message.input
+            ? (message.input as { readonly reason: string })
+            : undefined;
+        enqueued.push({ body: wake ?? message, opts });
+        if (wake?.reason === "drive" && !speculativeConsumerAcked) {
+          speculativeConsumerAcked = true;
+          const consumerResult = await actorRef.handleQueueMessage(message);
+          expect(consumerResult).toBeUndefined();
+          releaseAcquireGate?.();
+          return {
+            experimental_hold: { status: "declined" } as never,
+            messageId: "msg-declined",
+          };
+        }
+        return baseQueue(queueName, message, opts);
+      },
+    };
+    const core = createCoreAgent({
+      model: createScriptedModel(["Done."]).model,
+      modelContextWindowTokens: 128_000,
+      name: "world-declined-hold",
+    });
+    actorRef = createWorldActorRuntime({
+      agent: core.agent,
+      leaseMs: 1_000,
+      resolveModel: core.resolveModel,
+      tools: core.tools,
+      world: wrappedWorld,
+    });
+
+    const result = await actorRef.deliver("sess-declined-hold", { message: "hello" });
+    expect(result.settledTurn?.output).toBe("Done.");
+    expect(speculativeConsumerAcked).toBe(true);
+    expect(
+      enqueued.some(
+        (entry) =>
+          typeof entry.body === "object" &&
+          entry.body !== null &&
+          "reason" in entry.body &&
+          entry.body.reason === "backstop" &&
+          (entry.opts?.delaySeconds ?? 0) >= 1,
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps renewing the World lease heartbeat while a slow channel dispatch callback runs", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    let dispatches = 0;
+    let recoverCalls = 0;
+    const channelStarted = Promise.withResolvers<void>();
+    const releaseChannel = Promise.withResolvers<void>();
+    const channelHost: NonNullable<Parameters<typeof createWorldActorRuntime>[0]["channelHost"]> = {
+      dispatchCommitted: async ({ binding, throughSeq }) => {
+        dispatches += 1;
+        if (dispatches === 1) {
+          channelStarted.resolve();
+          await releaseChannel.promise;
+        }
+        return { ...binding, dispatchedSeq: Math.max(binding.dispatchedSeq, throughSeq) };
+      },
+      dispatchProgress: async () => undefined,
+      recover: async ({ binding, nextLineSeq }) => {
+        recoverCalls += 1;
+        return { ...binding, dispatchedSeq: Math.max(binding.dispatchedSeq, nextLineSeq - 1) };
+      },
+    };
+    const makeWorker = (ownerId: string) => {
+      const core = createCoreAgent({
+        model: createScriptedModel(["Channel reply."]).model,
+        modelContextWindowTokens: 128_000,
+        name: "world-channel-heartbeat",
+      });
+      return createWorldActorRuntime({
+        agent: core.agent,
+        channelHost,
+        leaseMs: 90,
+        ownerId,
+        resolveModel: core.resolveModel,
+        tools: core.tools,
+        world,
+      });
+    };
+    const workerA = makeWorker("owner-a");
+    const workerB = makeWorker("owner-b");
+
+    const delivering = workerA.deliver(
+      "sess-channel-hb",
+      { message: "hi" },
+      {
+        channelMeta: { channelKey: "chat" },
+      },
+    );
+    await channelStarted.promise;
+    await new Promise((r) => setTimeout(r, 180));
+    const takeoverAttempt = await workerB.handleQueueMessage({
+      input: {
+        eve: 1,
+        reason: "backstop",
+        sessionId: "sess-channel-hb",
+      },
+    });
+    expect(takeoverAttempt).toEqual(
+      expect.objectContaining({ timeoutSeconds: expect.any(Number) }),
+    );
+    expect(dispatches).toBe(1);
+    expect(recoverCalls).toBe(0);
+    releaseChannel.resolve();
+    const settled = await delivering;
+    expect(settled.settledTurn?.output).toBe("Channel reply.");
+    expect(recoverCalls).toBe(0);
   });
 });
