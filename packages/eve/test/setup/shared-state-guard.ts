@@ -54,6 +54,7 @@ afterAll(async () => {
   if (vi.isFakeTimers()) vi.useRealTimers();
   restoreEnvironment(startingState.environment);
   restoreFetch(startingState.fetch);
+  restoreSingletons(startingState.singletons);
   deleteAddedGlobals(startingState, endingState);
 
   changed.push(...(await leakedResources(startingState.resources)));
@@ -173,8 +174,22 @@ function deleteAddedGlobals(before: Snapshot, after: Snapshot): void {
 function readSingleton(name: string): unknown {
   const [target, property] = name.split(".") as [string, string];
   const owner = (globalThis as Record<string, unknown>)[target];
-  if (typeof owner !== "object" || owner === null) return undefined;
+  if ((typeof owner !== "object" && typeof owner !== "function") || owner === null) {
+    return undefined;
+  }
   return (owner as Record<string, unknown>)[property];
+}
+
+function restoreSingletons(singletons: ReadonlyMap<string, unknown>): void {
+  for (const [name, original] of singletons) {
+    if (readSingleton(name) === original) continue;
+    const [target, property] = name.split(".") as [string, string];
+    const owner = (globalThis as Record<string, unknown>)[target];
+    if ((typeof owner !== "object" && typeof owner !== "function") || owner === null) continue;
+    try {
+      (owner as Record<string, unknown>)[property] = original;
+    } catch {}
+  }
 }
 
 function otelApi(): Record<string, unknown> {
