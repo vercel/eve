@@ -16,6 +16,7 @@ import {
   type SpanExportDecision,
   type SpanExportPolicy,
 } from "#instrumentation/tracing/eve/span-export-policy.js";
+import { readActiveSession } from "#context/turn-principals.js";
 import { channelAudienceFromContext } from "#instrumentation/tracing/eve/channel-audience-context.js";
 
 /** @internal */
@@ -228,10 +229,12 @@ function spanExportContext(
       ? (spanContext as Readonly<Record<string, unknown>>)
       : {};
   const name = (span as { readonly name?: unknown }).name;
+  const session = readActiveSession();
   return {
     attributes: record,
     audience,
     name: typeof name === "string" ? name : "",
+    ...(session !== undefined && { session }),
     spanId: typeof ids["spanId"] === "string" ? ids["spanId"] : "",
     traceId: typeof ids["traceId"] === "string" ? ids["traceId"] : "",
   };
