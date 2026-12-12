@@ -321,93 +321,85 @@ const eventTypes = [...authoringEventTypes, "committed"] as const;
 function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<string, unknown>>(
   definition: ChannelDefinition<TState, TCtx, TReceiveTarget, TMetadata>,
 ): ChannelAdapter<any> {
-  const hasState = definition.state != null;
-  const hasContext = definition.context != null;
-  const hasFetchFile = definition.fetchFile !== undefined;
-  const metadata = definition.metadata;
-  const hasMetadata = metadata !== undefined;
-  const audience = definition.audience;
-  const space = definition.space;
+  const { audience, context, deliver, events, fetchFile, metadata, space, state } = definition;
   const uploadPolicy =
     definition.uploadPolicy === undefined ? undefined : mergeUploadPolicy(definition.uploadPolicy);
-  const hasBehavior =
-    hasState ||
-    hasContext ||
-    hasMetadata ||
-    uploadPolicy !== undefined ||
-    definition.deliver !== undefined;
 
-  const eventHandlers: Record<string, unknown> = {};
-  let hasEventHandlers = false;
-
-  const events = definition.events;
   for (const key of Object.keys(events ?? {})) {
     const removed = removedEventKeyMessage(key);
     if (removed !== undefined) throw new Error(`A channel handles ${removed}`);
   }
+  const eventHandlers: Record<string, unknown> = {};
   for (const eventType of eventTypes) {
     const userHandler = events?.[eventType];
-    if (userHandler) {
-      hasEventHandlers = true;
-      eventHandlers[eventType] = (event: SessionEvent, adapterCtx: any) => {
-        const {
-          session: _session,
-          continuation: _continuation,
-          position,
-          scope: _scope,
-          view,
-          waitUntil: queue,
-          ...platformContext
-        } = adapterCtx;
-        const channel = {
-          ...platformContext,
-          get continuation() {
-            return adapterCtx.continuation;
-          },
-        };
-        const inline = createBackgroundWork();
-        const ctx: ChannelEventContext<typeof channel> = {
-          ...buildCallbackContext(),
-          channel,
-          position: position ?? { index: 0, line: 0 },
-          view: snapshotOf(view ?? currentView()),
-          waitUntil: queue ?? inline.waitUntilFor(event.type),
-        };
-        const handled = (
-          userHandler as (
-            event: SessionEvent,
-            ctx: ChannelEventContext<typeof channel>,
-          ) => void | Promise<void>
-        )(event, ctx);
-        if (queue !== undefined) return handled;
-        return (async () => {
-          try {
-            await handled;
-          } finally {
-            await inline.settle();
-            inline.close();
-          }
-        })();
+    if (!userHandler) continue;
+    eventHandlers[eventType] = (event: SessionEvent, adapterCtx: any) => {
+      const {
+        session: _session,
+        continuation: _continuation,
+        position,
+        scope: _scope,
+        view,
+        waitUntil: queue,
+        ...platformContext
+      } = adapterCtx;
+      const channel = {
+        ...platformContext,
+        get continuation() {
+          return adapterCtx.continuation;
+        },
       };
-    }
+      const inline = queue === undefined ? createBackgroundWork() : undefined;
+      const ctx: ChannelEventContext<typeof channel> = {
+        ...buildCallbackContext(),
+        channel,
+        position: position ?? { index: 0, line: 0 },
+        view: snapshotOf(view ?? currentView()),
+        waitUntil: queue ?? inline!.waitUntilFor(event.type),
+      };
+      const handled = (
+        userHandler as (
+          event: SessionEvent,
+          ctx: ChannelEventContext<typeof channel>,
+        ) => void | Promise<void>
+      )(event, ctx);
+      if (inline === undefined) return handled;
+      return (async () => {
+        try {
+          await handled;
+        } finally {
+          await inline.settle();
+          inline.close();
+        }
+      })();
+    };
   }
 
-  const projectors: { audience?: ChannelAudienceProjector; space?: ChannelSpaceProjector } = {};
-  if (audience !== undefined) projectors.audience = audience as ChannelAudienceProjector;
-  if (space !== undefined) projectors.space = space as ChannelSpaceProjector;
+  const projectors: { audience?: ChannelAudienceProjector; space?: ChannelSpaceProjector } = {
+    ...(audience !== undefined && { audience: audience as ChannelAudienceProjector }),
+    ...(space !== undefined && { space: space as ChannelSpaceProjector }),
+  };
   const hasProjectors = audience !== undefined || space !== undefined;
 
-  if (!hasBehavior && !hasEventHandlers && !hasFetchFile) {
+  if (
+    state == null &&
+    context == null &&
+    metadata === undefined &&
+    uploadPolicy === undefined &&
+    deliver === undefined &&
+    fetchFile === undefined &&
+    Object.keys(eventHandlers).length === 0
+  ) {
     return {
       kind: HTTP_ADAPTER_KIND,
       ...(hasProjectors && { instrumentation: projectors }),
     } as ChannelAdapter<any>;
   }
 
-  const adapter: ChannelAdapter<any> = {
+  return {
     kind: "defineChannel",
-    state: hasState ? { ...(definition.state as Record<string, unknown>) } : {},
-    fetchFile: definition.fetchFile,
+    state: state != null ? { ...(state as Record<string, unknown>) } : {},
+    fetchFile,
     uploadPolicy,
     instrumentation:
       metadata === undefined && !hasProjectors
@@ -415,29 +407,28 @@ function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<str
         : {
             ...projectors,
             ...(metadata !== undefined && {
-              metadata(state: unknown): ChannelInstrumentationMetadata {
-                const projected = metadata(state as NonNullable<TState>) as Record<string, unknown>;
-                const { audience: _ignoredAudience, ...customMetadata } = projected;
+              metadata(s: unknown): ChannelInstrumentationMetadata {
+                const { audience: _ignoredAudience, ...customMetadata } = metadata(
+                  s as NonNullable<TState>,
+                ) as Record<string, unknown>;
                 return customMetadata;
               },
             }),
           },
-
     createAdapterContext(base): any {
-      const state = base.state;
       const channel: ChannelContext = {
         session: base.session,
         get continuation() {
           return base.continuation;
         },
       };
-      const channelCtx = hasContext
-        ? (definition.context as (s: any, channel: ChannelContext) => any)(state, channel)
-        : {};
-
+      const channelCtx =
+        context != null
+          ? (context as (s: any, ch: ChannelContext) => any)(base.state, channel)
+          : {};
       return {
         ...channelCtx,
-        state,
+        state: base.state,
         ctx: base.ctx,
         session: channel.session,
         get continuation() {
@@ -445,10 +436,9 @@ function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<str
         },
       };
     },
-
     async deliver(payload: DeliverPayload, adapterCtx) {
       const answerText = readInputText(payload);
-      const replacement = await definition.deliver?.(
+      const replacement = await deliver?.(
         (answerText === undefined
           ? payload
           : { ...payload, answerText }) as ChannelDelivery<TState>,
@@ -461,9 +451,6 @@ function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<str
         readClientContext(payload),
       );
     },
-
     ...eventHandlers,
   } as ChannelAdapter<any>;
-
-  return adapter;
 }

@@ -14,17 +14,26 @@ import type {
   StepOutcome,
 } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
+import { storedProjection } from "#harness/session-machine/view.js";
 import { encodeLineBytes } from "#protocol/session-events/envelope.js";
 import { linesOf } from "#protocol/session-lines.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import { bytesToBase64 } from "#shared/bytes.js";
 import {
+  activeChannelKeyOf,
+  dispatchChannelProgress,
+  requireChannelHost,
+  type ActorChannelHost,
+  type ChannelBatchItem,
+} from "./actor-channel.js";
+import {
   addressDeliveryInput,
   assertContinuationDrivers,
   attachDeliveryIdOnError,
   buildActorReport,
   projectActorCheckpoint,
+  shouldRetainActorLease,
   withoutTakenDelivery,
   createActorControls,
   createLocalSessionRegistry,
@@ -42,8 +51,10 @@ import {
   type BaseLocalSession,
 } from "./actor-shared.js";
 import {
+  createActorLineStore,
   drainPendingLines,
   storedLineCount,
+  streamStoredLines,
   type StagedLineProgress,
   type ActorLineStore,
 } from "./session-lines.js";
@@ -56,6 +67,7 @@ import {
   deleteHistoryChunks,
   deliveryIdOf,
   hasTurnPayload,
+  hasUndispatchedChannelLines,
   hydrateHarnessSession,
   isSessionLeaseActive,
   activeTurnOf,
@@ -63,6 +75,7 @@ import {
   parseSessionRecord,
   saveHistoryChunks,
   scanAlarmIndex,
+  type ChannelDeliveryMeta,
   type KnownSessionRecord,
   type PendingDelivery,
   type SessionActorStatus,
@@ -94,6 +107,7 @@ export interface FencedActorConfig {
   readonly ownerId?: string;
   readonly isOwnerAlive?: (ownerId: string) => Promise<boolean> | boolean;
   readonly rootSessionIdOf?: (sessionId: string) => string | undefined;
+  readonly channelHost?: ActorChannelHost;
   readonly lines?: Pick<ActorLineStore, "drain" | "emitProgress">;
   readonly onEvent?: (
     sessionId: string,
@@ -128,6 +142,7 @@ export interface FencedActorRuntime {
     input: HarnessStepInput,
     options?: {
       readonly abortSignal?: AbortSignal;
+      readonly channelMeta?: ChannelDeliveryMeta;
       readonly onAccepted?: (accepted: ActorAccepted) => void;
     },
   ): Promise<ActorDeliverResult>;
@@ -243,7 +258,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     let deadLease: { readonly fence: number; readonly ownerId: string } | undefined;
     if (
       existingRecord !== undefined &&
-      !isSessionEnded(existingRecord) &&
+      (!isSessionEnded(existingRecord) || hasUndispatchedChannelLines(existingRecord)) &&
       existingRecord.ownerId !== undefined &&
       existingRecord.ownerId !== ownerId &&
       isSessionLeaseActive(existingRecord, now()) &&
@@ -257,7 +272,8 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       }
     }
     if (
-      (existingRecord !== undefined && !isSessionEnded(existingRecord)) ||
+      (existingRecord !== undefined &&
+        (!isSessionEnded(existingRecord) || hasUndispatchedChannelLines(existingRecord))) ||
       opts.input !== undefined ||
       opts.create === true
     ) {
@@ -275,7 +291,15 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           return { kind: "done", result: undefined };
         }
         assertOwnedActor(sessionId, existing);
-        if (existing !== undefined && isSessionEnded(existing)) {
+        if (
+          existing !== undefined &&
+          isSessionEnded(existing) &&
+          !(
+            opts.input === undefined &&
+            opts.cancel === undefined &&
+            hasUndispatchedChannelLines(existing)
+          )
+        ) {
           return { kind: "done", result: { acquired: false, ended: true, record: existing } };
         }
         const ts = now();
@@ -496,11 +520,43 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       now,
       onEvent: config.onEvent,
       log,
-      progress: config.lines && {
-        kind: "ephemeral",
-        emit: (event) => config.lines!.emitProgress(sessionId, [event]),
-      },
+      progress:
+        config.lines !== undefined || config.channelHost?.dispatchProgress !== undefined
+          ? {
+              kind: "ephemeral",
+              emit: (event) => {
+                config.lines?.emitProgress(sessionId, [event]);
+                return dispatchChannelProgress(config.channelHost, log, {
+                  drive,
+                  event,
+                  record: drive.record,
+                  sessionId,
+                });
+              },
+            }
+          : undefined,
     });
+
+    const commitChannel = async (
+      channel: NonNullable<SessionRecord["channel"]>,
+      keep: (latest: SessionRecord) => boolean,
+    ) => {
+      drive.record = await casLease((latest) => {
+        if (!ownedBy(latest, fence)) throw lostLease();
+        const ts = now();
+        const leased = keep(latest);
+        const next: SessionRecord = {
+          ...latest,
+          channel,
+          leaseExpiresAt: leased ? ts + leaseMs : undefined,
+          ownerId: leased ? ownerId : undefined,
+          pendingLines: undrainedOf(latest.pendingLines),
+          updatedAt: ts,
+        };
+        return { kind: "write", record: next, result: next };
+      });
+      observeMailbox(drive.record);
+    };
 
     const commit = (entry: ActorSliceCommit): Promise<void> => {
       const { snapshot, sliceEnd } = entry;
@@ -508,8 +564,12 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       committing = committing.then(async () => {
         written = [];
         const previous = drive.record;
+        const facts = flushed.flatMap((item) => (item.progress ? [] : item.publication));
+        const activeChannelKey = activeChannelKeyOf(previous, drive.taken?.channelMeta?.channelKey);
+        const hasChannelWork = activeChannelKey !== undefined;
+        if (hasChannelWork) requireChannelHost(config.channelHost, sessionId);
         const baseLineSeq =
-          config.lines !== undefined && previous.nextLineSeq === undefined
+          (config.lines !== undefined || hasChannelWork) && previous.nextLineSeq === undefined
             ? await storedLineCount(config.storage, sessionId)
             : 0;
         const historyChunkIds = await saveHistoryChunks(
@@ -520,43 +580,56 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           written,
         );
         let stagedProgress: StagedLineProgress[] = [];
+        let channelItems: ChannelBatchItem[] = [];
+        let throughSeq = -1;
         drive.record = await casLease((latest) => {
           if (!ownedBy(latest, fence)) throw lostLease();
           const ts = now();
+          let nextLineSeq = latest.nextLineSeq;
+          let pendingLines = undrainedOf(latest.pendingLines);
+          stagedProgress = [];
+          channelItems = [];
+          if (config.lines !== undefined || nextLineSeq !== undefined || hasChannelWork) {
+            const first = nextLineSeq ?? baseLineSeq;
+            const at = new Date(ts).toISOString();
+            const staged: { readonly seq: number; readonly encoded: string }[] = [];
+            for (const item of flushed) {
+              if (item.progress) {
+                const after = first + staged.length;
+                stagedProgress.push({ after, events: [item.publication] });
+                if (hasChannelWork) {
+                  channelItems.push({
+                    event: item.publication,
+                    kind: "progress",
+                    nextLineSeq: after,
+                  });
+                }
+                continue;
+              }
+              for (const line of linesOf(item.publication, at)) {
+                const seq = first + staged.length;
+                if (hasChannelWork) channelItems.push({ kind: "line", line, seq });
+                staged.push({
+                  encoded: bytesToBase64(encodeLineBytes(line)),
+                  seq,
+                });
+              }
+            }
+            nextLineSeq = first + staged.length;
+            throughSeq = nextLineSeq - 1;
+            if (staged.length > 0) pendingLines = [...(pendingLines ?? []), ...staged];
+          }
           const checkpoint = projectActorCheckpoint(latest, {
             ...entry,
+            facts,
             hasControls: local.controls.length > 0,
             historyChunkIds,
+            holdLeaseForChannel: hasChannelWork && (channelItems.length > 0 || sliceEnd),
             leaseMs,
             now: ts,
             ownerId,
             taken: drive.taken,
           });
-          let nextLineSeq = latest.nextLineSeq;
-          let pendingLines = undrainedOf(latest.pendingLines);
-          stagedProgress = [];
-          if (config.lines !== undefined || nextLineSeq !== undefined) {
-            const first = nextLineSeq ?? baseLineSeq;
-            const at = new Date(ts).toISOString();
-            const staged: { readonly seq: number; readonly encoded: string }[] = [];
-            for (const entry of flushed) {
-              if (entry.progress) {
-                stagedProgress.push({
-                  after: first + staged.length,
-                  events: [entry.publication],
-                });
-                continue;
-              }
-              for (const line of linesOf(entry.publication, at)) {
-                staged.push({
-                  encoded: bytesToBase64(encodeLineBytes(line)),
-                  seq: first + staged.length,
-                });
-              }
-            }
-            nextLineSeq = first + staged.length;
-            if (staged.length > 0) pendingLines = [...(pendingLines ?? []), ...staged];
-          }
           const next: SessionRecord = {
             ...checkpoint,
             actorName: latest.actorName,
@@ -585,6 +658,31 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         await drain(true, stagedProgress.length > 0 ? stagedProgress : undefined).finally(
           () => deleting,
         );
+        if (
+          drive.record.channel !== undefined &&
+          drive.record.channel.retired !== true &&
+          (channelItems.length > 0 || sliceEnd)
+        ) {
+          const updatedChannel = await config.channelHost!.dispatchCommitted({
+            beforeView: storedProjection(previous.state).view,
+            binding: drive.record.channel,
+            drive,
+            ended: isSessionEnded(drive.record),
+            items: channelItems,
+            sessionId,
+            sliceEnd,
+            throughSeq,
+          });
+          await commitChannel(
+            updatedChannel,
+            (latest) =>
+              !sliceEnd ||
+              shouldRetainActorLease(latest, {
+                forceRelease: entry.forceRelease,
+                hasControls: local.controls.length > 0,
+              }),
+          );
+        }
         if (
           drive.record.ownerId === ownerId &&
           !isSessionLeaseActive(drive.record, now()) &&
@@ -629,6 +727,31 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
 
     try {
       await drain();
+      if (hasUndispatchedChannelLines(drive.record)) {
+        const ended = isSessionEnded(drive.record);
+        const updatedChannel = await requireChannelHost(config.channelHost, sessionId).recover({
+          drive,
+          nextLineSeq: drive.record.nextLineSeq ?? 0,
+          readLines: streamStoredLines(createActorLineStore(config.storage), sessionId, {
+            follow: false,
+            startIndex: 0,
+          }),
+          binding: drive.record.channel!,
+          ended,
+          sessionId,
+        });
+        await commitChannel(updatedChannel, (latest) =>
+          shouldRetainActorLease(latest, { hasControls: local.controls.length > 0 }),
+        );
+        if (drive.record.ownerId !== ownerId) {
+          await syncAlarm(drive.record);
+          return report(
+            drive.record,
+            false,
+            ended ? { exit: { kind: "ended", output: undefined } } : undefined,
+          );
+        }
+      }
       let session = await hydrateHarnessSession(config.storage, drive.record);
       assertContinuationDrivers(sessionId, session.state, config.continuations);
       let settledTurn: SettledTurn | undefined;
@@ -717,7 +840,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
 
     deliver: (sessionId, input, options) =>
       claimed(sessionId, async (local) => {
-        const { addressed, deliveryId } = addressDeliveryInput(input);
+        const { addressed, deliveryId } = addressDeliveryInput(input, options?.channelMeta);
         const { leave, outcome, waiter } = registerDeliveryWaiter(
           local,
           deliveryId,

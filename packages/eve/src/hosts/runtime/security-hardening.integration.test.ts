@@ -787,9 +787,10 @@ describe("embedded runtime security and correctness hardening", () => {
         model: createScriptedModel(["r0", "r1", "r2"]).model,
         modelContextWindowTokens: 128_000,
       }),
+      channels: { chat: makeChannel() },
       sessions: sqlite(dbPath),
     });
-    const ch1 = createChannelHandler(rt1, makeChannel());
+    const ch1 = createChannelHandler(rt1, "chat");
     const s0 = (await post(ch1, { action: "send", text: "m0", thread: "t1" })).sessionId!;
     await post(ch1, { action: "reset", thread: "t1" });
     const s1 = (await post(ch1, { action: "send", text: "m1", thread: "t1" })).sessionId!;
@@ -804,9 +805,10 @@ describe("embedded runtime security and correctness hardening", () => {
         model: createScriptedModel(["r3"]).model,
         modelContextWindowTokens: 128_000,
       }),
+      channels: { chat: makeChannel() },
       sessions: sqlite(dbPath),
     });
-    const ch2 = createChannelHandler(rt2, makeChannel());
+    const ch2 = createChannelHandler(rt2, "chat");
     const s3 = (await post(ch2, { action: "send", text: "m3", thread: "t1" })).sessionId!;
     expect([s0, s1, s2]).not.toContain(s3);
     expect(s3.endsWith("_3")).toBe(true);

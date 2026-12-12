@@ -202,3 +202,64 @@ function normalizePreflight(
 
   return { statusCode };
 }
+
+export function buildChannelCorsHeaders(
+  request: Request,
+  cors: NormalizedChannelCorsOptions,
+): Headers {
+  const headers = new Headers();
+  const origin = request.headers.get("origin");
+  if (cors.origin === undefined || cors.origin === "*") {
+    headers.set("access-control-allow-origin", "*");
+  } else {
+    headers.append("vary", "Origin");
+    const matched =
+      cors.origin === "null" ? origin === "null" : origin !== null && cors.origin.includes(origin);
+    if (matched && origin !== null) {
+      headers.set("access-control-allow-origin", origin);
+      if (cors.origin !== "null" && cors.credentials === true) {
+        headers.set("access-control-allow-credentials", "true");
+      }
+    }
+  }
+  if (cors.exposeHeaders !== undefined) {
+    headers.set(
+      "access-control-expose-headers",
+      cors.exposeHeaders === "*" ? "*" : cors.exposeHeaders.join(", "),
+    );
+  }
+  if (request.method.toUpperCase() === "OPTIONS") {
+    headers.set(
+      "access-control-allow-methods",
+      cors.methods === undefined || cors.methods === "*" ? "*" : cors.methods.join(", "),
+    );
+    const reqHeaders = request.headers.get("access-control-request-headers");
+    const allowHeaders =
+      cors.allowHeaders === undefined
+        ? reqHeaders
+        : cors.allowHeaders === "*"
+          ? (reqHeaders ?? "*")
+          : cors.allowHeaders.join(", ");
+    if (allowHeaders !== null) headers.set("access-control-allow-headers", allowHeaders);
+    if (typeof cors.maxAge === "string") headers.set("access-control-max-age", cors.maxAge);
+  }
+  return headers;
+}
+
+export function applyChannelCors(
+  request: Request,
+  response: Response,
+  cors: NormalizedChannelCorsOptions | undefined,
+): Response {
+  if (cors === undefined) return response;
+  const merged = new Headers(response.headers);
+  buildChannelCorsHeaders(request, cors).forEach((value, key) => {
+    if (key.toLowerCase() === "vary") merged.append(key, value);
+    else merged.set(key, value);
+  });
+  return new Response(response.body, {
+    headers: merged,
+    status: response.status,
+    statusText: response.statusText,
+  });
+}

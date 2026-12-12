@@ -3,6 +3,7 @@ import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { omitPromptCaching } from "#execution/model-port/prompt-cache.js";
 import type { HarnessSession } from "#harness/types.js";
 import { invocationOwnerKey } from "#execution/invocation/metadata.js";
+import type { ContextAccessor } from "#context/key.js";
 import { resolveConversationId } from "#context/conversation-identity.js";
 import { isObject } from "#shared/guards.js";
 import { mergeObjects } from "#shared/objects.js";
@@ -33,6 +34,7 @@ export function mergeProviderSafetyIdentifier(
 export function resolveCallProviderOptions(input: {
   readonly agentTag?: string;
   readonly auth: SessionAuthContext | null;
+  readonly ctx?: Pick<ContextAccessor, "get">;
   readonly overrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   readonly profile: ModelProfile;
   readonly promptCache?: "none";
@@ -46,7 +48,7 @@ export function resolveCallProviderOptions(input: {
   const withSession = profile.gateway
     ? mergeGatewaySessionId(
         providerOptions,
-        resolveConversationId(session.rootSessionId ?? session.sessionId),
+        resolveConversationId(session.rootSessionId ?? session.sessionId, input.ctx),
         noCache,
       )
     : !noCache && PROMPT_CACHE_KEY_PROVIDERS.has(profile.provider)

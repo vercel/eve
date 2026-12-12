@@ -1,6 +1,7 @@
 import type { ModelMessage, PrepareStepFunction, SystemModelMessage, ToolSet } from "ai";
 
 import type { SessionAuthContext } from "#shared/session-types.js";
+import type { ContextAccessor } from "#context/key.js";
 import type { HistoryState } from "#context/keys.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import {
@@ -27,6 +28,7 @@ export interface RequestMessages {
 export function prepareStepRequest(input: {
   readonly agentTag?: string;
   readonly auth?: SessionAuthContext | null;
+  readonly ctx?: Pick<ContextAccessor, "get">;
   readonly messages: readonly ModelMessage[];
   readonly profile: ModelProfile;
   readonly providerOptions?: Record<string, JsonObject>;
@@ -42,6 +44,7 @@ export function prepareStepRequest(input: {
   const providerOptions = resolveCallProviderOptions({
     agentTag: input.agentTag,
     auth: input.auth ?? null,
+    ctx: input.ctx,
     profile,
     providerOptions: input.providerOptions,
     session: input.session,

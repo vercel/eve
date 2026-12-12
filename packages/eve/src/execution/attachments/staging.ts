@@ -18,7 +18,7 @@ import { verifyMediaType } from "#shared/attachments/media-metadata.js";
 import { readMediaMetadata } from "#attachments/read-media-metadata.js";
 import {
   DEFAULT_UPLOAD_POLICY,
-  isMediaTypeAllowed,
+  uploadPolicyRejectionNote,
   type UploadPolicy,
 } from "#channel/upload-policy.js";
 import { createPublicDownloads, type PublicDownloads } from "#attachments/public-link.js";
@@ -104,36 +104,18 @@ async function createContentStager(
     return async (content) =>
       reconstitueFilePartUrls(content).map((part) => {
         if (part.type !== "file" || isSandboxRefUrl(part.data)) return part;
-        if (policy === "disabled") {
-          return attachmentNote(
-            part,
-            "was not accepted: file uploads are disabled on this channel.",
-          );
-        }
+        if (policy === "disabled") return uploadPolicyRejectionNote(part, policy)!;
         const data = readFileData(part.data);
-        if (policy !== undefined && data.kind === "bytes") {
-          const limit = maxBytesOf(policy);
-          if (data.bytes.byteLength > limit) {
-            return attachmentNote(
-              part,
-              `was not accepted: it is ${data.bytes.byteLength} bytes, over this channel's ${limit}-byte upload limit.`,
-            );
-          }
-          const mediaType = verifyMediaType(data.bytes, part.mediaType ?? DEFAULT_MEDIA_TYPE);
-          if (!isMediaTypeAllowed(mediaType, policy)) {
-            return attachmentNote(
-              part,
-              `was not accepted: this channel doesn't accept ${mediaType} files.`,
-            );
-          }
-        } else if (policy !== undefined && data.kind === "reference") {
+        if (policy !== undefined && (data.kind === "bytes" || data.kind === "reference")) {
           const declared = part.mediaType ?? DEFAULT_MEDIA_TYPE;
-          if (!isMediaTypeAllowed(declared, policy)) {
-            return attachmentNote(
-              part,
-              `was not accepted: this channel doesn't accept ${declared} files.`,
-            );
-          }
+          const bytes = data.kind === "bytes" ? data.bytes : undefined;
+          const rejected = uploadPolicyRejectionNote(
+            part,
+            policy,
+            bytes ? verifyMediaType(bytes, declared) : declared,
+            bytes?.byteLength,
+          );
+          if (rejected) return rejected;
         }
         return data.kind !== "reference"
           ? attachmentNote(part, "could not be stored: no sandbox is available.")
@@ -578,21 +560,8 @@ async function stageResolvedBytes(
     resolved.bytes,
     resolved.mediaType ?? part.mediaType ?? DEFAULT_MEDIA_TYPE,
   );
-  if (policy !== undefined) {
-    const limit = maxBytesOf(policy);
-    if (resolved.bytes.byteLength > limit) {
-      return attachmentNote(
-        part,
-        `was not accepted: it is ${resolved.bytes.byteLength} bytes, over this channel's ${limit}-byte upload limit.`,
-      );
-    }
-    if (!isMediaTypeAllowed(mediaType, policy)) {
-      return attachmentNote(
-        part,
-        `was not accepted: this channel doesn't accept ${mediaType} files.`,
-      );
-    }
-  }
+  const rejected = uploadPolicyRejectionNote(part, policy, mediaType, resolved.bytes.byteLength);
+  if (rejected) return rejected;
   const ref = await writeSandboxRef(
     resolved.bytes,
     mediaType,

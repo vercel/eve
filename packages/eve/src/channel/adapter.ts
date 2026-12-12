@@ -11,6 +11,7 @@ import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { DeliverPayload } from "#channel/types.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 import type { UploadPolicy } from "#channel/upload-policy.js";
+import { createBackgroundWork } from "#channel/background-work.js";
 import type {
   FetchFileContext,
   FetchFileResult,
@@ -185,4 +186,75 @@ function reachesPerson(event: SessionEvent | CommittedLine): boolean {
     event.data.kind === "text" &&
     contentPhase(event.data.phase) === "reply"
   );
+}
+
+export interface AdapterEventDispatchItem {
+  readonly event: SessionEvent;
+  readonly position: FactPosition;
+  readonly progress: boolean;
+  readonly view: SessionView;
+}
+
+export interface AdapterEventDispatcher {
+  deliver(items: readonly AdapterEventDispatchItem[]): Promise<void>;
+  settle(): Promise<boolean>;
+  close(): void;
+}
+
+export function createAdapterEventDispatcher(input: {
+  readonly adapter: ChannelAdapter;
+  readonly beforeEvent?: (event: SessionEvent) => Promise<boolean> | boolean;
+  readonly invoke: (
+    event: SessionEvent | CommittedLine,
+    meta: {
+      readonly position: FactPosition;
+      readonly scope: Scope | undefined;
+      readonly view: SessionView;
+      readonly waitUntil: (task: Promise<unknown>) => void;
+    },
+  ) => Promise<void>;
+  readonly onAfterDeliver?: () => void;
+}): AdapterEventDispatcher {
+  const bg = createBackgroundWork({ adapterKind: input.adapter.kind });
+  return {
+    async deliver(items) {
+      if (items.length === 0) return;
+      let line: { facts: SessionEvent[]; position: FactPosition; view: SessionView } | undefined;
+      const flushLine = async () => {
+        if (line === undefined) return;
+        const { facts, position, view } = line;
+        line = undefined;
+        await input.invoke(
+          { facts, position: position.line },
+          {
+            position: { index: 0, line: position.line },
+            scope: undefined,
+            view,
+            waitUntil: bg.waitUntilFor("committed"),
+          },
+        );
+      };
+      for (const { event, position, progress, view } of items) {
+        if (line !== undefined && line.position.line !== position.line) await flushLine();
+        if (input.beforeEvent !== undefined && (await input.beforeEvent(event))) continue;
+        if (!progress) {
+          if (line === undefined) line = { facts: [event], position, view };
+          else {
+            line.facts.push(event);
+            line.view = view;
+          }
+        }
+        await input.invoke(event, {
+          position,
+          scope: "scope" in event ? event.scope : undefined,
+          view,
+          waitUntil: bg.waitUntilFor(event.type),
+        });
+      }
+      await flushLine();
+      input.onAfterDeliver?.();
+    },
+    settle: () => bg.settle(),
+    close: bg.close,
+  };
 }
