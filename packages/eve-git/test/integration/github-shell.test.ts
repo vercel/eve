@@ -243,6 +243,17 @@ test("resolves one user grant for every repository through ctx.getToken and re-a
   assert.equal(requireAuthCalls[0]![0]!.principalType, "user");
   assert.equal(requireAuthCalls[0]![1], undefined);
 
+  check.mock.mockImplementationOnce(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new Error("response interrupted"));
+          },
+        }),
+        { status: 401 },
+      ),
+  );
   stderr = "GitHub ref lookup failed: 401";
   await assert.rejects(executeGitHubShell(READ, config, dependencies), /authorization required/u);
   assert.equal(requireAuthCalls.length, 2);
@@ -253,7 +264,7 @@ test("resolves one user grant for every repository through ctx.getToken and re-a
 test("returns a failed write without replay or sign-in when GitHub rejection is unconfirmed", async (t) => {
   const runs: Parameters<SandboxSession["run"]>[0][] = [];
   const config = { ...CONFIG, principalType: "user" as const };
-  let status = 200;
+  let status: number;
   const check = t.mock.method(globalThis, "fetch", async () => {
     if (status === 0) throw new Error("private transport error");
     return new Response("private response", { status });
@@ -274,22 +285,18 @@ test("returns a failed write without replay or sign-in when GitHub rejection is 
         }),
     });
 
-  const failed = await run();
-  assert.equal(failed.exitCode, 128);
-  assert.match(failed.stderr, /GitHub accepted/u);
-  assert.doesNotMatch(failed.stderr, /private response|user-token/u);
+  for (status of [200, 403, 503, 0]) {
+    const failed = await run();
+    assert.equal(failed.exitCode, 128);
+    assert.match(failed.stderr, status === 200 ? /GitHub accepted/u : /could not verify/u);
+    assert.doesNotMatch(failed.stderr, /private|user-token/u);
+  }
   const [url, init] = check.mock.calls[0]!.arguments;
   assert.equal(url, "https://api.github.com/user");
   assert.ok(init);
   assert.equal(new Headers(init.headers).get("authorization"), "Bearer user-token");
   assert.equal(init.redirect, "error");
   assert.ok(init.signal);
-  for (status of [403, 503, 0]) {
-    const unknown = await run();
-    assert.equal(unknown.exitCode, 128);
-    assert.match(unknown.stderr, /could not verify/u);
-    assert.doesNotMatch(unknown.stderr, /private|user-token/u);
-  }
   assert.equal(check.mock.callCount(), 4);
   assert.equal(runs.length, 4);
 });

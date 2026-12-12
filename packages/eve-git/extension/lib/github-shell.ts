@@ -400,7 +400,7 @@ async function checkGitHubUser(token: string, signal?: AbortSignal): Promise<num
       redirect: "error",
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     });
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => {});
     signal?.throwIfAborted();
     return response.status;
   } catch {
