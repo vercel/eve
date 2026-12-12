@@ -120,6 +120,7 @@ function makeConnection(
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 

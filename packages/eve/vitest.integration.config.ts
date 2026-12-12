@@ -1,4 +1,5 @@
 import { globSync, readFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { defineConfig } from "vitest/config";
@@ -54,10 +55,12 @@ const EXCLUDE = [
 ];
 
 const ISOLATED_SETUP_FILES = [
+  "./test/setup/stall-diagnostics.ts",
   "./src/testing/reset-test-realm.ts",
   "./test/setup/mock-ai-gateway.ts",
 ];
 const SHARED_SETUP_FILES = [
+  "./test/setup/stall-diagnostics.ts",
   "./src/testing/reset-test-realm.ts",
   "./test/setup/shared-state-guard.ts",
   "./test/setup/mock-ai-gateway.ts",
@@ -118,15 +121,20 @@ export default defineConfig({
     ],
   },
   test: {
-    env: { EVE_CHECK_SESSION_EVENTS: "1" },
+    env: {
+      EVE_CHECK_SESSION_EVENTS: "1",
+      RAYON_NUM_THREADS: process.env.RAYON_NUM_THREADS ?? "2",
+    },
     environment: "node",
     globalSetup: ["./test/setup/sandbox-image.ts"],
-    maxWorkers: 4,
+    hookTimeout: 60_000,
+    maxWorkers: Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2))),
     server: {
       deps: {
         inline: [/@beeper\/chat-adapter-matrix/u],
       },
     },
+    teardownTimeout: 30_000,
     testTimeout: 30_000,
     projects: PROJECT_SPECS.map(([name, include, isolated, useWorkflow]) => {
       const baseSetup = isolated ? ISOLATED_SETUP_FILES : SHARED_SETUP_FILES;
