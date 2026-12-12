@@ -6,17 +6,6 @@ function isCancellation(error: unknown, signal: AbortSignal | undefined): boolea
   return error instanceof WizardCancelledError || signal?.aborted === true;
 }
 
-export class RetryableSetupError extends Error {
-  constructor(message: string, options?: { cause?: unknown }) {
-    super(message, options);
-    this.name = "RetryableSetupError";
-  }
-}
-
-function isRetryable(error: unknown): boolean {
-  return error instanceof RetryableSetupError;
-}
-
 export type AnySetupBox<State> = SetupBox<State, unknown, unknown>;
 
 export interface RunnerOptions<State> {
@@ -32,37 +21,26 @@ export async function runInteractive<State>(
 ): Promise<RunResult<State>> {
   let state = initialState;
   const view = (): State => (options?.snapshot ? options.snapshot(state) : state);
-  const priorInput: Record<string, unknown> = {};
 
   try {
     for (const box of boxes) {
       options?.signal?.throwIfAborted();
       if (box.shouldRun?.(view()) === false) continue;
 
-      for (;;) {
-        const input = await box.gather({
-          state: view(),
-          initial: priorInput[box.id],
-          signal: options?.signal,
-        });
-        options?.signal?.throwIfAborted();
-        priorInput[box.id] = input;
+      const input = await box.gather({
+        state: view(),
+        signal: options?.signal,
+      });
+      options?.signal?.throwIfAborted();
 
-        try {
-          const payload = await box.perform({
-            state: view(),
-            input,
-            sink,
-            signal: options?.signal,
-          });
-          options?.signal?.throwIfAborted();
-          state = box.apply(state, payload);
-          break;
-        } catch (error) {
-          if (!isRetryable(error)) throw error;
-          sink.write(error instanceof Error ? error.message : String(error));
-        }
-      }
+      const payload = await box.perform({
+        state: view(),
+        input,
+        sink,
+        signal: options?.signal,
+      });
+      options?.signal?.throwIfAborted();
+      state = box.apply(state, payload);
     }
   } catch (error) {
     if (isCancellation(error, options?.signal)) return { kind: "cancelled" };

@@ -30,6 +30,7 @@ export type CheckpointPlacement = "top" | "bottom";
 export interface CompactionBudget {
   readonly estimate: (messages: readonly ModelMessage[]) => number;
   readonly lastStage?: CompactionStage;
+  readonly nextStepRoom?: "optional" | "required";
   readonly placement?: CheckpointPlacement;
   readonly recentWindowSize: number;
   readonly target: number;
@@ -41,6 +42,17 @@ export type CompactionSummarizer = (prompt: {
   readonly system: string;
 }) => Promise<string>;
 
+function latestToolStepTokens(
+  messages: readonly ModelMessage[],
+  estimate: CompactionBudget["estimate"],
+): number {
+  let start = messages.length;
+  while (messages[start - 1]?.role === "tool") start -= 1;
+  if (start === messages.length) return 0;
+  if (messages[start - 1]?.role === "assistant") start -= 1;
+  return estimate(messages.slice(start));
+}
+
 export async function compactMessages(
   messages: ModelMessage[],
   config: CompactionBudget,
@@ -50,10 +62,12 @@ export async function compactMessages(
   transcriptBudgetTokens?: number,
 ): Promise<{ readonly messages: ModelMessage[]; readonly stage: CompactionStage }> {
   const { conversation, previousCheckpoint } = extractPreviousCheckpoint(messages);
-  const fits = (candidate: readonly ModelMessage[]) =>
-    config.estimate(candidate) <= config.threshold;
-  const reachesTarget = (candidate: readonly ModelMessage[]) =>
-    config.estimate(candidate) <= config.target;
+  const roomForNextStep = config.nextStepRoom !== undefined && !forceSummary;
+  const progressLimit =
+    roomForNextStep && previousCheckpoint !== undefined
+      ? config.estimate(messages) - 1
+      : Number.POSITIVE_INFINITY;
+  const stepTokens = roomForNextStep ? latestToolStepTokens(conversation, config.estimate) : 0;
   const withResumptionGuard = (
     kept: ModelMessage[],
     replay: ModelMessage | undefined,
@@ -97,11 +111,18 @@ export async function compactMessages(
       ? floorCut
       : noFiles;
   const floor = withResumptionGuard(withCheckpoint("", []), floorRequest, Number.POSITIVE_INFINITY);
-  if (!fits(floor)) {
+  const floorTokens = config.estimate(floor);
+  const shrinks = floorTokens <= progressLimit;
+  if (floorTokens > config.threshold || (!shrinks && config.nextStepRoom === "required")) {
     throw new CompactionOverLimitError(
       `The agent's system prompt, tools and memory leave only ~${config.threshold} tokens for the conversation, too few to compact it. Shorten the instructions, remove tools or trim memory, or raise \`compaction.threshold\`.`,
     );
   }
+  const headroom =
+    floorTokens + stepTokens <= config.threshold
+      ? Math.min(stepTokens, Math.max(0, config.threshold - config.target))
+      : 0;
+  const limit = shrinks ? Math.min(config.threshold - headroom, progressLimit) : config.threshold;
 
   const summarizeMessages = async (messages: readonly ModelMessage[]) => {
     const summaryPrompt = createCompactionPrompt({
@@ -149,9 +170,13 @@ export async function compactMessages(
     return await (whole ??= summarizeMessages(everything));
   };
 
+  const fits = (candidate: readonly ModelMessage[]) => config.estimate(candidate) <= limit;
+  const reachesTarget = (candidate: readonly ModelMessage[]) =>
+    config.estimate(candidate) <= Math.min(config.target, limit);
+
   if (start === "tail") {
     const summary = await stageSummary("tail");
-    const verbatim = withResumptionGuard(withCheckpoint(summary, recent), replay, config.threshold);
+    const verbatim = withResumptionGuard(withCheckpoint(summary, recent), replay, limit);
     if (reachesTarget(verbatim)) return { messages: verbatim, stage: "tail" };
   }
 
@@ -160,13 +185,13 @@ export async function compactMessages(
     const stripped = withResumptionGuard(
       withCheckpoint(summary, keepNonToolResultMessages(recent)),
       replay,
-      config.threshold,
+      limit,
     );
     if (reachesTarget(stripped)) return { messages: stripped, stage: "text-tail" };
   }
 
   const summary = await stageSummary("summary-only");
-  const noTail = withResumptionGuard(withCheckpoint(summary, []), replay, config.threshold);
+  const noTail = withResumptionGuard(withCheckpoint(summary, []), replay, limit);
   if (fits(noTail)) return { messages: noTail, stage: "summary-only" };
 
   const withClippedSummary = (request: ModelMessage | undefined): ModelMessage[] | undefined => {
@@ -179,7 +204,7 @@ export async function compactMessages(
           [],
         ),
         request,
-        config.threshold,
+        limit,
       );
     if (!fits(build(0))) return undefined;
     let low = 0;
@@ -196,8 +221,7 @@ export async function compactMessages(
   if (clipped !== undefined) return { messages: clipped, stage: "summary-only" };
 
   const requestBudget =
-    config.threshold -
-    config.estimate(withResumptionGuard(withCheckpoint("", []), undefined, config.threshold));
+    limit - config.estimate(withResumptionGuard(withCheckpoint("", []), undefined, limit));
   const request =
     noFiles === undefined
       ? undefined

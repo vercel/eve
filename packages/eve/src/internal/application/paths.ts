@@ -1,10 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { workflowEntryReference } from "#hosts/workflow/references.js";
 import {
-  resolveInstalledPackageInfo,
   resolvePackageRoot,
   resolvePackageSourceDirectoryPath,
 } from "#internal/application/package.js";
@@ -36,34 +34,7 @@ function isVercelBuildEnvironment(): boolean {
 
 export function resolveWorkflowBuildDirectory(appRoot: string): string {
   const workflowCacheRoot = join(resolvePackageRoot(), ".eve", "workflow-cache");
-  pruneStaleWorkflowCacheSiblings(workflowCacheRoot);
   return join(workflowCacheRoot, getWorkflowBuildCacheKey(appRoot));
-}
-
-function pruneStaleWorkflowCacheSiblings(workflowCacheRoot: string): void {
-  if (!existsSync(workflowCacheRoot)) {
-    return;
-  }
-  const currentVersion = resolveInstalledPackageInfo().version;
-  let entries: string[];
-  try {
-    entries = readdirSync(workflowCacheRoot);
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    const entryPath = join(workflowCacheRoot, entry);
-    const metadataPath = join(entryPath, "eve-cache.json");
-    if (!existsSync(metadataPath)) {
-      continue;
-    }
-    try {
-      const parsed = JSON.parse(readFileSync(metadataPath, "utf8")) as { eveVersion?: unknown };
-      if (typeof parsed.eveVersion === "string" && parsed.eveVersion !== currentVersion) {
-        rmSync(entryPath, { force: true, recursive: true });
-      }
-    } catch {}
-  }
 }
 
 export function resolveSandboxCacheDirectory(appRoot: string): string {

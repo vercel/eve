@@ -45,11 +45,248 @@ import { ArchiveRejectedError, extractTrialArchive } from "./trial-archive.mjs";
 
 export { commentMarkdown, diagnosticEntries, EVE_FAMILY, HARNESSES, trialName };
 
+/**
+ * @typedef {import("../src/core/harness.ts").ReasoningLevel} ReasoningLevel
+ * @typedef {import("../src/core/harness-names.ts").HarnessName} HarnessName
+ * @typedef {import("../src/core/model-version.ts").ModelVersion} ModelVersion
+ * @typedef {import("../src/core/result.ts").JobResult} JobResult
+ * @typedef {import("../src/core/result.ts").TrialResult} TrialResult
+ * @typedef {import("../src/core/result-store.ts").ResultStore} ResultStore
+ * @typedef {import("../src/core/result-store.ts").StoredEntry} StoredResultEntry
+ * @typedef {import("../src/execution/backend.ts").JobBackend} JobBackend
+ * @typedef {import("../src/execution/backend.ts").StartJobRequest} StartJobRequest
+ * @typedef {import("../src/jobs-registry.ts").ActiveTrialStatus} ActiveTrialStatus
+ * @typedef {import("../src/jobs-registry.ts").FinishedTrialStatus} FinishedTrialStatus
+ * @typedef {import("../src/jobs-registry.ts").JobState} JobState
+ * @typedef {import("../src/jobs-registry.ts").JobStatus} JobStatus
+ * @typedef {import("../src/options.ts").TaskSelection} TaskSelection
+ * @typedef {import("./comment.mjs").BenchmarkReport} BenchmarkReport
+ * @typedef {import("./comment.mjs").DiagnosticEntry} DiagnosticEntry
+ * @typedef {import("./comment.mjs").StoreReferenceStatus} StoreReferenceStatus
+ *
+ * @typedef {{
+ *   readonly harness?: string;
+ *   readonly eve?: string;
+ *   readonly agentRepository?: string;
+ *   readonly agentRef?: string;
+ *   readonly agentPaths?: string | readonly string[];
+ *   readonly model?: string;
+ *   readonly dataset?: string;
+ *   readonly cohort?: string;
+ *   readonly task?: string;
+ *   readonly attempts?: number | string;
+ *   readonly concurrency?: number | string;
+ *   readonly vcpus?: number | string;
+ *   readonly nativeBuild?: boolean | string;
+ *   readonly reasoning?: string;
+ *   readonly execution?: string;
+ *   readonly executionId?: string;
+ *   readonly prepare?: string;
+ *   readonly publish?: string;
+ *   readonly template?: string;
+ *   readonly keepTemplate?: boolean | string;
+ *   readonly contenders?: string;
+ *   readonly output?: string;
+ *   readonly runnerRevision?: string;
+ *   readonly [key: string]: unknown;
+ * }} RawActionConfig
+ *
+ * @typedef {{
+ *   readonly harness: string;
+ *   readonly harnesses: HarnessName[];
+ *   readonly eve: string;
+ *   readonly agentRepository?: string;
+ *   readonly agentRef?: string;
+ *   readonly agentPaths: string[];
+ *   readonly agentPath: string | undefined;
+ *   readonly model: string;
+ *   readonly dataset?: string;
+ *   readonly cohort?: string;
+ *   readonly task?: string;
+ *   readonly attempts: number;
+ *   readonly concurrency: number;
+ *   readonly vcpus: number;
+ *   readonly nativeBuild: boolean;
+ *   readonly reasoning: ReasoningLevel;
+ *   readonly execution: "local" | "vercel-sandbox";
+ *   readonly executionId: string | undefined;
+ *   readonly prepare?: string;
+ *   readonly publish: "auto" | "true" | "false";
+ *   readonly template: string | undefined;
+ *   readonly keepTemplate: boolean;
+ *   readonly contenders: string[];
+ *   readonly output: string;
+ *   readonly runnerRevision: string;
+ * }} ActionConfig
+ *
+ * @typedef {{
+ *   status: string;
+ *   baselines: Record<string, StoredResultEntry | null | undefined>;
+ *   baselinePools: Record<string, StoredResultEntry[]>;
+ *   references: StoredResultEntry[];
+ *   issues: string[];
+ *   published: Record<string, { readonly pathname: string; readonly publishedAt: string }>;
+ * }} StoreState
+ *
+ * @typedef {{
+ *   readonly task: string;
+ *   readonly base: number | null;
+ *   readonly candidate: number | null;
+ *   readonly delta: number | null;
+ * }} TaskDelta
+ *
+ * @typedef {{
+ *   readonly compatible: boolean;
+ *   readonly issues: string[];
+ * }} CompatibilityCheck
+ *
+ * @typedef {{
+ *   readonly harness: string;
+ *   readonly result: JobResult;
+ *   readonly baseline: JobResult | null;
+ *   readonly deltas: readonly TaskDelta[] | null;
+ *   readonly compatibility: CompatibilityCheck | null;
+ *   readonly status: "incomplete" | "incompatible" | "comparable" | "measured";
+ *   readonly issues: string[];
+ * }} HarnessAssessment
+ *
+ * @typedef {{
+ *   readonly harness: string;
+ *   readonly entry: StoredResultEntry;
+ *   readonly result: string;
+ * }} ManifestStoreRef
+ *
+ * @typedef {{
+ *   readonly schemaVersion: string;
+ *   readonly mode: string;
+ *   readonly harnesses: readonly string[];
+ *   readonly results: Record<string, string>;
+ *   readonly references?: readonly ManifestStoreRef[];
+ *   readonly executionTopology: string;
+ *   readonly runnerRevision: string;
+ *   readonly source: { readonly repository: string; readonly revision: string; readonly path: string } | null;
+ *   readonly dataset: JobResult["dataset"] | null;
+ *   readonly task: string | null;
+ *   readonly cohort: string | null;
+ *   readonly attempts: number;
+ *   readonly concurrency: number;
+ *   readonly vcpus?: number;
+ *   readonly nativeBuild: boolean;
+ *   readonly model: string;
+ *   readonly modelVersion: ModelVersion | null;
+ *   readonly contenders: readonly string[];
+ *   readonly template: { readonly snapshotId: string; readonly reused: boolean; readonly kept?: boolean; readonly sandbox?: string } | null;
+ *   readonly baselines: Record<string, ManifestStoreRef>;
+ *   readonly store: { readonly status: string; readonly issues: readonly string[] };
+ *   readonly tasks?: readonly string[];
+ * }} RunManifest
+ *
+ * @typedef {{
+ *   readonly references: readonly StoreReferenceStatus[];
+ *   readonly comparison: {
+ *     readonly compatible: boolean;
+ *     readonly complete?: boolean;
+ *     readonly results: readonly JobResult[];
+ *     readonly issues: readonly string[];
+ *   } | null;
+ *   readonly compatible: boolean;
+ *   readonly issues: readonly string[];
+ *   readonly notes: readonly string[];
+ * }} ComparisonOutcome
+ *
+ * @typedef {{
+ *   schemaVersion: string;
+ *   mode: string;
+ *   status: string;
+ *   manifest: RunManifest;
+ *   harnesses: string[];
+ *   results: Record<string, JobResult>;
+ *   assessments: Record<string, {
+ *     readonly status: string;
+ *     readonly baseline: JobResult | null;
+ *     readonly deltas: readonly TaskDelta[] | null;
+ *     readonly compatibility: CompatibilityCheck | null;
+ *   }>;
+ *   overhead: Record<string, ReturnType<typeof summarizeOverhead>>;
+ *   compaction: Record<string, ReturnType<typeof summarizeCompaction>>;
+ *   issues: string[];
+ *   store: StoreState;
+ *   comparison?: ComparisonOutcome;
+ *   diagnostics?: DiagnosticEntry[];
+ *   investigate?: { readonly command: string; readonly url?: string | null };
+ * }} ActionReport
+ *
+ * @typedef {{
+ *   readonly bold: (text: string) => string;
+ *   readonly dim: (text: string) => string;
+ *   readonly green: (text: string) => string;
+ *   readonly red: (text: string) => string;
+ *   readonly blue: (text: string) => string;
+ *   readonly yellow: (text: string) => string;
+ * }} TextStyle
+ *
+ * @typedef {{
+ *   job: string;
+ *   state: JobState;
+ *   done: number;
+ *   total: number;
+ *   failed: number;
+ *   running: string[];
+ *   trials: ActiveTrialStatus[];
+ *   finished: FinishedTrialStatus[];
+ *   harnesses?: readonly string[];
+ *   multiHarness?: boolean;
+ *   template?: { readonly snapshotId: string; readonly reused: boolean };
+ *   phase?: string;
+ *   phaseStartedAt?: string;
+ * }} ProgressStatus
+ *
+ * @typedef {{
+ *   readonly harnesses?: readonly string[];
+ *   readonly attempts: number;
+ *   readonly concurrency: number;
+ *   readonly vcpus?: number;
+ *   readonly execution?: string;
+ *   readonly model: string;
+ *   readonly dataset?: string;
+ *   readonly cohort?: string;
+ *   readonly task?: string;
+ *   readonly agentRef?: string;
+ *   readonly job: string;
+ *   readonly team?: string;
+ *   readonly baselines?: readonly string[];
+ *   readonly references?: readonly string[];
+ * }} HeaderConfig
+ *
+ * @typedef {{
+ *   readonly write?: (text: string) => void;
+ *   readonly stream?: NodeJS.WriteStream;
+ *   readonly tty?: boolean;
+ *   readonly now?: () => number;
+ *   readonly heartbeatMs?: number;
+ *   readonly frameMs?: number;
+ *   readonly config?: HeaderConfig;
+ * }} ProgressRendererOptions
+ *
+ * @typedef {{
+ *   readonly env?: NodeJS.ProcessEnv;
+ *   readonly actionRoot?: string;
+ *   readonly workspace?: string;
+ *   readonly store?: ResultStore;
+ *   readonly backend?: JobBackend;
+ *   readonly modelVersion?: (model: string) => Promise<ModelVersion>;
+ *   readonly progress?: ProgressRendererOptions;
+ *   readonly pollMs?: number;
+ * }} RunOptions
+ */
+
 const DEFAULT_SANDBOX_VCPUS = 4;
 const execFileAsync = promisify(execFile);
 const moduleRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+/** @param {unknown} value */
 const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
 // Every name a trial, result, or contender can carry: base harnesses and `<harness>.cpuprof`.
+/** @type {ReadonlySet<string>} */
 const harnesses = new Set(HARNESSES);
 /** Harnesses that run an agent checkout; the others are self-contained CLIs and need no agent source. */
 const publishModes = new Set(["auto", "true", "false"]);
@@ -80,22 +317,32 @@ export const KNOWN_INPUTS = new Set([
   "runnerRevision",
 ]);
 
+/**
+ * @param {RawActionConfig} input
+ * @returns {ActionConfig}
+ */
 export function validateConfig(input) {
   for (const key of Object.keys(input))
     if (!KNOWN_INPUTS.has(key))
       throw new Error(
         `unknown option --${key.replaceAll(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`)}`,
       );
-  const required = ["harness", "model", "output", "runnerRevision"];
+  const required = /** @type {const} */ (["harness", "model", "output", "runnerRevision"]);
   for (const key of required)
     if (typeof input[key] !== "string" || input[key].length === 0)
       throw new Error(`${key} is required`);
+  const harness = /** @type {string} */ (input.harness);
+  const model = /** @type {string} */ (input.model);
+  const output = /** @type {string} */ (input.output);
+  const runnerRevision = /** @type {string} */ (input.runnerRevision);
   if (!input.dataset && !input.cohort) throw new Error("dataset or cohort is required");
-  const harnessList = parseHarnesses(input.harness);
+  const harnessList = parseHarnesses(harness);
   const needsAgent = usesAgentSource(harnessList);
-  const execution = input.execution ?? "vercel-sandbox";
-  if (!["local", "vercel-sandbox"].includes(execution))
+  const executionRaw = input.execution ?? "vercel-sandbox";
+  if (executionRaw !== "local" && executionRaw !== "vercel-sandbox")
     throw new Error("execution must be local or vercel-sandbox");
+  /** @type {"local" | "vercel-sandbox"} */
+  const execution = executionRaw;
   if (input.prepare && execution !== "local") throw new Error("prepare requires local execution");
   // Local execution runs one docker job through jobs.start; bin/run.mjs repeats this check with the same message.
   if (execution === "local" && harnessList.length > 1)
@@ -116,7 +363,7 @@ export function validateConfig(input) {
     typeof input.agentRepository === "string" && input.agentRepository.length > 0;
   const hasRef = typeof input.agentRef === "string" && input.agentRef.length > 0;
   if (needsAgent) {
-    for (const key of ["agentRef", "agentRepository"])
+    for (const key of /** @type {const} */ (["agentRef", "agentRepository"]))
       if (typeof input[key] !== "string" || input[key].length === 0)
         throw new Error(
           `${key} is required for ${harnessList.filter((name) => EVE_FAMILY.has(name)).join(", ")}`,
@@ -130,13 +377,13 @@ export function validateConfig(input) {
     if (hasRepository !== hasRef)
       throw new Error("agent-repository and agent-ref must be provided together");
   }
-  if (hasRepository && !/^[\w.-]+\/[\w.-]+$/u.test(input.agentRepository))
+  if (hasRepository && !/^[\w.-]+\/[\w.-]+$/u.test(/** @type {string} */ (input.agentRepository)))
     throw new Error("agent-repository must be owner/repository");
-  if (hasRef && !/^[0-9a-f]{40}$/u.test(input.agentRef))
+  if (hasRef && !/^[0-9a-f]{40}$/u.test(/** @type {string} */ (input.agentRef)))
     throw new Error("agent-ref must be an immutable 40-character commit SHA");
-  if (!/^[0-9a-f]{40}$/u.test(input.runnerRevision))
+  if (!/^[0-9a-f]{40}$/u.test(runnerRevision))
     throw new Error("runner-revision must be an immutable 40-character commit SHA");
-  if (isAbsolute(input.output) || input.output.split(/[\\/]/u).includes(".."))
+  if (isAbsolute(output) || output.split(/[\\/]/u).includes(".."))
     throw new Error("output must be a relative path within the caller workspace");
   const attempts = Number(input.attempts ?? 1);
   if (!Number.isInteger(attempts) || attempts < 1 || attempts > 10)
@@ -150,12 +397,16 @@ export function validateConfig(input) {
   const nativeBuild = input.nativeBuild === true || input.nativeBuild === "true";
   if (![true, false, "true", "false", undefined].includes(input.nativeBuild))
     throw new Error("native-build must be true or false");
-  const reasoning = input.reasoning || "high";
-  if (!REASONING_LEVELS.includes(reasoning))
+  const reasoningRaw = input.reasoning || "high";
+  /** @type {readonly string[]} */
+  const reasoningLevels = REASONING_LEVELS;
+  if (!reasoningLevels.includes(reasoningRaw))
     throw new Error(`reasoning must be one of ${REASONING_LEVELS.join(", ")}`);
-  const publish =
+  const reasoning = /** @type {ReasoningLevel} */ (reasoningRaw);
+  const publishRaw =
     input.publish === undefined || input.publish === "" ? "auto" : String(input.publish);
-  if (!publishModes.has(publish)) throw new Error("publish must be auto, true, or false");
+  if (!publishModes.has(publishRaw)) throw new Error("publish must be auto, true, or false");
+  const publish = /** @type {"auto" | "true" | "false"} */ (publishRaw);
   const executionId = input.executionId || undefined;
   if (executionId !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u.test(executionId))
     throw new Error("execution-id must use 1-64 letters, digits, dots, underscores, or hyphens");
@@ -172,9 +423,15 @@ export function validateConfig(input) {
       "template can only be reused for a single harness: snapshots are keyed by harness",
     );
   const contenders = parseContenders(input.contenders ?? "");
-  const { agentRef, agentRepository, ...rest } = input;
   return {
-    ...rest,
+    harness,
+    model,
+    output,
+    runnerRevision,
+    ...(input.dataset ? { dataset: input.dataset } : {}),
+    ...(input.cohort ? { cohort: input.cohort } : {}),
+    ...(input.task ? { task: input.task } : {}),
+    ...(input.prepare ? { prepare: input.prepare } : {}),
     harnesses: harnessList,
     agentPaths,
     agentPath: agentPaths[0],
@@ -190,7 +447,12 @@ export function validateConfig(input) {
     keepTemplate,
     contenders,
     eve: input.eve || "installed",
-    ...(hasRepository ? { agentRef, agentRepository } : {}),
+    ...(hasRepository
+      ? {
+          agentRef: /** @type {string} */ (input.agentRef),
+          agentRepository: /** @type {string} */ (input.agentRepository),
+        }
+      : {}),
   };
 }
 
@@ -198,6 +460,8 @@ export function validateConfig(input) {
  * Contenders named by the caller for the comment's ranking tables: `<harness>@head` (the live run
  * at agent-ref), `<harness>@baseline` (its stored baseline), `<harness>@store` (a store reference),
  * or a bare `<harness>` (its live run). Distinct, order preserved; empty means every column.
+ * @param {unknown} value
+ * @returns {string[]}
  */
 export function parseContenders(value) {
   if (typeof value !== "string" || value.length > 400)
@@ -211,6 +475,7 @@ export function parseContenders(value) {
     const [harness, suffix, ...extra] = token.split("@");
     if (
       extra.length ||
+      !harness ||
       !harnesses.has(harness) ||
       (suffix !== undefined && !Object.hasOwn(CONTENDER_ROLES, suffix))
     ) {
@@ -222,7 +487,12 @@ export function parseContenders(value) {
   return [...new Set(tokens)];
 }
 
+/**
+ * @param {unknown} pathsValue
+ * @returns {string[]}
+ */
 function parseAgentPaths(pathsValue) {
+  /** @type {unknown} */
   let paths;
   if (pathsValue === undefined || pathsValue === "") return [];
   if (typeof pathsValue === "string") {
@@ -241,6 +511,8 @@ function parseAgentPaths(pathsValue) {
   }
   if (!Array.isArray(paths) || paths.length > 1)
     throw new Error("agent-paths must contain a single agent directory");
+  /** @type {string[]} */
+  const validated = [];
   for (const [index, path] of paths.entries()) {
     if (
       typeof path !== "string" ||
@@ -250,11 +522,16 @@ function parseAgentPaths(pathsValue) {
     ) {
       throw new Error(`agent-paths[${index}] must be a path within the source repository`);
     }
+    validated.push(path);
   }
-  return paths;
+  return validated;
 }
 
-/** Harness list from a comma-separated string: known names, distinct, order preserved. */
+/**
+ * Harness list from a comma-separated string: known names, distinct, order preserved.
+ * @param {unknown} value
+ * @returns {HarnessName[]}
+ */
 export function parseHarnesses(value) {
   if (typeof value !== "string" || value.length > 200)
     throw new Error("harness must be a comma-separated list of harness names");
@@ -268,9 +545,10 @@ export function parseHarnesses(value) {
       throw new Error(`unknown harness: ${name} (expected one of ${HARNESSES.join(", ")})`);
   }
   if (new Set(names).size !== names.length) throw new Error("harness names must be distinct");
-  return names;
+  return /** @type {HarnessName[]} */ (names);
 }
 
+/** @param {readonly string[]} harnessList */
 export function usesAgentSource(harnessList) {
   return harnessList.some((name) => EVE_FAMILY.has(name));
 }
@@ -282,9 +560,17 @@ const FAILED_STATES = ["failed", "cancelled", "timed_out", "incomplete"];
  * harness. Each job that ended without completing is listed in `failures`, naming its harness;
  * the other jobs keep running. `settled` is true once every job is terminal. The merged state is
  * `completed` only when every job completed, and `failed` when every job is terminal but some failed.
+ * @param {readonly { readonly harness: string; readonly job: string }[]} jobs
+ * @param {readonly (Partial<JobStatus> | undefined)[]} statuses
  */
 export function mergeStatuses(jobs, statuses) {
+  /**
+   * @template {{ readonly harness?: string }} T
+   * @param {readonly T[] | undefined} list
+   * @param {string} harness
+   */
   const tagged = (list, harness) => (list ?? []).map((trial) => ({ ...trial, harness }));
+  /** @type {ProgressStatus} */
   const merged = {
     job: jobs[0]?.job ?? "",
     state: "running",
@@ -296,7 +582,9 @@ export function mergeStatuses(jobs, statuses) {
     finished: [],
     harnesses: jobs.map((entry) => entry.harness),
   };
+  /** @type {{ harness: string; message: string }[]} */
   const failures = [];
+  /** @type {Partial<JobStatus> | null} */
   let provisioning = null;
   for (const [index, entry] of jobs.entries()) {
     const status = statuses[index];
@@ -307,8 +595,8 @@ export function mergeStatuses(jobs, statuses) {
       });
       continue;
     }
-    merged.done += status.done;
-    merged.total += status.total;
+    merged.done += status.done ?? 0;
+    merged.total += status.total ?? 0;
     merged.failed += status.failed ?? 0;
     merged.running.push(
       ...(status.running ?? []).map((name) =>
@@ -318,8 +606,9 @@ export function mergeStatuses(jobs, statuses) {
     merged.trials.push(...tagged(status.trials, entry.harness));
     merged.finished.push(...tagged(status.finished, entry.harness));
     if (index === 0 && status.template) merged.template = status.template;
-    if (["queued", "provisioning"].includes(status.state) && !provisioning) provisioning = status;
-    if (FAILED_STATES.includes(status.state)) {
+    if (status.state && ["queued", "provisioning"].includes(status.state) && !provisioning)
+      provisioning = status;
+    if (status.state && FAILED_STATES.includes(status.state)) {
       failures.push({
         harness: entry.harness,
         message: `${entry.harness}: ${status.error ?? `Benchmark job ${status.state}`}`,
@@ -340,14 +629,26 @@ export function mergeStatuses(jobs, statuses) {
   return { ...merged, multiHarness: jobs.length > 1, settled, failures };
 }
 
-/** Whether this run publishes its results: explicit `true`/`false`, or `auto` for trusted events only. */
+/**
+ * Whether this run publishes its results: explicit `true`/`false`, or `auto` for trusted events only.
+ * @param {string} publish
+ * @param {string | undefined} eventName
+ */
 export function shouldPublish(publish, eventName) {
   if (publish === "true") return true;
   if (publish === "false") return false;
   return ELIGIBLE_PUBLISH_EVENTS.has(eventName ?? "");
 }
 
-/** Start request for one harness. Only eve-family harnesses read the agent checkout; the rest ignore it. */
+/**
+ * Start request for one harness. Only eve-family harnesses read the agent checkout; the rest ignore it.
+ * @param {ActionConfig} config
+ * @param {string} harness
+ * @param {TaskSelection} selection
+ * @param {string} job
+ * @param {string} [workspace]
+ * @returns {StartJobRequest}
+ */
 export function harnessRequest(config, harness, selection, job, workspace = process.cwd()) {
   const agent =
     config.agentPath && config.execution === "local"
@@ -359,7 +660,11 @@ export function harnessRequest(config, harness, selection, job, workspace = proc
     model: config.model,
     eve: config.eve,
     ...(agent ? { agent } : {}),
-    ...(config.cohort ? { cohort: config.cohort } : { dataset: config.dataset }),
+    ...(config.cohort
+      ? { cohort: config.cohort }
+      : config.dataset
+        ? { dataset: config.dataset }
+        : {}),
     ...(config.task ? { tasks: [config.task] } : {}),
     attempts: config.attempts,
     concurrency: config.concurrency,
@@ -369,14 +674,17 @@ export function harnessRequest(config, harness, selection, job, workspace = proc
   };
 }
 
+/** @param {string} harness */
 export function resultPath(harness) {
   return `jobs/${harness}/result.json`;
 }
 
+/** @param {string} harness */
 export function referencePath(harness) {
   return `jobs/references/${harness}/result.json`;
 }
 
+/** @param {string} harness */
 export function baselinePath(harness) {
   return `jobs/baselines/${harness}/result.json`;
 }
@@ -385,9 +693,10 @@ export function baselinePath(harness) {
  * Manifest for a run of one or more harnesses. `results` lists every live harness; store
  * baselines and references are recorded per harness. `harness` names the first harness for
  * consumers that expect one identity.
+ * @param {Pick<ActionConfig, "agentRepository" | "agentRef" | "agentPath">} config
  */
 function sourceMetadata(config) {
-  if (!config.agentRepository) return null;
+  if (!config.agentRepository || !config.agentRef) return null;
   return {
     repository: config.agentRepository,
     revision: config.agentRef,
@@ -395,15 +704,26 @@ function sourceMetadata(config) {
   };
 }
 
+/**
+ * @param {ActionConfig} config
+ * @param {readonly JobResult[]} results
+ * @param {StoreState} [store]
+ * @returns {RunManifest}
+ */
 export function buildManifest(config, results, store = emptyStore()) {
-  const harnessList = config.harnesses ?? [results[0]?.harness].filter(Boolean);
+  /** @type {readonly string[]} */
+  const harnessList = config.harnesses ?? (results[0]?.harness ? [results[0].harness] : []);
   const first = results.find((result) => result?.harness === harnessList[0]) ?? results[0];
   const references = store.references
     .filter((entry) => !harnessList.includes(entry.harness))
     .map((entry) => ({ harness: entry.harness, entry, result: referencePath(entry.harness) }));
+  /** @type {Record<string, ManifestStoreRef>} */
   const baselines = Object.fromEntries(
     Object.entries(store.baselines ?? {})
-      .filter(([, entry]) => entry)
+      .filter(
+        /** @returns {pair is [string, StoredResultEntry]} */
+        (pair) => Boolean(pair[1]),
+      )
       .map(([harness, entry]) => [harness, { harness, entry, result: baselinePath(harness) }]),
   );
   const compared = harnessList.length > 1 || references.length > 0;
@@ -442,16 +762,27 @@ export function buildManifest(config, results, store = emptyStore()) {
 
 class PublishError extends Error {}
 
+/**
+ * @param {string} [status]
+ * @param {string[]} [issues]
+ * @returns {StoreState}
+ */
 function emptyStore(status = "unavailable", issues = []) {
   return { status, baselines: {}, baselinePools: {}, references: [], issues, published: {} };
 }
 
+/**
+ * @param {JobResult | null | undefined} baseline
+ * @param {JobResult} candidate
+ * @returns {CompatibilityCheck}
+ */
 export function checkCompatibility(baseline, candidate) {
   if (!baseline || typeof baseline !== "object" || !Array.isArray(baseline.trials)) {
     return { compatible: false, issues: ["baseline is not a valid JobResult"] };
   }
+  /** @type {string[]} */
   const issues = [];
-  for (const key of ["name", "version", "commit"])
+  for (const key of /** @type {const} */ (["name", "version", "commit"]))
     if (baseline.dataset?.[key] !== candidate.dataset?.[key]) issues.push(`dataset ${key} differs`);
   if (baseline.harness !== candidate.harness) issues.push("harness differs");
   if (baseline.model !== candidate.model) issues.push("model/settings differ");
@@ -473,12 +804,12 @@ export function checkCompatibility(baseline, candidate) {
   if (bp && cp) {
     if (pooledBaseline) {
       const candidateAttempts = cp.execution?.attempts;
-      if (!bp.pooledRuns.every((run) => run.attempts === candidateAttempts))
+      if (!bp.pooledRuns?.every((run) => run.attempts === candidateAttempts))
         issues.push("execution attempts differs");
     } else if (bp.execution?.attempts !== cp.execution?.attempts) {
       issues.push("execution attempts differs");
     }
-    for (const key of ["nativeBuild", "topology", "snapshot", "vcpus"])
+    for (const key of /** @type {const} */ (["nativeBuild", "topology", "snapshot", "vcpus"]))
       if (bp.execution?.[key] !== cp.execution?.[key]) issues.push(`execution ${key} differs`);
     // Only declared settings gate a baseline; build keys, source hashes, runner revision, and timings
     // in provenance.harness are recorded for tracing and must not invalidate older results.
@@ -500,14 +831,16 @@ export function checkCompatibility(baseline, candidate) {
       issues.push("agent source path differs");
     if (!cp.source?.revision) issues.push("candidate source revision is missing");
   }
-  const candidateExpected = cp?.execution?.attempts ?? candidate.summary?.attempts;
+  const candidateExpected = cp?.execution?.attempts ?? candidate.summary?.attempts ?? 0;
   const baselineExpected = pooledBaseline
-    ? (bp?.execution?.attempts ?? baseline.summary?.attempts)
+    ? (bp?.execution?.attempts ?? baseline.summary?.attempts ?? 0)
     : candidateExpected;
-  for (const [label, result, expectedAttempts] of [
+  /** @type {readonly [string, JobResult, number][]} */
+  const sides = [
     ["baseline", baseline, baselineExpected],
     ["candidate", candidate, candidateExpected],
-  ]) {
+  ];
+  for (const [label, result, expectedAttempts] of sides) {
     const seen = new Set();
     for (const trial of result.trials ?? []) {
       const key = `${trial.task}\0${trial.attempt}`;
@@ -532,8 +865,10 @@ export function checkCompatibility(baseline, candidate) {
   return { compatible: issues.length === 0, issues: [...new Set(issues)] };
 }
 
-/** Incomplete measurements or agent/verifier execution errors, independent of score. */
-/** Trials that are not measurements (see isMeasured); a timeout or zero score is still measured. */
+/**
+ * Trials that are not measurements (see isMeasured); a timeout or zero score is still measured.
+ * @param {JobResult} result
+ */
 export function incompleteTrials(result) {
   return (result.trials ?? []).filter((trial) => !isMeasured(trial));
 }
@@ -542,6 +877,12 @@ export function incompleteTrials(result) {
  * One harness assessed against its stored baseline (when any): status, deltas, and issues.
  * `measured` means a complete, valid measurement without a comparable baseline. A stored
  * baseline that does not match (or cannot be read) is a note: it never changes the live verdict.
+ * @param {RunManifest} manifest
+ * @param {JobResult} result
+ * @param {JobResult | null} [baseline]
+ * @param {readonly TaskDelta[] | null} [deltas]
+ * @param {CompatibilityCheck | null} [compatibility]
+ * @returns {HarnessAssessment}
  */
 export function assessHarness(
   manifest,
@@ -585,7 +926,12 @@ export function assessHarness(
   };
 }
 
-/** Combined report over every live harness, keyed by harness name in the given order. */
+/**
+ * Combined report over every live harness, keyed by harness name in the given order.
+ * @param {RunManifest} manifest
+ * @param {HarnessAssessment | readonly HarnessAssessment[]} assessments
+ * @returns {ActionReport}
+ */
 export function buildReport(manifest, assessments) {
   const list = Array.isArray(assessments) ? assessments : [assessments];
   const statuses = list.map((assessment) => assessment.status);
@@ -628,7 +974,7 @@ export function buildReport(manifest, assessments) {
       ]),
     ),
     issues: list.flatMap((assessment) => assessment.issues),
-    store: emptyStore(manifest.store?.status ?? "unavailable", manifest.store?.issues ?? []),
+    store: emptyStore(manifest.store?.status ?? "unavailable", [...(manifest.store?.issues ?? [])]),
   };
 }
 
@@ -636,13 +982,30 @@ export function buildReport(manifest, assessments) {
  * Compares the live results through jobs.compare, then adds each stored reference that matches
  * their controls. Only live-vs-live incompatibility makes the comparison incompatible; a stored
  * reference that cannot be read or does not match is dropped with a note naming why.
+ * @param {RunManifest} manifest
+ * @param {readonly JobResult[]} results
+ * @param {string} output
+ * @param {typeof defaultApp} capabilities
+ * @returns {Promise<ComparisonOutcome>}
  */
 async function compareResults(manifest, results, output, capabilities) {
+  /** @param {readonly JobResult[]} jobs */
   const compare = async (jobs) =>
-    JSON.parse(await capabilities.jobs.compare({ jobs, format: "json" }));
-  const outcomes = new Map(),
-    loaded = [],
-    notes = [];
+    /** @type {NonNullable<ComparisonOutcome["comparison"]>} */ (
+      JSON.parse(await capabilities.jobs.compare({ jobs: [...jobs], format: "json" }))
+    );
+  /** @type {Map<ManifestStoreRef, StoreReferenceStatus>} */
+  const outcomes = new Map();
+  /** @type {{ reference: ManifestStoreRef; saved: JobResult }[]} */
+  const loaded = [];
+  /** @type {string[]} */
+  const notes = [];
+  /**
+   * @param {ManifestStoreRef} reference
+   * @param {string} status
+   * @param {string} reason
+   * @param {string} [job]
+   */
   const drop = (reference, status, reason, job) => {
     outcomes.set(reference, { ...reference, status, reason, ...(job ? { job } : {}) });
     notes.push(`Reference ${reference.harness} not compared: ${reason}`);
@@ -660,6 +1023,7 @@ async function compareResults(manifest, results, output, capabilities) {
   }
   const live = results.length > 1 ? await compare(results) : null;
   const liveIssues = live?.issues ?? [];
+  /** @type {{ reference: ManifestStoreRef; saved: JobResult }[]} */
   let kept = [];
   if (live && !live.compatible) {
     for (const { reference, saved } of loaded)
@@ -680,7 +1044,7 @@ async function compareResults(manifest, results, output, capabilities) {
   let comparison = kept.length
     ? await compare([...results, ...kept.map(({ saved }) => saved)])
     : live;
-  if (kept.length && !comparison.compatible) {
+  if (kept.length && comparison && !comparison.compatible) {
     // Each reference matched the live controls alone; together they conflict, so none is compared.
     for (const { reference, saved } of kept)
       drop(reference, "incompatible", "it conflicts with another stored reference.", saved.job);
@@ -689,7 +1053,10 @@ async function compareResults(manifest, results, output, capabilities) {
   }
   for (const { reference, saved } of kept)
     outcomes.set(reference, { ...reference, status: "loaded", job: saved.job });
-  const references = (manifest.references ?? []).map((reference) => outcomes.get(reference));
+  const references = (manifest.references ?? []).flatMap((reference) => {
+    const outcome = outcomes.get(reference);
+    return outcome ? [outcome] : [];
+  });
   return {
     references,
     comparison,
@@ -699,13 +1066,22 @@ async function compareResults(manifest, results, output, capabilities) {
   };
 }
 
-/** Same-harness baselines for every live harness plus store references for harnesses not run live. */
+/**
+ * Same-harness baselines for every live harness plus store references for harnesses not run live.
+ * @param {ActionConfig} config
+ * @param {{ readonly name: string; readonly version: string }} dataset
+ * @param {typeof defaultApp} capabilities
+ * @param {NodeJS.ProcessEnv} env
+ * @param {ModelVersion | undefined} modelVersion
+ * @returns {Promise<StoreState>}
+ */
 async function resolveStore(config, dataset, capabilities, env, modelVersion) {
   if (!resultStoreToken(env)) return emptyStore("unavailable", [STORE_UNAVAILABLE_ISSUE]);
   if (!config.agentRepository)
     return emptyStore("unavailable", [
       "The result store is keyed by repository; runs without agent-repository and agent-ref are not compared with stored results.",
     ]);
+  /** @type {StoreState} */
   const store = {
     status: "resolved",
     baselines: {},
@@ -714,6 +1090,7 @@ async function resolveStore(config, dataset, capabilities, env, modelVersion) {
     issues: [],
     published: {},
   };
+  /** @type {Map<string, StoredResultEntry>} */
   const seen = new Map();
   try {
     for (const harness of config.harnesses) {
@@ -722,15 +1099,16 @@ async function resolveStore(config, dataset, capabilities, env, modelVersion) {
         dataset: { name: dataset.name, version: dataset.version },
         model: config.model,
         harness,
-        candidateRevision: config.agentRef,
+        candidateRevision: config.agentRef ?? "",
         ...(modelVersion ? { modelVersion } : {}),
       });
       store.baselines[harness] = resolution.baseline;
-      store.baselinePools[harness] =
-        resolution.baselinePool ?? (resolution.baseline ? [resolution.baseline] : []);
+      store.baselinePools[harness] = [
+        ...(resolution.baselinePool ?? (resolution.baseline ? [resolution.baseline] : [])),
+      ];
       store.issues.push(...resolution.issues.filter((issue) => !store.issues.includes(issue)));
       for (const entry of resolution.references) {
-        if (config.harnesses.includes(entry.harness)) continue;
+        if (config.harnesses.includes(/** @type {HarnessName} */ (entry.harness))) continue;
         const known = seen.get(entry.harness);
         if (!known || Date.parse(entry.publishedAt) > Date.parse(known.publishedAt))
           seen.set(entry.harness, entry);
@@ -745,7 +1123,10 @@ async function resolveStore(config, dataset, capabilities, env, modelVersion) {
   }
 }
 
-/** Which stored agents this run will be compared with; empty when the store is unavailable. */
+/**
+ * Which stored agents this run will be compared with; empty when the store is unavailable.
+ * @param {StoreState} store
+ */
 function headerAgents(store) {
   return {
     baselines: Object.entries(store.baselines)
@@ -755,17 +1136,24 @@ function headerAgents(store) {
   };
 }
 
+/** @param {{ readonly reused?: boolean; readonly kept?: boolean }} template */
 export function templateDisposition(template) {
   return template.reused ? "reused" : template.kept ? "created, kept" : "created, deleted";
 }
 
+/**
+ * @param {string} label
+ * @param {StoredResultEntry} entry
+ */
 function storeEntryLine(label, entry) {
   return `- ${label}: ${escape(entry.source.revision)} (${link("run", entry.run.url)}), published ${escape(entry.publishedAt)}`;
 }
 
+/** @param {ActionReport} report */
 export async function reportMarkdown(report) {
   const harnessList = report.harnesses;
-  const first = report.results[harnessList[0]];
+  const firstHarness = harnessList[0];
+  const first = firstHarness ? report.results[firstHarness] : undefined;
   const dataset = first?.dataset;
   const lines = [
     "# eve benchmark",
@@ -793,7 +1181,7 @@ export async function reportMarkdown(report) {
               "",
             ]
           : []),
-        ...(eve !== undefined
+        ...(eve !== undefined && result
           ? [
               `Installed eve${harnessList.length > 1 ? ` (${escape(harness)})` : ""}: ${escape(describeEve(result))}`,
               "",
@@ -815,14 +1203,20 @@ export async function reportMarkdown(report) {
   const source = report.manifest.source;
   if (source)
     lines.push(
-      `Source: ${escape(source.revision)} (${link("run", first?.provenance?.run?.url)})`,
+      `Source: ${escape(source.revision)} (${link("run", first?.provenance?.run?.url ?? "")})`,
       "",
     );
   const failure = failureSection(report);
   if (failure) return `${[...lines, ...failure, ""].join("\n")}\n`;
   for (const harness of harnessList) {
-    const assessment = report.assessments?.[harness] ?? { status: report.status };
+    const assessment = report.assessments?.[harness] ?? {
+      status: report.status,
+      baseline: null,
+      deltas: null,
+      compatibility: null,
+    };
     const result = report.results[harness];
+    if (!result) continue;
     // Each harness's own run stays one click away; the dimension sections below carry the verdict.
     lines.push(
       `<details><summary><b>${escape(harness)}</b> · ${escape(assessment.status)}</summary>`,
@@ -830,7 +1224,7 @@ export async function reportMarkdown(report) {
     );
     if (assessment.baseline) {
       lines.push(
-        `Baseline: ${escape(assessment.baseline.provenance?.source?.revision ?? "unknown")} (${link("baseline run", assessment.baseline.provenance?.run?.url)})${assessment.compatibility?.compatible ? "" : ", not compared: its controls differ"}`,
+        `Baseline: ${escape(assessment.baseline.provenance?.source?.revision ?? "unknown")} (${link("baseline run", assessment.baseline.provenance?.run?.url ?? "")})${assessment.compatibility?.compatible ? "" : ", not compared: its controls differ"}`,
         "",
       );
     }
@@ -845,8 +1239,12 @@ export async function reportMarkdown(report) {
       "",
     );
   }
-  const results = harnessList.map((harness) => report.results?.[harness] ?? first).filter(Boolean);
-  lines.push(renderPerformanceDetails(results.length > 1 ? results : results[0]));
+  const results = harnessList.flatMap((harness) => {
+    const result = report.results?.[harness] ?? first;
+    return result ? [result] : [];
+  });
+  const performanceInput = results.length > 1 ? results : results[0];
+  if (performanceInput) lines.push(renderPerformanceDetails(performanceInput));
   const feedback = results.flatMap((result) =>
     result.trials
       .filter((trial) => trial.feedback)
@@ -927,7 +1325,10 @@ const DIAGNOSTIC_FILES = [
   "verifier.log",
 ];
 
-/** Trials worth investigating: incomplete, zero reward, or a failed agent. */
+/**
+ * Trials worth investigating: incomplete, zero reward, or a failed agent.
+ * @param {JobResult} result
+ */
 export function investigableTrials(result) {
   return (result.trials ?? []).filter(
     (trial) =>
@@ -935,7 +1336,14 @@ export function investigableTrials(result) {
   );
 }
 
+/**
+ * @param {Pick<ActionConfig, "execution">} config
+ * @param {readonly JobResult[]} results
+ * @param {string} output
+ * @returns {Promise<DiagnosticEntry[]>}
+ */
 export async function collectDiagnostics(config, results, output) {
+  /** @type {DiagnosticEntry[]} */
   const entries = [];
   for (const result of results)
     for (const trial of investigableTrials(result)) {
@@ -945,6 +1353,7 @@ export async function collectDiagnostics(config, results, output) {
         config.execution === "local"
           ? `jobs/${harness}/${trial.task}/${trial.attempt}`
           : `trials/${harness}/${trial.task}/${trial.attempt}`;
+      /** @type {string[]} */
       const files = [];
       for (const file of DIAGNOSTIC_FILES) {
         try {
@@ -969,15 +1378,19 @@ export async function collectDiagnostics(config, results, output) {
   return entries;
 }
 
-/** Each failed trial's full reason and the command that pulls its logs, for append-only output. */
+/**
+ * Each failed trial's full reason and the command that pulls its logs, for append-only output.
+ * @param {BenchmarkReport} report
+ */
 export function failureDigest(report) {
+  /** @type {string[]} */
   const lines = [];
   for (const entry of report.diagnostics ?? []) {
     lines.push(
       `✗ ${entry.harness}/${entry.task}#${entry.attempt} (${entry.status})${entry.error ? `: ${entry.error}` : ""}`,
     );
     if (entry.note) lines.push(`    ${entry.note}`);
-    if (report.investigate)
+    if (report.investigate?.command)
       lines.push(
         `    ${report.investigate.command} --harness ${entry.harness} --task ${entry.task}`,
       );
@@ -985,16 +1398,22 @@ export function failureDigest(report) {
   return lines;
 }
 
-/** Why a finished run exits non-zero, so a red CI step always names its cause. */
+/**
+ * Why a finished run exits non-zero, so a red CI step always names its cause.
+ * @param {BenchmarkReport} report
+ */
 export function exitReason(report) {
-  if (!["incompatible", "incomplete"].includes(report.status)) return null;
+  if (!report.status || !["incompatible", "incomplete"].includes(report.status)) return null;
   return [
     `eve-bench: exiting 1 because the run is ${report.status}`,
     ...(report.issues ?? []).map((issue) => `  - ${issue}`),
   ].join("\n");
 }
 
-/** How to pull this run's artifact locally; only meaningful inside GitHub Actions. */
+/**
+ * How to pull this run's artifact locally; only meaningful inside GitHub Actions.
+ * @param {NodeJS.ProcessEnv} env
+ */
 export function investigateHint(env) {
   const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: id } = env;
   if (
@@ -1009,6 +1428,7 @@ export function investigateHint(env) {
   return { url, command: `eve-bench trials logs ${url}` };
 }
 
+/** @param {TrialResult} trial */
 function trialStatusLabel(trial) {
   if (!Number.isFinite(trial.reward)) return "incomplete";
   if (trial.agent?.status === "failed") return "agent failed";
@@ -1019,8 +1439,13 @@ function trialStatusLabel(trial) {
  * Extracts each sandbox trial archive under `<root>/<harness>/<task>/<attempt>` in-process with
  * bounded expansion and strict member checks. Returns the diagnostics outcome for the trial:
  * rejections are recorded on the measurement, never thrown at the run.
+ * @param {string} root
  */
 export function trialArchiveSink(root) {
+  /**
+   * @param {{ readonly harness: string; readonly task: string; readonly attempt: number }} trial
+   * @param {Uint8Array} archive
+   */
   return async (trial, archive) => {
     if (
       !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(trial.task) ||
@@ -1048,6 +1473,10 @@ export function trialArchiveSink(root) {
 /** Output older than this is called out: a sandbox that is neither logging nor changing phase looks stalled. */
 const QUIET_AFTER_MS = 2 * 60 * 1000;
 
+/**
+ * @param {string} since
+ * @param {number} now
+ */
 export function formatAge(since, now) {
   const seconds = Math.max(0, Math.round((now - Date.parse(since)) / 1000));
   return seconds < 60
@@ -1055,6 +1484,7 @@ export function formatAge(since, now) {
     : `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, "0")}s`;
 }
 
+/** @type {TextStyle} */
 const plain = {
   bold: (t) => t,
   dim: (t) => t,
@@ -1063,6 +1493,7 @@ const plain = {
   blue: (t) => t,
   yellow: (t) => t,
 };
+/** @type {TextStyle} */
 const ansi = {
   bold: (t) => `\u001b[1m${t}\u001b[22m`,
   dim: (t) => `\u001b[2m${t}\u001b[22m`,
@@ -1074,6 +1505,7 @@ const ansi = {
 // Redraws run every 16 ms; the spinner advances by wall clock so it does not blur.
 const SPINNER_FRAME_MS = 128;
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/** @param {number | undefined} n */
 const tokens = (n) =>
   n === undefined
     ? "—"
@@ -1083,7 +1515,12 @@ const tokens = (n) =>
         ? `${Math.round(n / 1000)}K`
         : String(n);
 
-/** Header printed once when the job starts: run, agents under comparison, dataset, trials, runtime. */
+/**
+ * Header printed once when the job starts: run, agents under comparison, dataset, trials, runtime.
+ * @param {Pick<ProgressStatus, "total" | "template">} status
+ * @param {HeaderConfig} config
+ * @param {TextStyle} [style]
+ */
 export function renderHeader(status, config, style = plain) {
   const harnessList = config.harnesses ?? [];
   const tasks = status.total / config.attempts / Math.max(1, harnessList.length);
@@ -1092,6 +1529,7 @@ export function renderHeader(status, config, style = plain) {
       ? `${harness}@${config.agentRef.slice(0, 7)}`
       : harness,
   );
+  /** @type {string[]} */
   const stored = [];
   for (const harness of config.baselines ?? []) stored.push(`${harness}@baseline (store)`);
   for (const reference of config.references ?? [])
@@ -1121,6 +1559,10 @@ export function renderHeader(status, config, style = plain) {
   ].join("\n");
 }
 
+/**
+ * @param {Pick<ProgressStatus, "state" | "failed">} status
+ * @param {TextStyle} [style]
+ */
 export function summarize(status, style = plain) {
   const state =
     status.state === "completed"
@@ -1133,12 +1575,13 @@ export function summarize(status, style = plain) {
 }
 
 /**
- * One row per trial. Finished rows keep their result; active rows show phase, age, and only
- * the last output line. Template provisioning shows as a single phase line.
- */
-/**
  * One result line: mark, name, outcome, tokens, duration, and the error. The live frame shortens
  * the error to keep its rows on screen; append-only logs keep all of it, since it is the only cause shown.
+ * @param {FinishedTrialStatus} trial
+ * @param {string} name
+ * @param {number} now
+ * @param {TextStyle} style
+ * @param {number} [maxError]
  */
 function finishedRow(trial, name, now, style, maxError = 80) {
   const ok = trial.reward !== null && trial.agentStatus !== "failed";
@@ -1159,12 +1602,29 @@ function finishedRow(trial, name, now, style, maxError = 80) {
   return `${mark} ${ok ? style.green(name) : style.red(name)}  ${outcome}${usage}  ${style.dim(`in ${formatAge(new Date(now - trial.durationMs).toISOString(), now)}`)}${note}`;
 }
 
-export function renderProgress(status, now = Date.now(), style = plain, tick = 0, pool) {
+/**
+ * One row per trial. Finished rows keep their result; active rows show phase, age, and only
+ * the last output line. Template provisioning shows as a single phase line.
+ * @param {Pick<ProgressStatus, "state" | "total" | "phase" | "phaseStartedAt" | "multiHarness"> & { readonly finished?: readonly FinishedTrialStatus[]; readonly trials?: readonly ActiveTrialStatus[] }} status
+ * @param {number} [now]
+ * @param {TextStyle} [style]
+ * @param {number} [tick]
+ * @param {number} [pool]
+ * @returns {string[]}
+ */
+export function renderProgress(
+  status,
+  now = Date.now(),
+  style = plain,
+  tick = 0,
+  pool = undefined,
+) {
+  /** @type {string[]} */
   const lines = [];
   if (status.state === "provisioning" || status.state === "queued") {
     const age = status.phaseStartedAt ? ` ${style.dim(formatAge(status.phaseStartedAt, now))}` : "";
     lines.push(
-      `${style.blue(SPINNER[tick % SPINNER.length])} template ${status.phase ?? status.state}${age}`,
+      `${style.blue(SPINNER[tick % SPINNER.length] ?? "⠋")} template ${status.phase ?? status.state}${age}`,
     );
   }
   const finished = status.finished ?? [];
@@ -1173,6 +1633,7 @@ export function renderProgress(status, now = Date.now(), style = plain, tick = 0
     0,
     ...[...finished, ...active].map((trial) => trialName(trial, status.multiHarness).length),
   );
+  /** @param {import("./comment.mjs").TrialIdentity} trial */
   const name = (trial) => trialName(trial, status.multiHarness).padEnd(width);
   if (finished.length)
     lines.push("", `completed ${style.bold(`${finished.length}/${status.total}`)}:`);
@@ -1187,7 +1648,7 @@ export function renderProgress(status, now = Date.now(), style = plain, tick = 0
         ? `  ${style.yellow(`⚠ no output for ${formatAge(since, now)}`)}`
         : "";
     lines.push(
-      `${style.blue(SPINNER[tick % SPINNER.length])} ${name(trial)}  ${trial.phase} ${age}${quiet}`,
+      `${style.blue(SPINNER[tick % SPINNER.length] ?? "⠋")} ${name(trial)}  ${trial.phase} ${age}${quiet}`,
     );
     if (trial.line) lines.push(`  ${style.dim(trial.line)}`);
   }
@@ -1198,6 +1659,8 @@ export function renderProgress(status, now = Date.now(), style = plain, tick = 0
  * log-update clips a frame to the terminal height before wrapping it to the width, so one
  * wrapped line pushes the top of the frame off screen where it can no longer be erased.
  * Cut every line to the width instead; ANSI escapes take no columns and are kept.
+ * @param {string} line
+ * @param {number | undefined} columns
  */
 export function truncateToWidth(line, columns) {
   if (!columns || columns < 2) return line;
@@ -1214,7 +1677,9 @@ export function truncateToWidth(line, columns) {
       index += escape[0].length;
       continue;
     }
-    const char = String.fromCodePoint(line.codePointAt(index));
+    const codePoint = line.codePointAt(index);
+    if (codePoint === undefined) break;
+    const char = String.fromCodePoint(codePoint);
     if (width === limit) {
       cut = true;
       break;
@@ -1233,10 +1698,16 @@ export function truncateToWidth(line, columns) {
  * log-update can only erase lines still on screen, so a frame taller than the terminal is
  * appended instead of redrawn. Shed detail in order: older completed rows, then command
  * lines under running rows, then running rows themselves.
+ * @param {readonly string[]} lines
+ * @param {number | undefined} rows
  */
 export function fitToRows(lines, rows) {
   const limit = Math.max(4, (rows ?? Infinity) - 1);
-  if (lines.length <= limit) return lines;
+  if (lines.length <= limit) return [...lines];
+  /**
+   * @param {string} line
+   * @param {string} prefix
+   */
   const startsWith = (line, prefix) =>
     // oxlint-disable-next-line no-control-regex
     line.replaceAll(/\u001b\[[0-9;?]*[A-Za-z]/gu, "").startsWith(prefix);
@@ -1250,13 +1721,14 @@ export function fitToRows(lines, rows) {
     completedAt === -1 ? [] : lines.slice(completedAt, runningAt === -1 ? lines.length : runningAt);
   let running = runningAt === -1 ? [] : lines.slice(runningAt);
   const over = () => head.length + completed.length + running.length - limit;
+  /** @param {number} floor */
   const trimCompleted = (floor) => {
     if (over() <= 0 || completed.length <= 2) return;
     const rows = completed.slice(1).filter((line) => line !== "");
     const keep = Math.max(floor, rows.length - over() - 1);
     if (keep >= rows.length) return;
     completed = [
-      completed[0],
+      completed[0] ?? "",
       `  … ${rows.length - keep} earlier completed hidden`,
       ...rows.slice(rows.length - keep),
       "",
@@ -1276,21 +1748,31 @@ export function fitToRows(lines, rows) {
  * Non-TTY output (CI logs, pipes, files) is append-only: redrawing a frame there reprints
  * every row on every change. After the header, each line is one event: a phase change, a
  * result, a stall warning, or a status heartbeat every `heartbeatMs`.
+ * @param {ProgressRendererOptions} [options]
  */
 export function createLogRenderer(options = {}) {
-  const write = options.write ?? ((text) => (options.stream ?? process.stderr).write(text));
+  const write =
+    options.write ??
+    ((/** @type {string} */ text) => (options.stream ?? process.stderr).write(text));
   const clock = () => options.now?.() ?? Date.now();
   const heartbeatMs = options.heartbeatMs ?? 60_000;
   const startedAt = clock();
-  const phases = new Map(),
-    stalled = new Map(),
-    reported = new Set();
-  let header = false,
-    templatePhase = null,
-    lastHeartbeat = startedAt,
-    finalState = null;
+  /** @type {Map<string, string>} */
+  const phases = new Map();
+  /** @type {Map<string, string>} */
+  const stalled = new Map();
+  /** @type {Set<string>} */
+  const reported = new Set();
+  let header = false;
+  /** @type {string | null} */
+  let templatePhase = null;
+  let lastHeartbeat = startedAt;
+  /** @type {JobState | null} */
+  let finalState = null;
+  /** @param {import("./comment.mjs").TrialIdentity} trial */
   const key = (trial) => `${trial.harness ?? ""}/${trial.task}#${trial.attempt}`;
   return {
+    /** @param {ProgressStatus} status */
     update(status) {
       const now = clock();
       const settled = status.template || !["queued", "provisioning"].includes(status.state);
@@ -1336,6 +1818,10 @@ export function createLogRenderer(options = {}) {
   };
 }
 
+/**
+ * @param {ProgressStatus} status
+ * @param {number} elapsedMs
+ */
 function statusLine(status, elapsedMs) {
   const running = status.trials?.length ?? 0;
   const parts = [`${status.done}/${status.total} done`, `${running} running`];
@@ -1346,17 +1832,21 @@ function statusLine(status, elapsedMs) {
 /**
  * TTY: header once, then one live frame (status line plus rows) owned by log-update, which
  * handles wrapped lines and terminal width. Anything else gets the append-only log renderer.
+ * @param {ProgressRendererOptions} [options]
  */
 export function createProgressRenderer(options = {}) {
   const stream = options.stream ?? process.stderr;
   const tty = options.tty ?? Boolean(stream.isTTY);
   if (!tty) return createLogRenderer({ ...options, stream });
-  const write = options.write ?? ((text) => stream.write(text));
+  const write = options.write ?? ((/** @type {string} */ text) => stream.write(text));
   const style = ansi;
   const frame = createLogUpdate(stream, { showCursor: true });
-  let header = false,
-    latest = null,
-    timer = null;
+  let header = false;
+  /** @type {ProgressStatus | null} */
+  let latest = null;
+  /** @type {ReturnType<typeof setInterval> | null} */
+  let timer = null;
+  /** @param {ProgressStatus} status */
   const draw = (status) => {
     // Print the header once the template is known so the runtime line is complete;
     // until then the frame alone shows the provisioning phase.
@@ -1383,6 +1873,7 @@ export function createProgressRenderer(options = {}) {
     );
   };
   return {
+    /** @param {ProgressStatus} status */
     update(status) {
       latest = status;
       draw(status);
@@ -1402,35 +1893,53 @@ export function createProgressRenderer(options = {}) {
   };
 }
 
+/**
+ * @param {readonly string[]} argv
+ * @returns {Record<string, string>}
+ */
 export function parseArgs(argv) {
+  /** @type {Record<string, string>} */
   const input = {};
   for (let index = 0; index < argv.length; index += 2) {
     const flag = argv[index],
       value = argv[index + 1];
     if (!flag?.startsWith("--") || value === undefined)
       throw new Error(`invalid argument: ${flag ?? ""}`);
-    input[flag.slice(2).replaceAll(/-([a-z])/gu, (_, letter) => letter.toUpperCase())] = value;
+    input[
+      flag
+        .slice(2)
+        .replaceAll(/-([a-z])/gu, (_, /** @type {string} */ letter) => letter.toUpperCase())
+    ] = value;
   }
   return input;
 }
 
+/**
+ * @param {ActionConfig} config
+ * @param {string} actionRoot
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {import("../src/execution/vercel-sandbox.ts").VercelSandboxBackendOptions}
+ */
 export function sandboxBackendOptions(config, actionRoot, env = process.env) {
+  const runProvenance = githubRunProvenance(env);
   return {
     sourceUrl: "https://github.com/vercel/eve.git",
     sourceRevision: config.runnerRevision,
     runnerArchive: { checkout: actionRoot, requireHead: true },
-    ...(config.agentRepository && config.agentPath
+    ...(config.agentRepository && config.agentPath && config.agentRef
       ? {
           agentSource: {
             repository: config.agentRepository,
             url: `https://github.com/${config.agentRepository}.git`,
             revision: config.agentRef,
             path: config.agentPath,
-            token: env.EVE_BENCH_CALLER_SOURCE_TOKEN,
+            ...(env.EVE_BENCH_CALLER_SOURCE_TOKEN
+              ? { token: env.EVE_BENCH_CALLER_SOURCE_TOKEN }
+              : {}),
           },
         }
       : {}),
-    runProvenance: githubRunProvenance(env),
+    ...(runProvenance ? { runProvenance } : {}),
     vcpus: config.vcpus,
     // Share one active-sandbox pool and task-wave schedule across concurrent harnesses so 4x
     // concurrency does not burst into Sandbox API 429s and peer harnesses time-pair each task.
@@ -1446,12 +1955,17 @@ export function sandboxBackendOptions(config, actionRoot, env = process.env) {
     // The backend computes the template key and checks it against the tag on the kept template sandbox.
     ...(config.template ? { template: { snapshotId: config.template } } : {}),
     keepTemplate: config.keepTemplate ?? false,
-    teamId: env.VERCEL_TEAM_ID,
-    projectId: env.VERCEL_PROJECT_ID,
-    token: env.VERCEL_TOKEN,
+    ...(env.VERCEL_TEAM_ID ? { teamId: env.VERCEL_TEAM_ID } : {}),
+    ...(env.VERCEL_PROJECT_ID ? { projectId: env.VERCEL_PROJECT_ID } : {}),
+    ...(env.VERCEL_TOKEN ? { token: env.VERCEL_TOKEN } : {}),
   };
 }
 
+/**
+ * @param {ActionConfig} config
+ * @param {RunOptions} [options]
+ * @returns {Promise<ActionReport>}
+ */
 export async function run(config, options = {}) {
   const env = options.env ?? process.env;
   const actionRoot = resolve(options.actionRoot ?? moduleRoot);
@@ -1466,7 +1980,11 @@ export async function run(config, options = {}) {
   await rm(output, { recursive: true, force: true });
   await mkdir(join(output, "jobs"), { recursive: true });
   const selection = await selectTasks({
-    ...(config.cohort ? { cohort: config.cohort } : { dataset: config.dataset }),
+    ...(config.cohort
+      ? { cohort: config.cohort }
+      : config.dataset
+        ? { dataset: config.dataset }
+        : {}),
     ...(config.task ? { task: [config.task] } : {}),
   });
   // Local runs need a unique job name: sandbox names derive from it and collide otherwise.
@@ -1488,7 +2006,9 @@ export async function run(config, options = {}) {
     Promise.allSettled(
       jobs.map((entry) => Promise.resolve().then(() => backend.cancel(entry.job))),
     );
+  /** @type {NodeJS.Signals | null} */
   let interrupted = null;
+  /** @param {NodeJS.Signals} signal */
   const stop = (signal) => {
     interrupted ??= signal;
     void cancelAll();
@@ -1496,39 +2016,71 @@ export async function run(config, options = {}) {
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   const source = sourceMetadata(config);
-  const provenance = (result) =>
-    config.execution === "local"
-      ? {
-          ...result.provenance,
-          runner: { repository: "vercel/eve", revision: config.runnerRevision },
-          ...(source ? { source } : {}),
-          run: githubRunProvenance(env),
-        }
-      : source && !result.provenance?.source
-        ? { ...result.provenance, source }
-        : result.provenance;
+  /**
+   * @param {JobResult} result
+   * @returns {Partial<NonNullable<JobResult["provenance"]>>}
+   */
+  const provenance = (result) => {
+    const runMeta = githubRunProvenance(env);
+    if (config.execution === "local") {
+      return {
+        ...result.provenance,
+        runner: { repository: "vercel/eve", revision: config.runnerRevision },
+        ...(source ? { source } : {}),
+        ...(runMeta ? { run: runMeta } : {}),
+      };
+    }
+    return source && !result.provenance?.source
+      ? { ...result.provenance, source }
+      : (result.provenance ?? {});
+  };
+  /** @type {ModelVersion | undefined} */
   let modelVersion;
+  /**
+   * @param {{ readonly harness: string; readonly job: string }} entry
+   * @param {JobResult} result
+   * @returns {Promise<JobResult>}
+   */
   const persist = async (entry, result) => {
     const dir = join(output, "jobs", entry.harness);
     await mkdir(dir, { recursive: true });
     if (config.execution === "local") await copyLocalArtifacts(entry.job, dir);
-    result.provenance = { ...provenance(result), ...(modelVersion ? { modelVersion } : {}) };
-    await writeFile(join(dir, "result.json"), json(result));
+    /** @type {JobResult} */
+    const withProvenance = {
+      ...result,
+      provenance: /** @type {JobResult["provenance"]} */ ({
+        ...provenance(result),
+        ...(modelVersion ? { modelVersion } : {}),
+      }),
+    };
+    await writeFile(join(dir, "result.json"), json(withProvenance));
+    return withProvenance;
   };
   // Stands in for a job that produced no JobResult, so the report still names that harness.
-  const placeholder = (entry) => ({
-    job: entry.job,
-    dataset: { name: selection.lock.name, version: selection.lock.version, commit: "unavailable" },
-    harness: entry.harness,
-    model: config.model,
-    trials: [],
-    // Nothing was measured, so there is no mean reward; summarize([]) has this shape.
-    summary: { tasks: 0, attempts: 0, resolved: 0, gaps: 0, meanReward: null },
-    provenance: {
-      ...(source ? { source } : {}),
-      run: githubRunProvenance(env),
-    },
-  });
+  /**
+   * @param {{ readonly harness: string; readonly job: string }} entry
+   * @returns {JobResult}
+   */
+  const placeholder = (entry) => {
+    const runMeta = githubRunProvenance(env);
+    return {
+      job: entry.job,
+      dataset: {
+        name: selection.lock.name,
+        version: selection.lock.version,
+        commit: "unavailable",
+      },
+      harness: entry.harness,
+      model: config.model,
+      trials: [],
+      // Nothing was measured, so there is no mean reward; summarize([]) has this shape.
+      summary: { tasks: 0, attempts: 0, resolved: 0, gaps: 0, meanReward: null },
+      provenance: /** @type {JobResult["provenance"]} */ ({
+        ...(source ? { source } : {}),
+        ...(runMeta ? { run: runMeta } : {}),
+      }),
+    };
+  };
   try {
     // Resolved before any trial so every result, baseline, and reference names the same catalog release.
     if (config.model !== "none")
@@ -1558,11 +2110,12 @@ export async function run(config, options = {}) {
     // One resolution per run: the header names the same stored results the report compares.
     let store = await resolveStore(config, selection.lock, capabilities, env, modelVersion);
     const agents = headerAgents(store);
+    const team = env.VERCEL_TEAM_SLUG ?? env.VERCEL_TEAM_ID;
     const progress = createProgressRenderer({
       config: {
         ...config,
-        job: jobs[0].job,
-        team: env.VERCEL_TEAM_SLUG ?? env.VERCEL_TEAM_ID,
+        job: jobs[0]?.job ?? "",
+        ...(team ? { team } : {}),
         ...agents,
       },
       ...options.progress,
@@ -1570,6 +2123,7 @@ export async function run(config, options = {}) {
     // A job that ends without completing (template, preparation, or its first trial failed) leaves
     // only its harness unmeasured: the other jobs run on. Only an interrupt or an error thrown here
     // (a global failure) cancels every job.
+    /** @type {Map<string, string>} */
     const failures = new Map();
     try {
       for (;;) {
@@ -1594,8 +2148,10 @@ export async function run(config, options = {}) {
       // Stop the frame timer on every exit so failures print below a settled frame.
       progress.done();
     }
+    /** @type {JobResult[]} */
     const results = [];
     for (const entry of jobs) {
+      /** @type {JobResult | undefined} */
       let result;
       if (failures.has(entry.harness)) {
         try {
@@ -1606,9 +2162,9 @@ export async function run(config, options = {}) {
         result = await backend.result(entry.job);
         if (!result) throw new Error(`${entry.harness}: benchmark completed without a JobResult`);
       }
-      await persist(entry, result);
-      results.push(result);
-      const template = result.provenance?.execution?.template;
+      const persisted = await persist(entry, result);
+      results.push(persisted);
+      const template = persisted.provenance?.execution?.template;
       if (template && !template.reused && template.kept)
         console.error(
           `eve-bench: kept template ${template.snapshotId} (sandbox ${template.sandbox ?? "unknown"}, stopped; delete both when done) for ${entry.harness}`,
@@ -1616,19 +2172,27 @@ export async function run(config, options = {}) {
     }
     // Failed harnesses carry placeholders: the dataset, manifest, and comparison come from measured jobs only.
     const measured = results.filter((result) => !failures.has(result.harness));
-    const dataset = (measured[0] ?? results[0]).dataset;
-    if (dataset?.name !== selection.lock.name || dataset?.version !== selection.lock.version)
+    const dataset = (measured[0] ?? results[0])?.dataset;
+    if (
+      dataset &&
+      (dataset.name !== selection.lock.name || dataset.version !== selection.lock.version)
+    )
       store = await resolveStore(config, dataset, capabilities, env, modelVersion);
+    /** @type {RunManifest} */
     const manifest = {
       ...buildManifest(config, measured.length ? measured : results, store),
       tasks: selection.tasks,
     };
     await writeFile(join(output, "manifest.json"), json(manifest));
+    /** @type {HarnessAssessment[]} */
     const assessments = [];
     for (const result of results) {
-      let baseline = null,
-        deltas = null,
-        compatibility = null;
+      /** @type {JobResult | null} */
+      let baseline = null;
+      /** @type {readonly TaskDelta[] | null} */
+      let deltas = null;
+      /** @type {CompatibilityCheck | null} */
+      let compatibility = null;
       const entry = failures.has(result.harness) ? null : store.baselines[result.harness];
       const poolEntries = failures.has(result.harness)
         ? []
@@ -1642,9 +2206,11 @@ export async function run(config, options = {}) {
           });
           const pooled = [newest];
           for (let index = 1; index < poolEntries.length; index++) {
+            const poolEntry = poolEntries[index];
+            if (!poolEntry) continue;
             try {
               const { result: older } = await capabilities.results.download({
-                pathname: poolEntries[index].resultPathname,
+                pathname: poolEntry.resultPathname,
                 directory: join(baseDir, `run-${index}`),
               });
               if (canPoolResults(newest, older)) pooled.push(older);
@@ -1708,16 +2274,18 @@ export async function run(config, options = {}) {
     if (error instanceof PublishError) throw error;
     // A global failure: no job may outlive the run it belongs to.
     await cancelAll();
+    /** @type {JobResult[]} */
     const results = [];
     for (const entry of jobs) {
+      /** @type {JobResult | undefined} */
       let result;
       try {
         result = await backend.result(entry.job);
       } catch {}
       result ??= placeholder(entry);
-      await persist(entry, result);
-      results.push(result);
+      results.push(await persist(entry, result));
     }
+    /** @type {RunManifest} */
     const manifest = { ...buildManifest(config, results), tasks: selection.tasks };
     const report = buildReport(
       manifest,
@@ -1739,10 +2307,19 @@ export async function run(config, options = {}) {
   }
 }
 
-/** Publishes every complete live result when requested; returns an Error only when publication was explicitly required and failed. */
+/**
+ * Publishes every complete live result when requested; returns an Error only when publication was explicitly required and failed.
+ * @param {ActionConfig} config
+ * @param {readonly HarnessAssessment[]} assessments
+ * @param {typeof defaultApp} capabilities
+ * @param {NodeJS.ProcessEnv} env
+ * @param {ActionReport} report
+ * @returns {Promise<PublishError | null>}
+ */
 async function publishResults(config, assessments, capabilities, env, report) {
   const explicit = config.publish === "true";
   if (!shouldPublish(config.publish, env.GITHUB_EVENT_NAME)) return null;
+  /** @param {string} message */
   const fail = (message) => {
     report.issues.push(message);
     return explicit ? new PublishError(message) : null;
@@ -1751,13 +2328,14 @@ async function publishResults(config, assessments, capabilities, env, report) {
     return fail(
       `Publishing was ${explicit ? "requested" : "enabled for this event"} but ${RESULT_STORE_TOKEN_ENV} is not configured; no result was published.`,
     );
-  if (!config.agentRepository)
+  if (!config.agentRepository || !config.agentRef)
     return fail(
       "Publishing requires agent-repository and agent-ref: stored results are keyed by repository and revision.",
     );
   const provenance = githubRunProvenance(env);
   if (!provenance || !env.GITHUB_EVENT_NAME)
     return fail("Publishing requires GitHub Actions run metadata; no result was published.");
+  /** @type {PublishError | null} */
   let failure = null;
   for (const assessment of assessments) {
     if (assessment.status === "incomplete") {
@@ -1792,6 +2370,11 @@ async function publishResults(config, assessments, capabilities, env, report) {
   return failure;
 }
 
+/**
+ * @param {RunManifest} manifest
+ * @param {JobResult} result
+ * @returns {string[]}
+ */
 function measurementCoverage(manifest, result) {
   if (!manifest.tasks) return [];
   const expected = manifest.tasks.flatMap((task) =>
@@ -1807,8 +2390,13 @@ function measurementCoverage(manifest, result) {
   return issues;
 }
 
+/**
+ * @param {string} command
+ * @param {{ readonly cwd: string; readonly env: NodeJS.ProcessEnv }} options
+ * @returns {Promise<void>}
+ */
 async function prepareAgent(command, options) {
-  await new Promise((resolveDone, reject) => {
+  await new Promise((/** @type {(value?: void) => void} */ resolveDone, reject) => {
     const child = spawn("bash", ["-euo", "pipefail", "-c", command], {
       ...options,
       stdio: "inherit",
@@ -1820,14 +2408,21 @@ async function prepareAgent(command, options) {
   });
 }
 
+/**
+ * @param {string} job
+ * @param {string} destination
+ */
 async function copyLocalArtifacts(job, destination) {
   try {
     await cp(jobDir(job), destination, { recursive: true });
   } catch (error) {
-    if (error.code !== "ENOENT") throw error;
+    const code =
+      typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    if (code !== "ENOENT") throw error;
   }
 }
 
+/** @param {NodeJS.ProcessEnv} [env] */
 function githubRunProvenance(env = process.env) {
   const repository = env.GITHUB_REPOSITORY;
   const id = env.GITHUB_RUN_ID;
@@ -1839,8 +2434,17 @@ function githubRunProvenance(env = process.env) {
     url: `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${repository}/actions/runs/${id}`,
   };
 }
-/** `key: baseline <a>, candidate <b>` for each differing setting; a key one side lacks is `unset`. */
+
+/**
+ * `key: baseline <a>, candidate <b>` for each differing setting; a key one side lacks is `unset`.
+ * @param {Readonly<Record<string, unknown>>} baseline
+ * @param {Readonly<Record<string, unknown>>} candidate
+ */
 function settingsDifference(baseline, candidate) {
+  /**
+   * @param {Readonly<Record<string, unknown>>} settings
+   * @param {string} key
+   */
   const value = (settings, key) => (Object.hasOwn(settings, key) ? stable(settings[key]) : "unset");
   return [...new Set([...Object.keys(baseline), ...Object.keys(candidate)])]
     .sort()
@@ -1849,13 +2453,19 @@ function settingsDifference(baseline, candidate) {
     .join("; ");
 }
 
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 function stable(value) {
-  if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
-  if (value && typeof value === "object")
-    return `{${Object.keys(value)
+  if (Array.isArray(value)) return `[${value.map((item) => stable(item)).join(",")}]`;
+  if (value && typeof value === "object") {
+    const record = /** @type {Record<string, unknown>} */ (value);
+    return `{${Object.keys(record)
       .sort()
-      .map((key) => `${JSON.stringify(key)}:${stable(value[key])}`)
+      .map((key) => `${JSON.stringify(key)}:${stable(record[key])}`)
       .join(",")}}`;
+  }
   return JSON.stringify(value);
 }
 

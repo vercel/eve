@@ -1,4 +1,4 @@
-import type { LanguageModelV3CallOptions } from "@ai-sdk/provider";
+import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
@@ -153,7 +153,7 @@ function generateWorkload(rng: Rng): {
 }
 
 function parsePromptTag(
-  options: LanguageModelV3CallOptions,
+  options: LanguageModelV4CallOptions,
 ): { readonly mode: MessageMode; readonly serial: string } | undefined {
   let matched: { readonly mode: MessageMode; readonly serial: string } | undefined;
   let matchedIndex = -1;
@@ -183,7 +183,7 @@ function parsePromptTag(
   return toolDone ? { mode: "text", serial: matched.serial } : matched;
 }
 
-function scriptedReply(options: LanguageModelV3CallOptions): ScriptedTurn {
+function scriptedReply(options: LanguageModelV4CallOptions): ScriptedTurn {
   const tag = parsePromptTag(options);
   if (tag === undefined || tag.mode === "text") {
     return `ok:${tag?.serial ?? "plain"}`;

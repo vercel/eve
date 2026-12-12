@@ -49,14 +49,21 @@ export function parseExtensionMountId(id: string): {
   readonly filePath: string;
   readonly mountId: string | undefined;
 } {
-  const query = id.indexOf(MOUNT_QUERY);
-  if (query < 0) return { filePath: id, mountId: undefined };
-  const tail = id.slice(query + MOUNT_QUERY.length);
-  const end = tail.search(/[&#]/);
-  return {
-    filePath: id.slice(0, query),
-    mountId: decodeURIComponent(end < 0 ? tail : tail.slice(0, end)),
-  };
+  const queryIndex = id.indexOf("?");
+  if (queryIndex < 0) return { filePath: id, mountId: undefined };
+  const hashIndex = id.indexOf("#", queryIndex);
+  const queryString =
+    hashIndex < 0 ? id.slice(queryIndex + 1) : id.slice(queryIndex + 1, hashIndex);
+  const mountParamPrefix = MOUNT_QUERY.slice(1);
+  for (const part of queryString.split("&")) {
+    if (part.startsWith(mountParamPrefix)) {
+      return {
+        filePath: id.slice(0, queryIndex),
+        mountId: decodeURIComponent(part.slice(mountParamPrefix.length)),
+      };
+    }
+  }
+  return { filePath: id, mountId: undefined };
 }
 
 export function tagExtensionMountId(filePath: string, mountId: string): string {

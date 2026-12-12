@@ -68,10 +68,13 @@ Extra flags go to \`jobs start\` (local) or release/action-runner.mjs (vercel-sa
 /**
  * Pure argument parsing for `eve-bench run`. Returns `{ options, rest, problems }`; `rest` is
  * forwarded to the underlying command. No filesystem or network access here.
+ * @param {readonly string[]} argv
  */
 export function parseRunArgs(argv) {
   const args = argv.filter((arg) => arg !== "--");
+  /** @type {string[]} */
   const problems = [];
+  /** @param {...string} names */
   const option = (...names) => {
     const index = args.findIndex((arg) => names.includes(arg));
     if (index === -1) return undefined;
@@ -84,6 +87,7 @@ export function parseRunArgs(argv) {
     args.splice(index, 2);
     return value;
   };
+  /** @type {string[]} */
   const harnesses = [];
   for (;;) {
     const value = option("--harness", "-a");
@@ -98,7 +102,9 @@ export function parseRunArgs(argv) {
     problems.push(
       "-a/--harness is required, for example: eve-bench run -a eve --agent-dir /path/to/app --model google/gemini-3.8-flash",
     );
-  const unknown = harnesses.filter((name) => !HARNESSES.includes(name));
+  /** @type {readonly string[]} */
+  const knownHarnesses = HARNESSES;
+  const unknown = harnesses.filter((name) => !knownHarnesses.includes(name));
   if (unknown.length)
     problems.push(`unknown harness ${unknown.join(", ")}; valid: ${HARNESSES.join(", ")}`);
   let keepTemplate = false;
@@ -159,7 +165,9 @@ export function parseRunArgs(argv) {
     problems.push("--template applies to a single harness (snapshots are keyed by harness).");
   if (options.contenders && options.execution !== "vercel-sandbox")
     problems.push("--contenders applies to the vercel-sandbox runner's report.");
-  if (!REASONING_LEVELS.includes(options.reasoning))
+  /** @type {readonly string[]} */
+  const reasoningLevels = REASONING_LEVELS;
+  if (!reasoningLevels.includes(options.reasoning))
     problems.push(`--reasoning must be one of ${REASONING_LEVELS.join(", ")}.`);
   if (compaction && options.execution !== "local")
     problems.push("--compaction requires --execution local.");
@@ -172,14 +180,22 @@ export function parseRunArgs(argv) {
   return { options, rest: args, problems };
 }
 
+/**
+ * @param {{ compactionStrategy: string | undefined; contextWindow: string | undefined; compactionThreshold: string | undefined }} flags
+ * @param {string[]} problems
+ * @returns {{ strategy: string; contextWindowTokens?: number; threshold?: number } | undefined}
+ */
 function compactionOption({ compactionStrategy, contextWindow, compactionThreshold }, problems) {
   if (compactionStrategy === undefined) {
     if (contextWindow !== undefined || compactionThreshold !== undefined)
       problems.push("--context-window and --compaction-threshold require --compaction.");
     return undefined;
   }
+  /** @type {{ strategy: string; contextWindowTokens?: number; threshold?: number }} */
   const compaction = { strategy: compactionStrategy };
-  if (!COMPACTION_STRATEGIES.includes(compactionStrategy))
+  /** @type {readonly string[]} */
+  const strategies = COMPACTION_STRATEGIES;
+  if (!strategies.includes(compactionStrategy))
     problems.push(`--compaction must be one of ${COMPACTION_STRATEGIES.join(", ")}.`);
   if (contextWindow !== undefined) {
     if (/^[1-9]\d*$/u.test(contextWindow)) compaction.contextWindowTokens = Number(contextWindow);
@@ -194,16 +210,22 @@ function compactionOption({ compactionStrategy, contextWindow, compactionThresho
   return compaction;
 }
 
-/** Flags left after run.mjs takes its own options must be ones the target entry point accepts. */
+/**
+ * Flags left after run.mjs takes its own options must be ones the target entry point accepts.
+ * @param {readonly string[]} rest
+ * @param {string} execution
+ */
 function leftoverProblems(rest, execution) {
   const local = execution !== "vercel-sandbox";
   const target = local
     ? "`jobs start` (--execution local)"
     : "release/action-runner.mjs (--execution vercel-sandbox)";
   const accepted = local ? [...LOCAL_PASSTHROUGH.keys()] : [...SANDBOX_PASSTHROUGH];
+  /** @type {string[]} */
   const problems = [];
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index];
+    if (flag === undefined) break;
     const takesValue = local
       ? LOCAL_PASSTHROUGH.get(flag)
       : SANDBOX_PASSTHROUGH.has(flag) || undefined;
@@ -213,8 +235,8 @@ function leftoverProblems(rest, execution) {
           ? `${flag} is not accepted by ${target}; accepted extra flags: ${accepted.join(" ")}`
           : `unexpected argument ${flag}`,
       );
-      if (flag.startsWith("-") && rest[index + 1] !== undefined && !rest[index + 1].startsWith("-"))
-        index += 1;
+      const next = rest[index + 1];
+      if (flag.startsWith("-") && next !== undefined && !next.startsWith("-")) index += 1;
     } else if (takesValue) {
       const value = rest[index + 1];
       if (value === undefined || value.startsWith("--")) problems.push(`${flag} requires a value`);
@@ -224,6 +246,10 @@ function leftoverProblems(rest, execution) {
   return problems;
 }
 
+/**
+ * @param {...string} messages
+ * @returns {never}
+ */
 function fail(...messages) {
   console.error(messages.map((message) => `- ${message}`).join("\n"));
   process.exit(1);
@@ -287,6 +313,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     }
   }
 
+  /** @type {{ repository: string; revision: string; path: string } | undefined} */
   let source;
   if (execution === "local") {
     if (agent && !existsSync(`${agent}/node_modules/eve/dist`)) {
@@ -301,6 +328,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     }
   } else {
     if (agent) {
+      /** @param {...string} command */
       const git = (...command) =>
         execFileSync("git", ["-C", agent, ...command], { encoding: "utf8" }).trim();
       try {
@@ -319,9 +347,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
             `eve-bench: HEAD ${revision.slice(0, 7)} is not on a fetched remote branch; the sandbox clone fails unless it is pushed.`,
           );
         }
-        source = { repository, revision, path: relative(root, agent) || "." };
+        if (repository) source = { repository, revision, path: relative(root, agent) || "." };
       } catch (error) {
-        problems.push(`--agent-dir must be a git checkout: ${error.message.split("\n")[0]}`);
+        const message = error instanceof Error ? error.message : String(error);
+        problems.push(`--agent-dir must be a git checkout: ${message.split("\n")[0]}`);
       }
     }
     if (!vercelToken) {
@@ -330,7 +359,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         join(homedir(), ".local/share/com.vercel.cli/auth.json"),
       ]) {
         try {
-          vercelToken = JSON.parse(readFileSync(path, "utf8")).token;
+          const parsed = /** @type {{ token?: string }} */ (JSON.parse(readFileSync(path, "utf8")));
+          vercelToken = parsed.token;
           break;
         } catch {}
       }
@@ -344,6 +374,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         );
       else {
         try {
+          /** @param {string} path */
           const api = async (path) => {
             const response = await fetch(`https://api.vercel.com${path}`, {
               headers: { Authorization: `Bearer ${vercelToken}` },
@@ -353,12 +384,16 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
             return response.json();
           };
           if (!vercelTeam) {
-            const { teams } = await api("/v2/teams?limit=100");
+            const { teams } = /** @type {{ teams: { id: string; slug: string }[] }} */ (
+              await api("/v2/teams?limit=100")
+            );
             vercelTeam = teams.find((team) => team.slug === scope || team.id === scope)?.id;
             if (!vercelTeam) throw new Error(`team ${scope} not found in your Vercel session`);
           }
           if (!vercelProject) {
-            const { projects } = await api(`/v9/projects?teamId=${vercelTeam}&search=eve-bench`);
+            const { projects } = /** @type {{ projects: { id: string; name: string }[] }} */ (
+              await api(`/v9/projects?teamId=${vercelTeam}&search=eve-bench`)
+            );
             vercelProject = projects.find((project) => project.name === "eve-bench")?.id;
             if (!vercelProject)
               throw new Error(
@@ -366,7 +401,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
               );
           }
         } catch (error) {
-          problems.push(error.message);
+          problems.push(error instanceof Error ? error.message : String(error));
         }
       }
     }
@@ -381,10 +416,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   if (problems.length) fail(...problems);
 
+  const resolvedModel = /** @type {string} */ (model);
   const stamp = new Date().toISOString().replaceAll(/[:.]/gu, "-");
   const label = harnesses.join("+");
+  /** @type {string | undefined} */
   let reportDir;
   const env = { ...process.env, AI_GATEWAY_API_KEY: gatewayKey };
+  /** @type {string[]} */
   let command;
   if (execution === "local") {
     const passthrough = new Set(args.filter((arg) => arg.startsWith("--")));
@@ -393,10 +431,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       "jobs",
       "start",
       "--harness",
-      harnesses[0],
+      /** @type {string} */ (harnesses[0]),
       ...(agent ? ["--agent", agent] : []),
       "--model",
-      model,
+      resolvedModel,
       ...(task ? ["--task", task] : []),
       "--reasoning",
       reasoning,
@@ -434,7 +472,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
           ]
         : []),
       "--model",
-      model,
+      resolvedModel,
       "--dataset",
       "swe-lean",
       ...(task ? ["--task", task] : []),
@@ -470,11 +508,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     });
   }
   console.error(
-    `eve-bench: ${label} on swe-lean${task ? ` (${task})` : ""} via ${execution}, model ${model}`,
+    `eve-bench: ${label} on swe-lean${task ? ` (${task})` : ""} via ${execution}, model ${resolvedModel}`,
   );
   const child = spawn(process.execPath, command, { stdio: "inherit", env });
   child.once("exit", (code, signal) => {
-    if (execution !== "local")
+    if (execution !== "local" && reportDir)
       console.error(`eve-bench: report ${join(benchRoot, reportDir, "report.md")}`);
     process.exit(code ?? (signal ? 1 : 0));
   });

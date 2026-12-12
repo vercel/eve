@@ -102,15 +102,18 @@ export function getChannelInstrumentationKind(value: unknown): string | undefine
 }
 
 export function setChannelInstrumentationKind(channel: CompiledChannel, kind: string): void {
+  const routeSignature = channelRouteSignature(channel);
+  if (routeSignature !== undefined) {
+    channelInstrumentationKinds.set(routeSignature, kind);
+  }
+  if (!Object.isExtensible(channel)) {
+    return;
+  }
   Object.defineProperty(channel, CHANNEL_INSTRUMENTATION_KIND, {
     configurable: true,
     enumerable: false,
     value: kind,
   });
-  const routeSignature = channelRouteSignature(channel);
-  if (routeSignature !== undefined) {
-    channelInstrumentationKinds.set(routeSignature, kind);
-  }
 }
 
 function channelRouteSignature(channel: CompiledChannel): string | undefined {

@@ -69,3 +69,35 @@ export interface AgentSourceComposition {
 }
 
 export type ProgrammaticModuleNamespace = Readonly<Record<string, unknown>>;
+
+export interface AgentModuleCandidate extends AgentSourceDescriptor {
+  readonly backing: AgentModuleBacking;
+  readonly exportName?: string;
+  readonly nodeId: string;
+}
+
+export function memoizeModuleNamespaceFactories(
+  namespace: ProgrammaticModuleNamespace,
+): ProgrammaticModuleNamespace {
+  return Object.freeze(
+    Object.fromEntries(
+      Object.entries(namespace).map(([exportName, exportValue]) => {
+        if (typeof exportValue !== "function") return [exportName, exportValue];
+        let invocation: Promise<unknown> | undefined;
+        return [
+          exportName,
+          new Proxy(exportValue, {
+            apply(target, thisArgument, argumentsList) {
+              if (argumentsList.length > 0)
+                return Reflect.apply(target, thisArgument, argumentsList);
+              invocation ??= Promise.resolve().then(() =>
+                Reflect.apply(target, thisArgument, argumentsList),
+              );
+              return invocation;
+            },
+          }),
+        ];
+      }),
+    ),
+  );
+}

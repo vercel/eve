@@ -1335,3 +1335,27 @@ test("resuming in another session keeps earlier cycle roots excluded from eviden
   list.mock.restore();
   assert.equal(result.action, "done");
 });
+
+test("revert publication failure logs errorSummary and returns revert-blocked", async (t) => {
+  reset({
+    ...released(),
+    status: "rolled-back",
+    release: {
+      ...released().release!,
+      sha: "not-a-sha",
+      rollback: { deployment: released().release!.baseline, checks: [] },
+    },
+  });
+  const logged: unknown[][] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => {
+    logged.push(args);
+  });
+  const result = await advance(active.lease);
+  assert.equal(result.action, "done");
+  assert.equal(result.report?.status, "revert-blocked");
+  assert.equal(logged.length, 1);
+  assert.deepEqual(logged[0], [
+    "[self-improvement] revert publication failed:",
+    { error: "Error" },
+  ]);
+});

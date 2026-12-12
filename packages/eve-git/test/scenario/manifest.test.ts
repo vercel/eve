@@ -29,7 +29,7 @@ before(async () => {
     join(packageRoot, "..", "tsconfig.extension.json"),
     join(root, "tsconfig.extension.json"),
   );
-  for (const path of ["package.json", "tsconfig.json", "extension"]) {
+  for (const path of ["package.json", "tsconfig.json", "raw-assets.d.ts", "extension"]) {
     await cp(join(packageRoot, path), join(extensionRoot, path), { recursive: true });
   }
   await symlink(join(packageRoot, "node_modules"), join(extensionRoot, "node_modules"), "dir");

@@ -1,12 +1,7 @@
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { gzipSync } from "node:zlib";
-
-import * as tar from "tar";
+import { readFile } from "node:fs/promises";
+import { basename, isAbsolute, join, relative } from "node:path";
 
 import type { HarnessSettings } from "../core/harness.ts";
 import { isEveFamily } from "../core/harness-names.ts";
@@ -14,9 +9,18 @@ import { summarize, type JobResult } from "../core/result.ts";
 import { scheduleTrials } from "../core/schedule.ts";
 import { isRemoteEveSpec } from "../core/subject-eve.ts";
 import { summarizeWorkerFailure } from "../core/worker-failure.ts";
-import type { FinishedTrialStatus, JobStatus } from "../jobs-registry.ts";
+import {
+  buildJobStatus,
+  finishedTrialStatus,
+  type ActiveTrialStatus,
+  type FinishedTrialStatus,
+  type JobStatus,
+} from "../jobs-registry.ts";
 import { paths } from "../options.ts";
 import { UnsupportedRemoteInputError, type JobBackend, type StartJobRequest } from "./backend.ts";
+import { createRunnerArchive, runnerDependencyInstallArgs } from "./runner-archive.ts";
+
+export { createRunnerArchive };
 
 interface SandboxCommand {
   readonly cmdId: string;
@@ -178,7 +182,6 @@ interface SandboxJob {
 type TrialDiagnostics = NonNullable<JobResult["trials"][number]["diagnostics"]>;
 const MAX_TRIAL_ARCHIVE_BYTES = 64 * 1024 * 1024;
 const MAX_CONCURRENT_ARCHIVE_DOWNLOADS = 2;
-const DEFAULT_PNPM_SPEC = "pnpm@12.28.0";
 const TRIAL_ARCHIVE_PATH = "/tmp/eve-bench-trial.tgz";
 /** Verbatim stderr of a crashed worker, written next to agent.log inside the trial directory. */
 export const WORKER_STDERR_FILE = "worker-stderr.log";
@@ -507,68 +510,48 @@ export class VercelSandboxJobBackend implements JobBackend {
   async status(job: string): Promise<JobStatus | undefined> {
     const entry = this.#jobs.get(job);
     if (!entry) return undefined;
-    const status: {
-      job: string;
-      state: JobStatus["state"];
-      done: number;
-      failed: number;
-      finished: NonNullable<JobStatus["finished"]>;
-      template?: NonNullable<JobStatus["template"]>;
-      total: number;
-      running: string[];
-      phase?: string;
-      phaseStartedAt?: string;
-      harness: string;
-      trials: NonNullable<JobStatus["trials"]>;
-      error?: string;
-    } = {
+    const trials: ActiveTrialStatus[] = entry.controller.signal.aborted
+      ? []
+      : [...entry.active].map((trial) => {
+          const activeTrial: {
+            harness: string;
+            task: string;
+            attempt: number;
+            phase: string;
+            line?: string;
+            lines?: string[];
+            startedAt?: string;
+            phaseStartedAt?: string;
+            lastOutputAt?: string;
+          } = {
+            harness: entry.harness,
+            task: trial.task,
+            attempt: trial.attempt,
+            phase: trial.phase ?? "queued",
+          };
+          if (trial.line) activeTrial.line = trial.line;
+          if (trial.lines?.length) activeTrial.lines = [...trial.lines];
+          if (trial.startedAt) activeTrial.startedAt = trial.startedAt;
+          if (trial.phaseStartedAt) activeTrial.phaseStartedAt = trial.phaseStartedAt;
+          if (trial.lastOutputAt) activeTrial.lastOutputAt = trial.lastOutputAt;
+          return activeTrial;
+        });
+    return buildJobStatus({
       job,
       state: entry.state,
+      harness: entry.harness,
       done: entry.done,
       failed: entry.failed,
-      finished: entry.finished.map((trial) => ({ harness: entry.harness, ...trial })),
       total: entry.total,
-      running: entry.controller.signal.aborted
-        ? []
-        : [...entry.active].map((trial) => `${trial.task}#${trial.attempt}`),
-      harness: entry.harness,
-      trials: entry.controller.signal.aborted
-        ? []
-        : [...entry.active].map((trial) => {
-            const activeTrial: {
-              harness: string;
-              task: string;
-              attempt: number;
-              phase: string;
-              line?: string;
-              lines?: string[];
-              startedAt?: string;
-              phaseStartedAt?: string;
-              lastOutputAt?: string;
-            } = {
-              harness: entry.harness,
-              task: trial.task,
-              attempt: trial.attempt,
-              phase: trial.phase ?? "queued",
-            };
-            if (trial.line) activeTrial.line = trial.line;
-            if (trial.lines?.length) activeTrial.lines = [...trial.lines];
-            if (trial.startedAt) activeTrial.startedAt = trial.startedAt;
-            if (trial.phaseStartedAt) activeTrial.phaseStartedAt = trial.phaseStartedAt;
-            if (trial.lastOutputAt) activeTrial.lastOutputAt = trial.lastOutputAt;
-            return activeTrial;
-          }),
-    };
-    if (entry.templateInfo) {
-      status.template = {
-        snapshotId: entry.templateInfo.snapshotId,
-        reused: entry.templateInfo.reused,
-      };
-    }
-    if (entry.phase) status.phase = entry.phase;
-    if (entry.phase && entry.phaseStartedAt) status.phaseStartedAt = entry.phaseStartedAt;
-    if (entry.error) status.error = entry.error;
-    return status;
+      trials,
+      finished: entry.finished,
+      template: entry.templateInfo
+        ? { snapshotId: entry.templateInfo.snapshotId, reused: entry.templateInfo.reused }
+        : undefined,
+      phase: entry.phase,
+      phaseStartedAt: entry.phaseStartedAt,
+      error: entry.error,
+    });
   }
 
   async result(job: string): Promise<JobResult | undefined> {
@@ -692,7 +675,7 @@ export class VercelSandboxJobBackend implements JobBackend {
                   ? { ...result.trials[0]!, diagnostics: trial.diagnostics }
                   : { ...result.trials[0]! };
                 trials.push(measured);
-                entry.finished.push(finishedStatus(measured));
+                entry.finished.push(finishedTrialStatus(measured, entry.harness));
                 entry.done++;
               }
             } catch (error) {
@@ -712,7 +695,7 @@ export class VercelSandboxJobBackend implements JobBackend {
                     truncate(message),
                   );
                   trials.push(incomplete);
-                  entry.finished.push(finishedStatus(incomplete));
+                  entry.finished.push(finishedTrialStatus(incomplete, entry.harness));
                   entry.done++;
                   entry.failed++;
                 }
@@ -809,8 +792,7 @@ export class VercelSandboxJobBackend implements JobBackend {
     key: string,
     workerRequest: Record<string, unknown>,
   ): Promise<void> {
-    let phase = "archive runner source";
-    entry.phase = phase;
+    let phase = setPhase(entry, "archive runner source");
     try {
       const runnerArchive = this.#runnerArchive
         ? await createRunnerArchive(
@@ -819,11 +801,10 @@ export class VercelSandboxJobBackend implements JobBackend {
             this.#runnerArchive.requireHead ?? false,
           )
         : undefined;
-      phase = runnerArchive
-        ? "create template sandbox"
-        : "create template sandbox and clone runner";
-      entry.phase = phase;
-      entry.phaseStartedAt = new Date().toISOString();
+      phase = setPhase(
+        entry,
+        runnerArchive ? "create template sandbox" : "create template sandbox and clone runner",
+      );
       const tags: Record<string, string> = { app: "eve-bench", job: sandboxJobTag(entry.job) };
       if (this.#keepTemplate) tags[TEMPLATE_KEY_TAG] = key;
       const name = sandboxName(`${entry.job}:template`);
@@ -865,10 +846,7 @@ export class VercelSandboxJobBackend implements JobBackend {
       }
       const cwd = repositoryDirectory(this.#sourceUrl);
       if (runnerArchive) {
-        phase = "upload and extract runner archive";
-        entry.phase = phase;
-        entry.phaseStartedAt = new Date().toISOString();
-        entry.phaseStartedAt = new Date().toISOString();
+        phase = setPhase(entry, "upload and extract runner archive");
         await sandbox.fs.writeFile("/tmp/eve-bench-runner.tar.gz", runnerArchive);
         await runChecked(sandbox, {
           cmd: "bash",
@@ -881,9 +859,7 @@ export class VercelSandboxJobBackend implements JobBackend {
           timeoutMs: Math.min(this.#timeoutMs, 2 * 60 * 1000),
         });
       }
-      phase = "install docker";
-      entry.phase = phase;
-      entry.phaseStartedAt = new Date().toISOString();
+      phase = setPhase(entry, "install docker");
       await runChecked(sandbox, {
         cmd: "bash",
         args: ["-lc", this.#installCommand],
@@ -891,9 +867,7 @@ export class VercelSandboxJobBackend implements JobBackend {
         sudo: true,
         timeoutMs: Math.min(this.#timeoutMs, 10 * 60 * 1000),
       });
-      phase = "configure template boot";
-      entry.phase = phase;
-      entry.phaseStartedAt = new Date().toISOString();
+      phase = setPhase(entry, "configure template boot");
       await runChecked(sandbox, {
         cmd: "bash",
         args: ["-lc", this.#bootCommand],
@@ -901,9 +875,7 @@ export class VercelSandboxJobBackend implements JobBackend {
         sudo: true,
         timeoutMs: 60_000,
       });
-      phase = "install runner dependencies";
-      entry.phase = phase;
-      entry.phaseStartedAt = new Date().toISOString();
+      phase = setPhase(entry, "install runner dependencies");
       const installArgs = this.#runnerArchive
         ? await runnerDependencyInstallArgs(this.#runnerArchive.checkout)
         : ["ci", "--ignore-scripts", "--no-audit", "--no-fund"];
@@ -914,13 +886,15 @@ export class VercelSandboxJobBackend implements JobBackend {
         timeoutMs: Math.min(this.#timeoutMs, 10 * 60 * 1000),
       });
       if (this.#agentSource) {
-        phase = `checkout agent source ${this.#agentSource.repository}@${this.#agentSource.revision.slice(0, 12)}`;
-        entry.phase = phase;
-        entry.phaseStartedAt = new Date().toISOString();
+        phase = setPhase(
+          entry,
+          `checkout agent source ${this.#agentSource.repository}@${this.#agentSource.revision.slice(0, 12)}`,
+        );
         await checkoutAgentSource(sandbox, this.#agentSource, this.#timeoutMs);
-        phase = `prepare agent ${this.#agentSource.path} (install workspace dependencies and build)`;
-        entry.phase = phase;
-        entry.phaseStartedAt = new Date().toISOString();
+        phase = setPhase(
+          entry,
+          `prepare agent ${this.#agentSource.path} (install workspace dependencies and build)`,
+        );
         const skipBuild =
           typeof workerRequest.eve === "string" && /^\d+\.\d+\.\d+/u.test(workerRequest.eve);
         const prepareArgs = ["src/execution/prepare-agent.ts", "/tmp/eve-bench-agent-source"];
@@ -935,9 +909,7 @@ export class VercelSandboxJobBackend implements JobBackend {
         });
       }
       if (entry.controller.signal.aborted) return;
-      phase = "start template docker daemon";
-      entry.phase = phase;
-      entry.phaseStartedAt = new Date().toISOString();
+      phase = setPhase(entry, "start template docker daemon");
       const templateDaemon = await sandbox.runCommand({
         cmd: "dockerd",
         args: ["--host=unix:///var/run/docker.sock"],
@@ -957,9 +929,7 @@ export class VercelSandboxJobBackend implements JobBackend {
         cwd,
         timeoutMs: 65_000,
       });
-      phase = "prepare benchmark harness bundle";
-      entry.phase = phase;
-      entry.phaseStartedAt = new Date().toISOString();
+      phase = setPhase(entry, "prepare benchmark harness bundle");
       await sandbox.fs.writeFile(
         "/tmp/eve-bench-harness-request.json",
         `${JSON.stringify(harnessPreparationRequest(workerRequest))}\n`,
@@ -987,9 +957,7 @@ export class VercelSandboxJobBackend implements JobBackend {
         timeoutMs: Math.min(this.#timeoutMs, 20 * 60 * 1000),
       });
       if (entry.controller.signal.aborted) return;
-      phase = "snapshot prepared template";
-      entry.phase = phase;
-      entry.phaseStartedAt = new Date().toISOString();
+      phase = setPhase(entry, "snapshot prepared template");
       // The snapshot is deleted explicitly when the job ends; the expiration is only a
       // safety net for a crashed control plane. Vercel requires 0 or at least one day.
       entry.snapshot = await sandbox.snapshot({ expiration: SNAPSHOT_EXPIRATION_MS });
@@ -997,8 +965,7 @@ export class VercelSandboxJobBackend implements JobBackend {
         // Snapshotting stops the sandbox (SDK: "this sandbox will be stopped as part of the snapshot
         // creation process"). It stays, tagged with its key and snapshot, so a later --template run
         // can read the key back; #disposeResources leaves it alone.
-        phase = "tag kept template sandbox";
-        entry.phase = phase;
+        phase = setPhase(entry, "tag kept template sandbox");
         if (!sandbox.update) throw new Error("sandbox handle cannot update tags");
         await sandbox.update({
           tags: { ...tags, [TEMPLATE_SNAPSHOT_TAG]: entry.snapshot.snapshotId },
@@ -1007,8 +974,7 @@ export class VercelSandboxJobBackend implements JobBackend {
         await sandbox.delete({ deleteOrphanSnapshots: false });
         entry.template = undefined;
       }
-      entry.phase = undefined;
-      entry.phaseStartedAt = undefined;
+      clearPhase(entry);
     } catch (error) {
       throw new Error(`${phase}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1022,8 +988,7 @@ export class VercelSandboxJobBackend implements JobBackend {
     try {
       const snapshot = entry.snapshot;
       if (!snapshot) throw new Error("prepared template snapshot is unavailable");
-      trial.phase = "create trial sandbox from snapshot";
-      trial.phaseStartedAt = new Date().toISOString();
+      setPhase(trial, "create trial sandbox from snapshot");
       const sandbox = await this.#create(
         {
           name: sandboxName(`${entry.job}:${trial.task}:${trial.attempt}`),
@@ -1040,8 +1005,7 @@ export class VercelSandboxJobBackend implements JobBackend {
       if (entry.controller.signal.aborted) return;
 
       const cwd = repositoryDirectory(this.#sourceUrl);
-      trial.phase = "configure trial boot";
-      trial.phaseStartedAt = new Date().toISOString();
+      setPhase(trial, "configure trial boot");
       await runChecked(sandbox, {
         cmd: "bash",
         args: ["-lc", this.#bootCommand],
@@ -1049,8 +1013,7 @@ export class VercelSandboxJobBackend implements JobBackend {
         sudo: true,
         timeoutMs: 60_000,
       });
-      trial.phase = "start docker daemon";
-      trial.phaseStartedAt = new Date().toISOString();
+      setPhase(trial, "start docker daemon");
       const daemon = await sandbox.runCommand({
         cmd: "dockerd",
         args: ["--host=unix:///var/run/docker.sock"],
@@ -1084,8 +1047,7 @@ export class VercelSandboxJobBackend implements JobBackend {
 
       entry.state = "running";
       trial.workerStarted = true;
-      trial.phase = "starting benchmark worker";
-      trial.phaseStartedAt = new Date().toISOString();
+      setPhase(trial, "starting benchmark worker");
       const workerEnv: Record<string, string> = { ...forwardedModelEnv(this.#env) };
       if (this.#agentSource) {
         workerEnv.EVE_BENCH_AGENT_SOURCE_ROOT = "/tmp/eve-bench-agent-source";
@@ -1391,359 +1353,6 @@ async function readSandboxArchiveBounded(
   return { bytes: archive };
 }
 
-async function findWorkspaceRoot(startDir: string): Promise<string | undefined> {
-  let current = resolve(startDir);
-  for (;;) {
-    const hasWorkspace = await stat(join(current, "pnpm-workspace.yaml")).then(
-      () => true,
-      () => false,
-    );
-    if (hasWorkspace) return current;
-    const parent = dirname(current);
-    if (parent === current) return undefined;
-    current = parent;
-  }
-}
-
-async function readPnpmSpec(workspaceRoot: string): Promise<string> {
-  const raw = await readFile(join(workspaceRoot, "package.json"), "utf8").catch(() => undefined);
-  if (!raw) return DEFAULT_PNPM_SPEC;
-  try {
-    const parsed = JSON.parse(raw) as { packageManager?: unknown };
-    if (
-      typeof parsed.packageManager === "string" &&
-      /^pnpm@\d+\.\d+\.\d+/u.test(parsed.packageManager)
-    ) {
-      return parsed.packageManager.split("+")[0]!;
-    }
-  } catch {
-    // Fall back to default pnpm version.
-  }
-  return DEFAULT_PNPM_SPEC;
-}
-
-async function runnerDependencyInstallArgs(checkout: string): Promise<string[]> {
-  const cwd = resolve(checkout);
-  const hasNpmLock = await stat(join(cwd, "package-lock.json")).then(
-    () => true,
-    () => false,
-  );
-  if (hasNpmLock) return ["ci", "--ignore-scripts", "--no-audit", "--no-fund"];
-  const workspaceRoot = await findWorkspaceRoot(cwd);
-  if (workspaceRoot) {
-    const hasPnpmLock = await stat(join(workspaceRoot, "pnpm-lock.yaml")).then(
-      () => true,
-      () => false,
-    );
-    if (hasPnpmLock) {
-      const pnpmSpec = await readPnpmSpec(workspaceRoot);
-      return [
-        "exec",
-        "--yes",
-        "--",
-        pnpmSpec,
-        "install",
-        "--frozen-lockfile",
-        "--prod",
-        "--ignore-scripts",
-      ];
-    }
-  }
-  return ["install", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"];
-}
-
-function parseWorkspaceCatalog(yaml: string): Record<string, string> {
-  const catalog: Record<string, string> = {};
-  const lines = yaml.split(/\r?\n/u);
-  let inCatalog = false;
-  for (const line of lines) {
-    if (!inCatalog) {
-      if (/^catalog:\s*(?:#.*)?$/u.test(line)) inCatalog = true;
-      continue;
-    }
-    if (/^\S/u.test(line)) break;
-    const match =
-      /^ {2}(?:"([^"]+)"|'([^']+)'|([^:\s#]+)):\s*(?:"([^"]*)"|'([^']*)'|([^\s#]+))/u.exec(line);
-    if (!match) continue;
-    const name = match[1] ?? match[2] ?? match[3];
-    const version = match[4] ?? match[5] ?? match[6];
-    if (name && version) catalog[name] = version;
-  }
-  return catalog;
-}
-
-function resolveCatalogManifest(rawManifest: string, workspaceYaml: string): string | undefined {
-  const pkg = JSON.parse(rawManifest) as {
-    dependencies?: Record<string, string>;
-    devDependencies?: Record<string, string>;
-    [key: string]: unknown;
-  };
-  const deps = pkg.dependencies;
-  if (!deps || !Object.values(deps).some((version) => version === "catalog:")) return undefined;
-  const catalog = parseWorkspaceCatalog(workspaceYaml);
-  const resolvedDeps: Record<string, string> = {};
-  for (const [name, version] of Object.entries(deps)) {
-    if (version !== "catalog:") {
-      resolvedDeps[name] = version;
-      continue;
-    }
-    const concrete = catalog[name];
-    if (!concrete) throw new Error(`pnpm-workspace.yaml catalog is missing entry for ${name}`);
-    resolvedDeps[name] = concrete;
-  }
-  const standalone: Record<string, unknown> = { ...pkg, dependencies: resolvedDeps };
-  delete standalone.devDependencies;
-  return `${JSON.stringify(standalone, null, 2)}\n`;
-}
-
-function extractWorkspacePolicyBlocks(workspaceYaml: string): string {
-  const blocks: string[] = [];
-  const lines = workspaceYaml.split(/\r?\n/u);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (/^minimumReleaseAge:\s/u.test(line)) {
-      blocks.push(line);
-    } else if (/^minimumReleaseAgeExclude:\s*(?:#.*)?$/u.test(line)) {
-      blocks.push(line);
-      while (i + 1 < lines.length && (/^\s/u.test(lines[i + 1]!) || lines[i + 1]!.trim() === "")) {
-        i++;
-        if (lines[i]!.trim() !== "") blocks.push(lines[i]!);
-      }
-    }
-  }
-  return blocks.length > 0 ? `${blocks.join("\n")}\n` : "";
-}
-
-const deployOverlayInFlight = new Map<string, Promise<Record<string, string> | undefined>>();
-
-/**
- * Generates pruned, lockfile-pinned production manifests (`package.json`, `pnpm-lock.yaml`,
- * `pnpm-workspace.yaml`) via `pnpm deploy --prod --ignore-scripts` so the Sandbox installs the
- * exact transitive dependency graph and workspace security policies (`overrides`, `minimumReleaseAge`).
- */
-async function deployWorkspaceOverlay(
-  workspaceRoot: string,
-  packageName: string,
-): Promise<Record<string, string> | undefined> {
-  const key = `${resolve(workspaceRoot)}\0${packageName}`;
-  const pending = deployOverlayInFlight.get(key);
-  if (pending) return pending;
-  const run = (async () => {
-    const hasLockfile = await stat(join(workspaceRoot, "pnpm-lock.yaml")).then(
-      () => true,
-      () => false,
-    );
-    if (!hasLockfile) return undefined;
-    const rootWorkspaceYaml = await readFile(
-      join(workspaceRoot, "pnpm-workspace.yaml"),
-      "utf8",
-    ).catch(() => "");
-    const policyBlocks = extractWorkspacePolicyBlocks(rootWorkspaceYaml);
-    const stage = await mkdtemp(join(tmpdir(), "eve-bench-deploy-"));
-    try {
-      const outDir = join(stage, "out");
-      const deployArgs = ["deploy", "--filter", packageName, "--prod", "--ignore-scripts", outDir];
-      try {
-        await commandCapture("pnpm", deployArgs, workspaceRoot);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") throw error;
-        const pnpmSpec = await readPnpmSpec(workspaceRoot);
-        await commandCapture(
-          "npm",
-          ["exec", "--yes", "--", pnpmSpec, ...deployArgs],
-          workspaceRoot,
-        );
-      }
-      const files: Record<string, string> = {};
-      for (const name of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]) {
-        const content = await readFile(join(outDir, name), "utf8").catch(() => undefined);
-        if (content !== undefined) files[name] = content;
-      }
-      if (files["pnpm-workspace.yaml"] && policyBlocks) {
-        const base = files["pnpm-workspace.yaml"].endsWith("\n")
-          ? files["pnpm-workspace.yaml"]
-          : `${files["pnpm-workspace.yaml"]}\n`;
-        files["pnpm-workspace.yaml"] = `${base}${policyBlocks}`;
-      }
-      return files["package.json"] && files["pnpm-lock.yaml"] ? files : undefined;
-    } finally {
-      await rm(stage, { recursive: true, force: true });
-    }
-  })();
-  deployOverlayInFlight.set(key, run);
-  try {
-    return await run;
-  } finally {
-    deployOverlayInFlight.delete(key);
-  }
-}
-
-async function archiveWithFilesOverlay(
-  archive: Buffer,
-  overlay: Readonly<Record<string, string>>,
-): Promise<Buffer> {
-  const stage = await mkdtemp(join(tmpdir(), "eve-bench-archive-"));
-  try {
-    const archiveFile = join(stage, "source.tar.gz");
-    const extractDir = join(stage, "tree");
-    await writeFile(archiveFile, archive);
-    await commandCapture("mkdir", ["-p", extractDir], stage);
-    await tar.extract({ file: archiveFile, cwd: extractDir });
-    for (const [name, content] of Object.entries(overlay)) {
-      await writeFile(join(extractDir, name), content, "utf8");
-    }
-    const entries = (await readdir(extractDir)).sort();
-    const chunks: Buffer[] = [];
-    const stream = tar.create(
-      { cwd: extractDir, portable: true, mtime: new Date(0), noPax: true },
-      entries,
-    );
-    for await (const chunk of stream) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-    return gzipSync(Buffer.concat(chunks));
-  } finally {
-    await rm(stage, { recursive: true, force: true });
-  }
-}
-
-function packageNameFromManifest(rawManifest: string): string | undefined {
-  try {
-    const parsed = JSON.parse(rawManifest) as { name?: unknown };
-    return typeof parsed.name === "string" && parsed.name.length > 0 ? parsed.name : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export async function createRunnerArchive(
-  checkout: string,
-  revision: string,
-  requireHead: boolean = false,
-): Promise<Buffer> {
-  const cwd = resolve(checkout);
-  const gitRoot = await gitCapture(["rev-parse", "--show-toplevel"], cwd)
-    .then((buf) => buf.toString("utf8").trim())
-    .catch(() => undefined);
-  if (!gitRoot) {
-    for (const required of ["package.json", "src/sandbox-worker.ts"]) {
-      await stat(join(cwd, required)).catch((error) => {
-        throw new Error(`extracted runner action is missing ${required} in ${cwd}`, {
-          cause: error,
-        });
-      });
-    }
-    let archive: Buffer;
-    try {
-      archive = await commandCapture(
-        "tar",
-        [
-          "-czf",
-          "-",
-          "--exclude=./.git",
-          "--exclude=./node_modules",
-          "--exclude=./.generated",
-          ".",
-        ],
-        cwd,
-      );
-    } catch (error) {
-      throw new Error(
-        `failed to archive extracted runner action at ${cwd} for revision ${revision}`,
-        {
-          cause: error,
-        },
-      );
-    }
-    const rawManifest = await readFile(join(cwd, "package.json"), "utf8");
-    const workspaceRoot = await findWorkspaceRoot(cwd);
-    if (!workspaceRoot) return archive;
-    const pkgName = packageNameFromManifest(rawManifest);
-    const deployed = pkgName ? await deployWorkspaceOverlay(workspaceRoot, pkgName) : undefined;
-    if (deployed) return archiveWithFilesOverlay(archive, deployed);
-    const workspaceYaml = await readFile(join(workspaceRoot, "pnpm-workspace.yaml"), "utf8").catch(
-      () => undefined,
-    );
-    const resolved = workspaceYaml ? resolveCatalogManifest(rawManifest, workspaceYaml) : undefined;
-    return resolved ? archiveWithFilesOverlay(archive, { "package.json": resolved }) : archive;
-  }
-  const subpath = (await gitCapture(["rev-parse", "--show-prefix"], cwd))
-    .toString("utf8")
-    .trim()
-    .replace(/\/+$/u, "");
-  let resolvedRevision: string;
-  try {
-    resolvedRevision = (
-      await gitCapture(["rev-parse", "--verify", `${revision}^{commit}`], gitRoot)
-    )
-      .toString("utf8")
-      .trim();
-  } catch (error) {
-    throw new Error(`runner revision ${revision} is not present in the local checkout ${cwd}`, {
-      cause: error,
-    });
-  }
-  if (resolvedRevision !== revision) {
-    throw new Error(`runner revision resolved to ${resolvedRevision}, expected ${revision}`);
-  }
-  const head = (await gitCapture(["rev-parse", "HEAD"], gitRoot)).toString("utf8").trim();
-  if (requireHead && head !== revision) {
-    throw new Error(
-      `action checkout HEAD ${head} differs from requested runner revision ${revision}`,
-    );
-  }
-  let archive: Buffer;
-  try {
-    const treeish = subpath ? `${revision}:${subpath}` : revision;
-    archive = await gitCapture(["archive", "--format=tar.gz", treeish], gitRoot);
-  } catch (error) {
-    throw new Error(`failed to archive runner revision ${revision} from ${cwd}`, { cause: error });
-  }
-  const manifestSpec = subpath ? `${revision}:${subpath}/package.json` : `${revision}:package.json`;
-  const rawManifest = await gitCapture(["show", manifestSpec], gitRoot)
-    .then((buf) => buf.toString("utf8"))
-    .catch(() => undefined);
-  if (!rawManifest) return archive;
-  if (head === revision) {
-    const pkgName = packageNameFromManifest(rawManifest);
-    const deployed = pkgName ? await deployWorkspaceOverlay(gitRoot, pkgName) : undefined;
-    if (deployed) return archiveWithFilesOverlay(archive, deployed);
-  }
-  const workspaceYaml = await gitCapture(["show", `${revision}:pnpm-workspace.yaml`], gitRoot)
-    .then((buf) => buf.toString("utf8"))
-    .catch(() => undefined);
-  const resolved = workspaceYaml ? resolveCatalogManifest(rawManifest, workspaceYaml) : undefined;
-  return resolved ? archiveWithFilesOverlay(archive, { "package.json": resolved }) : archive;
-}
-
-async function gitCapture(args: readonly string[], cwd: string): Promise<Buffer> {
-  return commandCapture("git", args, cwd);
-}
-
-async function commandCapture(
-  command: string,
-  args: readonly string[],
-  cwd: string,
-): Promise<Buffer> {
-  return new Promise((resolveCapture, reject) => {
-    const child = spawn(command, [...args], { cwd, stdio: ["ignore", "pipe", "pipe"] });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
-    child.on("error", reject);
-    child.on("close", (code, signal) => {
-      if (code === 0) resolveCapture(Buffer.concat(stdout));
-      else
-        reject(
-          new Error(
-            `${command} ${args.join(" ")} failed (${signal ?? `exit ${code}`}): ${Buffer.concat(stderr).toString("utf8").trim()}`,
-          ),
-        );
-    });
-  });
-}
-
 async function createVercelSandbox(input: CreateSandboxInput): Promise<SandboxHandle> {
   const { Sandbox } = await import("@vercel/sandbox");
   const created = await Sandbox.create(input as Parameters<typeof Sandbox.create>[0]);
@@ -1923,8 +1532,7 @@ async function followOutput(
         // Marker lines from the worker drive the displayed phase instead of the output tail.
         const marker = /^eve-bench-phase: (.+)$/u.exec(clean);
         if (marker && index < pending.length - 1) {
-          trial.phase = marker[1]!;
-          trial.phaseStartedAt = new Date().toISOString();
+          setPhase(trial, marker[1]!);
           continue;
         }
         trial.line = clean;
@@ -2135,27 +1743,13 @@ function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-function finishedStatus(trial: JobResult["trials"][number]): FinishedTrialStatus {
-  const finished: {
-    task: string;
-    attempt: number;
-    reward: number | null;
-    agentStatus: JobResult["trials"][number]["agent"]["status"];
-    durationMs: number;
-    inputTokens?: number;
-    outputTokens?: number;
-    error?: string;
-  } = {
-    task: trial.task,
-    attempt: trial.attempt,
-    reward: trial.reward,
-    agentStatus: trial.agent.status,
-    durationMs: Math.max(0, Date.parse(trial.finishedAt) - Date.parse(trial.startedAt)),
-  };
-  if (trial.usage) {
-    finished.inputTokens = trial.usage.inputTokens;
-    finished.outputTokens = trial.usage.outputTokens;
-  }
-  if (trial.error) finished.error = trial.error;
-  return finished;
+function setPhase(target: { phase?: string; phaseStartedAt?: string }, phase: string): string {
+  target.phase = phase;
+  target.phaseStartedAt = new Date().toISOString();
+  return phase;
+}
+
+function clearPhase(target: { phase?: string; phaseStartedAt?: string }): void {
+  target.phase = undefined;
+  target.phaseStartedAt = undefined;
 }

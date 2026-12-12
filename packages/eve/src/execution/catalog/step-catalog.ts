@@ -106,8 +106,8 @@ export function callableOf(input: CatalogInput): Callable {
   return callable;
 }
 
-export function buildStepCatalog(input: CatalogInput): StepCatalog {
-  const callable = callableOf(input);
+export function buildStepCatalog(input: CatalogInput, existing?: Callable): StepCatalog {
+  const callable = existing ?? callableOf(input);
   const skillLoader = createSkillLoader(callable.skills);
   const get = (name: string) => (name === SKILL_ENTRY_NAME ? skillLoader : callable.get(name));
   const routes = new Map(

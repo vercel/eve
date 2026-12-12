@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "vitest run --config vitest.config.ts",
+    "test": "pnpm run test:unit",
+    "test:unit": "vitest run --config vitest.config.ts",
     "test:smoke": "node scripts/check-smoke.mjs"
   },
   "dependencies": {

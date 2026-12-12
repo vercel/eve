@@ -1,6 +1,6 @@
 import { escapeReportText, renderReportTable } from "./report.ts";
 import {
-  BOOTSTRAP_RESAMPLES,
+  MIN_INTERVAL_TASKS,
   summarizeComparison,
   type ComparisonMetric,
   type ComparisonSummary,
@@ -297,7 +297,7 @@ export function renderHarnessComparison(
     ...collapsible(
       "Method",
       [
-        `The task is the unit of analysis: attempts of one task share most of their variance, so contenders are paired by task, intervals are 95% percentile intervals from ${BOOTSTRAP_RESAMPLES.toLocaleString("en-US")} seeded resamples of tasks, and p-values are two-sided, exact up to 16 differing tasks, and Holm-adjusted across contenders for each metric. Intervals are not adjusted, and with few differing tasks even a consistent gap cannot reach significance (five tasks give at best p = 0.0625 before adjustment).`,
+        `The task is the unit of analysis: attempts of one task share most of their variance, so contenders are paired by task. 95% confidence intervals require at least ${MIN_INTERVAL_TASKS} shared tasks: paired Student-t with a Jeffreys within-task binomial variance floor for resolve rate, and exact Wilcoxon signed-rank (Walsh-average) intervals for cost, token, and latency ratios (paired Student-t at five tasks). P-values are two-sided, exact up to 16 differing tasks, and Holm-adjusted across contenders for each metric. Intervals are not adjusted, and with few differing tasks even a consistent gap cannot reach significance (five tasks give at best p = 0.0625 before adjustment).`,
         "Resolved compares the mean per-task difference in resolved share; an agent failure after a model call counts as unresolved. Cost and input tokens compare the mean per completed or timed-out attempt within each task, and latency the median agent duration of those attempts per task (excluding sandbox setup and grading), so a fast crash never reads as efficient; their effect is the Hodges–Lehmann estimate of the per-task ratio with a Wilcoxon signed-rank p-value, so one outlying task cannot dominate. Tasks where either side recorded zero are left out of a ratio.",
         "Cost and tokens are the agent model usage recorded for each trial; grading is excluded. Totals are spend over every attempt; the median per trial and the vs baseline effect use completed and timed-out attempts only.",
       ].map((note) => `- ${escape(note)}`),

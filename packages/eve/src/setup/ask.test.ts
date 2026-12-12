@@ -13,7 +13,6 @@ import {
   text,
   withAnswers,
   withPolicy,
-  withRequired,
   type Asker,
   type MultiSelectOption,
   type MultiSelectQuestion,
@@ -531,6 +530,24 @@ describe("withAnswers", () => {
       'Invalid answer for "colors": green is unavailable (out of stock).',
     );
   });
+
+  it("rejects an empty array when requireSelection is true and no option is locked", async () => {
+    const asker = withAnswers({ events: [] })(untouchableAsker());
+    const question: MultiSelectQuestion<string> = {
+      key: "events",
+      message: "Select events",
+      options: [
+        { id: "issues", label: "Issues", value: "issues" },
+        { id: "pr", label: "Pull requests", value: "pr" },
+      ],
+      requireSelection: true,
+    };
+
+    await expect(asker.askMany(question)).rejects.toBeInstanceOf(InvalidAnswerError);
+    await expect(asker.askMany(question)).rejects.toThrow(
+      'Invalid answer for "events": select at least one option. Expected at least one of: issues, pr.',
+    );
+  });
 });
 
 describe("withPolicy", () => {
@@ -635,34 +652,6 @@ describe("withPolicy", () => {
     expect(value).toEqual([RED]);
     expect(single).toHaveBeenCalledTimes(1);
     expect(multiple).toHaveBeenCalledWith(expect.objectContaining({ message: "Pick colors" }));
-  });
-});
-
-describe("withRequired", () => {
-  it("marks only the listed keys required for the rungs below", async () => {
-    const asker = withRequired(["color"])(headlessAsker());
-
-    await expect(asker.ask(colorQuestion())).rejects.toBeInstanceOf(InteractionRequired);
-    await expect(
-      asker.ask(confirm({ key: "deploy", message: "Deploy now?" })),
-    ).rejects.toBeInstanceOf(SkippedSignal);
-  });
-
-  it("leaves box-intrinsic requiredness in place", async () => {
-    const asker = withRequired([])(headlessAsker());
-
-    await expect(asker.ask(colorQuestion({ required: true }))).rejects.toBeInstanceOf(
-      InteractionRequired,
-    );
-  });
-
-  it("marks listed multi-select keys required for the rungs below", async () => {
-    const asker = withRequired(["colors"])(headlessAsker());
-
-    await expect(asker.askMany(colorsQuestion())).rejects.toBeInstanceOf(InteractionRequired);
-    await expect(asker.askMany({ ...colorsQuestion(), key: "shades" })).rejects.toBeInstanceOf(
-      SkippedSignal,
-    );
   });
 });
 

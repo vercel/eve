@@ -530,7 +530,7 @@ function mergeWorkflowManifestSection<
   return nextSection as TSection;
 }
 
-function createManifestRelativeFilepath(workingDir: string, absolutePath: string): string {
+export function createManifestRelativeFilepath(workingDir: string, absolutePath: string): string {
   const normalizedFile = absolutePath.replaceAll("\\", "/");
   const normalizedWorkingDir = workingDir.replaceAll("\\", "/");
   let relativePath = relative(normalizedWorkingDir, normalizedFile).replaceAll("\\", "/");
