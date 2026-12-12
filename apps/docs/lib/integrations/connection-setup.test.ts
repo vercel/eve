@@ -551,6 +551,24 @@ describe("Jira connection setup", () => {
   });
 });
 
+describe("Keenable connection setup", () => {
+  it("pins the MCP Connect method and limits tools to search and fetch", () => {
+    const integration = getIntegration("keenable")!;
+    const markdown = integrationMarkdown(integration);
+    const source = readFileSync(
+      new URL("../../registry/connections/keenable.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(markdown).toContain("eve add connection/keenable");
+    expect(markdown).toContain(
+      "vercel connect create keenable --name keenable --connection-method mcp",
+    );
+    expect(markdown).toContain(source.trim());
+    expect(markdown).toContain('tools: { allow: ["search_web_pages", "fetch_page_content"] }');
+  });
+});
+
 describe("Inkbox connection setup", () => {
   it("pins the MCP Connect method, matches the installed file, and gates outbound and unknown tools", () => {
     const integration = getIntegration("inkbox")!;

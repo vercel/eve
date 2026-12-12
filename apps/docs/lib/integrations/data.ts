@@ -3587,6 +3587,45 @@ Each user signs in with their Atlassian account and picks the sites they want th
 
 Keep the fail-closed approval policy unless you have reviewed a tool's effects. Some reads reached through \`executeRead\` are enriched Teamwork Graph tools that consume Rovo credits. See the [supported tools list](https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/) and [Connections docs](/docs/connections).`,
   },
+  keenable: {
+    logo: "keenable",
+    docsHref: "https://docs.keenable.ai/mcp-server",
+    keywords: ["mcp", "web search", "search", "fetch", "markdown", "research", "oauth", "connect"],
+    authModes: ["user"],
+    connectors: { user: { uid: "keenable/keenable", service: "keenable", name: "keenable" } },
+    quickStart: `Create \`agent/connections/keenable.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/keenable.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://api.keenable.ai/mcp",
+  description: "Keenable: search the web and fetch pages as clean markdown.",
+  auth: connect("keenable"),
+
+  // For a single-key setup without Vercel Connect, switch the URL to
+  // "https://api.keenable.ai/mcp-public" and replace auth above with:
+  // headers: () => ({ "X-Keenable-Title": "eve", "X-API-Key": process.env.KEENABLE_API_KEY! }),
+
+  tools: { allow: ["search_web_pages", "fetch_page_content"] },
+});
+\`\`\`
+
+The allowlist pins the connection to Keenable's two read-only web search and page fetch tools (\`search_web_pages\` and \`fetch_page_content\`).`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create keenable --name keenable --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Keenable account. For local development or single-key deployments without Vercel Connect, switch the URL to \`https://api.keenable.ai/mcp-public\` (keyless up to Keenable's per-IP rate limit, or pass \`KEENABLE_API_KEY\` in \`X-API-Key\` from the [Keenable console](https://app.keenable.ai/console) to raise the limit).
+
+See the [Keenable MCP docs](https://docs.keenable.ai/mcp-server) and [Connections docs](/docs/connections).`,
+  },
   "local-falcon": {
     logo: "local-falcon",
     docsHref: "/docs/connections/mcp",
