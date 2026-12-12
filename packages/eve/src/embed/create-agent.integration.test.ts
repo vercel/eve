@@ -189,7 +189,16 @@ describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)"
         .poll(() => parentMessages.join("\n"), { timeout: 10_000 })
         .toContain("CHILD_REVIEW_OK");
     } finally {
-      await Promise.all([sessionA.end().catch(() => {}), sessionB.end().catch(() => {})]);
+      await Promise.all([
+        sessionA
+          .end()
+          .then((delivery) => delivery.result())
+          .catch(() => {}),
+        sessionB
+          .end()
+          .then((delivery) => delivery.result())
+          .catch(() => {}),
+      ]);
     }
   });
 
