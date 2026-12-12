@@ -48,6 +48,7 @@ const API_KEY_CONNECTIONS: Readonly<Record<string, readonly string[]>> = {
   context7: ["CONTEXT7_API_KEY"],
   dataforseo: ["DATAFORSEO_USERNAME", "DATAFORSEO_PASSWORD"],
   firecrawl: ["FIRECRAWL_API_KEY"],
+  parallel: ["PARALLEL_API_KEY"],
   stacktree: ["STACKTREE_API_KEY"],
   waydock: ["WAYDOCK_MCP_KEY"],
 };
