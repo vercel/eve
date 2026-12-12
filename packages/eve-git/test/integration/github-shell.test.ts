@@ -184,7 +184,8 @@ test("asks authorize with the argv, caller, owner, repository, and token before 
   assert.equal(runs.length, 1);
 });
 
-test("resolves one user grant for every repository through ctx.getToken and re-authorizes on 401", async () => {
+test("resolves one user grant for every repository through ctx.getToken and re-authorizes on confirmed 401", async (t) => {
+  const check = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 401 }));
   const getTokenCalls: Parameters<ToolContext["getToken"]>[] = [];
   const requireAuthCalls: Parameters<ToolContext["requireAuth"]>[] = [];
   const getToken: ToolContext["getToken"] = async (...args) => {
@@ -226,6 +227,7 @@ test("resolves one user grant for every repository through ctx.getToken and re-a
     dependencies,
   );
 
+  assert.equal(check.mock.callCount(), 0);
   assert.equal(getTokenCalls.length, 3);
   for (const [provider, options] of getTokenCalls) {
     assert.equal(options, undefined);
@@ -243,7 +245,52 @@ test("resolves one user grant for every repository through ctx.getToken and re-a
   stderr = "GitHub ref lookup failed: 401";
   await assert.rejects(executeGitHubShell(READ, config, dependencies), /authorization required/u);
   assert.equal(requireAuthCalls.length, 2);
+  assert.equal(check.mock.callCount(), 2);
   assert.equal(runs.length, 5);
+});
+
+test("returns a failed write without replay or sign-in when GitHub rejection is unconfirmed", async (t) => {
+  const runs: Parameters<SandboxSession["run"]>[0][] = [];
+  const config = { ...CONFIG, principalType: "user" as const };
+  let status = 200;
+  const check = t.mock.method(globalThis, "fetch", async () => {
+    if (status === 0) throw new Error("private transport error");
+    return new Response("private response", { status });
+  });
+  const run = () =>
+    executeGitHubShell(WRITE, config, {
+      sessionId: "child",
+      getToken: async () => ({ token: "user-token" }),
+      requireAuth() {
+        throw new Error("unexpected sign-in");
+      },
+      getSandbox: async () =>
+        fakeSandbox(runs, {
+          exitCode: 128,
+          stdout: "",
+          stderr:
+            "fatal: Authentication failed for 'https://github.com/vercel/internal-agents.git/'",
+        }),
+    });
+
+  const failed = await run();
+  assert.equal(failed.exitCode, 128);
+  assert.match(failed.stderr, /GitHub accepted/u);
+  assert.doesNotMatch(failed.stderr, /private response|user-token/u);
+  const [url, init] = check.mock.calls[0]!.arguments;
+  assert.equal(url, "https://api.github.com/user");
+  assert.ok(init);
+  assert.equal(new Headers(init.headers).get("authorization"), "Bearer user-token");
+  assert.equal(init.redirect, "error");
+  assert.ok(init.signal);
+  for (status of [403, 503, 0]) {
+    const unknown = await run();
+    assert.equal(unknown.exitCode, 128);
+    assert.match(unknown.stderr, /could not verify/u);
+    assert.doesNotMatch(unknown.stderr, /private|user-token/u);
+  }
+  assert.equal(check.mock.callCount(), 4);
+  assert.equal(runs.length, 4);
 });
 
 test("user tokens cannot satisfy repository allowlists with a declared target", async () => {
@@ -568,7 +615,8 @@ test("leases each command only the GitHub hosts and repository it needs", async 
   assert.equal(gh["github.com"]![0]!.match!.path, undefined);
 });
 
-test("explains a git credential outside the declared repository instead of re-authorizing", async () => {
+test("explains a git credential outside the declared repository instead of re-authorizing", async (t) => {
+  const check = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 401 }));
   const requireAuthCalls: unknown[] = [];
   let stderr = "";
   const run = (input: GitHubShellInput) =>
@@ -590,6 +638,7 @@ test("explains a git credential outside the declared repository instead of re-au
 
   stderr = "fatal: Authentication failed for 'https://github.com/acme/other.git/'";
   const output = await run(WRITE);
+  assert.equal(check.mock.callCount(), 0);
   assert.equal(requireAuthCalls.length, 0);
   assert.match(output.stderr, /covers only https:\/\/github\.com\/vercel\/internal-agents\./u);
 
