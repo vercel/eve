@@ -310,7 +310,9 @@ export function postgres(
       maxDurationMs: options.maxDurationMs,
       onHandover: options.onHandover,
       shutdownSignal: options.shutdownSignal,
-      wrapStorage: createSpillWrapper(options.spillThresholdBytes),
+      wrapStorage: createSpillWrapper(
+        options.spillThresholdBytes ?? (options.blobs === undefined ? false : undefined),
+      ),
     },
   );
 }

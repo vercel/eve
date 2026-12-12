@@ -1,17 +1,7 @@
-import type { ModelMessage } from "ai";
-
-import { runCoreStep, type CoreSnapshot } from "#execution/core/core-step.js";
-import { runningStepCheckpoint } from "#execution/tool-port/call-executor.js";
+import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
+import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import { eventsOf } from "#harness/publication.js";
-import { storedProjection } from "#harness/session-machine/view.js";
-import type {
-  HarnessSession,
-  HarnessStepInput,
-  SessionPublication,
-  SettledTurn,
-  StepOutcome,
-} from "#harness/types.js";
+import type { HarnessSession, HarnessStepInput, SettledTurn, StepOutcome } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import {
@@ -25,22 +15,16 @@ import {
   assertContinuationDrivers,
   attachDeliveryIdOnError,
   buildActorReport,
-  collectSliceAbortSignal,
-  computeCommitTransition,
+  projectActorCheckpoint,
   createActorControls,
   createLocalSessionRegistry,
-  createOpeningCheckpointScheduler,
-  createSafeSessionObserver,
   DEFAULT_LEASE_MS,
-  DEFAULT_MAX_STEPS_PER_SLICE,
   DEFAULT_MAX_STEPS_PER_TURN,
-  finishSliceOutcome,
   isSessionEnded,
   observeMailboxForSlice,
   planActorSlice,
   registerDeliveryWaiter,
   rejectFailedWaiters,
-  resolveCompletedSliceMeta,
   settleActiveWaiters,
   settleEndedWaiters,
   takeWaiters,
@@ -59,22 +43,21 @@ import {
   canAdmitDuringActiveTurn,
   createInitialSessionRecord,
   deliveryIdOf,
-  fromPendingDelivery,
+  hasActiveCancel,
   hasAdmittablePendingInput,
   hasTurnPayload,
   HISTORY_CHUNK_SIZE,
   hydrateHarnessSession,
   isSessionDue,
   isSessionLeaseActive,
-  joinSessionContext,
+  activeTurnOf,
+  mergeCancelRequested,
   saveHistoryChunks,
-  splitSessionContext,
   type PendingDelivery,
   type SessionAuthRecord,
 } from "#hosts/fenced/session-record.js";
 import {
   absorb,
-  createLineFilter,
   createRunIo,
   queuePrefixOf,
   registerWorldQueueHandler,
@@ -88,11 +71,12 @@ import {
   type Plan,
   type RunHandle,
   type RunIo,
+  type StreamSeek,
   type WakeInput,
   type WorldIoConfig,
   type WorldSessionRecord,
 } from "./world-actor-io.js";
-import type { WorldPort, WorldQueueResult } from "./world-port.js";
+import type { WorldPort, WorldQueueOptions, WorldQueueResult } from "./world-port.js";
 
 const log = createLogger("execution.world-actor");
 
@@ -180,13 +164,16 @@ interface LocalSession extends BaseLocalSession<WorldDeliverResult> {
   limits?: WorldDriveLimits;
   state?: WorldSessionRecord["state"];
   readonly inbox: MailboxEntry[];
+  flushing?: Promise<void>;
 }
 
 interface Claim {
   readonly acquired: boolean;
+  readonly appended?: true;
   readonly duplicate?: true;
   readonly ended?: true;
   readonly takeover?: true;
+  readonly repair?: true;
   readonly record: WorldSessionRecord;
   readonly handle?: RunHandle;
   readonly cursor?: Cursor;
@@ -207,7 +194,6 @@ interface DriveRun extends ActorDriveState<WorldSessionRecord, WorldDeliverResul
   readonly drive: Drive;
   readonly leaseLost: AbortController;
   cursor: Cursor;
-  buffered: Buffered[];
   committing: Promise<void>;
   writer?: LineWriter;
   nextSeq: number;
@@ -217,8 +203,6 @@ interface DriveRun extends ActorDriveState<WorldSessionRecord, WorldDeliverResul
   driving: boolean;
   scheduledWake?: number;
 }
-
-type SliceResult = Awaited<ReturnType<typeof runCoreStep>>;
 
 type Outcome = Pick<
   WorldDeliverResult,
@@ -238,21 +222,32 @@ export function isWakeInput(value: unknown): value is WakeInput {
 
 const lineJson = (line: StoredLine) => text.decode(encodeLineBytes(line));
 
-type Buffered = readonly [
-  publication: SessionPublication,
-  messages: readonly ModelMessage[] | undefined,
-  at: string,
-  live?: true,
-];
-
 function sameDurableState(before: WorldSessionRecord, after: WorldSessionRecord): boolean {
   const durable = ({
     leaseExpiresAt: _lease,
     stagedLines: _lines,
+    streamSeek: _seek,
     updatedAt: _updated,
     ...rest
   }: WorldSessionRecord) => JSON.stringify(rest);
   return durable(before) === durable(after);
+}
+
+function advanceStreamSeek(
+  current: StreamSeek | undefined,
+  candidate: StreamSeek | undefined,
+): StreamSeek | undefined {
+  if (candidate === undefined) return current;
+  if (current === undefined) return candidate;
+  if (candidate.seq < current.seq || candidate.chunkIndex < current.chunkIndex) return current;
+  if (
+    candidate.epoch > current.epoch ||
+    candidate.seq > current.seq ||
+    candidate.chunkIndex > current.chunkIndex
+  ) {
+    return candidate;
+  }
+  return current;
 }
 
 const earliest = (...times: readonly (number | undefined)[]): number | undefined => {
@@ -272,13 +267,17 @@ export class WorldAgentKeyMismatchError extends Error {
 const delayUntil = (at: number, from: number) =>
   Math.min(MAX_QUEUE_DELAY_SECONDS, Math.max(1, Math.ceil((at - from) / 1000)));
 
-export async function scanWorldAlarms(
+interface WorldAlarmEntry {
+  readonly agentKey?: string;
+  readonly sessionId: string;
+}
+
+export async function scanWorldAlarmEntries(
   world: WorldPort,
   io: RunIo,
   at: number,
-  agentKey?: string,
-): Promise<string[]> {
-  const due: string[] = [];
+): Promise<WorldAlarmEntry[]> {
+  const due: WorldAlarmEntry[] = [];
   let cursor: string | undefined;
   do {
     const page = await world.runs.list({
@@ -293,13 +292,11 @@ export async function scanWorldAlarms(
       try {
         const handle = (await io.adopt(sessionId, run))!;
         const { record } = await io.load(handle);
-        if (
-          record !== undefined &&
-          record.agentKey === agentKey &&
-          !isSessionEnded(record) &&
-          isSessionDue(record, at)
-        ) {
-          due.push(sessionId);
+        if (record !== undefined && !isSessionEnded(record) && isSessionDue(record, at)) {
+          due.push({
+            ...(record.agentKey !== undefined && { agentKey: record.agentKey }),
+            sessionId,
+          });
         }
       } catch (error) {
         log.warn("skipped an unreadable session run while scanning alarms", {
@@ -333,7 +330,6 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     specVersion,
   );
   const leaseMs = config.leaseMs ?? DEFAULT_LEASE_MS;
-  const maxStepsPerSlice = config.maxStepsPerSlice ?? DEFAULT_MAX_STEPS_PER_SLICE;
   const maxStepsPerTurn = config.maxStepsPerTurn ?? DEFAULT_MAX_STEPS_PER_TURN;
   const reserveMs = config.handoverReserveMs ?? DEFAULT_HANDOVER_RESERVE_MS;
   const runInRequest = config.runInRequest ?? true;
@@ -415,31 +411,52 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         };
   };
 
-  const leaseFor = (current: WorldSessionRecord, ts: number): WorldSessionRecord => ({
-    ...current,
-    ...(agentKey !== undefined && { agentKey }),
-    fence: current.fence + 1,
-    leaseExpiresAt: ts + leaseMs,
-    ownerId,
-    updatedAt: ts,
-  });
+  const leaseFor = (
+    handle: RunHandle,
+    current: WorldSessionRecord,
+    ts: number,
+  ): WorldSessionRecord => {
+    const isTakeover = current.ownerId !== undefined || current.linesDirty === true;
+    const streamSeek = isTakeover
+      ? current.streamSeek
+      : advanceStreamSeek(current.streamSeek, io.confirmedSeek(handle, current.fence));
+    return {
+      ...current,
+      ...(agentKey !== undefined && { agentKey }),
+      fence: current.fence + 1,
+      leaseExpiresAt: ts + leaseMs,
+      ownerId,
+      ...(streamSeek !== undefined && { streamSeek }),
+      updatedAt: ts,
+    };
+  };
 
   const takeoverOf = (current: WorldSessionRecord) =>
     current.ownerId !== undefined || current.linesDirty === true ? { takeover: true as const } : {};
 
+  const hasUnpublishedLines = (handle: RunHandle, record: WorldSessionRecord): boolean => {
+    if (record.linesDirty === true) return true;
+    if ((record.stagedLines?.length ?? 0) === 0) return false;
+    const target = record.nextLineSeq ?? 0;
+    if ((record.streamSeek?.seq ?? 0) >= target) return false;
+    const localConfirmed = io.confirmedSeek(handle, record.fence);
+    return localConfirmed === undefined || localConfirmed.seq < target;
+  };
+
   async function acquireOrEnqueue(
     sessionId: string,
     input?: PendingDelivery,
-    cancel?: true,
+    cancel?: true | string,
     alreadyPosted = false,
     onlyIfDue = false,
+    existingHandle?: RunHandle,
   ): Promise<Claim | undefined> {
-    const handle = await io.open(sessionId, input !== undefined);
+    const handle = existingHandle ?? (await io.open(sessionId, input !== undefined));
     if (handle === undefined) return undefined;
     const id = deliveryIdOf(input);
     let posted = alreadyPosted;
     for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
-      const outcome = await io.cas<Claim | "post" | undefined>(handle, (existing) => {
+      const outcome = await io.cas<Claim | "post" | undefined>(handle, async (existing) => {
         if (existing === undefined && input === undefined) return done(undefined);
         assertAgentKey(existing);
         if (existing !== undefined && isSessionEnded(existing)) {
@@ -458,22 +475,47 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             record: current,
           });
         }
-        const pendingInputs =
-          input === undefined || queued ? current.pendingInputs : [...current.pendingInputs, input];
+        const appended = input !== undefined && !queued;
+        const pendingInputs = appended ? [...current.pendingInputs, input] : current.pendingInputs;
+        const recordTurnId = cancel === undefined ? undefined : activeTurnOf(current.state);
+        if (
+          typeof cancel === "string" &&
+          recordTurnId !== cancel &&
+          (!active || recordTurnId !== undefined)
+        )
+          return done({ acquired: false, record: current });
         if (active) {
+          const nextCancel = mergeCancelRequested(current.cancelRequested, cancel, recordTurnId);
           const requestCancel =
-            cancel === true && current.ownerId !== ownerId && current.cancelRequested !== true;
-          if ((input !== undefined && !queued) || requestCancel) return done("post");
-          return done({ acquired: false, record: { ...current, pendingInputs } });
+            cancel !== undefined &&
+            current.ownerId !== ownerId &&
+            nextCancel !== current.cancelRequested;
+          if (appended || requestCancel) return done("post");
+          return done({
+            acquired: false,
+            record: { ...current, pendingInputs },
+          });
         }
-        if (onlyIfDue && !isSessionDue(current, ts)) {
+
+        const repair = onlyIfDue && !isSessionDue(current, ts);
+        if (
+          repair &&
+          (!hasUnpublishedLines(handle, current) ||
+            (!current.linesDirty &&
+              (await io.publishedThrough(handle, current.fence, current.nextLineSeq ?? 0))))
+        ) {
           return done({ acquired: false, record: current });
         }
-        const record = leaseFor({ ...current, pendingInputs }, ts);
+        const record = leaseFor(handle, { ...current, pendingInputs }, ts);
         return {
           kind: "write",
           record,
-          result: { acquired: true, record, ...takeoverOf(current) },
+          result: {
+            acquired: true,
+            ...((appended || posted) && { appended: true as const }),
+            record,
+            ...(repair ? { takeover: true as const, repair: true as const } : takeoverOf(current)),
+          },
         };
       });
       if (outcome.result !== "post") {
@@ -481,7 +523,9 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       }
       await io.post(
         handle,
-        input === undefined ? { kind: "cancel" } : { input, kind: "input" },
+        input === undefined
+          ? { kind: "cancel", ...(typeof cancel === "string" && { turnId: cancel }) }
+          : { input, kind: "input" },
         id,
       );
       posted = true;
@@ -499,7 +543,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       const ts = now();
       const current = existing ?? initialRecord(sessionId, ts);
       if (isSessionLeaseActive(current, ts)) return done({ acquired: false, record: current });
-      const record = leaseFor(current, ts);
+      const record = leaseFor(handle, current, ts);
       return { kind: "write", record, result: { acquired: true, record, ...takeoverOf(current) } };
     });
     return claimOf(handle, outcome)!;
@@ -514,14 +558,12 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     ...(outcome?.handover === true && { handover: true as const }),
   });
 
-  const observe = createSafeSessionObserver(config.onEvent, log);
-
   const controls = createActorControls(
     claimed,
     forget,
     now,
     acquireForControl,
-    (id) => acquireOrEnqueue(id, undefined, true),
+    (id, turnId) => acquireOrEnqueue(id, undefined, turnId ?? true),
     (id, claim, local) => driveInRequest(id, claim, local, driveOptions(undefined, now())),
   );
 
@@ -538,36 +580,65 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     ...(wakeAt !== undefined && { wakeAt }),
   });
 
+  const enqueueStrict = async (
+    handle: RunHandle,
+    input: WakeInput,
+    options: Parameters<typeof io.enqueue>[2],
+  ): Promise<WorldQueueResult> => {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await io.enqueue(handle, input, options);
+      } catch (error) {
+        if (attempt >= QUEUE_SEND_ATTEMPTS) throw error;
+      }
+    }
+  };
+
   const enqueueQuietly = async (
     handle: RunHandle,
     input: WakeInput,
     options: Parameters<typeof io.enqueue>[2],
   ): Promise<WorldQueueResult | undefined> => {
-    for (let attempt = 1; ; attempt += 1) {
-      try {
-        return await io.enqueue(handle, input, options);
-      } catch (error) {
-        if (attempt >= QUEUE_SEND_ATTEMPTS) {
-          log.warn("a WorldActor queue send failed", {
-            error,
-            reason: input.reason,
-            sessionId: input.sessionId,
-          });
-          return undefined;
-        }
-      }
+    try {
+      return await enqueueStrict(handle, input, options);
+    } catch (error) {
+      log.warn("a WorldActor queue send failed", {
+        error,
+        reason: input.reason,
+        sessionId: input.sessionId,
+      });
+      return undefined;
     }
   };
 
   async function openWriter(handle: RunHandle, claim: Claim) {
     const { record } = claim;
     const pending = record.stagedLines ?? [];
+    if (claim.takeover === true) io.invalidateLocalFeed(handle);
     const fenced = claim.takeover === true ? await io.fenceStream(handle, record.fence) : undefined;
-    const allocated = Math.max(record.nextLineSeq ?? 0, fenced ?? 0);
-    const confirmedThrough = io.confirmedLines(handle, record.fence - 1) ?? 0;
+    const allocated = Math.max(record.nextLineSeq ?? 0, fenced?.next ?? 0);
+    const prevSeek = io.confirmedSeek(handle, record.fence - 1);
+    const confirmedThrough = prevSeek?.seq ?? 0;
     const start =
-      fenced ?? Math.min(Math.max(pending[0]?.seq ?? allocated, confirmedThrough), allocated);
-    const writer = io.createLineWriter(handle, record.fence, start, config.streamFlushMs);
+      fenced?.next ?? Math.min(Math.max(pending[0]?.seq ?? allocated, confirmedThrough), allocated);
+    const baseSeek = record.streamSeek;
+    const startChunkIndex =
+      fenced !== undefined
+        ? fenced.chunkIndex
+        : prevSeek !== undefined && prevSeek.seq === start
+          ? prevSeek.chunkIndex
+          : baseSeek !== undefined && start >= baseSeek.seq
+            ? baseSeek.chunkIndex + (start - baseSeek.seq)
+            : start;
+    const initialSeek: StreamSeek | undefined =
+      fenced !== undefined
+        ? { chunkIndex: fenced.chunkIndex, epoch: record.fence, seq: fenced.next }
+        : undefined;
+    if (claim.takeover !== true) io.beginLocalFeed(handle, record.fence, start);
+    const writer = io.createLineWriter(handle, record.fence, start, startChunkIndex, {
+      flushMs: config.streamFlushMs,
+      initialSeek,
+    });
     const covered = new Set(pending.map(({ seq }) => seq));
     for (let seq = start; seq < allocated; seq += 1) {
       if (!covered.has(seq)) writer.put(seq, undefined);
@@ -599,6 +670,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         if (!isSuperseded(error)) throw error;
         run.leaseLost.abort();
         run.writer?.stop();
+        io.invalidateLocalFeed(handle);
         throw lostLease(run);
       }
     };
@@ -608,7 +680,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       if (
         next.ownerId !== undefined ||
         isSessionEnded(next) ||
-        (!hasAdmittablePendingInput(late) && late.cancelRequested !== true)
+        (!hasAdmittablePendingInput(late) && !hasActiveCancel(late))
       ) {
         return late;
       }
@@ -617,7 +689,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         leaseExpiresAt: now() + leaseMs,
         ownerId,
         updatedAt: now(),
-      }).catch(() => next);
+      }).catch(() => late);
     };
 
     const heartbeat = setInterval(
@@ -678,7 +750,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
   function waiterSettlement(run: DriveRun) {
     const { fence, local } = run;
     const resolveTaken = (id: string, result: WorldDeliverResult) => {
-      for (const waiter of takeWaiters(local, id)) waiter.resolve(result);
+      for (const waiter of takeWaiters(local, id, fence)) waiter.resolve(result);
     };
 
     return {
@@ -688,13 +760,13 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         for (const id of run.takenIds) {
           resolveTaken(id, report(run.record, false, { deliveryId: id, exit, handover: true }));
         }
-        for (const [id, waiters] of local.waiters) {
-          const result = report(run.record, true, { deliveryId: id, handover: true });
-          for (const waiter of waiters) if (waiter.fence === fence) waiter.resolve(result);
-          local.waiters.delete(id);
+        for (const id of local.waiters.keys()) {
+          resolveTaken(id, report(run.record, true, { deliveryId: id, handover: true }));
         }
-        for (const pending of local.controls.splice(0)) {
-          pending.resolve(report(run.record, false, { exit, handover: true }));
+        if (local.fence === fence) {
+          for (const pending of local.controls.splice(0)) {
+            pending.resolve(report(run.record, false, { exit, handover: true }));
+          }
         }
         return report(run.record, false, { exit, handover: true });
       },
@@ -739,6 +811,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         () => false,
       );
       run.writer!.stop();
+      if (reason === "cutoff" || !flushed) io.invalidateLocalFeed(handle);
       run.record = await lease.writeOwned({
         ...absorb(run.record, local.inbox.splice(0)),
         ...(reason === "cutoff" && {
@@ -751,17 +824,17 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         ownerId: undefined,
         updatedAt: now(),
       });
+      stopDriving(run);
       if (!drive.inDelivery) {
         await enqueueQuietly(handle, wakeInput(sessionId, "handover"), { delaySeconds: 0 });
       }
-      const result = settlement.settleHandover(exit);
-      stopDriving(run);
-      return result;
+      return settlement.settleHandover(exit);
     };
 
     const abandon = async (error: unknown) => {
       stopDriving(run);
       run.writer?.stop();
+      io.invalidateLocalFeed(handle);
       run.failed = true;
       if (local.driving === 0) local.slice = local.steering = undefined;
       settlement.rejectFailed(error);
@@ -799,7 +872,8 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           (record.ownerId === undefined &&
             (record.pendingInputs.length > 0 ||
               record.hasRunnableWork === true ||
-              record.cancelRequested === true ||
+              hasActiveCancel(record) ||
+              hasUnpublishedLines(handle, record) ||
               (record.wakeAt !== undefined && record.wakeAt !== run.scheduledWake))));
       if (owesWake) {
         await enqueueQuietly(handle, wakeInput(sessionId, "backstop"), {
@@ -808,6 +882,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       }
       stopDriving(run);
       if (local.driving === 0) {
+        local.activeTurnId = undefined;
         local.limits = undefined;
         local.nextLineSeq = undefined;
       }
@@ -825,68 +900,33 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
 
   function sliceStream(run: DriveRun, lease: Lease, scheduler: Scheduler) {
     const { fence, handle, local, sessionId } = run;
-    const opening = createOpeningCheckpointScheduler(
-      () => run.buffered.at(-1)?.[3] === true,
-      (error) =>
-        log.warn("an opening checkpoint failed; the drive stops at its next commit", {
-          error,
-          fence,
-          sessionId,
-        }),
-    );
-
-    const onEvent =
-      (isOpen: () => boolean) =>
-      async (publication: SessionPublication, messages?: readonly ModelMessage[]) => {
-        if (!isOpen() || run.cut) return;
-        if (Array.isArray(publication)) {
-          run.buffered.push([publication, messages, new Date(now()).toISOString()]);
-          return;
-        }
-        if (liveProgress && run.buffered.length > 0) {
-          run.buffered.push([publication, messages, new Date(now()).toISOString(), true]);
-          opening.openSoon(runningStepCheckpoint());
-          return;
-        }
-        if (liveProgress) {
-          const seq = run.nextSeq;
-          run.nextSeq += 1;
-          const [line] = linesOf(eventsOf(publication), new Date(now()).toISOString());
-          run.writer!.put(seq, lineJson(line!));
-        }
-        return observe(sessionId, publication, messages);
-      };
-
-    const react = async (
-      snapshot: CoreSnapshot,
-      events: readonly ReturnType<typeof eventsOf>[],
-    ) => {
-      await snapshot.react(events.flat()).catch((error: unknown) => {
-        log.warn("the harness event handlers failed", { error, sessionId });
-      });
-    };
-
-    const commit = (
-      snapshot: CoreSnapshot,
-      runnable: boolean,
-      wakeAt: number | undefined,
-      turnSteps: WorldSessionRecord["turnSteps"],
-      sliceEnd: boolean,
-      cancelled?: true,
-    ): Promise<void> => {
+    const publisher = createActorPublisher({
+      sessionId,
+      now,
+      onEvent: config.onEvent,
+      log,
+      progress: liveProgress
+        ? {
+            kind: "stored",
+            emit(progress) {
+              run.writer!.put(run.nextSeq++, lineJson({ progress }), false);
+            },
+          }
+        : undefined,
+    });
+    const commit = (entry: ActorSliceCommit): Promise<void> => {
+      const { snapshot, sliceEnd } = entry;
       if (run.cut) return Promise.reject(lostLease(run));
-      const flushed = run.buffered;
-      run.buffered = [];
-      const events = flushed.flatMap(([publication, , , live]) =>
-        live === true ? [] : [eventsOf(publication)],
-      );
+      const flushed = publisher.take();
       const ts = now();
-      const lines = flushed.flatMap(([publication, , at]) => linesOf(eventsOf(publication), at));
+      const lines = flushed.flatMap<StoredLine>((entry) =>
+        entry.progress
+          ? [{ progress: entry.publication }]
+          : linesOf(entry.publication, new Date(entry.at).toISOString()),
+      );
       const first = run.nextSeq;
       run.nextSeq += lines.length;
       const staged = lines.map((line, index) => ({ line, seq: first + index }));
-      const projection = storedProjection(snapshot.session.state);
-      const ended = projection.view.session.status === "ended";
       run.committing = run.committing.then(async () => {
         if (run.leaseLost.signal.aborted || run.cut) throw lostLease(run);
         const previous = run.record;
@@ -899,58 +939,38 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           previous.historyChunkIds,
         );
         const latest = absorb(run.record, local.inbox.splice(0));
-        const nextContext = splitSessionContext(snapshot.serializedContext);
-        const { cancelRequested, deliveredIds, leased, pendingInputs } = computeCommitTransition(
-          latest,
-          run.taken,
-          projection,
-          runnable,
-          ended,
-          cancelled,
-          local.controls.length,
-          false,
-          snapshot.session.state,
-          nextContext,
-        );
-        local.auth = nextContext.auth;
-        local.state = snapshot.session.state;
-        if (!leased) await run.writer!.flush();
+        const checkpoint = projectActorCheckpoint(latest, {
+          ...entry,
+          hasControls: local.controls.length > 0,
+          historyChunkIds,
+          leaseMs,
+          now: ts,
+          ownerId,
+          taken: run.taken,
+        });
+        const ended = isSessionEnded(checkpoint);
+        local.auth = checkpoint.auth;
+        local.state = checkpoint.state;
+        const confirmedBefore = run.writer!.confirmed();
+        const earliestStaged =
+          latest.stagedLines?.find(({ seq }) => seq >= confirmedBefore)?.seq ?? first;
+        if (checkpoint.ownerId === undefined && confirmedBefore < earliestStaged) {
+          await run.writer!.flush();
+        }
         const confirmed = run.writer!.confirmed();
+        const streamSeek = advanceStreamSeek(latest.streamSeek, run.writer!.confirmedSeek());
         const stagedLines = [
           ...(latest.stagedLines?.filter(({ seq }) => seq >= confirmed && seq < first) ?? []),
           ...staged.filter(({ seq }) => seq >= confirmed),
         ];
         const next: WorldSessionRecord = {
-          ...(latest.agentKey !== undefined && { agentKey: latest.agentKey }),
-          ...(nextContext.auth !== undefined && { auth: nextContext.auth }),
-          cancelRequested,
-          compaction: snapshot.session.compaction,
+          ...checkpoint,
+          agentKey: latest.agentKey,
           consecutiveCutoffs: sliceEnd ? undefined : latest.consecutiveCutoffs,
-          continuationToken: snapshot.session.continuationToken,
-          ...(snapshot.session.outputSchema !== undefined && {
-            outputSchema: snapshot.session.outputSchema,
-          }),
-          deliveredIds,
-          fence,
-          ...(nextContext.harnessState !== undefined && { harnessState: nextContext.harnessState }),
-          hasRunnableWork: !ended && runnable ? true : undefined,
-          historyChunkIds,
           historyTail: sealed < history.length ? history.slice(sealed) : undefined,
-          leaseExpiresAt: leased ? ts + leaseMs : undefined,
-          linesClosed: ended ? true : latest.linesClosed,
           nextLineSeq: run.nextSeq,
-          ownerId: leased ? ownerId : undefined,
-          pendingInputs,
-          ...(nextContext.reactions !== undefined && { reactions: nextContext.reactions }),
-          ...(latest.rootSessionId !== undefined && { rootSessionId: latest.rootSessionId }),
-          schemaVersion: latest.schemaVersion,
-          sessionId,
           stagedLines: stagedLines.length > 0 ? stagedLines : undefined,
-          state: snapshot.session.state,
-          turnSteps: ended ? undefined : turnSteps,
-          updatedAt: ts,
-          ...(nextContext.userState !== undefined && { userState: nextContext.userState }),
-          wakeAt: ended ? undefined : wakeAt,
+          streamSeek,
         };
         const unchanged = staged.length === 0 && sameDurableState(latest, next);
         if (!ended && next.wakeAt !== undefined) await scheduler.scheduleAlarm(next, true);
@@ -959,26 +979,29 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         lease.observeMailbox(run.record);
         run.taken = undefined;
         for (const { line, seq } of staged) run.writer!.put(seq, lineJson(line));
-        if (run.record.ownerId !== ownerId) await scheduler.scheduleAlarm(run.record);
-        if (ended) {
-          await run.writer!.flush();
-          await world.streams.close(handle.runId, handle.streamName);
-        }
-        if (config.onEvent !== undefined && flushed.length > 0) {
-          const context = { beforeView: storedProjection(previous.state).view };
-          for (const [publication, messages] of flushed) {
-            await observe(sessionId, publication, messages, context);
+        let flushing: Promise<void> | undefined;
+        if (run.record.ownerId !== ownerId) {
+          const flush = run.writer!.flush();
+          flushing = flush.catch((error: unknown) => {
+            log.warn("a released session's stream lines are still unwritten", { error, sessionId });
+          });
+          local.flushing = flushing;
+          stopDriving(run);
+          await scheduler.scheduleAlarm(run.record);
+          if (ended) {
+            await flush;
+            await world.streams.close(handle.runId, handle.streamName);
+            io.endLocalFeed(handle, fence, true);
           }
         }
-        await react(snapshot, events);
+        await publisher.committed(flushed, previous, snapshot);
+        if (flushing) await flushing;
       });
       return run.committing;
     };
 
-    return { closeOpening: opening.close, commit, onEvent };
+    return { publisher, commit };
   }
-
-  type SliceStream = ReturnType<typeof sliceStream>;
 
   function planSlice(run: DriveRun, session: HarnessSession): ActorSlicePlan {
     run.record = absorb(run.record, run.local.inbox.splice(0));
@@ -996,100 +1019,6 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     );
   }
 
-  async function executeSlice(
-    run: DriveRun,
-    lease: Lease,
-    stream: SliceStream,
-    plan: ActorSlicePlan,
-    session: HarnessSession,
-    serializedContext: Record<string, unknown> | undefined,
-  ): Promise<"cut" | SliceResult> {
-    const { local } = run;
-    local.slice = new AbortController();
-    local.steering = new AbortController();
-    let sliceOpen = true;
-    const cutoff = lease.cutoff();
-    const running = runCoreStep({
-      abortSignal: collectSliceAbortSignal(run, plan, run.leaseLost.signal, run.drive.claimSignal),
-      agent: config.agent,
-      capabilities: config.capabilities,
-      checkpoint: async (snapshot) => {
-        if (run.cut) throw lostLease(run);
-        if (sliceOpen) await stream.commit(snapshot, true, undefined, run.record.turnSteps, false);
-      },
-      continuations: config.continuations,
-      control: plan.control,
-      externalUsage: config.externalUsage,
-      hostPorts: config.hostPorts,
-      input: fromPendingDelivery(run.taken),
-      maxSteps: maxStepsPerSlice,
-      now,
-      onEvent: stream.onEvent(() => sliceOpen),
-      priority: run.drive.priority,
-      resolveModel: config.resolveModel,
-      serializedContext,
-      session,
-      steeringSignal: local.steering.signal,
-      stop: plan.stop,
-      tools: config.tools,
-    }).finally(() => {
-      sliceOpen = false;
-      stream.closeOpening();
-    });
-    let raced: SliceResult | "cut";
-    try {
-      raced = await Promise.race([running, cutoff.reached]);
-    } finally {
-      cutoff.dispose();
-    }
-    if (raced === "cut") {
-      run.cut = true;
-      sliceOpen = false;
-      local.slice?.abort();
-      running.catch(() => undefined);
-    }
-    local.slice = local.steering = undefined;
-    return raced;
-  }
-
-  async function commitSlice(
-    run: DriveRun,
-    stream: SliceStream,
-    plan: ActorSlicePlan,
-    slice: SliceResult,
-  ) {
-    const { local } = run;
-    if (plan.stop === "cancel" || slice.cancelled === true) local.cancelling = false;
-    const { after, afterTurnId, latestTurnId, turnSteps } = resolveCompletedSliceMeta(
-      run,
-      plan,
-      slice.session.state,
-      slice.stepsRun,
-    );
-    const stepWakeAt = slice.outcome.kind === "waiting" ? slice.outcome.wakeAt : undefined;
-    const effectiveWakeAt =
-      stepWakeAt !== undefined && slice.idleWakeAt !== undefined
-        ? Math.min(stepWakeAt, slice.idleWakeAt)
-        : (stepWakeAt ?? slice.idleWakeAt);
-    await stream.commit(
-      slice,
-      slice.outcome.kind === "continue",
-      effectiveWakeAt,
-      turnSteps,
-      true,
-      slice.cancelled,
-    );
-    const turn = finishSliceOutcome(
-      run,
-      afterTurnId,
-      latestTurnId,
-      slice.outcome,
-      slice.cancelled,
-      now(),
-    );
-    return { ended: after.view.session.status === "ended", turn };
-  }
-
   async function driveClaimed(
     sessionId: string,
     claim: Claim,
@@ -1099,6 +1028,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     const handle = claim.handle!;
     local.driving += 1;
     local.fence = claim.record.fence;
+    local.activeTurnId = activeTurnOf(claim.record.state);
     local.nextLineSeq = claim.record.nextLineSeq ?? 0;
     local.limits = { cutoffAt: drive.cutoffAt, deadlineAt: drive.deadlineAt };
     const shutdownCutoff = new AbortController();
@@ -1126,7 +1056,6 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         : AbortSignal.any([drive.cutoffSignal, shutdownCutoff.signal]);
     const effectiveDrive: Drive = { ...drive, cutoffSignal: effectiveCutoffSignal };
     const run: DriveRun = {
-      buffered: [],
       committing: Promise.resolve(),
       cursor: claim.cursor!,
       cut: false,
@@ -1150,15 +1079,44 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     const lease = leaseControl(run);
     const settlement = waiterSettlement(run);
     const scheduler = wakeScheduler(run, lease, settlement);
-    const stream = sliceStream(run, lease, scheduler);
+    const driver = createActorSliceDriver(
+      config,
+      run,
+      sliceStream(run, lease, scheduler),
+      run.leaseLost.signal,
+      run.drive.claimSignal,
+      run.drive.priority,
+    );
 
     try {
+      if (local.flushing) await local.flushing;
       const opened = await openWriter(handle, claim);
       run.writer = opened.writer;
       run.nextSeq = opened.allocated;
+      if (claim.repair) {
+        await run.writer.flush();
+        run.committing = run.committing.then(async () => {
+          run.record = await lease.release(
+            await lease.writeOwned({
+              ...run.record,
+              leaseExpiresAt: undefined,
+              linesDirty: undefined,
+              nextLineSeq: run.nextSeq,
+              ownerId: undefined,
+              stagedLines: undefined,
+              streamSeek: run.writer!.confirmedSeek(),
+              updatedAt: now(),
+            }),
+          );
+        });
+        await run.committing;
+        if (run.record.ownerId !== ownerId) {
+          stopDriving(run);
+          return report(run.record, false);
+        }
+      }
       let session = await hydrate(handle, run.record);
       assertContinuationDrivers(sessionId, session.state, config.continuations);
-      let serializedContext = joinSessionContext(run.record);
       let settledTurn: SettledTurn | undefined;
 
       while (true) {
@@ -1166,29 +1124,27 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           shuttingDown &&
           (run.record.pendingInputs.length > 0 ||
             run.record.hasRunnableWork === true ||
-            run.record.cancelRequested === true)
+            hasActiveCancel(run.record))
         ) {
           return await scheduler.handOver({ kind: "continue" }, "deadline");
         }
         const plan = planSlice(run, session);
-        const slice = await executeSlice(run, lease, stream, plan, session, serializedContext);
-        if (slice === "cut") return await scheduler.handOver({ kind: "continue" }, "cutoff");
-        const { ended, turn } = await commitSlice(run, stream, plan, slice);
+        const cutoff = lease.cutoff();
+        const running = driver.execute(plan, session);
+        const slice = await Promise.race([running, cutoff.reached]).finally(cutoff.dispose);
+        if (slice === "cut") {
+          run.cut = true;
+          if (local.fence === run.fence) {
+            const interrupted = local.slice;
+            local.slice = local.steering = undefined;
+            interrupted?.abort();
+          }
+          return await scheduler.handOver({ kind: "continue" }, "cutoff");
+        }
+        const { ended, turn } = await driver.complete(plan, slice);
         session = slice.session;
-        serializedContext = joinSessionContext(run.record);
         settledTurn = turn ?? settledTurn;
-        if (!ended && run.record.ownerId !== ownerId && local.inbox.length > 0) {
-          run.committing = run.committing.then(async () => {
-            run.record = await lease.release(run.record);
-          });
-          await run.committing;
-        }
         const released = run.record.ownerId !== ownerId;
-        if (released) {
-          await run.writer!.flush().catch((error: unknown) => {
-            log.warn("a released session's stream lines are still unwritten", { error, sessionId });
-          });
-        }
         settlement.settle(slice.outcome, released);
         if (ended) settlement.settleEnded(slice.outcome);
         if (local.waiters.size > 0 && (run.record.deliveredIds?.length ?? 0) > 0) {
@@ -1204,11 +1160,10 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
               ...report(run.record, false, { deliveryId: id }),
               duplicate: true,
             };
-            for (const w of takeWaiters(local, id)) w.resolve(dupResult);
+            for (const w of takeWaiters(local, id, run.fence)) w.resolve(dupResult);
           }
         }
-        if (released && (ended || local.inbox.length === 0)) {
-          stopDriving(run);
+        if (released) {
           return report(run.record, false, {
             cancelled: slice.cancelled,
             exit: slice.outcome,
@@ -1228,6 +1183,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       unsubscribeShutdown?.();
       lease.stop();
       releaseChannel?.();
+      io.endLocalFeed(handle, run.fence, run.record.linesClosed === true);
       await scheduler.finish();
     }
   }
@@ -1244,20 +1200,58 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     };
   }
 
+  const driveWake = (
+    sessionId: string,
+    key: string,
+  ): readonly [input: WakeInput, options: WorldQueueOptions] =>
+    world.capabilities?.experimental_queueHold === true
+      ? [
+          wakeInput(sessionId, "drive"),
+          {
+            experimental_hold: config.queueConsumerGroup
+              ? { consumerGroup: config.queueConsumerGroup }
+              : true,
+            idempotencyKey: `drive:${key}`,
+          },
+        ]
+      : [
+          wakeInput(sessionId, "backstop"),
+          {
+            delaySeconds: Math.max(1, Math.ceil(leaseMs / 1000)),
+            idempotencyKey: `backstop:${key}`,
+          },
+        ];
+
+  const releaseUnusedHold = (
+    sent: WorldQueueResult | undefined,
+    sessionId: string,
+  ): Promise<void> | undefined => {
+    const hold = sent?.experimental_hold;
+    if (hold?.status !== "held") return undefined;
+    const releasing = hold
+      .consume(async () => undefined)
+      .catch((error: unknown) => {
+        log.warn("failed to release unused WorldActor queue hold", { error, sessionId });
+      });
+    config.waitUntil?.(releasing);
+    return releasing;
+  };
+
   async function driveInRequest(
     sessionId: string,
     claim: Claim,
     local: LocalSession,
     drive: Drive,
+    preSent?: WorldQueueResult,
   ): Promise<WorldDeliverResult> {
     const handle = claim.handle!;
     if (world.capabilities?.experimental_queueHold === true) {
-      const sent = await enqueueQuietly(handle, wakeInput(sessionId, "drive"), {
-        experimental_hold: config.queueConsumerGroup
-          ? { consumerGroup: config.queueConsumerGroup }
-          : true,
-        idempotencyKey: `drive:${handle.runId}:${claim.record.fence}`,
-      });
+      const sent =
+        preSent ??
+        (await enqueueQuietly(
+          handle,
+          ...driveWake(sessionId, `${handle.runId}:${claim.record.fence}`),
+        ));
       const hold = sent?.experimental_hold;
       if (hold?.status === "held") {
         let result!: WorldDeliverResult;
@@ -1269,10 +1263,13 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       }
       return driveClaimed(sessionId, claim, local, drive);
     }
-    const backstop = enqueueQuietly(handle, wakeInput(sessionId, "backstop"), {
-      delaySeconds: Math.max(1, Math.ceil(leaseMs / 1000)),
-      idempotencyKey: `backstop:${handle.runId}:${claim.record.fence}`,
-    });
+    if (preSent !== undefined) {
+      return await driveClaimed(sessionId, claim, local, drive);
+    }
+    const backstop = enqueueQuietly(
+      handle,
+      ...driveWake(sessionId, `${handle.runId}:${claim.record.fence}`),
+    );
     try {
       return await driveClaimed(sessionId, claim, local, drive);
     } finally {
@@ -1296,6 +1293,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     const handle = await io.open(sessionId, false);
     if (handle === undefined || signal?.aborted) return;
     let startIndex = options.startIndex ?? 0;
+    let loadedRecord: WorldSessionRecord | undefined;
     if (!verifiedRunIds.has(handle.runId) || startIndex < 0) {
       const pause = () =>
         new Promise<void>((resolve) => {
@@ -1326,14 +1324,18 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       }
       if (loaded === undefined || signal?.aborted) return;
       assertAgentKey(loaded, handle.runId);
+      loadedRecord = loaded;
       if (startIndex < 0) {
         const total = loaded.nextLineSeq ?? 0;
         startIndex = Math.max(0, total + startIndex);
       }
     }
-    const filter = createLineFilter(sessionId);
-    for await (const entry of io.readStream(handle, { follow, signal })) {
-      if (!filter.accept(entry) || entry.kind !== "line" || entry.seq < startIndex) continue;
+    for await (const entry of io.readStream(handle, {
+      fallbackSeek: loadedRecord?.streamSeek,
+      follow,
+      signal,
+      startIndex,
+    })) {
       const line: unknown = JSON.parse(entry.json);
       if (isStoredLine(line)) yield { epoch: entry.epoch, line, seq: entry.seq };
     }
@@ -1472,21 +1474,86 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           local.nextLineSeq,
         );
       } else {
-        const claim = await acquireOrEnqueue(sessionId, addressed, undefined, posted).catch(
-          (error: unknown) => {
-            leave();
-            throw error;
-          },
-        );
-        if (claim === undefined) {
+        const handle = await io.open(sessionId, true).catch((error: unknown) => {
+          leave();
+          throw error;
+        });
+        if (handle === undefined) {
           leave();
           throw new Error(`WorldActor could not open session "${sessionId}".`);
+        }
+        const attemptKey = `${handle.runId}:${deliveryId}:${crypto.randomUUID()}`;
+        const canSpeculateEnqueue = agentKey === undefined || verifiedRunIds.has(handle.runId);
+        let claim: Claim;
+        let sent: WorldQueueResult | undefined;
+        let enqueueError: unknown;
+        if (canSpeculateEnqueue) {
+          const [claimResult, enqueueResult] = await Promise.allSettled([
+            acquireOrEnqueue(sessionId, addressed, undefined, posted, false, handle),
+            enqueueStrict(handle, ...driveWake(sessionId, attemptKey)),
+          ]);
+          sent = enqueueResult.status === "fulfilled" ? enqueueResult.value : undefined;
+          if (claimResult.status === "rejected") {
+            await releaseUnusedHold(sent, sessionId);
+            leave();
+            throw claimResult.reason;
+          }
+          claim = claimResult.value!;
+          if (enqueueResult.status === "rejected") enqueueError = enqueueResult.reason;
+        } else {
+          claim = (await acquireOrEnqueue(
+            sessionId,
+            addressed,
+            undefined,
+            posted,
+            false,
+            handle,
+          ).catch((error: unknown) => {
+            leave();
+            throw error;
+          }))!;
+          if (claim.acquired) {
+            try {
+              sent = await enqueueStrict(handle, ...driveWake(sessionId, attemptKey));
+            } catch (error) {
+              enqueueError = error;
+            }
+          }
+        }
+        if (claim.acquired && enqueueError !== undefined) {
+          const rolledBackInputs =
+            claim.appended === true || posted
+              ? claim.record.pendingInputs.filter((entry) => deliveryIdOf(entry) !== deliveryId)
+              : claim.record.pendingInputs;
+          await io
+            .write(handle, claim.cursor!, {
+              ...claim.record,
+              ...(claim.takeover === true && { linesDirty: true as const }),
+              leaseExpiresAt: undefined,
+              ownerId: undefined,
+              pendingInputs: rolledBackInputs,
+              updatedAt: now(),
+            })
+            .catch((rollbackError: unknown) => {
+              log.warn("failed to roll back WorldActor lease after queue admission failure", {
+                deliveryId,
+                error: rollbackError,
+                sessionId,
+              });
+            });
+          leave();
+          throw enqueueError;
+        }
+        if (!claim.acquired) releaseUnusedHold(sent, sessionId);
+        if (claim.acquired && claim.takeover !== true) {
+          io.beginLocalFeed(handle, claim.record.fence, claim.record.nextLineSeq ?? 0);
         }
         accept(report(claim.record, !claim.acquired, { deliveryId }), claim.record.nextLineSeq);
         if (claim.acquired) {
           waiter.fence = claim.record.fence;
-          driveInRequest(sessionId, claim, local, driveOptions(options, startedAt)).catch(
+          driveInRequest(sessionId, claim, local, driveOptions(options, startedAt), sent).catch(
             (error: unknown) => {
+              io.endLocalFeed(handle, claim.record.fence);
               leave();
               waiter.reject(error);
             },
@@ -1595,7 +1662,10 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
 
     runIdOf: async (sessionId) => (await io.open(sessionId, false))?.runId,
 
-    scanDueAlarms: (at = now()) => scanWorldAlarms(world, io, at, agentKey),
+    scanDueAlarms: async (at = now()) =>
+      (await scanWorldAlarmEntries(world, io, at))
+        .filter((entry) => entry.agentKey === agentKey)
+        .map((entry) => entry.sessionId),
 
     stream,
 

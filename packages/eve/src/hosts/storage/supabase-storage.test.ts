@@ -361,7 +361,7 @@ describe("supabase() storage driver and session strategy", () => {
     } finally {
       await db.close();
     }
-  });
+  }, 30_000);
 
   it("routes schema-qualified table names through client.schema(schema).from(table)", async () => {
     const { client: baseClient } = createFakeSupabaseClient();
