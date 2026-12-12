@@ -53,6 +53,8 @@ const BLOB_TAG = 0;
 const STREAM_WRITE_ATTEMPTS = 3;
 const utf8 = new TextEncoder();
 const text = new TextDecoder();
+const FOLLOW_TRACE_LIMIT = 4096;
+let followTraces = 0;
 
 export type MailboxEntry =
   | { readonly kind: "input"; readonly input: PendingDelivery }
@@ -68,6 +70,17 @@ interface ConfirmedLine {
   readonly epoch: number;
   readonly json: string;
   readonly seq: number;
+}
+
+interface FollowTrace {
+  feedReaderEnabled: boolean;
+  feedEntered: boolean;
+  feedYields: number;
+  durableEntered: boolean;
+  durableYields: number;
+  seeked: boolean;
+  streamGetCalls: number;
+  streamGetBytes: number;
 }
 
 interface LocalLineFeed {
@@ -1001,6 +1014,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     follow: boolean,
     startChunk: number,
     signal?: AbortSignal,
+    trace?: FollowTrace,
   ): AsyncGenerator<StreamEntry> {
     if (!follow) {
       const info = await world.streams
@@ -1023,6 +1037,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         cursor = page.cursor;
       }
     }
+    if (trace !== undefined) trace.streamGetCalls += 1;
     const readable = await world.streams.get(handle.runId, handle.streamName, startChunk);
     const reader = readable.getReader();
     const cancel = () => void reader.cancel(signal?.reason).catch(() => undefined);
@@ -1031,6 +1046,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     try {
       while (!signal?.aborted) {
         const { done, value } = await reader.read();
+        if (!done && trace !== undefined) trace.streamGetBytes += value.byteLength;
         if (done || signal?.aborted) return;
         if (value.byteLength === 0) continue;
         pending = pending.byteLength === 0 ? value : concatBytes([pending, value]);
@@ -1064,23 +1080,28 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       readonly signal?: AbortSignal;
       readonly startIndex: number;
     },
+    trace?: FollowTrace,
   ): AsyncGenerator<ConfirmedLine> {
     const { fallbackSeek, follow, signal } = options;
     let cursor = options.startIndex;
-    if (follow) {
+    const readLocalFeed: boolean = false;
+    if (readLocalFeed && follow) {
       const feed = feeds.get(handle.runId);
       const canUseFeed =
         feed !== undefined &&
         cursor >= feed.firstSeq &&
         (feed.active ||
           (feed.nextSeq > cursor && views.get(handle.runId)?.record?.fence === feed.epoch));
+      if (trace !== undefined) trace.feedReaderEnabled = true;
       if (canUseFeed) {
+        if (trace !== undefined) trace.feedEntered = true;
         feedLoop: while (!signal?.aborted) {
           while (cursor < feed.nextSeq) {
             if (cursor < feed.firstSeq) break feedLoop;
             const entry = feed.lines.get(cursor);
             cursor += 1;
             if (entry === undefined) continue;
+            if (trace !== undefined) trace.feedYields += 1;
             yield entry;
             if (signal?.aborted) return;
           }
@@ -1094,6 +1115,10 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     }
     const seek = views.get(handle.runId)?.record?.streamSeek ?? fallbackSeek;
     const canSeek = follow && seek !== undefined && cursor >= seek.seq;
+    if (trace !== undefined) {
+      trace.durableEntered = true;
+      trace.seeked = canSeek;
+    }
     const filter = createLineFilter(
       handle.sessionId,
       canSeek ? { epoch: seek.epoch, next: seek.seq } : undefined,
@@ -1103,12 +1128,56 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       follow,
       canSeek ? seek.chunkIndex : 0,
       signal,
+      trace,
     )) {
       if (!filter.accept(entry) || entry.kind !== "line" || entry.seq < cursor) continue;
+      if (trace !== undefined) trace.durableYields += 1;
       yield { epoch: entry.epoch, json: entry.json, seq: entry.seq };
     }
     if (options.requireThrough !== undefined && filter.next < options.requireThrough)
       throw new Error("Incomplete World stream");
+  }
+
+  async function* traceFollow(
+    handle: RunHandle,
+    options: Parameters<typeof readStream>[1],
+  ): AsyncGenerator<ConfirmedLine> {
+    const localFeedPresentAtStart = feeds.has(handle.runId);
+    const trace: FollowTrace = {
+      feedReaderEnabled: false,
+      feedEntered: false,
+      feedYields: 0,
+      durableEntered: false,
+      durableYields: 0,
+      seeked: false,
+      streamGetCalls: 0,
+      streamGetBytes: 0,
+    };
+    let end: "complete" | "returned" | "error" = "returned";
+    try {
+      yield* readStream(handle, options, trace);
+      end = "complete";
+    } catch (error) {
+      end = "error";
+      throw error;
+    } finally {
+      if (followTraces < FOLLOW_TRACE_LIMIT) {
+        followTraces += 1;
+        console.info(
+          "eve-world-f-follow " +
+            JSON.stringify({
+              ...trace,
+              localFeedPresentAtStart,
+              fallbackAfterFeed: trace.feedEntered && trace.durableEntered,
+              aborted: options.signal?.aborted === true,
+              end,
+            }),
+        );
+      } else if (followTraces === FOLLOW_TRACE_LIMIT) {
+        followTraces += 1;
+        console.info("eve-world-f-follow limit reached");
+      }
+    }
   }
 
   const enqueue = (
@@ -1162,7 +1231,10 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     open: openHandle,
     post,
     publishedThrough,
-    readStream,
+    readStream: (handle: RunHandle, options: Parameters<typeof readStream>[1]) =>
+      options.follow && process.env.EVE_BENCH_WORLD_F_TRACE === "1"
+        ? traceFollow(handle, options)
+        : readStream(handle, options),
     topic,
     write,
   };
