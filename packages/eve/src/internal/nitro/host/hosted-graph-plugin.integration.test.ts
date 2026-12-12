@@ -485,4 +485,58 @@ describe("hosted graph substitutions", () => {
     });
     expect(appChunk.code).toContain("app-oidc");
   });
+
+  it("prunes compiled @vercel/oidc/cli-refresh only when pruneVercelCliOidcRefresh is enabled", async () => {
+    const appRoot = await createDirectory("eve-hosted-graph-oidc-refresh-");
+    const entry = join(appRoot, "entry.js");
+    await writeFile(
+      entry,
+      'export { getVercelToken, refreshToken } from "#compiled/@vercel/oidc/cli-refresh.js";\n',
+    );
+    const fallback = {
+      name: "test:cli-refresh-fallback",
+      resolveId(source: string) {
+        return source === "#compiled/@vercel/oidc/cli-refresh.js" ? "\0real-cli-refresh" : null;
+      },
+      load(id: string) {
+        return id === "\0real-cli-refresh"
+          ? 'export const getVercelToken = () => "real-token"; export const refreshToken = () => "real-refresh";\n'
+          : null;
+      },
+    };
+
+    const prunedChunk = await buildSingleRolldownChunk("hosted-graph pruned cli-refresh test", {
+      input: entry,
+      output: { comments: false, format: "esm" },
+      platform: "node",
+      plugins: [
+        createHostedGraphPlugin({
+          appRoot,
+          authoredPackageRoot: appRoot,
+          externals: { ...NO_EXTERNALS, pruneVercelCliOidcRefresh: true },
+        }),
+        fallback,
+      ],
+    });
+    expect(prunedChunk.code).toContain(
+      "Vercel CLI OIDC token refresh is unavailable in hosted Vercel deployments.",
+    );
+    expect(prunedChunk.code).not.toContain("real-token");
+
+    const keptChunk = await buildSingleRolldownChunk("hosted-graph kept cli-refresh test", {
+      input: entry,
+      output: { comments: false, format: "esm" },
+      platform: "node",
+      plugins: [
+        createHostedGraphPlugin({
+          appRoot,
+          authoredPackageRoot: appRoot,
+          externals: { ...NO_EXTERNALS, pruneVercelCliOidcRefresh: false },
+        }),
+        fallback,
+      ],
+    });
+    expect(keptChunk.code).toContain("real-token");
+    expect(keptChunk.code).not.toContain("unavailable in hosted Vercel deployments");
+  });
 });

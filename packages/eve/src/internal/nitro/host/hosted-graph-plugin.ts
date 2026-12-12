@@ -98,6 +98,19 @@ const SLIM_UNDICI_ID = "\0eve-slim-undici";
 const UNDICI_SPECIFIER_RE = /^undici$/;
 const VERCEL_OIDC_SPECIFIER_RE = /^@vercel\/oidc$/;
 const AI_SDK_GATEWAY_IMPORTER_RE = /[/\\]@ai-sdk[/\\]gateway[/\\]/;
+const PRUNED_VERCEL_CLI_OIDC_REFRESH_ID = "\0eve-pruned-vercel-cli-oidc-refresh";
+const VERCEL_CLI_OIDC_REFRESH_RE = new RegExp(
+  String.raw`^(?:#compiled[/\\]|.*[/\\]compiled[/\\])@vercel[/\\]oidc[/\\]cli-refresh\.js` +
+    QUERY_SUFFIX,
+);
+const PRUNED_VERCEL_CLI_OIDC_REFRESH_SOURCE = [
+  "function pruned() {",
+  '  throw new Error("Vercel CLI OIDC token refresh is unavailable in hosted Vercel deployments.");',
+  "}",
+  "export const getVercelToken = pruned;",
+  "export const refreshToken = pruned;",
+  "",
+].join("\n");
 const OPENTELEMETRY_API_PACKAGE = "@opentelemetry/api";
 const COMPILED_OPENTELEMETRY_API_RE = new RegExp(
   String.raw`^(?:#compiled[/\\]|.*[/\\]compiled[/\\])@opentelemetry[/\\]api[/\\]index\.js` +
@@ -239,6 +252,7 @@ export function createHostedGraphPlugin(input: {
 }): HostedGraphPlugin {
   const { externals } = input;
   const pruneSandbox = externals.pruneSandboxProviders;
+  const pruneVercelCliOidcRefresh = externals.pruneVercelCliOidcRefresh === true;
   const untracedExternals = new Set(externals.untracedExternals);
   const evePackageRoot = canonicalizePath(resolvePackageRoot());
   const slimUndiciSource = resolveSlimUndiciSource(evePackageRoot);
@@ -252,6 +266,7 @@ export function createHostedGraphPlugin(input: {
     ...(peerOpentelemetryApi !== undefined ? [COMPILED_OPENTELEMETRY_API_RE] : []),
     ...(slimUndiciSource !== undefined ? [UNDICI_SPECIFIER_RE] : []),
     ...(compiledVercelOidcEntry !== undefined ? [VERCEL_OIDC_SPECIFIER_RE] : []),
+    ...(pruneVercelCliOidcRefresh ? [VERCEL_CLI_OIDC_REFRESH_RE] : []),
     DEVELOPMENT_LAZY_PREWARM_SOURCE_RE,
     OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
     ROLLDOWN_RE,
@@ -265,6 +280,9 @@ export function createHostedGraphPlugin(input: {
     OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
     exactRegex(PRUNED_ROLLDOWN_ID),
     ...(slimUndiciSource !== undefined ? [exactRegex(SLIM_UNDICI_ID)] : []),
+    ...(pruneVercelCliOidcRefresh
+      ? [exactRegex(PRUNED_VERCEL_CLI_OIDC_REFRESH_ID), VERCEL_CLI_OIDC_REFRESH_RE]
+      : []),
     ...(pruneSandbox
       ? [
           exactRegex(PRUNED_LOCAL_SANDBOX_ID),
@@ -319,6 +337,9 @@ export function createHostedGraphPlugin(input: {
         ) {
           return compiledVercelOidcEntry;
         }
+        if (pruneVercelCliOidcRefresh && VERCEL_CLI_OIDC_REFRESH_RE.test(source)) {
+          return PRUNED_VERCEL_CLI_OIDC_REFRESH_ID;
+        }
         if (
           ROLLDOWN_RE.test(source) &&
           importer !== undefined &&
@@ -353,6 +374,12 @@ export function createHostedGraphPlugin(input: {
         }
         if (slimUndiciSource !== undefined && id === SLIM_UNDICI_ID) {
           return slimUndiciSource;
+        }
+        if (
+          pruneVercelCliOidcRefresh &&
+          (id === PRUNED_VERCEL_CLI_OIDC_REFRESH_ID || VERCEL_CLI_OIDC_REFRESH_RE.test(id))
+        ) {
+          return PRUNED_VERCEL_CLI_OIDC_REFRESH_SOURCE;
         }
         if (
           id === PRUNED_OPTIONAL_ENGINE_INSTALL_ID ||
