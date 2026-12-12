@@ -3,6 +3,12 @@ import type { HostPorts } from "#context/core-host.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
 import type { DefinedAgent } from "#definitions/authoring/agent.js";
 import type { AuthorizationCallbackInput, KernelConfig } from "#harness/types.js";
+import type { ActorChannelHost } from "#hosts/fenced/actor-channel.js";
+import type {
+  ChannelBindingRecord,
+  ChannelDeliveryMeta,
+  SessionRecord,
+} from "#hosts/fenced/session-record.js";
 import type { SessionHistoryMessage } from "#channel/send-input.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
@@ -14,6 +20,7 @@ import type { SessionCapabilities } from "#shared/session-types.js";
 import type { SessionStreamOptions } from "#shared/session.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { RuntimeBlobBackend } from "./attachments.js";
+import type { RuntimeChannelRegistry } from "./channel-dispatch.js";
 import type {
   EveRuntime,
   LoadedAgent,
@@ -26,6 +33,7 @@ import type {
 
 export interface RuntimeStepDeliveryInput {
   readonly auth?: SessionAuthContext | null;
+  readonly channelMeta?: ChannelDeliveryMeta;
   readonly context?: readonly string[];
   readonly deliveryId?: string;
   readonly history?: readonly SessionHistoryMessage[];
@@ -56,6 +64,8 @@ export interface StrategyInit {
     context: ResolveAgentContext,
   ) => Promise<RuntimeAgentInput> | RuntimeAgentInput;
   readonly capabilities: SessionCapabilities;
+  readonly channelHost?: ActorChannelHost;
+  readonly channels?: RuntimeChannelRegistry;
   readonly now: () => number;
   readonly hostPorts?: HostPorts;
   readonly resolveModel?: RuntimeOptions["resolveModel"];
@@ -74,6 +84,7 @@ export interface RuntimeSessionOpenOptions {
 
 export interface RuntimeBackend {
   readonly blobs?: RuntimeBlobBackend;
+  readonly channels?: RuntimeChannelRegistry;
   session(sessionId: string, options?: RuntimeSessionOpenOptions): RuntimeSessionHandle;
   wakeDueSessions(): Promise<readonly string[]>;
   close(): Promise<void>;
@@ -92,8 +103,17 @@ export interface RuntimeBackend {
     callback: AuthorizationCallbackInput,
     options?: { readonly waitUntil?: (promise: Promise<unknown>) => void },
   ): Promise<void>;
-  deliverStepInput?(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
-  seedHistory?(sessionId: string, history: readonly SessionHistoryMessage[]): Promise<boolean>;
+  deliverStepInput(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
+  readRecord(
+    sessionId: string,
+  ): Promise<
+    Pick<SessionRecord, "sessionId" | "channel" | "linesClosed" | "nextLineSeq"> | undefined
+  >;
+  seedHistory(
+    sessionId: string,
+    history: readonly SessionHistoryMessage[],
+    channel?: ChannelBindingRecord,
+  ): Promise<boolean>;
   hasPendingSignIn?(sessionId: string, connectionName: string, attemptId: string): Promise<boolean>;
   setCallbackBaseUrl?(baseUrl: string, sessionId?: string): void;
   info(): Promise<{ readonly agentId: string; readonly agentName?: string }>;

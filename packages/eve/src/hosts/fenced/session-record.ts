@@ -2,8 +2,9 @@ import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#contex
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
-import { isSteeringDelivery } from "#kernel/admission.js";
-import { principalOf, type PrincipalAuth } from "#kernel/principal.js";
+import { activeStepAdmission } from "#kernel/admission.js";
+import type { PrincipalAuth } from "#kernel/principal.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
@@ -13,6 +14,8 @@ import {
   type SessionEndRequest,
 } from "#shared/continuation.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
+import type { JsonObject } from "#shared/json.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { sha256HexAsync } from "#shared/sha256.js";
 import type { SessionStorage } from "./storage.js";
@@ -51,24 +54,14 @@ export function canAdmitDuringActiveTurn(
   fallbackTurnAuth?: PrincipalAuth | null,
   recordAuth?: SessionAuthRecord,
 ): boolean {
-  if (
-    (entry.answers !== undefined && entry.answers.length > 0) ||
-    (entry.runtimeActionResults !== undefined && entry.runtimeActionResults.length > 0)
-  ) {
-    return true;
-  }
-  const persistedTurnAuth = recordAuth !== undefined ? recordAuth.current : undefined;
-  const turnAuth = persistedTurnAuth !== undefined ? persistedTurnAuth : fallbackTurnAuth;
-  const paused = openRequests(storedProjection(state).view).length > 0;
-  return isSteeringDelivery(
-    {
-      ...(entry.auth !== undefined && { auth: entry.auth }),
-      payloads: [{ answers: entry.answers, message: entry.message }],
-      ...(entry.principalPolicy !== undefined && { principalPolicy: entry.principalPolicy }),
-      ...(entry.turnPolicy !== undefined && { turnPolicy: entry.turnPolicy }),
-    },
-    { callerCallId: undefined, principal: principalOf(turnAuth) },
-    { paused },
+  const turnAuth = recordAuth === undefined ? fallbackTurnAuth : recordAuth.current;
+  return (
+    activeStepAdmission(
+      entry,
+      turnAuth,
+      openRequests(storedProjection(state).view),
+      readClientContext(entry),
+    ) !== "queue"
   );
 }
 
@@ -83,7 +76,14 @@ export function hasAdmittablePendingInput(
 }
 
 export function alarmWakeAtOf(record: SessionRecord, ended: boolean): number | undefined {
-  if (ended) return undefined;
+  if (ended) {
+    if (hasUndispatchedChannelLines(record)) {
+      return record.ownerId !== undefined && record.leaseExpiresAt !== undefined
+        ? record.leaseExpiresAt
+        : 0;
+    }
+    return undefined;
+  }
   if (record.ownerId !== undefined && record.leaseExpiresAt !== undefined) {
     return record.leaseExpiresAt;
   }
@@ -91,7 +91,8 @@ export function alarmWakeAtOf(record: SessionRecord, ended: boolean): number | u
   if (
     record.hasRunnableWork === true ||
     hasAdmittablePendingInput(record) ||
-    record.cancelRequested === true
+    record.cancelRequested === true ||
+    hasUndispatchedChannelLines(record)
   ) {
     return 0;
   }
@@ -125,7 +126,7 @@ export async function syncAlarmIndex(
     wakeAt,
   });
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    const existing = await storage.get(key);
+    const existing = attempt === 0 && intentAt !== undefined ? undefined : await storage.get(key);
     if (existing?.value === payload) return true;
     const result = await storage.cas(key, existing?.version ?? null, payload);
     if (result.ok) return true;
@@ -217,7 +218,7 @@ export async function scanAlarmIndex(
       }
       const record = parseSessionRecord(sessionEntry.value);
       const ended = isEnded(record);
-      if (ended) {
+      if (ended && !hasUndispatchedChannelLines(record)) {
         await storage.delete(key).catch(() => undefined);
         checked.add(sessionId);
         continue;
@@ -292,10 +293,27 @@ export interface SessionContextSlice {
   readonly userState?: Readonly<Record<string, unknown>>;
 }
 
+export interface ChannelDeliveryMeta {
+  readonly channelKey: string;
+  readonly continuationToken?: string;
+  readonly statePatch?: JsonObject;
+}
+
+export interface ChannelBindingRecord {
+  readonly channelKey: string;
+  readonly continuationToken?: string;
+  readonly state: JsonObject;
+  readonly auth: SessionAuthContext | null;
+  readonly turnId?: string;
+  readonly dispatchedSeq: number;
+  readonly retired?: true;
+}
+
 export interface PendingDelivery extends HarnessStepInput {
   readonly deliveryId?: string;
   readonly inputText?: string;
   readonly clientContext?: readonly string[];
+  readonly channelMeta?: ChannelDeliveryMeta;
 }
 
 const EPHEMERAL_CONTEXT_KEYS: ReadonlySet<string> = new Set([
@@ -331,8 +349,11 @@ export function toPendingDelivery(input: HarnessStepInput | PendingDelivery): Pe
             maxBytes: input.uploadPolicy.maxBytes,
           }
         : undefined;
+  const channelMeta =
+    "channelMeta" in input && input.channelMeta !== undefined ? input.channelMeta : undefined;
   return {
     ...(deliveryId !== undefined && { deliveryId }),
+    ...(channelMeta !== undefined && { channelMeta }),
     ...(input.message !== undefined && { message: input.message }),
     ...(inputText !== undefined && { inputText }),
     ...(clientContext !== undefined && { clientContext }),
@@ -361,7 +382,13 @@ export function fromPendingDelivery(
   pending: PendingDelivery | undefined,
 ): HarnessStepInput | undefined {
   if (pending === undefined) return undefined;
-  const { clientContext, deliveryId: _deliveryId, inputText, ...rest } = pending;
+  const {
+    channelMeta: _channelMeta,
+    clientContext,
+    deliveryId: _deliveryId,
+    inputText,
+    ...rest
+  } = pending;
   return attachClientContext(attachInputText({ ...rest }, inputText), clientContext);
 }
 
@@ -485,6 +512,7 @@ export interface SessionRecord extends SessionContextSlice {
   readonly cancelRequested?: true;
   readonly compaction: HarnessSession["compaction"];
   readonly outputSchema?: HarnessSession["outputSchema"];
+  readonly activeUploadPolicy?: UploadPolicy;
   readonly state?: HarnessSession["state"];
   readonly historyChunkIds: readonly string[];
   readonly retiredChunkIds?: readonly string[];
@@ -494,7 +522,41 @@ export interface SessionRecord extends SessionContextSlice {
   readonly pendingLines?: readonly { readonly seq: number; readonly encoded: string }[];
   readonly linesClosed?: boolean;
   readonly turnSteps?: { readonly turnId: string; readonly steps: number };
+  readonly channel?: ChannelBindingRecord;
   readonly updatedAt: number;
+}
+
+export function hasUndispatchedChannelLines(
+  record: Pick<SessionRecord, "channel" | "nextLineSeq">,
+): boolean {
+  if (record.channel === undefined || record.channel.retired === true) return false;
+  return record.channel.dispatchedSeq < (record.nextLineSeq ?? 0) - 1;
+}
+
+export function projectChannelBinding(
+  current: ChannelBindingRecord | undefined,
+  taken: PendingDelivery | undefined,
+  facts: readonly SessionEvent[],
+): ChannelBindingRecord | undefined {
+  const meta = taken?.channelMeta;
+  if (!meta) return current;
+  if (current && current.channelKey !== meta.channelKey)
+    throw new Error("Channel binding mismatch.");
+  const start = facts.find((fact) => fact.type === "turn.started");
+  if (
+    !start ||
+    !("deliveryId" in start.data.cause) ||
+    start.data.cause.deliveryId !== deliveryIdOf(taken)
+  )
+    return current;
+  return {
+    channelKey: meta.channelKey,
+    continuationToken: meta.continuationToken ?? current?.continuationToken,
+    auth: taken.auth === undefined ? (current?.auth ?? null) : taken.auth,
+    state: { ...current?.state, ...meta.statePatch },
+    turnId: start.data.turnId,
+    dispatchedSeq: current?.dispatchedSeq ?? -1,
+  };
 }
 
 export function deliveryIdOf(
@@ -527,10 +589,12 @@ function hasQueuedWork(record: SessionRecord): boolean {
   const ended =
     record.state !== undefined && storedProjection(record.state).view.session.status === "ended";
   return (
-    hasAdmittablePendingInput(record) ||
-    record.hasRunnableWork === true ||
-    record.cancelRequested === true ||
-    (!ended && record.reactions?.sessionEnd !== undefined)
+    hasUndispatchedChannelLines(record) ||
+    (!ended &&
+      (hasAdmittablePendingInput(record) ||
+        record.hasRunnableWork === true ||
+        record.cancelRequested === true ||
+        record.reactions?.sessionEnd !== undefined))
   );
 }
 
@@ -682,7 +746,7 @@ export async function casSessionRecord<T>(
     | { readonly kind: "done"; readonly result: T }
     | { readonly kind: "write"; readonly record: SessionRecord; readonly result: T },
   options?: {
-    readonly known?: KnownSessionRecord;
+    readonly known?: KnownSessionRecord | null;
     readonly onWritten?: (written: KnownSessionRecord) => void;
   },
 ): Promise<T> {

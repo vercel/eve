@@ -39,20 +39,28 @@ else
 end
 return nextVer`;
 
+/** Structural interface matching `@upstash/redis` `Redis` (and compatible Redis clients). */
 export interface UpstashRedisLike {
+  /** Reads a stored value by key, returning `null` when absent. */
   get<T = string>(key: string): Promise<T | null>;
+  /** Writes a value at `key` with optional expiration arguments. */
   set?(key: string, value: unknown, options?: never): Promise<unknown>;
+  /** Deletes one or more keys and returns the number of removed keys. */
   del(...keys: string[]): Promise<number>;
+  /** Incrementally iterates keys matching an optional glob pattern. */
   scan(
     cursor: number | string,
     options?: { readonly match?: string; readonly count?: number },
   ): Promise<readonly [string | number, readonly string[]]>;
+  /** Evaluates an atomic Lua script against the specified keys and arguments. */
   eval<TArgs extends unknown[] = unknown[], TData = unknown>(
     script: string,
     keys: string[],
     args: TArgs,
   ): Promise<TData>;
+  /** Optional pub/sub publisher used to wake remote subscribers on session writes. */
   publish?(channel: string, message: string): Promise<number>;
+  /** Optional pub/sub subscriber used for cross-replica live stream wakeups. */
   subscribe?(
     channel: string,
     callback: (message: string) => void,

@@ -59,7 +59,7 @@ export async function compactHistory(
       betweenTurns: true,
       change,
       messages,
-      turnModel: () => credentialedModelOf(resolvedModel.model),
+      turnModel: () => credentialedModelOf(resolvedModel.model, runtime.hostPorts.modelCredentials),
       turnReference,
       promptMessages: messages,
       requested: true,

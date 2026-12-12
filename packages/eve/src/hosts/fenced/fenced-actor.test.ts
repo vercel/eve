@@ -5,12 +5,13 @@ import { createCoreAgent } from "#embed/core-agent.js";
 import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { computeCommitTransition } from "#hosts/fenced/actor-shared.js";
+import { projectActorCheckpoint } from "#hosts/fenced/actor-shared.js";
 import { createFencedActorRuntime, type FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import {
   canAdmitDuringActiveTurn,
   createInitialSessionRecord,
   deleteHistoryChunks,
+  joinSessionContext,
   loadHistoryChunks,
   saveHistoryChunks,
   type SessionRecord,
@@ -298,6 +299,53 @@ describe("FencedActor + chunked SessionRecord", () => {
     expect(done?.settledTurn?.output).toBe("Reply 3");
     expect((await queued).settledTurn?.output).toBe("Reply 3");
     expect(calls).toBe(3);
+  });
+
+  it("requires a fenced checkpoint before a superseded local slice can execute a tool", async () => {
+    const storage = createMemoryStorage();
+    let clock = 1_000;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const call = { toolCall: { id: "once", name: "record", input: {} } };
+    let executions = 0;
+    const core = createCoreAgent({
+      model: createScriptedModel([
+        async () => {
+          entered.resolve();
+          await release.promise;
+          return call;
+        },
+        call,
+        "Done.",
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        record: defineTool({
+          description: "Record once.",
+          inputSchema: z.object({}),
+          execute: () => ++executions,
+        }),
+      },
+    });
+    const actor = createFencedActorRuntime({ ...core, storage, now: () => clock });
+    await storage.cas(
+      "session:race",
+      null,
+      JSON.stringify({
+        ...createInitialSessionRecord("race", clock),
+        pendingInputs: [
+          { deliveryId: "d", deliveries: [{ deliveryId: "d", parts: [] }], message: "Record" },
+        ],
+      }),
+    );
+    const old = actor.wake("race");
+    await entered.promise;
+    clock += 60_000;
+    const newer = await actor.wake("race");
+    release.resolve();
+    await expect(old).rejects.toThrow(/Lost fenced actor lease/);
+    expect(newer?.settledTurn?.output).toBe("Done.");
+    expect(executions).toBe(1);
   });
 
   it("does not emit uncommitted facts via onEvent when the actor lease is lost", async () => {
@@ -1213,6 +1261,59 @@ describe("FencedActor + chunked SessionRecord", () => {
     expect(await actor.scanDueAlarms()).toEqual(["sess-due"]);
   });
 
+  it("keeps an interrupted tool turn recoverable without refreshing the alarm between model calls", async () => {
+    const base = createMemoryStorage();
+    const reads: string[] = [];
+    let alarmWrites = 0;
+    const storage: SessionStorage = {
+      ...base,
+      get(key) {
+        reads.push(key);
+        return base.get(key);
+      },
+      cas(key, version, value) {
+        if (key.startsWith("alarm:")) alarmWrites++;
+        return base.cas(key, version, value);
+      },
+    };
+    const resumed = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const core = createCoreAgent({
+      model: createScriptedModel([
+        { toolCall: { id: "echo-1", input: {}, name: "echo" } },
+        async () => {
+          resumed.resolve();
+          await finish.promise;
+          return "Done";
+        },
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        echo: defineTool({ description: "Echo", execute: () => "ok", inputSchema: z.object({}) }),
+      },
+    });
+    const actor = createFencedActorRuntime({
+      agent: core.agent,
+      now: () => 1_000,
+      resolveModel: core.resolveModel,
+      storage,
+      tools: core.tools,
+    });
+    await base.cas("alarm:__indexed__", null, "1");
+    const running = actor.deliver("hop", { message: "Echo" });
+    try {
+      await resumed.promise;
+      expect(reads.filter((key) => key.startsWith("session:") || key.startsWith("alarm:"))).toEqual(
+        ["session:hop"],
+      );
+      expect(alarmWrites).toBe(1);
+      expect(await actor.scanDueAlarms(32_000)).toEqual(["hop"]);
+    } finally {
+      finish.resolve();
+      await running;
+    }
+  });
+
   it("scans only active alarm: keys without reading idle historical session: records", async () => {
     const base = createMemoryStorage();
     const readKeys: string[] = [];
@@ -1510,15 +1611,6 @@ describe("FencedActor + chunked SessionRecord", () => {
     const rec = (await actor.getRecord("sess-cont"))!;
     const settledProjection = storedProjection(rec.state);
     const turnId = settledProjection.view.session.latestTurnId!;
-    const baseRecord = {
-      auth: undefined,
-      cancelRequested: undefined,
-      deliveredIds: [] as string[],
-      pendingInputs: [] as never[],
-      reactions: undefined,
-      state: rec.state,
-    };
-
     const continuation = {
       delivery: {
         auth: null,
@@ -1533,19 +1625,18 @@ describe("FencedActor + chunked SessionRecord", () => {
       auth: { current: alice, initiator: alice },
       reactions: { continuation },
     };
-    const first = computeCommitTransition(
-      baseRecord,
-      undefined,
-      settledProjection,
-      false,
-      false,
-      undefined,
-      0,
-      false,
-      rec.state,
-      nextCtx,
-    );
-    expect(first.leased).toBe(true);
+    const session = { ...rec, history: [] };
+    const commit = {
+      hasControls: false,
+      historyChunkIds: rec.historyChunkIds,
+      leaseMs: 30_000,
+      now: rec.updatedAt,
+      ownerId: "worker",
+      runnable: false,
+      snapshot: { session, serializedContext: joinSessionContext(nextCtx)! },
+    };
+    const first = projectActorCheckpoint(rec, commit);
+    expect(first.ownerId).toBe("worker");
     expect(first.pendingInputs).toHaveLength(1);
     expect(first.pendingInputs[0]?.auth).toBeNull();
     expect(first.pendingInputs[0]?.message).toBe("Follow up as anonymous");
@@ -1553,40 +1644,24 @@ describe("FencedActor + chunked SessionRecord", () => {
       `sess-cont:continue:${turnId}`,
     );
 
-    const duplicate = computeCommitTransition(
-      { ...baseRecord, deliveredIds: [`sess-cont:continue:${turnId}`] },
-      undefined,
-      settledProjection,
-      false,
-      false,
-      undefined,
-      0,
-      false,
-      rec.state,
-      nextCtx,
+    const duplicate = projectActorCheckpoint(
+      { ...rec, deliveredIds: [continuation.delivery.idempotencyKey] },
+      commit,
     );
-    expect(duplicate.leased).toBe(false);
+    expect(duplicate.ownerId).toBeUndefined();
     expect(duplicate.pendingInputs).toEqual([]);
 
-    const withEnd = computeCommitTransition(
-      baseRecord,
-      undefined,
-      settledProjection,
-      false,
-      false,
-      undefined,
-      0,
-      false,
-      rec.state,
-      {
-        auth: { current: alice, initiator: alice },
-        reactions: {
-          continuation,
-          sessionEnd: { hook: "stopper" },
-        },
+    const withEnd = projectActorCheckpoint(rec, {
+      ...commit,
+      snapshot: {
+        session,
+        serializedContext: joinSessionContext({
+          ...nextCtx,
+          reactions: { continuation, sessionEnd: { hook: "stopper" } },
+        })!,
       },
-    );
-    expect(withEnd.leased).toBe(true);
+    });
+    expect(withEnd.ownerId).toBe("worker");
     expect(withEnd.pendingInputs).toEqual([]);
   });
 

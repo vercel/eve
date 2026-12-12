@@ -1,6 +1,8 @@
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 
+/** Minimal query interface satisfied by `pg.Pool`, `pg.Client`, `@electric-sql/pglite`, and compatible Postgres clients. */
 export interface PostgresQueryable {
+  /** Executes a parameterized SQL query and returns the resulting rows and row counts. */
   query(
     text: string,
     values?: unknown[],

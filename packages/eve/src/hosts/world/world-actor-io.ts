@@ -48,14 +48,50 @@ const WARM_RUNS = 256;
 const WARM_CHUNKS = 1024;
 const NEXT_PAGE = 100;
 const STREAM_PAGE = 1000;
+const MAX_FEED_LINES = 128;
 const BLOB_TAG = 0;
 const STREAM_WRITE_ATTEMPTS = 3;
 const utf8 = new TextEncoder();
 const text = new TextDecoder();
+const FOLLOW_TRACE_LIMIT = 4096;
+let followTraces = 0;
 
 export type MailboxEntry =
   | { readonly kind: "input"; readonly input: PendingDelivery }
   | { readonly kind: "cancel" };
+
+export interface StreamSeek {
+  readonly seq: number;
+  readonly chunkIndex: number;
+  readonly epoch: number;
+}
+
+interface ConfirmedLine {
+  readonly epoch: number;
+  readonly json: string;
+  readonly seq: number;
+}
+
+interface FollowTrace {
+  feedReaderEnabled: boolean;
+  feedEntered: boolean;
+  feedYields: number;
+  durableEntered: boolean;
+  durableYields: number;
+  seeked: boolean;
+  streamGetCalls: number;
+  streamGetBytes: number;
+}
+
+interface LocalLineFeed {
+  epoch: number;
+  firstSeq: number;
+  nextSeq: number;
+  active: boolean;
+  closed: boolean;
+  readonly lines: Map<number, ConfirmedLine>;
+  readonly waiters: Set<() => void>;
+}
 
 export interface WorldSessionRecord extends Omit<
   SessionRecord,
@@ -66,6 +102,7 @@ export interface WorldSessionRecord extends Omit<
   readonly linesDirty?: true;
   readonly historyTail?: readonly HarnessModelMessage[];
   readonly stagedLines?: readonly { readonly seq: number; readonly line: StoredLine }[];
+  readonly streamSeek?: StreamSeek;
 }
 
 interface Checkpoint {
@@ -134,9 +171,10 @@ export interface WorldIoConfig {
 }
 
 export interface LineWriter {
-  put(seq: number, json: string | undefined): void;
+  put(seq: number, json: string | undefined, committed?: boolean): void;
   flush(): Promise<void>;
   confirmed(): number;
+  confirmedSeek(): StreamSeek | undefined;
   stop(): void;
 }
 
@@ -195,9 +233,12 @@ export function requireFencedWorld(world: WorldPort): number {
   return spec;
 }
 
-export function createLineFilter(sessionId: string) {
-  let next = 0;
-  let epoch = -1;
+export function createLineFilter(
+  sessionId: string,
+  initial: { readonly epoch: number; readonly next: number } = { epoch: -1, next: 0 },
+) {
+  let next = initial.next;
+  let epoch = initial.epoch;
   return {
     get next() {
       return next;
@@ -250,8 +291,41 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const { world } = config;
   const handles = new Map<string, Promise<RunHandle | undefined>>();
   const views = new Map<string, View>();
-  const confirmed = new Map<string, { readonly epoch: number; readonly next: number }>();
+  const confirmed = new Map<string, StreamSeek>();
+  const feeds = new Map<string, LocalLineFeed>();
   const chunkValues = new Map<string, string>();
+  const wakeFeed = (feed: LocalLineFeed) => {
+    for (const wake of feed.waiters) wake();
+    feed.waiters.clear();
+  };
+  const trimFeed = (feed: LocalLineFeed) => {
+    while (feed.lines.size > MAX_FEED_LINES) {
+      const oldest = feed.lines.keys().next().value;
+      if (oldest === undefined) break;
+      feed.lines.delete(oldest);
+      if (oldest + 1 > feed.firstSeq) feed.firstSeq = oldest + 1;
+    }
+  };
+  const rememberFeed = (runId: string, feed: LocalLineFeed): void => {
+    feeds.delete(runId);
+    feeds.set(runId, feed);
+    if (feeds.size <= WARM_RUNS) return;
+    for (const [key, entry] of feeds) {
+      if (feeds.size <= WARM_RUNS) return;
+      if (key === runId || entry.active || entry.waiters.size > 0) continue;
+      feeds.delete(key);
+    }
+    while (feeds.size > WARM_RUNS) {
+      const oldestKey = feeds.keys().next().value;
+      if (oldestKey === undefined || oldestKey === runId) break;
+      const evicted = feeds.get(oldestKey);
+      feeds.delete(oldestKey);
+      if (evicted !== undefined) {
+        evicted.active = false;
+        wakeFeed(evicted);
+      }
+    }
+  };
   const inlineLimit = config.inlinePayloadLimitBytes ?? DEFAULT_INLINE_PAYLOAD_LIMIT_BYTES;
   const topic = `__${config.queueNamespace ?? DEFAULT_QUEUE_NAMESPACE}_wkf_workflow_session`;
   const encryption = resolveWorldEncryption(config, world);
@@ -297,10 +371,6 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       async cas(key, _expected, value) {
         const handle = handleRef();
         const name = await streamOf(key);
-        const existing = await world.streams
-          .getChunks(handle.runId, name, { limit: 1 })
-          .catch(() => ({ cursor: null, data: [], hasMore: false }));
-        if (existing.data.length > 0) return { ok: false };
         await writeChunks(world, handle.runId, name, [await seal(handle, value, key)]);
         remember(chunkValues, `${handle.runId}\n${key}`, value, WARM_CHUNKS);
         return { ok: true, version: "1" };
@@ -367,7 +437,13 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     let runId = hook?.runId;
     if (runId === undefined) {
       if (!create) return undefined;
-      runId = `wrun_${ulid()}`;
+      const minted = world.createRunId?.();
+      runId =
+        minted === undefined
+          ? `wrun_${ulid()}`
+          : minted.startsWith("wrun_")
+            ? minted
+            : `wrun_${minted}`;
       const handle = await handleFor(sessionId, runId, undefined);
       try {
         const created = await world.events.create(runId, {
@@ -597,23 +673,49 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         : diffRecord(cursor.stored, record);
     const full =
       delta === undefined || JSON.stringify(delta).length >= JSON.stringify(record).length;
-    const result = await world.events.create(
-      handle.runId,
-      {
-        correlationId: `step_${ulid()}`,
-        eventData: {
-          attempt: 1,
-          inline: true,
-          input: full
-            ? await seal(handle, { inputsThrough, record, v: 1 } satisfies Checkpoint, "checkpoint")
-            : await seal(handle, { delta: delta!, inputsThrough, v: 1 } satisfies Delta, "delta"),
-          stepName: full ? CHECKPOINT_STEP : DELTA_STEP,
+    const correlationId = `step_${ulid()}`;
+    const result = await world.events
+      .create(
+        handle.runId,
+        {
+          correlationId,
+          eventData: {
+            attempt: 1,
+            inline: true,
+            input: full
+              ? await seal(
+                  handle,
+                  { inputsThrough, record, v: 1 } satisfies Checkpoint,
+                  "checkpoint",
+                )
+              : await seal(handle, { delta: delta!, inputsThrough, v: 1 } satisfies Delta, "delta"),
+            stepName: full ? CHECKPOINT_STEP : DELTA_STEP,
+          },
+          eventType: "step_started",
+          specVersion,
         },
-        eventType: "step_started",
-        specVersion,
-      },
-      { eventCount: cursor.knownSeq, expectedSeqInBand: cursor.seqInBand, inBand: true },
-    );
+        { eventCount: cursor.knownSeq, expectedSeqInBand: cursor.seqInBand, inBand: true },
+      )
+      .catch(async (error: unknown) => {
+        if (isSuperseded(error)) throw error;
+        const status =
+          error &&
+          typeof error === "object" &&
+          ("status" in error ? error.status : "statusCode" in error ? error.statusCode : undefined);
+        if (typeof status === "number" && status >= 400 && status < 500 && status !== 408)
+          throw error;
+        const tail = await world.events
+          .list({
+            pagination: { limit: FIRST_PAGE, sortOrder: "desc" },
+            resolveData: "none",
+            runId: handle.runId,
+            specVersion,
+          })
+          .catch(() => undefined);
+        const event = tail?.data.find((candidate) => candidate.eventType === "step_started");
+        if (event?.correlationId !== correlationId || slotOf(event) <= cursor.knownSeq) throw error;
+        return { event, events: [], hasMore: false };
+      });
     const slot = slotOf(result.event!);
     const between: WorldEvent[] =
       result.hasMore === true || (result.events?.length ?? 0) < slot - cursor.knownSeq - 1
@@ -630,7 +732,10 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       seqInBand: cursor.seqInBand + 1,
       stored: record,
     };
-    remember(views, handle.runId, { cursor: next, record: absorb(record, foreign) });
+    const cached = views.get(handle.runId);
+    if (cached === undefined || cached.cursor.knownSeq <= next.knownSeq) {
+      remember(views, handle.runId, { cursor: next, record: absorb(record, foreign) });
+    }
     return { cursor: next, foreign };
   };
 
@@ -730,15 +835,22 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const sealEntry = async (handle: RunHandle, entry: StreamEntry) =>
     frameChunk(await handle.cipher.seal(utf8.encode(encodeEntry(entry)), handle.streamName));
 
-  const fenceStream = async (handle: RunHandle, epoch: number): Promise<number> => {
+  const fenceStream = async (
+    handle: RunHandle,
+    epoch: number,
+  ): Promise<{ readonly chunkIndex: number; readonly next: number }> => {
     const nonce = ulid();
     await writeChunks(world, handle.runId, handle.streamName, [
       await sealEntry(handle, { epoch, kind: "mark", nonce }),
     ]);
     const filter = createLineFilter(handle.sessionId);
+    let chunkIndex = 0;
     for (const chunk of await readAll(world, handle.runId, handle.streamName)) {
+      chunkIndex += 1;
       const entry = await decodeEntry(handle, unwrapSingleFrame(chunk));
-      if (entry.kind === "mark" && entry.nonce === nonce) return filter.next;
+      if (entry.kind === "mark" && entry.nonce === nonce) {
+        return { chunkIndex, next: filter.next };
+      }
       filter.accept(entry);
     }
     throw new Error(
@@ -746,14 +858,77 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     );
   };
 
+  const waitForLocalFeed = (feed: LocalLineFeed, signal?: AbortSignal): Promise<void> => {
+    if (signal?.aborted) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const finish = () => {
+        feed.waiters.delete(finish);
+        signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+      feed.waiters.add(finish);
+      signal?.addEventListener("abort", finish, { once: true });
+    });
+  };
+
+  const beginLocalFeed = (handle: RunHandle, epoch: number, expectedSeq: number): void => {
+    const existing = feeds.get(handle.runId);
+    if (
+      existing !== undefined &&
+      !existing.closed &&
+      (existing.epoch === epoch ||
+        (existing.epoch === epoch - 1 && existing.nextSeq === expectedSeq))
+    ) {
+      existing.epoch = epoch;
+      existing.active = true;
+      return;
+    }
+    if (existing !== undefined) {
+      existing.active = false;
+      wakeFeed(existing);
+    }
+    rememberFeed(handle.runId, {
+      active: true,
+      closed: false,
+      epoch,
+      firstSeq: expectedSeq,
+      lines: new Map(),
+      nextSeq: expectedSeq,
+      waiters: new Set(),
+    });
+  };
+
+  const endLocalFeed = (handle: RunHandle, epoch: number, closed = false): void => {
+    const existing = feeds.get(handle.runId);
+    if (existing === undefined || existing.epoch !== epoch) return;
+    if (closed) existing.closed = true;
+    existing.active = false;
+    wakeFeed(existing);
+  };
+
+  const invalidateLocalFeed = (handle: RunHandle): void => {
+    const existing = feeds.get(handle.runId);
+    if (existing === undefined) return;
+    existing.active = false;
+    wakeFeed(existing);
+    feeds.delete(handle.runId);
+  };
+
   const createLineWriter = (
     handle: RunHandle,
     epoch: number,
     start: number,
-    flushMs = 0,
+    startChunkIndex: number,
+    options: {
+      readonly flushMs?: number;
+      readonly initialSeek?: StreamSeek;
+    } = {},
   ): LineWriter => {
+    const flushMs = options.flushMs ?? 0;
     const queued = new Map<number, string | undefined>();
     let next = start;
+    let chunkIndex = startChunkIndex;
+    let lastSeek: StreamSeek | undefined = options.initialSeek;
     let chain: Promise<void> = Promise.resolve();
     let scheduled = false;
     let failure: unknown;
@@ -782,10 +957,24 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
             await pause(attempt * 5);
           }
         }
+        if (stopped) return;
         for (let index = 0; index < batch.length; index += 1) queued.delete(next + index);
         next += batch.length;
+        chunkIndex += batch.length;
+        lastSeek = { chunkIndex, epoch, seq: next };
         if ((confirmed.get(handle.runId)?.epoch ?? -1) <= epoch) {
-          remember(confirmed, handle.runId, { epoch, next });
+          remember(confirmed, handle.runId, lastSeek);
+        }
+        const feed = feeds.get(handle.runId);
+        if (feed !== undefined && feed.epoch === epoch) {
+          for (const entry of batch) {
+            if (entry.kind === "line" && entry.seq >= feed.firstSeq) {
+              feed.lines.set(entry.seq, { epoch, json: entry.json, seq: entry.seq });
+            }
+          }
+          if (next > feed.nextSeq) feed.nextSeq = next;
+          trimFeed(feed);
+          wakeFeed(feed);
         }
       }
     };
@@ -796,6 +985,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     };
     return {
       confirmed: () => next,
+      confirmedSeek: () => lastSeek,
       async flush() {
         kick();
         await chain;
@@ -806,22 +996,26 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           );
         }
       },
-      put(seq, json) {
+      put(seq, json, committed = true) {
         if (seq < next || stopped) return;
+        if (!committed) invalidateLocalFeed(handle);
         queued.set(seq, json);
         if (queued.has(next)) kick();
       },
       stop() {
         stopped = true;
+        endLocalFeed(handle, epoch);
       },
     };
   };
 
-  async function* readStream(
+  async function* readRawStream(
     handle: RunHandle,
-    options: { readonly follow: boolean; readonly signal?: AbortSignal },
+    follow: boolean,
+    startChunk: number,
+    signal?: AbortSignal,
+    trace?: FollowTrace,
   ): AsyncGenerator<StreamEntry> {
-    const { follow, signal } = options;
     if (!follow) {
       const info = await world.streams
         .getInfo(handle.runId, handle.streamName)
@@ -843,7 +1037,8 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         cursor = page.cursor;
       }
     }
-    const readable = await world.streams.get(handle.runId, handle.streamName, 0);
+    if (trace !== undefined) trace.streamGetCalls += 1;
+    const readable = await world.streams.get(handle.runId, handle.streamName, startChunk);
     const reader = readable.getReader();
     const cancel = () => void reader.cancel(signal?.reason).catch(() => undefined);
     signal?.addEventListener("abort", cancel, { once: true });
@@ -851,6 +1046,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     try {
       while (!signal?.aborted) {
         const { done, value } = await reader.read();
+        if (!done && trace !== undefined) trace.streamGetBytes += value.byteLength;
         if (done || signal?.aborted) return;
         if (value.byteLength === 0) continue;
         pending = pending.byteLength === 0 ? value : concatBytes([pending, value]);
@@ -875,6 +1071,115 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     }
   }
 
+  async function* readStream(
+    handle: RunHandle,
+    options: {
+      readonly fallbackSeek?: StreamSeek;
+      readonly requireThrough?: number;
+      readonly follow: boolean;
+      readonly signal?: AbortSignal;
+      readonly startIndex: number;
+    },
+    trace?: FollowTrace,
+  ): AsyncGenerator<ConfirmedLine> {
+    const { fallbackSeek, follow, signal } = options;
+    let cursor = options.startIndex;
+    const readLocalFeed: boolean = false;
+    if (readLocalFeed && follow) {
+      const feed = feeds.get(handle.runId);
+      const canUseFeed =
+        feed !== undefined &&
+        cursor >= feed.firstSeq &&
+        (feed.active ||
+          (feed.nextSeq > cursor && views.get(handle.runId)?.record?.fence === feed.epoch));
+      if (trace !== undefined) trace.feedReaderEnabled = true;
+      if (canUseFeed) {
+        if (trace !== undefined) trace.feedEntered = true;
+        feedLoop: while (!signal?.aborted) {
+          while (cursor < feed.nextSeq) {
+            if (cursor < feed.firstSeq) break feedLoop;
+            const entry = feed.lines.get(cursor);
+            cursor += 1;
+            if (entry === undefined) continue;
+            if (trace !== undefined) trace.feedYields += 1;
+            yield entry;
+            if (signal?.aborted) return;
+          }
+          if (cursor < feed.firstSeq) break;
+          if (feed.closed) return;
+          if (!feed.active) break;
+          await waitForLocalFeed(feed, signal);
+        }
+        if (signal?.aborted) return;
+      }
+    }
+    const seek = views.get(handle.runId)?.record?.streamSeek ?? fallbackSeek;
+    const canSeek = follow && seek !== undefined && cursor >= seek.seq;
+    if (trace !== undefined) {
+      trace.durableEntered = true;
+      trace.seeked = canSeek;
+    }
+    const filter = createLineFilter(
+      handle.sessionId,
+      canSeek ? { epoch: seek.epoch, next: seek.seq } : undefined,
+    );
+    for await (const entry of readRawStream(
+      handle,
+      follow,
+      canSeek ? seek.chunkIndex : 0,
+      signal,
+      trace,
+    )) {
+      if (!filter.accept(entry) || entry.kind !== "line" || entry.seq < cursor) continue;
+      if (trace !== undefined) trace.durableYields += 1;
+      yield { epoch: entry.epoch, json: entry.json, seq: entry.seq };
+    }
+    if (options.requireThrough !== undefined && filter.next < options.requireThrough)
+      throw new Error("Incomplete World stream");
+  }
+
+  async function* traceFollow(
+    handle: RunHandle,
+    options: Parameters<typeof readStream>[1],
+  ): AsyncGenerator<ConfirmedLine> {
+    const localFeedPresentAtStart = feeds.has(handle.runId);
+    const trace: FollowTrace = {
+      feedReaderEnabled: false,
+      feedEntered: false,
+      feedYields: 0,
+      durableEntered: false,
+      durableYields: 0,
+      seeked: false,
+      streamGetCalls: 0,
+      streamGetBytes: 0,
+    };
+    let end: "complete" | "returned" | "error" = "returned";
+    try {
+      yield* readStream(handle, options, trace);
+      end = "complete";
+    } catch (error) {
+      end = "error";
+      throw error;
+    } finally {
+      if (followTraces < FOLLOW_TRACE_LIMIT) {
+        followTraces += 1;
+        console.info(
+          "eve-world-f-follow " +
+            JSON.stringify({
+              ...trace,
+              localFeedPresentAtStart,
+              fallbackAfterFeed: trace.feedEntered && trace.durableEntered,
+              aborted: options.signal?.aborted === true,
+              end,
+            }),
+        );
+      } else if (followTraces === FOLLOW_TRACE_LIMIT) {
+        followTraces += 1;
+        console.info("eve-world-f-follow limit reached");
+      }
+    }
+  }
+
   const enqueue = (
     handle: RunHandle,
     input: WakeInput,
@@ -886,22 +1191,50 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       { specVersion, ...options },
     );
 
-  const confirmedLines = (handle: RunHandle, epoch: number): number | undefined => {
+  const publishedThrough = async (
+    handle: RunHandle,
+    fence: number,
+    next: number,
+  ): Promise<StreamSeek | undefined> => {
+    if (next <= 0) return undefined;
+    const info = await world.streams
+      .getInfo(handle.runId, handle.streamName)
+      .catch(() => undefined);
+    if (info === undefined || info.tailIndex < next - 1) return undefined;
+    const signal = AbortSignal.timeout(5_000);
+    for await (const tail of readRawStream(handle, true, info.tailIndex, signal)) {
+      if (tail.epoch === fence && tail.kind === "line" && tail.seq + 1 === next) {
+        return { chunkIndex: info.tailIndex + 1, epoch: fence, seq: next };
+      }
+      return undefined;
+    }
+    signal.throwIfAborted();
+    return undefined;
+  };
+
+  const confirmedSeek = (handle: RunHandle, epoch: number): StreamSeek | undefined => {
     const mark = confirmed.get(handle.runId);
-    return mark?.epoch === epoch ? mark.next : undefined;
+    return mark?.epoch === epoch ? mark : undefined;
   };
 
   return {
     adopt,
+    beginLocalFeed,
     cas,
-    confirmedLines,
+    confirmedSeek,
     createLineWriter,
+    endLocalFeed,
     enqueue,
     fenceStream,
+    invalidateLocalFeed,
     load,
     open: openHandle,
     post,
-    readStream,
+    publishedThrough,
+    readStream: (handle: RunHandle, options: Parameters<typeof readStream>[1]) =>
+      options.follow && process.env.EVE_BENCH_WORLD_F_TRACE === "1"
+        ? traceFollow(handle, options)
+        : readStream(handle, options),
     topic,
     write,
   };

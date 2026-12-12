@@ -13,6 +13,7 @@ import {
   followsToolResults,
   frameworkMessageKindForStepInput,
   type HarnessModelMessage,
+  mergeUploadPolicies,
   normalizeMessage,
   userContentOf,
   TOOL_RESULT_BOUNDARY,
@@ -148,7 +149,10 @@ export async function prepareTurnInput(
   options: { readonly consumedMessage: boolean; readonly ctx: AlsContext },
 ): Promise<TurnInput> {
   if (input?.uploadPolicy !== undefined) {
-    options.ctx.setVirtualContext(UploadPolicyKey, input.uploadPolicy);
+    options.ctx.setVirtualContext(
+      UploadPolicyKey,
+      mergeUploadPolicies(options.ctx.get(UploadPolicyKey), input.uploadPolicy)!,
+    );
   }
   const turnId = activeTurnId(store.position());
   const session = store.session();

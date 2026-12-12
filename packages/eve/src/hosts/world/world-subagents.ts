@@ -167,11 +167,12 @@ export function createWorldAgentRuntime(
   }
   const route = options.route ?? [];
   let base!: WorldActorRuntime;
+  const { channelHost: _childChannelHost, ...subagentOptions } = options;
   const driver =
     agent.subagents !== undefined && Object.keys(agent.subagents).length > 0
       ? createWorldSubagentDriver(
           agent.subagents,
-          options,
+          subagentOptions,
           (sessionId) => base.getRecord(sessionId),
           (sessionId) => base.driveLimits(sessionId),
         )

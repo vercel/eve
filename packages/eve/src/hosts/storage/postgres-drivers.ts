@@ -1,18 +1,23 @@
 import type { PostgresListenClient, PostgresPubSubQueryable } from "./postgres-pubsub.js";
 import type { PostgresQueryable } from "./postgres-storage.js";
 
+/** Structural interface for a `postgres.js` SQL client (`postgres(url)`). */
 export interface PostgresJsLike {
+  /** Executes a parameterized raw SQL query using `$1, $2, ...` placeholders. */
   unsafe(
     query: string,
     parameters?: unknown[],
   ): Promise<readonly Record<string, unknown>[] & { readonly count?: number | null }>;
+  /** Optional `LISTEN` subscription for cross-replica session notifications. */
   listen?(
     channel: string,
     onNotify: (payload: string) => void,
   ): Promise<{ readonly unlisten: () => Promise<void> }>;
 }
 
+/** Structural interface for a `@neondatabase/serverless` HTTP `neon()` SQL function. */
 export interface NeonHttpClientLike {
+  /** Executes a parameterized SQL query over HTTP and returns row objects or a result envelope. */
   query(
     text: string,
     params?: unknown[],
@@ -27,16 +32,26 @@ export interface NeonHttpClientLike {
   >;
 }
 
+/** Structural interface for a `drizzle-orm` Postgres database or transaction instance. */
 export interface DrizzlePostgresLike {
+  /** Underlying Postgres client exposed by `drizzle-orm` Postgres adapters. */
   readonly $client?: unknown;
+  /** Session wrapper holding the underlying Postgres client on older `drizzle-orm` builds. */
   readonly session?: { readonly client?: unknown };
 }
 
+/** Structural interface for a `@prisma/client` instance supporting raw SQL execution. */
 export interface PrismaClientLike {
+  /** Executes a parameterized SQL query that returns result rows (`SELECT` or `RETURNING`). */
   $queryRawUnsafe<T = Record<string, unknown>[]>(query: string, ...values: unknown[]): Promise<T>;
+  /** Executes a parameterized SQL statement and returns the affected row count. */
   $executeRawUnsafe(query: string, ...values: unknown[]): Promise<number>;
 }
 
+/**
+ * Any Postgres client accepted by `postgres()`: `pg.Pool` / `pg.Client` / PGlite / Neon `Pool`,
+ * `postgres.js`, `@neondatabase/serverless` HTTP `neon()`, `drizzle-orm`, or `@prisma/client`.
+ */
 export type PostgresClientLike =
   | PostgresQueryable
   | PostgresJsLike

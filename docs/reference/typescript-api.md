@@ -135,6 +135,27 @@ A workspace package bundled from TypeScript source can import its own assets the
 
 [Runtime Context (ctx) and Subpath Imports](./_parts/typescript-api/context-and-imports.md "eve:include")
 
+## Embedded runtime (experimental)
+
+Use `eve/experimental/runtime` to run an agent inside your application. Its `defineAgent` accepts inline instructions and tools. For `agent/agent.ts`, import `defineAgent` from `eve` instead.
+
+```ts
+import { createRuntime, defineAgent, memory } from "eve/experimental/runtime";
+
+const agent = defineAgent({ model: "anthropic/claude-opus-5.5" });
+const runtime = createRuntime({ agent, sessions: memory() });
+try {
+  const result = await runtime.run("Summarize the benefits of composting.");
+  console.log(result.status, result.text);
+} finally {
+  await runtime.close();
+}
+```
+
+`memory()` loses sessions when the process exits. On the server, use `postgres(client)` or `vercel()` to share sessions across workers. For browser storage, import `indexedDb` and `createRuntime` from `eve/experimental/runtime/browser`. Keep provider credentials on the server.
+
+To receive channel requests, register the same `channels: { chat: channel }` on every server worker. Mount `createChannelHandler(runtime, "chat")` on your HTTP route.
+
 ## Stability policy
 
 eve follows [semantic versioning](https://semver.org/). A stable API changes incompatibly only in a major release, and a deprecated stable API keeps working until the next major release. Minor releases add backward-compatible features, and patch releases fix bugs.

@@ -10,7 +10,10 @@ import {
 import { runRuntime } from "./run.js";
 import type { EveRuntime, RuntimeOptions } from "./types.js";
 
-export type RuntimeInitExtras = Pick<StrategyInit, "hostPorts" | "toCoreAgent">;
+export type RuntimeInitExtras = Pick<
+  StrategyInit,
+  "channelHost" | "channels" | "hostPorts" | "toCoreAgent"
+>;
 
 export function createRuntimeWithInit(
   options: RuntimeOptions,
@@ -19,6 +22,11 @@ export function createRuntimeWithInit(
   if ((options.agent === undefined) === (options.resolveAgent === undefined)) {
     throw new Error(
       `createRuntime() requires exactly one of "agent" or "resolveAgent", got ${options.agent === undefined ? "neither" : "both"}.`,
+    );
+  }
+  if (options.channels !== undefined && extras.channels === undefined) {
+    throw new Error(
+      'createRuntime({ channels }) is only supported on the server runtime ("eve/experimental/runtime").',
     );
   }
   const strategy = getSessionStrategyInternals(options.sessions ?? memory());
@@ -31,6 +39,8 @@ export function createRuntimeWithInit(
   backend = strategy.createBackend({
     agent: options.agent,
     capabilities: options.capabilities ?? { requestInput: true },
+    ...(extras.channelHost !== undefined && { channelHost: extras.channelHost }),
+    ...(extras.channels !== undefined && { channels: extras.channels }),
     hostPorts,
     now: () => Date.now(),
     resolveAgent: options.resolveAgent,
@@ -47,6 +57,10 @@ export function createRuntimeWithInit(
   return runtime;
 }
 
+/**
+ * Creates an embedded eve runtime backed by the chosen persistence strategy (`memory()`,
+ * `indexedDb()`, or `storage()`).
+ */
 export function createRuntime(options: RuntimeOptions): EveRuntime {
   return createRuntimeWithInit(options, {});
 }
