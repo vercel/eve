@@ -86,5 +86,76 @@ export function capLineLength(line: string): string {
   if (line.length <= MAX_LINE_LENGTH) {
     return line;
   }
-  return line.slice(0, MAX_LINE_LENGTH) + LINE_TRUNCATION_SUFFIX;
+  const end = isHighSurrogate(line.charCodeAt(MAX_LINE_LENGTH - 1))
+    ? MAX_LINE_LENGTH - 1
+    : MAX_LINE_LENGTH;
+  return line.slice(0, end) + LINE_TRUNCATION_SUFFIX;
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+export interface ByteTruncationResult {
+  readonly output: string;
+  readonly truncated: boolean;
+  readonly originalBytes: number;
+  readonly keptBytes: number;
+}
+
+export interface ByteTruncationOptions {
+  readonly maxBytes?: number;
+  readonly direction?: "head" | "tail";
+}
+
+export function truncateUtf8Bytes(
+  text: string,
+  options: ByteTruncationOptions = {},
+): ByteTruncationResult {
+  const maxBytes = options.maxBytes ?? MAX_OUTPUT_BYTES;
+  if (!Number.isInteger(maxBytes) || maxBytes < 0) {
+    throw new RangeError(
+      `truncateUtf8Bytes: maxBytes must be a non-negative integer, received ${String(maxBytes)}`,
+    );
+  }
+  const buffer = Buffer.from(text, "utf8");
+  const originalBytes = buffer.byteLength;
+  if (originalBytes <= maxBytes) {
+    return {
+      output: buffer.toString("utf8"),
+      truncated: false,
+      originalBytes,
+      keptBytes: originalBytes,
+    };
+  }
+  const kept =
+    options.direction === "tail"
+      ? buffer.subarray(tailStart(buffer, originalBytes - maxBytes))
+      : buffer.subarray(0, headEnd(buffer, maxBytes));
+  return {
+    output: kept.toString("utf8"),
+    truncated: true,
+    originalBytes,
+    keptBytes: kept.byteLength,
+  };
+}
+
+function isContinuationByte(byte: number | undefined): boolean {
+  return byte !== undefined && (byte & 0xc0) === 0x80;
+}
+
+function headEnd(buffer: Buffer, end: number): number {
+  let boundary = end;
+  while (boundary > 0 && isContinuationByte(buffer[boundary])) {
+    boundary--;
+  }
+  return boundary;
+}
+
+function tailStart(buffer: Buffer, start: number): number {
+  let boundary = start;
+  while (boundary < buffer.byteLength && isContinuationByte(buffer[boundary])) {
+    boundary++;
+  }
+  return boundary;
 }
