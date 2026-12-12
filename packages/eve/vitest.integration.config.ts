@@ -1,4 +1,6 @@
 import { globSync, readFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
+import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { defineConfig } from "vitest/config";
@@ -6,12 +8,47 @@ import { defineConfig } from "vitest/config";
 import { SHARED_STATE_USE_FORKS } from "./test/setup/shared-state-use.js";
 import { isWorkflowIntegrationTest } from "./test/setup/workflow-use.js";
 import { workspaceChannelPackages } from "./test/setup/workspace-channel-packages.js";
+import { createWeightFirstSequencer, lptShardLists, parseShard } from "./vitest.shard.ts";
 
 import { workflow } from "./src/testing/workflow-vitest-plugin.js";
 
 const INTEGRATION_TESTS = ["src/**/*.integration.test.ts", "test/**/*.integration.test.ts"];
 const LINUX_ONLY_MARKER = "// @linux-only:";
 const ROOT = fileURLToPath(new URL(".", import.meta.url));
+
+const DEFAULT_INTEGRATION_WEIGHT_MS = 1_000;
+
+const HEAVY_INTEGRATION_WEIGHTS_MS: Readonly<Record<string, number>> = {
+  "src/channels/chat-sdk/conformance.integration.test.ts": 6_000,
+  "src/channels/chat-sdk/registry-templates.integration.test.ts": 9_000,
+  "src/channels/discord/conformance.integration.test.ts": 10_000,
+  "src/channels/linq/conformance.integration.test.ts": 13_000,
+  "src/cli/dev/in-process-dev.integration.test.ts": 24_000,
+  "src/embed/load-agent-parity.integration.test.ts": 20_000,
+  "src/embed/load-agent.integration.test.ts": 22_000,
+  "src/embed/watch-agent.integration.test.ts": 11_000,
+  "src/execution/session-stranded.integration.test.ts": 18_000,
+  "src/execution/session/edge-cases.integration.test.ts": 30_000,
+  "src/execution/session/entry-prewarm.integration.test.ts": 9_000,
+  "src/harness/hitl/hitl-evals.integration.test.ts": 22_000,
+  "src/hosts/fenced/storage.integration.test.ts": 15_000,
+  "src/hosts/local/cancellation-evals.integration.test.ts": 19_000,
+  "src/hosts/local/subagents-evals.integration.test.ts": 23_000,
+  "src/hosts/local/subagents-hitl-evals.integration.test.ts": 18_000,
+  "src/hosts/local/workflow-tools-evals.integration.test.ts": 20_000,
+  "src/internal/portable/portable.integration.test.ts": 16_000,
+  "src/models/decide-evals.integration.test.ts": 13_000,
+  "src/testing/session-host/workflow.integration.test.ts": 9_000,
+  "test/channels/recall/conformance.integration.test.ts": 13_000,
+};
+
+function integrationWeight(path: string): number {
+  return HEAVY_INTEGRATION_WEIGHTS_MS[path] ?? DEFAULT_INTEGRATION_WEIGHT_MS;
+}
+
+const WeightFirstSequencer = createWeightFirstSequencer((moduleId) =>
+  integrationWeight(relative(ROOT, moduleId).replaceAll("\\", "/")),
+);
 
 const linuxOnlyTests: string[] = [];
 const fastIsolatedTests: string[] = [];
@@ -54,53 +91,37 @@ const EXCLUDE = [
 ];
 
 const ISOLATED_SETUP_FILES = [
+  "./test/setup/stall-diagnostics.ts",
   "./src/testing/reset-test-realm.ts",
   "./test/setup/mock-ai-gateway.ts",
 ];
 const SHARED_SETUP_FILES = [
+  "./test/setup/stall-diagnostics.ts",
   "./src/testing/reset-test-realm.ts",
   "./test/setup/shared-state-guard.ts",
   "./test/setup/mock-ai-gateway.ts",
 ];
 
-function parseShard(raw: string | undefined): readonly [number, number] | undefined {
-  if (raw === undefined || raw === "") return undefined;
-  const match = /^(\d+)\/(\d+)$/.exec(raw.trim());
-  if (match === null) throw new Error(`Invalid EVE_INTEGRATION_SHARD: ${raw}`);
-  const index = Number(match[1]);
-  const total = Number(match[2]);
-  if (total < 1 || index < 1 || index > total) {
-    throw new Error(`Invalid EVE_INTEGRATION_SHARD: ${raw}`);
-  }
-  return [index - 1, total];
-}
+const INTEGRATION_SHARD = parseShard(process.env.EVE_INTEGRATION_SHARD, "EVE_INTEGRATION_SHARD");
 
-function roundRobinShard(
-  files: readonly string[],
-  shard: readonly [number, number] | undefined,
-): string[] {
-  if (shard === undefined) return [...files];
-  const [slot, total] = shard;
-  return files.filter((_, index) => index % total === slot);
-}
-
-const INTEGRATION_SHARD = parseShard(process.env.EVE_INTEGRATION_SHARD);
+const [SHARD_FAST_ISOLATED, SHARD_FAST_SHARED] = lptShardLists(
+  [fastIsolatedTests, fastSharedTests],
+  INTEGRATION_SHARD,
+  integrationWeight,
+  "EVE_INTEGRATION_SHARD",
+) as [string[], string[]];
+const [SHARD_WORKFLOW_ISOLATED, SHARD_WORKFLOW_SHARED] = lptShardLists(
+  [workflowIsolatedTests, workflowSharedTests],
+  INTEGRATION_SHARD,
+  integrationWeight,
+  "EVE_INTEGRATION_SHARD",
+) as [string[], string[]];
 
 const PROJECT_SPECS: ReadonlyArray<readonly [string, string[], boolean, boolean]> = [
-  ["integration-fast-isolated", roundRobinShard(fastIsolatedTests, INTEGRATION_SHARD), true, false],
-  ["integration-fast-shared", roundRobinShard(fastSharedTests, INTEGRATION_SHARD), false, false],
-  [
-    "integration-workflow-isolated",
-    roundRobinShard(workflowIsolatedTests, INTEGRATION_SHARD),
-    true,
-    true,
-  ],
-  [
-    "integration-workflow-shared",
-    roundRobinShard(workflowSharedTests, INTEGRATION_SHARD),
-    false,
-    true,
-  ],
+  ["integration-fast-isolated", SHARD_FAST_ISOLATED, true, false],
+  ["integration-fast-shared", SHARD_FAST_SHARED, false, false],
+  ["integration-workflow-isolated", SHARD_WORKFLOW_ISOLATED, true, true],
+  ["integration-workflow-shared", SHARD_WORKFLOW_SHARED, false, true],
 ];
 
 export default defineConfig({
@@ -118,15 +139,21 @@ export default defineConfig({
     ],
   },
   test: {
-    env: { EVE_CHECK_SESSION_EVENTS: "1" },
+    env: {
+      EVE_CHECK_SESSION_EVENTS: "1",
+      RAYON_NUM_THREADS: process.env.RAYON_NUM_THREADS ?? "2",
+    },
     environment: "node",
     globalSetup: ["./test/setup/sandbox-image.ts"],
-    maxWorkers: 4,
+    hookTimeout: 60_000,
+    maxWorkers: Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2))),
+    sequence: { sequencer: WeightFirstSequencer },
     server: {
       deps: {
         inline: [/@beeper\/chat-adapter-matrix/u],
       },
     },
+    teardownTimeout: 30_000,
     testTimeout: 30_000,
     projects: PROJECT_SPECS.map(([name, include, isolated, useWorkflow]) => {
       const baseSetup = isolated ? ISOLATED_SETUP_FILES : SHARED_SETUP_FILES;

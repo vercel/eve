@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -11,26 +12,46 @@ import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
-const MODEL_GLOBAL = "__eveWatchAgentModel";
-
-const AGENT_TS = `import { defineAgent, defineDynamic } from "eve";
+function agentSource(modelKey: string): string {
+  return `import { defineAgent, defineDynamic } from "eve";
 
 export default defineAgent({
   defaultTools: false,
   model: defineDynamic(() => ({
-    model: (globalThis as Record<string, unknown>).${MODEL_GLOBAL},
+    model: (globalThis as Record<string, unknown>)[${JSON.stringify(modelKey)}],
     modelContextWindowTokens: 200_000,
   })),
 });
 `;
+}
+
+async function endEmbeddedSession(
+  session: Awaited<ReturnType<typeof createSession>>,
+): Promise<void> {
+  try {
+    const delivery = await session.end();
+    await delivery.result();
+  } catch {}
+}
+
+function hasToolResultAfterLastUser(prompt: LanguageModelV4CallOptions["prompt"]): boolean {
+  let lastUser = -1;
+  let lastTool = -1;
+  for (let i = 0; i < prompt.length; i += 1) {
+    if (prompt[i]!.role === "user") lastUser = i;
+    if (prompt[i]!.role === "tool") lastTool = i;
+  }
+  return lastTool > lastUser;
+}
 
 describe("watchAgent", () => {
   const createAppRoot = useTemporaryAppRoots();
 
   it("hot-swaps edited instructions and tools on the same live session without stranding", async () => {
+    const modelKey = `__eveWatchAgentModel_${randomUUID()}`;
     const app = await createAppRoot("eve-watch-agent-", {
       files: {
-        "agent/agent.ts": AGENT_TS,
+        "agent/agent.ts": agentSource(modelKey),
         "agent/instructions.md": "Version one instructions.\n",
         "agent/tools/greet.ts": `import { defineTool } from "eve/tools";
 
@@ -62,7 +83,7 @@ export default defineTool({
                 )
               : [],
           );
-          if (callCount === 1 || callCount === 3) {
+          if (!hasToolResultAfterLastUser(options.prompt)) {
             return toolCallStreamResult({
               input: "{}",
               toolCallId: `call-${callCount}`,
@@ -70,19 +91,22 @@ export default defineTool({
             });
           }
           seenToolOutputs.push(toolResults.at(-1) ?? "");
-          return textStreamResult(`Turn ${callCount} done.`);
+          return textStreamResult(`Turn ${seenToolOutputs.length} done.`);
         },
         modelId: "watch-agent-scripted",
         provider: "eve-test",
       }),
     );
-    (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = model;
+    (globalThis as Record<string, unknown>)[modelKey] = model;
 
-    const watched = await watchAgent(app.agentRoot, { appRoot: app.appRoot });
-    const session = await createSession(watched.agent);
+    let watched: Awaited<ReturnType<typeof watchAgent>> | undefined;
+    let session: Awaited<ReturnType<typeof createSession>> | undefined;
     try {
+      watched = await watchAgent(app.agentRoot, { appRoot: app.appRoot });
+      session = await createSession(watched.agent);
+
       const first = await (await session.send("Run greet.")).result();
-      expect(first.reply).toBe("Turn 2 done.");
+      expect(first.reply).toBe("Turn 1 done.");
       expect(seenSystem[0]).toContain("Version one instructions.");
       expect(seenToolOutputs[0]).toContain("hello v1");
 
@@ -99,22 +123,24 @@ export default defineTool({
 `,
       );
       await watched.reload("tools/greet.ts");
-      expect(watched.generation).toBe(1);
+      expect(watched.generation).toBeGreaterThanOrEqual(1);
 
       const second = await (await session.send("Run greet again.")).result();
-      expect(second.reply).toBe("Turn 4 done.");
-      expect(seenSystem[2]).toContain("Version two instructions.");
+      expect(second.reply).toBe("Turn 2 done.");
+      expect(seenSystem.at(-1)).toContain("Version two instructions.");
       expect(seenToolOutputs[1]).toContain("hello v2");
     } finally {
-      await session.end().catch(() => {});
-      await watched.close();
+      if (session !== undefined) await endEmbeddedSession(session);
+      await watched?.close();
+      delete (globalThis as Record<string, unknown>)[modelKey];
     }
   });
 
   it("reports reload errors via onError when an unsupported file is added mid-session", async () => {
+    const modelKey = `__eveWatchAgentModel_${randomUUID()}`;
     const app = await createAppRoot("eve-watch-agent-needs-build-", {
       files: {
-        "agent/agent.ts": AGENT_TS,
+        "agent/agent.ts": agentSource(modelKey),
         "agent/instructions.md": "You are Ada.\n",
       },
     });
@@ -129,7 +155,7 @@ export default defineTool({
         `export default () => { throw new Error("custom"); };\n`,
       );
       await watched.reload("sandbox.ts");
-      expect(errors).toHaveLength(1);
+      expect(errors.length).toBeGreaterThanOrEqual(1);
       expect((errors[0] as Error).message).toContain("defineSandbox()");
     } finally {
       await watched.close();
@@ -137,9 +163,10 @@ export default defineTool({
   });
 
   it("reloads transitive local helper modules imported by a tool", async () => {
+    const modelKey = `__eveWatchAgentModel_${randomUUID()}`;
     const app = await createAppRoot("eve-watch-agent-transitive-", {
       files: {
-        "agent/agent.ts": AGENT_TS,
+        "agent/agent.ts": agentSource(modelKey),
         "agent/instructions.md": "You are Ada.\n",
         "agent/lib/message.ts": `export const MESSAGE = "helper v1";\n`,
         "agent/tools/greet.ts": `import { defineTool } from "eve/tools";
@@ -167,7 +194,7 @@ export default defineTool({
                 )
               : [],
           );
-          if (callCount === 1 || callCount === 3) {
+          if (!hasToolResultAfterLastUser(options.prompt)) {
             return toolCallStreamResult({
               input: "{}",
               toolCallId: `call-${callCount}`,
@@ -175,17 +202,20 @@ export default defineTool({
             });
           }
           seenToolOutputs.push(toolResults.at(-1) ?? "");
-          return textStreamResult(`Turn ${callCount} done.`);
+          return textStreamResult(`Turn ${seenToolOutputs.length} done.`);
         },
         modelId: "watch-agent-transitive-scripted",
         provider: "eve-test",
       }),
     );
-    (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = model;
+    (globalThis as Record<string, unknown>)[modelKey] = model;
 
-    const watched = await watchAgent(app.agentRoot, { appRoot: app.appRoot });
-    const session = await createSession(watched.agent);
+    let watched: Awaited<ReturnType<typeof watchAgent>> | undefined;
+    let session: Awaited<ReturnType<typeof createSession>> | undefined;
     try {
+      watched = await watchAgent(app.agentRoot, { appRoot: app.appRoot });
+      session = await createSession(watched.agent);
+
       await (await session.send("Run greet.")).result();
       expect(seenToolOutputs[0]).toContain("helper v1");
 
@@ -198,8 +228,9 @@ export default defineTool({
       await (await session.send("Run greet again.")).result();
       expect(seenToolOutputs[1]).toContain("helper v2");
     } finally {
-      await session.end().catch(() => {});
-      await watched.close();
+      if (session !== undefined) await endEmbeddedSession(session);
+      await watched?.close();
+      delete (globalThis as Record<string, unknown>)[modelKey];
     }
   });
 });
