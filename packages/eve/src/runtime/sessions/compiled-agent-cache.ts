@@ -1,5 +1,6 @@
 import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
+import { materializeCompiledArtifactsSource } from "#runtime/compiled-artifacts-override.js";
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
 import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import {
@@ -17,6 +18,7 @@ import {
   readBundledCompiledArtifacts,
 } from "#runtime/loaders/bundled-artifacts.js";
 import { loadModelMetadata } from "#runtime/loaders/model-metadata.js";
+import { declared, type ResolvedScheduleCollection } from "#runtime/types.js";
 import { getActiveRuntimeSession } from "#runtime/sessions/runtime-session.js";
 
 export interface CompiledRuntimeAgentBundle extends AgentNodeBundle {
@@ -29,27 +31,36 @@ const nodeBundlesByFullBundle = new WeakMap<
   Map<string, CompiledRuntimeAgentBundle>
 >();
 
-async function loadGraphAndMetadata(source: RuntimeCompiledArtifactsSource): Promise<{
+async function loadGraphAndMetadata(
+  source: RuntimeCompiledArtifactsSource,
+  hostScheduleCollections: ReadonlyMap<string, ResolvedScheduleCollection> | undefined,
+): Promise<{
   readonly graph: ResolvedAgentGraphBundle;
   readonly hostMetadata: HostBuildMetadata;
 }> {
   if (source.kind === "memory") {
     return { graph: source.graph, hostMetadata: source.hostMetadata };
   }
-  if (source.kind === "bundled") {
+  if (source.kind === "bundled" && hostScheduleCollections === undefined) {
     const bundled = readBundledCompiledArtifacts();
     if (bundled?.graph !== undefined && bundled.hostMetadata !== undefined) {
       return { graph: bundled.graph, hostMetadata: bundled.hostMetadata };
     }
   }
   const entry = await loadBundledAgentEntry({ compiledArtifactsSource: source });
-  return { graph: await entry.buildGraph(), hostMetadata: entry.hostMetadata };
+  return {
+    graph: await entry.buildGraph({ hostScheduleCollections }),
+    hostMetadata: entry.hostMetadata,
+  };
 }
 
 async function loadFullBundle(
   source: RuntimeCompiledArtifactsSource,
 ): Promise<CompiledRuntimeAgentBundle> {
-  const { graph, hostMetadata } = await loadGraphAndMetadata(source);
+  const { graph, hostMetadata } = await loadGraphAndMetadata(
+    source,
+    await loadHostScheduleCollections(source),
+  );
   let modelMetadata: Promise<ModelMetadata> | undefined;
   return {
     adapterRegistry: createRuntimeAdapterRegistry({ channels: collectResolvedChannels(graph) }),
@@ -71,9 +82,25 @@ async function loadFullBundle(
   };
 }
 
+async function loadHostScheduleCollections(
+  compiledArtifactsSource: RuntimeCompiledArtifactsSource,
+): Promise<ReadonlyMap<string, ResolvedScheduleCollection> | undefined> {
+  if (compiledArtifactsSource.kind !== "disk") return undefined;
+  const hostSource = compiledArtifactsSource.scheduleCollectionsSource;
+  if (hostSource === undefined) return undefined;
+  if (hostSource.kind === "disk" && hostSource.scheduleCollectionsSource !== undefined) {
+    throw new Error("A scheduleCollectionsSource cannot itself name a scheduleCollectionsSource.");
+  }
+
+  const host = await getOrLoadFullBundle(hostSource);
+  return new Map(declared(host.resolvedAgent, "schedules").map((entry) => [entry.name, entry]));
+}
+
 async function getOrLoadFullBundle(
-  source: RuntimeCompiledArtifactsSource,
+  requested: RuntimeCompiledArtifactsSource,
 ): Promise<CompiledRuntimeAgentBundle> {
+  const source = await materializeCompiledArtifactsSource(requested);
+
   if (isCacheDisabled) return loadFullBundle(source);
 
   const session = getActiveRuntimeSession();

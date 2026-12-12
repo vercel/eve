@@ -71,6 +71,7 @@ import {
 } from "#execution/session-commands.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
+import { SESSION_AGENT_ATTRIBUTE } from "#execution/request-agent.js";
 import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import { isAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import {
@@ -141,6 +142,7 @@ function sessionHandle(
 
 export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
   installWorkflowHost();
+  const servedAgent = config?.compiledArtifactsSource?.agentId;
   const startSession = async (
     input: RunInput,
     predecessor?: SessionPredecessor,
@@ -179,6 +181,7 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
       [EVE_PREWARM_ATTRIBUTE]: "1",
       [EVE_STREAM_VERSION_ATTRIBUTE]: EVE_MESSAGE_STREAM_VERSION,
       [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
+      ...(servedAgent !== undefined && { [SESSION_AGENT_ATTRIBUTE]: servedAgent }),
       ...(input.externalInvocation === undefined
         ? {}
         : buildInvocationAttributes(input.externalInvocation)),

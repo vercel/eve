@@ -6,7 +6,6 @@ import {
   resolvePackageDependencyPath,
   resolvePackageSourceFilePath,
 } from "#internal/application/package.js";
-import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 
 function importSourceModule(relativeSourcePath: string): string {
   return stringifyEsmImportSpecifier(resolvePackageSourceFilePath(relativeSourcePath));
@@ -42,33 +41,17 @@ function headGuard(allow: readonly string[] | undefined): {
 
 export function renderChannelHandler(input: {
   readonly allow?: readonly string[];
-  readonly cors?: NormalizedChannelCorsOptions;
   readonly routeKey: string;
   readonly websocketRouteKey?: string;
 }): string {
   const guard = headGuard(input.allow);
   const dispatch = `dispatchChannelRequest(event, ${JSON.stringify(input.routeKey)}, config)`;
-  const body = [
-    ...(input.cors === undefined
-      ? []
-      : [
-          `  const corsResponse = handleCors(event, cors);`,
-          `  if (corsResponse !== false) return corsResponse;`,
-        ]),
-    ...guard.statements,
-  ];
   const handler =
-    body.length === 0
+    guard.statements.length === 0
       ? `(event) => ${dispatch}`
-      : [`(event) => {`, ...body, `  return ${dispatch};`, `}`].join("\n");
+      : [`(event) => {`, ...guard.statements, `  return ${dispatch};`, `}`].join("\n");
   return [
     ...guard.imports,
-    ...(input.cors === undefined
-      ? []
-      : [
-          `import { handleCors } from ${importNitroModule("nitro/h3")};`,
-          `const cors = ${JSON.stringify(input.cors)};`,
-        ]),
     ...(input.websocketRouteKey === undefined
       ? [
           `import { dispatchChannelRequest } from ${importSourceModule("src/internal/nitro/routes/channel-dispatch.ts")};`,
@@ -84,17 +67,11 @@ export function renderChannelHandler(input: {
   ].join("\n");
 }
 
-export function renderChannelPreflightHandler(input: {
-  readonly cors: NormalizedChannelCorsOptions;
-}): string {
+export function renderChannelPreflightHandler(input: { readonly urlPath: string }): string {
   return [
-    `import { handleCors } from ${importNitroModule("nitro/h3")};`,
-    `const cors = ${JSON.stringify(input.cors)};`,
-    `export default (event) => {`,
-    `  const corsResponse = handleCors(event, cors);`,
-    `  if (corsResponse !== false) return corsResponse;`,
-    `  return new Response(null, { status: 204 });`,
-    `};`,
+    `import { dispatchChannelPreflightRequest } from ${importSourceModule("src/internal/nitro/routes/channel-dispatch.ts")};`,
+    importRouteConfig,
+    `export default (event) => dispatchChannelPreflightRequest(event, ${JSON.stringify(input.urlPath)}, config);`,
   ].join("\n");
 }
 

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { DescribedAgent } from "#channel/agent-description.js";
 import type { InstalledSkillFiles } from "#channel/skill-files.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { BundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { eveGlobal } from "#shared/eve-global.js";
@@ -11,6 +12,7 @@ export interface RuntimeSession {
   compiledArtifacts: BundledCompiledArtifacts | null;
   readonly bundleCache: Map<string, Promise<CompiledRuntimeAgentBundle>>;
   readonly bundleCacheKeyBySourceKey: Map<string, string>;
+  readonly materializedSources: Map<string, Promise<RuntimeCompiledArtifactsSource>>;
   readonly describedAgents: Map<
     string,
     { readonly agent: Promise<DescribedAgent>; readonly version: string }
@@ -22,6 +24,7 @@ export function createRuntimeSession(id: string = "test-session"): RuntimeSessio
   return {
     bundleCache: new Map(),
     bundleCacheKeyBySourceKey: new Map(),
+    materializedSources: new Map(),
     compiledArtifacts: null,
     describedAgents: new Map(),
     id,
@@ -39,6 +42,7 @@ export function setRuntimeSessionCompiledArtifacts(
   if (snapshotChanged) {
     session.bundleCache.clear();
     session.bundleCacheKeyBySourceKey.clear();
+    session.materializedSources.clear();
     session.describedAgents.clear();
   }
 

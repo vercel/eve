@@ -1,0 +1,5 @@
+{
+  "name": "served-agent",
+  "private": true,
+  "type": "module"
+}

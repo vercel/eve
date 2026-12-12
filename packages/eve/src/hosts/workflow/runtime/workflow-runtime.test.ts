@@ -637,6 +637,42 @@ describe("createWorkflowRuntime#createSession", () => {
     );
   });
 
+  it("stamps a session with the agent its source names, so a child session stays with its parent's agent", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
+    const compiledArtifactsSource = {
+      agentId: "tenant-1/alpha",
+      appRoot: "/agents/alpha",
+      kind: "disk",
+    } satisfies RuntimeCompiledArtifactsSource;
+    mockBundleAndRun(compiledArtifactsSource);
+    startMock.mockResolvedValue({ runId: OWNER_RUN_ID });
+
+    await buildRuntime(compiledArtifactsSource).createSession({
+      adapter,
+      auth: null,
+      input: { message: "hello" },
+    });
+
+    expect(startMock.mock.calls[0]?.[2]).toMatchObject({
+      attributes: { "$eve.session_agent": "tenant-1/alpha" },
+    });
+  });
+
+  it("leaves a session unstamped when its source names no agent", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
+    const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
+    mockBundleAndRun(compiledArtifactsSource);
+    startMock.mockResolvedValue({ runId: OWNER_RUN_ID });
+
+    await buildRuntime(compiledArtifactsSource).createSession({
+      adapter,
+      auth: null,
+      input: { message: "hello" },
+    });
+
+    expect(startMock.mock.calls[0]?.[2]?.attributes).not.toHaveProperty("$eve.session_agent");
+  });
+
   it("refuses to start a session on a world without atomic start hooks", async () => {
     const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
     mockBundleAndRun(compiledArtifactsSource);

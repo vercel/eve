@@ -3,10 +3,8 @@ import { resolveAgentApproval, withAgentApprovalOnEntries } from "#approval/agen
 import { invokeTool, type InvokeToolRuntime } from "#execution/invoke-tool.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
-import {
-  type NitroArtifactsConfig,
-  resolveNitroCompiledArtifactsSource,
-} from "#internal/nitro/routes/runtime-artifacts.js";
+import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
+import { materializeCompiledArtifactsSource } from "#runtime/compiled-artifacts-override.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { AgentNodeBundle } from "#runtime/graph.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
@@ -39,6 +37,7 @@ function invokeToolRuntimeFromBundle(input: {
 
 export function createRouteInvokeTool(input: {
   readonly agentName: string;
+  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
   readonly config: NitroArtifactsConfig;
   readonly origin?: InvokeToolTraceOrigin;
   readonly requestUrl: string;
@@ -55,7 +54,7 @@ export function createRouteInvokeTool(input: {
     const callbackBaseUrl = resolveWorkflowCallbackBaseUrl(new URL(input.requestUrl).origin);
     runtime ??= loadInvokeToolRuntime({
       callbackBaseUrl,
-      compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input.config),
+      compiledArtifactsSource: input.compiledArtifactsSource,
     }).catch((error: unknown) => {
       runtime = undefined;
       throw error;
@@ -76,7 +75,9 @@ export async function loadInvokeToolRuntime(input: {
   readonly callbackBaseUrl: string;
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
 }): Promise<LoadedInvokeToolRuntime> {
-  const { compiledArtifactsSource } = input;
+  const compiledArtifactsSource = await materializeCompiledArtifactsSource(
+    input.compiledArtifactsSource,
+  );
   const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
   return invokeToolRuntimeFromBundle({
     bundle,

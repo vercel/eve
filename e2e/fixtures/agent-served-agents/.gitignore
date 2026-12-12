@@ -1,0 +1,12 @@
+node_modules
+.env*
+.eve
+.vercel
+.next
+.output
+.nitro
+dist
+.DS_Store
+*.tsbuildinfo
+served-bundle.generated.json
+.served-build
