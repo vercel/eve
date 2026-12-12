@@ -11,7 +11,7 @@ import { createApp } from "capable-kit";
 
 import { app as defaultApp, createDefinition } from "../src/app.ts";
 import { renderDimensionSections } from "../src/core/dimension-tables.ts";
-import { COMPACTION_STRATEGIES, REASONING_LEVELS } from "../src/core/harness.ts";
+import { REASONING_LEVELS } from "../src/core/harness.ts";
 import { HARNESSES } from "../src/core/harness-names.ts";
 import { isMeasured } from "../src/core/measurement.ts";
 import { contenderModels, describeEve, describeModels } from "../src/core/recorded-models.ts";
@@ -69,9 +69,6 @@ export const KNOWN_INPUTS = new Set([
   "vcpus",
   "nativeBuild",
   "reasoning",
-  "compaction",
-  "contextWindow",
-  "compactionThreshold",
   "execution",
   "executionId",
   "prepare",
@@ -156,7 +153,6 @@ export function validateConfig(input) {
   const reasoning = input.reasoning || "high";
   if (!REASONING_LEVELS.includes(reasoning))
     throw new Error(`reasoning must be one of ${REASONING_LEVELS.join(", ")}`);
-  const compaction = compactionConfig(input, needsAgent);
   const publish =
     input.publish === undefined || input.publish === "" ? "auto" : String(input.publish);
   if (!publishModes.has(publish)) throw new Error("publish must be auto, true, or false");
@@ -176,7 +172,7 @@ export function validateConfig(input) {
       "template can only be reused for a single harness: snapshots are keyed by harness",
     );
   const contenders = parseContenders(input.contenders ?? "");
-  const { agentRef, agentRepository, contextWindow, compactionThreshold, ...rest } = input;
+  const { agentRef, agentRepository, ...rest } = input;
   return {
     ...rest,
     harnesses: harnessList,
@@ -189,7 +185,6 @@ export function validateConfig(input) {
     vcpus,
     nativeBuild,
     reasoning,
-    compaction,
     publish,
     template,
     keepTemplate,
@@ -197,32 +192,6 @@ export function validateConfig(input) {
     eve: input.eve || "installed",
     ...(hasRepository ? { agentRef, agentRepository } : {}),
   };
-}
-
-/** The eve harness's compaction option from the action inputs, or undefined when none is set. */
-function compactionConfig(input, needsAgent) {
-  const { compaction: strategy, contextWindow, compactionThreshold } = input;
-  if (!strategy) {
-    if (contextWindow || compactionThreshold)
-      throw new Error("context-window and compaction-threshold require compaction");
-    return undefined;
-  }
-  if (!COMPACTION_STRATEGIES.includes(strategy))
-    throw new Error(`compaction must be one of ${COMPACTION_STRATEGIES.join(", ")}`);
-  if (!needsAgent) throw new Error("compaction only applies to eve");
-  const compaction = { strategy };
-  if (contextWindow) {
-    if (!/^[1-9]\d*$/u.test(contextWindow))
-      throw new Error("context-window must be a positive integer");
-    compaction.contextWindowTokens = Number(contextWindow);
-  }
-  if (compactionThreshold) {
-    const threshold = Number(compactionThreshold);
-    if (!(threshold > 0 && threshold <= 1))
-      throw new Error("compaction-threshold must be greater than 0 and at most 1");
-    compaction.threshold = threshold;
-  }
-  return compaction;
 }
 
 /**
@@ -396,7 +365,6 @@ export function harnessRequest(config, harness, selection, job, workspace = proc
     concurrency: config.concurrency,
     nativeBuild: config.nativeBuild,
     reasoning: config.reasoning,
-    ...(config.compaction ? { compaction: config.compaction } : {}),
     selection,
   };
 }
@@ -756,7 +724,6 @@ async function resolveStore(config, dataset, capabilities, env, modelVersion) {
         harness,
         candidateRevision: config.agentRef,
         ...(modelVersion ? { modelVersion } : {}),
-        ...(config.compaction ? { compaction: config.compaction } : {}),
       });
       store.baselines[harness] = resolution.baseline;
       store.baselinePools[harness] =
