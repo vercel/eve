@@ -35,26 +35,70 @@ const item = (body: ResponsesBody) => body.input.find((entry) => entry.type === 
 const kinds = (body: ResponsesBody) => body.input.map((entry) => entry.type ?? entry.role);
 const reload = (session: HarnessSession) => JSON.parse(JSON.stringify(session)) as HarnessSession;
 
-function anthropicWithFetch(bodies: Record<string, unknown>[]) {
+function anthropicSse(events: readonly Record<string, unknown>[]): Response {
+  const body = events.map(
+    (event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`,
+  );
+  return new Response(body.join(""), {
+    headers: { "content-type": "text/event-stream" },
+    status: 200,
+  });
+}
+
+const ANTHROPIC_START = {
+  message: {
+    content: [],
+    id: "msg_1",
+    model: "claude",
+    role: "assistant",
+    type: "message",
+    usage: { input_tokens: 10, output_tokens: 0 },
+  },
+  type: "message_start",
+};
+
+function anthropicText(text = "Noted.") {
+  return anthropicSse([
+    ANTHROPIC_START,
+    { content_block: { text: "", type: "text" }, index: 0, type: "content_block_start" },
+    { delta: { text, type: "text_delta" }, index: 0, type: "content_block_delta" },
+    { index: 0, type: "content_block_stop" },
+    { delta: { stop_reason: "end_turn" }, type: "message_delta", usage: { output_tokens: 2 } },
+    { type: "message_stop" },
+  ]);
+}
+
+function anthropicCompaction(block = { content: "EARLIER-SUMMARY", signature: "SIGNED-STATE" }) {
+  return anthropicSse([
+    ANTHROPIC_START,
+    { content_block: { ...block, type: "compaction" }, index: 0, type: "content_block_start" },
+    { index: 0, type: "content_block_stop" },
+    { delta: { stop_reason: "compaction" }, type: "message_delta", usage: { output_tokens: 2 } },
+    { type: "message_stop" },
+  ]);
+}
+
+function anthropicWithFetch(
+  bodies: Record<string, unknown>[],
+  respond: (body: Record<string, unknown>) => Response = () => anthropicText(),
+  modelId = "claude-sonnet-4-5",
+) {
   return createAnthropic({
     apiKey: "test",
     fetch: async (_url, init) => {
-      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-      return new Response(
-        JSON.stringify({
-          content: [{ text: "Noted.", type: "text" }],
-          id: "msg_1",
-          model: "claude",
-          role: "assistant",
-          stop_reason: "end_turn",
-          type: "message",
-          usage: { input_tokens: 10, output_tokens: 2 },
-        }),
-        { headers: { "content-type": "application/json" }, status: 200 },
-      );
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      bodies.push(body);
+      return respond(body);
     },
-  }).messages("claude-sonnet-4-5");
+  }).messages(modelId);
 }
+
+const asksAnthropicToCompact = (body: Record<string, unknown>) => body.compaction !== undefined;
+
+const anthropicBlocks = (body: Record<string, unknown>) =>
+  (body.messages as readonly { readonly content: readonly Record<string, unknown>[] }[]).flatMap(
+    (message) => message.content,
+  );
 
 function googleWithFetch(bodies: { contents: { parts: unknown[]; role: string }[] }[]) {
   return createGoogleGenerativeAI({
@@ -514,5 +558,120 @@ describe("choosing the compaction on an OpenAI Responses model", () => {
 
     expect(triggered(bodies)).toBe(true);
     expect(summarized(session)).toBe(true);
+  });
+});
+
+describe("default compaction on an Anthropic model", () => {
+  const respond = (body: Record<string, unknown>) =>
+    asksAnthropicToCompact(body) ? anthropicCompaction() : anthropicText("Two cases.");
+
+  it("compacts with a compaction request, then replays the signed block", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const model = anthropicWithFetch(bodies, respond, "claude-sonnet-4-6");
+
+    const session = await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
+
+    const compacting = bodies.filter(asksAnthropicToCompact);
+    expect(compacting).toHaveLength(1);
+    expect(compacting[0]!.compaction).toEqual({ type: "summarize" });
+    expect(JSON.stringify(compacting[0]!.messages)).not.toContain(ASK);
+    expect(JSON.stringify(session.history)).toContain("SIGNED-STATE");
+    const answered = bodies.filter((body) => !asksAnthropicToCompact(body));
+    expect(answered.length).toBeGreaterThanOrEqual(1);
+    for (const body of answered) {
+      expect(anthropicBlocks(body)).toContainEqual(
+        expect.objectContaining({
+          content: "EARLIER-SUMMARY",
+          signature: "SIGNED-STATE",
+          type: "compaction",
+        }),
+      );
+    }
+  });
+
+  it("replays the signed block on a later turn after a reload", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const model = anthropicWithFetch(bodies, respond, "claude-sonnet-4-6");
+
+    const first = await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
+    bodies.length = 0;
+    await run(() =>
+      turn(kernelFor(undefined, model, [], eager), reload(first), "And the second claim?"),
+    );
+
+    expect(bodies.length).toBeGreaterThan(0);
+    for (const body of bodies) {
+      expect(anthropicBlocks(body)).toContainEqual(
+        expect.objectContaining({
+          content: "EARLIER-SUMMARY",
+          signature: "SIGNED-STATE",
+          type: "compaction",
+        }),
+      );
+    }
+  });
+
+  it("summarizes as text when Anthropic answers the compaction request without a block", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const bodies: Record<string, unknown>[] = [];
+    const model = anthropicWithFetch(bodies, () => anthropicText(), "claude-sonnet-4-6");
+
+    const session = await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
+
+    expect(bodies.filter(asksAnthropicToCompact).length).toBeGreaterThanOrEqual(1);
+    expect(
+      session.history.some((message) => "kind" in message && message.kind === "context.compaction"),
+    ).toBe(true);
+    expect(JSON.stringify(session.history)).not.toContain("SIGNED-STATE");
+  });
+
+  it("summarizes as text on a Claude 4.5 model, which takes no compaction request", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const model = anthropicWithFetch(bodies, () => anthropicText("Summary of the work."));
+
+    const session = await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
+
+    expect(bodies.filter(asksAnthropicToCompact)).toHaveLength(0);
+    expect(
+      session.history.some((message) => "kind" in message && message.kind === "context.compaction"),
+    ).toBe(true);
+  });
+});
+
+describe("a session that holds an Anthropic compaction block and switches model", () => {
+  it("leaves the block out of the request on Google, and says the model cannot read it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const first = await run(() =>
+      turn(
+        kernelFor(
+          undefined,
+          anthropicWithFetch(
+            [],
+            (body) => (asksAnthropicToCompact(body) ? anthropicCompaction() : anthropicText()),
+            "claude-sonnet-4-6",
+          ),
+          [],
+          eager,
+        ),
+        fresh(),
+        ASK,
+      ),
+    );
+    expect(JSON.stringify(first.history)).toContain("SIGNED-STATE");
+    const googleBodies: { contents: { parts: unknown[]; role: string }[] }[] = [];
+
+    await run(() =>
+      turn(
+        kernelFor(undefined, googleWithFetch(googleBodies)),
+        reload(first),
+        "And the second claim?",
+      ),
+    );
+
+    expect(googleBodies.length).toBeGreaterThan(0);
+    expect(JSON.stringify(googleBodies)).not.toContain("SIGNED-STATE");
+    expect(warn.mock.calls.map((call) => String(call[0])).join("\n")).toContain(
+      "Anthropic compaction block",
+    );
   });
 });

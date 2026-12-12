@@ -226,7 +226,7 @@ describe("defineHarness and stack composition", () => {
     expect(ids).toContain("eve.tools");
     expect(ids).toContain("eve.connections");
     expect(ids).toContain("eve.approvals");
-    expect(ids).toContain("eve.catalog");
+    expect(ids).not.toContain("eve.catalog");
   });
 
   it("flows agent-authored static tools into below() under extends: false while excluding framework tools", async () => {

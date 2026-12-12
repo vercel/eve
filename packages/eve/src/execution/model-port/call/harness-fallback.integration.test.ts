@@ -333,4 +333,90 @@ describe("harness fallback, request redaction, and output sizing regressions", (
     expect(explicitModel.calls).toHaveLength(1);
     expect(explicitModel.calls[0]!.maxOutputTokens).toBe(64_000);
   });
+
+  it("compacts and retries when a single first user message overflows the context window", async () => {
+    const scripted = createScriptedModel(
+      [
+        { error: apiError(400, "This model's maximum context length is 8192 tokens") },
+        { text: "compacted first input ok" },
+      ],
+      { modelId: "overflow-first-model", provider: "test" },
+    );
+
+    const seenLengths: number[] = [];
+    const harness = defineHarness({
+      async compact(ctx) {
+        if (!ctx.overflow) return undefined;
+        seenLengths.push(ctx.history.length);
+        return [{ content: "shortened first input", kind: "user", role: "user" }];
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness,
+        model: scripted.model,
+        modelContextWindowTokens: 200_000,
+      },
+      storage: memory(),
+    });
+
+    const oversized = "x".repeat(4_000);
+    try {
+      const result = await session.send(oversized);
+      expect(result.status).toBe("idle");
+
+      const persisted = JSON.stringify(await session.history());
+      expect(persisted).toContain("shortened first input");
+      expect(persisted).not.toContain("x".repeat(100));
+    } finally {
+      session.close();
+    }
+
+    expect(seenLengths).toEqual([1]);
+    expect(scripted.calls).toHaveLength(2);
+    const retryWire = JSON.stringify(scripted.calls[1]!.prompt);
+    expect(retryWire).toContain("shortened first input");
+    expect(retryWire).not.toContain("x".repeat(100));
+  });
+
+  it("does not loop when compact returns undefined on first-message overflow", async () => {
+    const scripted = createScriptedModel(
+      [
+        { error: apiError(400, "This model's maximum context length is 8192 tokens") },
+        { text: "should never retry" },
+      ],
+      { modelId: "overflow-noop-model", provider: "test" },
+    );
+
+    let compactCalls = 0;
+    const harness = defineHarness({
+      async compact(ctx) {
+        if (!ctx.overflow) return undefined;
+        compactCalls += 1;
+        return undefined;
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness,
+        model: scripted.model,
+        modelContextWindowTokens: 200_000,
+      },
+      storage: memory(),
+    });
+
+    try {
+      const result = await session.send("first message overflow");
+      expect(result.status).toBe("idle");
+    } finally {
+      session.close();
+    }
+
+    expect(compactCalls).toBe(1);
+    expect(scripted.calls).toHaveLength(1);
+  });
 });

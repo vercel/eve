@@ -1,4 +1,14 @@
-import type { ModelMessage } from "ai";
+import type { ModelMessage, ToolResultPart } from "ai";
+import {
+  extractSummary,
+  groupMessageExchanges,
+  isSummaryMessage,
+  mapToolResults,
+  markSummaryMessage,
+  splitMessages,
+} from "ai";
+
+type ToolResultOutput = ToolResultPart["output"];
 
 import { COMPACTION_CHECKPOINT_MARKER } from "#shared/compaction-checkpoint.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
@@ -79,19 +89,15 @@ export async function compactMessages(
         ? "text-tail"
         : "summary-only";
 
-  const capped = capToolResults(conversation);
+  const capped = mapToolResults(conversation, ({ output }) => capToolResult(output));
   const currentIndex = resume ? findLastRealUserIndex(capped) : -1;
   const current = currentIndex < 0 ? undefined : capped[currentIndex];
   const fit =
     current === undefined ? undefined : fitCurrentMessage(current, budget, config.estimate);
   const replay = fit?.replay ?? current;
-  let keep = selectRecentWindowSize(capped, recentConfig, budget);
-  if (replay !== undefined && currentIndex < capped.length - keep) {
-    keep = selectRecentWindowSize(
-      capped,
-      recentConfig,
-      Math.max(0, budget - config.estimate([replay])),
-    );
+  let recent = selectRecent(capped, recentConfig, budget);
+  if (replay !== undefined && currentIndex < capped.length - recent.length) {
+    recent = selectRecent(capped, recentConfig, Math.max(0, budget - config.estimate([replay])));
   }
 
   const noFiles = current === undefined ? undefined : omitFiles(current);
@@ -117,7 +123,6 @@ export async function compactMessages(
       : 0;
   const limit = shrinks ? Math.min(config.threshold - headroom, progressLimit) : config.threshold;
 
-  const recent = selectRecentTail(capped, keep);
   const summaryPrompt = createCompactionPrompt({
     estimate: config.estimate,
     messages:
@@ -191,30 +196,14 @@ export async function compactMessages(
   };
 }
 
-function capToolResults(messages: readonly ModelMessage[]): ModelMessage[] {
-  return messages.map((message) => {
-    if (message.role !== "tool" || typeof message.content === "string") return message;
-    let changed = false;
-    const content = message.content.map((part) => {
-      if (part.type !== "tool-result") return part;
-      const output = stubContentOutputFileParts(part.output) as typeof part.output;
-      const serialized = serializeToolResultOutput(output);
-      if (serialized.length <= TRANSCRIPT_PAYLOAD_LIMIT) {
-        if (output === part.output) return part;
-        changed = true;
-        return { ...part, output };
-      }
-      changed = true;
-      return {
-        ...part,
-        output: {
-          type: output.type === "error-text" ? ("error-text" as const) : ("text" as const),
-          value: `${CAPPED_RESULT_PREFIX}${clipMiddleUtf16Safe(serialized, TRANSCRIPT_PAYLOAD_LIMIT - CAPPED_RESULT_PREFIX.length)}`,
-        },
-      };
-    });
-    return changed ? { ...message, content } : message;
-  });
+function capToolResult(output: ToolResultOutput): ToolResultOutput | undefined {
+  const stubbed = stubContentOutputFileParts(output) as ToolResultOutput;
+  const serialized = serializeToolResultOutput(stubbed);
+  if (serialized.length <= TRANSCRIPT_PAYLOAD_LIMIT) return stubbed;
+  return {
+    type: stubbed.type === "error-text" ? "error-text" : "text",
+    value: `${CAPPED_RESULT_PREFIX}${clipMiddleUtf16Safe(serialized, TRANSCRIPT_PAYLOAD_LIMIT - CAPPED_RESULT_PREFIX.length)}`,
+  };
 }
 
 function resumeAfter(
@@ -223,12 +212,12 @@ function resumeAfter(
   threshold: number,
   estimate: (messages: readonly ModelMessage[]) => number,
 ): ModelMessage[] {
-  const lastRole = messages.at(-1)?.role;
+  const last = messages.at(-1);
   const alreadyKept =
     replay !== undefined &&
     messages.some((message) => message.role === "user" && message.content === replay.content);
-  if (lastRole !== undefined && lastRole !== "assistant") {
-    return lastRole === "tool" &&
+  if (last !== undefined && last.role !== "assistant" && !isSummaryMessage(last)) {
+    return last.role === "tool" &&
       replay !== undefined &&
       !alreadyKept &&
       estimate([replay]) <= threshold &&
@@ -277,8 +266,9 @@ function fitCurrentMessage(
 
 export function checkpointHead(summary: string): ModelMessage[] {
   return [
-    frameworkMessage("context.compaction", COMPACTION_CHECKPOINT_MARKER),
-    { content: summary, role: "assistant" },
+    markSummaryMessage(
+      frameworkMessage("context.compaction", `${COMPACTION_CHECKPOINT_MARKER}\n\n${summary}`),
+    ) as ModelMessage,
   ];
 }
 
@@ -355,6 +345,10 @@ export function extractPreviousCheckpoint(messages: readonly ModelMessage[]): {
   readonly conversation: ModelMessage[];
   readonly previousCheckpoint: string | undefined;
 } {
+  const { summary, messages: rest } = extractSummary(messages);
+  if (summary !== undefined) {
+    return { conversation: rest, previousCheckpoint: assistantMessageText(summary) };
+  }
   const [marker, checkpoint] = messages;
   if (
     marker?.role !== "user" ||
@@ -386,39 +380,32 @@ function assistantMessageText(message: ModelMessage): string {
     .trim();
 }
 
-function selectRecentWindowSize(
+function selectRecent(
   messages: readonly ModelMessage[],
   config: CompactionBudget,
   budget: number,
-): number {
-  const maxKeep = Math.min(config.recentWindowSize, Math.max(messages.length - 1, 0));
-  let keep = 0;
-  let recentTokens = 0;
-  for (let index = messages.length - 1; index >= 0 && keep < maxKeep; index -= 1) {
-    const message = messages[index];
-    if (message === undefined) continue;
-    const messageTokens = config.estimate([message]);
-    if (recentTokens + messageTokens > budget) break;
-    recentTokens += messageTokens;
-    keep += 1;
+): ModelMessage[] {
+  return splitMessages({
+    countTokens: config.estimate,
+    keepCurrentTurn: false,
+    keepRecentExchanges: recentExchangeCount(messages, config.recentWindowSize),
+    maxRecentTokens: budget,
+    messages,
+  }).recent;
+}
+
+function recentExchangeCount(messages: readonly ModelMessage[], maxMessages: number): number {
+  const exchanges = groupMessageExchanges(messages);
+  const cap = Math.max(0, Math.min(maxMessages, messages.length - 1));
+  let counted = 0;
+  let kept = 0;
+  for (let index = exchanges.length - 1; index >= 0; index -= 1) {
+    const size = exchanges[index]!.messages.length;
+    if (counted + size > cap) break;
+    counted += size;
+    kept += 1;
   }
-  return keep;
-}
-
-function selectRecentTail(messages: readonly ModelMessage[], keep: number): ModelMessage[] {
-  if (keep <= 0) return [];
-  let split = messages.length - keep;
-  while (split < messages.length && opensWithEarlierResult(messages[split]!)) split += 1;
-  return messages.slice(split);
-}
-
-function opensWithEarlierResult(message: ModelMessage): boolean {
-  if (message.role === "tool") return true;
-  if (message.role !== "assistant" || !Array.isArray(message.content)) return false;
-  const calls = new Set(
-    message.content.flatMap((part) => (part.type === "tool-call" ? [part.toolCallId] : [])),
-  );
-  return message.content.some((part) => part.type === "tool-result" && !calls.has(part.toolCallId));
+  return kept;
 }
 
 function frameworkMessage(

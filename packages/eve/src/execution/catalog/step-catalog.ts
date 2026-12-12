@@ -47,6 +47,7 @@ const ENDS_TURN_TOOL_NOTE =
 export interface CatalogInput {
   readonly table: ToolTable;
   readonly ctx: ContextReader;
+  readonly defer?: boolean;
   readonly endsTurn: boolean;
   readonly session: Pick<HarnessSession, "rootSessionId">;
 }
@@ -87,7 +88,10 @@ export function callableOf(input: CatalogInput): Callable {
     agentApproval,
     channels: bundle?.resolvedAgent.channels ?? [],
     connections,
-    deferred: new Map([...entries].filter(([, definition]) => definition.deferred === true)),
+    deferred:
+      input.defer === false
+        ? new Map()
+        : new Map([...entries].filter(([, definition]) => definition.deferred === true)),
     describe: (definition) =>
       describeEntry(definition, input.endsTurn, hasProgramTool ? callable : undefined),
     entries,
@@ -153,7 +157,7 @@ export function buildStepCatalog(input: CatalogInput, existing?: Callable): Step
         advertised.set(name, routeTool(entry.definition, entry.route, catalog));
     } else {
       const definition = callable.entries.get(name);
-      if (definition !== undefined && definition.deferred !== true)
+      if (definition !== undefined && !callable.deferred.has(name))
         advertised.set(name, definition);
     }
   }
