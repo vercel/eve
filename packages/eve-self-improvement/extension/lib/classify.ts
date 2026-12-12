@@ -129,18 +129,21 @@ const httpStatusPattern =
 const MAX_ERROR_TEXT = 4096;
 
 function errorText(facts: ToolCallFacts): string | undefined {
-  let text: string | undefined;
-  if (facts.error?.message) text = facts.error.message;
-  else if (typeof facts.output === "string") text = facts.output;
-  else {
-    const output = record(facts.output);
-    for (const key of ["stderr", "error", "message"])
-      if (typeof output?.[key] === "string" && output[key]) {
-        text = output[key] as string;
-        break;
-      }
+  const output = record(facts.output);
+  for (const value of [
+    facts.error?.message,
+    facts.output,
+    output?.stderr,
+    output?.error,
+    output?.message,
+  ]) {
+    if (typeof value !== "string") continue;
+    const text = value.slice(0, MAX_ERROR_TEXT).trim();
+    if (facts.error?.code === "CALL_FAILED" && text === "The call failed.") continue;
+    if (facts.error?.code === "ACTION_RESULT_FAILED" && text === "Action failed.") continue;
+    if (text) return text;
   }
-  return text?.slice(0, MAX_ERROR_TEXT);
+  return undefined;
 }
 
 function errorTemplate(text: string): string {
@@ -158,6 +161,42 @@ function errorTemplate(text: string): string {
     .replace(/\d+/gu, "<n>")
     .replace(/\s+/gu, " ")
     .slice(0, 200);
+}
+
+function failureCommand(name: string, attributes: ObservationAttributes): string {
+  const named = (key: string) =>
+    typeof attributes[key] === "string" ? attributes[key] : undefined;
+  const service = named("service"),
+    program = named("program"),
+    subcommand = named("subcommand");
+  if (service !== undefined) return [service, named("capability")].filter(Boolean).join(".");
+  if (program !== undefined) return [program, subcommand].filter(Boolean).join(" ");
+  return subcommand ?? name;
+}
+
+function commandSignature(command: string, category: string): string {
+  const suffix = `:${category}`.slice(0, MAX_VALUE_LENGTH);
+  return command.slice(0, MAX_VALUE_LENGTH - suffix.length) + suffix;
+}
+
+export function refineFailureSignature(
+  name: string,
+  attributes: ObservationAttributes,
+  category = attributes.errorCategory,
+): string | undefined {
+  const { failure, flags } = attributes;
+  if (
+    typeof category !== "string" ||
+    category === "other" ||
+    typeof failure !== "string" ||
+    !failure.endsWith(":other")
+  )
+    return undefined;
+  const command = failureCommand(name, attributes);
+  const prefix = failure.slice(0, -":other".length);
+  if (prefix !== command && (typeof flags !== "string" || prefix !== `${command} ${flags}`))
+    return undefined;
+  return commandSignature(prefix, category);
 }
 
 export function failureAttributes(
@@ -184,26 +223,19 @@ export function failureAttributes(
     category = errorCategories.find(([, pattern]) => pattern.test(text))?.[0];
   if (category !== undefined && attributes.errorCategory !== category)
     added.errorCategory = category;
-  if (category === undefined && text !== undefined && attributes.errorShape === undefined)
-    added.errorShape = createHmac("sha256", secret)
-      .update(`error-shape:${errorTemplate(text)}`)
-      .digest("hex")
-      .slice(0, 12);
-  if (attributes.failure === undefined) {
-    const named = (key: string) =>
-      typeof attributes[key] === "string" ? (attributes[key] as string) : undefined;
-    const service = named("service"),
-      capability = named("capability"),
-      program = named("program"),
-      subcommand = named("subcommand");
-    const command =
-      service !== undefined
-        ? [service, capability].filter(Boolean).join(".")
-        : program !== undefined
-          ? [program, subcommand].filter(Boolean).join(" ")
-          : (subcommand ?? facts.name);
-    added.failure = `${command}:${category ?? "other"}`;
+  if (category === undefined && attributes.errorShape === undefined) {
+    if (text === undefined) added.errorTextMissing = true;
+    else
+      added.errorShape = createHmac("sha256", secret)
+        .update(`error-shape:${errorTemplate(text)}`)
+        .digest("hex")
+        .slice(0, 12);
   }
+  const signature =
+    attributes.failure === undefined
+      ? commandSignature(failureCommand(facts.name, attributes), category ?? "other")
+      : refineFailureSignature(facts.name, attributes, category);
+  if (signature !== undefined) added.failure = signature;
   return added;
 }
 
@@ -224,7 +256,9 @@ export function classifyCall(
   const merged = { ...base.attributes, ...host?.attributes };
   const degraded = typeof host?.degraded === "boolean" ? host.degraded : base.degraded;
   const added =
-    degraded === true || facts.error ? failureAttributes(facts, merged, hmacSecret(c)) : undefined;
+    degraded === true || facts.error || facts.outcome === "failed"
+      ? failureAttributes(facts, merged, hmacSecret(c))
+      : undefined;
   const attributes = sanitizeAttributes(added ? { ...added, ...merged, ...added } : merged);
   return {
     ...(attributes && { attributes }),

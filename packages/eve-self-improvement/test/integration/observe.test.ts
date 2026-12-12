@@ -478,6 +478,7 @@ test("call.settled records delegated subagent targets for observations and expli
   assert.equal(samples.length, 1);
   assert.equal(samples[0].target, "analyst");
   assert.equal(samples[0].outcome, "failed");
+  assert.equal(samples[0].attributes?.errorTextMissing, true);
 });
 
 test("observation hooks skip recording on non-production Vercel deployments", async () => {
@@ -613,6 +614,51 @@ test("a non-zero exit code is a degraded result that is written immediately with
   assert.deepEqual(attributes, { exitCode: 1, status: "done", failure: "git__gh:other" });
   assert.match(String(errorShape), /^[0-9a-f]{12}$/);
   assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+});
+
+test("fallback categories preserve flags and distinguish missing error text from unknown messages", async () => {
+  samples.length = 0;
+  activeConfig = config({
+    telemetry: {
+      classify: () => ({
+        attributes: {
+          program: "gh",
+          subcommand: "run view",
+          flags: "--log",
+          errorCategory: "other",
+          failure: "gh run view --log:other",
+        },
+      }),
+    },
+  });
+  try {
+    for (const [exitCode, stderr] of [
+      [1, "HTTP 503"],
+      [124, ""],
+      [1, "  \n"],
+      [1, "PRIVATE unexpected"],
+    ] as const) {
+      await settle(
+        viewWith({ outcome: "completed", output: { exitCode, stderr, stdout: "PRIVATE" } }),
+        "completed",
+      );
+    }
+    assert.deepEqual(
+      samples.map((s) => s.attributes?.failure),
+      [
+        "gh run view --log:unavailable",
+        "gh run view --log:timeout",
+        "gh run view --log:other",
+        "gh run view --log:other",
+      ],
+    );
+    assert.equal(samples[2].attributes?.errorTextMissing, true);
+    assert.equal(samples[2].attributes?.errorShape, undefined);
+    assert.match(String(samples[3].attributes?.errorShape), /^[0-9a-f]{12}$/);
+    assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+  } finally {
+    activeConfig = c;
+  }
 });
 
 test("host classification adds bounded attributes and can override degraded", async () => {
@@ -848,6 +894,15 @@ test("default failure attributes categorize errors, record HTTP status and group
     ...extra,
   });
   const categorize = (error: string) => failureAttributes(facts(error), {}, secret).errorCategory;
+  assert.deepEqual(failureAttributes(facts("Action failed."), {}, secret), {
+    failure: "git__gh:other",
+    errorTextMissing: true,
+  });
+  assert.equal(
+    failureAttributes(facts("Action failed.", { output: { stderr: "HTTP 503" } }), {}, secret)
+      .errorCategory,
+    "unavailable",
+  );
   assert.deepEqual(
     failureAttributes(
       facts("gh: Not Found (HTTP 404) PRIVATE repo"),
@@ -859,7 +914,12 @@ test("default failure attributes categorize errors, record HTTP status and group
   assert.deepEqual(
     failureAttributes(
       facts("You have exceeded a secondary rate limit"),
-      { service: "weather", capability: "forecast", errorCategory: "other" },
+      {
+        service: "weather",
+        capability: "forecast",
+        errorCategory: "other",
+        failure: "weather.forecast:other",
+      },
       secret,
     ),
     { errorCategory: "rate_limit", failure: "weather.forecast:rate_limit" },
@@ -878,6 +938,18 @@ test("default failure attributes categorize errors, record HTTP status and group
     { errorCategory: "command_not_found", failure: "pnpmx:command_not_found" },
     "a fixed shell exit code wins over error text",
   );
+  assert.deepEqual(
+    failureAttributes(facts("HTTP 503"), { program: "gh", failure: "custom:other" }, secret),
+    { httpStatus: 503, errorCategory: "unavailable" },
+    "a custom signature is not a placeholder for the observed command",
+  );
+  const longCommand = "x".repeat(92);
+  const refined = failureAttributes(
+    facts("HTTP 503"),
+    { program: longCommand, failure: `${longCommand}:other` },
+    secret,
+  );
+  assert.equal(refined.failure, `${"x".repeat(88)}:unavailable`);
   assert.equal(categorize("Request failed with status code 503"), "unavailable");
   assert.deepEqual(
     failureAttributes(facts("upstream said no"), { httpStatus: 403 }, secret),
