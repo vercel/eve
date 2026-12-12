@@ -1,8 +1,8 @@
 schema_version = "1.4"
 
 [task]
-name = "mem2act-qa-199"
-description = "Mem2ActBench qa_199 (session_00406, 14 replayed user turns): ground one tool call in a long chat history."
+name = "mem2act-qa-099"
+description = "Mem2ActBench qa_099 (session_00226, 12 replayed user turns): ground one tool call in a long chat history."
 
 [agent]
 timeout_sec = 1800

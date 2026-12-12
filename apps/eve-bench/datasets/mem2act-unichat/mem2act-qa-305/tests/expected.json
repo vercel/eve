@@ -1,0 +1,13 @@
+{
+  "tool": "getFlightData",
+  "arguments": {
+    "flight_number": "AA123"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": [
+    "aircraft",
+    "flight_number"
+  ]
+}

@@ -15,8 +15,8 @@ from pathlib import Path
 
 COMMIT = "c935c65"
 QA_IDS = [
-    "qa_296", "qa_155", "qa_089", "qa_014", "qa_313", "qa_007", "qa_032", "qa_051", "qa_058", "qa_063",
-    "qa_085", "qa_092", "qa_100", "qa_112", "qa_115", "qa_125", "qa_150", "qa_173", "qa_199", "qa_213",
+    "qa_296", "qa_155", "qa_089", "qa_014", "qa_313", "qa_007", "qa_032", "qa_051", "qa_305", "qa_063",
+    "qa_085", "qa_092", "qa_100", "qa_112", "qa_115", "qa_125", "qa_150", "qa_173", "qa_099", "qa_213",
     "qa_227", "qa_241", "qa_247", "qa_254", "qa_295", "qa_309", "qa_338", "qa_360", "qa_365", "qa_382",
 ]
 CASE_INSENSITIVE = {"qa_296": ["states"]}
@@ -206,7 +206,13 @@ def check_grounded(qa):
     schema = qa["target_tool_schema"]["parameters"]
     properties = schema["properties"]
     required = schema.get("required") or []
+    grounding = call.get("grounding_info", {})
     problems = [f"{key} is required but missing" for key in required if key not in call["arguments"]]
+    problems += [
+        f"{key} is required but only grounded by a schema default, so the graded call would not have to include it"
+        for key in required
+        if grounding.get(key, {}).get("type") == "default"
+    ]
     problems += [f"{key} is not a parameter of {call['name']}" for key in call["arguments"] if key not in properties]
     problems += [f"{key} is null, so no answer can be grounded" for key, value in call["arguments"].items() if value is None]
     if problems:

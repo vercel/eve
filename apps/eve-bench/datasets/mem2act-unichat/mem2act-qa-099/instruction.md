@@ -4,4 +4,4 @@ For every message except the last one, reply with just "ok". Do not call tools, 
 
 --- Message 1 of 13 ---
 
-User: What are the positives and negatives of trolleybuses?
+User: What is the difference between Sharpe Ratio and Sortino Ratio?
