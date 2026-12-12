@@ -917,6 +917,13 @@ function createResultStoreCapabilities(store: ResultStore, jobBackend: JobBacken
         .object({ id: z.string(), released: z.string(), knowledge: z.string().optional() })
         .optional(),
       poolWindow: z.number().int().positive().max(20).optional(),
+      compaction: z
+        .object({
+          strategy: z.string().min(1),
+          contextWindowTokens: z.number().int().positive().optional(),
+          threshold: z.number().positive().max(1).optional(),
+        })
+        .optional(),
     }),
     output: z.object({
       baseline: storedEntrySchema.nullable(),

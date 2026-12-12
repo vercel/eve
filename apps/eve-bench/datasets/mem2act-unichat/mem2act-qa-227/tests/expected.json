@@ -1,0 +1,10 @@
+{
+  "tool": "Get Stock Insider Holders",
+  "arguments": {
+    "stock": "AAPL"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["stock"]
+}

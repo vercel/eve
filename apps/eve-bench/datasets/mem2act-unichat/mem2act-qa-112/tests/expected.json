@@ -1,0 +1,10 @@
+{
+  "tool": "Get Player Statistics",
+  "arguments": {
+    "PlayerName": "Lionel Messi"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["PlayerName"]
+}

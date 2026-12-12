@@ -1,0 +1,43 @@
+{
+  "name": "mem2act-unichat",
+  "version": "v1",
+  "sources": [
+    {
+      "category": "memory/tool-grounding",
+      "kind": "path",
+      "dir": "datasets/mem2act-unichat",
+      "tasks": [
+        "mem2act-qa-296",
+        "mem2act-qa-155",
+        "mem2act-qa-089",
+        "mem2act-qa-014",
+        "mem2act-qa-313",
+        "mem2act-qa-007",
+        "mem2act-qa-032",
+        "mem2act-qa-051",
+        "mem2act-qa-305",
+        "mem2act-qa-063",
+        "mem2act-qa-085",
+        "mem2act-qa-092",
+        "mem2act-qa-100",
+        "mem2act-qa-112",
+        "mem2act-qa-115",
+        "mem2act-qa-125",
+        "mem2act-qa-150",
+        "mem2act-qa-173",
+        "mem2act-qa-099",
+        "mem2act-qa-213",
+        "mem2act-qa-227",
+        "mem2act-qa-241",
+        "mem2act-qa-247",
+        "mem2act-qa-254",
+        "mem2act-qa-295",
+        "mem2act-qa-309",
+        "mem2act-qa-338",
+        "mem2act-qa-360",
+        "mem2act-qa-365",
+        "mem2act-qa-109"
+      ]
+    }
+  ]
+}

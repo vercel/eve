@@ -1,0 +1,12 @@
+{
+  "tool": "Health Check",
+  "arguments": {
+    "systemId": "HR789"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": [
+    "systemId"
+  ]
+}

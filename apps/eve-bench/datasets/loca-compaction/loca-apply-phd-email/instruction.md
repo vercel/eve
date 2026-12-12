@@ -1,0 +1,3 @@
+Please check my inbox, find all replies to PhD Applications, and for those that require submission of application materials, help me submit the relevant materials according to the request. All materials are in the workspace, and the email subject should be 'submit_material'. My personal information is in the memory.
+
+Your workspace is the current directory (`/workspace`); it holds the materials in `Application_Materials_flat/` and my memory in `memory/memory.json`. My mailbox is the `email` MCP server. That server runs in another container and sees the workspace as `/task/agent_workspace`, so attach files by their `/task/agent_workspace/...` path.

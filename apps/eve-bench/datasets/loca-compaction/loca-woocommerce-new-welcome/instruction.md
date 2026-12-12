@@ -1,0 +1,3 @@
+Please check all customers who have only completed one order in our store within the past 7 days and immediately sync their information (name, email address, etc.) from WooCommerce to our core customer relationship database (Table customers in woocommerce_crm dataset in BigQuery). At the same time, send a welcome email to each customer. Please follow the email format in the template (welcome_email_template.md). The email account credentials are in admin_credentials.txt in the workspace.
+
+Your workspace is the current directory (`/workspace`); it holds `admin_credentials.txt` and `welcome_email_template.md`. The store, the BigQuery database and the mailbox are the `woocommerce`, `google-cloud` and `email` MCP servers.

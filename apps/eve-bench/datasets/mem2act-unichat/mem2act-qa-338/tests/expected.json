@@ -1,0 +1,10 @@
+{
+  "tool": "Get Team Schedules",
+  "arguments": {
+    "teamId": "LFC456"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["limit", "minDate", "teamId", "userId"]
+}

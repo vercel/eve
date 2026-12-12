@@ -18,23 +18,53 @@ export const DEFAULT_HARNESSES = ["eve", "opencode", "pi", "fx"];
  * (35 non-saturated tasks, 105 trials/harness) use three attempts per task.
  * deepswe-lean resolves almost nothing at low reasoning. eve-bench compares only
  * whole-dataset results with matching attempts, so changing either count needs fresh
- * baselines for every harness.
+ * baselines for every harness. loca-compaction (14 long-horizon tasks) runs at high
+ * reasoning; mem2act-unichat (30 multi-turn tool-calling tasks) at low, like swe-lean.
  */
 export const BENCHMARK_DATASETS = {
   "swe-lean": { reasoning: "low", attempts: "3" },
   "deepswe-lean": { reasoning: "high", attempts: "3" },
   authoring: { reasoning: "high", attempts: "3" },
+  "loca-compaction": { reasoning: "high", attempts: "3" },
+  "mem2act-unichat": { reasoning: "low", attempts: "3" },
 };
+
+/**
+ * Datasets only some harnesses can run. mem2act-unichat's `turns.json` is replayed turn by
+ * turn only by eve's runner; every other harness sees the first message alone and scores 0.
+ */
+const DATASET_HARNESSES = { "mem2act-unichat": ["eve"] };
+
+/** Compaction strategies of eve's `--compaction`; src/core/harness.ts holds the same list. */
+export const COMPACTION_STRATEGIES = ["default", "text", "text-bottom", "reference", "native"];
 
 /** The dataset of every automatic run and of a request that names none. */
 export const DEFAULT_DATASET = "swe-lean";
 
 /**
- * Each cron in the workflow's `schedule` trigger and the run it starts on main. The weekly
+ * A weekly run of one compaction strategy on a compaction dataset, eve alone. The window is
+ * small enough that the dataset's tasks reach the compaction threshold. Each run has its own
+ * cron, hours from the others, because Vercel Sandbox limits how fast vCPUs can be allocated.
+ * Native compaction is OpenAI's server-side compaction and throws on any other provider, so
+ * a native run covers only OpenAI.
+ */
+function compactionRun(dataset, compaction, contextWindow) {
+  return {
+    dataset,
+    harnesses: ["eve"],
+    families: compaction === "native" ? ["openai"] : ["anthropic", "openai"],
+    compaction: { compaction, contextWindow, compactionThreshold: "" },
+  };
+}
+
+/**
+ * Each cron in the workflow's `schedule` trigger and the run it starts on main. The Monday
  * run refreshes the default harnesses' deepswe-lean baselines on every model family. The
  * daily run benchmarks how well a coding agent authors eve projects on the commit:
  * Claude Code on the low-tier Anthropic model, as the nightly run of the retired
- * authoring-benchmark.yml did.
+ * authoring-benchmark.yml did. The Wednesday runs compare eve's compaction strategies on
+ * loca-compaction (a 32K window) and mem2act-unichat (an 8K window), on Anthropic and OpenAI,
+ * except the native runs, which cover only OpenAI.
  */
 export const SCHEDULES = {
   "0 6 * * 1": { dataset: "deepswe-lean", harnesses: DEFAULT_HARNESSES },
@@ -43,6 +73,12 @@ export const SCHEDULES = {
     harnesses: ["claude-code"],
     families: ["anthropic-low"],
   },
+  "23 0 * * 3": compactionRun("loca-compaction", "default", "32000"),
+  "23 4 * * 3": compactionRun("loca-compaction", "text", "32000"),
+  "23 8 * * 3": compactionRun("loca-compaction", "native", "32000"),
+  "23 15 * * 3": compactionRun("mem2act-unichat", "default", "8000"),
+  "23 17 * * 3": compactionRun("mem2act-unichat", "text", "8000"),
+  "23 19 * * 3": compactionRun("mem2act-unichat", "native", "8000"),
 };
 
 /**
@@ -56,11 +92,38 @@ export const BENCHMARK_MODEL_FAMILIES = ["anthropic", "openai", "google"];
 
 export const DEFAULT_MODEL_FAMILY = BENCHMARK_MODEL_FAMILIES[0];
 
+const NO_COMPACTION = { compaction: "", contextWindow: "", compactionThreshold: "" };
+
 function parseDataset(value) {
   if (!Object.hasOwn(BENCHMARK_DATASETS, value)) {
     throw new Error(`Supported benchmark datasets: ${Object.keys(BENCHMARK_DATASETS).join(", ")}.`);
   }
   return value;
+}
+
+/**
+ * Compaction inputs of a manual dispatch as the strings the action takes ("" when unset),
+ * under the rules of eve-bench's `--compaction`, `--context-window`, and
+ * `--compaction-threshold` flags.
+ */
+function parseCompaction(
+  { compaction = "", contextWindow = "", compactionThreshold = "" },
+  harnesses,
+) {
+  if (!compaction) {
+    if (contextWindow || compactionThreshold)
+      throw new Error("context-window and compaction-threshold require compaction.");
+    return { compaction, contextWindow, compactionThreshold };
+  }
+  if (!COMPACTION_STRATEGIES.includes(compaction))
+    throw new Error(`compaction must be one of ${COMPACTION_STRATEGIES.join(", ")}.`);
+  if (!harnesses.includes("eve")) throw new Error("compaction only applies to eve.");
+  if (contextWindow && !/^[1-9]\d*$/u.test(contextWindow))
+    throw new Error("context-window must be a positive integer.");
+  const threshold = Number(compactionThreshold);
+  if (compactionThreshold && !(threshold > 0 && threshold <= 1))
+    throw new Error("compaction-threshold must be greater than 0 and at most 1.");
+  return { compaction, contextWindow, compactionThreshold };
 }
 
 function parseFamily(value) {
@@ -83,6 +146,15 @@ function parseHarnesses(names) {
   return harnesses;
 }
 
+/** The harnesses a dataset runs: those named, else its own default, and never one that cannot run it. */
+function datasetHarnesses(dataset, named) {
+  const allowed = DATASET_HARNESSES[dataset];
+  if (!named?.length) return allowed ?? DEFAULT_HARNESSES;
+  if (allowed && named.some((harness) => !allowed.includes(harness)))
+    throw new Error(`${dataset} runs only on ${allowed.join(", ")}.`);
+  return named;
+}
+
 /** `[<dataset>] [model=<family>] [<harness>...]`, in any order; each part may be omitted. */
 function parseSelection(value) {
   const names = splitNames(value);
@@ -101,18 +173,29 @@ function parseSelection(value) {
     );
   }
   const harnesses = names.filter((name) => !datasets.includes(name) && !models.includes(name));
+  const dataset = datasets[0] ?? DEFAULT_DATASET;
   return {
-    dataset: datasets[0] ?? DEFAULT_DATASET,
-    harnesses: harnesses.length ? parseHarnesses(harnesses) : DEFAULT_HARNESSES,
+    dataset,
+    harnesses: datasetHarnesses(dataset, harnesses.length ? parseHarnesses(harnesses) : []),
     families: [family],
+    compaction: NO_COMPACTION,
   };
 }
 
-function request({ dataset, harnesses, families }, models, sha, pr) {
+function request({ dataset, harnesses, families, compaction }, models, sha, pr) {
   const agentSource = harnesses.includes("eve");
   return {
     harness: harnesses.join(","),
-    slug: harnesses.join("+"),
+    slug: [
+      ...harnesses,
+      ...(compaction.compaction
+        ? [
+            compaction.compaction,
+            ...(compaction.contextWindow ? [`w${compaction.contextWindow}`] : []),
+            ...(compaction.compactionThreshold ? [`t${compaction.compactionThreshold}`] : []),
+          ]
+        : []),
+    ].join("+"),
     // Only eve checks out and builds agent-paths; peer-only runs still pass
     // agent-repository and agent-ref so eve-bench publishes and compares
     // against stored baselines.
@@ -123,6 +206,7 @@ function request({ dataset, harnesses, families }, models, sha, pr) {
     eve: dataset === "authoring" && !agentSource ? `https://pkg.eve.dev/${sha}/eve.tgz` : "",
     dataset,
     ...BENCHMARK_DATASETS[dataset],
+    ...compaction,
     models: families.map((family) => {
       const model = models?.[family];
       if (typeof model !== "string" || !model) throw new Error(`No model is set for ${family}.`);
@@ -144,6 +228,7 @@ export async function resolveBenchmarkRequest({ github, context, models }) {
     dataset: DEFAULT_DATASET,
     harnesses: DEFAULT_HARNESSES,
     families: BENCHMARK_MODEL_FAMILIES,
+    compaction: NO_COMPACTION,
   };
   let number = payload.pull_request?.number;
 
@@ -156,7 +241,7 @@ export async function resolveBenchmarkRequest({ github, context, models }) {
       username: payload.comment.user.login,
     });
     if (!["admin", "maintain", "write"].includes(data.permission)) return null;
-    const command = /^\/benchmark(?: +([a-z=-]+(?:[ ,]+[a-z=-]+)*))?$/u.exec(body);
+    const command = /^\/benchmark(?: +([a-z0-9=-]+(?:[ ,]+[a-z0-9=-]+)*))?$/u.exec(body);
     if (!command) {
       throw new Error("Use /benchmark [<dataset>] [model=<family>] [<harness>[,<harness>...]].");
     }
@@ -168,12 +253,23 @@ export async function resolveBenchmarkRequest({ github, context, models }) {
     selection.families = [DEFAULT_MODEL_FAMILY];
   } else if (eventName === "workflow_dispatch") {
     const model = payload.inputs?.model || "all";
+    const dataset = parseDataset(payload.inputs?.dataset || DEFAULT_DATASET);
+    const harnesses = datasetHarnesses(
+      dataset,
+      payload.inputs?.harness ? parseHarnesses(splitNames(payload.inputs.harness)) : [],
+    );
     selection = {
-      dataset: parseDataset(payload.inputs?.dataset || DEFAULT_DATASET),
-      harnesses: payload.inputs?.harness
-        ? parseHarnesses(splitNames(payload.inputs.harness))
-        : DEFAULT_HARNESSES,
+      dataset,
+      harnesses,
       families: model === "all" ? BENCHMARK_MODEL_FAMILIES : [parseFamily(model)],
+      compaction: parseCompaction(
+        {
+          compaction: payload.inputs?.compaction,
+          contextWindow: payload.inputs?.["context-window"],
+          compactionThreshold: payload.inputs?.["compaction-threshold"],
+        },
+        harnesses,
+      ),
     };
   } else if (eventName === "schedule") {
     const scheduled = SCHEDULES[payload.schedule];

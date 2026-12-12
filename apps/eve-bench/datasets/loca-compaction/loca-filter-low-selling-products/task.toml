@@ -1,0 +1,39 @@
+schema_version = "1.4"
+
+[task]
+name = "loca-compaction/loca-filter-low-selling-products"
+version = "1.0.0"
+description = "LOCA-bench low-selling products task at the 64K setting: find the 80 low-selling products among 240 in a WooCommerce store, move them to the Outlet/Clearance category and email each of 60 subscribers a sorted discount_products.csv attachment."
+authors = []
+keywords = ["loca-bench", "mcp", "compaction", "long-context", "woocommerce", "email"]
+
+[metadata]
+suite = "loca-compaction"
+source_task = "filter_low_selling_products_s2l"
+context_setting = "64K"
+seed = 42
+
+[verifier]
+timeout_sec = 180.0
+
+[agent]
+timeout_sec = 1800.0
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 900.0
+cpus = 1
+memory_mb = 2048
+storage_mb = 4096
+
+[[environment.mcp_servers]]
+name = "woocommerce"
+transport = "streamable-http"
+url = "http://loca:8001/mcp"
+args = []
+
+[[environment.mcp_servers]]
+name = "email"
+transport = "streamable-http"
+url = "http://loca:8002/mcp"
+args = []

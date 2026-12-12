@@ -1,0 +1,15 @@
+{
+  "tool": "material_thermal_conductivity",
+  "arguments": {
+    "material_composition": [
+      {
+        "element": "Cu",
+        "percentage": 100.0
+      }
+    ]
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["material_composition", "temperature"]
+}

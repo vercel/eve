@@ -1,0 +1,23 @@
+services:
+  main:
+    depends_on:
+      loca:
+        condition: service_healthy
+
+  # The Canvas server also serves /evaluate, which receives the agent's two CSV files as one tar archive.
+  loca:
+    build:
+      context: .
+      dockerfile: loca/Dockerfile
+    expose:
+      - "8001"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=3)"
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s

@@ -1,0 +1,10 @@
+{
+  "tool": "getStandingsByType",
+  "arguments": {
+    "type": "byDivision"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["type"]
+}
