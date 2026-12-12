@@ -6,6 +6,7 @@ import {
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
+import { belowThreshold, thresholdTokens } from "./budget.js";
 import { textCompaction, type TextCompactionOptions } from "./text.js";
 
 const log = createLogger("harness.compaction");
@@ -35,6 +36,12 @@ export function defaultCompaction(
   return async (ctx) => {
     const native = nativeCompactionOf(ctx);
     if (summarizesAsText || native === undefined) return await text(ctx);
+    if (native.isEnabled !== undefined) {
+      if (belowThreshold(ctx, thresholdTokens(ctx.model.contextWindowTokens, fraction))) {
+        return undefined;
+      }
+      if (!(await native.isEnabled())) return await text(ctx);
+    }
     let kept: readonly StoredHistoryMessage[] | undefined;
     try {
       kept = await native.compact(ctx, fraction);

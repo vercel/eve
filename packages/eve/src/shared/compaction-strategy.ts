@@ -104,6 +104,7 @@ export function compactionStrategy(value: unknown, field: string): CompactionStr
 }
 
 export interface NativeCompaction {
+  readonly isEnabled?: () => Promise<boolean>;
   compact(
     ctx: CompactionContext,
     fraction: number,
@@ -113,34 +114,31 @@ export interface NativeCompaction {
   ): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined>;
 }
 
-interface CompactionDefaultOptions {
-  readonly model?: PublicAgentStaticModelDefinition;
-  readonly threshold?: number;
-}
-
 interface CompactionInternals {
-  readonly defaultOptions?: CompactionDefaultOptions;
+  readonly defaultThreshold?: number;
   readonly estimateRatio: number;
   readonly nativeCompaction: NativeCompaction | undefined;
   readonly recompacting: boolean;
   readonly summaryRatio: number;
 }
 
-const INTERNALS = new WeakMap<CompactionContext, CompactionInternals>();
+const INTERNALS = new WeakMap<object, CompactionInternals>();
 
-export function withCompactionInternals(
-  ctx: CompactionContext,
+export function withCompactionInternals<T extends object>(
+  ctx: T,
   internals: {
-    readonly defaultOptions?: CompactionDefaultOptions;
+    readonly defaultThreshold?: number;
     readonly estimateRatio?: number;
     readonly nativeCompaction?: NativeCompaction;
     readonly recompacting: boolean;
     readonly summaryRatio?: number;
   },
-): CompactionContext {
+): T {
   const estimateRatio = internals.estimateRatio ?? 1;
   INTERNALS.set(ctx, {
-    ...(internals.defaultOptions !== undefined && { defaultOptions: internals.defaultOptions }),
+    ...(internals.defaultThreshold !== undefined && {
+      defaultThreshold: internals.defaultThreshold,
+    }),
     estimateRatio,
     nativeCompaction: internals.nativeCompaction,
     recompacting: internals.recompacting,
@@ -149,21 +147,25 @@ export function withCompactionInternals(
   return ctx;
 }
 
-export function defaultCompactionOptionsOf(
-  ctx: CompactionContext,
-): CompactionDefaultOptions | undefined {
-  return INTERNALS.get(ctx)?.defaultOptions;
+export function defaultCompactionThresholdOf(ctx: object): number | undefined {
+  return INTERNALS.get(ctx)?.defaultThreshold;
 }
 
-export function nativeCompactionOf(ctx: CompactionContext): NativeCompaction | undefined {
+export function copyCompactionInternals<T extends object>(from: object, to: T): T {
+  const internals = INTERNALS.get(from);
+  if (internals !== undefined) INTERNALS.set(to, internals);
+  return to;
+}
+
+export function nativeCompactionOf(ctx: object): NativeCompaction | undefined {
   return INTERNALS.get(ctx)?.nativeCompaction;
 }
 
-export function isRecompacting(ctx: CompactionContext): boolean {
+export function isRecompacting(ctx: object): boolean {
   return INTERNALS.get(ctx)?.recompacting === true;
 }
 
-export function estimateRatioOf(ctx: CompactionContext): number {
+export function estimateRatioOf(ctx: object): number {
   return INTERNALS.get(ctx)?.estimateRatio ?? 1;
 }
 
@@ -179,6 +181,6 @@ export class CompactionOverflowError extends Error {
   }
 }
 
-export function summaryRatioOf(ctx: CompactionContext): number {
+export function summaryRatioOf(ctx: object): number {
   return INTERNALS.get(ctx)?.summaryRatio ?? 1;
 }

@@ -3,19 +3,34 @@ import type { LanguageModel, ModelMessage } from "ai";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
+  type CompactionCallOptions,
   type RequestPrefix,
   type StrategyRun,
   compactionContext,
 } from "#execution/compaction/strategy.js";
 import { checkHistory } from "#execution/compaction/check.js";
 import { requestPrefix } from "#execution/compaction/request-prefix.js";
+import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
+import { CompactionOverflowError } from "#shared/compaction-strategy.js";
+import type { EveMessage } from "#shared/eve-message.js";
+import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
-  type CompactionCallRequest,
-  type CompactionCallResult,
-  CompactionOverflowError,
-} from "#shared/compaction-strategy.js";
-import { once, runOnion, sessionHarness, takeBlockingFailure } from "#definitions/harness/stack.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+  chooseModel,
+  hasStage,
+  modelSnapshotOf,
+  once,
+  runOnion,
+  sessionHarness,
+  stepDraft,
+  takeBlockingFailure,
+} from "#definitions/harness/stack.js";
+import {
+  normalizeInstructionsInput,
+  type HarnessCompactionCallRequest,
+  type HarnessCompactionCallResult,
+  type HarnessTool,
+  type InstructionBlock,
+} from "#shared/harness-definition.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
 import { deepEqual } from "#shared/deep-equal.js";
@@ -32,6 +47,7 @@ import { compactionConfig } from "#execution/compaction/config.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
 import type { CredentialedModel } from "#execution/model-port/call/credential.js";
 import { createDirectModelCaller } from "#execution/model-port/call/direct-call.js";
+import { isDefinedModel } from "#models/definition.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { estimateRatio, estimateScale, getInputTokenCount } from "#execution/compaction/engine.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
@@ -50,6 +66,11 @@ import {
 } from "#harness/session-machine/context-changes.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 
+interface CompactionStageSnapshot {
+  readonly instructions: readonly InstructionBlock[];
+  readonly tools: Readonly<Record<string, HarnessTool>>;
+}
+
 interface HistoryBeforeCallInput {
   readonly messages: readonly HarnessModelMessage[];
   readonly promptMessages: readonly HarnessModelMessage[];
@@ -58,6 +79,7 @@ interface HistoryBeforeCallInput {
   readonly renew?: (rejection: unknown) => Promise<void>;
   readonly requestEnvelopeTokens: number;
   readonly request: RequestPrefix;
+  readonly snapshot?: CompactionStageSnapshot;
   readonly overflow?: true;
 }
 
@@ -96,12 +118,14 @@ async function compactUnder(
     compaction: config,
     messages: input.messages,
     overflow: input.overflow === true,
+    turnLiveModel: input.model,
     turnModel: async () => ({ model: input.model, renew: input.renew }),
     turnReference: input.reference,
     promptMessages: prompt,
     request: input.request,
     requestEnvelopeTokens: input.requestEnvelopeTokens,
     size: tokens,
+    ...(input.snapshot !== undefined && { snapshot: input.snapshot }),
     telemetryTurnId: activeTurnId(store.position()),
   });
 }
@@ -152,6 +176,7 @@ export async function decideHistory(
     readonly compaction: CompactionConfig;
     readonly messages: readonly HarnessModelMessage[];
     readonly overflow?: boolean;
+    readonly turnLiveModel?: LanguageModel;
     readonly turnModel: () => Promise<CredentialedModel>;
     readonly turnReference: RuntimeModelReference;
     readonly promptMessages: readonly HarnessModelMessage[];
@@ -159,6 +184,7 @@ export async function decideHistory(
     readonly requested?: boolean;
     readonly requestEnvelopeTokens: number | undefined;
     readonly size: number;
+    readonly snapshot?: CompactionStageSnapshot;
     readonly telemetryTurnId?: string;
   },
 ): Promise<HarnessModelMessage[] | undefined> {
@@ -167,43 +193,98 @@ export async function decideHistory(
   const summaryUsage: (TokenUsageDelta | undefined)[] = [];
   let runOpen = false;
   const turnModel = once(input.turnModel);
-  const requestOf = once(
-    async (): Promise<RequestPrefix> =>
-      input.request ??
-      (await requestPrefix(stepSourceOf(runtime, store), (await turnModel()).model)),
+  const stack = await sessionHarness(runtime.ctx);
+  if (!hasStage(stack, "compact")) {
+    if (input.overflow === true) {
+      throw new CompactionOverLimitError(
+        "The model rejected the request as longer than its context window, and the compaction strategy kept the history as it was.",
+      );
+    }
+    return undefined;
+  }
+  const compactionChoice = once(() =>
+    chooseModel(stack, runtime.ctx, {
+      container: runtime.ctx,
+      mode: "evaluate",
+      where: {
+        history: before,
+        model: {
+          purpose: "compaction",
+          ...(input.turnLiveModel !== undefined && { turnLiveModel: input.turnLiveModel }),
+          turnModel: input.turnReference,
+        },
+        signal: runtime.config.abortSignal,
+      },
+    }),
   );
+  const cachedPrefixes = new Map<LanguageModel, Promise<RequestPrefix>>();
+  const requestOf = (model: LanguageModel): Promise<RequestPrefix> => {
+    if (input.request !== undefined) return Promise.resolve(input.request);
+    let cached = cachedPrefixes.get(model);
+    if (cached === undefined) {
+      cached = requestPrefix(stepSourceOf(runtime, store), model);
+      cachedPrefixes.set(model, cached);
+    }
+    return cached;
+  };
   const callFailures: unknown[] = [];
-  const settings = agentSettings(runtime);
   const executors = new Map<
     PublicAgentStaticModelDefinition | undefined,
     ReturnType<typeof createDirectModelCaller>
   >();
-  const call = async (request: CompactionCallRequest): Promise<CompactionCallResult> => {
+  const call = async (
+    request: HarnessCompactionCallRequest,
+    options?: CompactionCallOptions,
+  ): Promise<HarnessCompactionCallResult> => {
     callFailures.forEach(throwIfSessionStreamDead);
     await openChange();
+    const defaultChoice = await compactionChoice();
     const executor =
       executors.get(request.model) ??
       createDirectModelCaller(runtime, store, {
-        defaultReference: settings.compactionModel,
+        defaultChoice,
         model: request.model,
         runId: change.runId,
         telemetryTurnId: input.telemetryTurnId,
+        ...(input.turnLiveModel !== undefined && { turnLiveModel: input.turnLiveModel }),
         turnModel,
         turnReference: input.turnReference,
       });
     executors.set(request.model, executor);
-    const { modelId, run } = await executor;
+    const { model, modelId, run } = await executor;
     await openRun(modelId);
-    const system =
-      request.system === undefined ? (await requestOf()).instructions : request.system || undefined;
+    const instructions =
+      request.instructions === undefined
+        ? (await loadSnapshot()).instructions
+        : normalizeInstructionsInput(request.instructions, 'Compaction call "instructions"');
+    const turnTools =
+      request.tools === "turn"
+        ? await (async () => {
+            const [snapshot, prefix] = await Promise.all([loadSnapshot(), requestOf(model)]);
+            const publicTools =
+              prefix.tools === undefined
+                ? {}
+                : Object.fromEntries(
+                    Object.entries(snapshot.tools).filter(([name]) =>
+                      Object.hasOwn(prefix.tools!, name),
+                    ),
+                  );
+            return { publicTools, tools: prefix.tools };
+          })()
+        : undefined;
+    const promptCache =
+      options?.promptCache ??
+      (request.instructions === undefined && request.tools === "turn" ? "turn" : "none");
     let called: Awaited<ReturnType<typeof run>>;
     try {
       called = await run({
-        messages: request.messages,
-        promptCache: request.promptCache,
-        providerOptions: request.providerOptions,
-        system,
-        ...(request.tools === "turn" && { tools: (await requestOf()).tools }),
+        instructions,
+        ...(request.maxOutputTokens !== undefined && { maxOutputTokens: request.maxOutputTokens }),
+        messages: toAiSdkMessages(request.messages),
+        promptCache,
+        ...(request.providerOptions !== undefined && { providerOptions: request.providerOptions }),
+        ...(request.reasoning !== undefined && { reasoning: request.reasoning }),
+        ...(turnTools !== undefined && turnTools),
       });
     } catch (error) {
       callFailures.push(error);
@@ -213,7 +294,7 @@ export async function decideHistory(
     summaryUsage.push(called.usage);
     return {
       finishReason: called.finishReason,
-      messages: validateHarnessModelMessages(called.messages) as StoredHistoryMessage[],
+      messages: fromAiSdkMessages(validateHarnessModelMessages(called.messages)),
       text: called.text,
     };
   };
@@ -225,20 +306,58 @@ export async function decideHistory(
     );
   };
   const openChange = () => change.open();
-  const defaultOptions = {
-    ...(settings.compactionModel !== undefined && { model: settings.compactionModel.id }),
-    ...(settings.thresholdPercent !== undefined && { threshold: settings.thresholdPercent }),
-  };
   const fixedTokens = aroundHistory(input);
+  const allowsNative = (choice: Awaited<ReturnType<typeof compactionChoice>>): boolean =>
+    choice === undefined ||
+    (choice.reference.id === input.turnReference.id &&
+      choice.reference.sourceField !== "compaction.model" &&
+      (choice.model === undefined || !isDefinedModel(choice.model)));
   const turnIdentity = async () => modelIdentity((await turnModel()).model);
-  const builtInIdentity = async () =>
-    settings.compactionModel === undefined
-      ? turnIdentity()
-      : { modelId: settings.compactionModel.id, provider: "compaction.model" };
-  const runAt = (run: DecideRun, identity: StrategyRun["identity"]): StrategyRun => ({
+  const identity = once(async () => {
+    if (input.betweenTurns !== true) {
+      return {
+        ...(await turnIdentity()),
+        isNativeEnabled: async () => allowsNative(await compactionChoice()),
+      };
+    }
+    const choice = await compactionChoice();
+    if (choice === undefined) return { allowNative: true, ...(await turnIdentity()) };
+    const allowNative = allowsNative(choice);
+    if (choice.model !== undefined && !isDefinedModel(choice.model)) {
+      return { allowNative, ...modelIdentity(choice.model) };
+    }
+    if (allowNative) return { allowNative: true, ...(await turnIdentity()) };
+    return {
+      allowNative: false,
+      modelId: choice.reference.id,
+      provider: "compaction.model",
+    };
+  });
+  const loadSnapshot = once(async (): Promise<CompactionStageSnapshot> => {
+    if (input.snapshot !== undefined) return input.snapshot;
+    const draft = await stepDraft(stepSourceOf(runtime, store));
+    return {
+      instructions: partsOf(await draft.system()),
+      tools: toPublicTools(await draft.tools()),
+    };
+  });
+  const baseFor = (history: readonly HarnessModelMessage[]) => async () => {
+    const { instructions, tools } = await loadSnapshot();
+    return harnessContext(runtime.ctx, {
+      history,
+      instructions,
+      model: modelSnapshotOf(input.turnReference),
+      sessionId: store.session().sessionId,
+      tools,
+      view: store.view().projection.view,
+    });
+  };
+  const defaultThreshold = agentSettings(runtime).thresholdPercent;
+  const runAt = (run: DecideRun, history: readonly HarnessModelMessage[]): StrategyRun => ({
     abortSignal: runtime.config.abortSignal ?? new AbortController().signal,
+    base: baseFor(history),
     call: run.call,
-    defaultOptions,
+    ...(defaultThreshold !== undefined && { defaultThreshold }),
     estimateRatio: estimateScale(compaction),
     fixedTokens,
     identity,
@@ -252,33 +371,26 @@ export async function decideHistory(
       ...(input.turnReference.maxOutputTokens !== undefined && {
         maxOutputTokens: input.turnReference.maxOutputTokens,
       }),
+      ...(input.turnReference.reasoning !== undefined && {
+        reasoning: input.turnReference.reasoning,
+      }),
     },
     recompacting: compaction.recentRewrite === true,
-    sessionId: store.session().sessionId,
   });
-  const stack = await sessionHarness(runtime.ctx);
   const compactLayers = stack.layers.flatMap((layer) =>
-    typeof layer.definition?.compact === "function"
-      ? [{ fn: layer.definition.compact, name: layer.definition.name }]
-      : [],
+    typeof layer.definition?.compact === "function" ? [layer.definition.compact] : [],
   );
   const decide = (
     run: DecideRun,
     history: readonly HarnessModelMessage[],
     tokens: number,
-  ): Promise<readonly StoredHistoryMessage[] | undefined> =>
+  ): Promise<readonly EveMessage[] | undefined> =>
     runOnion(
       compactLayers,
       undefined,
-      async (layer, _, below) =>
-        layer.fn(
-          await compactionContext(
-            runAt(run, layer.name === "eve/compaction" ? builtInIdentity : turnIdentity),
-            { history, tokens },
-          ),
-          () => below(),
-        ),
-      (): readonly StoredHistoryMessage[] | undefined => undefined,
+      async (compact, _, below) =>
+        compact(await compactionContext(runAt(run, history), { history, tokens }), () => below()),
+      (): readonly EveMessage[] | undefined => undefined,
     );
   const attempt = async (): Promise<HarnessModelMessage[] | undefined> => {
     const kept = await decide(
@@ -291,9 +403,11 @@ export async function decideHistory(
       input.size,
     );
     callFailures.forEach(throwIfSessionStreamDead);
-    if (kept === undefined || deepEqual(kept, before)) return undefined;
+    if (kept === undefined || deepEqual(kept, fromAiSdkMessages(before))) return undefined;
     await openChange();
-    const checked = checkHistory(before, kept, { limit: fitLimit(input) });
+    const checked = checkHistory(before, toAiSdkMessages(kept) as HarnessModelMessage[], {
+      limit: fitLimit(input),
+    });
     await assertFixpoint(
       checked,
       (history, tokens) =>
@@ -385,7 +499,7 @@ async function assertFixpoint(
   again: (
     history: readonly HarnessModelMessage[],
     tokens: number,
-  ) => Promise<readonly HarnessModelMessage[] | undefined>,
+  ) => Promise<readonly EveMessage[] | undefined>,
   input: {
     readonly compaction: CompactionConfig;
     readonly messages: readonly HarnessModelMessage[];
@@ -398,7 +512,7 @@ async function assertFixpoint(
     history,
     estimateTokens(history) * estimateScale(input.compaction) + aroundHistory(input),
   );
-  if (kept !== undefined && !deepEqual(kept, history)) {
+  if (kept !== undefined && !deepEqual(kept, fromAiSdkMessages(history))) {
     throw new Error(
       "The compaction strategy changes what it returned when asked again. Return the history as it is when nothing needs to change.",
     );

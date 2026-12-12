@@ -162,8 +162,6 @@ export async function handleStepResult(
   const decision = decideAfterModel({
     calledFinalOutput,
     endsTurn,
-    finishReason: result.finishReason,
-    hasOutputSchema,
     hasQueuedTurnInput: hasQueuedTurnInput(store.view()),
     lastResponseRoleIsTool: responseTail.at(-1)?.role === "tool",
     outcomeEndsResponse: normalizedProviderHistory.outcomeEndsResponse,
@@ -182,7 +180,10 @@ export async function handleStepResult(
       return { settle: { ...(stepOutput !== null && !endsTurn && { text: stepOutput }) } };
     },
     lastStep: () => ({
+      deliveredFinalOutput: decision.kind === "settle_turn" && decision.deliverFinalOutput,
+      endedTurn: endsTurn,
       finishReason: result.finishReason,
+      hasOutputSchema,
       text: result.text ?? "",
       toolCalls: ((result.toolCalls ?? []) as TypedToolCall<ToolSet>[]).map((call) => ({
         input: call.input,
@@ -190,11 +191,10 @@ export async function handleStepResult(
       })),
     }),
     modelResult: result,
-    ...(decision.kind === "settle_turn" &&
-      decision.retry !== undefined && { modelRetry: decision.retry }),
     modelTextEmitted: !endsTurn && stepOutput !== null && stepOutput.length > 0,
     reason: "model",
     settle: (settled) => settleTurn(runtime, store, settled),
+    ...(input.snapshot !== undefined && { snapshot: input.snapshot }),
   });
 }
 

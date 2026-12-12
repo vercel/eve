@@ -1,16 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { ModelMessage } from "ai";
+import type { EveMessage } from "#shared/eve-message.js";
 
-import { ContextContainer } from "#context/container.js";
-import { DisabledProviderToolsKey, ModelMaxOutputTokensKey } from "#context/keys.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
 import { EmptyModelResponseError } from "#execution/model-port/call/errors.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
 import {
   defineHarness,
-  defineInternalHarness,
-  type InternalHarnessCallContext,
-  type HarnessCallRequest,
+  type HarnessCompactionCallContext,
+  type HarnessRequest,
+  type HarnessTool,
+  type HarnessTurnCallContext,
 } from "#shared/harness-definition.js";
 
 function apiError(message: string, extra: Record<string, unknown> = {}): Error {
@@ -22,93 +22,132 @@ function apiError(message: string, extra: Record<string, unknown> = {}): Error {
   });
 }
 
-function makeCallCtx(
-  overrides: Partial<InternalHarnessCallContext> = {},
-): InternalHarnessCallContext {
+function unsupportedWebSearchError(): Error {
+  const body = {
+    error: {
+      message:
+        "Invalid value: 'web_search_call.action.sources'. Supported values are: 'reasoning.encrypted_content'.",
+      param: "include",
+    },
+  };
+  return apiError(body.error.message, { data: body, responseBody: JSON.stringify(body) });
+}
+
+function makeRequest(overrides: Partial<HarnessRequest> = {}): HarnessRequest {
+  return { instructions: [], messages: [], tools: {}, ...overrides };
+}
+
+function makeTurnCallCtx(
+  overrides: Partial<Omit<HarnessTurnCallContext, "request">> & {
+    readonly request?: Partial<HarnessRequest>;
+  } = {},
+): HarnessTurnCallContext {
+  const { request, ...rest } = overrides;
   return {
-    attemptedMaxOutputTokens: () => 32_768,
-    canCompactOverflow: () => true,
-    modelId: "anthropic/claude-sonnet-4",
+    compact: async () => true,
+    hasEmittedOutput: false,
+    model: { id: "anthropic/claude-sonnet-4" },
     purpose: "turn",
-    request: {},
-    requestOverflowCompaction: () => {},
+    request: makeRequest(request),
     rewriteHistory: () => {},
     sessionId: "sess-policy",
     turnId: "turn-policy",
-    ...overrides,
+    ...rest,
   };
 }
 
+function makeCompactionCallCtx(
+  overrides: Partial<Omit<HarnessCompactionCallContext, "request">> & {
+    readonly request?: Partial<HarnessRequest>;
+  } = {},
+): HarnessCompactionCallContext {
+  const { request, ...rest } = overrides;
+  return {
+    hasEmittedOutput: false,
+    model: { id: "anthropic/claude-sonnet-4" },
+    purpose: "compaction",
+    request: makeRequest(request),
+    sessionId: "sess-policy",
+    turnId: "turn-policy",
+    ...rest,
+  };
+}
+
+const DEFAULT_STACK = stackOf([{ harness: defaultEveHarness, label: "eve" }]);
+const MENU_TOOLS: Readonly<Record<string, HarnessTool>> = {
+  lookup: { deferred: false, description: "Look up a record.", name: "lookup" },
+  web_search: { deferred: false, description: "Search the web.", name: "web_search" },
+};
+
+const inContext = <T>(ctx: ContextContainer, fn: () => Promise<T>) => contextStorage.run(ctx, fn);
+
+function instructionTexts(instructions: HarnessRequest["instructions"] | undefined): string[] {
+  return (instructions ?? []).map((entry) => entry.text);
+}
+
 describe("policy-as-harness default model-call layers", () => {
-  it("degradeRejectedImages strips inline images and rewrites turn history, and omits history rewrite during compaction", async () => {
-    const imageMessages: ModelMessage[] = [
+  it("degradeImages strips inline images and rewrites turn history, and omits history rewrite during compaction", async () => {
+    const imageMessages: EveMessage[] = [
       {
         content: [
           { text: "Look at this", type: "text" },
-          { image: "abc", mediaType: "image/png", type: "image" },
+          { mediaType: "image/png", source: { data: "abc", kind: "base64" }, type: "file" },
         ],
         role: "user",
       },
     ];
-    let rewritten: readonly ModelMessage[] | undefined;
+    let rewritten: readonly EveMessage[] | undefined;
     let attempts = 0;
-    const seenRequests: HarnessCallRequest[] = [];
 
-    const turnResult = await runCallStage(
-      stackOf([{ harness: defaultEveHarness, label: "eve" }]),
-      makeCallCtx({
-        purpose: "turn",
-        request: { messages: imageMessages },
-        rewriteHistory: (fn) => {
-          rewritten = fn(imageMessages);
+    const turnReq = await inContext(new ContextContainer(), () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeTurnCallCtx({
+          request: { messages: imageMessages },
+          rewriteHistory: (fn) => {
+            rewritten = fn(imageMessages);
+          },
+        }),
+        async (req) => {
+          if (++attempts === 1) {
+            throw apiError("Could not process image: image exceeds 5 MB maximum");
+          }
+          return req;
         },
-      }),
-      async (req) => {
-        attempts += 1;
-        seenRequests.push(req);
-        if (attempts === 1) {
-          throw apiError("Could not process image: image exceeds 5 MB maximum");
-        }
-        return "recovered";
-      },
+      ),
     );
 
-    expect(turnResult).toBe("recovered");
     expect(attempts).toBe(2);
-    expect(seenRequests[1]?.strippedImages).toBe(true);
+    expect(JSON.stringify(turnReq.messages)).toContain("Omitted image");
     expect(JSON.stringify(rewritten)).toContain("Omitted image");
 
-    let compactionRewritten = false;
     let compactionAttempts = 0;
-    await runCallStage(
-      stackOf([{ harness: defaultEveHarness, label: "eve" }]),
-      makeCallCtx({
-        purpose: "compaction",
-        request: { messages: imageMessages },
-        rewriteHistory: () => {
-          compactionRewritten = true;
+    const compactionReq = await inContext(new ContextContainer(), () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeCompactionCallCtx({ request: { messages: imageMessages } }),
+        async (req) => {
+          if (++compactionAttempts === 1) {
+            throw apiError("Could not process image: image exceeds 5 MB maximum");
+          }
+          return req;
         },
-      }),
-      async () => {
-        compactionAttempts += 1;
-        if (compactionAttempts === 1) {
-          throw apiError("Could not process image: image exceeds 5 MB maximum");
-        }
-        return "compacted";
-      },
+      ),
     );
     expect(compactionAttempts).toBe(2);
-    expect(compactionRewritten).toBe(false);
+    expect(JSON.stringify(compactionReq.messages)).toContain("Omitted image");
   });
 
-  it("lets a user defineInternalHarness({ call }) layer intercept image errors before the default policy", async () => {
-    const custom = defineInternalHarness({
-      async call(_ctx, below) {
+  it("lets a user defineHarness({ call }) layer intercept image errors before defaultEveHarness", async () => {
+    const custom = defineHarness({
+      async call(ctx, below) {
         try {
           return await below();
         } catch (error) {
           if (error instanceof Error && error.message.includes("image")) {
-            return await below({ extraSystemNote: "custom-resized-image" });
+            return await below({
+              instructions: [...ctx.request.instructions, { text: "custom-resized-image" }],
+            });
           }
           throw error;
         }
@@ -119,219 +158,344 @@ describe("policy-as-harness default model-call layers", () => {
       { harness: custom, label: "user" },
     ]);
     let calls = 0;
-    let lastReq: HarnessCallRequest | undefined;
 
-    const result = await runCallStage(stack, makeCallCtx(), async (req) => {
-      calls += 1;
-      lastReq = req;
-      if (calls === 1) throw new Error("Could not process image: image exceeds 5 MB maximum");
-      return "resized-ok";
-    });
+    const finalReq = await inContext(new ContextContainer(), () =>
+      runCallStage(stack, makeTurnCallCtx(), async (req) => {
+        if (++calls === 1) throw new Error("Could not process image: image exceeds 5 MB maximum");
+        return req;
+      }),
+    );
 
-    expect(result).toBe("resized-ok");
     expect(calls).toBe(2);
-    expect(lastReq?.extraSystemNote).toBe("custom-resized-image");
-    expect(lastReq?.strippedImages).toBeUndefined();
+    expect(instructionTexts(finalReq.instructions)).toEqual(["custom-resized-image"]);
   });
 
-  it("keeps a named replacement outside the recovery layers below its slot", async () => {
-    const order: string[] = [];
-    const stack = stackOf([
-      {
-        harness: defineInternalHarness({
-          name: "eve/max-output-tokens",
-          async call(_ctx, below) {
-            order.push("begin replacement");
-            try {
-              return await below();
-            } finally {
-              order.push("end replacement");
-            }
-          },
-        }),
-        label: "user",
+  it("supports a 6-line user model fallback chain guarded by ctx.hasEmittedOutput", async () => {
+    const fallback = defineHarness({
+      async call(ctx, below) {
+        try {
+          return await below();
+        } catch (error) {
+          if (ctx.hasEmittedOutput) throw error;
+          return await below({ model: "openai/gpt-5.4" });
+        }
       },
+    });
+    const stack = stackOf([
+      { harness: fallback, label: "user" },
       { harness: defaultEveHarness, label: "eve" },
     ]);
-    await runCallStage(stack, makeCallCtx(), async ({ trailingUserNote }) => {
-      order.push(trailingUserNote === undefined ? "empty attempt" : "nudged attempt");
-      if (trailingUserNote === undefined) throw new EmptyModelResponseError();
-      return "The report is ready.";
-    });
-    expect(order).toEqual([
-      "begin replacement",
-      "empty attempt",
-      "nudged attempt",
-      "end replacement",
-    ]);
+
+    const seenModels: (string | undefined)[] = [];
+    const recovered = await inContext(new ContextContainer(), () =>
+      runCallStage(stack, makeTurnCallCtx(), async (req) => {
+        seenModels.push(typeof req.model === "string" ? req.model : undefined);
+        if (seenModels.length === 1) throw apiError("provider outage");
+        return "from-fallback";
+      }),
+    );
+    expect(recovered).toBe("from-fallback");
+    expect(seenModels).toEqual([undefined, "openai/gpt-5.4"]);
+
+    let emitted = false;
+    const streamedFailure = apiError("mid-stream disconnect");
+    await expect(
+      inContext(new ContextContainer(), () =>
+        runCallStage(
+          stack,
+          {
+            ...makeTurnCallCtx(),
+            get hasEmittedOutput() {
+              return emitted;
+            },
+          },
+          async () => {
+            emitted = true;
+            throw streamedFailure;
+          },
+        ),
+      ),
+    ).rejects.toBe(streamedFailure);
   });
 
-  it("adjustMaxOutputTokens lowers cap on rejection and persists it in ContextContainer", async () => {
+  it("sizes omitted turn/compaction calls, persists lowered and null caps across calls, and honors null and explicit overrides", async () => {
     const ctx = new ContextContainer();
-    let calls = 0;
     const seen: (number | null | undefined)[] = [];
 
-    const result = await runCallStage(
-      stackOf([{ harness: defaultEveHarness, label: "eve" }]),
-      makeCallCtx({ attemptedMaxOutputTokens: () => 32_768, store: ctx }),
-      async (req) => {
-        calls += 1;
+    const first = await inContext(ctx, () =>
+      runCallStage(DEFAULT_STACK, makeTurnCallCtx(), async (req) => {
         seen.push(req.maxOutputTokens);
-        if (calls === 1) {
-          throw apiError("max_tokens must be less than or equal to 8192");
-        }
-        return "ok";
-      },
+        if (seen.length === 1) throw apiError("max_tokens must be less than or equal to 8192");
+        return req.maxOutputTokens;
+      }),
     );
+    expect(first).toBe(8_192);
+    expect(seen).toEqual([32_768, 8_192]);
 
-    expect(result).toBe("ok");
-    expect(seen).toEqual([undefined, 8192]);
-    expect(ctx.get(ModelMaxOutputTokensKey)?.["anthropic/claude-sonnet-4"]).toBe(8192);
+    const persisted = await inContext(ctx, () =>
+      runCallStage(DEFAULT_STACK, makeTurnCallCtx(), async (req) => req.maxOutputTokens),
+    );
+    expect(persisted).toBe(8_192);
+
+    const suppressed = await inContext(ctx, () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeTurnCallCtx({ request: { maxOutputTokens: null } }),
+        async (req) => req.maxOutputTokens,
+      ),
+    );
+    expect(suppressed).toBeNull();
+
+    const explicitSeen: (number | null | undefined)[] = [];
+    await inContext(ctx, () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeTurnCallCtx({ request: { maxOutputTokens: 16_384 } }),
+        async (req) => {
+          explicitSeen.push(req.maxOutputTokens);
+          if (explicitSeen.length === 1) {
+            throw apiError("max_tokens must be less than or equal to 6000");
+          }
+          return "ok";
+        },
+      ),
+    );
+    expect(explicitSeen).toEqual([16_384, 6_000]);
+
+    const nullFallbackSeen: (number | null | undefined)[] = [];
+    await inContext(ctx, () =>
+      runCallStage(DEFAULT_STACK, makeTurnCallCtx(), async (req) => {
+        nullFallbackSeen.push(req.maxOutputTokens);
+        if (nullFallbackSeen.length === 1) {
+          throw apiError("max_tokens must be less than or equal to 6000");
+        }
+        return req.maxOutputTokens;
+      }),
+    );
+    expect(nullFallbackSeen).toEqual([6_000, null]);
+
+    const cachedNull = await inContext(ctx, () =>
+      runCallStage(DEFAULT_STACK, makeTurnCallCtx(), async (req) => req.maxOutputTokens),
+    );
+    expect(cachedNull).toBeNull();
+
+    const compactionCap = await inContext(new ContextContainer(), () =>
+      runCallStage(DEFAULT_STACK, makeCompactionCallCtx(), async (req) => req.maxOutputTokens),
+    );
+    expect(compactionCap).toBe(8_192);
   });
 
-  it("stripUnsupportedProviderTools removes rejected tool and persists disabled tool per model", async () => {
+  it("clamps discretionary sizing by model limits, calibrated input tokens, and media-aware estimation", async () => {
+    const capFor = (ctx: HarnessTurnCallContext) =>
+      inContext(new ContextContainer(), () =>
+        runCallStage(DEFAULT_STACK, ctx, async (req) => req.maxOutputTokens),
+      );
+
+    expect(
+      await capFor(
+        makeTurnCallCtx({
+          model: {
+            contextWindowTokens: 200_000,
+            id: "openai/small-output",
+            maxOutputTokens: 12_000,
+          },
+        }),
+      ),
+    ).toBe(12_000);
+
+    expect(
+      await capFor(
+        makeTurnCallCtx({ model: { contextWindowTokens: 16_000, id: "openai/tight-window" } }),
+      ),
+    ).toBe(4_096);
+
+    expect(
+      await capFor(
+        makeTurnCallCtx({
+          estimatedInputTokens: 197_000,
+          model: { contextWindowTokens: 200_000, id: "anthropic/claude-sonnet-4" },
+          request: { messages: [{ content: "short", role: "user" }] },
+        }),
+      ),
+    ).toBe(3_000);
+
+    expect(
+      await capFor(
+        makeTurnCallCtx({
+          model: { contextWindowTokens: 120_000, id: "anthropic/claude-sonnet-4" },
+          request: {
+            messages: [
+              {
+                content: [
+                  { text: "Analyze", type: "text" },
+                  {
+                    mediaType: "image/png",
+                    source: { data: "A".repeat(400_000), kind: "base64" },
+                    type: "file",
+                  },
+                ],
+                role: "user",
+              },
+            ],
+          },
+        }),
+      ),
+    ).toBe(30_000);
+  });
+
+  it("disables rejected provider tools, persists the filtered menu across calls, and preserves it on empty-response nudges", async () => {
     const ctx = new ContextContainer();
     let calls = 0;
-    let lastReq: HarnessCallRequest | undefined;
 
-    const result = await runCallStage(
-      stackOf([{ harness: defaultEveHarness, label: "eve" }]),
-      makeCallCtx({ store: ctx }),
-      async (req) => {
-        calls += 1;
-        lastReq = req;
-        if (calls === 1) {
-          const body = {
-            error: {
-              message:
-                "Invalid value: 'web_search_call.action.sources'. Supported values are: 'reasoning.encrypted_content'.",
-              param: "include",
-            },
-          };
-          throw apiError(body.error.message, { data: body, responseBody: JSON.stringify(body) });
-        }
-        return "ok";
-      },
-    );
-
-    expect(result).toBe("ok");
-    expect(calls).toBe(2);
-    expect(lastReq?.disabledProviderTools?.has("web_search")).toBe(true);
-    expect(ctx.get(DisabledProviderToolsKey)?.["anthropic/claude-sonnet-4"]).toContain(
-      "web_search",
-    );
-  });
-
-  it("nudges reasoning-only length responses with low reasoning and the reasoning tail", async () => {
-    let calls = 0;
-    let lastReq: HarnessCallRequest | undefined;
-
-    const result = await runCallStage(
-      stackOf([{ harness: defaultEveHarness, label: "eve" }]),
-      makeCallCtx(),
-      async (req) => {
-        calls += 1;
-        lastReq = req;
-        if (calls === 1) {
-          throw new EmptyModelResponseError({
-            finishReason: "length",
-            reasoningTail: "almost there",
-          });
-        }
-        return "done";
-      },
-    );
-
-    expect(result).toBe("done");
-    expect(calls).toBe(2);
-    expect(lastReq?.reasoning).toBe("low");
-    expect(lastReq?.trailingUserNote).toContain("almost there");
-  });
-
-  it("compactOnOverflow requests overflow compaction once and retries", async () => {
-    let compacted = 0;
-    let calls = 0;
-
-    const result = await runCallStage(
-      stackOf([{ harness: defaultEveHarness, label: "eve" }]),
-      makeCallCtx({
-        requestOverflowCompaction: () => {
-          compacted += 1;
+    const recoveredReq = await inContext(ctx, () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeTurnCallCtx({ request: { tools: MENU_TOOLS } }),
+        async (req) => {
+          if (++calls === 1) throw unsupportedWebSearchError();
+          return req;
         },
-      }),
-      async () => {
-        calls += 1;
-        if (calls === 1) {
-          throw apiError("prompt is too long: 250000 tokens > 200000 maximum");
-        }
-        return "compacted-ok";
-      },
+      ),
+    );
+
+    expect(calls).toBe(2);
+    expect(Object.keys(recoveredReq.tools ?? {})).toEqual(["lookup"]);
+    expect(instructionTexts(recoveredReq.instructions).at(-1)).toContain("web_search");
+
+    const nextReq = await inContext(ctx, () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeTurnCallCtx({ request: { tools: MENU_TOOLS } }),
+        async (req) => req,
+      ),
+    );
+    expect(Object.keys(nextReq.tools ?? {})).toEqual(["lookup"]);
+
+    let nudgeCalls = 0;
+    const nudgedReq = await inContext(ctx, () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeTurnCallCtx({ request: { tools: MENU_TOOLS } }),
+        async (req) => {
+          if (++nudgeCalls === 1) {
+            throw new EmptyModelResponseError({
+              finishReason: "length",
+              reasoningTail: "almost there",
+            });
+          }
+          return req;
+        },
+      ),
+    );
+
+    expect(nudgeCalls).toBe(2);
+    expect(nudgedReq.reasoning).toBe("low");
+    expect(Object.keys(nudgedReq.tools ?? {})).toEqual(["lookup"]);
+    expect(JSON.stringify(nudgedReq.messages)).toContain("almost there");
+  });
+
+  it("compactOnOverflow calls ctx.compact({ overflow: true }) once and retries, skipping if output was emitted", async () => {
+    const compactCalls: ({ readonly overflow?: boolean } | undefined)[] = [];
+    let calls = 0;
+
+    const result = await inContext(new ContextContainer(), () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeTurnCallCtx({
+          compact: async (options) => {
+            compactCalls.push(options);
+            return true;
+          },
+        }),
+        async () => {
+          if (++calls === 1) {
+            throw apiError("prompt is too long: 250000 tokens > 200000 maximum");
+          }
+          return "compacted-ok";
+        },
+      ),
     );
 
     expect(result).toBe("compacted-ok");
-    expect(compacted).toBe(1);
+    expect(compactCalls).toEqual([{ overflow: true }]);
     expect(calls).toBe(2);
+
+    const overflowErr = apiError("prompt is too long: 250000 tokens > 200000 maximum");
+    await expect(
+      inContext(new ContextContainer(), () =>
+        runCallStage(DEFAULT_STACK, makeTurnCallCtx({ hasEmittedOutput: true }), async () => {
+          throw overflowErr;
+        }),
+      ),
+    ).rejects.toBe(overflowErr);
   });
 
   it("caps empty-response nudges across a max-output-token recovery", async () => {
-    const nudges: (string | undefined)[] = [];
+    const messageCounts: number[] = [];
     const caps: (number | null | undefined)[] = [];
     const empty = new EmptyModelResponseError();
     await expect(
-      runCallStage(
-        stackOf([{ harness: defaultEveHarness, label: "eve" }]),
-        makeCallCtx(),
-        async (request) => {
-          nudges.push(request.trailingUserNote);
+      inContext(new ContextContainer(), () =>
+        runCallStage(DEFAULT_STACK, makeTurnCallCtx(), async (request) => {
+          messageCounts.push(request.messages?.length ?? 0);
           caps.push(request.maxOutputTokens);
           if (caps.length === 4) throw apiError("max_tokens must be less than or equal to 8192");
           throw empty;
-        },
+        }),
       ),
     ).rejects.toBe(empty);
-    expect(caps).toEqual([undefined, undefined, undefined, undefined, 8192]);
-    expect(nudges.filter((nudge) => nudge !== undefined)).toHaveLength(3);
+    expect(caps).toEqual([32_768, 32_768, 32_768, 32_768, 8_192]);
+    expect(messageCounts).toEqual([0, 1, 1, 1, 1]);
   });
 
   it("does not remove provider tools when the empty-response nudge is rejected", async () => {
-    const stack = stackOf([{ harness: defaultEveHarness, label: "eve" }]);
-    const store = new ContextContainer();
-    const body = {
-      error: {
-        message:
-          "Invalid value: 'web_search_call.action.sources'. Supported values are: 'reasoning.encrypted_content'.",
-        param: "include",
-      },
-    };
-    const rejected = apiError(body.error.message, {
-      data: body,
-      responseBody: JSON.stringify(body),
-    });
+    const ctx = new ContextContainer();
+    const rejected = unsupportedWebSearchError();
     let calls = 0;
     await expect(
-      runCallStage(stack, makeCallCtx({ store }), async () => {
-        if (calls++ === 0) throw new EmptyModelResponseError();
-        throw rejected;
-      }),
+      inContext(ctx, () =>
+        runCallStage(
+          DEFAULT_STACK,
+          makeTurnCallCtx({ request: { tools: MENU_TOOLS } }),
+          async () => {
+            if (calls++ === 0) throw new EmptyModelResponseError();
+            throw rejected;
+          },
+        ),
+      ),
     ).rejects.toBe(rejected);
     expect(calls).toBe(2);
-    expect(store.get(DisabledProviderToolsKey)).toBeUndefined();
+
+    const nextReq = await inContext(ctx, () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeTurnCallCtx({ request: { tools: MENU_TOOLS } }),
+        async (req) => req,
+      ),
+    );
+    expect(Object.keys(nextReq.tools ?? {})).toEqual(["lookup", "web_search"]);
   });
 
-  it('disables only image degradation with disable: ["eve/degrade-images"]', async () => {
+  it("drops all default recovery and discretionary sizing layers under extends: false", async () => {
     const stack = stackOf([
-      { harness: defineHarness({ disable: ["eve/degrade-images"] }), label: "user" },
-      { harness: defaultEveHarness, label: "eve" },
+      { harness: defineHarness({ extends: false }), label: "user" },
+      { harness: defaultEveHarness, implicit: true, label: "eve" },
     ]);
-    const requests: HarnessCallRequest[] = [];
+    const cap = await inContext(new ContextContainer(), () =>
+      runCallStage(stack, makeTurnCallCtx(), async (req) => req.maxOutputTokens),
+    );
+    expect(cap).toBeUndefined();
+
     const rejected = apiError("Could not process image: image exceeds 5 MB maximum");
+    let calls = 0;
     await expect(
-      runCallStage(stack, makeCallCtx(), async (request) => {
-        requests.push(request);
-        if (requests.length === 1) throw apiError("max_tokens must be less than or equal to 8192");
-        throw rejected;
-      }),
+      inContext(new ContextContainer(), () =>
+        runCallStage(stack, makeTurnCallCtx(), async () => {
+          calls += 1;
+          throw rejected;
+        }),
+      ),
     ).rejects.toBe(rejected);
-    expect(requests).toEqual([{}, { maxOutputTokens: 8192 }]);
+    expect(calls).toBe(1);
   });
 });

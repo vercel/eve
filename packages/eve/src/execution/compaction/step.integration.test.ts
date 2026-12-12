@@ -2160,7 +2160,7 @@ describe("a compaction strategy and the built-in compaction below it", () => {
     expect(strategyModel.doStreamCalls).toHaveLength(plainModel.doStreamCalls.length);
   });
 
-  it("sends ctx.call() to the turn model and below() to compaction.model when both are set", async () => {
+  it("sends both ctx.call() and below() to compaction.model when set, while honoring explicit request.model", async () => {
     const turnModel = new MockLanguageModelV4({
       doStream: async () => summaryStream(),
       modelId: "turn-model",
@@ -2169,11 +2169,16 @@ describe("a compaction strategy and the built-in compaction below it", () => {
       doStream: async () => summaryStream(),
       modelId: "compaction-model",
     });
+    const explicitModel = new MockLanguageModelV4({
+      doStream: async () => summaryStream(),
+      modelId: "explicit-model",
+    });
     const identities: string[] = [];
     const strategy: CompactionStrategy = async (ctx, below) => {
       if (identities.length > 0) return undefined;
       identities.push(ctx.model.modelId);
       await ctx.call({ messages: ctx.history });
+      await ctx.call({ messages: ctx.history, model: "explicit-model" });
       return await below();
     };
 
@@ -2187,14 +2192,19 @@ describe("a compaction strategy and the built-in compaction below it", () => {
         compactOnly: true,
         handleEvent: foldingHandler(async () => {}),
         resolveModel: async (reference) =>
-          reference.id === "compaction-model" ? compactionModel : turnModel,
+          reference.id === "compaction-model"
+            ? compactionModel
+            : reference.id === "explicit-model"
+              ? explicitModel
+              : turnModel,
         tools: new Map(),
       })({ compaction: {}, continuationToken: "http:below", history, sessionId: "below" }, {}),
     );
 
-    expect(identities).toEqual(["turn-model"]);
-    expect(turnModel.doStreamCalls).toHaveLength(1);
-    expect(compactionModel.doStreamCalls).toHaveLength(1);
+    expect(identities).toEqual(["compaction-model"]);
+    expect(turnModel.doStreamCalls).toHaveLength(0);
+    expect(compactionModel.doStreamCalls).toHaveLength(2);
+    expect(explicitModel.doStreamCalls).toHaveLength(1);
   });
 
   it("runs the built-in summary once however many times the strategy calls below()", async () => {
