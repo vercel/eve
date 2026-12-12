@@ -1,7 +1,7 @@
 import type { LanguageModel, ModelMessage } from "ai";
 
 import { ContextContainer } from "#context/container.js";
-import { ContextKey, resolveKey, type ContextAccessor, type ContextReader } from "#context/key.js";
+import { ContextKey, type ContextAccessor, type ContextReader } from "#context/key.js";
 import { runInReadOnlyState } from "#context/read-only-state.js";
 import {
   AgentSessionRuntimeOverridesKey,
@@ -17,12 +17,7 @@ import type { CatalogSkill, Route, StepCatalog } from "#shared/step-catalog.js";
 import type { WrittenEvent } from "#execution/publish-session-events.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import {
-  createFrameworkUserMessage,
-  type HarnessModelMessage,
-  isUserModelMessage,
-  turnAnchorOf,
-} from "#harness/messages.js";
+import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
@@ -41,8 +36,7 @@ import type {
 } from "#shared/agent-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
-import { decodeStoredMessage, fromAiSdkMessage } from "#execution/model-port/message-codec.js";
-import { isEveMessage } from "#shared/eve-message.js";
+import { isEveMessage, type EveMessage } from "#shared/eve-message.js";
 import {
   HARNESS_STAGE,
   isBrandedTool,
@@ -64,7 +58,7 @@ import {
   type InstructionBlock,
   type InstructionsInput,
 } from "#shared/harness-definition.js";
-import { parseJsonValue, type JsonObject, type JsonValue } from "#shared/json.js";
+import type { JsonObject } from "#shared/json.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import {
   coreToolDefinition,
@@ -201,6 +195,7 @@ export type HarnessStepDraft = {
   readonly system: () => Promise<readonly Section[]>;
   readonly tools: () => Promise<ToolTable>;
   readonly context: () => Promise<readonly AnchoredEntry[]>;
+  readonly turnContext: () => Promise<readonly EveMessage[]>;
   readonly announcements: () => Promise<Readonly<Record<string, Announcement>>>;
 };
 
@@ -247,6 +242,7 @@ export type HarnessLayer = {
   readonly resolveTools?: Resolver<ToolTable>;
   readonly resolveSystem?: Resolver<readonly Section[]>;
   readonly resolveContext?: Resolver<readonly AnchoredEntry[]>;
+  readonly resolveTurnContext?: Resolver<readonly EveMessage[]>;
   readonly resolveAnnouncements?: Resolver<Readonly<Record<string, Announcement>>>;
   readonly resolveEffects?: (
     ctx: ContextContainer,
@@ -262,15 +258,8 @@ export type HarnessStack = {
 };
 export const EMPTY_STACK: HarnessStack = { activeStages: 0, layers: [], naked: false };
 
-type KeptContext = {
-  readonly cleared: number | null;
-  readonly turns: readonly { readonly turnId: string; readonly messages: readonly JsonValue[] }[];
-};
 type KeptModel = { readonly reference: RuntimeModelReference | null; readonly live?: true };
 
-const ContextCacheKey = new ContextKey<Readonly<Record<string, KeptContext>>>(
-  "eve.harness.context",
-);
 const ModelCacheKey = new ContextKey<Readonly<Record<string, KeptModel>>>("eve.harness.model");
 const StackShapeKey = new ContextKey<{ readonly shape: string; readonly revision?: string }>(
   "eve.harness.stackShape",
@@ -302,7 +291,6 @@ export function invalidateHarnessCaches(
   if (previous !== undefined && previous.shape === shape && previous.revision === nextRevision)
     return false;
   ctx.set(StackShapeKey, { shape, ...(nextRevision !== undefined && { revision: nextRevision }) });
-  ctx.delete(ContextCacheKey);
   ctx.delete(ModelCacheKey);
   ctx.delete(ChosenModelKey);
   const sessionId = ctx.get(SessionIdKey);
@@ -459,7 +447,7 @@ function publicLayer(
       },
     }),
     ...(typeof turnContext === "function" && {
-      resolveContext: (run, below) => layerContext(id, label, run, turnContext, below),
+      resolveTurnContext: (run, below) => layerTurnContext(label, run, turnContext, below),
     }),
     ...(typeof model === "function" && {
       resolveModel: (run, below) =>
@@ -898,6 +886,16 @@ export function mergeProviderOptionsShallow(
   return out;
 }
 
+const CALL_OVERRIDE_KEYS: readonly CallOverrideKey[] = [
+  "instructions",
+  "messages",
+  "tools",
+  "model",
+  "reasoning",
+  "maxOutputTokens",
+  "providerOptions",
+];
+
 function mergeCallOverride(
   base: CallAttemptRequest,
   override: HarnessCallOverrides | undefined,
@@ -916,59 +914,34 @@ function mergeCallOverride(
     };
   }
   const nextExplicit = new Set(explicit);
-  let nextExplicitProviderOptions = explicitProviderOptions;
-  let instructions = base.instructions;
-  let messages = base.messages;
-  let tools = base.tools;
-  let model = base.model;
-  let reasoning = base.reasoning;
-  let maxOutputTokens = base.maxOutputTokens;
-  let providerOptions = base.providerOptions;
-  if (override.instructions !== undefined) {
-    instructions = normalizeInstructionsInput(override.instructions, "call.instructions");
-    nextExplicit.add("instructions");
+  for (const key of CALL_OVERRIDE_KEYS) {
+    if (override[key] !== undefined) nextExplicit.add(key);
   }
-  if (override.messages !== undefined) {
-    messages = override.messages;
-    nextExplicit.add("messages");
-  }
-  if (override.tools !== undefined) {
-    tools = override.tools;
-    nextExplicit.add("tools");
-  }
-  if (override.model !== undefined) {
-    model = override.model;
-    nextExplicit.add("model");
-  }
-  if (override.reasoning !== undefined) {
-    reasoning = override.reasoning;
-    nextExplicit.add("reasoning");
-  }
-  if (override.maxOutputTokens !== undefined) {
-    maxOutputTokens = override.maxOutputTokens;
-    nextExplicit.add("maxOutputTokens");
-  }
-  if (override.providerOptions !== undefined) {
-    providerOptions = mergeProviderOptionsShallow(base.providerOptions, override.providerOptions);
-    nextExplicitProviderOptions = mergeProviderOptionsShallow(
-      explicitProviderOptions,
-      override.providerOptions,
-    );
-    nextExplicit.add("providerOptions");
-  }
+  const nextExplicitProviderOptions =
+    override.providerOptions !== undefined
+      ? mergeProviderOptionsShallow(explicitProviderOptions, override.providerOptions)
+      : explicitProviderOptions;
   return {
     explicit: nextExplicit,
     ...(nextExplicitProviderOptions !== undefined && {
       explicitProviderOptions: nextExplicitProviderOptions,
     }),
     request: {
-      instructions,
-      messages,
-      tools,
-      ...(model !== undefined && { model }),
-      ...(reasoning !== undefined && { reasoning }),
-      ...(maxOutputTokens !== undefined && { maxOutputTokens }),
-      ...(providerOptions !== undefined && { providerOptions }),
+      ...base,
+      ...(override.instructions !== undefined && {
+        instructions: normalizeInstructionsInput(override.instructions, "call.instructions"),
+      }),
+      ...(override.messages !== undefined && { messages: override.messages }),
+      ...(override.tools !== undefined && { tools: override.tools }),
+      ...(override.model !== undefined && { model: override.model }),
+      ...(override.reasoning !== undefined && { reasoning: override.reasoning }),
+      ...(override.maxOutputTokens !== undefined && { maxOutputTokens: override.maxOutputTokens }),
+      ...(override.providerOptions !== undefined && {
+        providerOptions: mergeProviderOptionsShallow(
+          base.providerOptions,
+          override.providerOptions,
+        ),
+      }),
     },
   };
 }
@@ -987,7 +960,6 @@ export const runCallStage = <TResult, TTarget = unknown>(
     readonly bindCompact?: (
       refresh: (transition: CallRequestTransition) => void,
     ) => Extract<HarnessCallContext, { readonly purpose: "turn" }>["compact"];
-    readonly onRefresh?: (refresh: (transition: CallRequestTransition) => void) => void;
     readonly resolveModelSwitch?: (input: {
       readonly current: CallAttemptRequest;
       readonly explicit: ReadonlySet<CallOverrideKey>;
@@ -1004,29 +976,12 @@ export const runCallStage = <TResult, TTarget = unknown>(
   if (callLayers.length === 0) return bottom(baseCtx.request, emptyMeta);
   let phase: "ready" | "running" | "succeeded" = "ready";
   const refreshes: CallRequestTransition[] = [];
-  const pushRefresh = (transition: CallRequestTransition) => {
-    refreshes.push(transition);
-  };
-  options?.onRefresh?.(pushRefresh);
   const compact =
     baseCtx.purpose === "turn"
-      ? (options?.bindCompact?.(pushRefresh) ?? baseCtx.compact)
+      ? (options?.bindCompact?.((transition) => {
+          refreshes.push(transition);
+        }) ?? baseCtx.compact)
       : undefined;
-  const overrideModel = (
-    override: PublicAgentStaticModelDefinition | undefined,
-    fallback: HarnessModelSnapshot,
-  ): HarnessModelSnapshot =>
-    override === undefined
-      ? fallback
-      : typeof override === "string"
-        ? override === fallback.id
-          ? fallback
-          : { id: override }
-        : {
-            id: "modelId" in override ? String(override.modelId) : fallback.id,
-            ...("provider" in override &&
-              typeof override.provider === "string" && { provider: override.provider }),
-          };
   const makeCtx = (
     request: CallAttemptRequest,
     modelSnapshot: HarnessModelSnapshot,
@@ -1065,31 +1020,13 @@ export const runCallStage = <TResult, TTarget = unknown>(
       const current = fresh(state.epoch, state.request);
       const entryEpoch = refreshes.length;
       return call(makeCtx(current, state.modelSnapshot, state.explicit), async (ov) => {
-        const base = fresh(entryEpoch, current);
-        const nextEpoch = refreshes.length;
         const {
           explicit,
           explicitProviderOptions,
           request: merged,
-        } = mergeCallOverride(base, ov, state.explicit, state.explicitProviderOptions);
-        const rebased =
-          ov !== undefined && nextEpoch > entryEpoch
-            ? {
-                ...merged,
-                ...(ov.instructions !== undefined && {
-                  instructions: fresh(entryEpoch, {
-                    ...base,
-                    instructions: merged.instructions,
-                  }).instructions,
-                }),
-                ...(ov.messages !== undefined && {
-                  messages: fresh(entryEpoch, {
-                    ...base,
-                    messages: merged.messages,
-                  }).messages,
-                }),
-              }
-            : merged;
+        } = mergeCallOverride(current, ov, state.explicit, state.explicitProviderOptions);
+        const nextEpoch = refreshes.length;
+        const rebased = fresh(entryEpoch, merged);
         if (ov?.model !== undefined && options?.resolveModelSwitch !== undefined) {
           const switched = await options.resolveModelSwitch({
             current: rebased,
@@ -1106,14 +1043,19 @@ export const runCallStage = <TResult, TTarget = unknown>(
             resolvedTarget: switched.target,
           });
         }
+        const modelSnapshot =
+          ov?.model === undefined
+            ? state.modelSnapshot
+            : typeof ov.model === "string"
+              ? ov.model === state.modelSnapshot.id
+                ? state.modelSnapshot
+                : { id: ov.model }
+              : { id: "modelId" in ov.model ? String(ov.model.modelId) : state.modelSnapshot.id };
         return below({
           epoch: nextEpoch,
           explicit,
           explicitProviderOptions,
-          modelSnapshot:
-            ov?.model !== undefined
-              ? overrideModel(ov.model, state.modelSnapshot)
-              : state.modelSnapshot,
+          modelSnapshot,
           request: rebased,
           resolvedTarget: state.resolvedTarget,
         });
@@ -1169,7 +1111,12 @@ export function harnessStepDraft(
   const resolvedModel = input.model ?? modelSnapshotOf(currentModel(input.container));
   const runStageLayers = <T>(
     empty: T,
-    key: "resolveTools" | "resolveSystem" | "resolveContext" | "resolveAnnouncements",
+    key:
+      | "resolveTools"
+      | "resolveSystem"
+      | "resolveContext"
+      | "resolveTurnContext"
+      | "resolveAnnouncements",
     makeRun: () => Promise<InternalLayerRun>,
   ): (() => Promise<T>) =>
     once(async () => {
@@ -1199,6 +1146,11 @@ export function harnessStepDraft(
   const loadContext = runStageLayers<readonly AnchoredEntry[]>([], "resolveContext", async () =>
     baseRun(await loadTools(), await loadSystem()),
   );
+  const loadTurnContext = runStageLayers<readonly EveMessage[]>(
+    [],
+    "resolveTurnContext",
+    async () => baseRun(await loadTools(), await loadSystem()),
+  );
   const loadAnnouncements = runStageLayers<Readonly<Record<string, Announcement>>>(
     {},
     "resolveAnnouncements",
@@ -1209,6 +1161,7 @@ export function harnessStepDraft(
     context: loadContext,
     system: loadSystem,
     tools: loadTools,
+    turnContext: loadTurnContext,
   };
 }
 
@@ -1244,18 +1197,23 @@ export const currentModel = (ctx: Pick<ContextReader, "get">): RuntimeModelRefer
 export const effectiveModelId = (ctx: Pick<ContextReader, "get">): string | undefined =>
   currentModel(ctx)?.id;
 
-export const stepDraft = async (step: StepSource, call?: CallInput): Promise<HarnessStepDraft> =>
+export const stepDraft = async (
+  step: StepSource,
+  call?: CallInput,
+  model?: HarnessModelSnapshot,
+): Promise<HarnessStepDraft> =>
   harnessStepDraft(await sessionHarness(step.ctx), {
     container: step.ctx,
     mode: "read",
+    ...(model !== undefined && { model }),
     where: makeWhere(step, { call }),
   });
 
 export async function evaluateStepValues(
   step: StepSource,
   run: ValueRun,
-  options?: { readonly keepModel?: boolean },
-): Promise<void> {
+  options?: { readonly keepModel?: boolean; readonly evaluateTurnContext?: boolean },
+): Promise<readonly EveMessage[]> {
   const container = step.ctx as ContextContainer;
   const stack = await sessionHarness(container);
   const input: RunInput = { container, mode: "evaluate", where: makeWhere(step, { run }) };
@@ -1263,8 +1221,13 @@ export async function evaluateStepValues(
   const draft = harnessStepDraft(stack, input);
   await draft.tools();
   await draft.system();
-  for (const r of await Promise.allSettled([draft.context(), draft.announcements()]))
+  const tasks: Promise<unknown>[] = [draft.context(), draft.announcements()];
+  const turnContextTask = options?.evaluateTurnContext !== false ? draft.turnContext() : undefined;
+  if (turnContextTask !== undefined) tasks.push(turnContextTask);
+  for (const r of await Promise.allSettled(tasks)) {
     if (r.status === "rejected") throw r.reason;
+  }
+  return turnContextTask !== undefined ? await turnContextTask : [];
 }
 
 const runStepModel = async (step: StepSource, mode: "evaluate" | "read", run?: ValueRun) =>
@@ -1314,8 +1277,7 @@ export async function stepCatalog(step: StepSource): Promise<StepCatalog> {
 
 function buildCoreStepCatalog(entries: ReadonlyMap<string, HarnessToolDefinition>): StepCatalog {
   const deferred = new Map<string, HarnessToolDefinition>();
-  const advertised = new Map<string, HarnessToolDefinition>();
-  for (const [name, def] of entries) (def.deferred === true ? deferred : advertised).set(name, def);
+  const advertised = new Map(entries);
   const base = {
     agentApproval: undefined,
     channels: [],
@@ -1363,91 +1325,21 @@ export async function stepMessages(
   return { ...record, view: placeAnchored(input.project(record.record), await draft.context()) };
 }
 
-async function layerContext(
-  id: string,
+async function layerTurnContext(
   label: string,
   run: InternalLayerRun,
   turnContext: NonNullable<HarnessDefinition["turnContext"]>,
-  below: () => Promise<readonly AnchoredEntry[]>,
-): Promise<readonly AnchoredEntry[]> {
+  below: () => Promise<readonly EveMessage[]>,
+): Promise<readonly EveMessage[]> {
   const ctx = ctxFor(run);
-  const loadBelow = once(below);
-  const msgs = run.where.call?.record ?? run.where.history;
-  const visible =
-    msgs === undefined
-      ? undefined
-      : new Set(
-          msgs
-            .map((m) => turnAnchorOf(m as HarnessModelMessage))
-            .filter((t): t is string => t !== undefined),
-        );
-  const turnId = ctx.turn?.status === "settled" ? undefined : ctx.turn?.id;
-  const reactionsKey = resolveKey("eve.reactions") as
-    | ContextKey<{ readonly latest?: Readonly<Record<string, number>> }>
-    | undefined;
-  const cleared =
-    (reactionsKey === undefined ? undefined : run.container.get(reactionsKey))?.latest?.[
-      "context.settled:clear"
-    ] ?? null;
-  const cache = run.container.get(ContextCacheKey) ?? {};
-  const earlier = cache[id];
-  let retained = (earlier?.cleared === cleared ? earlier.turns : []).filter(
-    (t) => t.turnId === turnId || visible === undefined || visible.has(t.turnId),
-  );
-  if (run.mode === "evaluate") {
-    let dirty =
-      earlier !== undefined &&
-      (earlier.cleared !== cleared || retained.length !== earlier.turns.length);
-    if (turnId !== undefined && !retained.some((t) => t.turnId === turnId)) {
-      try {
-        const produced = await turnContext(
-          ctx,
-          once(async () =>
-            (await loadBelow())
-              .filter((e) => e.turnId === turnId)
-              .map((e) => fromAiSdkMessage(e.message)),
-          ),
-        );
-        const json = parseJsonValue(JSON.parse(JSON.stringify(produced))) as readonly JsonValue[];
-        retained = [...retained, { messages: json, turnId }];
-        dirty = true;
-      } catch (error) {
-        log.error(`Harness turnContext "${label}" failed; the turn fails.`, {
-          error: toErrorMessage(error),
-        });
-        throw new DefinitionFailedError(label, error);
-      }
-    }
-    if (dirty && run.container.get(SessionIdKey) !== undefined) {
-      (run.container as ContextContainer).set(ContextCacheKey, {
-        ...run.container.get(ContextCacheKey),
-        [id]: { cleared, turns: retained },
-      });
-    }
+  try {
+    return await turnContext(ctx, once(below));
+  } catch (error) {
+    log.error(`Harness turnContext "${label}" failed; the turn fails.`, {
+      error: toErrorMessage(error),
+    });
+    throw new DefinitionFailedError(label, error);
   }
-  const answered = new Set(retained.map((t) => t.turnId));
-  const lower =
-    visible !== undefined && [...visible].every((t) => answered.has(t))
-      ? []
-      : (await loadBelow()).filter((e) => !answered.has(e.turnId));
-  return [
-    ...lower,
-    ...retained.flatMap(({ messages: list, turnId: t }) =>
-      list.flatMap((value) => {
-        if (!isEveMessage(value)) return [];
-        const m = decodeStoredMessage(value);
-        return [
-          {
-            message:
-              m.role !== "user" || isUserModelMessage(m)
-                ? (m as HarnessModelMessage)
-                : createFrameworkUserMessage("context.instruction", m.content),
-            turnId: t,
-          },
-        ];
-      }),
-    ),
-  ];
 }
 
 const isSelection = (

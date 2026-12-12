@@ -10,12 +10,10 @@ import {
   createFrameworkUserMessage,
   createImportedHistoryMessages,
   createUserMessage,
-  followsToolResults,
   frameworkMessageKindForStepInput,
   type HarnessModelMessage,
   normalizeMessage,
   userContentOf,
-  TOOL_RESULT_BOUNDARY,
   type UserModelMessage,
 } from "#harness/messages.js";
 import { finishRun, settle } from "#harness/session-machine/transitions.js";
@@ -175,9 +173,6 @@ export async function prepareTurnInput(
       ? await coreAttachments().stageAttachmentsToSandbox(userContentOf(content), options.ctx)
       : undefined;
   const hasUserMessage = staged !== undefined && kind === undefined;
-  if (hasUserMessage && followsToolResults(imported)) {
-    messages.splice(imported.length, 0, { content: TOOL_RESULT_BOUNDARY, role: "assistant" });
-  }
   if (staged !== undefined) {
     if (isContinuation(store, input)) {
       messages.push(
@@ -220,11 +215,4 @@ function isContinuation(
       return source !== undefined && "hook" in source && source.hook !== undefined;
     })
   );
-}
-
-export function followingToolResults(turn: TurnInput): HarnessModelMessage[] {
-  return [
-    ...(turn.hasUserMessage ? [{ content: TOOL_RESULT_BOUNDARY, role: "assistant" } as const] : []),
-    ...turn.messages,
-  ];
 }

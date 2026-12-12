@@ -77,6 +77,7 @@ export interface CoreAgentInput {
   readonly tools?: Readonly<Record<string, ToolDefinition<any, any>>>;
   readonly subagents?: Readonly<Record<string, CoreSubagentDefinition>>;
   readonly harness?: Harness;
+  readonly catalogLayer?: HarnessLayer;
   readonly preLayers?: readonly HarnessLayer[];
   readonly postLayers?: readonly HarnessLayer[];
   readonly sandbox?: SessionAgent["sandbox"];
@@ -312,6 +313,7 @@ export function createCoreAgent(input: CoreAgentInput): {
   const stack: HarnessStack = {
     activeStages: userHarness.activeStages,
     layers: [
+      ...(!userHarness.naked && input.catalogLayer !== undefined ? [input.catalogLayer] : []),
       ...(input.preLayers ?? []),
       ...userHarness.layers,
       ...baseLayers,

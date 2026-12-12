@@ -62,9 +62,6 @@ export function createImportedHistoryMessages(
   const lowered: HarnessModelMessage[] = [];
   for (const message of history) {
     if (message.role === "user") {
-      if (lowered.at(-1)?.role === "tool") {
-        lowered.push({ content: TOOL_RESULT_BOUNDARY, role: "assistant" });
-      }
       const content =
         message.text !== undefined
           ? message.text
@@ -176,15 +173,26 @@ export function createFrameworkUserMessage(
 }
 
 const TURN_ANCHOR_KEY = "eve.turn";
+export const MESSAGE_ORIGIN_KEY = "eve.origin";
+export const AUTHOR_KIND_KEY = "eve.kind";
 
-export function anchorToTurn<T extends UserModelMessage>(message: T, turnId: string): T {
-  return { ...message, metadata: { ...message.metadata, [TURN_ANCHOR_KEY]: turnId } };
+export function anchorToTurn<T extends HarnessModelMessage>(message: T, turnId: string): T {
+  const metadata = (message as { readonly metadata?: Record<string, unknown> }).metadata;
+  return { ...message, metadata: { ...metadata, [TURN_ANCHOR_KEY]: turnId } };
 }
 
 export function turnAnchorOf(message: HarnessModelMessage): string | undefined {
-  if (message.role !== "user") return undefined;
-  const turnId = message.metadata?.[TURN_ANCHOR_KEY];
+  const turnId = (message as { readonly metadata?: Record<string, unknown> }).metadata?.[
+    TURN_ANCHOR_KEY
+  ];
   return typeof turnId === "string" ? turnId : undefined;
+}
+
+export function messageOriginOf(message: HarnessModelMessage): "injected" | undefined {
+  const origin = (message as { readonly metadata?: Record<string, unknown> }).metadata?.[
+    MESSAGE_ORIGIN_KEY
+  ];
+  return origin === "injected" ? "injected" : undefined;
 }
 
 export function isUserMessageKind(value: unknown): value is UserMessageKind {
@@ -374,10 +382,6 @@ export function normalizeMessage(content: MessageContent | undefined): MessageCo
 }
 
 export const TOOL_RESULT_BOUNDARY = "…";
-
-export function followsToolResults(messages: readonly ModelMessage[]): boolean {
-  return messages.findLast((message) => message.role !== "user")?.role === "tool";
-}
 
 export function normalizeModelMessages(messages: readonly ModelMessage[]): ModelMessage[] {
   return messages.flatMap((message) => {

@@ -134,7 +134,6 @@ describe("scoped HostPorts isolation", () => {
               observedAgents[id] = resolvedCoreHost().telemetry.packageUserAgent();
               return [...messages];
             },
-            moveToolResultFilesToUserMessages: (messages) => [...messages],
             stageAttachmentsToSandbox: async (message) => message,
             stageHistoryAttachments: async (messages) => [...messages],
             stageToolResultMedia: async (messages) => [...messages],

@@ -58,34 +58,69 @@ export type EvePart =
 
 export type EveMessageContent = string | readonly EvePart[];
 
-export interface EveSystemMessage {
+export type EveMessageOrigin = "injected";
+
+export type EveMessageKind = HistoryMessageKind | (string & {});
+
+interface EveMessageEnvelope {
+  readonly kind?: EveMessageKind;
+  readonly origin?: EveMessageOrigin;
+  readonly summary?: true;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+export interface EveSystemMessage extends EveMessageEnvelope {
   readonly role: "system";
   readonly content: EveMessageContent;
 }
 
-export interface EveUserMessage {
+export interface EveUserMessage extends EveMessageEnvelope {
   readonly role: "user";
   readonly content: EveMessageContent;
-  readonly kind?: HistoryMessageKind;
-  readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
-export interface EveAssistantMessage {
+export interface EveAssistantMessage extends EveMessageEnvelope {
   readonly role: "assistant";
   readonly content: EveMessageContent;
 }
 
-export interface EveToolMessage {
+export interface EveToolMessage extends EveMessageEnvelope {
   readonly role: "tool";
   readonly content: readonly (EveToolResultPart | EveProviderOpaquePart)[];
 }
 
 export type EveMessage = EveSystemMessage | EveUserMessage | EveAssistantMessage | EveToolMessage;
 
+const FRAMEWORK_MESSAGE_KINDS: ReadonlySet<string> = new Set([
+  "context.instruction",
+  "context.state",
+  "context.compaction",
+  "memory.load",
+  "execution.continuation",
+  "execution.retry",
+  "task.result",
+]);
+
 export function isEveMessage(value: unknown): value is EveMessage {
   if (typeof value !== "object" || value === null || !("role" in value)) return false;
   const role = (value as { readonly role?: unknown }).role;
   return role === "system" || role === "user" || role === "assistant" || role === "tool";
+}
+
+export function isInjectedMessage(message: EveMessage): boolean {
+  return message.origin === "injected";
+}
+
+export function filterConversationHistory(messages: readonly EveMessage[]): EveMessage[] {
+  return messages.filter(
+    (message) =>
+      message.origin !== "injected" &&
+      !(
+        message.role === "user" &&
+        message.kind !== undefined &&
+        FRAMEWORK_MESSAGE_KINDS.has(message.kind)
+      ),
+  );
 }
 
 export function eveMessageText(message: EveMessage): string {

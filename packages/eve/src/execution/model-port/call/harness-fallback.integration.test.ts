@@ -334,83 +334,154 @@ describe("harness fallback, request redaction, and output sizing regressions", (
     expect(explicitModel.calls[0]!.maxOutputTokens).toBe(64_000);
   });
 
-  it("restores the base model's instructions and tools after a nested switch returns to the base", async () => {
-    const primary = createScriptedModel([{ text: "recovered on primary" }], {
-      modelId: "primary-model",
-      provider: "test-primary",
-    });
-    const backup = createScriptedModel([], {
-      modelId: "backup-model",
-      provider: "test-backup",
-    });
+  it("compacts and retries when a single first user message overflows the context window", async () => {
+    const scripted = createScriptedModel(
+      [
+        { error: apiError(400, "This model's maximum context length is 8192 tokens") },
+        { text: "compacted first input ok" },
+      ],
+      { modelId: "overflow-first-model", provider: "test" },
+    );
 
-    const seenOnBackup: { instructions?: readonly string[]; modelId?: string } = {};
-    const inner = defineHarness({
-      async call(ctx, below) {
-        if (ctx.model?.id === "backup-model") {
-          seenOnBackup.modelId = ctx.model.id;
-          seenOnBackup.instructions = ctx.request.instructions.map((block) => block.text);
-          return await below({ model: primary.model });
-        }
-        return await below();
-      },
-    });
-    let switched = false;
-    const outer = defineHarness({
-      use: [inner],
-      provideTools: {
-        backup_only: defineTool({
-          description: "Tool available only on the backup model.",
-          execute: async () => "ok",
-          inputSchema: z.object({}),
-        }),
-        primary_only: defineTool({
-          description: "Tool available only on the primary model.",
-          execute: async () => "ok",
-          inputSchema: z.object({}),
-        }),
-      },
-      async tools(ctx, below) {
-        const all = await below();
-        const allowed = ctx.model?.id === "backup-model" ? "backup_only" : "primary_only";
-        return all[allowed] !== undefined ? { [allowed]: all[allowed] } : {};
-      },
-      instructions(ctx) {
-        return [`mode:${ctx.model?.id ?? "none"}`];
-      },
-      async call(_ctx, below) {
-        if (switched) return await below();
-        switched = true;
-        return await below({ model: backup.model });
+    const seenLengths: number[] = [];
+    const harness = defineHarness({
+      async compact(ctx) {
+        if (!ctx.overflow) return undefined;
+        seenLengths.push(ctx.history.length);
+        return [{ content: "shortened first input", kind: "user", role: "user" }];
       },
     });
 
     const session = createCoreSession({
       agent: {
         defaultTools: false,
-        harness: outer,
-        model: primary.model,
+        harness,
+        model: scripted.model,
+        modelContextWindowTokens: 200_000,
+      },
+      storage: memory(),
+    });
+
+    const oversized = "x".repeat(4_000);
+    try {
+      const result = await session.send(oversized);
+      expect(result.status).toBe("idle");
+
+      const persisted = JSON.stringify(await session.history());
+      expect(persisted).toContain("shortened first input");
+      expect(persisted).not.toContain("x".repeat(100));
+    } finally {
+      session.close();
+    }
+
+    expect(seenLengths).toEqual([1]);
+    expect(scripted.calls).toHaveLength(2);
+    const retryWire = JSON.stringify(scripted.calls[1]!.prompt);
+    expect(retryWire).toContain("shortened first input");
+    expect(retryWire).not.toContain("x".repeat(100));
+  });
+
+  it("does not loop when compact returns undefined on first-message overflow", async () => {
+    const scripted = createScriptedModel(
+      [
+        { error: apiError(400, "This model's maximum context length is 8192 tokens") },
+        { text: "should never retry" },
+      ],
+      { modelId: "overflow-noop-model", provider: "test" },
+    );
+
+    let compactCalls = 0;
+    const harness = defineHarness({
+      async compact(ctx) {
+        if (!ctx.overflow) return undefined;
+        compactCalls += 1;
+        return undefined;
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness,
+        model: scripted.model,
         modelContextWindowTokens: 200_000,
       },
       storage: memory(),
     });
 
     try {
-      const result = await session.send("run with nested fallback");
+      const result = await session.send("first message overflow");
       expect(result.status).toBe("idle");
     } finally {
       session.close();
     }
 
-    expect(seenOnBackup.modelId).toBe("backup-model");
-    expect(seenOnBackup.instructions).toEqual(["mode:backup-model"]);
-    expect(primary.calls).toHaveLength(1);
-    expect(backup.calls).toHaveLength(0);
+    expect(compactCalls).toBe(1);
+    expect(scripted.calls).toHaveLength(1);
+  });
 
-    const wire = primary.calls[0]!;
-    expect((wire.tools ?? []).map((tool) => tool.name)).toEqual(["primary_only"]);
-    const prompt = JSON.stringify(wire.prompt);
-    expect(prompt).toContain("mode:primary-model");
-    expect(prompt).not.toContain("mode:backup-model");
+  it("refreshes instructions and tools when nested call layers switch A -> B -> A", async () => {
+    const modelA = createScriptedModel([{ text: "answered by A" }], {
+      modelId: "model-a",
+      provider: "test",
+    });
+    const modelB = createScriptedModel([{ text: "answered by B" }], {
+      modelId: "model-b",
+      provider: "test",
+    });
+
+    const outer = defineHarness([
+      {
+        call: (_ctx, below) => below({ model: modelB.model }),
+      },
+      {
+        call: (_ctx, below) => below({ model: modelA.model }),
+        instructions: async (ctx, below) => [
+          ...(await below()),
+          `INSTRUCTION_FOR_${ctx.model?.id ?? "none"}`,
+        ],
+        provideTools: {
+          tool_a: defineTool({
+            description: "Tool for A.",
+            execute: async () => "a",
+            inputSchema: {},
+          }),
+          tool_b: defineTool({
+            description: "Tool for B.",
+            execute: async () => "b",
+            inputSchema: {},
+          }),
+        },
+        tools: async (ctx, below) => {
+          const all = await below();
+          const wanted = ctx.model?.id === "model-b" ? "tool_b" : "tool_a";
+          return all[wanted] !== undefined ? { [wanted]: all[wanted] } : {};
+        },
+      },
+    ]);
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: outer,
+        model: modelA.model,
+      },
+      storage: memory(),
+    });
+
+    try {
+      const result = await session.send("ping");
+      expect(result.status).toBe("idle");
+    } finally {
+      session.close();
+    }
+
+    expect(modelB.calls).toHaveLength(0);
+    expect(modelA.calls).toHaveLength(1);
+    const systemText = JSON.stringify(modelA.calls[0]!.prompt);
+    expect(systemText).toContain("INSTRUCTION_FOR_model-a");
+    expect(systemText).not.toContain("INSTRUCTION_FOR_model-b");
+    const toolNames = (modelA.calls[0]!.tools ?? []).map((tool) => tool.name);
+    expect(toolNames).toEqual(["tool_a"]);
   });
 });

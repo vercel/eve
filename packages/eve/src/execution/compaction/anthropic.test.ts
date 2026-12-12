@@ -1,0 +1,172 @@
+import type { ModelMessage } from "ai";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  anthropicNativeCompaction,
+  anthropicUnreadableWarning,
+  holdsAnthropicCompaction,
+  supportsAnthropicCompaction,
+  withoutAnthropicCompaction,
+} from "#execution/compaction/anthropic.js";
+import { type CompactionContext, withCompactionInternals } from "#shared/compaction-strategy.js";
+import type { StoredHistoryMessage } from "#shared/history-message.js";
+
+function signedBlock(text = "Compacted summary."): ModelMessage {
+  return {
+    content: [
+      {
+        providerOptions: { anthropic: { signature: "sig_123", type: "compaction" } },
+        text,
+        type: "text",
+      },
+    ],
+    role: "assistant",
+  };
+}
+
+function unsignedBlock(): ModelMessage {
+  return {
+    content: [
+      {
+        providerOptions: { anthropic: { type: "compaction" } },
+        text: "Unsigned summary.",
+        type: "text",
+      },
+    ],
+    role: "assistant",
+  };
+}
+
+function makeCtx(overrides: Partial<CompactionContext> = {}): CompactionContext {
+  return withCompactionInternals<CompactionContext>(
+    {
+      abortSignal: new AbortController().signal,
+      call: vi.fn(async () => ({
+        finishReason: "stop",
+        messages: [signedBlock() as StoredHistoryMessage],
+        text: "Compacted summary.",
+      })),
+      estimate: (messages) => messages.length * 100,
+      fixedTokens: 0,
+      history: [
+        { content: "Earlier request.", kind: "user", role: "user" },
+        { content: "Earlier answer.", role: "assistant" },
+        { content: "Current request.", kind: "user", role: "user" },
+      ] as StoredHistoryMessage[],
+      model: {
+        contextWindowTokens: 1_000,
+        modelId: "anthropic/claude-sonnet-4-6",
+        provider: "gateway",
+      },
+      overflow: false,
+      requested: true,
+      session: { id: "s1" },
+      tokens: 950,
+      ...overrides,
+    },
+    { estimateRatio: 1, recompacting: false },
+  );
+}
+
+describe("anthropic native compaction", () => {
+  it("recognizes Anthropic models that support on-demand compaction and rejects older ones", () => {
+    expect(
+      supportsAnthropicCompaction({ modelId: "anthropic/claude-sonnet-4-6", provider: "gateway" }),
+    ).toBe(true);
+    expect(
+      supportsAnthropicCompaction({ modelId: "claude-opus-4-6-20260501", provider: "anthropic" }),
+    ).toBe(true);
+    expect(
+      supportsAnthropicCompaction({ modelId: "anthropic/claude-sonnet-4-5", provider: "gateway" }),
+    ).toBe(false);
+    expect(supportsAnthropicCompaction({ modelId: "openai/gpt-5", provider: "gateway" })).toBe(
+      false,
+    );
+  });
+
+  it("requests compaction with turn prefix and preserves trailing user messages", async () => {
+    const ctx = makeCtx();
+    const kept = await anthropicNativeCompaction.compact(ctx, 0.9);
+
+    expect(ctx.call).toHaveBeenCalledWith({
+      messages: ctx.history.slice(0, 2),
+      promptCache: "turn",
+      providerOptions: { anthropic: { compaction: { type: "summarize" } } },
+      tools: "turn",
+    });
+    expect(kept).toHaveLength(2);
+    expect(holdsAnthropicCompaction(kept![0])).toBe(true);
+    expect(kept![1]).toEqual(ctx.history[2]);
+  });
+
+  it("rejects compaction replies without a compaction block or with an unsigned block", async () => {
+    const noBlock = makeCtx({
+      call: async () => ({
+        finishReason: "stop",
+        messages: [{ content: "Plain text.", role: "assistant" } as StoredHistoryMessage],
+        text: "Plain text.",
+      }),
+    });
+    await expect(anthropicNativeCompaction.compact(noBlock, 0.9)).rejects.toThrow(
+      "without a compaction block (finish reason: stop)",
+    );
+
+    const unsigned = makeCtx({
+      call: async () => ({
+        finishReason: "stop",
+        messages: [unsignedBlock() as StoredHistoryMessage],
+        text: "Unsigned summary.",
+      }),
+    });
+    await expect(anthropicNativeCompaction.compact(unsigned, 0.9)).rejects.toThrow(
+      "unsigned compaction block",
+    );
+  });
+
+  it("strips Anthropic compaction blocks and warns on unreadable models", () => {
+    const history: ModelMessage[] = [signedBlock(), { content: "Next.", role: "user" }];
+    expect(withoutAnthropicCompaction(history)).toEqual([{ content: "Next.", role: "user" }]);
+    expect(
+      anthropicUnreadableWarning(history, { modelId: "gpt-5", provider: "openai.responses" }),
+    ).toContain("Anthropic compaction block");
+  });
+
+  it("pins gateway.only to anthropic, rejects conflicting gateway.only, and inserts continuation when needed", () => {
+    const block = signedBlock();
+    const prepared = anthropicNativeCompaction.prepare({
+      gateway: true,
+      messages: [block, { content: "Follow-up assistant.", role: "assistant" }],
+      providerOptions: undefined,
+    });
+    expect(prepared.providerOptions).toEqual({ gateway: { only: ["anthropic"] } });
+    expect(prepared.messages[1]).toEqual({ content: "Continue.", role: "user" });
+
+    expect(() =>
+      anthropicNativeCompaction.prepare({
+        gateway: true,
+        messages: [block],
+        providerOptions: { gateway: { only: ["bedrock"] } },
+      }),
+    ).toThrow("excludes anthropic");
+  });
+
+  it("keeps an existing compaction block ahead of a fallback text summary", async () => {
+    const block = signedBlock() as StoredHistoryMessage;
+    const ctx = makeCtx({
+      history: [block, { content: "After.", kind: "user", role: "user" } as StoredHistoryMessage],
+    });
+    const fallback = vi.fn(async (inner: CompactionContext) => {
+      expect(inner.history).toEqual([{ content: "After.", kind: "user", role: "user" }]);
+      expect(inner.fixedTokens).toBe(100);
+      return [
+        { content: "Text summary.", kind: "context.compaction", role: "user" },
+      ] as StoredHistoryMessage[];
+    });
+
+    const result = await anthropicNativeCompaction.keepRecord(fallback)(ctx);
+    expect(result).toEqual([
+      block,
+      { content: "Text summary.", kind: "context.compaction", role: "user" },
+    ]);
+  });
+});

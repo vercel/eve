@@ -1,4 +1,4 @@
-import type { ModelMessage } from "ai";
+import { isSummaryMessage, type ModelMessage } from "ai";
 
 import { createLogger } from "#context/logging.js";
 import { type CompactionContext, deriveCompactionContext } from "#shared/compaction-strategy.js";
@@ -15,7 +15,7 @@ import {
   serializeToolResultOutput,
   stubContentOutputFileParts,
 } from "./checkpoint-prompt.js";
-import { extractPreviousCheckpoint, findCheckpoint } from "./default-engine.js";
+import { checkpointHead, extractPreviousCheckpoint, findCheckpoint } from "./default-engine.js";
 import { withoutInjected } from "./injected.js";
 import { textCompaction, type TextCompactionOptions } from "./text.js";
 
@@ -98,7 +98,7 @@ export function referenceCompaction(
     const compacted = withoutInjected(
       history.filter(
         (message, index) =>
-          !keptSet.has(message) && index !== earlier.at && index !== earlier.at + 1,
+          !keptSet.has(message) && (index < earlier.at || index >= earlier.at + earlier.span),
       ),
     );
     const sandbox = await openSandbox(ctx, ensureSandbox && compacted.length > 0);
@@ -128,9 +128,12 @@ export function referenceCompaction(
       summary,
       ...(references.length === 0 ? [] : [referencesBlock(references)]),
     ].join("\n\n");
-    return kept.map((message, index) =>
-      index === at + 1 ? ({ content, role: "assistant" } as StoredHistoryMessage) : message,
-    );
+    const single = isSummaryMessage(kept[at] as ModelMessage);
+    const target = single ? at : at + 1;
+    const replacement = single
+      ? (checkpointHead(content)[0] as StoredHistoryMessage)
+      : ({ content, role: "assistant" } as StoredHistoryMessage);
+    return kept.map((message, index) => (index === target ? replacement : message));
   };
 }
 
@@ -214,27 +217,32 @@ function earlierReferences(
   prefix: string,
 ): {
   readonly at: number;
+  readonly span: number;
   readonly history: StoredHistoryMessage[];
   readonly lines: string[];
 } {
-  const none = { at: -2, history, lines: [] };
+  const none = { at: -2, history, lines: [], span: 0 };
   const at = findCheckpoint(history as ModelMessage[]);
   const previous = extractPreviousCheckpoint(history as ModelMessage[]).previousCheckpoint;
   if (at === undefined || previous === undefined) return none;
+  const single = isSummaryMessage(history[at] as ModelMessage);
+  const span = single ? 1 : 2;
   const heading = previous.indexOf(REFERENCES_HEADING);
-  if (heading === -1) return { at, history, lines: [] };
+  if (heading === -1) return { at, history, lines: [], span };
   const lines = previous
     .slice(heading)
     .split("\n")
     .filter((line) => SAVED_PATH_LINE.exec(line)?.[1]?.startsWith(prefix) === true);
+  const clean = previous.slice(0, heading).trimEnd();
+  const target = single ? at : at + 1;
+  const replacement = single
+    ? (checkpointHead(clean)[0] as StoredHistoryMessage)
+    : ({ content: clean, role: "assistant" } as const);
   return {
     at,
-    history: history.map((message, index) =>
-      index === at + 1
-        ? ({ content: previous.slice(0, heading).trimEnd(), role: "assistant" } as const)
-        : message,
-    ),
+    history: history.map((message, index) => (index === target ? replacement : message)),
     lines,
+    span,
   };
 }
 

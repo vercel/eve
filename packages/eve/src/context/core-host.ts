@@ -62,7 +62,6 @@ export interface AttachmentStager {
     messages: readonly ModelMessage[],
     ctx: ContextAccessor,
   ): Promise<ModelMessage[]>;
-  moveToolResultFilesToUserMessages(messages: readonly ModelMessage[]): ModelMessage[];
   stageAttachmentsToSandbox(
     message: string | UserContent,
     ctx: ContextAccessor,
@@ -227,7 +226,6 @@ const ATTACHMENTS_UNREGISTERED =
 
 const UNREGISTERED_ATTACHMENTS: AttachmentStager = {
   hydrateSandboxAttachments: () => failClosed("attachments", ATTACHMENTS_UNREGISTERED),
-  moveToolResultFilesToUserMessages: () => failClosed("attachments", ATTACHMENTS_UNREGISTERED),
   stageAttachmentsToSandbox: () => failClosed("attachments", ATTACHMENTS_UNREGISTERED),
   stageHistoryAttachments: () => failClosed("attachments", ATTACHMENTS_UNREGISTERED),
   stageToolResultMedia: () => failClosed("attachments", ATTACHMENTS_UNREGISTERED),
@@ -235,7 +233,6 @@ const UNREGISTERED_ATTACHMENTS: AttachmentStager = {
 
 export const NOOP_ATTACHMENTS: AttachmentStager = {
   hydrateSandboxAttachments: async (messages) => [...messages],
-  moveToolResultFilesToUserMessages: (messages) => [...messages],
   stageAttachmentsToSandbox: async (message) => message,
   stageHistoryAttachments: async (messages) => [...messages],
   stageToolResultMedia: async (messages) => [...messages],

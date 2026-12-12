@@ -70,7 +70,6 @@ describe("HostPorts concurrent isolation and fault-injection DST", () => {
                   if (failHydrate) throw new Error(`hydrate-fault:${tenant}`);
                   return [...messages];
                 },
-                moveToolResultFilesToUserMessages: (messages) => [...messages],
                 stageAttachmentsToSandbox: async (message) => {
                   agents.push(resolvedCoreHost().telemetry.packageUserAgent());
                   if (failStage) throw new Error(`stage-fault:${tenant}`);
