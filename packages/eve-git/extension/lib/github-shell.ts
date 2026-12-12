@@ -361,19 +361,24 @@ export async function executeGitHubShell(
     owner !== null &&
     result.exitCode !== 0 &&
     namesOtherRepository(result.stderr, owner, name);
-  if (
+  let diagnostic = "";
+  if (outsideLease) {
+    diagnostic = `This git command's GitHub credential covers only https://github.com/${repository ?? `${owner}/`}. Set repository to the repository it fetches from or pushes to.`;
+  } else if (
     userAuth &&
-    !outsideLease &&
     result.exitCode !== 0 &&
     (GITHUB_UNAUTHORIZED.test(result.stderr) || GITHUB_USERNAME_UNAVAILABLE.test(result.stderr))
   ) {
-    dependencies.requireAuth!(userAuth);
+    const status = await checkGitHubUser(token, dependencies.abortSignal);
+    if (status === 401) dependencies.requireAuth!(userAuth);
+    diagnostic =
+      status === 200
+        ? "GitHub accepted the caller's credential outside the sandbox. Check the sandbox credential policy and repository access before retrying."
+        : "eve could not verify the caller's GitHub credential. Check the command's effects before retrying.";
   }
   const stdout = sanitizeOutput(result.stdout, token, authorization);
   const stderr = sanitizeOutput(
-    outsideLease
-      ? `${result.stderr}\nThis git command's GitHub credential covers only https://github.com/${repository ?? `${owner}/`}. Set repository to the repository it fetches from or pushes to.\n`
-      : result.stderr,
+    diagnostic ? `${result.stderr}\n${diagnostic}\n` : result.stderr,
     token,
     authorization,
   );
@@ -383,6 +388,25 @@ export async function executeGitHubShell(
     stderr: stderr.value,
     truncated: stdout.truncated || stderr.truncated,
   };
+}
+
+async function checkGitHubUser(token: string, signal?: AbortSignal): Promise<number | undefined> {
+  signal?.throwIfAborted();
+  const deadline = AbortSignal.timeout(5000);
+  try {
+    const response = await fetch("https://api.github.com/user", {
+      headers: { authorization: `Bearer ${token}` },
+      cache: "no-store",
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    });
+    void response.body?.cancel().catch(() => {});
+    signal?.throwIfAborted();
+    return response.status;
+  } catch {
+    signal?.throwIfAborted();
+    return undefined;
+  }
 }
 
 function resolveAppTokenSingleflight(
