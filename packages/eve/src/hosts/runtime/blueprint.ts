@@ -56,6 +56,7 @@ function agentApprovalLayer(approval: ApprovalPolicy): HarnessLayer {
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
+/** Inline sandbox configuration accepted by `defineAgent()` from `eve/experimental/runtime`. */
 export type InlineSandboxDefinition =
   | SandboxEnvironment<any, any>
   | {
@@ -64,59 +65,92 @@ export type InlineSandboxDefinition =
     }
   | SandboxSelector;
 
+/** Inline memory configuration accepted by `defineAgent()` from `eve/experimental/runtime`. */
 export type InlineMemoryDefinition =
   | MemoryDefinition
   | readonly MemoryDefinition[]
   | Readonly<Record<string, MemoryDefinition>>;
 
+/** Single inline skill entry accepted by `defineAgent()` from `eve/experimental/runtime`. */
 export type InlineSkillEntry =
   | NamedSkillDefinition
   | SkillDefinition
   | DynamicSentinel<DynamicSkillResult>;
 
+/** Inline skills configuration accepted by `defineAgent()` from `eve/experimental/runtime`. */
 export type InlineSkillsDefinition =
   | readonly InlineSkillEntry[]
   | Readonly<Record<string, SkillDefinition | DynamicSentinel<DynamicSkillResult>>>;
 
+/** Single inline instructions entry accepted by `defineAgent()` from `eve/experimental/runtime`. */
 export type InlineInstructionsEntry =
   | string
   | InstructionsDefinition
   | DynamicSentinel<DynamicInstructionsResult | string | null>;
 
+/** Inline instructions configuration accepted by `defineAgent()` from `eve/experimental/runtime`. */
 export type InlineInstructionsDefinition =
   | InlineInstructionsEntry
   | readonly InlineInstructionsEntry[];
 
+/** Single inline connection entry accepted by `defineAgent()` from `eve/experimental/runtime`. */
 export type InlineConnectionEntry =
   | McpClientConnectionDefinition
   | OpenAPIConnectionDefinition
   | DynamicSentinel<DynamicConnectionResult>;
 
+/** Inline connections map accepted by `defineAgent()` from `eve/experimental/runtime`. */
 export type InlineConnectionsDefinition = Readonly<Record<string, InlineConnectionEntry>>;
 
-export type InlineSubagentDefinition = InternalAgentDefinition & {
+/** Inline subagent definition accepted inside `subagents` on `defineAgent()` from `eve/experimental/runtime`. */
+export type InlineSubagentDefinition = RuntimeAgentDefinition & {
+  /** Short description shown to the parent model when delegating to this subagent. */
   readonly description?: string;
 };
 
+/** Inline programmatic fields accepted by `defineAgent()` from `eve/experimental/runtime`. */
 export type InlineAgentFields = {
+  /** Optional short description of the agent. */
   readonly description?: string;
+  /** Inline static or dynamic instructions for programmatic runtimes. */
   readonly instructions?: InlineInstructionsDefinition;
+  /** Inline tool map keyed by tool name. */
   readonly tools?: Readonly<Record<string, ToolDefinition<any, any>>>;
+  /** Inline sandbox environment or selector. */
   readonly sandbox?: InlineSandboxDefinition;
+  /** Inline memory definition(s). */
   readonly memory?: InlineMemoryDefinition;
+  /** Inline static or dynamic skills. */
   readonly skills?: InlineSkillsDefinition;
+  /** Inline lifecycle hook definitions. */
   readonly hooks?: readonly HookDefinition<any>[];
+  /** Inline MCP or OpenAPI connection definitions keyed by connection name. */
   readonly connections?: InlineConnectionsDefinition;
+  /** Inline subagent definitions keyed by subagent name. */
   readonly subagents?: Readonly<Record<string, InlineSubagentDefinition>>;
 };
 
-export type InternalAgentDefinition = DistributiveOmit<
+/**
+ * Agent definition accepted by {@link defineAgent} in `eve/experimental/runtime`, combining
+ * standard `AgentDefinition` settings with inline programmatic fields (`instructions`, `tools`,
+ * `subagents`, `sandbox`, `memory`, `skills`, `hooks`, and `connections`).
+ */
+export type RuntimeAgentDefinition = DistributiveOmit<
   PublicAgentDefinition,
   "instructions" | "subagents"
 > &
   InlineAgentFields;
 
-export function defineInlineAgent<TAgent extends InternalAgentDefinition>(
+export type InternalAgentDefinition = RuntimeAgentDefinition;
+
+/**
+ * Defines a programmatic eve agent for `createRuntime()` with optional inline `instructions`,
+ * `tools`, `subagents`, `sandbox`, `memory`, `skills`, `hooks`, and `connections`.
+ *
+ * Filesystem `agent/agent.ts` files should continue importing `defineAgent` from `"eve"` so
+ * disk-authored conventions stay strictly type-checked.
+ */
+export function defineInlineAgent<TAgent extends RuntimeAgentDefinition>(
   definition: TAgent,
 ): DefinedAgent<TAgent> {
   Object.defineProperty(definition, DEFINED_AGENT, { configurable: true, value: true });

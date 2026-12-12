@@ -5,13 +5,16 @@ import {
   HEARTBEAT_RECORD,
   LEASE_ENDED_RECORD,
   STREAM_ENDED_RECORD,
+  type StoredLine,
 } from "#protocol/session-events/envelope.js";
 import {
+  EVE_DELIVERY_ID_HEADER,
   EVE_MESSAGE_STREAM_CONTENT_TYPE,
   EVE_MESSAGE_STREAM_FORMAT,
   EVE_MESSAGE_STREAM_VERSION,
   EVE_SESSION_ID_HEADER,
   EVE_STREAM_FORMAT_HEADER,
+  EVE_STREAM_START_INDEX_HEADER,
   EVE_STREAM_TAIL_INDEX_HEADER,
   EVE_STREAM_VERSION_HEADER,
 } from "#protocol/session-http.js";
@@ -39,34 +42,48 @@ const SESSION_STREAM_HEARTBEAT_MS = 10_000;
 const SESSION_STREAM_LEASE_MS = 60_000;
 const utf8 = new TextEncoder();
 
+/** Authenticated caller identity returned by {@link FetchHandlerOptions.authorize}. */
 export interface AuthorizedCaller {
+  /** Stable principal identifier (for example user or tenant ID). */
   readonly id: string;
+  /** Optional display name. */
   readonly name?: string;
+  /** Optional application-specific attributes passed to `canAccessSession`. */
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
+/** Optional host context passed alongside a Web `Request` to a {@link FetchHandler}. */
 export interface FetchHandlerContext {
+  /** Keeps detached turn execution alive after the HTTP response returns (for example Next.js `after()`). */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
+/** Standard Web Fetch handler serving the `/eve/v1/*` protocol. */
 export type FetchHandler = (request: Request, ctx?: FetchHandlerContext) => Promise<Response>;
 
+/** Per-session authorization check required alongside {@link FetchHandlerOptions.authorize}, or explicit `"any"` opt-in. */
 export type SessionAccessPolicy =
   | "any"
   | ((sessionId: string, caller: AuthorizedCaller, request: Request) => Promise<boolean> | boolean);
 
+/** Options accepted by {@link createFetchHandler}. Fail-closed: pass `authorize` + `canAccessSession`, or `public: true`. */
 export type FetchHandlerOptions = {
+  /** Optional upload byte, count, and blob-spill limits for file and image attachments. */
   readonly attachments?: FetchAttachmentOptions;
+  /** Optional mount prefix stripped before matching `/eve/v1/...` (for example `"/api/agent"`). */
   readonly basePath?: string;
 } & (
   | {
+      /** Authenticates each incoming request. Returning `null` or `undefined` rejects with `401`. */
       readonly authorize: (
         request: Request,
       ) => Promise<AuthorizedCaller | null | undefined> | AuthorizedCaller | null | undefined;
+      /** Per-session authorization check run after `authorize()` (returning `false` yields `403`), or `"any"` to explicitly allow all authenticated callers. */
       readonly canAccessSession: SessionAccessPolicy;
       readonly public?: never;
     }
   | {
+      /** Explicitly allows unauthenticated requests (for local demos, tests, or browser-local handlers). */
       readonly public: true;
       readonly authorize?: never;
       readonly canAccessSession?: never;
@@ -128,6 +145,35 @@ function parseStartIndex(raw: string | null): number | undefined {
   return Number.isSafeInteger(num) ? num : undefined;
 }
 
+function acceptsNdjsonStream(request: Request): boolean {
+  return (request.headers.get("accept") ?? "").toLowerCase().includes("application/x-ndjson");
+}
+
+function parsePostStartIndex(request: Request, url: URL): number | undefined {
+  const raw =
+    request.headers.get(EVE_STREAM_START_INDEX_HEADER) ?? url.searchParams.get("startIndex");
+  const parsed = parseStartIndex(raw);
+  return parsed !== undefined && parsed >= 0 ? parsed : undefined;
+}
+
+function deliveryBoundaryOf(
+  line: StoredLine,
+  deliveryId: string,
+): "delivery-settled" | "session-ended" | undefined {
+  if (!("facts" in line) || !Array.isArray(line.facts)) return undefined;
+  let settled = false;
+  for (const fact of line.facts) {
+    if (fact === null || typeof fact !== "object") continue;
+    const rec = fact as {
+      readonly data?: { readonly deliveryId?: unknown };
+      readonly type?: unknown;
+    };
+    if (rec.type === "session.ended") return "session-ended";
+    if (rec.type === "delivery.settled" && rec.data?.deliveryId === deliveryId) settled = true;
+  }
+  return settled ? "delivery-settled" : undefined;
+}
+
 function parseAnswers(raw: unknown): readonly Answer[] | undefined {
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const out: Answer[] = [];
@@ -168,6 +214,12 @@ function parseDescendantTarget(rootSessionId: string, raw: string | null): strin
   return target;
 }
 
+/**
+ * Creates a Web-standard Fetch handler serving eve's `/eve/v1/*` HTTP and v27 NDJSON
+ * streaming protocol for an embedded {@link EveRuntime}.
+ *
+ * Fail-closed by default: requires either `authorize(request)` or explicit `public: true`.
+ */
 export function createFetchHandler(
   runtime: EveRuntime,
   options: FetchHandlerOptions,
@@ -278,13 +330,22 @@ export function createFetchHandler(
     targetSessionId: string,
     url: URL,
     extraHeaders: Record<string, string> = {},
+    streamOptions?: {
+      readonly follow?: boolean;
+      readonly startIndex?: number;
+      readonly stopAfterDeliveryId?: string;
+    },
   ): Promise<Response> => {
-    const startIndex = parseStartIndex(url.searchParams.get("startIndex"));
+    const startIndex =
+      streamOptions?.startIndex ?? parseStartIndex(url.searchParams.get("startIndex"));
     if (startIndex === undefined) {
       return jsonError(400, "Invalid startIndex query parameter.");
     }
-    const follow = url.searchParams.get("follow") !== "false";
-    const wantsTail = url.searchParams.get("includeTailIndex") === "1" || !follow || startIndex < 0;
+    const follow = streamOptions?.follow ?? url.searchParams.get("follow") !== "false";
+    const stopAfterDeliveryId = streamOptions?.stopAfterDeliveryId;
+    const wantsTail =
+      stopAfterDeliveryId === undefined &&
+      (url.searchParams.get("includeTailIndex") === "1" || !follow || startIndex < 0);
 
     const headers: Record<string, string> = {
       "cache-control": "no-store",
@@ -297,18 +358,21 @@ export function createFetchHandler(
     };
 
     let effectiveStartIndex = startIndex;
+    let bufferedTail: Array<{ readonly line: StoredLine; readonly seq: number }> | undefined;
+    let tailCount = 0;
     if (wantsTail) {
-      let count = 0;
-      for await (const { seq } of backend.streamLines(targetSessionId, {
+      bufferedTail = [];
+      for await (const entry of backend.streamLines(targetSessionId, {
         follow: false,
         signal: request.signal,
         startIndex: 0,
       })) {
-        if (seq + 1 > count) count = seq + 1;
+        bufferedTail.push(entry);
+        if (entry.seq + 1 > tailCount) tailCount = entry.seq + 1;
       }
-      headers[EVE_STREAM_TAIL_INDEX_HEADER] = String(count - 1);
+      headers[EVE_STREAM_TAIL_INDEX_HEADER] = String(tailCount - 1);
       if (startIndex < 0) {
-        effectiveStartIndex = Math.max(0, count + startIndex);
+        effectiveStartIndex = Math.max(0, tailCount + startIndex);
       }
     }
 
@@ -317,12 +381,29 @@ export function createFetchHandler(
     request.signal.addEventListener("abort", onRequestAbort, { once: true });
     if (request.signal.aborted) abort.abort(request.signal.reason);
 
-    const iterable = backend.streamLines(targetSessionId, {
-      follow,
-      signal: abort.signal,
-      startIndex: effectiveStartIndex,
-    });
+    const iterable: AsyncIterable<{ readonly line: StoredLine; readonly seq: number }> =
+      bufferedTail !== undefined
+        ? {
+            async *[Symbol.asyncIterator]() {
+              for (const entry of bufferedTail) {
+                if (abort.signal.aborted) return;
+                if (entry.seq >= effectiveStartIndex) yield entry;
+              }
+              if (!follow || abort.signal.aborted) return;
+              yield* backend.streamLines(targetSessionId, {
+                follow: true,
+                signal: abort.signal,
+                startIndex: Math.max(effectiveStartIndex, tailCount),
+              });
+            },
+          }
+        : backend.streamLines(targetSessionId, {
+            follow,
+            signal: abort.signal,
+            startIndex: effectiveStartIndex,
+          });
     const iterator = iterable[Symbol.asyncIterator]();
+    let expectedSeq = effectiveStartIndex;
     let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
     let leaseTimer: ReturnType<typeof setTimeout> | undefined;
     let closed = false;
@@ -394,7 +475,28 @@ export function createFetchHandler(
             controller.close();
             return;
           }
+          if (next.value.seq > expectedSeq) {
+            controller.enqueue(
+              utf8.encode(`${JSON.stringify({ $eve: "position", next: next.value.seq })}\n`),
+            );
+          }
+          expectedSeq = next.value.seq + 1;
           controller.enqueue(utf8.encode(`${JSON.stringify(next.value.line)}\n`));
+          if (stopAfterDeliveryId !== undefined) {
+            const boundary = deliveryBoundaryOf(next.value.line, stopAfterDeliveryId);
+            if (boundary !== undefined) {
+              cleanup();
+              abort.abort();
+              void iterator.return?.().catch(() => undefined);
+              controller.enqueue(
+                utf8.encode(
+                  `${JSON.stringify(boundary === "session-ended" ? STREAM_ENDED_RECORD : LEASE_ENDED_RECORD)}\n`,
+                ),
+              );
+              controller.close();
+              return;
+            }
+          }
           scheduleHeartbeat(controller);
         } catch (error) {
           if (closed) return;
@@ -554,6 +656,11 @@ export function createFetchHandler(
         sessionId: requestedId,
       });
       if (!normalized.ok) return jsonError(normalized.status, normalized.error);
+      const wantsStream = acceptsNdjsonStream(request) && normalized.blobs.length === 0;
+      const postStartIndex = wantsStream ? parsePostStartIndex(request, url) : 0;
+      if (postStartIndex === undefined) {
+        return jsonError(400, "Invalid startIndex parameter.");
+      }
       const deliveryId =
         typeof parsed.body.deliveryId === "string" && parsed.body.deliveryId.length > 0
           ? parsed.body.deliveryId
@@ -565,6 +672,15 @@ export function createFetchHandler(
         turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
         waitUntil: ctx?.waitUntil,
       });
+      if (wantsStream) {
+        return await streamResponse(
+          request,
+          delivery.sessionId,
+          url,
+          { [EVE_DELIVERY_ID_HEADER]: delivery.deliveryId },
+          { follow: true, startIndex: postStartIndex, stopAfterDeliveryId: delivery.deliveryId },
+        );
+      }
       return Response.json(
         {
           ...(normalized.blobs.length > 0 && {
@@ -671,12 +787,26 @@ export function createFetchHandler(
           : undefined;
       const answers = parseAnswers(parsed.body.answers);
       if (answers !== undefined) {
+        const wantsStream = acceptsNdjsonStream(request);
+        const postStartIndex = wantsStream ? parsePostStartIndex(request, url) : 0;
+        if (postStartIndex === undefined) {
+          return jsonError(400, "Invalid startIndex parameter.");
+        }
         const delivery = await runtime.session(sessionId).respond(answers, {
           ...(authResult.auth !== undefined && { auth: authResult.auth }),
           deliveryId,
           outputSchema: parsed.body.outputSchema as JsonObject | undefined,
           waitUntil: ctx?.waitUntil,
         });
+        if (wantsStream) {
+          return await streamResponse(
+            request,
+            sessionId,
+            url,
+            { [EVE_DELIVERY_ID_HEADER]: delivery.deliveryId },
+            { follow: true, startIndex: postStartIndex, stopAfterDeliveryId: delivery.deliveryId },
+          );
+        }
         return Response.json(
           { deliveryId: delivery.deliveryId, ok: true, sessionId },
           {
@@ -695,6 +825,11 @@ export function createFetchHandler(
         sessionId,
       });
       if (!normalized.ok) return jsonError(normalized.status, normalized.error);
+      const wantsStream = acceptsNdjsonStream(request) && normalized.blobs.length === 0;
+      const postStartIndex = wantsStream ? parsePostStartIndex(request, url) : 0;
+      if (postStartIndex === undefined) {
+        return jsonError(400, "Invalid startIndex parameter.");
+      }
       const delivery = await runtime.session(sessionId).send(normalized.message, {
         ...(authResult.auth !== undefined && { auth: authResult.auth }),
         deliveryId,
@@ -702,6 +837,15 @@ export function createFetchHandler(
         turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
         waitUntil: ctx?.waitUntil,
       });
+      if (wantsStream) {
+        return await streamResponse(
+          request,
+          sessionId,
+          url,
+          { [EVE_DELIVERY_ID_HEADER]: delivery.deliveryId },
+          { follow: true, startIndex: postStartIndex, stopAfterDeliveryId: delivery.deliveryId },
+        );
+      }
       return Response.json(
         {
           ...(normalized.blobs.length > 0 && {

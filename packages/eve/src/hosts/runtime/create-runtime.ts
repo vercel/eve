@@ -47,6 +47,10 @@ export function createRuntimeWithInit(
   return runtime;
 }
 
+/**
+ * Creates an embedded eve runtime backed by the chosen persistence strategy (`memory()`,
+ * `indexedDb()`, `sqlite()`, `postgres()`, `supabase()`, `upstash()`, or `vercel()`).
+ */
 export function createRuntime(options: RuntimeOptions): EveRuntime {
   return createRuntimeWithInit(options, {});
 }

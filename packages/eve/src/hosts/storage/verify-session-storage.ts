@@ -6,6 +6,12 @@ function assert(condition: boolean, message: string): asserts condition {
   }
 }
 
+/**
+ * Framework-agnostic conformance suite verifying that a custom {@link SessionStorage}
+ * implementation satisfies eve's KV+CAS contract: `get`, insert-if-absent `cas(key, null, value)`,
+ * version mismatch rejection, strictly new version strings on update, single-winner concurrent
+ * CAS races, literal `list(prefix)` filtering, `delete`, and optional `deletePrefix`.
+ */
 export async function verifySessionStorage(
   createStorage: () => Promise<SessionStorage> | SessionStorage,
 ): Promise<void> {

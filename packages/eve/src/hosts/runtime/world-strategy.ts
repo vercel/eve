@@ -8,7 +8,7 @@ import { acquireDefaultWorld } from "#hosts/workflow/default-world.js";
 import {
   createWorldActorRuntime,
   isWakeInput,
-  scanWorldAlarms,
+  scanWorldAlarmEntries,
   type WorldActorRuntime,
   type WorldQueueMeta,
 } from "#hosts/world/world-actor.js";
@@ -50,6 +50,7 @@ import {
 } from "./strategy-shared.js";
 import type { EncryptionConfig, RuntimeAgentInput, SessionStrategy } from "./types.js";
 
+/** Structural handle for any Workflow Spec 9 World (`@workflow/world-local`, `@workflow/world-vercel`, `@workflow/world-postgres`, etc.). */
 export interface WorldLike {
   readonly specVersion?: number;
   readonly capabilities?: {
@@ -64,20 +65,43 @@ export interface WorldLike {
   queue(...args: never[]): Promise<unknown>;
 }
 
+/** Options accepted by `vercel()`. */
 export interface VercelStrategyOptions {
+  /** Optional custom blob store for spilling binary attachments. Defaults to encrypted `worldStreamBlobs`. */
   readonly blobs?: PlatformBlobStore;
+  /** Explicit Workflow World instance. Defaults to Vercel World on Vercel or a cached local World in development. */
   readonly world?: WorldLike;
+  /** Local data directory used by the default local World. Defaults to `WORKFLOW_LOCAL_DATA_DIR` or `".eve/world-data"`. */
   readonly dataDir?: string;
+  /** Encryption mode (`"auto"`, `"required"`, `"off"`) or explicit key configuration. Defaults to `"auto"`. */
   readonly encryption?: "auto" | "required" | "off" | EncryptionConfig;
+  /** Maximum serverless invocation duration in milliseconds before graceful handover. */
   readonly maxDurationMs?: number;
+  /** Safety reserve in milliseconds before `maxDurationMs` for graceful handover. */
   readonly handoverReserveMs?: number;
+  /** AbortSignal triggering graceful slice-boundary handover (for example on `SIGTERM`). */
   readonly shutdownSignal?: AbortSignal;
+  /** Subscription hook registering a graceful shutdown trigger (returns optional unsubscribe). */
   readonly onShutdown?: (notify: () => void) => (() => void) | void;
+  /** Optional hard cutoff grace period in milliseconds after shutdown is requested. */
   readonly shutdownGraceMs?: number;
+  /** Queue namespace prefix for World wake messages. Defaults to `"eve"`. */
   readonly queueNamespace?: string;
+  /**
+   * Optional custom HTTP route path for durable queue deliveries (for example `"/api/agent/queue"`).
+   * Registers the isolated `__eve_wkf_workflow_` prefix on compatible Worlds so apps using `withWorkflow()`
+   * avoid colliding with `/.well-known/workflow/v1/flow`.
+   */
   readonly queueRoute?: string;
+  /**
+   * Consumer group name for Vercel Queue `experimental_hold` requests when subscribing via `vercel.json`
+   * `experimentalTriggers`. Defaults to the escaped Next.js App Router pattern for `queueRoute`
+   * (for example `"/api/agent/queue"` -> `"app_Sapi_Sagent_Squeue_Sroute_Dts"`).
+   */
   readonly queueConsumerGroup?: string;
+  /** Run turns inline inside the calling request instead of enqueue-only dispatch. Defaults to `true`. */
   readonly runInRequest?: boolean;
+  /** Platform `waitUntil` hook for detached background work. */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
@@ -123,10 +147,11 @@ function buildWorldRuntime(
   return createWorldAgentRuntime(
     (init.toCoreAgent ?? toCoreAgentInput)(agentInput, options.agentKey),
     {
-    ...options,
-    hostPorts: init.hostPorts,
-    resolveModel: init.resolveModel,
-  });
+      ...options,
+      hostPorts: init.hostPorts,
+      resolveModel: init.resolveModel,
+    },
+  );
 }
 
 function vercelTriggerConsumerGroup(functionPattern: string): string {
@@ -145,6 +170,12 @@ function validateQueueRoute(queueRoute: string | undefined): string | undefined 
   return queueRoute;
 }
 
+/**
+ * Serverless Vercel Workflow session strategy backed by `WorldActor`.
+ *
+ * Defaults to a cached local World in development and Vercel World (with automatic encryption)
+ * on Vercel, or accepts any Workflow Spec 9 World instance via `{ world }`.
+ */
 export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
   const queueRoute = validateQueueRoute(options.queueRoute);
   return registerSessionStrategy({
@@ -217,10 +248,11 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       const closeAbort = new AbortController();
       const rootOf = (sessionId: string) => sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
 
-      const cache = createAgentRuntimeCache(init, rootOf, async (resolvedAgent) => {
+      const cache = createAgentRuntimeCache(init, rootOf, async (resolvedAgent, agentKey) => {
         const { world: resolvedWorld } = await ensureWorld();
         const baseOptions: WorldAgentOptions = {
           ...encryptionConfig,
+          ...(agentKey !== undefined && { agentKey }),
           capabilities: init.capabilities,
           handoverReserveMs: options.handoverReserveMs,
           maxDurationMs: options.maxDurationMs,
@@ -347,7 +379,13 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             mediaType: safeMediaType,
             sha256: ref.sha256,
           };
-          await handle.chunks.cas(`blobmeta:${ref.id}`, null, JSON.stringify(record));
+          const metaKey = `blobmeta:${ref.id}`;
+          const metaPayload = JSON.stringify(record);
+          if (handle.chunks.putImmutable !== undefined) {
+            await handle.chunks.putImmutable(metaKey, metaPayload);
+          } else {
+            await handle.chunks.cas(metaKey, null, metaPayload);
+          }
           return record;
         },
       };
@@ -443,12 +481,16 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         },
         async wakeDueSessions() {
           const { io, world: resolvedWorld } = await ensureWorld();
-          const due = await scanWorldAlarms(resolvedWorld, io, init.now());
-          const roots = [...new Set(due.map(rootOf))];
+          const due = await scanWorldAlarmEntries(resolvedWorld, io, init.now());
+          const roots = new Map<string, string | undefined>();
+          for (const entry of due) {
+            const root = rootOf(entry.sessionId);
+            if (!roots.has(root)) roots.set(root, entry.agentKey);
+          }
           const woken: string[] = [];
-          for (const id of roots) {
+          for (const [id, entryAgentKey] of roots) {
             try {
-              const rt = await cache.runtimeFor(id);
+              const rt = await cache.runtimeFor(id, entryAgentKey);
               await rt.wake(id);
               woken.push(id);
             } catch {
