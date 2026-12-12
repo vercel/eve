@@ -1,4 +1,5 @@
 import { contextStorage } from "#context/container.js";
+import type { ContextAccessor } from "#context/key.js";
 import { ConversationIdKey } from "#context/keys.js";
 
 const MAX_ID_BYTES = 1024;
@@ -22,6 +23,9 @@ export function readConversationId(value: unknown): string | undefined {
   }
 }
 
-export function resolveConversationId(fallback: string): string {
-  return readConversationId(contextStorage.getStore()?.get(ConversationIdKey)) ?? fallback;
+export function resolveConversationId(
+  fallback: string,
+  ctx?: Pick<ContextAccessor, "get">,
+): string {
+  return readConversationId((ctx ?? contextStorage.getStore())?.get(ConversationIdKey)) ?? fallback;
 }

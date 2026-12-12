@@ -491,6 +491,19 @@
       "import": "./dist/src/public/experimental/workflow/index.js",
       "default": "./dist/src/public/experimental/workflow/index.js"
     },
+    "./experimental/runtime": {
+      "eve-source": "./src/public/experimental/runtime/index.ts",
+      "types": "./dist/src/public/experimental/runtime/index.d.ts",
+      "browser": "./dist/src/public/experimental/runtime/browser.js",
+      "import": "./dist/src/public/experimental/runtime/index.js",
+      "default": "./dist/src/public/experimental/runtime/index.js"
+    },
+    "./experimental/runtime/browser": {
+      "eve-source": "./src/public/experimental/runtime/browser.ts",
+      "types": "./dist/src/public/experimental/runtime/browser.d.ts",
+      "import": "./dist/src/public/experimental/runtime/browser.js",
+      "default": "./dist/src/public/experimental/runtime/browser.js"
+    },
     "./experimental/sandbox/just-bash": {
       "eve-source": "./src/public/experimental/sandbox/just-bash.ts",
       "types": "./dist/src/public/experimental/sandbox/just-bash.d.ts",

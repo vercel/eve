@@ -196,6 +196,7 @@ type DefaultedPort = "attachments" | "backgroundTasks" | "webSearchProvider";
 
 export type ResolvedCoreHost = { readonly [K in DefaultedPort]-?: NonNullable<CoreHost[K]> } & {
   readonly telemetry: ResolvedTelemetryHost;
+  readonly modelCredentials?: ModelCredentialsPort;
 };
 
 export type ResolvedHostPorts = ResolvedCoreHost;
@@ -280,6 +281,7 @@ const hostState = eveGlobal(`eve.core-host-state${CORE_HOST_REALM}`, () => ({
 export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
   return {
     attachments: host.attachments ?? DEFAULT_CORE_HOST.attachments,
+    modelCredentials: host.modelCredentials,
     backgroundTasks: host.backgroundTasks ?? DEFAULT_CORE_HOST.backgroundTasks,
     telemetry:
       host.telemetry === undefined
