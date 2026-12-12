@@ -1,57 +1,75 @@
+import { realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { loadDeclaration } from "../_shared.mjs";
+import { findPackageJson, loadDeclaration } from "../_shared.mjs";
 
+const require = createRequire(import.meta.url);
+const packageRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const wrapperEntry = fileURLToPath(
   new URL("./entries/@vercel/oidc.mjs", new URL("../", import.meta.url)),
 );
+const oidcPackageRoot = realpathSync(
+  (await findPackageJson("@vercel/oidc", packageRoot)).packageRoot,
+);
+const oidcDistRoot = join(oidcPackageRoot, "dist");
+const joseEntryPath = realpathSync(require.resolve("jose"));
 
-const lazyIndexImports = [
-  {
-    binding: "import_token_util",
-    module: "./token-util",
-    exports: ["getVercelToken"],
-  },
-  {
-    binding: "import_verify_vercel_oidc_token",
-    module: "./verify-vercel-oidc-token",
-    exports: ["verifyVercelOidcToken"],
-    optional: true,
-  },
-];
+const SHARED_VERCEL_OIDC_ID = "\0eve-shared-vercel-oidc";
+const OIDC_JOSE_SUBSET_ID = "\0eve-oidc-jose-subset";
 
-function lazyIndexImport({ binding, module, exports }) {
-  const load = `import(${JSON.stringify(`${module}.js`)})`;
-  const members = exports.map(
-    (name) => `${name}: async (...args) => (await ${load}).${name}(...args)`,
-  );
-  return `var ${binding} = { ${members.join(", ")} };`;
+function toImportPath(filePath) {
+  return JSON.stringify(filePath.replaceAll("\\", "/"));
 }
 
-const lazyVercelOidcIndexPlugin = {
-  name: "eve-lazy-vercel-oidc-index",
-  transform(source, id) {
-    if (!id.replaceAll("\\", "/").endsWith("/@vercel/oidc/dist/index.js")) {
-      return undefined;
-    }
+const oidcJoseSubsetSource = `export { createRemoteJWKSet, jwtVerify } from ${toImportPath(joseEntryPath)};\n`;
 
-    let code = source;
-    for (const entry of lazyIndexImports) {
-      const eager = `var ${entry.binding} = require(${JSON.stringify(entry.module)});`;
-      if (!code.includes(eager)) {
-        if (entry.optional) continue;
-        throw new Error(`Failed to find ${entry.module} in the @vercel/oidc index at ${id}.`);
-      }
-      code = code.replace(eager, lazyIndexImport(entry));
+const sharedVercelOidcSource = [
+  `export { AccessTokenMissingError, RefreshAccessTokenFailedError } from ${toImportPath(join(oidcDistRoot, "auth-errors.js"))};`,
+  `export { exchangeVercelOidcToken } from ${toImportPath(join(oidcDistRoot, "exchange-vercel-oidc-token.js"))};`,
+  `export { getContext } from ${toImportPath(join(oidcDistRoot, "get-context.js"))};`,
+  `export { getVercelOidcToken } from ${toImportPath(join(oidcDistRoot, "get-vercel-oidc-token-with-refresh.js"))};`,
+  `export { getVercelOidcTokenSync } from ${toImportPath(join(oidcDistRoot, "get-vercel-oidc-token-sync.js"))};`,
+  `export async function getVercelToken(...args) {`,
+  `  return (await import(${toImportPath(join(oidcDistRoot, "token-util.js"))})).getVercelToken(...args);`,
+  `}`,
+  `export async function verifyVercelOidcToken(...args) {`,
+  `  return (await import(${toImportPath(join(oidcDistRoot, "verify-vercel-oidc-token.js"))})).verifyVercelOidcToken(...args);`,
+  `}`,
+  "",
+].join("\n");
+
+const sharedVercelOidcPlugin = {
+  name: "eve-shared-vercel-oidc",
+  resolveId(source, importer) {
+    if (source === "@vercel/oidc" && importer !== SHARED_VERCEL_OIDC_ID) {
+      return SHARED_VERCEL_OIDC_ID;
     }
-    return { code, map: null };
+    if (
+      source === "jose" &&
+      typeof importer === "string" &&
+      importer.replaceAll("\\", "/").includes("/@vercel/oidc/dist/")
+    ) {
+      return OIDC_JOSE_SUBSET_ID;
+    }
+    return null;
+  },
+  load(id) {
+    if (id === SHARED_VERCEL_OIDC_ID) {
+      return sharedVercelOidcSource;
+    }
+    if (id === OIDC_JOSE_SUBSET_ID) {
+      return oidcJoseSubsetSource;
+    }
+    return null;
   },
 };
 
 export default {
   packageName: "@vercel/oidc",
   compiledPath: "@vercel/oidc",
-  plugins: [lazyVercelOidcIndexPlugin],
+  plugins: [sharedVercelOidcPlugin],
   entries: [
     {
       input: wrapperEntry,

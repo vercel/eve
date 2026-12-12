@@ -1,8 +1,13 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { resolvePackageExportPath, resolvePackageRoot } from "#internal/application/package.js";
+import {
+  resolvePackageCompiledFilePath,
+  resolvePackageExportPath,
+  resolvePackageRoot,
+} from "#internal/application/package.js";
 import { canonicalizePath } from "#internal/bundler/extension-mount-plugin.js";
 import { exactRegex } from "#internal/bundler/filters.js";
 import {
@@ -89,6 +94,10 @@ const PRUNED_LOCAL_SANDBOX_SOURCE = [
 
 const NITRO_TRACED_ID_RE = /^nitro:traced\/\d+\/(.+)$/u;
 const EVE_PACKAGE_SPECIFIER_RE = new RegExp(`^${EVE_PACKAGE_NAME}(?:/[^?#]*)?$`, "u");
+const SLIM_UNDICI_ID = "\0eve-slim-undici";
+const UNDICI_SPECIFIER_RE = /^undici$/;
+const VERCEL_OIDC_SPECIFIER_RE = /^@vercel\/oidc$/;
+const AI_SDK_GATEWAY_IMPORTER_RE = /[/\\]@ai-sdk[/\\]gateway[/\\]/;
 const OPENTELEMETRY_API_PACKAGE = "@opentelemetry/api";
 const COMPILED_OPENTELEMETRY_API_RE = new RegExp(
   String.raw`^(?:#compiled[/\\]|.*[/\\]compiled[/\\])@opentelemetry[/\\]api[/\\]index\.js` +
@@ -182,6 +191,47 @@ function isInsidePackageOwnFiles(canonicalPath: string, packageRoot: string): bo
   );
 }
 
+function resolveSlimUndiciSource(evePackageRoot: string): string | undefined {
+  let undiciRoot: string;
+  try {
+    const req = createRequire(join(evePackageRoot, "package.json"));
+    undiciRoot = realpathSync(dirname(req.resolve("undici/package.json")));
+  } catch {
+    return undefined;
+  }
+  const files = {
+    agent: join(undiciRoot, "lib", "dispatcher", "agent.js"),
+    api: join(undiciRoot, "lib", "api", "index.js"),
+    dispatcher: join(undiciRoot, "lib", "dispatcher", "dispatcher.js"),
+    dispatcher1Wrapper: join(undiciRoot, "lib", "dispatcher", "dispatcher1-wrapper.js"),
+    fetch: join(undiciRoot, "lib", "web", "fetch", "index.js"),
+  };
+  if (!Object.values(files).every((filePath) => existsSync(filePath))) {
+    return undefined;
+  }
+  const spec = (filePath: string) => JSON.stringify(filePath.replaceAll("\\", "/"));
+  return [
+    `import Dispatcher from ${spec(files.dispatcher)};`,
+    `import api from ${spec(files.api)};`,
+    `import Agent from ${spec(files.agent)};`,
+    `import Dispatcher1Wrapper from ${spec(files.dispatcher1Wrapper)};`,
+    `import fetchModule from ${spec(files.fetch)};`,
+    "Object.assign(Dispatcher.prototype, api);",
+    "export { Agent, Dispatcher1Wrapper };",
+    "export const fetch = fetchModule.fetch;",
+    "",
+  ].join("\n");
+}
+
+function resolveCompiledVercelOidcEntry(): string | undefined {
+  try {
+    const entryPath = resolvePackageCompiledFilePath("src/compiled/@vercel/oidc/index.js");
+    return existsSync(entryPath) ? entryPath : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function createHostedGraphPlugin(input: {
   readonly appRoot: string;
   readonly authoredPackageRoot?: string;
@@ -191,6 +241,8 @@ export function createHostedGraphPlugin(input: {
   const pruneSandbox = externals.pruneSandboxProviders;
   const untracedExternals = new Set(externals.untracedExternals);
   const evePackageRoot = canonicalizePath(resolvePackageRoot());
+  const slimUndiciSource = resolveSlimUndiciSource(evePackageRoot);
+  const compiledVercelOidcEntry = resolveCompiledVercelOidcEntry();
   const peerOpentelemetryApi = resolvePeerOpentelemetryApi(
     input.authoredPackageRoot ?? input.appRoot,
     input.appRoot,
@@ -198,6 +250,8 @@ export function createHostedGraphPlugin(input: {
   const resolveFilter = [
     NITRO_DATA_RUNTIME_RE,
     ...(peerOpentelemetryApi !== undefined ? [COMPILED_OPENTELEMETRY_API_RE] : []),
+    ...(slimUndiciSource !== undefined ? [UNDICI_SPECIFIER_RE] : []),
+    ...(compiledVercelOidcEntry !== undefined ? [VERCEL_OIDC_SPECIFIER_RE] : []),
     DEVELOPMENT_LAZY_PREWARM_SOURCE_RE,
     OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
     ROLLDOWN_RE,
@@ -210,6 +264,7 @@ export function createHostedGraphPlugin(input: {
     exactRegex(PRUNED_OPTIONAL_ENGINE_INSTALL_ID),
     OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
     exactRegex(PRUNED_ROLLDOWN_ID),
+    ...(slimUndiciSource !== undefined ? [exactRegex(SLIM_UNDICI_ID)] : []),
     ...(pruneSandbox
       ? [
           exactRegex(PRUNED_LOCAL_SANDBOX_ID),
@@ -248,6 +303,23 @@ export function createHostedGraphPlugin(input: {
           return PRUNED_OPTIONAL_ENGINE_INSTALL_ID;
         }
         if (
+          slimUndiciSource !== undefined &&
+          UNDICI_SPECIFIER_RE.test(source) &&
+          importer !== undefined &&
+          importer !== SLIM_UNDICI_ID &&
+          isPathInsideOrEqual(stripQuery(importer), evePackageRoot)
+        ) {
+          return SLIM_UNDICI_ID;
+        }
+        if (
+          compiledVercelOidcEntry !== undefined &&
+          VERCEL_OIDC_SPECIFIER_RE.test(source) &&
+          importer !== undefined &&
+          AI_SDK_GATEWAY_IMPORTER_RE.test(stripQuery(importer))
+        ) {
+          return compiledVercelOidcEntry;
+        }
+        if (
           ROLLDOWN_RE.test(source) &&
           importer !== undefined &&
           isPathInsideOrEqual(stripQuery(importer), evePackageRoot)
@@ -278,6 +350,9 @@ export function createHostedGraphPlugin(input: {
         }
         if (id === PRUNED_ROLLDOWN_ID) {
           return PRUNED_ROLLDOWN_SOURCE;
+        }
+        if (slimUndiciSource !== undefined && id === SLIM_UNDICI_ID) {
+          return slimUndiciSource;
         }
         if (
           id === PRUNED_OPTIONAL_ENGINE_INSTALL_ID ||
