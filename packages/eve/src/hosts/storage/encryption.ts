@@ -119,6 +119,12 @@ export function sessionIdOfStorageKey(key: string): string | undefined {
     const end = key.indexOf("/", "lines:".length);
     return end === -1 ? key.slice("lines:".length) : key.slice("lines:".length, end);
   }
+  if (key.startsWith("channel:")) {
+    const rest = key.slice("channel:".length);
+    const end = rest.lastIndexOf("/");
+    const sessionId = end === -1 ? rest : rest.slice(0, end);
+    return sessionId.length > 0 ? sessionId : undefined;
+  }
   return undefined;
 }
 

@@ -350,6 +350,7 @@ export function createStorageStrategy(
 
       return {
         blobs: blobBackend,
+        channelStorage: storage,
         async close() {
           await inflight.allSettled();
           cache.clear();
@@ -400,6 +401,9 @@ export function createStorageStrategy(
               wakeDueSessions,
             }),
         }),
+        async hasSession(sessionId) {
+          return (await storage.get(sessionStorageKey(sessionId))) !== undefined;
+        },
         hasPendingSignIn: (sessionId, connectionName, attemptId) =>
           hasRuntimePendingSignIn({
             attemptId,

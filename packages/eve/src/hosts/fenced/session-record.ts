@@ -2,7 +2,7 @@ import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#contex
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
-import { isSteeringDelivery } from "#kernel/admission.js";
+import { hasTurnContent, isSteeringDelivery } from "#kernel/admission.js";
 import { principalOf, type PrincipalAuth } from "#kernel/principal.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
@@ -14,6 +14,7 @@ import {
 } from "#shared/continuation.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
+import type { UploadPolicy } from "#shared/upload-policy.js";
 import { sha256HexAsync } from "#shared/sha256.js";
 import type { SessionStorage } from "./storage.js";
 
@@ -51,15 +52,25 @@ export function canAdmitDuringActiveTurn(
   fallbackTurnAuth?: PrincipalAuth | null,
   recordAuth?: SessionAuthRecord,
 ): boolean {
-  if (
-    (entry.answers !== undefined && entry.answers.length > 0) ||
-    (entry.runtimeActionResults !== undefined && entry.runtimeActionResults.length > 0)
-  ) {
-    return true;
+  const open = openRequests(storedProjection(state).view);
+  const hasAnswers = entry.answers !== undefined && entry.answers.length > 0;
+  const hasRuntimeResults =
+    entry.runtimeActionResults !== undefined && entry.runtimeActionResults.length > 0;
+  const hasClientContext = (readClientContext(entry)?.length ?? 0) > 0;
+  if (!hasTurnContent(entry) && !hasClientContext && (hasAnswers || hasRuntimeResults)) {
+    if (
+      entry.outputSchema === undefined ||
+      hasRuntimeResults ||
+      (hasAnswers &&
+        entry.answers!.some((answer) =>
+          open.some((request) => request.interactionId === answer.interactionId),
+        ))
+    ) {
+      return true;
+    }
   }
   const persistedTurnAuth = recordAuth !== undefined ? recordAuth.current : undefined;
   const turnAuth = persistedTurnAuth !== undefined ? persistedTurnAuth : fallbackTurnAuth;
-  const paused = openRequests(storedProjection(state).view).length > 0;
   return isSteeringDelivery(
     {
       ...(entry.auth !== undefined && { auth: entry.auth }),
@@ -68,7 +79,7 @@ export function canAdmitDuringActiveTurn(
       ...(entry.turnPolicy !== undefined && { turnPolicy: entry.turnPolicy }),
     },
     { callerCallId: undefined, principal: principalOf(turnAuth) },
-    { paused },
+    { paused: open.length > 0 },
   );
 }
 
@@ -475,6 +486,7 @@ export interface SessionRecord extends SessionContextSlice {
   readonly schemaVersion: 1;
   readonly sessionId: string;
   readonly actorName?: string;
+  readonly activeUploadPolicy?: UploadPolicy;
   readonly rootSessionId?: string;
   readonly continuationToken: string;
   readonly fence: number;

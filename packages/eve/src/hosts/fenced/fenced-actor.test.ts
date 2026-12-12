@@ -1698,6 +1698,107 @@ describe("FencedActor + chunked SessionRecord", () => {
         recBefore.auth,
       ),
     ).toBe(false);
+    const openInteractionId = parked.openInteractionIds[0]!;
+    const matchingAnswer = {
+      deliveryId: "d-bob-ans",
+      interactionId: openInteractionId,
+      optionId: "approve",
+      responder: bob,
+      responseId: "resp-bob-ans",
+    };
+    expect(
+      canAdmitDuringActiveTurn(
+        recBefore.state,
+        { answers: [matchingAnswer], auth: bob },
+        undefined,
+        recBefore.auth,
+      ),
+    ).toBe(true);
+    expect(
+      canAdmitDuringActiveTurn(
+        recBefore.state,
+        {
+          answers: [matchingAnswer],
+          auth: bob,
+          outputSchema: { type: "object" },
+        },
+        undefined,
+        recBefore.auth,
+      ),
+    ).toBe(true);
+    expect(
+      canAdmitDuringActiveTurn(
+        recBefore.state,
+        {
+          answers: [{ ...matchingAnswer, interactionId: "stale-interaction" }],
+          auth: bob,
+          outputSchema: { type: "object" },
+        },
+        undefined,
+        recBefore.auth,
+      ),
+    ).toBe(false);
+    expect(
+      canAdmitDuringActiveTurn(
+        recBefore.state,
+        {
+          answers: [matchingAnswer],
+          auth: bob,
+          message: "smuggled message",
+        },
+        undefined,
+        recBefore.auth,
+      ),
+    ).toBe(false);
+    expect(
+      canAdmitDuringActiveTurn(
+        recBefore.state,
+        {
+          answers: [matchingAnswer],
+          auth: bob,
+          context: ["smuggled context"],
+        },
+        undefined,
+        recBefore.auth,
+      ),
+    ).toBe(false);
+    expect(
+      canAdmitDuringActiveTurn(
+        recBefore.state,
+        {
+          answers: [matchingAnswer],
+          auth: bob,
+          history: [{ role: "user", text: "smuggled history" }],
+        },
+        undefined,
+        recBefore.auth,
+      ),
+    ).toBe(false);
+    expect(
+      canAdmitDuringActiveTurn(
+        recBefore.state,
+        {
+          answers: [matchingAnswer],
+          auth: bob,
+          clientContext: ["smuggled client context"],
+        },
+        undefined,
+        recBefore.auth,
+      ),
+    ).toBe(false);
+    expect(
+      canAdmitDuringActiveTurn(
+        recBefore.state,
+        {
+          answers: [{ ...matchingAnswer, responder: alice }],
+          auth: alice,
+          message: "Alice steers alongside approval",
+          outputSchema: { type: "object" },
+        },
+        undefined,
+        recBefore.auth,
+      ),
+    ).toBe(true);
 
     const aliceSteered = await actor2.deliver("sess-cold-steer", {
       auth: alice,

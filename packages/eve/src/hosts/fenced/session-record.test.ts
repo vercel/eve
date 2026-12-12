@@ -361,9 +361,19 @@ describe("SessionRecord v1 schema & context split", () => {
     const counter = defineState<number>("golden-counter", () => 0);
 
     const durableSleep = createDurableSleepTool();
-    const makeActor = (responses: Parameters<typeof createScriptedModel>[0]) => {
+    const seenWakeUploadPolicies: unknown[] = [];
+    const makeActor = (
+      responses: Parameters<typeof createScriptedModel>[0],
+      onModelCall?: () => void,
+    ) => {
+      const queue = Array.isArray(responses) ? [...responses] : undefined;
       const core = createCoreAgent({
-        model: createScriptedModel(responses).model,
+        model: createScriptedModel((call, index) => {
+          onModelCall?.();
+          return queue !== undefined
+            ? queue.shift()!
+            : (responses as (c: typeof call, i: number) => never)(call, index);
+        }).model,
         modelContextWindowTokens: 128_000,
         name: "golden-v1-agent",
         tools: {
@@ -442,13 +452,16 @@ describe("SessionRecord v1 schema & context split", () => {
     expect(rawSession).not.toContain("eve.sessionAgent");
     expect(rawSession).not.toContain("eve.bundle");
     expect(rawSession).not.toContain("eve.stateLayout");
-    expect(rawSession).not.toContain("uploadPolicy");
+    expect(rawSession).not.toContain("eve.uploadPolicy");
 
     const parsedSession = JSON.parse(rawSession) as SessionRecord;
     const sessionCheck = sessionValidator.validate(parsedSession);
     expect(sessionCheck.errors).toEqual([]);
     expect(sessionCheck.valid).toBe(true);
     expect(parsedSession.auth?.current).toEqual(alice);
+    expect(parsedSession.pendingInputs).toEqual([]);
+    expect(parsedSession.activeUploadPolicy).toBe("disabled");
+    expect(parsedSession.harnessState?.["eve.uploadPolicy"]).toBeUndefined();
     expect(parsedSession.userState?.["golden-counter"]).toBe(1);
 
     for (const key of chunkKeys) {
@@ -474,11 +487,15 @@ describe("SessionRecord v1 schema & context split", () => {
     }
 
     clock = 15_500;
-    const actor2 = makeActor(["Woke up cleanly with counter preserved."]);
+    const actor2 = makeActor(["Woke up cleanly with counter preserved."], () => {
+      seenWakeUploadPolicies.push(contextStorage.getStore()?.get(UploadPolicyKey));
+    });
     const resumed = await actor2.wake("sess-golden");
     expect(resumed?.settledTurn?.output).toBe("Woke up cleanly with counter preserved.");
+    expect(seenWakeUploadPolicies).toEqual(["disabled"]);
     const finalRecord = (await actor2.getRecord("sess-golden"))!;
     expect(finalRecord.userState?.["golden-counter"]).toBe(1);
+    expect(finalRecord.activeUploadPolicy).toBeUndefined();
     expect(sessionValidator.validate(finalRecord).valid).toBe(true);
   });
 });

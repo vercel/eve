@@ -597,6 +597,8 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             }
             const next: SessionRecord = {
               ...(latest.actorName !== undefined && { actorName: latest.actorName }),
+              ...(snapshot.activeUploadPolicy !== undefined &&
+                !ended && { activeUploadPolicy: snapshot.activeUploadPolicy }),
               ...(nextContext.auth !== undefined && { auth: nextContext.auth }),
               cancelRequested,
               compaction: snapshot.session.compaction,
@@ -753,6 +755,9 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           steeringSignal: local.steering.signal,
           stop: plan.stop,
           tools: config.tools,
+          ...(drive.record.activeUploadPolicy !== undefined && {
+            uploadPolicy: drive.record.activeUploadPolicy,
+          }),
         }).finally(() => {
           sliceOpen = false;
           opening.close();

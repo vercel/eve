@@ -16,6 +16,7 @@ import {
   SteeredByKey,
   UploadPolicyKey,
 } from "#context/keys.js";
+import { omitClientContext, readClientContext } from "#shared/client-context.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 
@@ -33,7 +34,12 @@ import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { runSlice } from "#execution/core/model-call-batching.js";
 import { waitOf } from "#execution/core/step-session.js";
 import { withToolStartCheckpoint } from "#execution/tool-port/call-executor.js";
-import { createUserMessage, normalizeMessage, userContentOf } from "#harness/messages.js";
+import {
+  createUserMessage,
+  mergeUploadPolicies,
+  normalizeMessage,
+  userContentOf,
+} from "#harness/messages.js";
 import {
   applyTransition,
   dropClosedRecords,
@@ -64,6 +70,7 @@ import {
   throwIfTurnAborted,
   TurnCancelledError,
 } from "#harness/turn-cancellation.js";
+import { hasModelPayload, isSteeringDelivery } from "#kernel/admission.js";
 import {
   principalOf,
   resolvePostDeliverPrincipal,
@@ -100,6 +107,7 @@ export type CoreStop = "cancel" | { readonly code: string; readonly message: str
 export type CoreControl = "clear" | "compact" | { readonly kind: "end"; readonly reason?: string };
 
 export interface CoreSnapshot {
+  readonly activeUploadPolicy?: UploadPolicy;
   readonly session: HarnessSession;
   readonly serializedContext: Record<string, unknown>;
   readonly react: (facts: readonly SessionEvent[]) => Promise<void>;
@@ -228,12 +236,17 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         if (canCancel) throwIfTurnAborted(hookCancellation.signal);
       }
     };
-    const snapshot = (session: HarnessSession): CoreSnapshot => ({
-      react: (facts) =>
-        reactTo(ctx, input.agent, facts, session.history, !inExecute, input.priority),
-      serializedContext: serializeCoreContext(ctx),
-      session: dropClosedRecords(saveSessionProjection(session, ctx), currentProjection(ctx)),
-    });
+    const snapshot = (session: HarnessSession): CoreSnapshot => {
+      const projection = currentProjection(ctx);
+      const activeUploadPolicy = isBetweenTurns(projection) ? undefined : ctx.get(UploadPolicyKey);
+      return {
+        ...(activeUploadPolicy !== undefined && { activeUploadPolicy }),
+        react: (facts) =>
+          reactTo(ctx, input.agent, facts, session.history, !inExecute, input.priority),
+        serializedContext: serializeCoreContext(ctx),
+        session: dropClosedRecords(saveSessionProjection(session, ctx), projection),
+      };
+    };
     const runCheckpoint =
       input.checkpoint === undefined
         ? undefined
@@ -279,6 +292,35 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       let hasConvertedStaleAnswers = false;
       let ignoredDroppedAnswerDelivery = false;
       if (rawAnswers !== undefined && rawAnswers.length > 0 && effectiveInput !== undefined) {
+        if (
+          !between &&
+          (hasModelPayload(effectiveInput) || (readClientContext(effectiveInput)?.length ?? 0) > 0)
+        ) {
+          const admittedForSteering = isSteeringDelivery(
+            {
+              ...(effectiveInput.auth !== undefined && { auth: effectiveInput.auth }),
+              payloads: [{ message: effectiveInput.message }],
+              ...(effectiveInput.principalPolicy !== undefined && {
+                principalPolicy: effectiveInput.principalPolicy,
+              }),
+              ...(effectiveInput.turnPolicy !== undefined && {
+                turnPolicy: effectiveInput.turnPolicy,
+              }),
+            },
+            { callerCallId: undefined, principal: principalOf(prevAuth) },
+            { paused: openIds.size > 0 },
+          );
+          if (!admittedForSteering) {
+            const {
+              context: _droppedContext,
+              history: _droppedHistory,
+              message: _droppedMessage,
+              outputSchema: _droppedOutputSchema,
+              ...answersOnly
+            } = effectiveInput;
+            effectiveInput = omitClientContext(answersOnly);
+          }
+        }
         const explicitResponder = effectiveInput.auth;
         const matched = rawAnswers.filter((a) => openIds.has(a.interactionId));
         const stale = rawAnswers.filter((a) => !openIds.has(a.interactionId));
@@ -311,17 +353,17 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           }
         }
       }
-      const hasAnswers = hasMatchingAnswers;
       const hasMsg =
         hasConvertedStaleAnswers ||
         effectiveInput?.message !== undefined ||
         (effectiveInput?.context !== undefined && effectiveInput.context.length > 0);
+      const hasAnswersOnly = hasMatchingAnswers && !hasMsg;
       const base = {
         deliveryAuth: effectiveInput?.auth,
         deliverySteeredBy: undefined,
         hasDelivery:
           effectiveInput !== undefined &&
-          (hasMsg || hasAnswers || (effectiveInput.deliveries?.length ?? 0) > 0),
+          (hasMsg || hasMatchingAnswers || (effectiveInput.deliveries?.length ?? 0) > 0),
         principalPolicy: effectiveInput?.principalPolicy ?? ("match" as const),
         previousAuth: prevAuth,
         previousSteeredBy: prevSteered,
@@ -345,7 +387,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         currentAuth: preAuth,
         deferCallerSteeredClear: pre.deferCallerSteeredClear,
         hadInitiator: hadInit,
-        hasAnswers,
+        hasAnswers: hasAnswersOnly,
         ignoredActiveDelivery: false,
         resolvedHasMessage: hasMsg,
       });
@@ -367,11 +409,16 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         },
         sessionId: input.session.sessionId,
       } as never);
-      const effectiveUploadPolicy = input.uploadPolicy ?? effectiveInput?.uploadPolicy;
+      const effectiveUploadPolicy = between
+        ? effectiveInput?.uploadPolicy
+        : mergeUploadPolicies(input.uploadPolicy, effectiveInput?.uploadPolicy);
       if (effectiveUploadPolicy !== undefined) {
         ctx.setVirtualContext(UploadPolicyKey, effectiveUploadPolicy);
+        if (effectiveInput !== undefined && effectiveInput.uploadPolicy !== effectiveUploadPolicy) {
+          effectiveInput = { ...effectiveInput, uploadPolicy: effectiveUploadPolicy };
+        }
       }
-      if (hasAnswers && effectiveInput?.answers !== undefined) {
+      if (hasMatchingAnswers && effectiveInput?.answers !== undefined) {
         const explicitResponder = effectiveInput.auth;
         if (explicitResponder !== undefined) {
           effectiveInput = {
