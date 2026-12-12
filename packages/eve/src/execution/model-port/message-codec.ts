@@ -1,10 +1,13 @@
 import type { ModelMessage } from "ai";
 
+import { AUTHOR_KIND_KEY, isUserMessageKind, MESSAGE_ORIGIN_KEY } from "#harness/messages.js";
 import { base64ToBytes, bytesToBase64 } from "#shared/bytes.js";
 import type {
   EveFilePart,
   EveFileSource,
   EveMessage,
+  EveMessageKind,
+  EveMessageOrigin,
   EvePart,
   EveProviderOpaquePart,
   EveToolResultPart,
@@ -32,9 +35,10 @@ const LEGACY_ONLY_PART_TYPES = new Set([
 
 type AiProviderOptions = NonNullable<ModelMessage["providerOptions"]>;
 
-type RawUserMessage = Extract<ModelMessage, { readonly role: "user" }> & {
+type RawMessageEnvelope = ModelMessage & {
   readonly kind?: HistoryMessageKind;
   readonly metadata?: Readonly<Record<string, unknown>>;
+  readonly summary?: true;
 };
 
 export function fromAiSdkMessages(messages: readonly ModelMessage[]): EveMessage[] {
@@ -70,14 +74,71 @@ export function decodeStoredMessage(value: unknown): ModelMessage {
   return toAiSdkMessage(value as EveMessage);
 }
 
+function readEnvelopeFields(message: ModelMessage): {
+  readonly kind?: EveMessageKind;
+  readonly origin?: EveMessageOrigin;
+  readonly summary?: true;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+} {
+  const raw = message as RawMessageEnvelope;
+  const rawMetadata = isObject(raw.metadata) ? raw.metadata : undefined;
+  const origin: EveMessageOrigin | undefined =
+    rawMetadata?.[MESSAGE_ORIGIN_KEY] === "injected" ? "injected" : undefined;
+  const authorKind =
+    typeof rawMetadata?.[AUTHOR_KIND_KEY] === "string" ? rawMetadata[AUTHOR_KIND_KEY] : undefined;
+  const kind: EveMessageKind | undefined =
+    authorKind ?? (message.role === "user" ? raw.kind : undefined);
+  let metadata: Record<string, unknown> | undefined;
+  if (rawMetadata !== undefined) {
+    for (const [key, value] of Object.entries(rawMetadata)) {
+      if (key === MESSAGE_ORIGIN_KEY || key === AUTHOR_KIND_KEY || FORBIDDEN_KEYS.has(key)) {
+        continue;
+      }
+      metadata ??= {};
+      metadata[key] = value;
+    }
+  }
+  return {
+    ...(kind !== undefined && { kind }),
+    ...(origin !== undefined && { origin }),
+    ...(raw.summary === true && { summary: true as const }),
+    ...(metadata !== undefined && { metadata }),
+  };
+}
+
+function buildSdkMetadata(
+  message: EveMessage,
+  customKind: string | undefined,
+): Record<string, unknown> | undefined {
+  let out: Record<string, unknown> | undefined;
+  if (message.metadata !== undefined) {
+    for (const [key, value] of Object.entries(message.metadata)) {
+      if (FORBIDDEN_KEYS.has(key)) continue;
+      out ??= {};
+      out[key] = value;
+    }
+  }
+  if (customKind !== undefined) {
+    out ??= {};
+    out[AUTHOR_KIND_KEY] = customKind;
+  }
+  if (message.origin === "injected") {
+    out ??= {};
+    out[MESSAGE_ORIGIN_KEY] = "injected";
+  }
+  return out;
+}
+
 export function fromAiSdkMessage(message: ModelMessage): EveMessage {
   const providerOptions = message.providerOptions;
+  const envelope = readEnvelopeFields(message);
   if (message.role === "tool") {
     const toolParts = message.content.map(fromAiSdkPart) as (
       | EveToolResultPart
       | EveProviderOpaquePart
     )[];
     return {
+      ...envelope,
       content: appendMessageProviderOptions(toolParts, providerOptions),
       role: "tool",
     };
@@ -92,26 +153,33 @@ export function fromAiSdkMessage(message: ModelMessage): EveMessage {
             : content.map(fromAiSdkPart),
           providerOptions,
         );
-  if (message.role === "user") {
-    const raw = message as RawUserMessage;
-    return {
-      ...(raw.kind !== undefined && { kind: raw.kind }),
-      ...(raw.metadata !== undefined && { metadata: raw.metadata }),
-      content: normalizedContent,
-      role: "user",
-    };
-  }
-  return { content: normalizedContent, role: message.role };
+  return { ...envelope, content: normalizedContent, role: message.role };
+}
+
+function buildSdkEnvelope(message: EveMessage): Record<string, unknown> {
+  const isUser = message.role === "user";
+  const builtinKind =
+    isUser && message.kind !== undefined && isUserMessageKind(message.kind)
+      ? message.kind
+      : undefined;
+  const customKind =
+    message.kind !== undefined && builtinKind === undefined ? message.kind : undefined;
+  const sdkKind = isUser
+    ? (builtinKind ??
+      (customKind !== undefined || message.origin === "injected"
+        ? "context.instruction"
+        : undefined))
+    : undefined;
+  const metadata = buildSdkMetadata(message, customKind);
+  return {
+    ...(sdkKind !== undefined && { kind: sdkKind }),
+    ...(metadata !== undefined && { metadata }),
+    ...(message.summary === true && { summary: true as const }),
+  };
 }
 
 export function toAiSdkMessage(message: EveMessage): ModelMessage {
-  const extra =
-    message.role === "user"
-      ? {
-          ...(message.kind !== undefined && { kind: message.kind }),
-          ...(message.metadata !== undefined && { metadata: message.metadata }),
-        }
-      : {};
+  const extra = buildSdkEnvelope(message);
   if (typeof message.content === "string") {
     return { ...extra, content: message.content, role: message.role } as ModelMessage;
   }

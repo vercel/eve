@@ -35,11 +35,17 @@ const INJECTED_KINDS = new Set([
 
 function withoutInjectedEve(history: readonly EveMessage[]): EveMessage[] {
   return history.filter((message, index) => {
+    if (message.summary === true) return false;
     if (message.role === "user") {
       return message.kind === undefined || !INJECTED_KINDS.has(message.kind);
     }
+    if (message.role !== "assistant") return true;
     const before = history[index - 1];
-    return !(before?.role === "user" && before.kind === "context.compaction");
+    return !(
+      before?.role === "user" &&
+      before.kind === "context.compaction" &&
+      before.summary !== true
+    );
   });
 }
 

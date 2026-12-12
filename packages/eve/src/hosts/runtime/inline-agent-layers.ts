@@ -1279,12 +1279,12 @@ export function toServerCoreAgentInput(
     memoryLayers.some((layer) => layer.id?.startsWith("tool:")) ||
     Object.values(tools).some((tool) => tool.deferred === true);
 
-  const preLayers: HarnessLayer[] = [
-    ...(hasCatalogFeatures
-      ? [catalogLayerFor({ trackDynamicTools: memoryLayers.length > 0 })]
-      : []),
-    ...(effectiveApproval !== undefined ? [inlineAgentApprovalLayer(effectiveApproval)] : []),
-  ];
+  const catalogLayer = hasCatalogFeatures
+    ? catalogLayerFor({ trackDynamicTools: memoryLayers.length > 0 })
+    : undefined;
+
+  const preLayers =
+    effectiveApproval === undefined ? [] : [inlineAgentApprovalLayer(effectiveApproval)];
 
   const postLayers: HarnessLayer[] = [
     approvalsLayer,
@@ -1341,6 +1341,7 @@ export function toServerCoreAgentInput(
     def.limits?.sessionTimeoutMs !== undefined || effectiveSessionUsage !== undefined;
 
   return {
+    ...(catalogLayer !== undefined && { catalogLayer }),
     ...(def.compaction?.threshold !== undefined && {
       compaction: { threshold: def.compaction.threshold },
     }),

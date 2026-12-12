@@ -2,9 +2,13 @@ import { generateText, type ModelMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { moveToolResultFilesToUserMessages } from "#execution/attachments/staging.js";
+import { moveToolResultFilesToUserMessages } from "#execution/model-port/call/request.js";
 import { encodeSandboxRef } from "#shared/attachments/sandbox-refs.js";
-import type { EveMessage } from "#shared/eve-message.js";
+import {
+  filterConversationHistory,
+  isInjectedMessage,
+  type EveMessage,
+} from "#shared/eve-message.js";
 import { isModelCallError } from "#shared/model-error.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 import {
@@ -840,5 +844,73 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
         type: "file",
       });
     }
+  });
+
+  it("round-trips custom kind, runtime-owned injected origin, and summary across all 4 roles and filters injected messages from conversation history", () => {
+    const messages: EveMessage[] = [
+      {
+        content: "Workspace rule",
+        kind: "policy",
+        origin: "injected",
+        role: "system",
+        summary: true,
+      },
+      {
+        content: "cwd: /workspace",
+        kind: "environment",
+        origin: "injected",
+        role: "user",
+      },
+      {
+        content: "Injected user-kind note",
+        kind: "user",
+        origin: "injected",
+        role: "user",
+      },
+      {
+        content: "Real user turn",
+        kind: "user",
+        role: "user",
+      },
+      {
+        content: "Prior summary",
+        kind: "compaction",
+        origin: "injected",
+        role: "assistant",
+        summary: true,
+      },
+      {
+        content: "Real assistant reply",
+        role: "assistant",
+      },
+      {
+        content: [{ callId: "c1", output: "ok", toolName: "ping", type: "tool-result" }],
+        kind: "synthetic",
+        origin: "injected",
+        role: "tool",
+        summary: true,
+      },
+    ];
+
+    const sdk = toAiSdkMessages(messages);
+    expect(sdk[1]).toEqual({
+      content: "cwd: /workspace",
+      kind: "context.instruction",
+      metadata: { "eve.kind": "environment", "eve.origin": "injected" },
+      role: "user",
+    });
+    expect(sdk[2]).toEqual({
+      content: "Injected user-kind note",
+      kind: "user",
+      metadata: { "eve.origin": "injected" },
+      role: "user",
+    });
+    expect(fromAiSdkMessages(sdk)).toEqual(messages);
+
+    expect(messages.map(isInjectedMessage)).toEqual([true, true, true, false, true, false, true]);
+    expect(filterConversationHistory(messages)).toEqual([
+      { content: "Real user turn", kind: "user", role: "user" },
+      { content: "Real assistant reply", role: "assistant" },
+    ]);
   });
 });

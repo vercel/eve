@@ -20,6 +20,8 @@ import { captureLogRecords } from "#testing/log-records.js";
 import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
+import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
+import { filterConversationHistory } from "#shared/eve-message.js";
 import {
   defineHarness,
   isModelCallError,
@@ -500,6 +502,11 @@ describe("defineHarness stages end-to-end", () => {
 
     const seenCompactSnapshots: {
       readonly input: string;
+      readonly history: readonly {
+        readonly content: unknown;
+        readonly origin?: string;
+        readonly role: string;
+      }[];
       readonly instructions: readonly InstructionBlock[];
       readonly model: {
         readonly id: string;
@@ -518,6 +525,11 @@ describe("defineHarness stages end-to-end", () => {
               compact: async (ctx, below) => {
                 order.push(`outer:${ctx.history.length}`);
                 seenCompactSnapshots.push({
+                  history: ctx.history.map(({ content, origin, role }) => ({
+                    content,
+                    ...(origin !== undefined && { origin }),
+                    role,
+                  })),
                   input: ctx.input,
                   instructions: ctx.instructions,
                   model: {
@@ -568,18 +580,24 @@ describe("defineHarness stages end-to-end", () => {
     );
     expect(reply).toBe("after compaction");
 
-    expect(order).toEqual(["outer:1", "outer:3", "inner:3", "outer:1"]);
+    expect(order).toEqual(["outer:2", "outer:4", "inner:4", "outer:1"]);
+    const firstTurnId = seenCompactSnapshots[0]?.turnId;
+    expect(firstTurnId).toBeTruthy();
     expect(seenCompactSnapshots[0]).toMatchObject({
+      history: [
+        { content: `Context for ${firstTurnId}.`, origin: "injected", role: "user" },
+        { content: "turn one", role: "user" },
+      ],
       input: "turn one",
       instructions: [{ text: "Keep answers brief." }],
       model: { contextWindowTokens: 200_000, id: "claude-sonnet-4-5", provider: "anthropic" },
       toolNames: ["ping"],
     });
     expect(seenCompactSnapshots[0]?.sessionId).toBeTruthy();
-    expect(seenCompactSnapshots[0]?.turnId).toBeTruthy();
     expect(calls).toHaveLength(2);
     expect(JSON.stringify(calls[1]?.prompt)).toContain("Harness compacted checkpoint.");
     expect(JSON.stringify(calls[1]?.prompt)).not.toContain("verbose tool output");
+    expect(JSON.stringify(calls[1]?.prompt)).not.toContain(`Context for ${firstTurnId}.`);
   });
 
   it("blocks workflow programs from invoking a direct custom tool or search() removed by request", async () => {
@@ -868,5 +886,141 @@ describe("defineHarness stages end-to-end", () => {
     expect(observedReasons).toEqual([
       { reason: { kind: "rate_limit", retryAfterMs: 1_250, status: 429 }, retryable: true },
     ]);
+  });
+
+  it("commits turnContext once before input in canonical session.history() with custom kind and injected provenance, including no-op turns", async () => {
+    const calls: LanguageModelV4CallOptions[] = [];
+    let turnContextRuns = 0;
+    const model = captureModel(calls, (_options, index) => {
+      if (index === 0 || index === 2) {
+        return toolCallStreamResult({ input: "{}", toolCallId: `c_${index}`, toolName: "ping" });
+      }
+      return textStreamResult(`reply_${index}`);
+    });
+
+    const session = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          extends: false,
+          provideTools: {
+            ping: defineTool({
+              description: "Ping.",
+              execute: async () => "pong",
+              inputSchema: {},
+            }),
+          },
+          turnContext: () => {
+            turnContextRuns += 1;
+            return turnContextRuns === 1
+              ? [{ content: "cwd: /workspace", kind: "environment", role: "user" }]
+              : [];
+          },
+        }),
+        model,
+      },
+    });
+
+    try {
+      await session.send("first turn");
+      expect(turnContextRuns).toBe(1);
+      expect(calls).toHaveLength(2);
+
+      const historyAfterTurn1 = fromAiSdkMessages(await session.history());
+      expect(historyAfterTurn1[0]).toMatchObject({
+        content: "cwd: /workspace",
+        kind: "environment",
+        origin: "injected",
+        role: "user",
+      });
+      expect(historyAfterTurn1[1]).toMatchObject({
+        content: "first turn",
+        kind: "user",
+        role: "user",
+      });
+      expect(historyAfterTurn1[1]?.origin).toBeUndefined();
+      expect(filterConversationHistory(historyAfterTurn1).map((m) => m.role)).toEqual([
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+      ]);
+
+      await session.send("second turn");
+      expect(turnContextRuns).toBe(2);
+      expect(calls).toHaveLength(4);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("does not re-run or duplicate turnContext across durable approval resume or empty turnContext results", async () => {
+    const storage = createMemoryStorage();
+    const sessionId = "s-turn-context-approval-resume";
+    const calls: LanguageModelV4CallOptions[] = [];
+    let turnContextRuns = 0;
+    const model = captureModel(calls, (_options, index) => {
+      if (index === 0 || index === 2) {
+        return toolCallStreamResult({ input: "{}", toolCallId: `c_${index}`, toolName: "deploy" });
+      }
+      return textStreamResult(`done_${index}`);
+    });
+    const makeSession = () =>
+      createCoreSession({
+        agent: {
+          harness: defineHarness({
+            extends: false,
+            provideTools: {
+              deploy: defineTool({
+                approval: () => "user-approval",
+                description: "Deploy.",
+                execute: async () => "deployed",
+                inputSchema: {},
+              }),
+            },
+            turnContext: () => {
+              turnContextRuns += 1;
+              return turnContextRuns === 1
+                ? [{ content: "cwd: /workspace", kind: "environment", role: "user" }]
+                : [];
+            },
+          }),
+          model,
+        },
+        sessionId,
+        storage,
+      });
+
+    const first = makeSession();
+    const parked1 = await first.send("deploy first");
+    expect(parked1.status).toBe("parked");
+    expect(turnContextRuns).toBe(1);
+    const approval1 = parked1.openInteractionIds[0]!;
+
+    const resumed = makeSession();
+    try {
+      const done1 = await resumed.answer(approval1, { optionId: "approve" });
+      expect(done1.status).toBe("idle");
+      expect(turnContextRuns).toBe(1);
+
+      const history1 = fromAiSdkMessages(await resumed.history());
+      const injected = history1.filter((message) => message.origin === "injected");
+      expect(injected).toEqual([
+        expect.objectContaining({
+          content: "cwd: /workspace",
+          kind: "environment",
+          origin: "injected",
+          role: "user",
+        }),
+      ]);
+
+      const parked2 = await resumed.send("deploy second");
+      expect(parked2.status).toBe("parked");
+      expect(turnContextRuns).toBe(2);
+      const done2 = await resumed.answer(parked2.openInteractionIds[0]!, { optionId: "approve" });
+      expect(done2.status).toBe("idle");
+      expect(turnContextRuns).toBe(2);
+    } finally {
+      storage.close?.();
+    }
   });
 });
