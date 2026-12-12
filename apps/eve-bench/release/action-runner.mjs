@@ -16,6 +16,7 @@ import { HARNESSES } from "../src/core/harness-names.ts";
 import { isMeasured } from "../src/core/measurement.ts";
 import { contenderModels, describeEve, describeModels } from "../src/core/recorded-models.ts";
 import { modelVersionKey, resolveModelVersion } from "../src/core/model-version.ts";
+import { renderCompactionTable, summarizeCompaction } from "../src/core/compaction.ts";
 import { renderOverheadTable, summarizeOverhead } from "../src/core/overhead.ts";
 import { aggregateTasks, renderPerformanceDetails, renderTaskTable } from "../src/core/report.ts";
 import { canPoolResults, poolJobResults } from "../src/core/result-pool.ts";
@@ -207,6 +208,7 @@ export { commentMarkdown, diagnosticEntries, EVE_FAMILY, HARNESSES, trialName };
  *     readonly compatibility: CompatibilityCheck | null;
  *   }>;
  *   overhead: Record<string, ReturnType<typeof summarizeOverhead>>;
+ *   compaction: Record<string, ReturnType<typeof summarizeCompaction>>;
  *   issues: string[];
  *   store: StoreState;
  *   comparison?: ComparisonOutcome;
@@ -965,6 +967,12 @@ export function buildReport(manifest, assessments) {
         summarizeOverhead(assessment.result.trials ?? []),
       ]),
     ),
+    compaction: Object.fromEntries(
+      list.map((assessment) => [
+        assessment.harness,
+        summarizeCompaction(assessment.result.trials ?? []),
+      ]),
+    ),
     issues: list.flatMap((assessment) => assessment.issues),
     store: emptyStore(manifest.store?.status ?? "unavailable", [...(manifest.store?.issues ?? [])]),
   };
@@ -1283,6 +1291,8 @@ export async function reportMarkdown(report) {
     lines.push("", renderDimensionSections(columns));
     const overhead = renderOverheadTable(columns);
     if (overhead) lines.push("", "## Overhead", "", overhead);
+    const compaction = renderCompactionTable(columns);
+    if (compaction) lines.push("", "## Compaction", "", compaction);
   }
   if (compared) lines.push("", ...renderComparedInputs(report));
   const diagnostics = diagnosticEntries(report.diagnostics ?? [], columns);

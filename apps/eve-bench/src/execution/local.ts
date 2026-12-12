@@ -26,6 +26,7 @@ export class LocalJobBackend implements JobBackend {
       eve: request.eve,
       agentDir: request.agent,
       reasoning: request.reasoning,
+      compaction: request.compaction,
     });
     const datasetTaskDirs = request.selection.tasks.length
       ? await taskDirs(
