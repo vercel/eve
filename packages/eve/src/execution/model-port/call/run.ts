@@ -34,6 +34,7 @@ import {
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
+import { workingTaskIds } from "#execution/core/background-tasks.js";
 import type { AttachmentStager } from "#context/core-host.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import type { NextStageSnapshot } from "#execution/core/harness-next.js";
@@ -1195,9 +1196,7 @@ export async function runModelStep(
           {
             excludedActionToolNames: new Set([REPLY_TOOL_NAME]),
             finalReplyOnly: runtime.finalReplyOnly,
-            held:
-              runtime.finalReplyOnly &&
-              runtime.hostPorts.backgroundTasks.workingTaskIds(store.session()).length > 0,
+            held: runtime.finalReplyOnly && workingTaskIds(store.session()).length > 0,
             interruptSignal: generation.signal,
             ...(eager !== undefined && {
               onToolCall: (toolCall, streamPublish) => eager.observe(toolCall, streamPublish),

@@ -1476,7 +1476,6 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "execution/agent-sessions/requests.ts": ["tools/owner.js"],
     "execution/agent-sessions/session.ts": ["tools/ask.js"],
     "execution/child-binding.ts": ["world.js"],
-    "execution/code-mode/program-calls.ts": ["subagents/workflow.js"],
     "execution/connections/callback-route.ts": ["session-inbox/owner.js"],
     "execution/default-continuation-drivers.ts": ["tools/continuation-driver.js"],
     "execution/default-session-runtime.ts": ["runtime.js"],

@@ -179,14 +179,6 @@ describe("HostPorts concurrent isolation and fault-injection DST", () => {
       expect(() => ports.webSearchProvider.resolveWebSearchProviderTool("openai")).toThrow(
         CoreHostNotRegisteredError,
       );
-      expect(() =>
-        ports.backgroundTasks.dispatchCalls({} as never, {
-          calls: [{ input: {}, toolCallId: "c1", toolName: "bg" }],
-          clearances: {},
-          tools: { get: () => undefined },
-          turnId: "t1",
-        }),
-      ).toThrow(CoreHostNotRegisteredError);
     });
   });
 });

@@ -1,14 +1,8 @@
-import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
-import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { ProgramAgentCallInput } from "#execution/code-mode/agent-call-reference.js";
+import type { JsonValue } from "#shared/json.js";
 import type { WorkflowToolContext } from "#tools/workflow-definition.js";
 
-export interface ProgramAgentCallInput {
-  readonly target: string;
-  readonly message: string;
-  readonly model?: string;
-  readonly reasoning?: AgentReasoningDefinition;
-  readonly outputSchema?: JsonObject;
-}
+export type { ProgramAgentCallInput };
 
 export async function callProgramAgent(
   input: ProgramAgentCallInput,

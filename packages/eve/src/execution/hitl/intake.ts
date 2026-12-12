@@ -43,7 +43,11 @@ import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-can
 import type { HarnessToolLookup, HarnessStepInput, StepResult } from "#harness/types.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
-import { coreHost, resolvedCoreHost, type BackgroundDispatch } from "#context/core-host.js";
+import {
+  dispatchCalls as dispatchBackgroundCalls,
+  type BackgroundDispatch,
+} from "#execution/core/background-tasks.js";
+import { coreHost } from "#context/core-host.js";
 import {
   admitAnswers,
   approvalMemory,
@@ -429,7 +433,7 @@ function dispatchCalls(
   store: SessionStore,
   input: BackgroundDispatch,
 ): readonly RuntimeWorkflowTaskRequest[] {
-  const dispatched = resolvedCoreHost().backgroundTasks.dispatchCalls(store.session(), input);
+  const dispatched = dispatchBackgroundCalls(store.session(), input);
   store.setSession(dispatched.session);
   return dispatched.requests;
 }
