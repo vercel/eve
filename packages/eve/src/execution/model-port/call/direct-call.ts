@@ -112,8 +112,11 @@ export async function createDirectModelCaller(
       : reusesTurnModel
         ? await input.turnModel()
         : which === undefined && defaultChoice?.model !== undefined
-          ? await credentialedModelOf(defaultChoice.model)
-          : await credentialedModelOf(await config.resolveModel(reference!));
+          ? await credentialedModelOf(defaultChoice.model, runtime.hostPorts.modelCredentials)
+          : await credentialedModelOf(
+              await config.resolveModel(reference!),
+              runtime.hostPorts.modelCredentials,
+            );
   const profile = resolveModelProfile(model);
   const stack = await sessionHarness(runtime.ctx);
   const headers = buildGatewayAttributionHeaders(profile, config.runtimeIdentity);
@@ -231,6 +234,7 @@ export async function createDirectModelCaller(
         const resolvedProviderOptions = resolveCallProviderOptions({
           agentTag: activeAgentTag,
           auth: runtime.ctx.get(AuthKey) ?? null,
+          ctx: runtime.ctx,
           overrides: shaped.providerOptions,
           profile: active.profile,
           promptCache: promptCache === "turn" ? undefined : "none",
@@ -249,6 +253,7 @@ export async function createDirectModelCaller(
           nativePrepared.messages,
           active.profile,
           runtime.ctx,
+          runtime.hostPorts.attachments,
         );
         const activeIsNative =
           active.profile.nativeCompaction?.isTrigger(nativePrepared.providerOptions) === true;

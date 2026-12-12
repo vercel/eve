@@ -201,6 +201,68 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
   const accepted = new Promise<void>((resolve) => {
     resolveAccepted = resolve;
   });
+  if (input.answers !== undefined && input.answers.length > 0) {
+    const pending = await rt.pending(sessionId);
+    const targets = new Set<string>();
+    const primary = pending.find(
+      (entry) => entry.row.interactionId === input.answers![0]!.interactionId,
+    );
+    const targetSessionId = primary?.sessionId ?? sessionId;
+    const targetRuntime = primary?.runtime ?? rt;
+    const mappedAnswers = input.answers.map((answer) => {
+      const match = pending.find((entry) => entry.row.interactionId === answer.interactionId);
+      targets.add(match?.sessionId ?? sessionId);
+      return {
+        deliveryId,
+        interactionId: match?.targetInteractionId ?? answer.interactionId,
+        ...(answer.optionId !== undefined && { optionId: answer.optionId }),
+        responder: input.auth ?? null,
+        responseId: `r_${crypto.randomUUID()}`,
+        ...(answer.text !== undefined && { text: answer.text }),
+      };
+    });
+    if (targets.size > 1) {
+      throw new Error(
+        `session.respond() cannot mix answers targeting different sessions (${[...targets].join(", ")}). Call session.respond() separately per target session.`,
+      );
+    }
+    const drivePromise = track(
+      targetRuntime
+        .deliver(
+          targetSessionId,
+          {
+            answers: mappedAnswers,
+            auth: input.auth ?? null,
+            deliveries: [{ deliveryId, parts: [] }],
+            ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
+          },
+          {
+            ...(targetSessionId === sessionId &&
+              input.channelMeta !== undefined && { channelMeta: input.channelMeta }),
+            onAccepted(info) {
+              acceptedNextLineSeq = info?.nextLineSeq;
+              resolveAccepted();
+            },
+          },
+        )
+        .then(async (res) => {
+          if (res.duplicate === true && res.status === "running") {
+            await targetRuntime.wake(targetSessionId);
+          }
+          return res;
+        }),
+      input.waitUntil,
+    );
+    await awaitAcceptance(accepted, drivePromise, input.signal);
+    const startIndex = input.deliveryId !== undefined ? 0 : (acceptedNextLineSeq ?? 0);
+    return createTrackedDelivery({
+      deliveryId,
+      drivePromise,
+      openStream: (streamOptions) => streamEvents(targetSessionId, streamOptions),
+      sessionId: targetSessionId,
+      startIndex,
+    });
+  }
   const stepPayload = attachInputText(
     {
       ...(input.auth !== undefined && { auth: input.auth }),
@@ -223,6 +285,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
   const drivePromise = track(
     rt
       .deliver(sessionId, stepPayload, {
+        ...(input.channelMeta !== undefined && { channelMeta: input.channelMeta }),
         onAccepted(info) {
           acceptedNextLineSeq = info?.nextLineSeq;
           resolveAccepted();

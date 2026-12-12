@@ -1,6 +1,9 @@
 import { buildAdapterContext } from "#channel/adapter-context.js";
-import { callAdapterEventHandler, type ChannelAdapterContext } from "#channel/adapter.js";
-import { createBackgroundWork } from "#channel/background-work.js";
+import {
+  callAdapterEventHandler,
+  createAdapterEventDispatcher,
+  type ChannelAdapterContext,
+} from "#channel/adapter.js";
 import { type ContextContainer } from "#context/container.js";
 import { runEffects, type RunEffectsInput } from "#definitions/cached-slot.js";
 import { runHarnessObservers } from "#definitions/harness/stack.js";
@@ -18,7 +21,7 @@ import {
 import { type SessionPublication } from "#harness/types.js";
 import { withUsageInEffect } from "#harness/usage-sink.js";
 import { eventsOfLine } from "#protocol/session-lines.js";
-import { type SessionEvent, type SessionStreamEvent } from "#protocol/session-event.js";
+import { type SessionStreamEvent } from "#protocol/session-event.js";
 import { type FactPosition } from "#protocol/session-events/envelope.js";
 import { commitDataFact } from "#harness/session-machine/data.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
@@ -217,54 +220,23 @@ function createSessionEventDispatcher(input: {
   const adapterCtx = buildAdapterContext(adapter, ctx);
   const deliveryCtx = inputSource === undefined ? adapterCtx : { ...adapterCtx, inputSource };
   let reacting: Promise<void> = Promise.resolve();
-  const background = createBackgroundWork({ adapterKind: adapter.kind });
-  const waitUntilFor = background.waitUntilFor;
   const saveChannelState = () =>
     setChannelContext(ctx, { ...adapter, state: { ...adapterCtx.state } });
+  const adapterDispatcher = createAdapterEventDispatcher({
+    adapter,
+    beforeEvent: (event) => forwardSessionInput(ctx, event, inputSource),
+    invoke: (event, meta) => callAdapterEventHandler(adapter, event, { ...deliveryCtx, ...meta }),
+    onAfterDeliver: saveChannelState,
+  });
 
   return {
     adapterCtx,
-    async deliver(written) {
-      if (written.length === 0) return;
-      let line: { facts: SessionEvent[]; position: FactPosition; view: SessionView } | undefined;
-      const committed = async () => {
-        if (line === undefined) return;
-        const { facts, position, view } = line;
-        line = undefined;
-        await callAdapterEventHandler(
-          adapter,
-          { facts, position: position.line },
-          {
-            ...deliveryCtx,
-            position,
-            scope: undefined,
-            view,
-            waitUntil: waitUntilFor("committed"),
-          },
-        );
-      };
-      for (const { event, position, progress, view } of written) {
-        if (line !== undefined && line.position.line !== position.line) await committed();
-        if (await forwardSessionInput(ctx, event, inputSource)) continue;
-        if (!progress) (line ??= { facts: [], position, view }).facts.push(event);
-        const scope = "scope" in event ? event.scope : undefined;
-        const waitUntil = waitUntilFor(event.type);
-        await callAdapterEventHandler(adapter, event, {
-          ...deliveryCtx,
-          position,
-          scope,
-          view,
-          waitUntil,
-        });
-      }
-      await committed();
-      saveChannelState();
-    },
+    deliver: adapterDispatcher.deliver,
     async settle() {
       await reacting;
-      if (await background.settle()) saveChannelState();
+      if (await adapterDispatcher.settle()) saveChannelState();
     },
-    close: background.close,
+    close: adapterDispatcher.close,
     react(written, options) {
       if (written.length === 0) return Promise.resolve();
       const reacted = reacting.then(async () => {

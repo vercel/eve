@@ -34,7 +34,7 @@ import {
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
-import { coreAttachments, coreHost } from "#context/core-host.js";
+import type { AttachmentStager } from "#context/core-host.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import type { NextStageSnapshot } from "#execution/core/harness-next.js";
 import { enforceBudget, humanInputContext } from "#execution/hitl/intake.js";
@@ -251,8 +251,9 @@ export async function materializeAttempt(
   messages: readonly ModelMessage[],
   profile: ModelProfile,
   ctx: ContextAccessor,
+  attachments: AttachmentStager,
 ): Promise<ModelMessage[]> {
-  const hydrated = await coreAttachments().hydrateSandboxAttachments(messages, ctx);
+  const hydrated = await attachments.hydrateSandboxAttachments(messages, ctx);
   return withTrailingUserNote(hydrated, undefined, profile);
 }
 
@@ -839,7 +840,7 @@ export async function runModelStep(
     const credentialError = credentialErrorIn(error);
     if (credentialError !== undefined) {
       if (generation.interrupted) return await steered();
-      const creds = coreHost().modelCredentials;
+      const creds = runtime.hostPorts.modelCredentials;
       if (creds === undefined) throw error;
       return await handleModelCredentialError(runtime, store, creds, credentialError, async () => {
         generation.end();
@@ -1008,7 +1009,12 @@ export async function runModelStep(
         messages: encoded,
         providerOptions: shaped.providerOptions,
       });
-      callMessages = await materializeAttempt(nativeShaped.messages, active.profile, runtime.ctx);
+      callMessages = await materializeAttempt(
+        nativeShaped.messages,
+        active.profile,
+        runtime.ctx,
+        runtime.hostPorts.attachments,
+      );
       effectiveTools = narrowRequestTools(preparedTools, shaped.tools);
       effectiveProviderOptions = nativeShaped.providerOptions as
         | Record<string, JsonObject>
@@ -1016,7 +1022,12 @@ export async function runModelStep(
       effectiveReasoning = shaped.reasoning;
       effectiveMaxOutputTokens = shaped.maxOutputTokens;
     } else {
-      callMessages = await materializeAttempt(preparedMessages, active.profile, runtime.ctx);
+      callMessages = await materializeAttempt(
+        preparedMessages,
+        active.profile,
+        runtime.ctx,
+        runtime.hostPorts.attachments,
+      );
     }
 
     const removed = new Set(
@@ -1125,6 +1136,7 @@ export async function runModelStep(
             prepareStepRequest({
               agentTag: gatewayAgentTag(active.reference.gatewayAgentTag, activeHeaders),
               auth,
+              ctx: runtime.ctx,
               messages,
               profile: active.profile,
               providerOptions: effectiveProviderOptions,
@@ -1176,7 +1188,7 @@ export async function runModelStep(
             finalReplyOnly: runtime.finalReplyOnly,
             held:
               runtime.finalReplyOnly &&
-              (coreHost().backgroundTasks?.workingTaskIds(store.session()).length ?? 0) > 0,
+              runtime.hostPorts.backgroundTasks.workingTaskIds(store.session()).length > 0,
             interruptSignal: generation.signal,
             ...(eager !== undefined && {
               onToolCall: (toolCall, streamPublish) => eager.observe(toolCall, streamPublish),

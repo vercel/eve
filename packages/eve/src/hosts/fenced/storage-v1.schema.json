@@ -123,7 +123,34 @@
         },
         "principalPolicy": { "enum": ["match", "retain"] },
         "turnPolicy": { "enum": ["steer", "queue"] },
-        "uploadPolicy": { "$ref": "#/$defs/UploadPolicyV1" }
+        "uploadPolicy": { "$ref": "#/$defs/UploadPolicyV1" },
+        "channelMeta": { "$ref": "#/$defs/ChannelDeliveryMetaV1" }
+      }
+    },
+    "ChannelDeliveryMetaV1": {
+      "type": "object",
+      "required": ["channelKey"],
+      "additionalProperties": false,
+      "properties": {
+        "channelKey": { "type": "string", "minLength": 1 },
+        "continuationToken": { "type": "string" },
+        "statePatch": { "type": "object" }
+      }
+    },
+    "ChannelBindingRecordV1": {
+      "type": "object",
+      "required": ["channelKey", "state", "auth", "dispatchedSeq"],
+      "additionalProperties": false,
+      "properties": {
+        "channelKey": { "type": "string", "minLength": 1 },
+        "continuationToken": { "type": "string" },
+        "state": { "type": "object" },
+        "auth": {
+          "oneOf": [{ "$ref": "#/$defs/SessionAuthContextV1" }, { "type": "null" }]
+        },
+        "turnId": { "type": "string" },
+        "dispatchedSeq": { "type": "integer", "minimum": -1 },
+        "retired": { "const": true }
       }
     },
     "SessionRecordV1": {
@@ -208,6 +235,7 @@
             "steps": { "type": "integer", "minimum": 0 }
           }
         },
+        "channel": { "$ref": "#/$defs/ChannelBindingRecordV1" },
         "updatedAt": { "type": "number" }
       }
     },
