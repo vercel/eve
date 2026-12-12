@@ -1,5 +1,26 @@
 # @eve/self-improvement
 
+## 0.5.0
+
+Released 2026-12-12 · [Compare with 0.4.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.4.0...%40eve%2Fself-improvement%400.5.0)
+
+### Features
+
+- Categorize failed tool calls by default, so findings say what kind of failure happened without host classification code.
+  Every failed or degraded call now gets an `errorCategory` inferred from its shell exit code, HTTP status or error text, an `httpStatus` when the text names one, an `errorShape` HMAC that groups unknown errors without storing their text, and a `failure` signature that ties the category to the command, such as `gh run view:not_found` or `weather.forecast:rate_limit`. Values from `telemetry.classify` still win, except an `errorCategory` of `other`, which counts as unset. A cycle adds an evidence reason when a quarter or more of the window's failures have no category, listing the most common unknown shapes. ([#7619](https://github.com/vercel/eve/pull/7619))
+- Give the analyst a per-signature breakdown of a finding's failures, and report a trace finding's principals from the window's observations.
+  Each failure signature now lists its failures, sessions, principals, unrecovered count and prior-window failures, so a finding shows whether one command and error category is spreading or rising. Trace-derived findings no longer report zero principals when observations show who was affected. ([#7635](https://github.com/vercel/eve/pull/7635))
+
+### Bug Fixes
+
+- Keep command signatures consistent with inferred error categories and show which tools account for uncategorized failures.
+  The analyst now sees the most common unknown failure groups across the window, including exit codes, statuses and keyed shapes when available. Calls with no usable error text are counted separately from observations that predate that signal. A standard `:other` placeholder now follows the resolved category in both current and prior windows without replacing custom signatures. ([#7754](https://github.com/vercel/eve/pull/7754))
+- Harden sandbox network policy leases, pre-read size limits, and command timeouts in `@eve/self-improvement` and `@eve/agent-browser`, pin `@eve/video` manifest protocols and catalog-driven capabilities, replace unsafe casts and regex claim settlement in `@eve/board`, and embed built-in computer-use and git scripts as raw asset imports. ([#7695](https://github.com/vercel/eve/pull/7695))
+
+### Dependencies
+
+- Updated eve to 1.12.0.
+
 ## 0.4.0
 
 Released 2026-12-10 · [Compare with 0.3.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.3.0...%40eve%2Fself-improvement%400.4.0)

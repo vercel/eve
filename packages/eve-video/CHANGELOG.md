@@ -1,5 +1,17 @@
 # @eve/video
 
+## 0.1.1
+
+Released 2026-12-12 · [Compare with 0.1.0](https://github.com/vercel/eve/compare/%40eve%2Fvideo%400.1.0...%40eve%2Fvideo%400.1.1)
+
+### Bug Fixes
+
+- Harden sandbox network policy leases, pre-read size limits, and command timeouts in `@eve/self-improvement` and `@eve/agent-browser`, pin `@eve/video` manifest protocols and catalog-driven capabilities, replace unsafe casts and regex claim settlement in `@eve/board`, and embed built-in computer-use and git scripts as raw asset imports. ([#7695](https://github.com/vercel/eve/pull/7695))
+
+### Dependencies
+
+- Updated eve to 1.12.0.
+
 ## 0.1.0
 
 Released 2026-12-03 · [View commits](https://github.com/vercel/eve/commits/%40eve%2Fvideo%400.1.0)
