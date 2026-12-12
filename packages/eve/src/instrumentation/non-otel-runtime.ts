@@ -20,6 +20,7 @@ export function hasMemoryOperationHandler(provider: InstrumentationProviderDefin
 export async function settleInstrumentationOperations(
   operations: readonly (() => void | PromiseLike<void>)[],
 ): Promise<void> {
+  if (operations.length === 0) return;
   const results = await Promise.allSettled(operations.map(async (run) => run()));
   for (const result of results) {
     if (result.status === "rejected") {
@@ -32,13 +33,12 @@ export function installProviderOnlyInstrumentationRuntime(input: {
   readonly providers: readonly InstrumentationProviderDefinition[];
   readonly runtimeContextResolvers?: readonly RuntimeContextResolver[];
 }): InstrumentationRuntime {
+  const flushOperations: Array<() => void | PromiseLike<void>> = input.providers.flatMap(
+    (provider) => (provider.flush === undefined ? [] : [() => provider.flush?.()]),
+  );
   let shutdown: Promise<void> | undefined;
   return registerInstrumentationRuntime({
-    forceFlush: async () => {
-      await settleInstrumentationOperations(
-        input.providers.map((provider) => () => provider.flush?.()),
-      );
-    },
+    forceFlush: () => settleInstrumentationOperations(flushOperations),
     hooks: createInstrumentationHooks({
       parallel: input.providers,
       serialAfter: [],
