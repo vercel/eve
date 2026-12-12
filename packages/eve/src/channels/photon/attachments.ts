@@ -1,4 +1,6 @@
 import type { Attachment, Message } from "#compiled/chat/index.js";
+import { assertWithinLimit, overLimit, readLimitedBytes } from "#attachments/limited-read.js";
+import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
 
 const IMESSAGE_PLATFORM = "iMessage";
 
@@ -10,7 +12,9 @@ interface SpectrumContent {
 }
 
 interface SpectrumAttachment {
+  readonly size?: number;
   read(): Promise<Buffer>;
+  stream?(): Promise<ReadableStream<Uint8Array>>;
 }
 
 interface SpectrumApp {
@@ -97,7 +101,17 @@ async function downloadAttachment(app: unknown, id: string, phone?: string): Pro
     phone,
   );
   if (found === undefined) throw new Error(`iMessage attachment ${id} was not found.`);
-  return await found.read();
+  const maxBytes = DEFAULT_UPLOAD_POLICY.maxBytes;
+  if (typeof found.size === "number" && Number.isFinite(found.size) && found.size > maxBytes) {
+    throw overLimit(maxBytes, "photon");
+  }
+  if (typeof found.stream === "function") {
+    const stream = await found.stream();
+    return await readLimitedBytes({ body: stream, headers: new Headers() }, maxBytes, "photon");
+  }
+  const bytes = await found.read();
+  assertWithinLimit(bytes, maxBytes, "photon");
+  return bytes;
 }
 
 function contentAttachmentIds(content: SpectrumContent | undefined): (string | undefined)[] {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,7 +8,10 @@ import { promisify } from "node:util";
 import test from "node:test";
 
 import { COMPUTER_USE_DRIVER_SOURCES } from "../../extension/lib/computer-use-driver-source.ts";
-import { installComputerUse } from "../../extension/lib/computer-use-sandbox.ts";
+import {
+  COMPUTER_USE_REVALIDATION_KEY,
+  installComputerUse,
+} from "../../extension/lib/computer-use-sandbox.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -81,4 +85,20 @@ test("computer-use bootstrap writes all assets and installs pinned dependencies 
   );
   assert.doesNotMatch(installScript, /\bgh\b/u);
   assert.match(commands.at(-1) ?? "", /sudo -n bash/u);
+});
+
+test("COMPUTER_USE_REVALIDATION_KEY includes a digest of the embedded driver sources", () => {
+  const expectedDigest = createHash("sha256")
+    .update(
+      Object.entries(COMPUTER_USE_DRIVER_SOURCES)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([name, content]) => `${name}\0${content}`)
+        .join("\0"),
+    )
+    .digest("hex")
+    .slice(0, 12);
+  assert.ok(
+    COMPUTER_USE_REVALIDATION_KEY.endsWith(`:${expectedDigest}`),
+    COMPUTER_USE_REVALIDATION_KEY,
+  );
 });

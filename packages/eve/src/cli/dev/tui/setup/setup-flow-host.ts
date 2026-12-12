@@ -38,7 +38,7 @@ import {
   type SetupSelectPanelState,
 } from "./setup-panel.js";
 import { reduceSetupSelectInput, setupSelectionIntent } from "./setup-selection-input.js";
-import type { TerminalHost } from "../terminal/terminal-host.js";
+import type { KeyConsumerHandle, TerminalHost } from "../terminal/terminal-host.js";
 import type { Theme } from "../terminal/theme.js";
 
 type SetupOptionPanelState = Exclude<SetupSelectPanelState, { kind: "actions" }>;
@@ -100,7 +100,7 @@ export class SetupFlowHost {
   readonly #ctx: SetupFlowHostContext;
   #flow?: SetupFlowState;
   #flowInterrupt?: (interrupt: SetupFlowInterrupt) => void;
-  #flowIdleConsumer?: (key: TerminalKey) => void;
+  #flowIdleKeyHandle?: KeyConsumerHandle;
 
   readonly renderer: SetupFlowRenderer;
 
@@ -734,7 +734,7 @@ export class SetupFlowHost {
     return this.#flow;
   }
 
-  #closeQuestion(): void {
+  #closeQuestion(keyHandle?: KeyConsumerHandle): void {
     if (this.#flow?.implicit === true) {
       this.#flow = undefined;
     } else if (this.#flow !== undefined) {
@@ -742,7 +742,7 @@ export class SetupFlowHost {
       this.#flow.questionTitle = undefined;
       this.#flow.hideLinesWhileQuestion = false;
     }
-    this.#ctx.host.detachInput();
+    keyHandle?.release();
     if (this.#ctx.hasStartupEditor()) this.#ctx.resumeStartupDraft();
     else if (this.#flow !== undefined) this.#armIdleTrap();
     if (this.#flow === undefined) this.#ctx.paint();
@@ -759,6 +759,7 @@ export class SetupFlowHost {
     let settled = false;
     let resolve!: (value: T) => void;
     let rejectPromise!: (error: unknown) => void;
+    let keyHandle: KeyConsumerHandle | undefined;
     const promise = new Promise<T>((resolvePromise, reject) => {
       resolve = resolvePromise;
       rejectPromise = reject;
@@ -767,18 +768,18 @@ export class SetupFlowHost {
       if (settled) return;
       settled = true;
       beforeClose?.();
-      this.#closeQuestion();
+      this.#closeQuestion(keyHandle);
       resolve(value);
     };
     const reject = (error: unknown): void => {
       if (settled) return;
       settled = true;
       beforeClose?.();
-      this.#closeQuestion();
+      this.#closeQuestion(keyHandle);
       rejectPromise(error);
     };
     this.#ctx.host.clearKeyFlush();
-    this.#ctx.host.setKeyConsumer((key) => {
+    keyHandle = this.#ctx.host.pushKeyConsumer((key) => {
       if (key.type === "ctrl-c") this.#ctx.onRequestExit();
       consume(key, settle, reject);
     });
@@ -791,6 +792,7 @@ export class SetupFlowHost {
       return;
     }
     if (this.#flowInterrupt === undefined) return;
+    this.#disarmIdleTrap();
     const consumer = (key: TerminalKey): void => {
       if (interruptible && (key.type === "ctrl-c" || key.type === "escape")) {
         if (key.type === "ctrl-c") this.#ctx.onRequestExit();
@@ -802,16 +804,13 @@ export class SetupFlowHost {
       }
       if (key.type === "ctrl-r") this.#ctx.paint();
     };
-    this.#flowIdleConsumer = consumer;
     this.#ctx.host.clearKeyFlush();
-    this.#ctx.host.setKeyConsumer(consumer);
+    this.#flowIdleKeyHandle = this.#ctx.host.pushKeyConsumer(consumer);
   }
 
   #disarmIdleTrap(): void {
-    if (this.#flowIdleConsumer === undefined) return;
-    if (this.#ctx.host.activeKeyConsumer === this.#flowIdleConsumer) {
-      this.#ctx.host.detachInput();
-    }
-    this.#flowIdleConsumer = undefined;
+    if (this.#flowIdleKeyHandle === undefined) return;
+    this.#flowIdleKeyHandle.release();
+    this.#flowIdleKeyHandle = undefined;
   }
 }

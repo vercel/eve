@@ -28,7 +28,7 @@ import {
 import type { PromptCommandSpec } from "../composer/prompt-commands.js";
 import { fitQuestionPanel, renderQuestionPanel, renderQuestionPrompt } from "./question-panel.js";
 import { setupSelectionIntent } from "../setup/setup-selection-input.js";
-import type { TerminalHost } from "../terminal/terminal-host.js";
+import type { KeyConsumerHandle, TerminalHost } from "../terminal/terminal-host.js";
 import type { Theme } from "../terminal/theme.js";
 
 const HITL_DRAWER_CHROME_ROWS = 5;
@@ -90,14 +90,20 @@ export async function runToolApprovalModal(
   ctx.paint();
 
   return await new Promise((resolve, reject) => {
+    let keyHandle: KeyConsumerHandle | undefined;
     const settle = (response: AgentTUIToolApprovalResponse) => {
       ctx.setHitlDrawer(undefined);
-      ctx.host.detachInput();
+      keyHandle?.release();
+      keyHandle = undefined;
       ctx.paint();
       resolve(response);
     };
-    ctx.setRejectActiveReader(reject);
-    ctx.host.setKeyConsumer((key) => {
+    ctx.setRejectActiveReader((error) => {
+      keyHandle?.release();
+      keyHandle = undefined;
+      reject(error);
+    });
+    keyHandle = ctx.host.pushKeyConsumer((key) => {
       switch (key.type) {
         case "text": {
           if (key.framing !== "unframed") break;
@@ -127,6 +133,8 @@ export async function runToolApprovalModal(
           ctx.paint();
           break;
         case "ctrl-c":
+          keyHandle?.release();
+          keyHandle = undefined;
           ctx.setHitlDrawer(undefined);
           ctx.stop();
           reject(interruptedError());
@@ -236,6 +244,7 @@ export async function runInputQuestionModal(
   }
   ctx.paint();
 
+  let questionKeyHandle: KeyConsumerHandle | undefined;
   const closeWithBlock = (body: string) => {
     ctx.setHitlDrawer(undefined);
     ctx.upsertBlock({
@@ -248,7 +257,8 @@ export async function runInputQuestionModal(
     });
     ctx.setInputActive(false);
     ctx.host.stopCaretBlink();
-    ctx.host.detachInput();
+    questionKeyHandle?.release();
+    questionKeyHandle = undefined;
     ctx.paint();
   };
 
@@ -277,8 +287,12 @@ export async function runInputQuestionModal(
       resolve(undefined);
     };
 
-    ctx.setRejectActiveReader(reject);
-    ctx.host.setKeyConsumer((key) => {
+    ctx.setRejectActiveReader((error) => {
+      questionKeyHandle?.release();
+      questionKeyHandle = undefined;
+      reject(error);
+    });
+    questionKeyHandle = ctx.host.pushKeyConsumer((key) => {
       if (key.type === "ctrl-c") {
         const editing = mode === "text" || isOnFreeformRow();
         if (editing && editor.text.length > 0) {
@@ -288,6 +302,8 @@ export async function runInputQuestionModal(
           ctx.paint();
           return;
         }
+        questionKeyHandle?.release();
+        questionKeyHandle = undefined;
         ctx.setHitlDrawer(undefined);
         ctx.host.stopCaretBlink();
         ctx.stop();
@@ -413,9 +429,20 @@ export async function runCommandPickerModal(
   };
 
   return await new Promise((resolve) => {
-    ctx.setTransientPanel(drawer, () => resolve(undefined));
+    let keyHandle: KeyConsumerHandle | undefined;
+    const close = (value: string | undefined) => {
+      keyHandle?.release();
+      keyHandle = undefined;
+      ctx.closeTransientPanel();
+      resolve(value);
+    };
+    ctx.setTransientPanel(drawer, () => {
+      keyHandle?.release();
+      keyHandle = undefined;
+      resolve(undefined);
+    });
     ctx.paint();
-    ctx.host.setKeyConsumer((key) => {
+    keyHandle = ctx.host.pushKeyConsumer((key) => {
       if (key.type === "up" || key.type === "ctrl-p") {
         state = moveTypeaheadSelection(state, -1);
         ctx.paint();
@@ -424,11 +451,9 @@ export async function runCommandPickerModal(
         ctx.paint();
       } else if (key.type === "enter") {
         const command = selectedTypeaheadCommand(state);
-        ctx.closeTransientPanel();
-        resolve(command === undefined ? undefined : typeaheadCompletion(command));
+        close(command === undefined ? undefined : typeaheadCompletion(command));
       } else if (key.type === "escape" || key.type === "ctrl-c") {
-        ctx.closeTransientPanel();
-        resolve(undefined);
+        close(undefined);
       }
     });
   });
@@ -454,9 +479,20 @@ export async function runInfoPanelModal(ctx: ModalContext, text: string): Promis
     );
   };
   await new Promise<void>((resolve) => {
-    ctx.setTransientPanel(drawer, resolve);
+    let keyHandle: KeyConsumerHandle | undefined;
+    const close = () => {
+      keyHandle?.release();
+      keyHandle = undefined;
+      ctx.closeTransientPanel();
+      resolve();
+    };
+    ctx.setTransientPanel(drawer, () => {
+      keyHandle?.release();
+      keyHandle = undefined;
+      resolve();
+    });
     ctx.paint();
-    ctx.host.setKeyConsumer((key) => {
+    keyHandle = ctx.host.pushKeyConsumer((key) => {
       if (key.type === "up" || key.type === "ctrl-p") {
         scroll = Math.max(0, scroll - 1);
         ctx.paint();
@@ -465,8 +501,7 @@ export async function runInfoPanelModal(ctx: ModalContext, text: string): Promis
         scroll = Math.min(scroll + 1, Math.max(0, infoRows(ctx.host.width()).length - visible));
         ctx.paint();
       } else if (key.type === "escape" || key.type === "ctrl-c" || key.type === "enter") {
-        ctx.closeTransientPanel();
-        resolve();
+        close();
       }
     });
   });

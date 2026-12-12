@@ -2,65 +2,34 @@ import { posix } from "node:path";
 
 import { normalizeLogicalPath, stripLogicalPathExtension } from "#discover/filesystem.js";
 import type {
-  AgentModuleBacking,
   AgentModuleBinding,
+  AgentModuleCandidate,
   AgentSourceBacking,
   AgentSourceComposition,
   AgentSourceCompositionEntry,
   AgentSourceDescriptor,
   AgentSourceForm,
   AgentSourceLayer,
-  ProgrammaticModuleNamespace,
 } from "#shared/agent-source.js";
 
-export type {
-  AgentModuleBacking,
-  AgentModuleBinding,
-  AgentSourceBacking,
-  AgentSourceComposition,
-  AgentSourceCompositionEntry,
-  AgentSourceDescriptor,
-  AgentSourceForm,
-  AgentSourceLayer,
-  AgentSourceOwner,
-  CompiledModuleBinding,
-  ProgrammaticModuleNamespace,
+export {
+  memoizeModuleNamespaceFactories,
+  type AgentModuleBacking,
+  type AgentModuleBinding,
+  type AgentModuleCandidate,
+  type AgentSourceBacking,
+  type AgentSourceComposition,
+  type AgentSourceCompositionEntry,
+  type AgentSourceDescriptor,
+  type AgentSourceForm,
+  type AgentSourceLayer,
+  type AgentSourceOwner,
+  type CompiledModuleBinding,
+  type ProgrammaticModuleNamespace,
 } from "#shared/agent-source.js";
-
-export function memoizeModuleNamespaceFactories(
-  namespace: ProgrammaticModuleNamespace,
-): ProgrammaticModuleNamespace {
-  return Object.freeze(
-    Object.fromEntries(
-      Object.entries(namespace).map(([exportName, exportValue]) => {
-        if (typeof exportValue !== "function") return [exportName, exportValue];
-        let invocation: Promise<unknown> | undefined;
-        return [
-          exportName,
-          new Proxy(exportValue, {
-            apply(target, thisArgument, argumentsList) {
-              if (argumentsList.length > 0)
-                return Reflect.apply(target, thisArgument, argumentsList);
-              invocation ??= Promise.resolve().then(() =>
-                Reflect.apply(target, thisArgument, argumentsList),
-              );
-              return invocation;
-            },
-          }),
-        ];
-      }),
-    ),
-  );
-}
 
 export const extensionMountId = (nodePath: string, namespace: string): string =>
   posix.join(nodePath, "extensions", namespace);
-
-export interface AgentModuleCandidate extends AgentSourceDescriptor {
-  readonly backing: AgentModuleBacking;
-  readonly exportName?: string;
-  readonly nodeId: string;
-}
 
 export interface AgentResourceCandidate extends AgentSourceDescriptor {
   readonly backing: Extract<AgentSourceBacking, { readonly kind: "resource" }>;

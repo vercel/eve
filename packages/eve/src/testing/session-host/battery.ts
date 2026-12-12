@@ -31,6 +31,7 @@ import type { StoredWait } from "#testing/local-world-database.js";
 import type {
   CompletingStep,
   HostCapabilities,
+  HostOptionalMethods,
   HostSetup,
   HostUnderTest,
   SessionHostKind,
@@ -70,8 +71,29 @@ export function describeSessionHost(name: string, kind: SessionHostKind): void {
     return agent;
   };
 
-  const needs = (capability: keyof HostCapabilities, title: string, test: () => Promise<void>) =>
-    it.skipIf(!kind.capabilities[capability])(`${title} [${capability}]`, test);
+  const needs = (
+    required: keyof HostCapabilities | readonly (keyof HostCapabilities)[],
+    title: string,
+    test: () => Promise<void>,
+  ) => {
+    const capabilities: readonly (keyof HostCapabilities)[] = Array.isArray(required)
+      ? required
+      : [required];
+    const missing = capabilities.some((capability) => !kind.capabilities[capability]);
+    return it.skipIf(missing)(`${title} [${capabilities.join(", ")}]`, test);
+  };
+
+  const requireHostMethods = <K extends keyof HostOptionalMethods>(
+    host: HostUnderTest,
+    ...methods: readonly K[]
+  ): HostUnderTest & Required<Pick<HostOptionalMethods, K>> => {
+    for (const method of methods) {
+      if (host[method] === undefined) {
+        throw new Error(`Host "${host.name}" is missing required capability method "${method}".`);
+      }
+    }
+    return host as HostUnderTest & Required<Pick<HostOptionalMethods, K>>;
+  };
 
   describe(`session host: ${name}`, () => {
     describe("ports", () => {
@@ -397,7 +419,7 @@ export function describeSessionHost(name: string, kind: SessionHostKind): void {
 
       for (const spec of ["8", "10"]) {
         needs(
-          "durable",
+          ["durable", "restart", "runSpecVersion"],
           `finishes a turn whose model call was running when the process died (spec ${spec})`,
           async () => {
             let started!: () => void;
@@ -412,14 +434,19 @@ export function describeSessionHost(name: string, kind: SessionHostKind): void {
                   return await new Promise<never>(() => {});
                 },
               },
-              async ({ restart, runSpecVersion, runtime, settled }) => {
+              async (host) => {
+                const { restart, runSpecVersion, runtime, settled } = requireHostMethods(
+                  host,
+                  "restart",
+                  "runSpecVersion",
+                );
                 const sent = await alice(runtime, `${name}:dead-${spec}`).send(
                   "Alice asks you to acknowledge receipt.",
                   { auth: null },
                 );
-                expect(await runSpecVersion!(sent.sessionId)).toBe(Number(spec));
+                expect(await runSpecVersion(sent.sessionId)).toBe(Number(spec));
                 await modelCallStarted;
-                await restart!();
+                await restart();
                 const turn = await turnFrom(runtime, sent.sessionId);
                 expect(ofType(turn, "turn.settled")).toMatchObject([
                   { data: { outcome: "completed" } },
@@ -448,46 +475,61 @@ export function describeSessionHost(name: string, kind: SessionHostKind): void {
         tools: [{ name: "nap", workflow: napWorkflow }],
       });
 
-      needs("durable", "arms a sleeping turn's lost timer again after a restart", async () => {
-        await withHost(napper(1_000), async ({ restart, runtime, storedWaits }) => {
-          const sent = await alice(runtime, `${name}:nap`).send("Alice asks you to nap.", {
-            auth: null,
+      needs(
+        ["durable", "restart", "storedWaits"],
+        "arms a sleeping turn's lost timer again after a restart",
+        async () => {
+          await withHost(napper(1_000), async (host) => {
+            const { restart, runtime, storedWaits } = requireHostMethods(
+              host,
+              "restart",
+              "storedWaits",
+            );
+            const sent = await alice(runtime, `${name}:nap`).send("Alice asks you to nap.", {
+              auth: null,
+            });
+            const napOf = (waits: readonly StoredWait[]) =>
+              waits.find(
+                (wait) => Date.parse(wait.resumeAt!) - Date.parse(wait.createdAt) < 60_000,
+              );
+            await vi.waitFor(
+              async () => {
+                expect(napOf(await storedWaits())).toBeDefined();
+              },
+              { interval: 20, timeout: 10_000 },
+            );
+            expect((await storedWaits()).map((wait) => wait.status)).not.toContain("completed");
+            const resumeAt = Date.parse(napOf(await storedWaits())!.resumeAt!);
+            await restart();
+            const turn = await turnFrom(runtime, sent.sessionId);
+            expect(ofType(turn, "turn.settled")).toMatchObject([
+              { data: { outcome: "completed" } },
+            ]);
+            expect(Date.now()).toBeGreaterThanOrEqual(resumeAt);
           });
-          const napOf = (waits: readonly StoredWait[]) =>
-            waits.find((wait) => Date.parse(wait.resumeAt!) - Date.parse(wait.createdAt) < 60_000);
-          await vi.waitFor(
-            async () => {
-              expect(napOf(await storedWaits!())).toBeDefined();
-            },
-            { interval: 20, timeout: 10_000 },
-          );
-          expect((await storedWaits!()).map((wait) => wait.status)).not.toContain("completed");
-          const resumeAt = Date.parse(napOf(await storedWaits!())!.resumeAt!);
-          await restart!();
-          const turn = await turnFrom(runtime, sent.sessionId);
-          expect(ofType(turn, "turn.settled")).toMatchObject([{ data: { outcome: "completed" } }]);
-          expect(Date.now()).toBeGreaterThanOrEqual(resumeAt);
-        });
-      });
+        },
+      );
 
       needs(
-        "stamps",
+        ["stamps", "restart", "rewriteRunAttributes", "runStatus"],
         "parks a run another eve version owns at a restart, and resets it on its thread's next message",
         async () => {
           const logs = captureLogRecords();
           const output = captureConsoleOutput();
           await withHost(
             { name: `${name}-stranded`, respond: () => textStreamResult("Noted.") },
-            async ({ restart, rewriteRunAttributes, runStatus, runtime, settled }) => {
+            async (host) => {
+              const { restart, rewriteRunAttributes, runStatus, runtime, settled } =
+                requireHostMethods(host, "restart", "rewriteRunAttributes", "runStatus");
               const thread = alice(runtime, `${name}:stranded`);
               const first = await (
                 await thread.send("Alice opens the thread.", { auth: null })
               ).result();
               await settled();
               const tail = await runtime.getStreamTailIndex(first.sessionId);
-              await restart!({
+              await restart({
                 beforeStart: () =>
-                  rewriteRunAttributes!(first.sessionId, { [EVE_VERSION_ATTRIBUTE]: undefined }),
+                  rewriteRunAttributes(first.sessionId, { [EVE_VERSION_ATTRIBUTE]: undefined }),
               });
               await settled();
               const messages = () => logs.records.map((record) => record.message).join("\n");
@@ -495,7 +537,7 @@ export function describeSessionHost(name: string, kind: SessionHostKind): void {
                 `Skipping replay of stranded session run "${first.sessionId}"`,
               );
               expect(await runtime.getStreamTailIndex(first.sessionId)).toBe(tail);
-              expect(await runStatus!(first.sessionId)).toBe("running");
+              expect(await runStatus(first.sessionId)).toBe("running");
 
               const byId = await createSession(first.sessionId, runtime)
                 .send("Bob follows up on the old session.", { auth: null })
@@ -533,7 +575,7 @@ export function describeSessionHost(name: string, kind: SessionHostKind): void {
               expect(next.sessionId).not.toBe(first.sessionId);
               expect(next.status).toBe("completed");
               await settled();
-              expect(await runStatus!(first.sessionId)).toBe("cancelled");
+              expect(await runStatus(first.sessionId)).toBe("cancelled");
               expect(messages()).toContain("Reset stranded session");
               expect(JSON.stringify(logs.records) + output.lines.join("\n")).not.toContain(
                 "CORRUPTED_EVENT_LOG",
@@ -561,7 +603,7 @@ export function describeSessionHost(name: string, kind: SessionHostKind): void {
               const asked = await (await address.send("Deploy, please.", { auth: null })).result();
               expect(asked.interactions).toHaveLength(1);
               await settled();
-              await cancelRunOutsideEve!(asked.sessionId);
+              await cancelRunOutsideEve(asked.sessionId);
               await settled();
               const answered = await address
                 .deliver(

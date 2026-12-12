@@ -177,3 +177,24 @@ it.each([
   );
   expect(events.activity(view)).toMatchObject(activity);
 });
+
+it("preserves a call row whose id is __proto__ in snapshot tables", () => {
+  const view = events.foldEvents(
+    events.emptySessionView(),
+    stampTestEvents([
+      ...opening.slice(0, 3),
+      {
+        type: "call.requested",
+        data: {
+          callId: "__proto__",
+          owner: { runId: "r" },
+          capability: { kind: "tool", name: "lookup" },
+          input: {},
+        },
+      },
+      { type: "call.started", data: { callId: "__proto__" } },
+    ] as SessionEvent[]),
+  );
+  expect(events.call(view, "__proto__")).toMatchObject({ callId: "__proto__", name: "lookup" });
+  expect(events.calls(view).map((c) => c.callId)).toContain("__proto__");
+});

@@ -12,18 +12,24 @@ export const MAX_ARCHIVE_ENTRIES = 10_000;
 const segment = /^[^/\0]+$/u;
 
 export class ArchiveRejectedError extends Error {
+  /** @param {string} reason */
   constructor(reason) {
     super(reason);
     this.name = "ArchiveRejectedError";
   }
 }
 
-/** Decompresses with a hard output cap; a bomb surfaces as a rejection, not a crash. */
+/**
+ * Decompresses with a hard output cap; a bomb surfaces as a rejection, not a crash.
+ * @param {import("node:zlib").InputType} archive
+ */
 export function inflateArchive(archive) {
   try {
     return gunzipSync(archive, { maxOutputLength: MAX_EXPANDED_BYTES });
   } catch (error) {
-    if (error instanceof RangeError || error?.code === "ERR_BUFFER_TOO_LARGE") {
+    const code =
+      typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    if (error instanceof RangeError || code === "ERR_BUFFER_TOO_LARGE") {
       throw new ArchiveRejectedError(`expanded size exceeds ${MAX_EXPANDED_BYTES} bytes`);
     }
     throw new ArchiveRejectedError("archive is not valid gzip");
@@ -33,6 +39,9 @@ export function inflateArchive(archive) {
 /**
  * Validates one member path against the expected `<task>/<attempt>/...` layout and returns the
  * relative path below `<task>/<attempt>`, or null for the two layout directories themselves.
+ * @param {string} path
+ * @param {string} task
+ * @returns {string | null}
  */
 export function memberRelativePath(path, task) {
   if (path.startsWith("/") || path.includes("\0"))
@@ -48,7 +57,8 @@ export function memberRelativePath(path, task) {
   }
   if (parts[0] !== task) throw new ArchiveRejectedError(`unsafe archive member: ${path}`);
   if (parts.length === 1) return null;
-  if (!/^\d+$/u.test(parts[1])) throw new ArchiveRejectedError(`unsafe archive member: ${path}`);
+  if (!/^\d+$/u.test(parts[1] ?? ""))
+    throw new ArchiveRejectedError(`unsafe archive member: ${path}`);
   return parts.length === 2 ? null : parts.slice(2).join("/");
 }
 
@@ -56,6 +66,8 @@ export function memberRelativePath(path, task) {
  * Extracts a trial archive into `destination`, replacing it atomically, and returns how many
  * link or special members were skipped. Rejections throw `ArchiveRejectedError` and leave no
  * partial output.
+ * @param {import("node:zlib").InputType} archive
+ * @param {{ readonly task: string; readonly destination: string }} options
  */
 export async function extractTrialArchive(archive, { task, destination }) {
   const buffer = inflateArchive(archive);
@@ -87,19 +99,32 @@ export async function extractTrialArchive(archive, { task, destination }) {
   }
 }
 
+/**
+ * @typedef {{ type: "Directory"; relative: string } | { type: "File"; relative: string; content: Buffer }} ArchiveEntry
+ */
+
+/**
+ * @param {Buffer} buffer
+ * @param {string} task
+ * @returns {Promise<{ entries: ArchiveEntry[]; skipped: number }>}
+ */
 function readEntries(buffer, task) {
   return new Promise((resolve, reject) => {
+    /** @type {ArchiveEntry[]} */
     const entries = [];
     let count = 0;
     let skipped = 0;
     let failed = false;
+    /** @param {unknown} error */
     const fail = (error) => {
       if (failed) return;
       failed = true;
       reject(
         error instanceof ArchiveRejectedError
           ? error
-          : new ArchiveRejectedError(error?.message ?? "malformed tar archive"),
+          : new ArchiveRejectedError(
+              error instanceof Error ? error.message : "malformed tar archive",
+            ),
       );
     };
     const parser = new Parser({
@@ -111,6 +136,7 @@ function readEntries(buffer, task) {
           entry.resume();
           return fail(new ArchiveRejectedError(`more than ${MAX_ARCHIVE_ENTRIES} entries`));
         }
+        /** @type {string | null} */
         let rel;
         try {
           rel = memberRelativePath(entry.path, task);
@@ -124,8 +150,11 @@ function readEntries(buffer, task) {
           return;
         }
         if (entry.type === "File") {
+          /** @type {Buffer[]} */
           const chunks = [];
-          entry.on("data", (chunk) => chunks.push(chunk));
+          entry.on("data", (/** @type {Buffer | Uint8Array} */ chunk) =>
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)),
+          );
           entry.on("end", () => {
             if (rel !== null)
               entries.push({ type: "File", relative: rel, content: Buffer.concat(chunks) });

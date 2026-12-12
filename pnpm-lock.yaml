@@ -247,9 +247,6 @@ catalogs:
     next:
       specifier: 16.4.6
       version: 16.4.6
-    phase:
-      specifier: 0.0.1
-      version: 0.0.1
     picocolors:
       specifier: 1.1.1
       version: 1.1.1
@@ -364,15 +361,6 @@ importers:
       '@vercel/speed-insights':
         specifier: 2.1.0
         version: 2.1.0(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(nuxt@4.6.4(e4cc73bbfbf737f737896d09962aee1f))(react@19.3.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vue@3.5.45(typescript@6.0.3))
-      '@vgpu/core':
-        specifier: 0.0.7
-        version: 0.0.7
-      '@vgpu/render':
-        specifier: 0.0.7
-        version: 0.0.7
-      '@vgpu/wgsl':
-        specifier: 0.0.7
-        version: 0.0.7
       clsx:
         specifier: 2.1.1
         version: 2.1.1
@@ -403,9 +391,6 @@ importers:
       next:
         specifier: 'catalog:'
         version: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      phase:
-        specifier: 'catalog:'
-        version: 0.0.1(react@19.3.1)
       pngjs:
         specifier: ^7.0.0
         version: 7.0.0
@@ -530,12 +515,6 @@ importers:
       '@vercel/otel':
         specifier: 'catalog:'
         version: 2.3.0(@opentelemetry/api-logs@0.223.2)(@opentelemetry/api@1.9.1)(@opentelemetry/instrumentation@0.219.0(@opentelemetry/api@1.9.1)(supports-color@10.2.2))(@opentelemetry/resources@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-logs@0.223.2(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-metrics@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))
-      '@vgpu/adapter-node':
-        specifier: 0.0.7
-        version: 0.0.7(supports-color@10.2.2)
-      '@webgpu/types':
-        specifier: ^0.1.74
-        version: 0.1.74
       braintrust:
         specifier: 3.44.0
         version: 3.44.0(@types/react@19.3.0)(supports-color@10.2.2)(zod@4.6.7)
@@ -8437,18 +8416,6 @@ packages:
       vue-router:
         optional: true
 
-  '@vgpu/adapter-node@0.0.7':
-    resolution: {integrity: sha512-IgSq52apOkMN1LvqF96b7Umzw/qTysuIDKF4I7SgUZUZSKbtH+j3eqdk33zEec5iuP5mHZ42/zKg4575zNm1Bg==}
-
-  '@vgpu/core@0.0.7':
-    resolution: {integrity: sha512-aAIZClRMiD47oAywEjLhGYzQloN282d2y7h0cUvgzyFzmDniqrtJfupx/xs37U6eCvFnI0eIKwVfOfut8WjmPw==}
-
-  '@vgpu/render@0.0.7':
-    resolution: {integrity: sha512-ioSov/oLobDWwrteLKGa8hvxuPC+EyFFDnowuyDfoHn43CxzTOJK6MBuacfP4mN0ujZedrVmVVUEmbjYgWlKdQ==}
-
-  '@vgpu/wgsl@0.0.7':
-    resolution: {integrity: sha512-DBlQEsJCJOev9H5tgLPOjklrT4FwyfnkeeQ9iqY6gcX05mkiBLNeZPWL9iJKp5MLSBZdOuux4v9jlb4ZCgxU8Q==}
-
   '@vimeo/player@2.29.0':
     resolution: {integrity: sha512-9JjvjeqUndb9otCCFd0/+2ESsLk7VkDE6sxOBy9iy2ukezuQbplVRi+g9g59yAurKofbmTi/KcKxBGO/22zWRw==}
 
@@ -8586,9 +8553,6 @@ packages:
 
   '@vue/shared@3.5.45':
     resolution: {integrity: sha512-ue9fgHmVNPlP7iW3+cxoBX/Cnlw53dHlVSw0JKGY6z1lObg8pHoj928M2nzG4/yVsMZ3NaRZ2s2z61uC16NDwQ==}
-
-  '@webgpu/types@0.1.74':
-    resolution: {integrity: sha512-lgiI4hbuLcI9unnm2cL/tvCaQU45dp0xcLWJh5uB/9MBGvIA4F8XIk7nSiBeg+K4xWGYwgZKn80LmERI5CxoTA==}
 
   '@workflow/core@5.10.1':
     resolution: {integrity: sha512-zfDKRGJc3vOjQ/4+C9WrJw///2SPhppxsJrJa5GH5Gs4knmkbC7g0m7Tdk5SKkj2u+uNadNv0auD7frbV/NKsw==}
@@ -13220,16 +13184,6 @@ packages:
   pgpass@1.0.5:
     resolution: {integrity: sha512-FdW9r/jQZhSeohs1Z3sI1yxFQNFvMcnmfuj4WBMUTxOrAyLMaTcE1aAMBiTlbMNaXvBCQuVi0R7hd8udDSP7ug==}
 
-  phase@0.0.1:
-    resolution: {integrity: sha512-QTeTClFj700SPwdgfVckQ8uO/dquPO5MdxHpSLCOtKpJbLrpUrFnEVhoCuQKXMSWXNIMlnwPsKQ7fqfXCX6BJg==}
-    engines: {node: 24.x}
-    deprecated: 'phase is now the scan tool; the runtime library moved to @usephase/core and @usephase/react. Run: npx @usephase/codemod@latest migrate-phase-to-usephase .'
-    peerDependencies:
-      react: '>=18'
-    peerDependenciesMeta:
-      react:
-        optional: true
-
   phase@0.5.4:
     resolution: {integrity: sha512-3nCOrMZ/dW1q0nLCbVZBcGW/60TEApcoBPCT7s8SsQ2I0/rHLeSMkxlPhaGfW/yEKgkLkCfmd+YGss65ZwR77Q==}
     engines: {node: 24.x}
@@ -15364,9 +15318,6 @@ packages:
     resolution: {integrity: sha512-QW95TCTaHmsYfHDybGMwO5IJIM93I/6vTRk+daHTWFPhwh+C8Cg7j7XyKrwrj8Ib6vYXe0ocYNrmzY4xAAN6ug==}
     engines: {node: '>= 14'}
 
-  webgpu@0.4.0:
-    resolution: {integrity: sha512-F5pimn3Aoi0zWjuRdiVs5TnrUwSzD2lESBohsIUsqyitWkGRQlXU2fhV6ycXlQTa1bvAf3sjqiUpBEpmSQ5ptA==}
-
   webidl-conversions@3.0.1:
     resolution: {integrity: sha512-2JAn3z8AR6rjK8Sm8orRC0h/bcl/DqL7tRPdGZ4I1CjdF+EaMLmYxBHyXuKL849eucPFhvBoxMsflfOb8kxaeQ==}
 
@@ -15376,9 +15327,6 @@ packages:
 
   webpack-virtual-modules@0.6.2:
     resolution: {integrity: sha512-66/V2i5hQanC51vBQKPH4aI8NMAcBW59FVBs+rC7eGHupMyfn34q7rZIE+ETlJ+XTevqfUhVVBgSUNSW2flEUQ==}
-
-  wgpu-matrix@3.4.2:
-    resolution: {integrity: sha512-IfZFbG7olEYBD76VCZy2TzqM57GKy3LT++AZh37tMHPPByO6R2h61zXGBZFNPi2IzxNivNi8y5dvze5PjaczjA==}
 
   whatwg-encoding@3.1.1:
     resolution: {integrity: sha512-6qN4hJdMwfYBtE3YBTTHhoeuUrDBPZmbQaxWAqSALV/MeEnR5z1xd8UKud2RAkFoPkmB+hli1TZSnyi84xz1vQ==}
@@ -22105,24 +22053,6 @@ snapshots:
       svelte: 5.57.3(@typescript-eslint/types@8.70.0)
       vue: 3.5.45(typescript@6.0.3)
 
-  '@vgpu/adapter-node@0.0.7(supports-color@10.2.2)':
-    dependencies:
-      '@vgpu/core': 0.0.7
-      webgpu: 0.4.0(supports-color@10.2.2)
-    transitivePeerDependencies:
-      - supports-color
-
-  '@vgpu/core@0.0.7':
-    dependencies:
-      '@vgpu/wgsl': 0.0.7
-
-  '@vgpu/render@0.0.7':
-    dependencies:
-      '@vgpu/core': 0.0.7
-      wgpu-matrix: 3.4.2
-
-  '@vgpu/wgsl@0.0.7': {}
-
   '@vimeo/player@2.29.0':
     dependencies:
       native-promise-only: 0.8.1
@@ -22307,8 +22237,6 @@ snapshots:
       '@vue/shared': 3.5.45
 
   '@vue/shared@3.5.45': {}
-
-  '@webgpu/types@0.1.74': {}
 
   '@workflow/core@5.10.1(@opentelemetry/api@1.9.1)(ws@8.23.1)':
     dependencies:
@@ -28117,10 +28045,6 @@ snapshots:
     dependencies:
       split2: 4.2.0
 
-  phase@0.0.1(react@19.3.1):
-    optionalDependencies:
-      react: 19.3.1
-
   phase@0.5.4(react@19.3.1):
     optionalDependencies:
       react: 19.3.1
@@ -30594,20 +30518,11 @@ snapshots:
 
   web-streams-polyfill@4.0.0-beta.3: {}
 
-  webgpu@0.4.0(supports-color@10.2.2):
-    dependencies:
-      '@webgpu/types': 0.1.74
-      debug: 4.4.3(supports-color@10.2.2)
-    transitivePeerDependencies:
-      - supports-color
-
   webidl-conversions@3.0.1: {}
 
   webidl-conversions@5.0.0: {}
 
   webpack-virtual-modules@0.6.2: {}
-
-  wgpu-matrix@3.4.2: {}
 
   whatwg-encoding@3.1.1:
     dependencies:

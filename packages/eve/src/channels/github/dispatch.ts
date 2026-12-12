@@ -58,7 +58,8 @@ export async function dispatchIssueComment(input: {
   if (isIgnoredInboundComment(input.event.comment.body, input.event.comment.author, botName)) {
     return;
   }
-  const ctx = buildInboundContext(input.config, input.event);
+  const state = stateFromIssueCommentEvent(input.event);
+  const ctx = buildInboundContext(input.config, input.event, state);
   await dispatchCommentTurn({
     body: input.event.comment.body,
     botName,
@@ -67,7 +68,7 @@ export async function dispatchIssueComment(input: {
     handlerResult: () => input.handler(ctx, toGitHubComment(input.event.comment)),
     config: input.config,
     from: input.from,
-    state: stateFromIssueCommentEvent(input.event),
+    state,
   });
 }
 
@@ -82,7 +83,8 @@ export async function dispatchPullRequestReviewComment(input: {
   if (isIgnoredInboundComment(input.event.comment.body, input.event.comment.author, botName)) {
     return;
   }
-  const ctx = buildInboundContext(input.config, input.event);
+  const state = stateFromPullRequestReviewCommentEvent(input.event);
+  const ctx = buildInboundContext(input.config, input.event, state);
   await dispatchCommentTurn({
     body: input.event.comment.body,
     botName,
@@ -91,7 +93,7 @@ export async function dispatchPullRequestReviewComment(input: {
     handlerResult: () => input.handler(ctx, toGitHubComment(input.event.comment)),
     config: input.config,
     from: input.from,
-    state: stateFromPullRequestReviewCommentEvent(input.event),
+    state,
   });
 }
 
@@ -102,7 +104,8 @@ export async function dispatchIssue(input: {
   readonly handler: NonNullable<GitHubChannelConfig["onIssue"]>;
   readonly from: ChannelFrom<GitHubChannelState>;
 }): Promise<void> {
-  const ctx = buildInboundContext(input.config, input.event);
+  const state = stateFromIssueEvent(input.event);
+  const ctx = buildInboundContext(input.config, input.event, state);
   await dispatchWebhookEventTurn({
     botName: input.botName,
     config: input.config,
@@ -110,7 +113,7 @@ export async function dispatchIssue(input: {
     handlerResult: () => input.handler(ctx, input.event.issue),
     message: formatIssueEventMessage(input.event),
     from: input.from,
-    state: stateFromIssueEvent(input.event),
+    state,
   });
 }
 
@@ -121,7 +124,8 @@ export async function dispatchPullRequest(input: {
   readonly handler: NonNullable<GitHubChannelConfig["onPullRequest"]>;
   readonly from: ChannelFrom<GitHubChannelState>;
 }): Promise<void> {
-  const ctx = buildInboundContext(input.config, input.event);
+  const state = stateFromPullRequestEvent(input.event);
+  const ctx = buildInboundContext(input.config, input.event, state);
   await dispatchWebhookEventTurn({
     botName: input.botName,
     config: input.config,
@@ -129,7 +133,7 @@ export async function dispatchPullRequest(input: {
     handlerResult: () => input.handler(ctx, input.event.pullRequest),
     message: formatPullRequestEventMessage(input.event),
     from: input.from,
-    state: stateFromPullRequestEvent(input.event),
+    state,
   });
 }
 
@@ -190,7 +194,7 @@ async function dispatchCiEvent(input: {
   readonly from: ChannelFrom<GitHubChannelState>;
 }): Promise<void> {
   const state = stateFromCiEvent(input.event);
-  const ctx = buildInboundContext(input.config, input.event);
+  const ctx = buildInboundContext(input.config, input.event, state);
   if (state.pullRequestNumber === null) {
     const result = await runInboundHandler({
       event: input.event,
@@ -375,24 +379,10 @@ async function buildPullRequestContext(
 
 function buildInboundContext(
   config: GitHubChannelConfig,
-  event:
-    | GitHubCiWebhookEvent
-    | GitHubIssueCommentEvent
-    | GitHubIssueWebhookEvent
-    | GitHubPullRequestWebhookEvent
-    | GitHubPullRequestReviewCommentEvent,
+  event: GitHubTurnEvent,
+  state: GitHubChannelState,
 ): GitHubInboundContext {
-  const state =
-    event.kind === "check_suite" || event.kind === "check_run" || event.kind === "workflow_run"
-      ? stateFromCiEvent(event)
-      : event.kind === "issue_comment"
-        ? stateFromIssueCommentEvent(event)
-        : event.kind === "issues"
-          ? stateFromIssueEvent(event)
-          : event.kind === "pull_request"
-            ? stateFromPullRequestEvent(event)
-            : stateFromPullRequestReviewCommentEvent(event);
-  const binding = buildGitHubBinding({ config, state });
+  const binding = buildGitHubBinding({ config, state: { ...state } });
   return {
     conversation: event.conversation,
     delivery: event.delivery,

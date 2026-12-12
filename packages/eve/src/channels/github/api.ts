@@ -323,7 +323,11 @@ export function createGitHubReaction(
 
 export async function getGitHubRepository(
   input: GitHubResourceInput & { readonly auth?: boolean },
-): Promise<{ readonly id: number; readonly defaultBranch: string | undefined }> {
+): Promise<{
+  readonly id: number;
+  readonly defaultBranch: string | undefined;
+  readonly private?: boolean;
+}> {
   const response = await requestGitHubApi({
     api: input.api,
     credentials: input.credentials,
@@ -335,7 +339,10 @@ export async function getGitHubRepository(
   const body = isObject(response.body) ? response.body : {};
   const id = typeof body.id === "number" ? body.id : 0;
   const defaultBranch = typeof body.default_branch === "string" ? body.default_branch : undefined;
-  return { defaultBranch, id };
+  const isPrivate = typeof body.private === "boolean" ? body.private : undefined;
+  return isPrivate === undefined
+    ? { defaultBranch, id }
+    : { defaultBranch, id, private: isPrivate };
 }
 
 export async function getGitHubAppWebhookEvents(input: {

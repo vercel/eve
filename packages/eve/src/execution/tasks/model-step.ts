@@ -15,6 +15,7 @@ import {
   idleTasks,
   readTaskTable,
   takeTaskResults,
+  taskRequestKinds,
   workingTasks,
   writeTaskTable,
   type TaskRecord,
@@ -25,6 +26,7 @@ import { entryPointOf, isAgentTool } from "#execution/tasks/tool-entry-point.js"
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ToolModelOutputContext } from "#tools/model-output.js";
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
+import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessToolLookup, HarnessToolMap } from "#harness/types.js";
 import type { WorkflowToolCallEntry } from "#shared/action-types.js";
 import type { JsonObject } from "#shared/json.js";
@@ -186,7 +188,11 @@ function resolveTasksNote(input: {
   readonly session: HarnessSession;
 }): string | undefined {
   const table = readTaskTable(input.session.state);
-  const working = workingTasks(table).map(toListedTask);
+  const kinds = taskRequestKinds(storedProjection(input.session.state).view, table);
+  const working = workingTasks(table).map((record) => ({
+    ...toListedTask(record),
+    waitingOn: kinds.get(record.id),
+  }));
   const idle = idleTasks(table).map(toListedTask);
   const latest = input.messages.findLast(isTasksNote);
   if (latest === undefined && working.length === 0 && idle.length === 0) return undefined;

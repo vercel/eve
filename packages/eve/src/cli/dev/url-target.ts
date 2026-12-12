@@ -39,18 +39,11 @@ export function parseDevelopmentHeaderOption(
 
 export function resolveDevelopmentUrlTarget(
   options: DevelopmentUrlTargetOptions,
-  positionalUrl: string | undefined,
 ): DevelopmentUrlTarget | undefined {
-  if (options.url !== undefined && positionalUrl !== undefined) {
-    throw new InvalidArgumentError("Pass either --url or a bare URL, not both.");
-  }
-
-  const url = options.url ?? positionalUrl;
+  const url = options.url;
   if (url === undefined) {
     if (options.header !== undefined) {
-      throw new InvalidArgumentError(
-        "The --header option can only be used with --url or a bare URL.",
-      );
+      throw new InvalidArgumentError("The --header option can only be used with --url.");
     }
     return undefined;
   }

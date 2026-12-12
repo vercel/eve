@@ -1,6 +1,7 @@
 import type { Runtime } from "#channel/types.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { StoredWait } from "#testing/local-world-database.js";
+import type { TestHostKind } from "#testing/test-host-kind.js";
 import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
 import {
   createFaultedStepAttempts,
@@ -8,7 +9,13 @@ import {
 } from "#testing/workflow-emulator/step-faults.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
 
-export type HostName = "workflow" | "in-process";
+export interface HostOptionalMethods {
+  restart(options?: { readonly beforeStart?: () => Promise<void> }): Promise<void>;
+  storedWaits(): Promise<StoredWait[]>;
+  runStatus(runId: string): Promise<string>;
+  runSpecVersion(runId: string): Promise<number | undefined>;
+  rewriteRunAttributes(runId: string, patch: Record<string, string | undefined>): Promise<void>;
+}
 
 export interface HostCapabilities {
   readonly retries: boolean;
@@ -16,6 +23,11 @@ export interface HostCapabilities {
   readonly moves: boolean;
   readonly externalCancel: boolean;
   readonly stamps: boolean;
+  readonly restart: boolean;
+  readonly storedWaits: boolean;
+  readonly runStatus: boolean;
+  readonly runSpecVersion: boolean;
+  readonly rewriteRunAttributes: boolean;
 }
 
 export interface CompletingStep {
@@ -34,19 +46,14 @@ export interface HostSetup {
   readonly specVersion?: string;
 }
 
-export interface HostUnderTest {
-  readonly name: HostName;
+export interface HostUnderTest extends Partial<HostOptionalMethods> {
+  readonly name: TestHostKind;
   readonly runtime: Runtime;
   readonly capabilities: HostCapabilities;
   settled(): Promise<void>;
   failedWrites(): number;
   workflowRunsStarted(): Promise<number>;
-  restart?(options?: { readonly beforeStart?: () => Promise<void> }): Promise<void>;
-  cancelRunOutsideEve?(sessionId: string): Promise<void>;
-  storedWaits?(): Promise<StoredWait[]>;
-  runStatus?(runId: string): Promise<string>;
-  runSpecVersion?(runId: string): Promise<number | undefined>;
-  rewriteRunAttributes?(runId: string, patch: Record<string, string | undefined>): Promise<void>;
+  cancelRunOutsideEve(sessionId: string): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -62,8 +69,13 @@ const IN_PROCESS_CAPABILITIES: HostCapabilities = {
   externalCancel: false,
   durable: false,
   moves: false,
+  restart: false,
   retries: true,
+  rewriteRunAttributes: false,
+  runSpecVersion: false,
+  runStatus: false,
   stamps: false,
+  storedWaits: false,
 };
 
 export const inProcessHost: SessionHostKind = {
@@ -96,6 +108,9 @@ async function makeInProcessHost(setup: HostSetup = {}): Promise<HostUnderTest> 
     settled: () => runtime.idle(),
     failedWrites: () => failed.writes,
     workflowRunsStarted: async () => started,
+    cancelRunOutsideEve: async () => {
+      throw new Error("An in-process session has no run to cancel outside eve.");
+    },
     dispose: () => runtime.dispose(),
   };
 }
