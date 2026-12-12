@@ -100,6 +100,7 @@ export function createGenerationPackageBoundaryPlugin(input: {
   readonly externalDependencies: readonly string[];
   readonly packageRoot: string;
   readonly extensionSpecifiers?: ReadonlySet<string>;
+  readonly portable?: boolean;
   readonly resolveExternalPaths?: boolean;
   readonly hostBundle?: GenerationHostBundle;
 }): Plugin {
@@ -124,22 +125,32 @@ export function createGenerationPackageBoundaryPlugin(input: {
       if (isFrameworkRuntimeImport(source, importer)) {
         return {
           external: true,
-          id: toExternalModuleId(resolveFrameworkRuntimeImport(source), options.kind),
+          id: input.portable
+            ? source
+            : toExternalModuleId(resolveFrameworkRuntimeImport(source), options.kind),
         };
       }
 
       if (source.startsWith("#")) {
         const resolvedPackageImport = resolvePackageImport(source, importer, input.packageRoot);
         if (resolvedPackageImport !== undefined) {
-          return isFrameworkPackagePath(resolvedPackageImport)
-            ? {
+          if (!isFrameworkPackagePath(resolvedPackageImport)) return { id: resolvedPackageImport };
+          if (input.portable) {
+            if (source.startsWith(COMPILED_IMPORT_PREFIX)) {
+              return {
                 external: true,
-                id: toExternalModuleId(
-                  normalizeEsmImportSpecifier(resolvedPackageImport),
-                  options.kind,
-                ),
-              }
-            : { id: resolvedPackageImport };
+                id: `eve/internal/compiled/${source.slice(COMPILED_IMPORT_PREFIX.length)}`,
+              };
+            }
+            assertPortableFrameworkImport(source);
+          }
+          return {
+            external: true,
+            id: toExternalModuleId(
+              normalizeEsmImportSpecifier(resolvedPackageImport),
+              options.kind,
+            ),
+          };
         }
       }
 
@@ -153,9 +164,10 @@ export function createGenerationPackageBoundaryPlugin(input: {
       if (externalModule !== undefined) {
         const resolvedId =
           resolveExistingExternalFilePath(externalModule.resolvedId) ?? externalModule.resolvedId;
-        const externalId = input.resolveExternalPaths
-          ? toExternalModuleId(normalizeEsmImportSpecifier(resolvedId), options.kind)
-          : source;
+        const externalId =
+          input.resolveExternalPaths && !input.portable
+            ? toExternalModuleId(normalizeEsmImportSpecifier(resolvedId), options.kind)
+            : source;
         return await resolveExternalWithCommonJsInterop(
           externalId,
           resolvedId,
@@ -185,7 +197,7 @@ export function createGenerationPackageBoundaryPlugin(input: {
         if (packageRoot !== undefined) input.hostBundle.externalPackageRoots.add(packageRoot);
         return {
           external: true,
-          id: normalizeEsmImportSpecifier(resolved.id),
+          id: input.portable ? source : normalizeEsmImportSpecifier(resolved.id),
         };
       }
 
@@ -667,6 +679,14 @@ function isFrameworkRuntimeImport(source: string, importer: string | undefined):
   }
 
   return false;
+}
+
+const COMPILED_IMPORT_PREFIX = "#compiled/";
+
+function assertPortableFrameworkImport(source: string): never {
+  throw new Error(
+    `Cannot compile a portable bundle: authored code imports the eve-internal specifier "${source}", which has no public package export.`,
+  );
 }
 
 function resolveFrameworkRuntimeImport(source: string): string {

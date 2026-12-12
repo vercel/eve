@@ -1,3 +1,4 @@
+import { createAgentEntryData } from "#compiler/agent-entry.js";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -1894,13 +1895,18 @@ export const result = true;
     const { code } = await bundleAuthoredAgentEntryForGeneration({
       agentEntryPath: entryPath,
       appRoot: app.appRoot,
+      data: "factory",
       graph: compiled.graph,
       hostMetadata: compiled.hostMetadata,
     });
     await writeFile(entryPath, code);
     const loadedEntry = (
-      (await import(pathToFileURL(entryPath).href)) as { default: BundledAgentEntry }
-    ).default;
+      (await import(pathToFileURL(entryPath).href)) as {
+        createAgentEntry: (data: unknown) => BundledAgentEntry;
+      }
+    ).createAgentEntry(
+      createAgentEntryData({ graph: compiled.graph, hostMetadata: compiled.hostMetadata }),
+    );
     const graphs = {
       generation: await loadedEntry.buildGraph(),
       direct: compiled.graph,
@@ -2445,6 +2451,7 @@ export const result = true;
     const { code } = await bundleAuthoredAgentEntryForGeneration({
       agentEntryPath: entryPath,
       appRoot: app.appRoot,
+      data: "factory",
       graph: cjsGraph,
       hostMetadata,
       resolveExternalPaths: true,
@@ -2452,9 +2459,11 @@ export const result = true;
     await mkdir(join(app.appRoot, ".eve", "compile"), { recursive: true });
     await writeFile(entryPath, code);
     const loadedEntry = (await import(pathToFileURL(entryPath).href)) as {
-      readonly default: BundledAgentEntry;
+      readonly createAgentEntry: (data: unknown) => BundledAgentEntry;
     };
-    const loadedGraph = await loadedEntry.default.buildGraph();
+    const loadedGraph = await loadedEntry
+      .createAgentEntry(createAgentEntryData({ graph: cjsGraph, hostMetadata }))
+      .buildGraph();
     const tool = loadedGraph.root.agent.tools.find((entry) => entry.name === "use_external_cjs")!;
     await expect(tool.execute!({}, {} as never)).resolves.toBe("from-external-dirname");
   });

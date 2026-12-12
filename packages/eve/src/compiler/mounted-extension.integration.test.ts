@@ -9,6 +9,7 @@ import type { BundledAgentEntry, HostBuildMetadata } from "#shared/host-metadata
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { deserializeContext, serializeContext } from "#context/serialize.js";
 import { loadAgent } from "#embed/load-agent.js";
+import { createAgentEntryData } from "#compiler/agent-entry.js";
 import { bundleAuthoredAgentEntryForGeneration } from "#internal/authored-module-loader.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
@@ -41,6 +42,7 @@ async function loadGeneratedGraph(
   const { code } = await bundleAuthoredAgentEntryForGeneration({
     agentEntryPath,
     appRoot,
+    data: "factory",
     graph,
     hostMetadata,
     resolveExternalPaths,
@@ -48,9 +50,9 @@ async function loadGeneratedGraph(
   await mkdir(join(appRoot, ".eve", "compile"), { recursive: true });
   await writeFile(agentEntryPath, code);
   const loaded = (await import(`${agentEntryPath}?test=${tag}`)) as {
-    default: BundledAgentEntry;
+    createAgentEntry: (data: unknown) => BundledAgentEntry;
   };
-  return await loaded.default.buildGraph();
+  return await loaded.createAgentEntry(createAgentEntryData({ graph, hostMetadata })).buildGraph();
 }
 
 describe("mounted extension via authored-source loader", () => {

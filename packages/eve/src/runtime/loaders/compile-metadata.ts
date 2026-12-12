@@ -1,4 +1,5 @@
 import { z } from "#compiled/zod/index.js";
+import { assertBundleFormatVersion } from "#shared/bundle-format.js";
 import {
   COMPILE_METADATA_KIND,
   COMPILE_METADATA_VERSION,
@@ -18,6 +19,7 @@ const compileArtifactDigestSchema = z
 
 const compileMetadataSchema: z.ZodType<CompileMetadata> = z
   .object({
+    bundleFormatVersion: z.number().int().optional(),
     compile: z
       .object({
         agentEntry: compileArtifactDigestSchema,
@@ -131,6 +133,12 @@ function parseCompileMetadata(value: unknown, metadataPath: string): CompileMeta
       metadataPath,
     );
   }
+  assertBundleFormatVersion(
+    typeof value === "object" && value !== null
+      ? (value as { readonly bundleFormatVersion?: number }).bundleFormatVersion
+      : undefined,
+    metadataPath,
+  );
   const parsed = compileMetadataSchema.safeParse(value);
 
   if (!parsed.success) {
