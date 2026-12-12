@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { anthropic } from "@ai-sdk/anthropic";
 import { google } from "@ai-sdk/google";
 import { openai } from "@ai-sdk/openai";
+import { asSchema } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 
 import { resolveModelProfile } from "#execution/model-port/model-profile.js";
@@ -39,12 +40,6 @@ vi.mock("ai", async () => {
     },
   };
 });
-
-function getInputJsonSchema(tool: unknown): unknown {
-  const schema = (tool as { inputSchema: unknown }).inputSchema;
-  const resolved = typeof schema === "function" ? schema() : schema;
-  return (resolved as { jsonSchema: unknown }).jsonSchema;
-}
 
 function getOutputJsonSchema(tool: unknown): unknown {
   return (tool as { outputSchema: { jsonSchema: unknown } }).outputSchema.jsonSchema;
@@ -85,48 +80,30 @@ describe("resolveWebSearchBackend", () => {
     },
   );
 
-  it("uses Anthropic webSearch_20250305 to avoid the unsupported beta header", async () => {
-    const tool = await resolveWebSearchProviderTool("anthropic");
-    const expected = anthropic.tools.webSearch_20250305();
+  it.each([
+    ["anthropic", anthropic.tools.webSearch_20250305(), WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA],
+    ["openai", openai.tools.webSearch({}), WEB_SEARCH_OPENAI_OUTPUT_SCHEMA],
+    ["google", google.tools.googleSearch({}), WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA],
+  ] as const)(
+    "matches the %s SDK search tool except for eve's output schema",
+    async (backend, sdk, output) => {
+      const tool = await resolveWebSearchProviderTool(backend);
+      const input = asSchema(tool.inputSchema);
+      const expected = asSchema(sdk.inputSchema as typeof tool.inputSchema);
+      expect(tool).toEqual({
+        ...sdk,
+        inputSchema: expect.anything(),
+        outputSchema: expect.anything(),
+      });
+      expect(input.jsonSchema).toEqual(expected.jsonSchema);
+      expect(getOutputJsonSchema(tool)).toEqual(output);
 
-    expect(tool).toMatchObject({
-      args: expected.args,
-      id: expected.id,
-      isProviderExecuted: expected.isProviderExecuted,
-      supportsDeferredResults: expected.supportsDeferredResults,
-      type: expected.type,
-    });
-    expect(getInputJsonSchema(tool)).toEqual(getInputJsonSchema(expected));
-    expect(getOutputJsonSchema(tool)).toEqual(WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA);
-  });
-
-  it("uses OpenAI webSearch for the OpenAI backend", async () => {
-    const tool = await resolveWebSearchProviderTool("openai");
-    const expected = openai.tools.webSearch({});
-
-    expect(tool).toMatchObject({
-      args: expected.args,
-      id: expected.id,
-      isProviderExecuted: expected.isProviderExecuted,
-      type: expected.type,
-    });
-    expect(getInputJsonSchema(tool)).toEqual(getInputJsonSchema(expected));
-    expect(getOutputJsonSchema(tool)).toEqual(WEB_SEARCH_OPENAI_OUTPUT_SCHEMA);
-  });
-
-  it("uses Google googleSearch for the Google backend", async () => {
-    const tool = await resolveWebSearchProviderTool("google");
-    const expected = google.tools.googleSearch({});
-
-    expect(tool).toMatchObject({
-      args: expected.args,
-      id: expected.id,
-      isProviderExecuted: expected.isProviderExecuted,
-      type: expected.type,
-    });
-    expect(getInputJsonSchema(tool)).toEqual(getInputJsonSchema(expected));
-    expect(getOutputJsonSchema(tool)).toEqual(WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA);
-  });
+      const withExtra = { query: "weather", extra: true };
+      expect(await input.validate?.(withExtra)).toEqual(await expected.validate?.(withExtra));
+      const invalid = backend === "anthropic" ? {} : null;
+      expect(await input.validate?.(invalid)).toMatchObject({ success: false });
+    },
+  );
 
   it("uses gateway exaSearch for the Exa backend", async () => {
     const tool = await resolveWebSearchProviderTool("exa");

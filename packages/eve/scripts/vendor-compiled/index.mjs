@@ -1,6 +1,5 @@
 import acpSdk from "./@agentclientprotocol/sdk.mjs";
 import anthropic from "./@ai-sdk/anthropic.mjs";
-import google from "./@ai-sdk/google.mjs";
 import mcp from "./@ai-sdk/mcp.mjs";
 import openai from "./@ai-sdk/openai.mjs";
 import otel from "./@ai-sdk/otel.mjs";
@@ -72,7 +71,6 @@ export const MODULES = [
   eventsourceParserStream,
   envRunner,
   eveCatalog,
-  google,
   immer,
   jose,
   jsYaml,
