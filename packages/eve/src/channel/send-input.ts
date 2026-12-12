@@ -1,5 +1,6 @@
 import type { MessageContent } from "#shared/message-content.js";
-import { type SessionHistoryMessage, validateSessionHistory } from "#internal/session-history.js";
+import { validateSessionHistory } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 
 export type { SessionHistoryMessage };
 

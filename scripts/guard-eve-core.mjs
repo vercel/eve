@@ -81,7 +81,6 @@ const ALLOWED_CORE_TYPE_FILES = new Set([
   "execution/agent-sessions/runtime-overrides.ts",
   "execution/agent-sessions/target.ts",
   "execution/publish-session-events.ts",
-  "internal/session-history.ts",
   "runtime/agent/bootstrap.ts",
   "runtime/channels/registry.ts",
   "runtime/compiled-artifacts-source.ts",

@@ -1,4 +1,4 @@
-import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { ToolContext } from "#tools/definition.js";
 import type { SlackChannel, SlackOpenCodeChannelOptions } from "./slackChannel.js";
 

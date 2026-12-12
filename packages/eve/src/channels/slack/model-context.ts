@@ -4,7 +4,7 @@ import type { SlackInboundContext } from "#channels/slack/inbound.js";
 import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
 import type { SlackUserInfo } from "#channels/slack/user-info.js";
 import { diffLines } from "#shared/line-diff.js";
-import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 
 interface SlackModelMessageInput {
   readonly botUserId?: string;

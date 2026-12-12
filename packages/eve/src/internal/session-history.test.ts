@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  InvalidSessionHistoryError,
-  toImportedHistoryMessages,
-  validateSessionHistory,
-} from "#internal/session-history.js";
+import { toImportedHistoryMessages, validateSessionHistory } from "#internal/session-history.js";
+import { InvalidSessionHistoryError } from "#shared/session-history.js";
 
 describe("validateSessionHistory", () => {
   it("normalizes shorthand text entries and accepts empty history", () => {
