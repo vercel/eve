@@ -82,6 +82,8 @@ export interface SessionStoreInit {
   readonly auth?: ClientAuth;
   readonly headers?: HeadersValue;
   readonly baseUrl?: string;
+  /** Optional custom `fetch` implementation for store-owned HTTP clients. */
+  readonly fetch?: typeof globalThis.fetch;
   /**
    * Ordered prefix of this session's stream. Preserve reader metadata, including `meta.next`
    * when source lines emitted no events. Partial commits replay from their first source line.

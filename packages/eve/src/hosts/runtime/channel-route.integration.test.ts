@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
-import { createChannelRoute as createNextChannelRoute } from "#framework/adapters/next/runtime.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { createChannelHandler } from "#hosts/runtime/channel-route.js";
@@ -13,6 +12,7 @@ import { memory, storage } from "#hosts/runtime/fenced-strategy.js";
 import { createRuntime } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { defineChannel, GET, POST } from "#public/channels/index.js";
+import { createChannelRoute as createNextChannelRoute } from "#public/experimental/next/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { steered } from "#tools/approval/policies.js";

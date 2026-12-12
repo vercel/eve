@@ -3,15 +3,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
+import { z } from "#compiled/zod/index.js";
 
-import { createQueueRoute, createRouteHandler } from "#framework/adapters/next/runtime.js";
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
-import { memory } from "#hosts/runtime/fenced-strategy.js";
-import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";
-import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
-import { vercel } from "#hosts/runtime/world-strategy.js";
+import { Client } from "#client/client.js";
+import type { EveMessage } from "#client/message-types.js";
+import { SessionStore } from "#client/session-store.js";
+import { openInteractions, session as sessionInfo } from "#public/events/index.js";
+import { createQueueRoute, createRouteHandler } from "#public/experimental/next/index.js";
+import {
+  createFetchHandler,
+  createQueueHandler,
+  createRuntime,
+  defineAgent,
+  memory,
+  sqlite,
+  vercel,
+  type FetchHandler,
+} from "#public/experimental/runtime/index.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
+import { defineTool } from "#tools/definition.js";
 
 const dirs: string[] = [];
 const mktemp = (prefix: string) => {
@@ -24,7 +34,173 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { force: true, recursive: true });
 });
 
-describe("createFetchHandler auth, controls, queue handler, and Next wrappers", () => {
+function messageText(messages: readonly EveMessage[]): string {
+  return messages
+    .flatMap((m) => m.parts)
+    .map((p) => (p.type === "text" ? p.text : ""))
+    .join(" ");
+}
+
+function toFetch(handle: FetchHandler): typeof globalThis.fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const request =
+      input instanceof Request
+        ? input
+        : new Request(
+            typeof input === "string" && input.startsWith("/")
+              ? `https://eve.local${input}`
+              : input,
+            init,
+          );
+    return await handle(request);
+  }) as typeof globalThis.fetch;
+}
+
+describe.each([
+  ["memory", () => memory()],
+  ["sqlite", () => sqlite(":memory:")],
+  ["vercel", () => vercel({ dataDir: mktemp("eve-http-world-") })],
+] as const)("createFetchHandler + Client + SessionStore on %s", (_name, makeSessions) => {
+  it("streams turns, ask_question, approval, recursive subagents (followAgents), and follow(receipt)", async () => {
+    let refunds = 0;
+    const fraud = defineAgent({
+      description: "Inspects order fraud risk.",
+      instructions: "Check fraud.",
+      model: createScriptedModel(["Fraud risk is low."]).model,
+      modelContextWindowTokens: 128_000,
+    });
+    const ops = defineAgent({
+      instructions: "Coordinate refunds safely.",
+      model: createScriptedModel([
+        {
+          toolCall: {
+            id: "sub-fraud",
+            input: { prompt: "Check ORD-7", target: "fraud_check" },
+            name: "agent",
+          },
+        },
+        {
+          toolCall: {
+            id: "ask-comp",
+            input: {
+              options: [
+                { description: "Full refund.", label: "Full refund" },
+                { description: "Store credit.", label: "Store credit" },
+              ],
+              question: "Choose compensation for ORD-7",
+            },
+            name: "ask_question",
+          },
+        },
+        {
+          toolCall: {
+            id: "refund-7",
+            input: { orderId: "ORD-7" },
+            name: "refund_order",
+          },
+        },
+        "Refunded ORD-7 cleanly.",
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      subagents: { fraud_check: fraud },
+      tools: {
+        refund_order: defineTool({
+          approval: () => "user-approval",
+          description: "Refund an order.",
+          execute: async ({ orderId }) => {
+            refunds += 1;
+            return { orderId, ok: true };
+          },
+          inputSchema: z.object({ orderId: z.string() }),
+        }),
+      },
+    });
+
+    const runtime = createRuntime({ agent: ops, sessions: makeSessions() });
+    const handle = createFetchHandler(runtime, { basePath: "/api/agent", public: true });
+    const customFetch = toFetch(handle);
+
+    const client = new Client({ baseUrl: "https://eve.local/api/agent", fetch: customFetch });
+    const health = await client.health();
+    expect(health.ok).toBe(true);
+    expect(health.status).toBe("ready");
+
+    const snap0 = await runtime.session("ops-http-1").snapshot();
+    const store = new SessionStore({
+      baseUrl: "https://eve.local/api/agent",
+      fetch: customFetch,
+      followAgents: true,
+      initialEvents: snap0.events,
+      initialSession: snap0.session,
+    });
+    const stop = store.observe();
+
+    try {
+      const serverActionDelivery = await runtime.session("ops-http-1").send("Refund ORD-7");
+      await store.follow({
+        deliveryId: serverActionDelivery.deliveryId,
+        sessionId: serverActionDelivery.sessionId,
+      });
+
+      await expect
+        .poll(() => openInteractions(store.snapshot.view).length, {
+          timeout: 5_000,
+        })
+        .toBe(1);
+      const question = openInteractions(store.snapshot.view)[0]!;
+      expect(question.request.kind).toBe("question");
+
+      await expect
+        .poll(() => Object.keys(store.snapshot.agents).length, { timeout: 5_000 })
+        .toBeGreaterThanOrEqual(1);
+      await expect
+        .poll(
+          () =>
+            Object.values(store.snapshot.agents).some(
+              (a) =>
+                a.observation.status !== "not-followed" &&
+                messageText(a.observation.conversation.messages).includes("Fraud risk is low."),
+            ),
+          { timeout: 5_000 },
+        )
+        .toBe(true);
+
+      await store.send({
+        answers: [{ interactionId: question.interactionId, optionId: "opt_0" }],
+      });
+
+      await expect
+        .poll(
+          () => openInteractions(store.snapshot.view).find((i) => i.request.kind === "approval"),
+          { timeout: 5_000 },
+        )
+        .toBeDefined();
+      const approval = openInteractions(store.snapshot.view).find(
+        (i) => i.request.kind === "approval",
+      )!;
+      expect(refunds).toBe(0);
+
+      await store.send({
+        answers: [{ interactionId: approval.interactionId, optionId: "approve" }],
+      });
+
+      await expect
+        .poll(() => messageText(store.snapshot.messages).includes("Refunded ORD-7 cleanly."), {
+          timeout: 5_000,
+        })
+        .toBe(true);
+      expect(refunds).toBe(1);
+
+      await store.end();
+      await expect.poll(() => sessionInfo(store.snapshot.view).status).toBe("ended");
+    } finally {
+      stop();
+      await runtime.close();
+    }
+  });
+});
+
+describe("createFetchHandler auth, controls, queue handler, and eve/next wrappers", () => {
   it("fails closed without authorize/public, returns 401/403, and blocks cross-session descendant IDOR", async () => {
     const runtime = createRuntime({
       agent: defineAgent({
@@ -131,7 +307,7 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
     await runtime.close();
   });
 
-  it("wires createRouteHandler and createQueueRoute cleanly", async () => {
+  it("wires createRouteHandler and createQueueRoute from eve/experimental/next cleanly", async () => {
     const runtime = createRuntime({
       agent: defineAgent({
         instructions: "Echo.",
