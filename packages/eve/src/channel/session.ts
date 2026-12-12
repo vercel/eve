@@ -5,10 +5,8 @@ import type { Delivery } from "#shared/delivery.js";
 import { commandDelivery } from "#channel/delivery.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
-import {
-  validateCustomDataPayload,
-  type EmitDataOptions,
-} from "#protocol/session-events/families/data.js";
+import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
+import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { isProgressType } from "#protocol/session-events/catalog.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";

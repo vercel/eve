@@ -4,10 +4,8 @@ import type { AlsContext } from "#context/container.js";
 import { HandleEventKey, SandboxKey, ToolChannelKey } from "#context/keys.js";
 import { commitDataFact } from "#harness/session-machine/data.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
-import {
-  validateCustomDataPayload,
-  type EmitDataOptions,
-} from "#protocol/session-events/families/data.js";
+import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
+import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ApprovalResponseAuth } from "#approval/definition.js";

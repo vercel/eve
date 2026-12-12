@@ -281,9 +281,17 @@ export function createWorldAgentRuntime(
   };
   const self: WorldAgentRuntime = {
     ...wrapped,
-    async cancel(sessionId) {
-      await wrapped.stopTasks(sessionId);
-      return base.cancel(sessionId);
+    async cancel(sessionId, cancelOptions) {
+      let matched = false;
+      const result = await base.cancel(sessionId, {
+        ...cancelOptions,
+        onMatch: () => {
+          matched = true;
+          cancelOptions?.onMatch?.();
+        },
+      });
+      if (matched) await wrapped.stopTasks(sessionId);
+      return result;
     },
     async end(sessionId, reason) {
       await wrapped.stopTasks(sessionId);

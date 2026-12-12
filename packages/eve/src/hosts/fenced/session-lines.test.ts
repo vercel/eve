@@ -6,7 +6,7 @@ import {
   storedLineCount,
   streamStoredEvents,
 } from "#hosts/fenced/session-lines.js";
-import { createInitialSessionRecord } from "#hosts/fenced/session-record.js";
+import { createInitialSessionRecord, sessionStorageKey } from "#hosts/fenced/session-record.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { encodeLineBytes } from "#protocol/session-events/envelope.js";
 
@@ -157,6 +157,57 @@ describe("the session line store over SessionStorage", () => {
         pendingLines: [{ encoded: "different", seq: 0 }],
       }),
     ).rejects.toThrow('Session "session-drain" already stores a different line at sequence 0');
+  });
+
+  it("refreshes an already drained prefix without rewriting lines and rejects conflicting bytes", async () => {
+    const storage = createMemoryStorage();
+    const store = createStoredLineStore(storage);
+    const record = {
+      ...createInitialSessionRecord("live", 0),
+      nextLineSeq: 1,
+      pendingLines: [{ encoded: encodeText("saved"), seq: 0 }],
+    };
+    const key = sessionStorageKey(record.sessionId);
+    await storage.cas(key, null, JSON.stringify(record));
+    await store.drain(record);
+    const writes = vi.spyOn(storage, "cas");
+    await store.refresh(record.sessionId);
+    expect(writes).not.toHaveBeenCalled();
+
+    record.pendingLines[0]!.encoded = encodeText("conflict");
+    await storage.cas(key, (await storage.get(key))!.version, JSON.stringify(record));
+    await expect(store.refresh(record.sessionId)).rejects.toThrow("different line at sequence 0");
+  });
+
+  it("coalesces refreshes without losing a commit made during the first read", async () => {
+    const db = createMemoryStorage();
+    const store = createStoredLineStore(db);
+    const id = "burst";
+    await store.prepare(id);
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const get = vi.spyOn(db, "get").mockImplementationOnce(async () => {
+      started.resolve();
+      await resume.promise;
+      return undefined;
+    });
+    const first = store.refresh(id);
+    await started.promise;
+    await db.cas(
+      sessionStorageKey(id),
+      null,
+      JSON.stringify({
+        ...createInitialSessionRecord(id, 1),
+        nextLineSeq: 1,
+        linesClosed: true,
+        pendingLines: [{ encoded: encodeText("last"), seq: 0 }],
+      }),
+    );
+    const queued = Array.from({ length: 5 }, () => store.refresh(id));
+    resume.resolve();
+    await Promise.all([first, ...queued]);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(await chunksOf(store.readable(id))).toEqual(["last"]);
   });
 
   it("delivers live progress to followers after the lines it followed, without storing it", async () => {

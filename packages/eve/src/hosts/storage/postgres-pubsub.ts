@@ -95,7 +95,7 @@ export function createPostgresPubSub(
     reconnectTimer = setTimeout(() => {
       reconnectTimer = undefined;
       if (!closed && listeners.size > 0) {
-        void ensureListening(true);
+        void ensureListening();
       }
     }, delay);
     reconnectTimer.unref?.();
@@ -108,9 +108,7 @@ export function createPostgresPubSub(
     for (const fn of set) fn();
   };
 
-  const ensureListening = (
-    notifyOnReconnect = false,
-  ): Promise<(() => Promise<void>) | undefined> => {
+  const ensureListening = (): Promise<(() => Promise<void>) | undefined> => {
     if (closed) return Promise.resolve(undefined);
     if (started !== undefined) return started;
     clearReconnectTimer();
@@ -118,7 +116,7 @@ export function createPostgresPubSub(
       if (typeof db.listen === "function") {
         const unlisten = await db.listen(channel, (payload) => dispatch(payload));
         reconnectAttempt = 0;
-        if (notifyOnReconnect && !closed) notifyAllListeners();
+        if (!closed) notifyAllListeners();
         return unlisten;
       }
       if (typeof db.connect === "function") {
@@ -148,7 +146,7 @@ export function createPostgresPubSub(
           throw error;
         }
         reconnectAttempt = 0;
-        if (notifyOnReconnect && !closed) notifyAllListeners();
+        if (!closed) notifyAllListeners();
         return async () => {
           if (released) return;
           client.off?.("notification", notifyHandler);

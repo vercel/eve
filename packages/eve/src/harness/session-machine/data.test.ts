@@ -13,7 +13,7 @@ import { commitDataFact } from "#harness/session-machine/data.js";
 import { SESSION_PROJECTION_STATE_KEY, storedProjection } from "#harness/session-machine/view.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { SessionLineTooLargeError } from "#protocol/session-events/envelope.js";
-import { validateCustomDataPayload } from "#protocol/session-events/families/data.js";
+import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
 import { schemaViolation } from "#protocol/session-events/schemas.js";
 import { eventsOfLine, linesOf } from "#protocol/session-lines.js";
 import {

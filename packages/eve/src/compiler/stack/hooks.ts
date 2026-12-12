@@ -10,11 +10,8 @@ import {
   PendingDataPublicationsKey,
 } from "#context/keys.js";
 import type { JsonValue, Scope } from "#protocol/session-events/envelope.js";
-import {
-  validateCustomDataPayload,
-  type DataEmittedData,
-  type EmitDataOptions,
-} from "#protocol/session-events/families/data.js";
+import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
+import type { DataEmittedData, EmitDataOptions } from "#protocol/session-events/families/data.js";
 import { normalizeMessage } from "#harness/messages.js";
 import {
   HOOK_CONTINUE_KEYS,

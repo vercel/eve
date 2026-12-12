@@ -2,11 +2,9 @@ import type { ModelMessage } from "ai";
 
 import type { SessionCapabilities } from "#shared/session-types.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
-import { hasNativeAsyncContext } from "#context/container.js";
 import type { HostPorts } from "#context/core-host.js";
-import { runCoreStep, type CoreSnapshot } from "#execution/core/core-step.js";
-import { runningStepCheckpoint } from "#execution/tool-port/call-executor.js";
-import { eventsOf } from "#harness/publication.js";
+import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
+import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
 import type {
   HarnessStepInput,
   HarnessToolMap,
@@ -15,11 +13,9 @@ import type {
   SettledTurn,
   StepOutcome,
 } from "#harness/types.js";
-import { storedProjection } from "#harness/session-machine/view.js";
 import { createLogger } from "#context/logging.js";
 import { encodeLineBytes } from "#protocol/session-events/envelope.js";
 import { linesOf } from "#protocol/session-lines.js";
-import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import { bytesToBase64 } from "#shared/bytes.js";
@@ -28,22 +24,17 @@ import {
   assertContinuationDrivers,
   attachDeliveryIdOnError,
   buildActorReport,
-  collectSliceAbortSignal,
-  computeCommitTransition,
+  projectActorCheckpoint,
+  withoutTakenDelivery,
   createActorControls,
   createLocalSessionRegistry,
-  createOpeningCheckpointScheduler,
-  createSafeSessionObserver,
   DEFAULT_LEASE_MS,
-  DEFAULT_MAX_STEPS_PER_SLICE,
   DEFAULT_MAX_STEPS_PER_TURN,
-  finishSliceOutcome,
   isSessionEnded,
   observeMailboxForSlice,
   planActorSlice,
   registerDeliveryWaiter,
   rejectFailedWaiters,
-  resolveCompletedSliceMeta,
   settleActiveWaiters,
   settleEndedWaiters,
   type ActorDriveState,
@@ -54,7 +45,7 @@ import {
   drainPendingLines,
   storedLineCount,
   type StagedLineProgress,
-  type StoredLineStore,
+  type ActorLineStore,
 } from "./session-lines.js";
 import {
   alarmWakeAtOf,
@@ -64,15 +55,14 @@ import {
   createInitialSessionRecord,
   deleteHistoryChunks,
   deliveryIdOf,
-  fromPendingDelivery,
   hasTurnPayload,
   hydrateHarnessSession,
   isSessionLeaseActive,
-  joinSessionContext,
+  activeTurnOf,
+  mergeCancelRequested,
   parseSessionRecord,
   saveHistoryChunks,
   scanAlarmIndex,
-  splitSessionContext,
   type KnownSessionRecord,
   type PendingDelivery,
   type SessionActorStatus,
@@ -104,7 +94,7 @@ export interface FencedActorConfig {
   readonly ownerId?: string;
   readonly isOwnerAlive?: (ownerId: string) => Promise<boolean> | boolean;
   readonly rootSessionIdOf?: (sessionId: string) => string | undefined;
-  readonly lines?: Pick<StoredLineStore, "drain" | "emitProgress">;
+  readonly lines?: Pick<ActorLineStore, "drain" | "emitProgress">;
   readonly onEvent?: (
     sessionId: string,
     publication: SessionPublication,
@@ -145,7 +135,10 @@ export interface FencedActorRuntime {
     sessionId: string,
     options?: { readonly abortSignal?: AbortSignal },
   ): Promise<ActorDeliverResult | undefined>;
-  cancel(sessionId: string): Promise<ActorDeliverResult | undefined>;
+  cancel(
+    sessionId: string,
+    options?: { readonly turnId?: string | null; readonly onMatch?: () => void },
+  ): Promise<ActorDeliverResult | undefined>;
   clear(sessionId: string): Promise<ActorDeliverResult>;
   compact(
     sessionId: string,
@@ -169,12 +162,9 @@ interface Claim {
 export function createFencedActorRuntime(config: FencedActorConfig): FencedActorRuntime {
   const leaseMs = config.leaseMs ?? DEFAULT_LEASE_MS;
   const handoverReserveMs = config.handoverReserveMs ?? 5_000;
-  const maxStepsPerSlice =
-    config.maxStepsPerSlice ?? (hasNativeAsyncContext ? DEFAULT_MAX_STEPS_PER_SLICE : 1);
   const maxStepsPerTurn = config.maxStepsPerTurn ?? DEFAULT_MAX_STEPS_PER_TURN;
   const now = config.now ?? (() => Date.now());
   const ownerId = config.ownerId ?? `owner:${crypto.randomUUID()}`;
-  const lastAlarmWake = new Map<string, string | undefined>();
   const syncAlarm = async (record: SessionRecord) => {
     const ended = isSessionEnded(record);
     const nextWake = alarmWakeAtOf(record, ended);
@@ -182,11 +172,6 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       !ended && record.ownerId !== undefined && record.leaseExpiresAt !== undefined
         ? record.ownerId
         : undefined;
-    const cacheKey = `${record.sessionId}:${record.fence}`;
-    const cacheVal = nextWake === undefined ? undefined : `${nextWake}\0${nextOwner ?? ""}`;
-    if (lastAlarmWake.has(cacheKey) && lastAlarmWake.get(cacheKey) === cacheVal) {
-      return;
-    }
     await syncAlarmIndex(
       config.storage,
       record.sessionId,
@@ -197,15 +182,6 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     ).catch((error: unknown) => {
       log.warn("failed to update alarm index", { error, sessionId: record.sessionId });
     });
-    if (cacheVal === undefined) lastAlarmWake.delete(cacheKey);
-    else {
-      lastAlarmWake.delete(cacheKey);
-      lastAlarmWake.set(cacheKey, cacheVal);
-      if (lastAlarmWake.size > 4096) {
-        const oldest = lastAlarmWake.keys().next().value;
-        if (oldest !== undefined) lastAlarmWake.delete(oldest);
-      }
-    }
   };
   const { claimed, forget } = createLocalSessionRegistry<LocalSession>(() => ({
     cancelling: false,
@@ -256,7 +232,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     sessionId: string,
     opts: {
       readonly input?: PendingDelivery;
-      readonly cancel?: true;
+      readonly cancel?: true | string;
       readonly create?: true;
     } = {},
   ): Promise<Claim | undefined> {
@@ -286,11 +262,13 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       opts.create === true
     ) {
       intentFence = (existingRecord?.fence ?? 0) + 1;
-      await syncAlarmIndex(config.storage, sessionId, intentFence, 0, now());
-      lastAlarmWake.set(`${sessionId}:${intentFence}`, "0\0");
+      if (!(await syncAlarmIndex(config.storage, sessionId, intentFence, 0, now()))) {
+        throw new Error(`Failed to persist the recovery alarm for session "${sessionId}".`);
+      }
     }
-    const writtenRef: { current?: KnownSessionRecord } = {};
-    const claim = await casWith<Claim | undefined>(
+    let version: string | undefined;
+    const claim = await casSessionRecord<Claim | undefined>(
+      config.storage,
       sessionId,
       (existing) => {
         if (existing === undefined && opts.input === undefined && opts.create !== true) {
@@ -325,16 +303,19 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           opts.input === undefined || queued
             ? current.pendingInputs
             : [...current.pendingInputs, opts.input];
+        const cancel = opts.cancel;
+        const recordTurnId = cancel === undefined ? undefined : activeTurnOf(current.state);
+        const staleCancel = typeof cancel === "string" && recordTurnId !== cancel;
+        if (staleCancel && (!active || recordTurnId !== undefined))
+          return { kind: "done", result: { acquired: false, record: current } };
         if (active) {
-          if (
-            opts.input === undefined &&
-            (opts.cancel !== true || current.cancelRequested === true)
-          ) {
+          const nextCancel = mergeCancelRequested(current.cancelRequested, cancel, recordTurnId);
+          if (opts.input === undefined && nextCancel === current.cancelRequested) {
             return { kind: "done", result: { acquired: false, record: current } };
           }
           const record: SessionRecord = {
             ...current,
-            cancelRequested: opts.cancel === true ? true : current.cancelRequested,
+            cancelRequested: nextCancel,
             pendingInputs,
             updatedAt: ts,
           };
@@ -350,7 +331,15 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         };
         return { kind: "write", record, result: { acquired: true, record } };
       },
-      writtenRef,
+      {
+        known:
+          existingRecord === undefined
+            ? null
+            : { record: existingRecord, version: existingEntry!.version },
+        onWritten: (written) => {
+          version = written.version;
+        },
+      },
     );
     if (claim !== undefined && (!claim.acquired || claim.record.fence !== intentFence)) {
       await syncAlarm(claim.record);
@@ -359,11 +348,8 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       await syncAlarmIndex(config.storage, sessionId, intentFence, undefined).catch(
         () => undefined,
       );
-      lastAlarmWake.delete(`${sessionId}:${intentFence}`);
     }
-    return claim === undefined || writtenRef.current === undefined
-      ? claim
-      : { ...claim, version: writtenRef.current.version };
+    return claim === undefined ? undefined : { ...claim, version };
   }
 
   const ownedBy = (latest: SessionRecord | undefined, fence: number): latest is SessionRecord =>
@@ -416,14 +402,12 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     outcome?: ActorOutcome,
   ): ActorDeliverResult => buildActorReport(record, queuedOnly, now(), outcome);
 
-  const observe = createSafeSessionObserver(config.onEvent, log);
-
   const controls = createActorControls(
     claimed,
     forget,
     now,
     async (id) => (await acquire(id, { create: true }))!,
-    (id) => acquire(id, { cancel: true }),
+    (id, turnId) => acquire(id, { cancel: turnId ?? true }),
     (id, claim, local) => driveClaimed(id, claim, local),
   );
 
@@ -438,6 +422,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     const { fence } = claim;
     local.driving += 1;
     local.fence = fence;
+    local.activeTurnId = activeTurnOf(claim.state);
     let driving = true;
     const leaseLost = new AbortController();
     const lostLease = () =>
@@ -505,194 +490,134 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       }
     };
     let written: string[] | undefined;
-    type BufferedEntry =
-      | readonly [publication: SessionPublication, messages?: readonly ModelMessage[]]
-      | readonly [
-          publication: SessionPublication,
-          messages: readonly ModelMessage[] | undefined,
-          live: true,
-        ];
-    let buffered: BufferedEntry[] = [];
     let committing: Promise<void> = Promise.resolve();
-    let pendingCommits = 0;
-    const opening = createOpeningCheckpointScheduler(
-      () => buffered.at(-1)?.[2] === true,
-      (error) => log.warn("an opening checkpoint failed", { error, fence, sessionId }),
-    );
+    const publisher = createActorPublisher({
+      sessionId,
+      now,
+      onEvent: config.onEvent,
+      log,
+      progress: config.lines && {
+        kind: "ephemeral",
+        emit: (event) => config.lines!.emitProgress(sessionId, [event]),
+      },
+    });
 
-    const commit = (
-      snapshot: CoreSnapshot,
-      runnable: boolean,
-      wakeAt: number | undefined,
-      turnSteps: SessionRecord["turnSteps"],
-      sliceEnd: boolean,
-      cancelled?: true,
-      forceRelease = false,
-    ): Promise<void> => {
-      const flushed = buffered;
-      buffered = [];
-      const events = flushed.flatMap((entry) => (entry[2] === true ? [] : [eventsOf(entry[0])]));
-      const projection = storedProjection(snapshot.session.state);
-      const ended = projection.view.session.status === "ended";
-      pendingCommits += 1;
+    const commit = (entry: ActorSliceCommit): Promise<void> => {
+      const { snapshot, sliceEnd } = entry;
+      const flushed = publisher.take();
       committing = committing.then(async () => {
-        try {
-          written = [];
-          const previous = drive.record;
-          const baseLineSeq =
-            config.lines !== undefined && previous.nextLineSeq === undefined
-              ? await storedLineCount(config.storage, sessionId)
-              : 0;
-          const historyChunkIds = await saveHistoryChunks(
-            config.storage,
-            sessionId,
-            snapshot.session.history,
-            previous.historyChunkIds,
-            written,
-          );
-          let stagedProgress: StagedLineProgress[] = [];
-          const nextContext = splitSessionContext(snapshot.serializedContext);
-          drive.record = await casLease((latest) => {
-            if (!ownedBy(latest, fence)) throw lostLease();
-            const ts = now();
-            const { cancelRequested, deliveredIds, leased, pendingInputs } =
-              computeCommitTransition(
-                latest,
-                drive.taken,
-                projection,
-                runnable,
-                ended,
-                cancelled,
-                local.controls.length,
-                forceRelease,
-                snapshot.session.state,
-                nextContext,
-              );
-            let nextLineSeq = latest.nextLineSeq;
-            let pendingLines = undrainedOf(latest.pendingLines);
-            let linesClosed = latest.linesClosed;
-            stagedProgress = [];
-            if (config.lines !== undefined || nextLineSeq !== undefined) {
-              const first = nextLineSeq ?? baseLineSeq;
-              const at = new Date(ts).toISOString();
-              const staged: { readonly seq: number; readonly encoded: string }[] = [];
-              for (const entry of flushed) {
-                if (entry[2] === true) {
-                  stagedProgress.push({
-                    after: first + staged.length,
-                    events: eventsOf(entry[0]),
-                  });
-                  continue;
-                }
-                for (const line of linesOf(eventsOf(entry[0]), at)) {
-                  staged.push({
-                    encoded: bytesToBase64(encodeLineBytes(line)),
-                    seq: first + staged.length,
-                  });
-                }
-              }
-              nextLineSeq = first + staged.length;
-              if (staged.length > 0) pendingLines = [...(pendingLines ?? []), ...staged];
-              if (ended) linesClosed = true;
-            }
-            const next: SessionRecord = {
-              ...(latest.actorName !== undefined && { actorName: latest.actorName }),
-              ...(nextContext.auth !== undefined && { auth: nextContext.auth }),
-              cancelRequested,
-              compaction: snapshot.session.compaction,
-              continuationToken: snapshot.session.continuationToken,
-              deliveredIds,
-              fence,
-              ...(nextContext.harnessState !== undefined && {
-                harnessState: nextContext.harnessState,
-              }),
-              hasRunnableWork: !ended && runnable ? true : undefined,
-              historyChunkIds,
-              leaseExpiresAt: leased ? ts + leaseMs : undefined,
-              linesClosed,
-              nextLineSeq,
-              ...(snapshot.session.outputSchema !== undefined &&
-                activeTurnIdOf(storedProjection(snapshot.session.state)) !== undefined && {
-                  outputSchema: snapshot.session.outputSchema,
-                }),
-              ownerId: leased ? ownerId : undefined,
-              pendingInputs,
-              pendingLines: pendingLines?.length ? pendingLines : undefined,
-              ...(nextContext.reactions !== undefined && { reactions: nextContext.reactions }),
-              retiredChunkIds: chunksOutside(
-                [
-                  ...(sliceEnd ? sliceStartChunks : (latest.retiredChunkIds ?? [])),
-                  ...latest.historyChunkIds,
-                ],
-                historyChunkIds,
-              ),
-              ...(latest.rootSessionId !== undefined && { rootSessionId: latest.rootSessionId }),
-              schemaVersion: latest.schemaVersion,
-              sessionId,
-              state: snapshot.session.state,
-              turnSteps: ended ? undefined : turnSteps,
-              updatedAt: ts,
-              ...(nextContext.userState !== undefined && { userState: nextContext.userState }),
-              wakeAt: ended ? undefined : wakeAt,
-            };
-            return { kind: "write", record: next, result: next };
+        written = [];
+        const previous = drive.record;
+        const baseLineSeq =
+          config.lines !== undefined && previous.nextLineSeq === undefined
+            ? await storedLineCount(config.storage, sessionId)
+            : 0;
+        const historyChunkIds = await saveHistoryChunks(
+          config.storage,
+          sessionId,
+          snapshot.session.history,
+          previous.historyChunkIds,
+          written,
+        );
+        let stagedProgress: StagedLineProgress[] = [];
+        drive.record = await casLease((latest) => {
+          if (!ownedBy(latest, fence)) throw lostLease();
+          const ts = now();
+          const checkpoint = projectActorCheckpoint(latest, {
+            ...entry,
+            hasControls: local.controls.length > 0,
+            historyChunkIds,
+            leaseMs,
+            now: ts,
+            ownerId,
+            taken: drive.taken,
           });
-          observeMailbox(drive.record);
-          drive.taken = written = undefined;
-          const deleting = deleteHistoryChunks(
-            config.storage,
-            chunksOutside(
-              previous.retiredChunkIds,
-              drive.record.historyChunkIds,
-              drive.record.retiredChunkIds,
-            ),
-          ).catch(() => undefined);
-          await drain(true, stagedProgress.length > 0 ? stagedProgress : undefined).finally(
-            () => deleting,
-          );
-          if (
-            drive.record.ownerId === ownerId &&
-            !isSessionLeaseActive(drive.record, now()) &&
-            !(await casLease((latest) =>
-              ownedBy(latest, fence)
-                ? {
-                    kind: "write",
-                    record: {
-                      ...latest,
-                      leaseExpiresAt: now() + leaseMs,
-                      pendingLines: undrainedOf(latest.pendingLines),
-                    },
-                    result: true,
-                  }
-                : { kind: "done", result: false },
-            ))
-          ) {
-            throw lostLease();
-          }
-          if (config.onEvent !== undefined && flushed.length > 0) {
-            const context = { beforeView: storedProjection(previous.state).view };
+          let nextLineSeq = latest.nextLineSeq;
+          let pendingLines = undrainedOf(latest.pendingLines);
+          stagedProgress = [];
+          if (config.lines !== undefined || nextLineSeq !== undefined) {
+            const first = nextLineSeq ?? baseLineSeq;
+            const at = new Date(ts).toISOString();
+            const staged: { readonly seq: number; readonly encoded: string }[] = [];
             for (const entry of flushed) {
-              await observe(sessionId, entry[0], entry[1], entry[2] === true ? undefined : context);
+              if (entry.progress) {
+                stagedProgress.push({
+                  after: first + staged.length,
+                  events: [entry.publication],
+                });
+                continue;
+              }
+              for (const line of linesOf(entry.publication, at)) {
+                staged.push({
+                  encoded: bytesToBase64(encodeLineBytes(line)),
+                  seq: first + staged.length,
+                });
+              }
             }
+            nextLineSeq = first + staged.length;
+            if (staged.length > 0) pendingLines = [...(pendingLines ?? []), ...staged];
           }
-          if (pendingCommits === 1 && buffered.length > 0 && buffered.every((e) => e[2] === true)) {
-            const late = buffered;
-            buffered = [];
-            for (const [publication, messages] of late) {
-              config.lines?.emitProgress(sessionId, eventsOf(publication));
-              await observe(sessionId, publication, messages);
-            }
-          }
-          await snapshot.react(events.flat()).catch((error: unknown) => {
-            log.warn("the harness event handlers failed", { error, sessionId });
-          });
-        } finally {
-          pendingCommits -= 1;
+          const next: SessionRecord = {
+            ...checkpoint,
+            actorName: latest.actorName,
+            nextLineSeq,
+            pendingLines: pendingLines?.length ? pendingLines : undefined,
+            retiredChunkIds: chunksOutside(
+              [
+                ...(sliceEnd ? sliceStartChunks : (latest.retiredChunkIds ?? [])),
+                ...latest.historyChunkIds,
+              ],
+              historyChunkIds,
+            ),
+          };
+          return { kind: "write", record: next, result: next };
+        });
+        observeMailbox(drive.record);
+        drive.taken = written = undefined;
+        const deleting = deleteHistoryChunks(
+          config.storage,
+          chunksOutside(
+            previous.retiredChunkIds,
+            drive.record.historyChunkIds,
+            drive.record.retiredChunkIds,
+          ),
+        ).catch(() => undefined);
+        await drain(true, stagedProgress.length > 0 ? stagedProgress : undefined).finally(
+          () => deleting,
+        );
+        if (
+          drive.record.ownerId === ownerId &&
+          !isSessionLeaseActive(drive.record, now()) &&
+          !(await casLease((latest) =>
+            ownedBy(latest, fence)
+              ? {
+                  kind: "write",
+                  record: {
+                    ...latest,
+                    leaseExpiresAt: now() + leaseMs,
+                    pendingLines: undrainedOf(latest.pendingLines),
+                  },
+                  result: true,
+                }
+              : { kind: "done", result: false },
+          ))
+        ) {
+          throw lostLease();
         }
+        await publisher.committed(flushed, previous, snapshot);
+        if (sliceEnd && drive.record.ownerId !== ownerId) await syncAlarm(drive.record);
       });
       return committing;
     };
 
+    const driver = createActorSliceDriver(
+      config,
+      drive,
+      { publisher, commit },
+      leaseLost.signal,
+      claimSignal,
+      priority,
+    );
     const driveStartedAt = now();
     const handoverDeadline =
       config.maxDurationMs !== undefined
@@ -706,104 +631,26 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       await drain();
       let session = await hydrateHarnessSession(config.storage, drive.record);
       assertContinuationDrivers(sessionId, session.state, config.continuations);
-      let serializedContext = joinSessionContext(drive.record);
       let settledTurn: SettledTurn | undefined;
 
       while (true) {
         sliceStartChunks = drive.record.historyChunkIds;
         const plan = planActorSlice(drive, session, maxStepsPerTurn);
-        local.slice = new AbortController();
-        local.steering = new AbortController();
-
-        let sliceOpen = true;
-        const slice = await runCoreStep({
-          abortSignal: collectSliceAbortSignal(drive, plan, leaseLost.signal, claimSignal),
-          agent: config.agent,
-          capabilities: config.capabilities,
-          checkpoint: async (snapshot) => {
-            if (sliceOpen) await commit(snapshot, true, undefined, drive.record.turnSteps, false);
-          },
-          continuations: config.continuations,
-          control: plan.control,
-          externalUsage: config.externalUsage,
-          hostPorts: config.hostPorts,
-          input: fromPendingDelivery(drive.taken),
-          maxSteps: maxStepsPerSlice,
-          now,
-          priority,
-          onEvent: (publication, messages) => {
-            if (!sliceOpen) return;
-            if (Array.isArray(publication)) {
-              buffered.push([publication, messages]);
-              return;
-            }
-            if (config.lines !== undefined && (buffered.length > 0 || pendingCommits > 0)) {
-              buffered.push([publication, messages, true]);
-              if (buffered.some((entry) => entry[2] !== true)) {
-                opening.openSoon(runningStepCheckpoint());
-              }
-              return;
-            }
-            config.lines?.emitProgress(sessionId, eventsOf(publication));
-            return observe(sessionId, publication, messages);
-          },
-          resolveModel: config.resolveModel,
-          serializedContext,
-          session,
-          steeringSignal: local.steering.signal,
-          stop: plan.stop,
-          tools: config.tools,
-        }).finally(() => {
-          sliceOpen = false;
-          opening.close();
-        });
-        local.slice = local.steering = undefined;
-        if (plan.stop === "cancel" || slice.cancelled === true) local.cancelling = false;
-
-        const { after, afterTurnId, latestTurnId, turnSteps } = resolveCompletedSliceMeta(
-          drive,
+        const slice = await driver.execute(plan, session);
+        const { ended, handover, turn, wakeAt } = await driver.complete(
           plan,
-          slice.session.state,
-          slice.stepsRun,
-        );
-        const ended = after.view.session.status === "ended";
-        const handover = !ended && slice.outcome.kind === "continue" && shouldHandover();
-        const handoverWakeAt = handover ? now() : undefined;
-        const stepWakeAt = slice.outcome.kind === "waiting" ? slice.outcome.wakeAt : undefined;
-        const effectiveWakeAt =
-          stepWakeAt !== undefined && slice.idleWakeAt !== undefined
-            ? Math.min(stepWakeAt, slice.idleWakeAt)
-            : (stepWakeAt ?? slice.idleWakeAt);
-        await commit(
           slice,
-          slice.outcome.kind === "continue",
-          handover ? handoverWakeAt : effectiveWakeAt,
-          turnSteps,
-          true,
-          slice.cancelled,
-          handover,
+          shouldHandover,
         );
-        await syncAlarm(drive.record);
-        session = slice.session;
-        serializedContext = joinSessionContext(drive.record);
-        settledTurn =
-          finishSliceOutcome(
-            drive,
-            afterTurnId,
-            latestTurnId,
-            slice.outcome,
-            slice.cancelled,
-            now(),
-          ) ?? settledTurn;
         const released = drive.record.ownerId !== ownerId;
+        session = slice.session;
+        settledTurn = turn ?? settledTurn;
         settleActiveWaiters(drive, slice.outcome, released, now(), handover ? true : undefined);
         if (ended) settleEndedWaiters(drive, slice.outcome, now());
         if (handover && config.onHandover !== undefined) {
-          await Promise.resolve(config.onHandover(sessionId, handoverWakeAt)).catch(
-            (error: unknown) => {
-              log.warn("onHandover callback failed", { error, sessionId });
-            },
-          );
+          await Promise.resolve(config.onHandover(sessionId, wakeAt)).catch((error: unknown) => {
+            log.warn("onHandover callback failed", { error, sessionId });
+          });
         }
         if (released) {
           return report(drive.record, false, {
@@ -816,10 +663,12 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       }
     } catch (error) {
       log.error("actor drive failed", { error, fence, sessionId });
-      opening.close();
+      publisher.closeOpening();
       local.driving -= 1;
       driving = false;
-      if (local.driving === 0) local.slice = local.steering = undefined;
+      if (local.driving === 0) {
+        local.slice = local.steering = local.activeTurnId = undefined;
+      }
       rejectFailedWaiters(drive, error, now());
       await committing.catch(() => undefined);
       const staged = written;
@@ -835,26 +684,11 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       const dropTaken = staged === undefined ? drive.taken : undefined;
       const releasedOnErr = await casLease((latest) => {
         if (!ownedBy(latest, fence)) return { kind: "done", result: undefined };
-        const pendingInputs =
-          dropTaken === undefined
-            ? latest.pendingInputs
-            : (() => {
-                const takenId = deliveryIdOf(dropTaken);
-                const idx =
-                  takenId !== undefined
-                    ? latest.pendingInputs.findIndex((entry) => deliveryIdOf(entry) === takenId)
-                    : 0;
-                if (idx < 0) return latest.pendingInputs;
-                return [
-                  ...latest.pendingInputs.slice(0, idx),
-                  ...latest.pendingInputs.slice(idx + 1),
-                ];
-              })();
         const nextRecord: SessionRecord = {
           ...latest,
           leaseExpiresAt: undefined,
           ownerId: undefined,
-          pendingInputs,
+          pendingInputs: withoutTakenDelivery(latest.pendingInputs, dropTaken),
           pendingLines: undrainedOf(latest.pendingLines),
           updatedAt: now(),
         };
@@ -865,6 +699,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     } finally {
       await stopHeartbeat();
       if (driving) local.driving -= 1;
+      if (local.driving === 0) local.activeTurnId = undefined;
       if (local.driving === 0 && local.controls.length > 0) controls.redrive(sessionId, local);
       else forget(sessionId, local);
     }

@@ -12,7 +12,7 @@ import {
   type ResponseRow,
   type SessionView as PublicView,
 } from "#protocol/session-projection/tables.js";
-import { type Answer } from "#shared/input.js";
+import type { Answer } from "#shared/input.js";
 import { type ApprovedCall, type Batch } from "#harness/session-machine/view.js";
 
 export function standingAnswers(tables: PublicView): ReadonlyMap<string, ResponseRow> {
