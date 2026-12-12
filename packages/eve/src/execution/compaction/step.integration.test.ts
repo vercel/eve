@@ -1289,7 +1289,7 @@ describe("an authored compaction strategy", () => {
 
     await contextStorage.run(container, () =>
       compactWith(
-        new MockLanguageModelV3({ doStream: async () => summaryStream() }),
+        new MockLanguageModelV4({ doStream: async () => summaryStream() }),
         undefined,
         strategy,
       ),
