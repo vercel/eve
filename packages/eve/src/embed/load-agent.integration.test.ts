@@ -183,13 +183,19 @@ describe("loadAgent", () => {
     const loaded = await run("loaded", async () => {
       const agent = await trace.run("loaded:compile", () => loadAgent(app.agentRoot));
       const session = await trace.run("loaded:session setup", () => createSession(agent));
+      let turnSucceeded = false;
       try {
         await trace.run("loaded:turn result", async () =>
           (await session.send("What's in the release?")).result(),
         );
+        turnSucceeded = true;
       } finally {
-        const end = await trace.run("loaded:session end admission", () => session.end());
-        await trace.run("loaded:session end and runtime cleanup", () => end.result());
+        const cleanup = async () => {
+          const end = await trace.run("loaded:session end admission", () => session.end());
+          await trace.run("loaded:session end and runtime cleanup", () => end.result());
+        };
+        if (turnSucceeded) await cleanup();
+        else await cleanup().catch(() => {});
       }
     });
 

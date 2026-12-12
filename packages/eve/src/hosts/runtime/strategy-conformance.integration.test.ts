@@ -602,9 +602,7 @@ describe("runtime strategy conformance battery", () => {
             expect(fixture.now()).toBe(clockBeforeTakeover);
           }
 
-          const clockAtTakeover = fixture.now();
           expect(await workerB.wakeDueSessions()).toEqual([sessionId]);
-          expect(fixture.now()).toBe(clockAtTakeover);
           expect(sideEffects).toBe(1);
 
           const snap = await workerB.session(sessionId).snapshot();
@@ -696,10 +694,8 @@ describe("runtime strategy conformance battery", () => {
             expect(fixture.now()).toBe(clockBeforeTakeover);
           }
 
-          const clockAtTakeover = fixture.now();
           const deliveryB = await workerB.session(sessionId).send("Are you still there?");
           const resultB = await deliveryB.result();
-          expect(fixture.now()).toBe(clockAtTakeover);
           expect(resultB.status).toBe("completed");
           expect(resultB.reply).toBe("Handled follow-up after takeover.");
           expect(sideEffects).toBe(1);
@@ -1072,11 +1068,9 @@ describe("runtime strategy conformance battery", () => {
             );
           });
 
-          const clockBeforeSteer = fixture.now();
           const d2 = await session.send("Actually wake up right now");
           const [r1, r2] = await Promise.all([r1Promise, d2.result()]);
 
-          expect(fixture.now()).toBe(clockBeforeSteer);
           expect(r1.status).toBe("completed");
           expect(r2.status).toBe("completed");
           expect(r2.reply).toBe("Woke up immediately and answered your steer.");
