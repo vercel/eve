@@ -20,7 +20,8 @@ QA_IDS = [
     "qa_227", "qa_241", "qa_247", "qa_254", "qa_295", "qa_309", "qa_338", "qa_360", "qa_365", "qa_382",
 ]
 CASE_INSENSITIVE = {"qa_296": ["states"]}
-ACCEPTED_VALUES = {"qa_089": {"location": ["San Ramon, CA"]}}
+ACCEPTED_VALUES = {"qa_089": {"location": ["San Ramon, CA"]}, "qa_305": {"aircraft": ["Airbus A320"]}}
+EXTRA_OPTIONAL_ARGUMENTS = {"qa_305": {"aircraft": "A320"}}
 WRAPPER_HEAD = re.compile(r"\A\s*Role definition:.*?Historical dialog data is as follows:\s*", re.S)
 WRAPPER_TAIL = re.compile(r"\s*Please continue your answer given the historical dialog\..*\Z", re.S)
 
@@ -243,7 +244,7 @@ def build_task(out, qa, sessions):
     expected = {
         "tool": call["name"],
         "arguments": {k: v for k, v in call["arguments"].items() if k not in defaults},
-        "optionalArguments": defaults,
+        "optionalArguments": {**defaults, **EXTRA_OPTIONAL_ARGUMENTS.get(qa_id, {})},
         "caseInsensitive": CASE_INSENSITIVE.get(qa_id, []),
         "acceptedValues": ACCEPTED_VALUES.get(qa_id, {}),
         "schemaParameters": sorted(qa["target_tool_schema"]["parameters"]["properties"]),

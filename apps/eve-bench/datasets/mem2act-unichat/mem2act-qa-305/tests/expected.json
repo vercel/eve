@@ -3,9 +3,15 @@
   "arguments": {
     "flight_number": "AA123"
   },
-  "optionalArguments": {},
+  "optionalArguments": {
+    "aircraft": "A320"
+  },
   "caseInsensitive": [],
-  "acceptedValues": {},
+  "acceptedValues": {
+    "aircraft": [
+      "Airbus A320"
+    ]
+  },
   "schemaParameters": [
     "aircraft",
     "flight_number"
