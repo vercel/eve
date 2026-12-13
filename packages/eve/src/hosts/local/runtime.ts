@@ -1411,20 +1411,26 @@ export function createLocalRuntime(
           turn,
           steerOptions,
         )) ||
-      latest.pendingInputs.some(
-        (entry) =>
-          entry.message !== undefined &&
-          isSteeringDelivery(
-            {
-              auth: entry.auth,
-              payloads: [{ message: entry.message }],
-              principalPolicy: entry.principalPolicy,
-              turnPolicy: entry.turnPolicy,
-            },
-            turn,
-            steerOptions,
-          ),
-      )
+      latest.pendingInputs.some((entry) => {
+        if (entry.message === undefined) return false;
+        const deliveryMetadata = (entry.deliveries ?? []).flatMap((delivery) => {
+          const source = delivery.source;
+          return source !== undefined && "channel" in source
+            ? [{ channelKind: source.channel }]
+            : [];
+        });
+        return isSteeringDelivery(
+          {
+            auth: entry.auth,
+            payloads: [{ message: entry.message }],
+            ...(deliveryMetadata.length > 0 && { deliveryMetadata }),
+            principalPolicy: entry.principalPolicy,
+            turnPolicy: entry.turnPolicy,
+          },
+          turn,
+          steerOptions,
+        );
+      })
     );
   };
 
@@ -1630,6 +1636,7 @@ export function createLocalRuntime(
         if (wakeAt !== undefined && wakeAt > now()) {
           scheduleSessionWake(record.sessionId, wakeAt);
         }
+        await adoptSessionDeadline(record.sessionId);
       } catch {
         continue;
       }

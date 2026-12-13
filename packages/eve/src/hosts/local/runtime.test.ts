@@ -840,6 +840,40 @@ describe("createLocalRuntime security and durability regressions", () => {
     expect(isSessionEnded(await readStoredRecord(storage, handle.sessionId))).toBe(true);
   });
 
+  it("restores the persisted idle deadline during startup recovery without a command", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const storage = createMemoryStorage();
+    const agent = await createAgent({
+      instructions: "Test",
+      limits: { sessionTimeoutMs: 1_500 },
+      model: markMockModel(createScriptedModel(["Turn finished."], { chunkDelayInMs: null }).model),
+      modelContextWindowTokens: 128_000,
+      name: "timeout-startup-agent",
+    });
+    const rt = createLocalRuntime({ agent }, { storage });
+    runtimes.push(rt);
+
+    const handle = await rt.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "first turn" },
+    });
+    await rt.idle();
+    expect(isSessionEnded(await readStoredRecord(storage, handle.sessionId))).toBe(false);
+
+    await rt.dispose();
+    runtimes.pop();
+
+    const reloaded = createLocalRuntime({ agent }, { storage });
+    runtimes.push(reloaded);
+    await reloaded.idle();
+    expect(isSessionEnded(await readStoredRecord(storage, handle.sessionId))).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    await reloaded.idle();
+    expect(isSessionEnded(await readStoredRecord(storage, handle.sessionId))).toBe(true);
+  });
+
   it("does not extend the idle deadline on repeated adoption", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     const storage = createMemoryStorage();
