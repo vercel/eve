@@ -392,50 +392,57 @@ async function deliverLocalChildResult(
   sessionId: string,
   settled: {
     readonly isError?: boolean;
+    readonly cancelled?: boolean;
     readonly output: unknown;
     readonly usage?: import("#shared/token-usage.js").TokenUsage;
   },
 ): Promise<void> {
   const usageDelta = settled.usage ?? ZERO_USAGE;
+  const cancelled = settled.cancelled === true;
   const failed = settled.isError === true;
-  const output = failed
-    ? { code: "SUBAGENT_EXECUTION_FAILED", message: toErrorMessage(settled.output) }
-    : parseJsonValue(settled.output ?? "");
+  const output = cancelled
+    ? { code: "SUBAGENT_EXECUTION_FAILED", message: "The agent invocation was cancelled." }
+    : failed
+      ? { code: "SUBAGENT_EXECUTION_FAILED", message: toErrorMessage(settled.output) }
+      : parseJsonValue(settled.output ?? "");
   const result: RuntimeSubagentChildResult = {
     callId: caller.callId,
-    ...(failed && { isError: true }),
+    ...((failed || cancelled) && { isError: true }),
     kind: "subagent-result",
     origin: "child",
     outcome: {
       kind: lifecycle,
-      result: failed
-        ? { error: output as { code: string; message: string }, kind: "failed" }
-        : { kind: "succeeded", output },
+      result: cancelled
+        ? { kind: "cancelled" }
+        : failed
+          ? { error: output as { code: string; message: string }, kind: "failed" }
+          : { kind: "succeeded", output },
       usageDelta,
     },
     output,
     ...(caller.replyId !== undefined && { replyId: caller.replyId }),
     subagentName: caller.subagentName,
-    ...(!failed && settled.usage !== undefined && { usage: settled.usage }),
+    ...(!failed && !cancelled && settled.usage !== undefined && { usage: settled.usage }),
   };
   if (caller.replyTo.kind === "callback") {
-    const body = failed
-      ? {
-          callId: result.callId,
-          error: output,
-          kind: "turn.failed",
-          outcome: result.outcome,
-          sessionId,
-          subagentName: result.subagentName,
-        }
-      : {
-          callId: result.callId,
-          kind: "turn.completed",
-          outcome: result.outcome,
-          output,
-          sessionId,
-          subagentName: result.subagentName,
-        };
+    const body =
+      failed || cancelled
+        ? {
+            callId: result.callId,
+            error: output,
+            kind: "turn.failed",
+            outcome: result.outcome,
+            sessionId,
+            subagentName: result.subagentName,
+          }
+        : {
+            callId: result.callId,
+            kind: "turn.completed",
+            outcome: result.outcome,
+            output,
+            sessionId,
+            subagentName: result.subagentName,
+          };
     await postSessionCallbackRequest({ body, url: caller.replyTo.url });
     return;
   }
@@ -1505,6 +1512,7 @@ export function createLocalRuntime(
     lifecycle: "parked" | "terminal",
     settled: {
       readonly isError?: boolean;
+      readonly cancelled?: boolean;
       readonly output: unknown;
       readonly usage?: import("#shared/token-usage.js").TokenUsage;
     },
@@ -1549,6 +1557,7 @@ export function createLocalRuntime(
     }
     if (result.cancelled === true) {
       restartSessionIdleWindow(sessionId);
+      await notifyChildCaller(sessionId, "parked", { cancelled: true, output: undefined });
       return;
     }
     if (result.exit?.kind === "waiting" || result.exit?.kind === "idle") {
@@ -1610,6 +1619,7 @@ export function createLocalRuntime(
   const deliverAndAwaitAccepted = async (
     sessionId: string,
     stepInput: HarnessStepInput,
+    caller?: TurnCaller,
   ): Promise<boolean> => {
     let accepted = false;
     let resolveAccepted!: () => void;
@@ -1617,6 +1627,7 @@ export function createLocalRuntime(
       resolveAccepted = resolve;
     });
     const drivePromise = driveDeliver(sessionId, stepInput, () => {
+      if (caller !== undefined) sessionCallers.set(sessionId, caller);
       accepted = true;
       resolveAccepted();
     });
@@ -1744,7 +1755,6 @@ export function createLocalRuntime(
 
     if (identified.kind === "send") {
       const activeCallerCallId = sessionCallers.get(sessionId)?.callId;
-      if (identified.caller !== undefined) sessionCallers.set(sessionId, identified.caller);
       if (identified.idempotencyKey !== undefined) {
         let keys = admittedIdempotencyKeys.get(sessionId);
         if (keys?.has(identified.idempotencyKey)) {
@@ -1786,7 +1796,7 @@ export function createLocalRuntime(
                 ...state,
                 delivery: deliveryHook,
                 turn: {
-                  callerCallId: sessionCallers.get(sessionId)?.callId,
+                  callerCallId: activeCallerCallId,
                   principal: principalOf(currentRecord?.auth?.current),
                 },
               }),
@@ -1888,11 +1898,11 @@ export function createLocalRuntime(
           });
         });
       }
-      const accepted = await enqueueSession(sessionId, async () => {
+      await enqueueSession(sessionId, async () => {
         await mergeChannelStatePatch(sessionId, statePatch);
         clearSessionIdleDeadline(sessionId);
-        return await deliverAndAwaitAccepted(sessionId, stepInput);
       });
+      const accepted = await deliverAndAwaitAccepted(sessionId, stepInput, identified.caller);
       if (accepted) {
         pendingHistories.delete(sessionId);
       } else {
