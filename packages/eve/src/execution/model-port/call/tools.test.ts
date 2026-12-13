@@ -28,10 +28,36 @@ function definition(name: string, description: string): HarnessToolDefinition {
 }
 
 function catalogOf(...tools: HarnessToolDefinition[]): StepCatalog {
-  return {
-    advertised: new Map(tools.map((tool) => [tool.name, tool])),
-    describe: (tool: HarnessToolDefinition) => `${tool.description} ${ENDS_TURN_NOTE}`,
-  } as unknown as StepCatalog;
+  const advertised = new Map(tools.map((tool) => [tool.name, tool]));
+  const empty = new Map<string, HarnessToolDefinition>();
+  const describe = (tool: HarnessToolDefinition) => `${tool.description} ${ENDS_TURN_NOTE}`;
+  const get = (name: string) => advertised.get(name);
+  const catalog: StepCatalog = {
+    advertised,
+    callable: {
+      agentApproval: undefined,
+      channels: [],
+      connections: [],
+      deferred: empty,
+      describe,
+      entries: advertised,
+      get,
+      registry: undefined,
+      skills: new Map(),
+      subagent: false,
+    },
+    channels: [],
+    connections: [],
+    deferred: empty,
+    describe,
+    entries: advertised,
+    get,
+    narrow: () => catalog,
+    resolve: () => undefined,
+    skills: new Map(),
+    subagent: false,
+  };
+  return catalog;
 }
 
 describe("prepareModelTools selected tools", () => {
