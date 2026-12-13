@@ -595,6 +595,7 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
     state: session.state,
     turnSteps: commit.turnSteps?.turnId === activeTurn ? commit.turnSteps : undefined,
     updatedAt: commit.now,
+    retention: latest.retention,
     wakeAt: ended ? undefined : commit.wakeAt,
   };
 }

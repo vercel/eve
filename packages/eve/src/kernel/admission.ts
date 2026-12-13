@@ -61,6 +61,15 @@ export function activeStepAdmission(
     readonly authorizationCallbacks?: readonly unknown[];
     readonly clientContext?: readonly unknown[];
     readonly context?: readonly unknown[];
+    readonly deliveries?: readonly {
+      readonly deliveryId?: string;
+      readonly parts?: readonly unknown[];
+      readonly source?: {
+        readonly channel?: string;
+        readonly control?: string;
+        readonly callback?: string;
+      };
+    }[];
     readonly history?: readonly unknown[];
     readonly message?: unknown;
     readonly outputSchema?: unknown;
@@ -71,9 +80,20 @@ export function activeStepAdmission(
   clientContext: readonly string[] | undefined,
 ): "steer" | "answer" | "queue" {
   const { auth, principalPolicy, turnPolicy, answers } = entry;
+  const deliveryMetadata: { readonly channelKind: string }[] = [];
+  for (const delivery of entry.deliveries ?? []) {
+    const channel = delivery.source?.channel;
+    if (channel !== undefined) deliveryMetadata.push({ channelKind: channel });
+  }
   if (
     isSteeringDelivery(
-      { auth, principalPolicy, turnPolicy, payloads: [] },
+      {
+        auth,
+        principalPolicy,
+        turnPolicy,
+        payloads: [],
+        ...(deliveryMetadata.length > 0 && { deliveryMetadata }),
+      },
       { callerCallId: undefined, principal: principalOf(turnAuth) },
       { heldOnPerson: open.length > 0, paused: open.length > 0 },
     )

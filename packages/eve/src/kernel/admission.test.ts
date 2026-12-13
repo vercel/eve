@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  activeStepAdmission,
   canCoalesceFollowup,
   cancelsRunningTurn,
   classifyRepeatedStaleAnswers,
@@ -51,6 +52,38 @@ describe("kernel/admission", () => {
       expect(isSteeringDelivery(eventDelivery, turn)).toBe(false);
       expect(isSteeringDelivery({ ...eventDelivery, turnPolicy: undefined }, turn)).toBe(false);
     }
+  });
+
+  it("keeps event-channel deliveries queued through activeStepAdmission even with an open interaction", () => {
+    const open = [{ interactionId: "interaction-1" }];
+    for (const channelKind of ["channel-subscriptions", "mcp-events"]) {
+      expect(
+        activeStepAdmission(
+          {
+            auth: alice,
+            deliveries: [{ deliveryId: "d1", parts: [], source: { channel: channelKind } }],
+            message: "Checks finished.",
+            turnPolicy: "queue",
+          },
+          alice,
+          open,
+          undefined,
+        ),
+      ).toBe("queue");
+    }
+    expect(
+      activeStepAdmission(
+        {
+          auth: alice,
+          deliveries: [{ deliveryId: "d1", parts: [], source: { channel: "slack" } }],
+          message: "Checks finished.",
+          turnPolicy: "queue",
+        },
+        alice,
+        open,
+        undefined,
+      ),
+    ).toBe("steer");
   });
 
   it("lets another authenticated principal steer with retain policy unless paused", () => {

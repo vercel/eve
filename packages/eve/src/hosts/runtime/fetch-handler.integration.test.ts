@@ -625,4 +625,57 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
       await runtime.close();
     }
   });
+
+  it("reruns authorize() as a GET read before returning an inline POST history stream", async () => {
+    const runtime = createRuntime({
+      agent: defineAgent({
+        instructions: "Echo.",
+        model: createScriptedModel(["First secret reply.", "Second reply."]).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: memory(),
+    });
+    const handle = createFetchHandler(runtime, {
+      authorize: (req) => {
+        const token = req.headers.get("authorization");
+        if (token === "Bearer full") return { id: "full" };
+        if (token === "Bearer send-only") return req.method === "POST" ? { id: "send-only" } : null;
+        return null;
+      },
+      canAccessSession: "any",
+    });
+    try {
+      const seed = await handle(
+        new Request("https://eve.local/eve/v1/session/s-hist", {
+          body: JSON.stringify({ message: "seed" }),
+          headers: {
+            accept: "application/x-ndjson",
+            authorization: "Bearer full",
+            "content-type": "application/json",
+          },
+          method: "POST",
+        }),
+      );
+      expect(seed.status).toBe(200);
+      expect(seed.headers.get("content-type")).toContain("application/x-ndjson");
+      expect(await seed.text()).toContain("First secret reply.");
+
+      const sendOnlyPost = await handle(
+        new Request("https://eve.local/eve/v1/session/s-hist", {
+          body: JSON.stringify({ message: "follow-up" }),
+          headers: {
+            accept: "application/x-ndjson",
+            authorization: "Bearer send-only",
+            "content-type": "application/json",
+          },
+          method: "POST",
+        }),
+      );
+      expect(sendOnlyPost.status).toBe(202);
+      expect(sendOnlyPost.headers.get("content-type")).toContain("application/json");
+      expect(JSON.stringify(await sendOnlyPost.json())).not.toContain("First secret reply.");
+    } finally {
+      await runtime.close();
+    }
+  });
 });

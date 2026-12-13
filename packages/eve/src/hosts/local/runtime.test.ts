@@ -1158,4 +1158,98 @@ describe("createLocalRuntime security and durability regressions", () => {
     }
     expect(outcomes).toContain("cancelled");
   });
+
+  it("restores a future wake timer during startup recovery for a parked durable sleep", async () => {
+    const storage = createMemoryStorage();
+    const prompts: string[] = [];
+    const agent = await createAgent({
+      instructions: "Test",
+      model: markMockModel(
+        createScriptedModel(
+          [
+            (options) => {
+              prompts.push(JSON.stringify(options.prompt));
+              return "First turn.";
+            },
+            (options) => {
+              prompts.push(JSON.stringify(options.prompt));
+              return "Woken turn.";
+            },
+          ],
+          { chunkDelayInMs: null },
+        ).model,
+      ),
+      modelContextWindowTokens: 128_000,
+      name: "recovery-wake-agent",
+    });
+    const rt = createLocalRuntime({ agent }, { storage });
+    runtimes.push(rt);
+
+    const handle = await rt.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "start" },
+    });
+    await rt.idle();
+    expect(prompts).toHaveLength(1);
+
+    const entry = await storage.get(sessionStorageKey(handle.sessionId));
+    const record = JSON.parse(entry!.value) as SessionRecord;
+    await storage.cas(
+      sessionStorageKey(handle.sessionId),
+      entry!.version,
+      JSON.stringify({ ...record, wakeAt: Date.now() + 200 }),
+    );
+
+    await rt.dispose();
+    runtimes.pop();
+
+    const reloaded = createLocalRuntime({ agent }, { storage });
+    runtimes.push(reloaded);
+    await expect
+      .poll(async () => (await readStoredRecord(storage, handle.sessionId))?.wakeAt, {
+        interval: 25,
+        timeout: 3000,
+      })
+      .toBeUndefined();
+    await reloaded.idle();
+  });
+
+  it("purges a recovered zero-retention session when it ends after a runtime reload", async () => {
+    const storage = createMemoryStorage();
+    const agent = await createAgent({
+      instructions: "Test",
+      experimental: { workflow: { retention: 0 } },
+      model: markMockModel(
+        createScriptedModel(["First.", "Second."], { chunkDelayInMs: null }).model,
+      ),
+      modelContextWindowTokens: 128_000,
+      name: "zero-retention-recovery-agent",
+    });
+    const rt = createLocalRuntime({ agent }, { storage });
+    runtimes.push(rt);
+
+    const handle = await rt.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "first" },
+    });
+    await rt.idle();
+    expect(await readStoredRecord(storage, handle.sessionId)).toBeDefined();
+
+    await rt.dispose();
+    runtimes.pop();
+
+    const reloaded = createLocalRuntime({ agent }, { storage });
+    runtimes.push(reloaded);
+    expect(await readStoredRecord(storage, handle.sessionId)).toBeDefined();
+    await reloaded.dispatchSession({
+      command: { deliveryId: "reset-after-reload", kind: "reset", reason: "test" },
+      sessionId: handle.sessionId,
+    });
+    await reloaded.idle();
+    await expect
+      .poll(async () => await readStoredRecord(storage, handle.sessionId))
+      .toBeUndefined();
+  });
 });
