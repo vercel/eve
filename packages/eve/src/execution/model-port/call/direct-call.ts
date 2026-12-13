@@ -341,21 +341,16 @@ export async function createDirectModelCaller(
         }) => {
           const active = await resolveAttemptModel(nextModel, baseTarget, config.resolveModel);
           const activeSnapshot = modelSnapshotOf(active.reference, modelIdentity(active.model))!;
-          if (active.model === baseTarget.model) {
-            return {
-              model: activeSnapshot,
-              request: current,
-              target: active,
-            };
-          }
-          const destProviderOptions = mergeProviderOptionsShallow(
+          const isBase = active.model === baseTarget.model;
+          const activeProviderOptions = mergeProviderOptionsShallow(
             providerOptions,
             explicitProviderOptions,
           );
           const refreshed: HarnessRequest = {
-            instructions: current.instructions,
+            instructions:
+              isBase && !explicit.has("instructions") ? initialInstructions : current.instructions,
             messages: current.messages,
-            tools: current.tools,
+            tools: isBase && !explicit.has("tools") ? initialTools : current.tools,
             ...(explicit.has("reasoning")
               ? current.reasoning !== undefined && { reasoning: current.reasoning }
               : initialReasoning !== undefined && { reasoning: initialReasoning }),
@@ -366,7 +361,9 @@ export async function createDirectModelCaller(
               : initialMaxOutputTokens !== undefined && {
                   maxOutputTokens: initialMaxOutputTokens,
                 }),
-            ...(destProviderOptions !== undefined && { providerOptions: destProviderOptions }),
+            ...(activeProviderOptions !== undefined && {
+              providerOptions: activeProviderOptions,
+            }),
           };
           return {
             model: activeSnapshot,

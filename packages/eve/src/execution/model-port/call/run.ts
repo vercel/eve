@@ -758,51 +758,41 @@ export async function runModelStep(
             runtime.config.resolveModel,
           );
           const activeSnapshot = modelSnapshotOf(active.reference, modelIdentity(active.model))!;
-          if (active.model === baseTarget.model) {
-            return {
+          const isBase = active.model === baseTarget.model;
+          let activeCatalog = catalog;
+          let activeDraftTools = draftTools;
+          let activeInitialInstructions = initialInstructions;
+          let activeReasoning = baseReasoning;
+          if (!isBase) {
+            const destStep = stepSourceOf(runtime, store);
+            const destDraft = harnessStepDraft(stack, {
+              container: runtime.ctx,
+              mode: "read",
               model: activeSnapshot,
-              request: current,
-              target: {
-                active,
-                activeCatalog: catalog,
-                activeDraftTools: draftTools,
-                activeInitialInstructions: initialInstructions,
-                activeSnapshot,
+              where: {
+                history: prompt.messages,
+                signal: runtime.config.abortSignal,
+                step: {
+                  agentTools: destStep.config.tools,
+                  endsTurn: destStep.endsTurn ?? false,
+                  finalReplyOnly: destStep.finalReplyOnly,
+                  session: destStep.session,
+                  ...(destStep.view !== undefined && { view: () => destStep.view!() }),
+                },
               },
-            };
+            });
+            const destTable = await destDraft.tools();
+            activeDraftTools = toPublicTools(destTable);
+            activeCatalog = stepCatalogFromTable(
+              destTable,
+              destStep.session.rootSessionId !== undefined,
+            );
+            activeInitialInstructions = partsOf(await destDraft.system());
+            activeReasoning =
+              runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
+              active.reference.reasoning ??
+              agentSettings(runtime).reasoning;
           }
-          const destStep = stepSourceOf(runtime, store);
-          const destDraft = harnessStepDraft(stack, {
-            container: runtime.ctx,
-            mode: "read",
-            model: activeSnapshot,
-            where: {
-              history: prompt.messages,
-              signal: runtime.config.abortSignal,
-              step: {
-                agentTools: destStep.config.tools,
-                endsTurn: destStep.endsTurn ?? false,
-                finalReplyOnly: destStep.finalReplyOnly,
-                session: destStep.session,
-                ...(destStep.view !== undefined && { view: () => destStep.view!() }),
-              },
-            },
-          });
-          const destTable = await destDraft.tools();
-          const activeDraftTools = toPublicTools(destTable);
-          const activeCatalog = stepCatalogFromTable(
-            destTable,
-            destStep.session.rootSessionId !== undefined,
-          );
-          const activeInitialInstructions = partsOf(await destDraft.system());
-          const destReasoning =
-            runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
-            active.reference.reasoning ??
-            agentSettings(runtime).reasoning;
-          const destProviderOptions = mergeProviderOptionsShallow(
-            active.reference.providerOptions as Readonly<Record<string, JsonObject>> | undefined,
-            explicitProviderOptions,
-          );
           if (explicit.has("tools")) {
             for (const [name, tool] of Object.entries(current.tools)) {
               if (!Object.hasOwn(activeDraftTools, name) || tool.name !== name) {
@@ -812,6 +802,10 @@ export async function runModelStep(
               }
             }
           }
+          const activeProviderOptions = mergeProviderOptionsShallow(
+            active.reference.providerOptions as Readonly<Record<string, JsonObject>> | undefined,
+            explicitProviderOptions,
+          );
           const refreshed: HarnessRequest = {
             instructions: explicit.has("instructions")
               ? current.instructions
@@ -820,12 +814,12 @@ export async function runModelStep(
             tools: explicit.has("tools") ? current.tools : activeDraftTools,
             ...(explicit.has("reasoning")
               ? current.reasoning !== undefined && { reasoning: current.reasoning }
-              : destReasoning !== undefined && { reasoning: destReasoning }),
+              : activeReasoning !== undefined && { reasoning: activeReasoning }),
             ...(explicit.has("maxOutputTokens") &&
               current.maxOutputTokens !== undefined && {
                 maxOutputTokens: current.maxOutputTokens,
               }),
-            ...(destProviderOptions !== undefined && { providerOptions: destProviderOptions }),
+            ...(activeProviderOptions !== undefined && { providerOptions: activeProviderOptions }),
           };
           return {
             model: activeSnapshot,
