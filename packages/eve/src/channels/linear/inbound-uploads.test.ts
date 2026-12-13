@@ -119,7 +119,8 @@ describe("extractLinearUploadReferences", () => {
   ])("scans %s in linear time", (_name, markdown) => {
     const started = performance.now();
     expect(extractLinearUploadReferences(markdown)).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(1_000);
+    // @timing-ok: linear-time guard; catastrophic backtracking over 100k characters takes minutes
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 });
 

@@ -407,8 +407,14 @@ describe("A2A channel", () => {
       );
       const first = requiredRecord(interrupted[0]?.task, "task");
 
-      const subscription = streamEvents("alice", "SubscribeToTask", { id: first.id });
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      const subscriptionReady = Promise.withResolvers<void>();
+      const subscription = streamEvents(
+        "alice",
+        "SubscribeToTask",
+        { id: first.id },
+        subscriptionReady.resolve,
+      );
+      await subscriptionReady.promise;
       await sendTask("alice", {
         message: {
           ...userMessage("s-3", "Yes"),
@@ -636,6 +642,7 @@ async function streamEvents(
   principal: string,
   method: string,
   params: Readonly<Record<string, unknown>>,
+  onFirstRecord?: () => void,
 ): Promise<Record<string, unknown>[]> {
   const response = await fetch(new URL("/eve/v1/a2a", url()), {
     body: JSON.stringify({ id: 7, jsonrpc: "2.0", method, params }),
@@ -648,15 +655,32 @@ async function streamEvents(
     signal: AbortSignal.timeout(OPERATION_TIMEOUT_MS),
   });
   expect(response.headers.get("content-type")).toContain("text/event-stream");
-  const body = await response.text();
-  return body
-    .split("\n\n")
-    .map((event) => event.split("\n").find((line) => line.startsWith("data: ")))
-    .filter((line): line is string => line !== undefined)
-    .map((line) => {
-      const envelope = requiredRecord(JSON.parse(line.slice("data: ".length)), "event");
-      expect(envelope).toMatchObject({ id: 7, jsonrpc: "2.0" });
-      if (envelope.error !== undefined) throw new Error(JSON.stringify(envelope.error));
-      return requiredRecord(envelope.result, "result");
-    });
+  const records: Record<string, unknown>[] = [];
+  const takeRecord = (block: string): void => {
+    const line = block.split("\n").find((entry) => entry.startsWith("data: "));
+    if (line === undefined) return;
+    const envelope = requiredRecord(JSON.parse(line.slice("data: ".length)), "event");
+    expect(envelope).toMatchObject({ id: 7, jsonrpc: "2.0" });
+    if (envelope.error !== undefined) throw new Error(JSON.stringify(envelope.error));
+    records.push(requiredRecord(envelope.result, "result"));
+    if (records.length === 1) onFirstRecord?.();
+  };
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const next = await reader.read();
+    if (next.done) break;
+    buffer += decoder.decode(next.value, { stream: true });
+    for (
+      let boundary = buffer.indexOf("\n\n");
+      boundary !== -1;
+      boundary = buffer.indexOf("\n\n")
+    ) {
+      takeRecord(buffer.slice(0, boundary));
+      buffer = buffer.slice(boundary + 2);
+    }
+  }
+  if (buffer.trim() !== "") takeRecord(buffer);
+  return records;
 }

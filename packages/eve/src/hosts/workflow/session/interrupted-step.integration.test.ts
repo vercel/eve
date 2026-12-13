@@ -79,7 +79,7 @@ it("fails the turn with a fixed failure, never what a step's last attempt threw"
     admission: commitOf([]),
     attempt: readInterruptedAttempt(0, []),
     ctx,
-    failed: { error: new TypeError("bad row: Alice's account number is 4242") },
+    failed: { error: new TypeError("bad row: Alice's account number is ACCT-9988-SECRET") },
     publish: async (events, current) => {
       published.push(...[events].flat());
       return current;
@@ -93,12 +93,12 @@ it("fails the turn with a fixed failure, never what a step's last attempt threw"
     error: { code: "TURN_FAILED", id: expect.any(String), message },
     outcome: "failed",
   });
-  expect(JSON.stringify(published)).not.toContain("4242");
+  expect(JSON.stringify(published)).not.toContain("ACCT-9988-SECRET");
   expect(result).toMatchObject({ result: { settled: { isError: true, output: message } } });
   const errorId = (settled!.data as { readonly error: { readonly id: string } }).error.id;
   expect(JSON.stringify(logged.mock.calls)).toContain(errorId);
   expect(JSON.stringify(logged.mock.calls)).toContain("TypeError");
-  expect(JSON.stringify(logged.mock.calls)).not.toContain("4242");
+  expect(JSON.stringify(logged.mock.calls)).not.toContain("ACCT-9988-SECRET");
 });
 
 it("leaves a turn stopped while its step kept failing open for its cancel", async () => {

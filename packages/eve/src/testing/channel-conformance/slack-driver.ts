@@ -9,6 +9,7 @@ import {
   type Surface,
   type PlatformCall,
   type RenderedOption,
+  patchGlobalFetch,
   recordingFetch,
   linkTargets,
   type SentFile,
@@ -173,11 +174,10 @@ export function slackDriver(
       : ["attachments", "another-person", "buttons", "sign-in-cancel", "text-replies"],
     surface,
     createChannel(record) {
-      const previousFetch = globalThis.fetch;
-      globalThis.fetch = async (input, init) => {
+      restoreFetch = patchGlobalFetch((forward) => async (input, init) => {
         const request = new Request(input, init);
         const url = new URL(request.url);
-        if (url.hostname !== RESPONSE_URL_HOST) return await previousFetch(input, init);
+        if (url.hostname !== RESPONSE_URL_HOST) return await forward(input, init);
         record({
           body: {
             ...((await request.json()) as Record<string, unknown>),
@@ -187,11 +187,7 @@ export function slackDriver(
           response: { ok: true },
         });
         return new Response("ok");
-      };
-      restoreFetch = () => {
-        globalThis.fetch = previousFetch;
-        restoreFetch = undefined;
-      };
+      });
       return slackChannel({
         ...config,
         api: { fetch: recordingFetch(record, decode) },
@@ -201,6 +197,7 @@ export function slackDriver(
     },
     dispose() {
       restoreFetch?.();
+      restoreFetch = undefined;
     },
     message: (text, person, files = []) => {
       const ts = threadStarted ? nextTs() : threadTs;
