@@ -4,7 +4,9 @@ import { z } from "#compiled/zod/index.js";
 import { contextStorage } from "#context/container.js";
 import { CapabilitiesKey, type SessionAuthContext } from "#context/keys.js";
 import { createAgent } from "#embed/create-agent.js";
+import { isSessionEnded } from "#hosts/fenced/actor-shared.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
+import { attachClientContext } from "#shared/client-context.js";
 import {
   createInitialSessionRecord,
   sessionStorageKey,
@@ -18,11 +20,44 @@ import { defineTool } from "#tools/definition.js";
 const runtimes: LocalRuntime[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   for (const rt of runtimes.splice(0)) {
     await rt.dispose();
   }
 });
+
+const readStoredRecord = async (
+  storage: SessionStorage,
+  sessionId: string,
+): Promise<SessionRecord | undefined> => {
+  const entry = await storage.get(sessionStorageKey(sessionId));
+  return entry === undefined ? undefined : (JSON.parse(entry.value) as SessionRecord);
+};
+
+const deliveryFor = (deliveryId: string) => ({
+  channelKind: "http",
+  channelName: "http",
+  deliveryId,
+});
+
+const consumedDeliveries = async (
+  runtime: LocalRuntime,
+  sessionId: string,
+): Promise<
+  { readonly deliveryId: string; readonly text: string; readonly turnId: string | undefined }[]
+> => {
+  const consumed: { deliveryId: string; text: string; turnId: string | undefined }[] = [];
+  for await (const event of await runtime.getEventStream(sessionId, { follow: false })) {
+    if (event.type !== "delivery.consumed") continue;
+    consumed.push({
+      deliveryId: event.data.deliveryId,
+      text: event.data.parts.map((part) => (part.kind === "text" ? part.text : "")).join(""),
+      turnId: event.data.turnId,
+    });
+  }
+  return consumed;
+};
 
 const testAdapter = {
   kind: "http",
@@ -317,5 +352,518 @@ describe("createLocalRuntime security and durability regressions", () => {
     release.resolve();
     await rt.idle();
     expect(calls).toBe(2);
+  });
+
+  it("coalesces two queued sends into one take that carries both delivery IDs once", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const prompts: string[] = [];
+    const agent = await createAgent({
+      instructions: "Test",
+      model: markMockModel(
+        createScriptedModel(async (options) => {
+          prompts.push(JSON.stringify(options.prompt));
+          if (prompts.length === 1) {
+            entered.resolve();
+            await release.promise;
+            return "First turn complete.";
+          }
+          return "Second turn complete.";
+        }).model,
+      ),
+      modelContextWindowTokens: 128_000,
+      name: "queue-coalesce-agent",
+    });
+    const storage = createMemoryStorage();
+    const rt = createLocalRuntime({ agent }, { storage });
+    runtimes.push(rt);
+
+    const handle = await rt.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "Start" },
+    });
+    await entered.promise;
+
+    await rt.dispatchSession({
+      command: {
+        auth: alice,
+        delivery: deliveryFor("queued-one"),
+        kind: "send",
+        payload: { message: "follow-up one" },
+        turnPolicy: "queue",
+      },
+      sessionId: handle.sessionId,
+    });
+    await rt.dispatchSession({
+      command: {
+        auth: alice,
+        delivery: deliveryFor("queued-two"),
+        kind: "send",
+        payload: { message: "follow-up two" },
+        turnPolicy: "queue",
+      },
+      sessionId: handle.sessionId,
+    });
+
+    await expect
+      .poll(async () =>
+        (await readStoredRecord(storage, handle.sessionId))?.pendingInputs.map(
+          (entry) => entry.deliveryId,
+        ),
+      )
+      .toEqual(["queued-one", "queued-two"]);
+
+    release.resolve();
+    await rt.idle();
+
+    expect(prompts).toHaveLength(2);
+    const consumed = await consumedDeliveries(rt, handle.sessionId);
+    expect(consumed.filter((entry) => entry.deliveryId === "queued-one")).toEqual([
+      expect.objectContaining({ deliveryId: "queued-one", text: "follow-up one" }),
+    ]);
+    expect(consumed.filter((entry) => entry.deliveryId === "queued-two")).toEqual([
+      expect.objectContaining({ deliveryId: "queued-two", text: "follow-up two" }),
+    ]);
+    const settled = await readStoredRecord(storage, handle.sessionId);
+    expect(settled?.pendingInputs).toEqual([]);
+    expect(settled?.deliveredIds?.filter((id) => id === "queued-one")).toEqual(["queued-one"]);
+    expect(settled?.deliveredIds?.filter((id) => id === "queued-two")).toEqual(["queued-two"]);
+  });
+
+  it("does not coalesce queued sends from different or anonymous principals", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const prompts: string[] = [];
+    const agent = await createAgent({
+      instructions: "Test",
+      model: markMockModel(
+        createScriptedModel(async (options) => {
+          prompts.push(JSON.stringify(options.prompt));
+          if (prompts.length === 1) {
+            entered.resolve();
+            await release.promise;
+            return "First turn complete.";
+          }
+          return "Follow-up turn complete.";
+        }).model,
+      ),
+      modelContextWindowTokens: 128_000,
+      name: "queue-principal-agent",
+    });
+    const storage = createMemoryStorage();
+    const rt = createLocalRuntime({ agent }, { storage });
+    runtimes.push(rt);
+
+    const handle = await rt.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "Start" },
+    });
+    await entered.promise;
+
+    const queuedSends: readonly {
+      readonly auth?: SessionAuthContext;
+      readonly deliveryId: string;
+      readonly message: string;
+    }[] = [
+      { auth: alice, deliveryId: "alice-queued", message: "alice follow-up" },
+      { auth: bob, deliveryId: "bob-queued", message: "bob follow-up" },
+      { deliveryId: "anon-queued", message: "anon follow-up" },
+    ];
+    for (const command of queuedSends) {
+      await rt.dispatchSession({
+        command: {
+          ...(command.auth !== undefined && { auth: command.auth }),
+          delivery: deliveryFor(command.deliveryId),
+          kind: "send",
+          payload: { message: command.message },
+          turnPolicy: "queue",
+        },
+        sessionId: handle.sessionId,
+      });
+    }
+
+    await expect
+      .poll(async () =>
+        (await readStoredRecord(storage, handle.sessionId))?.pendingInputs.map(
+          (entry) => entry.deliveryId,
+        ),
+      )
+      .toEqual(["alice-queued", "bob-queued", "anon-queued"]);
+
+    release.resolve();
+    await rt.idle();
+
+    expect(prompts).toHaveLength(4);
+    const consumed = await consumedDeliveries(rt, handle.sessionId);
+    expect(consumed.filter((entry) => entry.deliveryId === "alice-queued")).toEqual([
+      expect.objectContaining({ deliveryId: "alice-queued", text: "alice follow-up" }),
+    ]);
+    expect(consumed.filter((entry) => entry.deliveryId === "bob-queued")).toEqual([
+      expect.objectContaining({ deliveryId: "bob-queued", text: "bob follow-up" }),
+    ]);
+    expect(consumed.filter((entry) => entry.deliveryId === "anon-queued")).toEqual([
+      expect.objectContaining({ deliveryId: "anon-queued", text: "anon follow-up" }),
+    ]);
+  });
+
+  it("replays a durable queued send once when a fresh runtime cold-wakes", async () => {
+    const entered = Promise.withResolvers<void>();
+    let epoch: "old" | "new" = "old";
+    const calls: { epoch: "old" | "new"; prompt: string }[] = [];
+    const agent = await createAgent({
+      instructions: "Test",
+      model: markMockModel(
+        createScriptedModel(async (options) => {
+          calls.push({ epoch, prompt: JSON.stringify(options.prompt) });
+          if (epoch === "old") {
+            entered.resolve();
+            await new Promise<void>((resolve) => {
+              if (options.abortSignal?.aborted === true) {
+                resolve();
+                return;
+              }
+              options.abortSignal?.addEventListener("abort", () => resolve(), { once: true });
+            });
+          }
+          return epoch === "old" ? "First turn complete." : "Replayed turn complete.";
+        }).model,
+      ),
+      modelContextWindowTokens: 128_000,
+      name: "queue-cold-wake-agent",
+    });
+    const storage = createMemoryStorage();
+    const rt = createLocalRuntime({ agent }, { disposeGraceMs: 10, storage });
+    runtimes.push(rt);
+
+    const handle = await rt.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "Start" },
+    });
+    await entered.promise;
+
+    await rt.dispatchSession({
+      command: {
+        auth: alice,
+        delivery: deliveryFor("queued-before-restart"),
+        kind: "send",
+        payload: { message: "queued before restart" },
+        turnPolicy: "queue",
+      },
+      sessionId: handle.sessionId,
+    });
+    await rt.dispose();
+    runtimes.pop();
+    await rt.settled(handle.sessionId);
+    expect(calls.map((call) => call.epoch)).toEqual(["old"]);
+
+    const afterDispose = await readStoredRecord(storage, handle.sessionId);
+    expect(
+      afterDispose?.pendingInputs.some(
+        (entry) =>
+          entry.deliveryId === "queued-before-restart" ||
+          (entry.deliveries ?? []).some(
+            (delivery) => delivery.deliveryId === "queued-before-restart",
+          ),
+      ),
+    ).toBe(true);
+
+    epoch = "new";
+    const reloaded = createLocalRuntime({ agent }, { storage });
+    runtimes.push(reloaded);
+    await reloaded.idle();
+
+    const consumed = await consumedDeliveries(reloaded, handle.sessionId);
+    const ids = consumed.map((entry) => entry.deliveryId);
+    expect(new Set(ids).size).toBe(ids.length);
+    const queuedConsumed = consumed.filter((entry) => entry.deliveryId === "queued-before-restart");
+    expect(queuedConsumed).toHaveLength(1);
+    expect(queuedConsumed[0]?.turnId).toEqual(expect.any(String));
+    expect(calls.map((call) => call.epoch)).toEqual(["old", "new"]);
+    expect(calls[1]?.prompt).toContain("queued before restart");
+    expect(await readStoredRecord(storage, handle.sessionId)).toMatchObject({
+      pendingInputs: [],
+    });
+  });
+
+  it("does not duplicate a durable queued send when an explicit dispatch races cold wake", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let calls = 0;
+    const agent = await createAgent({
+      instructions: "Test",
+      model: markMockModel(
+        createScriptedModel(async () => {
+          calls += 1;
+          if (calls === 1) {
+            entered.resolve();
+            await release.promise;
+            return "First turn complete.";
+          }
+          return "Queued turn complete.";
+        }).model,
+      ),
+      modelContextWindowTokens: 128_000,
+      name: "queue-restart-agent",
+    });
+    const storage = createMemoryStorage();
+    const rt = createLocalRuntime({ agent }, { disposeGraceMs: 10, storage });
+    runtimes.push(rt);
+
+    const handle = await rt.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "Start" },
+    });
+    await entered.promise;
+
+    await rt.dispatchSession({
+      command: {
+        auth: alice,
+        delivery: deliveryFor("queued-before-restart"),
+        kind: "send",
+        payload: { message: "queued before restart" },
+        turnPolicy: "queue",
+      },
+      sessionId: handle.sessionId,
+    });
+    await rt.dispose();
+    runtimes.pop();
+    release.resolve();
+
+    const reloaded = createLocalRuntime({ agent }, { storage });
+    runtimes.push(reloaded);
+    await reloaded.dispatchSession({
+      command: {
+        auth: alice,
+        delivery: deliveryFor("after-restart"),
+        kind: "send",
+        payload: { message: "after restart" },
+      },
+      sessionId: handle.sessionId,
+    });
+    await reloaded.idle();
+
+    const consumed = await consumedDeliveries(reloaded, handle.sessionId);
+    expect(consumed.filter((entry) => entry.deliveryId === "queued-before-restart")).toHaveLength(
+      1,
+    );
+    expect(consumed.filter((entry) => entry.deliveryId === "after-restart")).toHaveLength(1);
+  });
+
+  it("preserves turn-local client context through the local actor and a runtime reload", async () => {
+    const prompts: string[] = [];
+    const agent = await createAgent({
+      instructions: "Test",
+      model: markMockModel(
+        createScriptedModel(async (options) => {
+          prompts.push(JSON.stringify(options.prompt));
+          return "ok";
+        }).model,
+      ),
+      modelContextWindowTokens: 128_000,
+      name: "client-context-agent",
+    });
+    const storage = createMemoryStorage();
+    const rt = createLocalRuntime({ agent }, { storage });
+    runtimes.push(rt);
+
+    const handle = await rt.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "Start" },
+    });
+    await rt.idle();
+
+    await rt.dispatchSession({
+      command: {
+        auth: alice,
+        delivery: deliveryFor("ctx-one"),
+        kind: "send",
+        payload: attachClientContext({ message: "second" }, ["clientctx-first"]),
+      },
+      sessionId: handle.sessionId,
+    });
+    await rt.idle();
+    expect(prompts.at(-1)).toContain("clientctx-first");
+
+    await rt.dispatchSession({
+      command: {
+        auth: alice,
+        delivery: deliveryFor("ctx-two"),
+        kind: "send",
+        payload: attachClientContext({ message: "third" }, ["clientctx-second"]),
+      },
+      sessionId: handle.sessionId,
+    });
+    await rt.idle();
+    expect(prompts.at(-1)).toContain("clientctx-second");
+    expect(prompts.at(-1)).not.toContain("clientctx-first");
+
+    await rt.dispose();
+    const reloaded = createLocalRuntime({ agent }, { storage });
+    runtimes.push(reloaded);
+    await reloaded.dispatchSession({
+      command: {
+        auth: alice,
+        delivery: deliveryFor("ctx-three"),
+        kind: "send",
+        payload: attachClientContext({ message: "fourth" }, ["clientctx-after-reload"]),
+      },
+      sessionId: handle.sessionId,
+    });
+    await reloaded.idle();
+    expect(prompts.at(-1)).toContain("clientctx-after-reload");
+  });
+
+  it("does not expire a session while a turn is open and restarts the idle window at turn end", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const storage = createMemoryStorage();
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const release = Promise.withResolvers<void>();
+    const agent = await createAgent({
+      instructions: "Test",
+      limits: { sessionTimeoutMs: 1_500 },
+      model: markMockModel(
+        createScriptedModel(
+          async ({ abortSignal }) => {
+            entered.resolve(abortSignal);
+            await release.promise;
+            return "Turn finished.";
+          },
+          { chunkDelayInMs: null },
+        ).model,
+      ),
+      modelContextWindowTokens: 128_000,
+      name: "timeout-open-turn-agent",
+    });
+    const rt = createLocalRuntime({ agent }, { storage });
+    runtimes.push(rt);
+
+    try {
+      const handle = await rt.createSession({
+        adapter: testAdapter,
+        auth: alice,
+        input: { message: "slow turn" },
+      });
+      const signal = await entered.promise;
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(signal?.aborted).toBe(false);
+      expect(isSessionEnded(await readStoredRecord(storage, handle.sessionId))).toBe(false);
+
+      release.resolve();
+      await rt.idle();
+      expect(isSessionEnded(await readStoredRecord(storage, handle.sessionId))).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1_500);
+      await rt.idle();
+      expect(isSessionEnded(await readStoredRecord(storage, handle.sessionId))).toBe(true);
+    } finally {
+      release.resolve();
+    }
+  });
+
+  const expectNoIdleDeadline = async (
+    limits: { readonly sessionTimeoutMs: false } | undefined,
+  ): Promise<void> => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const storage = createMemoryStorage();
+    const agent = await createAgent({
+      instructions: "Test",
+      ...(limits !== undefined && { limits }),
+      model: markMockModel(createScriptedModel(["Idle."], { chunkDelayInMs: null }).model),
+      modelContextWindowTokens: 128_000,
+      name: "timeout-disabled-agent",
+    });
+    const rt = createLocalRuntime({ agent }, { storage });
+    runtimes.push(rt);
+
+    const handle = await rt.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "quick turn" },
+    });
+    await rt.idle();
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(isSessionEnded(await readStoredRecord(storage, handle.sessionId))).toBe(false);
+  };
+
+  it("never arms an idle deadline when limits.sessionTimeoutMs is false", async () => {
+    await expectNoIdleDeadline({ sessionTimeoutMs: false });
+  });
+
+  it("never arms an idle deadline when limits.sessionTimeoutMs is omitted", async () => {
+    await expectNoIdleDeadline(undefined);
+  });
+
+  it("re-arms the persisted idle deadline when a fresh runtime adopts a session", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const storage = createMemoryStorage();
+    const agent = await createAgent({
+      instructions: "Test",
+      limits: { sessionTimeoutMs: 1_500 },
+      model: markMockModel(createScriptedModel(["Turn finished."], { chunkDelayInMs: null }).model),
+      modelContextWindowTokens: 128_000,
+      name: "timeout-restart-agent",
+    });
+    const rt = createLocalRuntime({ agent }, { storage });
+    runtimes.push(rt);
+
+    const handle = await rt.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "first turn" },
+    });
+    await rt.idle();
+    expect(isSessionEnded(await readStoredRecord(storage, handle.sessionId))).toBe(false);
+
+    await rt.dispose();
+    runtimes.pop();
+
+    const reloaded = createLocalRuntime({ agent }, { storage });
+    runtimes.push(reloaded);
+    await reloaded.dispatchSession({
+      command: { auth: alice, kind: "send", payload: { message: "after restart" } },
+      sessionId: handle.sessionId,
+    });
+    await reloaded.idle();
+    expect(isSessionEnded(await readStoredRecord(storage, handle.sessionId))).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    await reloaded.idle();
+    expect(isSessionEnded(await readStoredRecord(storage, handle.sessionId))).toBe(true);
+  });
+
+  it("does not extend the idle deadline on repeated adoption", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const storage = createMemoryStorage();
+    const agent = await createAgent({
+      instructions: "Test",
+      limits: { sessionTimeoutMs: 1_500 },
+      model: markMockModel(createScriptedModel(["Turn finished."], { chunkDelayInMs: null }).model),
+      modelContextWindowTokens: 128_000,
+      name: "timeout-adopt-agent",
+    });
+    const rt = createLocalRuntime({ agent }, { storage });
+    runtimes.push(rt);
+
+    const handle = await rt.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "first turn" },
+    });
+    await rt.idle();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await rt.dispatchSession({
+      command: { data: { kind: "probe", value: {} }, kind: "emit-data" },
+      sessionId: handle.sessionId,
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    await rt.idle();
+    expect(isSessionEnded(await readStoredRecord(storage, handle.sessionId))).toBe(true);
   });
 });

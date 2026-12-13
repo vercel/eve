@@ -15,7 +15,7 @@ import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import type { ContextContainer } from "#context/container.js";
 import { coreHost, type StepLifecyclePort } from "#context/core-host.js";
-import { SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { CHANNEL_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import {
   CapabilitiesKey,
   ChannelDeliveryKey,
@@ -99,7 +99,6 @@ import type {
   WorkflowToolRunMessage,
   WorkflowToolRunMessageBatch,
 } from "#execution/tools/workflow/messages.js";
-import { coalesceTurnInputs } from "#harness/messages.js";
 import { unchangedBy } from "#harness/session-machine/commit.js";
 import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
 import { settleControl } from "#harness/session-machine/deliveries.js";
@@ -126,6 +125,7 @@ import {
   hydrateHarnessSession,
   joinSessionContext,
   parseSessionRecord,
+  scanAlarmIndex,
   sessionStorageKey,
   splitSessionContext,
   type SessionRecord,
@@ -146,13 +146,13 @@ import {
   type ExecutionInstrumentation,
 } from "#instrumentation/runtime.js";
 import { isSteeringDelivery } from "#kernel/admission.js";
-import { ANONYMOUS_PRINCIPAL, principalOf } from "#kernel/principal.js";
 import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { openInteractions } from "#protocol/session-projection/selectors.js";
 import { taskToolResult } from "#protocol/task-calls.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
+import { deserializeRuntimeAdapter } from "#runtime/channels/registry.js";
 import { ensureEveCoreHostRegistered } from "#runtime/register-eve-host.js";
 import { loadCompiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
@@ -165,6 +165,8 @@ import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import type { RuntimeActionResult, RuntimeSubagentChildResult } from "#shared/action-types.js";
 import { bytesToBase64 } from "#shared/bytes.js";
 import { toErrorMessage } from "#shared/errors.js";
+import { principalOf } from "#kernel/principal.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { attachInputText } from "#shared/input-text.js";
 import { parseJsonValue } from "#shared/json.js";
 import { isHookNotFound, isRunExpired } from "#shared/run-errors.js";
@@ -176,6 +178,8 @@ import {
 import { createUlid } from "#shared/ulid.js";
 import { resolveLocalInitialTurnCaller } from "#subagents/initial-caller.js";
 import type { StubScope } from "#tool-stubs/types.js";
+import { prepareChannelDelivery } from "./channel-delivery.js";
+import { idleCoalesceCount } from "./idle-coalescing.js";
 import { createHookMailbox } from "./hook-mailbox.js";
 import { createInProcessRuns, type WorkflowFunction } from "./runs.js";
 import { createLocalTimers } from "./timers.js";
@@ -186,6 +190,8 @@ const contStorageKey = (token: string) => `${CONT_KEY_PREFIX}${token}`;
 const SESSION_CMD_PREFIX = "eve:session:";
 const SESSION_CMD_SUFFIX = ":inbox";
 const AUTH_HOOK_PREFIX = "eve:auth:";
+const SESSION_TIMEOUT_KEY_PREFIX = "local:session-timeout:";
+const sessionTimeoutStorageKey = (sessionId: string) => `${SESSION_TIMEOUT_KEY_PREFIX}${sessionId}`;
 
 const nextMacrotask = (): Promise<void> => new Promise((r) => setImmediate(r));
 
@@ -432,6 +438,29 @@ const isWorkflowMessageBatch = (value: unknown): value is WorkflowToolRunMessage
   (value as { readonly kind?: unknown }).kind === "workflow-batch" &&
   Array.isArray((value as { readonly messages?: unknown }).messages);
 
+const asStateRecord = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
+
+const asChannelSerialized = (
+  value: unknown,
+): { readonly kind: string; readonly state: Record<string, unknown> } | undefined => {
+  const record = asStateRecord(value);
+  if (record === undefined || typeof record.kind !== "string") return undefined;
+  return { kind: record.kind, state: asStateRecord(record.state) ?? {} };
+};
+
+interface SessionIdleState {
+  readonly timeoutMs: number;
+  deadline: number;
+  generation: number;
+  cancel?: () => void;
+}
+
+interface PersistedSessionDeadline {
+  readonly timeoutMs: number | false;
+  readonly deadline?: number;
+}
+
 function liveSessionAgent(agent: SessionAgent): SessionAgent {
   if (agent.reference.kind !== "runtime") return agent;
   const id = agent.reference.id;
@@ -477,41 +506,46 @@ function buildStepInput(
           ...(opts.auth !== undefined && { responder: opts.auth }),
         }))
       : undefined;
+  const clientContext = readClientContext(payload);
   const hasPayload =
     payload.message !== undefined ||
     answers !== undefined ||
-    (payload.context !== undefined && payload.context.length > 0);
+    (payload.context !== undefined && payload.context.length > 0) ||
+    (clientContext !== undefined && clientContext.length > 0);
   const inputText = typeof payload.inputText === "string" ? payload.inputText : undefined;
   const importedHistory =
     opts.includeHistory && payload.history !== undefined && payload.history.length > 0
       ? toImportedHistoryMessages(payload.history)
       : undefined;
-  return attachInputText(
-    {
-      ...(answers !== undefined && { answers }),
-      ...(opts.auth !== undefined && { auth: opts.auth }),
-      ...(opts.steeredBy !== undefined && { steeredBy: opts.steeredBy }),
-      ...(payload.context !== undefined &&
-        payload.context.length > 0 && { context: payload.context }),
-      ...((opts.includeEmptyDelivery || hasPayload) && {
-        deliveries: [
-          {
-            deliveryId,
-            ...(importedHistory !== undefined && { history: importedHistory }),
-            parts: payload.message !== undefined ? userPartsOf(payload.message) : [],
-            ...(opts.source !== undefined && { source: opts.source }),
-          },
-        ],
-      }),
-      ...(opts.includeHistory &&
-        payload.history !== undefined &&
-        payload.history.length > 0 && { history: payload.history }),
-      ...(payload.message !== undefined && { message: payload.message }),
-      ...(payload.outputSchema !== undefined && { outputSchema: payload.outputSchema }),
-      ...(opts.principalPolicy !== undefined && { principalPolicy: opts.principalPolicy }),
-      ...(opts.turnPolicy !== undefined && { turnPolicy: opts.turnPolicy }),
-    },
-    inputText,
+  return attachClientContext(
+    attachInputText(
+      {
+        ...(answers !== undefined && { answers }),
+        ...(opts.auth !== undefined && { auth: opts.auth }),
+        ...(opts.steeredBy !== undefined && { steeredBy: opts.steeredBy }),
+        ...(payload.context !== undefined &&
+          payload.context.length > 0 && { context: payload.context }),
+        ...((opts.includeEmptyDelivery || hasPayload) && {
+          deliveries: [
+            {
+              deliveryId,
+              ...(importedHistory !== undefined && { history: importedHistory }),
+              parts: payload.message !== undefined ? userPartsOf(payload.message) : [],
+              ...(opts.source !== undefined && { source: opts.source }),
+            },
+          ],
+        }),
+        ...(opts.includeHistory &&
+          payload.history !== undefined &&
+          payload.history.length > 0 && { history: payload.history }),
+        ...(payload.message !== undefined && { message: payload.message }),
+        ...(payload.outputSchema !== undefined && { outputSchema: payload.outputSchema }),
+        ...(opts.principalPolicy !== undefined && { principalPolicy: opts.principalPolicy }),
+        ...(opts.turnPolicy !== undefined && { turnPolicy: opts.turnPolicy }),
+      },
+      inputText,
+    ),
+    clientContext,
   );
 }
 
@@ -550,17 +584,15 @@ export function createLocalRuntime(
   const expirations = new Map<string, () => Promise<void>>();
   const sessionRetentions = new Map<string, number>();
   const sessionContinuations = new Map<string, string>();
-  const sessionTimeoutCancels = new Map<string, () => void>();
+  const sessionIdle = new Map<string, SessionIdleState>();
+  const sessionRecoveries = new Map<string, Promise<void>>();
+  let recoveryScan: Promise<void> = Promise.resolve();
   const sessionWakeCancels = new Map<string, () => void>();
   const seedingSessions = new Map<string, Promise<void>>();
   const taskWaitTimers = new Map<string, () => void>();
   const sessionAgents = new Map<string, SessionAgent>();
   const sessionCallers = new Map<string, TurnCaller>();
   const sessionDrives = new Map<string, Promise<void>>();
-  const queuedSends = new Map<
-    string,
-    Array<{ input: HarnessStepInput; readonly principalKey: string | undefined }>
-  >();
   const admittedIdempotencyKeys = new Map<string, Set<string>>();
   const pendingHistories = new Map<string, NonNullable<DeliverPayload["history"]>>();
   const sessionStubTokens = new Map<string, string>();
@@ -636,6 +668,7 @@ export function createLocalRuntime(
       await deleteHistoryChunks(storage, record.historyChunkIds);
     }
     await storage.delete(sessionStorageKey(sessionId));
+    await storage.delete(sessionTimeoutStorageKey(sessionId));
     await storage.deletePrefix?.(`${ALARM_KEY_PREFIX}${sessionId}:`);
     const cont = sessionContinuations.get(sessionId);
     if (cont !== undefined) {
@@ -660,7 +693,6 @@ export function createLocalRuntime(
   };
 
   const cleanupEndedSession = (sessionId: string) => {
-    queuedSends.delete(sessionId);
     admittedIdempotencyKeys.delete(sessionId);
     pendingHistories.delete(sessionId);
     const stubToken = sessionStubTokens.get(sessionId);
@@ -668,17 +700,167 @@ export function createLocalRuntime(
       sessionStubTokens.delete(sessionId);
       toolStubs.close(stubToken);
     }
-    sessionTimeoutCancels.get(sessionId)?.();
-    sessionTimeoutCancels.delete(sessionId);
+    sessionIdle.get(sessionId)?.cancel?.();
+    sessionIdle.delete(sessionId);
+    sessionRecoveries.delete(sessionId);
     sessionWakeCancels.get(sessionId)?.();
     sessionWakeCancels.delete(sessionId);
     activeSessions.delete(sessionId);
+    void storage.delete(sessionTimeoutStorageKey(sessionId)).catch(() => {});
     const cont = sessionContinuations.get(sessionId);
     if (cont !== undefined) void storage.delete(contStorageKey(cont)).catch(() => {});
     if (sessionRetentions.get(sessionId) === 0) {
       sessionRetentions.delete(sessionId);
       expireSoon(sessionId);
     }
+  };
+
+  const clearSessionIdleDeadline = (sessionId: string) => {
+    const entry = sessionIdle.get(sessionId);
+    if (entry === undefined) return;
+    entry.generation += 1;
+    entry.cancel?.();
+    entry.cancel = undefined;
+  };
+
+  const readPersistedSessionDeadline = async (
+    sessionId: string,
+  ): Promise<PersistedSessionDeadline> => {
+    const entry = await storage.get(sessionTimeoutStorageKey(sessionId));
+    if (entry !== undefined) {
+      try {
+        const parsed = JSON.parse(entry.value) as {
+          readonly deadline?: unknown;
+          readonly timeoutMs?: unknown;
+        };
+        if (typeof parsed.timeoutMs === "number" || parsed.timeoutMs === false) {
+          return {
+            timeoutMs: parsed.timeoutMs,
+            ...(typeof parsed.deadline === "number" && { deadline: parsed.deadline }),
+          };
+        }
+      } catch {}
+    }
+    return {
+      timeoutMs: (await agentForSession(sessionId)).settings.limits?.sessionTimeoutMs ?? false,
+    };
+  };
+
+  const persistSessionDeadline = async (
+    sessionId: string,
+    timeoutMs: number | false,
+    deadline: number | undefined,
+  ): Promise<void> => {
+    const key = sessionTimeoutStorageKey(sessionId);
+    const value = JSON.stringify({
+      timeoutMs,
+      ...(deadline !== undefined && { deadline }),
+    });
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const entry = await storage.get(key);
+      if ((await storage.cas(key, entry?.version ?? null, value)).ok) return;
+    }
+  };
+
+  const mergeChannelStatePatch = async (
+    sessionId: string,
+    statePatch: Record<string, unknown> | undefined,
+  ): Promise<void> => {
+    if (statePatch === undefined) return;
+    await casSessionRecord(storage, sessionId, (current) => {
+      if (current === undefined || isRecordEnded(current)) return { kind: "done", result: false };
+      const serialized = asChannelSerialized(current.harnessState?.[CHANNEL_CONTEXT_KEY_NAME]);
+      if (serialized === undefined) return { kind: "done", result: false };
+      return {
+        kind: "write",
+        record: {
+          ...current,
+          harnessState: {
+            ...current.harnessState,
+            [CHANNEL_CONTEXT_KEY_NAME]: {
+              ...serialized,
+              state: { ...serialized.state, ...statePatch },
+            },
+          },
+          updatedAt: now(),
+        },
+        result: true,
+      };
+    });
+  };
+
+  const adoptSessionDeadline = async (sessionId: string): Promise<void> => {
+    if (disposed) return;
+    const record = await readRecord(sessionId);
+    if (record === undefined || isRecordEnded(record)) return;
+    activeSessions.add(sessionId);
+    let entry = sessionIdle.get(sessionId);
+    if (entry === undefined) {
+      const persisted = await readPersistedSessionDeadline(sessionId);
+      if (typeof persisted.timeoutMs !== "number" || persisted.timeoutMs <= 0) return;
+      entry = {
+        deadline: persisted.deadline ?? now() + persisted.timeoutMs,
+        generation: 0,
+        timeoutMs: persisted.timeoutMs,
+      };
+      sessionIdle.set(sessionId, entry);
+    }
+    armSessionIdleDeadline(sessionId, entry.deadline);
+  };
+
+  const sessionIdleForTimeout = (record: SessionRecord | undefined): boolean => {
+    if (record === undefined) return false;
+    if (isRecordEnded(record)) return false;
+    if (record.pendingInputs.length > 0 || record.wakeAt !== undefined) return false;
+    if (record.state !== undefined) {
+      const projection = storedProjection(record.state);
+      if (activeTurnIdOf(projection) !== undefined) return false;
+      if (openInteractions(projection.view).length > 0) return false;
+    }
+    return true;
+  };
+
+  const armSessionIdleDeadline = (sessionId: string, deadlineMs?: number): void => {
+    const entry = sessionIdle.get(sessionId);
+    if (entry === undefined) return;
+    clearSessionIdleDeadline(sessionId);
+    if (disposed || !activeSessions.has(sessionId)) return;
+    if ((activeSlices.get(sessionId) ?? 0) > 0) return;
+    if (pendingHistories.has(sessionId)) return;
+    const deadline = deadlineMs ?? entry.deadline;
+    entry.deadline = deadline;
+    const generation = entry.generation;
+    const stillCurrent = () =>
+      !disposed &&
+      sessionIdle.get(sessionId) === entry &&
+      entry.generation === generation &&
+      activeSessions.has(sessionId);
+    let cancel: (() => void) | undefined;
+    cancel = timers.schedule(deadline, () => {
+      if (sessionIdle.get(sessionId) !== entry || entry.cancel !== cancel) return;
+      if (entry.generation !== generation) return;
+      entry.cancel = undefined;
+      void working(() =>
+        enqueueSession(sessionId, async () => {
+          if (!stillCurrent() || (activeSlices.get(sessionId) ?? 0) > 0) return;
+          if (!sessionIdleForTimeout(await readRecord(sessionId))) return;
+          if (!stillCurrent() || (activeSlices.get(sessionId) ?? 0) > 0) return;
+          const actor = await actorForSession(sessionId);
+          if (!stillCurrent() || (activeSlices.get(sessionId) ?? 0) > 0) return;
+          if (!sessionIdleForTimeout(await readRecord(sessionId))) return;
+          if (!stillCurrent()) return;
+          await actor.end(sessionId, "Session timed out.");
+          cleanupEndedSession(sessionId);
+        }),
+      ).catch(() => {});
+    });
+    entry.cancel = cancel;
+    void persistSessionDeadline(sessionId, entry.timeoutMs, deadline).catch(() => {});
+  };
+
+  const restartSessionIdleWindow = (sessionId: string): void => {
+    const entry = sessionIdle.get(sessionId);
+    if (entry !== undefined) armSessionIdleDeadline(sessionId, now() + entry.timeoutMs);
   };
 
   const callbackBaseUrl = options.callbackBaseUrl?.replace(/\/$/, "");
@@ -810,6 +992,7 @@ export function createLocalRuntime(
     const live = liveSessionAgent(agent);
     const fenced = createFencedActorRuntime({
       agent: live,
+      takeIdleCount: idleCoalesceCount,
       continuations: defaultContinuationDrivers(),
       hostPorts: { ...coreHost(), stepLifecycle: localStepLifecycle },
       isOwnerAlive: isLocalOwnerAlive,
@@ -853,6 +1036,19 @@ export function createLocalRuntime(
 
   const actorForSession = async (sessionId: string): Promise<FencedActorRuntime> =>
     actorForAgent(await agentForSession(sessionId));
+
+  const channelAdapterOf = async (
+    sessionId: string,
+    record: Pick<SessionRecord, "harnessState"> | undefined,
+  ) => {
+    const serialized = asChannelSerialized(record?.harnessState?.[CHANNEL_CONTEXT_KEY_NAME]);
+    if (serialized === undefined) return undefined;
+    try {
+      return deserializeRuntimeAdapter((await agentForSession(sessionId)).adapters, serialized);
+    } catch {
+      return undefined;
+    }
+  };
 
   const withRecordCursor = async <T>(
     sessionId: string,
@@ -1055,15 +1251,6 @@ export function createLocalRuntime(
     }
   };
 
-  const drainQueuedSend = (sessionId: string): void => {
-    if ((activeSlices.get(sessionId) ?? 0) > 0) return;
-    const queue = queuedSends.get(sessionId);
-    if (queue === undefined || queue.length === 0) return;
-    const next = queue.shift()!;
-    if (queue.length === 0) queuedSends.delete(sessionId);
-    void driveDeliver(sessionId, next.input).catch(() => {});
-  };
-
   const notifyChildCaller = async (
     sessionId: string,
     lifecycle: "parked" | "terminal",
@@ -1094,12 +1281,12 @@ export function createLocalRuntime(
       return;
     }
     if (result.exit?.kind === "settled" || result.settledTurn !== undefined) {
+      restartSessionIdleWindow(sessionId);
       await notifyChildCaller(sessionId, "parked", result.settledTurn ?? { output: "" });
-      drainQueuedSend(sessionId);
       return;
     }
     if (result.cancelled === true) {
-      drainQueuedSend(sessionId);
+      restartSessionIdleWindow(sessionId);
       return;
     }
     if (result.exit?.kind === "waiting") {
@@ -1130,6 +1317,7 @@ export function createLocalRuntime(
     sessionId: string,
     run: (actor: FencedActorRuntime) => Promise<T>,
   ): Promise<T> => {
+    clearSessionIdleDeadline(sessionId);
     const work = working(async () => {
       const actor = await actorForSession(sessionId);
       const result = await trackSlice(sessionId, () => run(actor));
@@ -1166,15 +1354,37 @@ export function createLocalRuntime(
       return await actor.wake(sessionId);
     });
 
-  const deliverAndAwaitAccepted = async (sessionId: string, stepInput: HarnessStepInput) => {
+  const deliverAndAwaitAccepted = async (
+    sessionId: string,
+    stepInput: HarnessStepInput,
+  ): Promise<boolean> => {
+    let accepted = false;
     let resolveAccepted!: () => void;
-    const accepted = new Promise<void>((resolve) => {
+    const acceptedSignal = new Promise<void>((resolve) => {
       resolveAccepted = resolve;
     });
-    const drivePromise = driveDeliver(sessionId, stepInput, resolveAccepted);
+    const drivePromise = driveDeliver(sessionId, stepInput, () => {
+      accepted = true;
+      resolveAccepted();
+    });
     void drivePromise.catch(() => {});
-    await Promise.race([accepted, drivePromise.catch(() => {})]);
+    await Promise.race([acceptedSignal, drivePromise.catch(() => {})]);
+    return accepted;
   };
+
+  const beginDurableRecovery = (): Promise<void> =>
+    working(async () => {
+      const due = await scanAlarmIndex(storage, now(), isRecordEnded, undefined, isLocalOwnerAlive);
+      for (const sessionId of due) {
+        const recovery = driveActor(sessionId, (actor) => actor.wake(sessionId))
+          .then(() => undefined)
+          .catch(() => undefined);
+        sessionRecoveries.set(sessionId, recovery);
+        void recovery.finally(() => {
+          if (sessionRecoveries.get(sessionId) === recovery) sessionRecoveries.delete(sessionId);
+        });
+      }
+    }).catch(() => undefined);
 
   const handleWorkflowBatch = async (
     sessionId: string,
@@ -1256,7 +1466,10 @@ export function createLocalRuntime(
     const identified = identifyCommand(command);
     const sessionId = await resolveActiveSessionId(token);
     if (sessionId === undefined) return inactiveCommandResult(identified);
+    await recoveryScan;
+    await sessionRecoveries.get(sessionId);
     await adoptStored(sessionId);
+    await adoptSessionDeadline(sessionId);
 
     if (identified.kind === "emit-data") {
       return (await emitOutOfBandData(lines, sessionId, identified.data)) === "appended"
@@ -1344,7 +1557,6 @@ export function createLocalRuntime(
         }
       }
       const pendingHistory = pendingHistories.get(sessionId);
-      if (pendingHistory !== undefined) pendingHistories.delete(sessionId);
       const payloadWithHistory: DeliverPayload =
         pendingHistory !== undefined &&
         (sendCommand.payload.history === undefined || sendCommand.payload.history.length === 0)
@@ -1364,7 +1576,23 @@ export function createLocalRuntime(
               }),
             }
           : undefined;
-      const stepInput = buildStepInput(payloadWithHistory, {
+      const adapter =
+        sendCommand.reply === true ? undefined : await channelAdapterOf(sessionId, currentRecord);
+      const continuationToken =
+        sessionContinuations.get(sessionId) ?? currentRecord?.continuationToken;
+      const preparedDelivery =
+        adapter === undefined
+          ? { input: payloadWithHistory }
+          : await prepareChannelDelivery(adapter, payloadWithHistory, {
+              auth: sendCommand.auth,
+              continuationToken,
+              sessionId,
+            });
+      if (preparedDelivery === undefined) {
+        return activeCommandResult(sendCommand as TCommand, sessionId);
+      }
+      const statePatch = "statePatch" in preparedDelivery ? preparedDelivery.statePatch : undefined;
+      const stepInput = buildStepInput(preparedDelivery.input, {
         auth: sendCommand.auth,
         deliveryId,
         includeEmptyDelivery: true,
@@ -1374,37 +1602,6 @@ export function createLocalRuntime(
         steeredBy: sendCommand.steeredBy,
         turnPolicy: sendCommand.turnPolicy,
       });
-      const hasOpenInteraction =
-        currentView !== undefined && openInteractions(currentView).length > 0;
-      const hasActiveTurn =
-        (activeSlices.get(sessionId) ?? 0) > 0 ||
-        (currentRecord?.state !== undefined &&
-          activeTurnIdOf(storedProjection(currentRecord.state)) !== undefined);
-      if (
-        sendCommand.turnPolicy === "queue" &&
-        !hasOpenInteraction &&
-        (sendCommand.payload.answers === undefined || sendCommand.payload.answers.length === 0) &&
-        (hasActiveTurn || (queuedSends.get(sessionId)?.length ?? 0) > 0)
-      ) {
-        const principalKey = principalOf(stepInput.auth);
-        let queue = queuedSends.get(sessionId);
-        if (queue === undefined) queuedSends.set(sessionId, (queue = []));
-        const last = queue.at(-1);
-        if (
-          last !== undefined &&
-          principalKey !== ANONYMOUS_PRINCIPAL &&
-          last.principalKey === principalKey
-        ) {
-          last.input = {
-            ...last.input,
-            ...coalesceTurnInputs(last.input, stepInput),
-            deliveries: [...(last.input.deliveries ?? []), ...(stepInput.deliveries ?? [])],
-          };
-        } else {
-          queue.push({ input: stepInput, principalKey });
-        }
-        return activeCommandResult(sendCommand as TCommand, sessionId);
-      }
       if (
         (activeSlices.get(sessionId) ?? 0) === 0 &&
         (sendCommand.turnPolicy ?? "steer") === "steer" &&
@@ -1444,7 +1641,16 @@ export function createLocalRuntime(
           }
         });
       }
-      await deliverAndAwaitAccepted(sessionId, stepInput);
+      const accepted = await enqueueSession(sessionId, async () => {
+        await mergeChannelStatePatch(sessionId, statePatch);
+        clearSessionIdleDeadline(sessionId);
+        return await deliverAndAwaitAccepted(sessionId, stepInput);
+      });
+      if (accepted) {
+        pendingHistories.delete(sessionId);
+      } else {
+        armSessionIdleDeadline(sessionId);
+      }
       return activeCommandResult(sendCommand as TCommand, sessionId);
     }
 
@@ -1488,7 +1694,7 @@ export function createLocalRuntime(
             );
           });
         });
-        if (matched) drainQueuedSend(sessionId);
+        if (matched) restartSessionIdleWindow(sessionId);
       });
       return activeCommandResult(identified, sessionId);
     }
@@ -1622,6 +1828,8 @@ export function createLocalRuntime(
       for (const token of sessionStubTokens.values()) toolStubs.close(token);
       sessionStubTokens.clear();
       sessionWakeCancels.clear();
+      sessionIdle.clear();
+      sessionRecoveries.clear();
       admittedIdempotencyKeys.clear();
       pendingHistories.clear();
       await closeSharedPools();
@@ -1729,17 +1937,21 @@ export function createLocalRuntime(
     if (!preseeded) {
       await writeInitialSessionRecord(agent, sessionId, entry);
     }
-    if (typeof entry.sessionTimeoutMs === "number" && entry.sessionTimeoutMs > 0) {
-      sessionTimeoutCancels.set(
-        sessionId,
-        timers.schedule(now() + entry.sessionTimeoutMs, () => {
-          void (async () => {
-            await (await actorForSession(sessionId)).end(sessionId, "Session timed out.");
-            cleanupEndedSession(sessionId);
-          })().catch(() => {});
-        }),
-      );
+    const sessionTimeoutMs = entry.sessionTimeoutMs;
+    if (typeof sessionTimeoutMs === "number" && sessionTimeoutMs > 0) {
+      sessionIdle.set(sessionId, {
+        deadline: now() + sessionTimeoutMs,
+        generation: sessionIdle.get(sessionId)?.generation ?? 0,
+        timeoutMs: sessionTimeoutMs,
+      });
+    } else {
+      sessionIdle.delete(sessionId);
     }
+    await persistSessionDeadline(
+      sessionId,
+      typeof sessionTimeoutMs === "number" && sessionTimeoutMs > 0 ? sessionTimeoutMs : false,
+      sessionIdle.get(sessionId)?.deadline,
+    );
   };
 
   const prewarmSession = async (sessionId: string) => ({
@@ -1821,14 +2033,27 @@ export function createLocalRuntime(
                 }),
               }
             : undefined;
-        const stepInput = buildStepInput(prepared.input.input, {
-          auth: prepared.input.auth,
-          deliveryId,
-          includeEmptyDelivery: false,
-          includeHistory: true,
-          source,
-        });
-        if (stepInput.deliveries !== undefined) {
+        const preparedDelivery = await prepareChannelDelivery(
+          prepared.input.adapter,
+          prepared.input.input as DeliverPayload,
+          {
+            auth: prepared.input.auth,
+            continuationToken: input.continuationToken,
+            sessionId,
+          },
+        );
+        const stepInput =
+          preparedDelivery === undefined
+            ? undefined
+            : buildStepInput(preparedDelivery.input, {
+                auth: prepared.input.auth,
+                deliveryId,
+                includeEmptyDelivery: false,
+                includeHistory: true,
+                source,
+              });
+        if (stepInput?.deliveries !== undefined) {
+          await mergeChannelStatePatch(sessionId, preparedDelivery?.statePatch);
           await deliverAndAwaitAccepted(sessionId, stepInput);
         } else if (
           prepared.entry.input.history !== undefined &&
@@ -1836,6 +2061,7 @@ export function createLocalRuntime(
         ) {
           pendingHistories.set(sessionId, prepared.entry.input.history);
         }
+        restartSessionIdleWindow(sessionId);
         let events: ReadableStream | undefined;
         return {
           sessionId,
@@ -1866,5 +2092,7 @@ export function createLocalRuntime(
     };
   });
 
-  return runtimeFor(config);
+  const runtime = runtimeFor(config);
+  recoveryScan = beginDurableRecovery();
+  return runtime;
 }

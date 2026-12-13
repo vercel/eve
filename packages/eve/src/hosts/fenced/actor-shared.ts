@@ -5,6 +5,7 @@ import {
   type CoreSnapshot,
   type CoreStop,
 } from "#execution/core/core-step.js";
+import { coalesceTurnInputs } from "#harness/messages.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput, SettledTurn, StepOutcome } from "#harness/types.js";
@@ -13,7 +14,9 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
+import { readClientContext } from "#shared/client-context.js";
 import type { PendingContinuationDelivery } from "#shared/continuation.js";
+import { readInputText } from "#shared/input-text.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { ActorDeliverResult } from "./fenced-actor.js";
@@ -28,6 +31,7 @@ import {
   hasAdmittablePendingInput,
   projectChannelBinding,
   toPendingDelivery,
+  fromPendingDelivery,
   type ChannelDeliveryMeta,
   type PendingDelivery,
   type SessionAuthRecord,
@@ -95,6 +99,11 @@ export interface ActorSlicePlan {
   readonly takenId: string | undefined;
   readonly turnId: string | undefined;
 }
+
+export type IdleInputCountSelector = (
+  pendingInputs: readonly PendingDelivery[],
+  takenIds: ReadonlySet<string>,
+) => number;
 
 export const isSessionEnded = (record: Pick<SessionRecord, "state"> | undefined): boolean =>
   record?.state !== undefined && storedProjection(record.state).view.session.status === "ended";
@@ -321,6 +330,7 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
   session: HarnessSession,
   maxStepsPerTurn: number,
   overrideStop?: CoreStop,
+  takeIdleCount?: IdleInputCountSelector,
 ): ActorSlicePlan {
   const { local, record } = state;
   state.activeControl = local.controls.shift();
@@ -358,7 +368,10 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
   state.taken =
     control === undefined && stop === undefined
       ? turnId === undefined
-        ? record.pendingInputs[0]
+        ? (coalesceIdlePrefix(
+            record.pendingInputs,
+            takeIdleCount?.(record.pendingInputs, state.takenIds) ?? 1,
+          ) ?? record.pendingInputs[0])
         : record.pendingInputs.find((entry) =>
             canAdmitDuringActiveTurn(record.state, entry, local.activeTurnAuth, record.auth),
           )
@@ -369,7 +382,7 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
     local.activeTurnAuth = record.auth.current;
   }
   const takenId = deliveryIdOf(state.taken);
-  if (takenId !== undefined) state.takenIds.add(takenId);
+  for (const id of deliveryIdsOf(state.taken)) state.takenIds.add(id);
   state.knownInputs = new Set(record.pendingInputs.map(deliveryIdOf));
   return { control, steps, stop, takenId, turnId };
 }
@@ -395,14 +408,74 @@ export function collectSliceAbortSignal(
   );
 }
 
+export function deliveryIdsOf(entry: PendingDelivery | undefined): readonly string[] {
+  if (entry === undefined) return [];
+  const primary = deliveryIdOf(entry);
+  return [
+    ...new Set([
+      ...(primary !== undefined ? [primary] : []),
+      ...(entry.deliveries ?? []).map((delivery) => delivery.deliveryId),
+    ]),
+  ];
+}
+
+export const MAX_COALESCED_IDLE_INPUTS = 16;
+
+function hasStableDeliveryId(entry: PendingDelivery): boolean {
+  const id = deliveryIdOf(entry);
+  return (
+    id !== undefined && (entry.deliveries ?? []).some((delivery) => delivery.deliveryId === id)
+  );
+}
+
+function mergeQueuedInputs(head: PendingDelivery, next: PendingDelivery): PendingDelivery {
+  const headInput = fromPendingDelivery(head)!;
+  const nextInput = fromPendingDelivery(next)!;
+  const mergedInput = coalesceTurnInputs(headInput, nextInput);
+  const merged = toPendingDelivery({
+    ...headInput,
+    ...mergedInput,
+    ...(head.channelMeta !== undefined && { channelMeta: head.channelMeta }),
+    deliveryId: deliveryIdOf(head),
+  });
+  const nextClientContext = readClientContext(mergedInput);
+  const nextInputText = readInputText(mergedInput);
+  const { clientContext: _staleClientContext, inputText: _staleInputText, ...rest } = merged;
+  return {
+    ...rest,
+    ...(nextInputText !== undefined && { inputText: nextInputText }),
+    ...(nextClientContext !== undefined && { clientContext: nextClientContext }),
+  };
+}
+
+export function coalesceIdlePrefix(
+  pendingInputs: readonly PendingDelivery[],
+  requestedCount: number,
+): PendingDelivery | undefined {
+  const requested = Number.isFinite(requestedCount) ? Math.floor(requestedCount) : 1;
+  const count = Math.max(1, Math.min(requested, MAX_COALESCED_IDLE_INPUTS, pendingInputs.length));
+  const head = pendingInputs[0];
+  if (count <= 1 || head === undefined || !hasStableDeliveryId(head)) return undefined;
+  let merged = head;
+  for (let index = 1; index < count; index += 1) {
+    const next = pendingInputs[index];
+    if (next === undefined || !hasStableDeliveryId(next)) break;
+    merged = mergeQueuedInputs(merged, next);
+  }
+  return merged === head ? undefined : merged;
+}
+
 export function withoutTakenDelivery(
   pending: readonly PendingDelivery[],
   taken: PendingDelivery | undefined,
 ): readonly PendingDelivery[] {
   if (taken === undefined) return pending;
-  const id = deliveryIdOf(taken);
-  const index = id === undefined ? 0 : pending.findIndex((entry) => deliveryIdOf(entry) === id);
-  return index < 0 ? pending : [...pending.slice(0, index), ...pending.slice(index + 1)];
+  const ids = new Set(deliveryIdsOf(taken));
+  if (ids.size === 0) return pending.slice(1);
+  return pending.filter((entry) => {
+    const id = deliveryIdOf(entry);
+    return id === undefined || !ids.has(id);
+  });
 }
 
 interface ActorCommit {
@@ -447,12 +520,12 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
   const context = splitSessionContext(snapshot.serializedContext);
   const projection = storedProjection(session.state);
   const ended = projection.view.session.status === "ended";
-  const id = deliveryIdOf(taken);
   let pendingInputs = ended ? [] : withoutTakenDelivery(latest.pendingInputs, taken);
+  const delivered = [...new Set(deliveryIdsOf(taken))];
   const deliveredIds =
-    id === undefined
+    delivered.length === 0
       ? latest.deliveredIds
-      : [...(latest.deliveredIds ?? []), id].slice(-DELIVERED_ID_LIMIT);
+      : [...(latest.deliveredIds ?? []), ...delivered].slice(-DELIVERED_ID_LIMIT);
   const activeTurn = activeTurnIdOf(projection);
   const hookEnd = !ended ? context.reactions?.sessionEnd : undefined;
   if (!ended && hookEnd === undefined && activeTurn === undefined && pendingInputs.length === 0) {
@@ -537,7 +610,9 @@ export function resolveCompletedSliceMeta(
     plan.takenId === undefined
       ? undefined
       : (after.view.deliveries[plan.takenId]?.turnId ?? afterTurnId ?? latestTurnId);
-  if (takenTurnId !== undefined) state.turnOf.set(plan.takenId!, takenTurnId);
+  if (takenTurnId !== undefined) {
+    for (const id of deliveryIdsOf(state.taken)) state.turnOf.set(id, takenTurnId);
+  }
   const turnSteps =
     afterTurnId === undefined
       ? undefined

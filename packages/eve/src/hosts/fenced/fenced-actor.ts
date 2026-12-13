@@ -120,6 +120,7 @@ export interface FencedActorConfig {
   readonly openOnModelStart?: boolean;
   readonly runtimeIdentity?: KernelConfig["runtimeIdentity"];
   readonly storeProgress?: boolean;
+  readonly takeIdleCount?: import("./actor-shared.js").IdleInputCountSelector;
 }
 
 export interface ActorDeliverResult {
@@ -322,7 +323,12 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             current.fence === deadLease.fence
           );
         const queued =
-          id !== undefined && current.pendingInputs.some((pending) => deliveryIdOf(pending) === id);
+          id !== undefined &&
+          current.pendingInputs.some(
+            (pending) =>
+              deliveryIdOf(pending) === id ||
+              (pending.deliveries ?? []).some((delivery) => delivery.deliveryId === id),
+          );
         if (
           (id !== undefined && current.deliveredIds?.includes(id) === true) ||
           (queued && active)
@@ -770,7 +776,13 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
 
       while (true) {
         sliceStartChunks = drive.record.historyChunkIds;
-        const plan = planActorSlice(drive, session, maxStepsPerTurn);
+        const plan = planActorSlice(
+          drive,
+          session,
+          maxStepsPerTurn,
+          undefined,
+          config.takeIdleCount,
+        );
         const slice = await driver.execute(plan, session);
         const { ended, handover, turn, wakeAt } = await driver.complete(
           plan,
@@ -787,11 +799,29 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             log.warn("onHandover callback failed", { error, sessionId });
           });
         }
-        if (released) {
+        if (!released && !handover && config.shutdownSignal?.aborted === true) {
+          const releasedRecord = await casLease((latest) => {
+            if (!ownedBy(latest, fence)) return { kind: "done", result: undefined };
+            const next: SessionRecord = {
+              ...latest,
+              leaseExpiresAt: undefined,
+              ownerId: undefined,
+              updatedAt: now(),
+            };
+            return { kind: "write", record: next, result: next };
+          });
+          if (releasedRecord !== undefined) {
+            drive.record = releasedRecord;
+            await syncAlarm(releasedRecord);
+          }
+        }
+        if (released || handover || config.shutdownSignal?.aborted === true) {
           return report(drive.record, false, {
             cancelled: slice.cancelled,
             exit: slice.outcome,
-            ...(handover && { handover: true as const }),
+            ...((handover || config.shutdownSignal?.aborted === true) && {
+              handover: true as const,
+            }),
             settledTurn,
           });
         }
