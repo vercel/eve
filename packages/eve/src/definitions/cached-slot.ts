@@ -7,7 +7,7 @@ import { HistoryStateKey, SessionIdKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import type { CatalogSkill } from "#execution/catalog/skills.js";
-import type { WrittenEvent } from "#execution/publish-session-events.js";
+import type { WrittenEvent } from "#harness/types.js";
 import { type Announcement, announcementDigest } from "#harness/announcements.js";
 import { withUsageInEffect } from "#harness/usage-sink.js";
 import { createLogger } from "#context/logging.js";

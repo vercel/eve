@@ -72,7 +72,6 @@ import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.j
 import { matchAuthorizationCallbacks } from "#execution/authorization-callback-match.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { ResumeSignInKey } from "#execution/hitl/sign-in-callbacks.js";
-import type { WrittenEvent } from "#execution/publish-session-events.js";
 import { formatAvailableSkillsSection, skillFilePath } from "#execution/skills/instructions.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
 import { readHitlState } from "#harness/hitl/index.js";
@@ -82,7 +81,11 @@ import { eventsOf } from "#harness/publication.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { currentProjection } from "#harness/session-machine/current.js";
 import { matchSignIns } from "#harness/session-machine/host-transitions.js";
-import type { AuthorizationCallbackInput, SignInCompletions } from "#harness/types.js";
+import type {
+  AuthorizationCallbackInput,
+  SignInCompletions,
+  WrittenEvent,
+} from "#harness/types.js";
 import { memoryLayer, memoryToolsLayer } from "#compiler/stack/compiled-agent.js";
 import { isDefinedModel } from "#models/definition.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";

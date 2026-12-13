@@ -15,10 +15,10 @@ import {
   nextLinePosition,
   recordPublishedLine,
 } from "#harness/session-machine/current.js";
-import { type SessionPublication } from "#harness/types.js";
+import { type SessionPublication, type WrittenEvent } from "#harness/types.js";
 import { withUsageInEffect } from "#harness/usage-sink.js";
 import { eventsOfLine } from "#protocol/session-lines.js";
-import { type SessionEvent, type SessionStreamEvent } from "#protocol/session-event.js";
+import { type SessionEvent } from "#protocol/session-event.js";
 import { type FactPosition } from "#protocol/session-events/envelope.js";
 import { commitDataFact } from "#harness/session-machine/data.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
@@ -27,18 +27,13 @@ import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 
 import { isDataEmittedLine, sameLine, type OrphanedLine } from "./orphaned-lines.js";
 
+export type { WrittenEvent } from "#harness/types.js";
+
 export type SessionEventOrigin = "own" | "relayed";
 
 export interface SessionEventWriter {
   close(): Promise<void>;
   release(): void;
-}
-
-export interface WrittenEvent {
-  readonly event: SessionStreamEvent;
-  readonly position: FactPosition;
-  readonly progress: boolean;
-  readonly view: SessionView;
 }
 
 interface StreamWriter extends SessionEventWriter {

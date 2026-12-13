@@ -33,7 +33,7 @@ import type { ResolvedHookDefinition } from "#runtime/types.js";
 import { currentProjection } from "#harness/session-machine/current.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
 import { activeTurn } from "#protocol/session-projection/selectors.js";
-import type { WrittenEvent } from "#execution/publish-session-events.js";
+import type { WrittenEvent } from "#harness/types.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { continuationKey } from "#definitions/continuation.js";
 import {

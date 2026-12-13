@@ -14,7 +14,9 @@ import type { Answer } from "#shared/input.js";
 import type { SandboxState } from "#sandbox/state.js";
 import type { JsonObject } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
-import type { Principal } from "#protocol/session-events/envelope.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { SessionView } from "#protocol/session-projection/tables.js";
+import type { FactPosition, Principal } from "#protocol/session-events/envelope.js";
 import type { SessionUsageLimit } from "#shared/agent-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
@@ -147,6 +149,13 @@ declare const committedBrand: unique symbol;
 export type Commit = readonly Fact[] & { readonly [committedBrand]: true };
 
 export type SessionPublication = Commit | Progress;
+
+export interface WrittenEvent {
+  readonly event: SessionStreamEvent;
+  readonly position: FactPosition;
+  readonly progress: boolean;
+  readonly view: SessionView;
+}
 
 export type HarnessEmitFn = HandleEventFn;
 
