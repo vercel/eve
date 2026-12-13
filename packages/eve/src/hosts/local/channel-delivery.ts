@@ -43,6 +43,18 @@ const diffStatePatch = (
   return Object.keys(out).length > 0 ? out : undefined;
 };
 
+function mergeDeliveryHistory(
+  base: DeliverPayload["history"],
+  next: DeliverPayload["history"],
+): NonNullable<DeliverPayload["history"]> {
+  if (next === undefined || next.length === 0) return base ?? [];
+  if (base === undefined || base.length === 0) return next;
+  const alreadyIncluded =
+    next.length >= base.length &&
+    base.every((message, index) => JSON.stringify(message) === JSON.stringify(next[index]));
+  return alreadyIncluded ? next : [...base, ...next];
+}
+
 export async function prepareChannelDelivery(
   adapter: ChannelAdapter,
   payload: DeliverPayload,
@@ -78,7 +90,7 @@ export async function prepareChannelDelivery(
   );
   if (delivered === undefined) return undefined;
   const statePatch = diffStatePatch(before, adapterCtx.state, seededPatch);
-  const history = [...(payload.history ?? []), ...(delivered.history ?? [])];
+  const history = mergeDeliveryHistory(payload.history, delivered.history);
   const input = attachClientContext(
     attachInputText(
       {
