@@ -271,7 +271,8 @@ export async function resolveAttemptModel(
   resolveRuntimeModel: StepRuntime["config"]["resolveModel"],
   modelCredentials: StepRuntime["hostPorts"]["modelCredentials"],
 ): Promise<AttemptModelTarget> {
-  if (override === undefined || override === base.reference.id) return base;
+  if (override === undefined || override === base.reference.id || override === base.model)
+    return base;
   const loaded = await credentialedModelOf(
     typeof override === "string" ? await resolveRuntimeModel({ id: override }) : override,
     modelCredentials,
