@@ -14,7 +14,6 @@ import {
 } from "#context/keys.js";
 import { announce, placeAnchored } from "#definitions/messages.js";
 import type { CatalogSkill, Route, StepCatalog } from "#shared/step-catalog.js";
-import type { WrittenEvent } from "#execution/publish-session-events.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
@@ -25,7 +24,7 @@ import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
-import type { SessionEvent } from "#protocol/session-event.js";
+import type { SessionEvent, WrittenEvent } from "#protocol/session-event.js";
 import { digestOf } from "#definitions/memo-version.js";
 import type {
   AgentModelOptionsDefinition,

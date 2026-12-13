@@ -18,7 +18,6 @@ export {
   type SessionEventDispatcher,
   type SessionEventPublisher,
   type SessionEventWriter,
-  type WrittenEvent,
 } from "#execution/session-events/session-publisher.js";
 export {
   enterSessionStep,
