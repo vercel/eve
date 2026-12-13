@@ -5,7 +5,7 @@ import type { SessionAuth } from "#context/session-context.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
 import { loadAgentRoster, type AgentRoster } from "#execution/agent-sessions/roster.js";
-import type { SubagentStartTarget } from "#execution/agent-sessions/target.js";
+import type { LocalStartTarget, SubagentStartTarget } from "#runtime/sessions/agent-roster.js";
 import type { SessionRuntimeConfig } from "#runtime/sessions/session-config.js";
 import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
@@ -108,7 +108,7 @@ export interface SessionStart<Target extends SubagentStartTarget> {
   readonly target: Target;
 }
 
-export type LocalStartTarget = Extract<SubagentStartTarget, { readonly kind: "local" }>;
+export type { LocalStartTarget } from "#runtime/sessions/agent-roster.js";
 export type RemoteStartTarget = Extract<SubagentStartTarget, { readonly kind: "remote" }>;
 
 export interface PreparedLocalAgentSession {

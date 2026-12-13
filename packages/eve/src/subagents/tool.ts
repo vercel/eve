@@ -8,36 +8,17 @@ import type {
   SessionCapabilities,
   RunInput,
 } from "#channel/types.js";
+import type { SubagentInputSource, SubagentSandboxGraph } from "#runtime/sessions/agent-roster.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { RuntimeSubagentDispatchRequest } from "#shared/action-types.js";
 import { mintSubagentContinuationToken } from "#execution/session.js";
 import type { ConversationContext } from "#context/conversation-context.js";
 
-export type SubagentInputSource =
-  | {
-      readonly description: string;
-      readonly type: "local";
-    }
-  | {
-      readonly type: "runtime";
-    };
+export type { SubagentInputSource, SubagentSandboxGraph } from "#runtime/sessions/agent-roster.js";
 
 interface SubagentRunInputBuild {
   readonly childContinuationToken: string;
   readonly runInput: RunInput;
-}
-
-export interface SubagentSandboxGraph {
-  readonly nodesByNodeId: ReadonlyMap<
-    string,
-    {
-      readonly sandboxRegistry: {
-        readonly sandbox: {
-          readonly definition: { readonly kind: "independent" | "parent" };
-        } | null;
-      };
-    }
-  >;
 }
 
 export function buildSubagentRunInput(input: {

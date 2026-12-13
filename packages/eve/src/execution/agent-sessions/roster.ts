@@ -2,15 +2,12 @@ import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import { ownerReference } from "#execution/agent-sessions/owner.js";
 import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
 import {
-  type DynamicSubagentSelections,
   remoteAgentNames,
   resolveAgentAction,
   resolveAgentStartTarget,
-  type AgentActionInput,
-  type SubagentStartTarget,
 } from "#execution/agent-sessions/target.js";
 import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
-import type { SessionRuntimeConfig } from "#runtime/sessions/session-config.js";
+import type { AgentRoster, DynamicSubagentSelections } from "#runtime/sessions/agent-roster.js";
 import { isAgentReasoningDefinition } from "#internal/runtime-model.js";
 import { resolveOpenAgentModel } from "#runtime/agent/gateway-model-resolution.js";
 import {
@@ -21,44 +18,22 @@ import {
   type CompiledBundle,
   resolveSessionAgent,
 } from "#runtime/sessions/runtime-context-keys.js";
-import type { RuntimeAgentDispatchRequest } from "#shared/action-types.js";
 import {
   EXPLICIT_REASONING_LEVELS,
   type AgentReasoningDefinition,
 } from "#shared/agent-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { NonRetryableError } from "#shared/run-errors.js";
-import type { SubagentSandboxGraph } from "#subagents/tool.js";
-import type {
-  AgentSessionModelSelection,
-  AgentSessionOptions,
-} from "#tools/workflow-definition.js";
+import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
 import type { AgentToolModelsConfig } from "#tools/agent-models.js";
 import { selectionModel } from "#models/options.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 
-export type LocalStartTarget = Extract<SubagentStartTarget, { readonly kind: "local" }>;
+export type { AgentRoster, LocalStartTarget } from "#runtime/sessions/agent-roster.js";
 
 const VALID_REASONING_LIST = ["provider-default", ...EXPLICIT_REASONING_LEVELS]
   .map((level) => JSON.stringify(level))
   .join(", ");
-
-export interface AgentRoster {
-  resolveAction(callId: string, input: AgentActionInput): RuntimeAgentDispatchRequest;
-  remoteAgentNames(): readonly string[];
-  startTarget(action: RuntimeAgentDispatchRequest, isRootSession: boolean): SubagentStartTarget;
-  childRuntime(
-    target: LocalStartTarget,
-    overrides: AgentSessionRuntimeOverrides | undefined,
-  ): SessionRuntimeConfig;
-  runtimeOverrides(
-    name: string,
-    selection: AgentSessionOptions,
-    toolName?: string,
-  ): Promise<AgentSessionRuntimeOverrides>;
-  readonly graph?: SubagentSandboxGraph;
-  readonly remote?: CompiledBundle["subagentRegistry"];
-}
 
 export async function loadAgentRoster(context: AgentSessionContext): Promise<AgentRoster> {
   return (await resolveSessionAgent(ownerReference(context))).roster(context.dynamicSelections);

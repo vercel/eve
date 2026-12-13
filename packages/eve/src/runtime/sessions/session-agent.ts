@@ -1,5 +1,4 @@
-import type { AgentRoster } from "#execution/agent-sessions/roster.js";
-import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
+import type { AgentRoster, DynamicSubagentSelections } from "#runtime/sessions/agent-roster.js";
 import type { ContextReader } from "#context/key.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import type { HarnessStack } from "#definitions/harness/stack.js";

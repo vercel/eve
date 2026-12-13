@@ -1,44 +1,29 @@
 import { normalizeAgentMessage } from "#execution/agent-sessions/message.js";
-import type { MessageContent } from "#shared/message-content.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 
-import type { DurableDynamicSubagentSelection } from "#context/keys.js";
+import type {
+  AgentActionInput,
+  DynamicSubagentSelections,
+  SubagentInputSource,
+  SubagentStartTarget,
+} from "#runtime/sessions/agent-roster.js";
 import { createLogger } from "#context/logging.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
-import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import type { DynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
-import type { DynamicRemoteAgentConfig } from "#runtime/subagents/dynamic-remote-agent-config.js";
+import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
 import type {
   RuntimeAgentDispatchRequest,
-  RuntimeRemoteAgentDispatchRequest,
   RuntimeSubagentDispatchRequest,
 } from "#shared/action-types.js";
 import type { JsonObject } from "#shared/json.js";
-import type { SubagentInputSource } from "#subagents/tool.js";
 import { AGENT_TOOL_DESCRIPTION, AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
 
 const log = createLogger("execution.agent-target");
 
-export type DynamicSubagentSelections = Readonly<Record<string, DurableDynamicSubagentSelection>>;
-
-export interface AgentActionInput {
-  readonly message: MessageContent<string | URL>;
-  readonly outputSchema?: JsonObject;
-  readonly target: string;
-}
-
-export type SubagentStartTarget =
-  | {
-      readonly kind: "local";
-      readonly action: RuntimeSubagentDispatchRequest;
-      readonly dynamicSubagentAgentConfig?: DynamicSubagentAgentConfig;
-      readonly source: SubagentInputSource;
-    }
-  | {
-      readonly kind: "remote";
-      readonly action: RuntimeRemoteAgentDispatchRequest;
-      readonly dynamicRemoteAgent?: DynamicRemoteAgentConfig;
-    };
+export type {
+  AgentActionInput,
+  DynamicSubagentSelections,
+  SubagentStartTarget,
+} from "#runtime/sessions/agent-roster.js";
 
 export function resolveAgentAction(input: {
   readonly bundle: CompiledBundle;

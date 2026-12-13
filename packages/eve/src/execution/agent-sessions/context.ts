@@ -8,7 +8,7 @@ import type {
 import { ContinuationTokenKey, type LocalDevRequestProvenance } from "#context/keys.js";
 import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
 import { readSerializedSessionSchedule, type SessionSchedule } from "#context/session-schedule.js";
-import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
+import type { DynamicSubagentSelections } from "#runtime/sessions/agent-roster.js";
 import type { PreparedCoordinationDispatch } from "#execution/coordination-dispatch-shared.js";
 import { agentSessionOwner, type AgentSessionOwner } from "#execution/agent-sessions/owner.js";
 import type { SandboxState } from "#sandbox/state.js";
