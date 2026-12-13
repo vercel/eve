@@ -53,12 +53,12 @@ it does not fetch conversation transcripts or raw tool arguments. Pass optional 
 content-free attributes to each tool observation, such as a subcommand or an
 error category, and to mark calls whose result reports a failure. Failed calls
 keep their error class and code, a non-zero `exitCode` counts as a failure,
-and delegated subagent calls are observed too. The analyst receives a
-pseudonymous breakdown of each finding and can close it with a `no-action`
-decision. Set `telemetry.traces` to also read recent Agent Runs traces and keep
-only content-free aggregates such as statuses, error codes, finish reasons,
-step counts and token usage. Pass optional `signals(window)` to merge host findings
-(such as thumbs-down feedback or online eval drops) into ranking.
+and delegated subagent calls are observed too. Before choosing `no-action`,
+the analyst checks for gaps in evidence collection. A reproducible gap can
+trigger a tested draft PR without a separate request. Set `telemetry.traces`
+to read recent Agent Runs traces and keep only content-free aggregates such as
+statuses, error codes, finish reasons, step counts and token usage. Pass optional
+`signals(window)` to rank host findings such as thumbs-down feedback or eval drops.
 
 ## Choose who can run it
 
