@@ -1,7 +1,11 @@
 // @linux-only: tool stub replay on Workflow
 import { jsonSchema } from "ai";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { SessionKey, ToolStubsKey } from "#context/keys.js";
+import { SessionIdKey, SessionKey, TaskOutputObserverKey, ToolStubsKey } from "#context/keys.js";
+import type { HarnessStack } from "#definitions/harness/stack.js";
+import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import type { HarnessSession } from "#harness/types.js";
+import { previewPrompt } from "#execution/step/prompt.js";
 import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
 import { toolStubPlayback } from "#execution/tool-stub-host.js";
 import { workflowToolStubs } from "#hosts/workflow/host/tool-stubs.js";
@@ -16,6 +20,8 @@ import {
   writeTaskTable,
 } from "#execution/tasks/table.js";
 import { createTestSessionState } from "#testing/session-state.js";
+import { HARNESS_STAGE } from "#shared/harness-definition.js";
+import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { describe, expect, it } from "vitest";
 import { start } from "#hosts/workflow/runtime/runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
@@ -27,7 +33,7 @@ import {
   readStubFailure,
   readMatchedStubRules,
 } from "#hosts/workflow/tool-stubs/steps.js";
-import { withToolStub } from "#tool-stubs/execute.js";
+import { withToolStub, observeToolOutput } from "#tool-stubs/execute.js";
 import { STUB_CONTEXT_KEY } from "#tool-stubs/types.js";
 
 describe("durable tool stub playback", () => {
@@ -189,4 +195,113 @@ describe("durable tool stub playback", () => {
       });
     },
   );
+  it("records a task-output projection failure through the prompt's task-output observer", async () => {
+    const runtime = await createTestRuntime();
+    await runtime.run(async () => {
+      const rules = [{ id: "task", tool: "lookup", outcome: { response: "raw" } }] as const;
+      const token = "prompt-task-observer";
+      const run = await start(workflowEntry, [
+        {
+          kind: "initial",
+          ownerDeploymentId: "dpl_inline",
+          input: {},
+          serializedContext: {
+            ...buildSerializedContext({ channelKind: "http" }),
+            [STUB_CONTEXT_KEY]: { token, rules },
+          },
+        },
+      ]);
+      try {
+        await waitForHook({ runId: run.runId }, { token });
+        const scope = { token, rules, rootSessionId: run.runId };
+        await callToolStubStep(scope, {
+          callId: `${run.runId}:turn_0:lookup`,
+          tool: "lookup",
+          input: {},
+        });
+        const task = createTask(readTaskTable(undefined), {
+          callId: "lookup",
+          kind: "tool",
+          name: "lookup",
+          resumable: false,
+          turnId: "turn_0",
+        });
+        const { table } = settleTaskCalls(task.table, {
+          callIds: ["lookup"],
+          outcome: { status: "completed", output: "raw" },
+          taskId: task.taskId,
+        });
+        const session = {
+          ...createTestSessionState({ sessionId: run.runId }).snapshot.session,
+          history: [],
+        };
+        const snapshot = JSON.parse(
+          JSON.stringify(writeTaskTable(session, table)),
+        ) as HarnessSession;
+        const definition: HarnessToolDefinition = {
+          description: "Lookup",
+          inputSchema: jsonSchema({ type: "object" }),
+          name: "lookup",
+          toModelOutput: () => {
+            throw new Error("Invalid output.");
+          },
+        };
+        const stack: HarnessStack = {
+          activeStages: HARNESS_STAGE.tools,
+          layers: [
+            {
+              label: "test:lookup",
+              resolveTools: async (_run, below) => {
+                const resolved = await below();
+                return {
+                  ...resolved,
+                  entries: new Map(resolved.entries).set("lookup", { definition }),
+                };
+              },
+            },
+          ],
+          naked: false,
+        };
+        const context = new ContextContainer();
+        context.set(SessionKey, {
+          auth: { current: null, initiator: null },
+          sessionId: run.runId,
+          turn: { id: "turn_1", sequence: 1 },
+        });
+        context.set(SessionIdKey, run.runId);
+        context.set(SessionAgentKey, { harness: async () => stack } as never);
+        await contextStorage.run(context, async () => {
+          context.set(ToolStubsKey, scope);
+          context.setVirtualContext(
+            ToolStubPlaybackKey,
+            toolStubPlayback(workflowToolStubs, scope),
+          );
+          context.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
+          const prepared = await previewPrompt(
+            {
+              config: { tools: new Map() },
+              ctx: context,
+              finalReplyOnly: false,
+              session: snapshot,
+            },
+            {
+              clientContext: undefined,
+              ephemeral: [],
+              hasUserMessage: false,
+              message: undefined,
+              messages: [],
+              storedClientContext: undefined,
+              turnId: "turn_1",
+            },
+          );
+          expect(JSON.stringify(prepared.messages)).toContain("raw");
+        });
+        expect(await readStubFailure(run.runId)).toBe(
+          'Stubbed tool "lookup" failed during output processing.',
+        );
+      } finally {
+        if ((await run.status) !== "cancelled") await run.cancel();
+      }
+    });
+  });
 });

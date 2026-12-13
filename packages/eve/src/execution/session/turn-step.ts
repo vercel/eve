@@ -46,6 +46,7 @@ import {
   HandleEventKey,
   ToolChannelKey,
   ToolStubsKey,
+  TaskOutputObserverKey,
   SteeredByKey,
 } from "#context/keys.js";
 import { ChannelKey, requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
@@ -148,6 +149,7 @@ import { hasDelegatedSessionContext } from "#execution/delegated-session-context
 import { reconcileSessionContinuationToken } from "#execution/reconcile-session-continuation-token.js";
 import { hydrateDurableSession } from "#execution/session.js";
 import { toolStubPlayback, type ToolStubHost } from "#execution/tool-stub-host.js";
+import { observeToolOutput } from "#tool-stubs/execute.js";
 import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
 import { canContinueModelCallBatch, runSlice } from "#execution/core/model-call-batching.js";
 import {
@@ -789,8 +791,10 @@ async function runSessionStepBody(
               if (host.deliver !== undefined)
                 ctx.setVirtualContext(ResumeSignInKey, signInDelivery(host.deliver));
               const stubs = ctx.get(ToolStubsKey);
-              if (stubs !== undefined)
+              if (stubs !== undefined) {
                 ctx.setVirtualContext(ToolStubPlaybackKey, toolStubPlayback(host.toolStubs, stubs));
+                ctx.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
+              }
               ctx.setVirtualContext(ToolChannelKey, {
                 channel: channelOf(ctx),
                 to: createToolChannelTo({

@@ -53,6 +53,49 @@ describe("core background-tasks", () => {
     expect(delivered.messages[0]?.content).toContain("raw-fallback");
   });
 
+  it("routes task-output projection through the supplied observer", async () => {
+    const withResults = writeTaskTable(session, {
+      tasks: [
+        {
+          calls: [],
+          id: "lookup-1",
+          kind: "tool",
+          name: "lookup",
+          results: [{ output: { status: "raw-fallback" }, status: "completed" }],
+          resumable: false,
+        },
+      ],
+    });
+    const definition: HarnessToolDefinition = {
+      description: "lookup",
+      inputSchema: jsonSchema({ type: "object" }),
+      name: "lookup",
+      toModelOutput: () => {
+        throw new Error("projection failed");
+      },
+    };
+    const observed: string[] = [];
+
+    const delivered = await appendTaskContext({
+      messages: [],
+      observeOutput: async (tool, _calls, project, recover) => {
+        observed.push(tool);
+        try {
+          return await project();
+        } catch (error) {
+          if (recover === undefined) throw error;
+          return recover(error);
+        }
+      },
+      outputContext: toolOutputContext,
+      session: withResults,
+      tools: new Map([["lookup", definition]]),
+    });
+
+    expect(observed).toEqual(["lookup"]);
+    expect(delivered.messages[0]?.content).toContain("raw-fallback");
+  });
+
   it("dispatches owner-scoped program calls through the shared collectProgramWorkflowCalls path", () => {
     const workflowId = "workflow//eve//agentModelsServeWorkflow";
     const tools = new Map<string, HarnessToolDefinition>([
