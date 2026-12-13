@@ -1327,6 +1327,10 @@ export function createLocalRuntime(
   const resolveOpenTaskTools = async (
     sessionId: string,
     cursor: SessionStateCursor,
+    wake: { readonly interrupted: boolean; readonly timedOut: boolean } = {
+      interrupted: false,
+      timedOut: false,
+    },
   ): Promise<RuntimeActionResult[]> => {
     const projection = storedProjection(readDurableSession(cursor.sessionState).state);
     if (activeTurnIdOf(projection) === undefined) return [];
@@ -1343,7 +1347,7 @@ export function createLocalRuntime(
           }),
         );
       } else if (call.capability.name === TASK_WAIT_TOOL_NAME) {
-        const waitResult = sessionTaskWaitResult(cursor, { interrupted: false, timedOut: false });
+        const waitResult = sessionTaskWaitResult(cursor, wake);
         if (waitResult !== undefined) {
           taskWaitTimers.get(call.callId)?.();
           taskWaitTimers.delete(call.callId);
@@ -1368,8 +1372,7 @@ export function createLocalRuntime(
     return results;
   };
 
-  const stopSteeredWaitedRuns = async (
-    sessionId: string,
+  const hasSteeredInput = (
     latest: SessionRecord | undefined,
     extraDelivery?: {
       readonly auth?: SessionAuthContext | null;
@@ -1380,19 +1383,17 @@ export function createLocalRuntime(
       readonly principalPolicy?: HarnessStepInput["principalPolicy"];
       readonly turnPolicy?: HarnessStepInput["turnPolicy"];
     },
-  ): Promise<void> => {
-    if (latest === undefined || isRecordEnded(latest)) return;
+  ): boolean => {
+    if (latest === undefined || isRecordEnded(latest)) return false;
     const latestProjection = storedProjection(latest.state);
-    if (activeTurnIdOf(latestProjection) === undefined) return;
-    const waited = waitedCallRuns({ sessionId, state: latest.state });
-    if (waited.length === 0) return;
+    if (activeTurnIdOf(latestProjection) === undefined) return false;
     const paused = openInteractions(latestProjection.view).length > 0;
     const turn = {
-      callerCallId: extraDelivery?.callerCallId ?? sessionCallers.get(sessionId)?.callId,
+      callerCallId: extraDelivery?.callerCallId ?? sessionCallers.get(latest.sessionId)?.callId,
       principal: principalOf(latest.auth?.current),
     };
     const steerOptions = { heldOnPerson: paused, paused };
-    const steered =
+    return (
       sessionView(latestProjection, latest.state).turn.queued?.message !== undefined ||
       (extraDelivery !== undefined &&
         extraDelivery.payload.message !== undefined &&
@@ -1423,14 +1424,34 @@ export function createLocalRuntime(
             turn,
             steerOptions,
           ),
-      );
-    if (!steered) return;
+      )
+    );
+  };
+
+  const stopSteeredWaitedRuns = async (
+    sessionId: string,
+    latest: SessionRecord | undefined,
+    extraDelivery?: {
+      readonly auth?: SessionAuthContext | null;
+      readonly caller?: TurnCaller;
+      readonly callerCallId?: string;
+      readonly channelKind?: string;
+      readonly payload: DeliverPayload;
+      readonly principalPolicy?: HarnessStepInput["principalPolicy"];
+      readonly turnPolicy?: HarnessStepInput["turnPolicy"];
+    },
+  ): Promise<void> => {
+    if (latest === undefined || isRecordEnded(latest)) return;
+    if (!hasSteeredInput(latest, extraDelivery)) return;
     await Promise.all(
-      waited.map((target) => interruptWorkflowToolRun(target.run).catch(() => undefined)),
+      waitedCallRuns({ sessionId, state: latest.state }).map((target) =>
+        interruptWorkflowToolRun(target.run).catch(() => undefined),
+      ),
     );
   };
 
   const drainWorkflowTasks = async (sessionId: string): Promise<void> => {
+    const steered = hasSteeredInput(await readRecord(sessionId));
     const immediateResults = await enqueueSession(sessionId, async () => {
       if (isRecordEnded(await readRecord(sessionId))) return undefined;
       const results = await withRecordCursor(sessionId, async (cursor) => {
@@ -1457,7 +1478,12 @@ export function createLocalRuntime(
           }
           collected.push(...dispatched.results);
         }
-        collected.push(...(await resolveOpenTaskTools(sessionId, cursor)));
+        collected.push(
+          ...(await resolveOpenTaskTools(sessionId, cursor, {
+            interrupted: steered,
+            timedOut: false,
+          })),
+        );
         return collected;
       });
       await stopSteeredWaitedRuns(sessionId, await readRecord(sessionId));
