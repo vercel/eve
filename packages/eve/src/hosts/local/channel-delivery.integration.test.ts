@@ -26,7 +26,7 @@ async function localRuntimeWithNotesChannel(deliver: "label" | "skip") {
   }[] = [];
   const channel = defineChannel<{ author: string }, { state: { author: string } }>({
     deliver(payload, ctx) {
-      if (deliver === "skip") return undefined;
+      if (deliver === "skip") return {};
       seen.push({
         auth: ctx.session.auth.current,
         author: ctx.state.author,
@@ -153,6 +153,18 @@ describe("local channel delivery", () => {
       const sent = await address.send("Please acknowledge the meeting notes.", {
         auth: null,
         state: { author: "Alice" },
+      });
+      expect(await sent.result()).toMatchObject({
+        deliveryId: sent.deliveryId,
+        outcome: "ignored",
+        sessionId: sent.sessionId,
+      });
+      const followUp = await address.send("Please send the meeting recap.", { auth: null });
+      expect(followUp.sessionId).toBe(sent.sessionId);
+      expect(await followUp.result()).toMatchObject({
+        deliveryId: followUp.deliveryId,
+        outcome: "ignored",
+        sessionId: sent.sessionId,
       });
       expect(await consumedTexts(runtime, sent.sessionId)).toEqual([]);
     } finally {

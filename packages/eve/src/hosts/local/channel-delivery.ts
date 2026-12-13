@@ -88,7 +88,7 @@ export async function prepareChannelDelivery(
   const delivered = await contextStorage.run(container, () =>
     adapter.deliver!(deliveredPayload, adapterCtx),
   );
-  if (delivered === undefined) return undefined;
+  if (delivered === undefined || delivered === null) return undefined;
   const statePatch = diffStatePatch(before, adapterCtx.state, seededPatch);
   const history = mergeDeliveryHistory(payload.history, delivered.history);
   const input = attachClientContext(

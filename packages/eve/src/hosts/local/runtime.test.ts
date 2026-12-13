@@ -9,11 +9,14 @@ import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.
 import { attachClientContext } from "#shared/client-context.js";
 import {
   createInitialSessionRecord,
+  SESSION_KEY_PREFIX,
   sessionStorageKey,
+  syncAlarmIndex,
   type SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import { createLocalRuntime, type LocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
+import { sleep } from "#public/tools/sleep.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -865,5 +868,294 @@ describe("createLocalRuntime security and durability regressions", () => {
     await vi.advanceTimersByTimeAsync(500);
     await rt.idle();
     expect(isSessionEnded(await readStoredRecord(storage, handle.sessionId))).toBe(true);
+  });
+
+  it("restores persisted child agent identity on startup recovery and fails closed when unavailable", async () => {
+    const storage = createMemoryStorage();
+    const worker1 = createScriptedModel(["worker-initial"], { chunkDelayInMs: null });
+    const root1 = createScriptedModel(
+      [
+        { toolCall: { id: "call-worker", input: { message: "delegate" }, name: "worker" } },
+        "delegated",
+      ],
+      { chunkDelayInMs: null },
+    );
+    const agent1 = await createAgent({
+      instructions: "ROOT_INSTRUCTIONS",
+      model: markMockModel(root1.model),
+      modelContextWindowTokens: 128_000,
+      name: "root-agent",
+      subagents: {
+        worker: {
+          description: "Worker subagent.",
+          instructions: "WORKER_INSTRUCTIONS",
+          model: markMockModel(worker1.model),
+          modelContextWindowTokens: 128_000,
+        },
+      },
+    });
+    const rt1 = createLocalRuntime({ agent: agent1 }, { storage });
+    runtimes.push(rt1);
+
+    const handle = await rt1.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "start" },
+    });
+    await rt1.idle();
+    await rt1.dispose();
+    runtimes.pop();
+
+    const sessionKeys = await storage.list(SESSION_KEY_PREFIX);
+    const childKey = sessionKeys.find((key) => key !== sessionStorageKey(handle.sessionId));
+    expect(childKey).toBeDefined();
+    const childSessionId = childKey!.slice(SESSION_KEY_PREFIX.length);
+
+    const enqueueChildRecovery = async (deliveryId: string, message: string) => {
+      const entry = (await storage.get(childKey!))!;
+      const record = JSON.parse(entry.value) as SessionRecord;
+      const next: SessionRecord = {
+        ...record,
+        pendingInputs: [...record.pendingInputs, { deliveryId, message }],
+      };
+      const wrote = await storage.cas(childKey!, entry.version, JSON.stringify(next));
+      expect(wrote.ok).toBe(true);
+      await syncAlarmIndex(storage, childSessionId, next.fence, 0);
+    };
+
+    await enqueueChildRecovery("child-recover-1", "recover on worker");
+
+    const root2 = createScriptedModel(["wrong-root-reply"], { chunkDelayInMs: null });
+    const worker2 = createScriptedModel(["worker-recovered"], { chunkDelayInMs: null });
+    const agent2 = await createAgent({
+      instructions: "ROOT_INSTRUCTIONS",
+      model: markMockModel(root2.model),
+      modelContextWindowTokens: 128_000,
+      name: "root-agent",
+      subagents: {
+        worker: {
+          description: "Worker subagent.",
+          instructions: "WORKER_INSTRUCTIONS",
+          model: markMockModel(worker2.model),
+          modelContextWindowTokens: 128_000,
+        },
+      },
+    });
+    const rt2 = createLocalRuntime({ agent: agent2 }, { storage });
+    runtimes.push(rt2);
+    await expect.poll(() => worker2.calls.length).toBe(1);
+    await rt2.idle();
+    expect(root2.calls).toHaveLength(0);
+    const workerPrompt = JSON.stringify(worker2.calls[0]!.prompt);
+    expect(workerPrompt).toContain("WORKER_INSTRUCTIONS");
+    expect(workerPrompt).not.toContain("ROOT_INSTRUCTIONS");
+    expect((await readStoredRecord(storage, childSessionId))?.pendingInputs).toHaveLength(0);
+    await rt2.dispose();
+    runtimes.pop();
+
+    await enqueueChildRecovery("child-recover-2", "missing worker");
+
+    const root3 = createScriptedModel(["must-not-run"], { chunkDelayInMs: null });
+    const agent3 = await createAgent({
+      instructions: "ROOT_INSTRUCTIONS",
+      model: markMockModel(root3.model),
+      modelContextWindowTokens: 128_000,
+      name: "root-agent",
+    });
+    const rt3 = createLocalRuntime({ agent: agent3 }, { storage });
+    runtimes.push(rt3);
+    await rt3.idle();
+    expect(root3.calls).toHaveLength(0);
+    expect((await readStoredRecord(storage, childSessionId))?.pendingInputs).toHaveLength(1);
+  });
+
+  it("steers a durable workflow sleep tool early even when sent immediately on call.requested", async () => {
+    const prompts: string[] = [];
+    const agent = await createAgent({
+      instructions: "Test",
+      model: markMockModel(
+        createScriptedModel(
+          [
+            { toolCall: { input: { seconds: 120 }, name: "sleep" } },
+            (options) => {
+              prompts.push(JSON.stringify(options.prompt));
+              return "Steered after sleep.";
+            },
+          ],
+          { chunkDelayInMs: null },
+        ).model,
+      ),
+      modelContextWindowTokens: 128_000,
+      name: "workflow-sleep-steer-agent",
+      tools: { sleep },
+    });
+    const storage = createMemoryStorage();
+    const rt = createLocalRuntime({ agent }, { storage });
+    runtimes.push(rt);
+
+    const handle = await rt.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "go to sleep" },
+    });
+
+    for await (const event of await rt.getEventStream(handle.sessionId, { follow: true })) {
+      if (event.type === "call.requested" && event.data.capability.name === "sleep") {
+        await rt.dispatchSession({
+          command: {
+            auth: alice,
+            delivery: deliveryFor("steer-sleep"),
+            kind: "send",
+            payload: { message: "wake up now" },
+            turnPolicy: "steer",
+          },
+          sessionId: handle.sessionId,
+        });
+        break;
+      }
+    }
+    await rt.idle();
+
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("wake up now");
+
+    const outcomes: string[] = [];
+    for await (const event of await rt.getEventStream(handle.sessionId, { follow: false })) {
+      if (event.type === "turn.settled") outcomes.push(event.data.outcome);
+    }
+    expect(outcomes).toEqual(["completed"]);
+  });
+
+  it("does not interrupt a durable workflow sleep tool when turnPolicy is queue", async () => {
+    const prompts: string[] = [];
+    const agent = await createAgent({
+      instructions: "Test",
+      model: markMockModel(
+        createScriptedModel(
+          [
+            { toolCall: { input: { seconds: 0.05 }, name: "sleep" } },
+            (options) => {
+              prompts.push(JSON.stringify(options.prompt));
+              return "Sleep finished.";
+            },
+            (options) => {
+              prompts.push(JSON.stringify(options.prompt));
+              return "Queued turn finished.";
+            },
+          ],
+          { chunkDelayInMs: null },
+        ).model,
+      ),
+      modelContextWindowTokens: 128_000,
+      name: "workflow-sleep-queue-agent",
+      tools: { sleep },
+    });
+    const storage = createMemoryStorage();
+    const rt = createLocalRuntime({ agent }, { storage });
+    runtimes.push(rt);
+
+    const handle = await rt.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "short sleep" },
+    });
+
+    let settledCount = 0;
+    for await (const event of await rt.getEventStream(handle.sessionId, { follow: true })) {
+      if (event.type === "call.requested" && event.data.capability.name === "sleep") {
+        await rt.dispatchSession({
+          command: {
+            auth: alice,
+            delivery: deliveryFor("queue-after-sleep"),
+            kind: "send",
+            payload: { message: "queued after sleep" },
+            turnPolicy: "queue",
+          },
+          sessionId: handle.sessionId,
+        });
+      }
+      if (event.type === "turn.settled") {
+        settledCount += 1;
+        if (settledCount === 2) break;
+      }
+    }
+    await rt.idle();
+
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toContain("waitedSeconds");
+    expect(prompts[0]).not.toContain("queued after sleep");
+    expect(prompts[1]).toContain("queued after sleep");
+  });
+
+  it("allows cancelling a recovering session without waiting for the recovered turn to finish", async () => {
+    const entered = Promise.withResolvers<void>();
+    const recoveredEntered = Promise.withResolvers<void>();
+    let calls = 0;
+    const agent = await createAgent({
+      instructions: "Test",
+      model: markMockModel(
+        createScriptedModel(async (options) => {
+          calls += 1;
+          if (calls === 1) {
+            entered.resolve();
+          } else {
+            recoveredEntered.resolve();
+          }
+          await new Promise<never>((_resolve, reject) => {
+            if (options.abortSignal?.aborted) {
+              reject(options.abortSignal.reason ?? new Error("aborted"));
+              return;
+            }
+            options.abortSignal?.addEventListener(
+              "abort",
+              () => reject(options.abortSignal?.reason ?? new Error("aborted")),
+              { once: true },
+            );
+          });
+          return "unreachable";
+        }).model,
+      ),
+      modelContextWindowTokens: 128_000,
+      name: "recovery-cancel-agent",
+    });
+    const storage = createMemoryStorage();
+    const rt = createLocalRuntime({ agent }, { disposeGraceMs: 50, storage });
+    runtimes.push(rt);
+
+    const handle = await rt.createSession({
+      adapter: testAdapter,
+      auth: alice,
+      input: { message: "Start" },
+    });
+    await entered.promise;
+
+    await rt.dispatchSession({
+      command: {
+        auth: alice,
+        delivery: deliveryFor("queued-for-recovery"),
+        kind: "send",
+        payload: { message: "long recovered turn" },
+        turnPolicy: "queue",
+      },
+      sessionId: handle.sessionId,
+    });
+    await rt.dispose();
+    runtimes.pop();
+
+    const reloaded = createLocalRuntime({ agent }, { storage });
+    runtimes.push(reloaded);
+    await recoveredEntered.promise;
+
+    await reloaded.dispatchSession({
+      command: { deliveryId: "cancel-recovered-turn", kind: "cancel" },
+      sessionId: handle.sessionId,
+    });
+    await reloaded.idle();
+
+    const outcomes: string[] = [];
+    for await (const event of await reloaded.getEventStream(handle.sessionId, { follow: false })) {
+      if (event.type === "turn.settled") outcomes.push(event.data.outcome);
+    }
+    expect(outcomes).toContain("cancelled");
   });
 });

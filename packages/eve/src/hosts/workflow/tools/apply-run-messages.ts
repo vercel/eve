@@ -148,3 +148,5 @@ export function applyRunMessagesOn(
       };
     });
 }
+
+export { interruptWorkflowToolRun } from "./interrupt.js";

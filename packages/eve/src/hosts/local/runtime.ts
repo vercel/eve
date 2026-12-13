@@ -7,13 +7,14 @@ import type {
   RunHandle,
   RunInput,
   Runtime,
+  SessionAuthContext,
   SessionCommand,
   SessionCommandResult,
   TurnCaller,
 } from "#channel/types.js";
 import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
-import type { ContextContainer } from "#context/container.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
 import { coreHost, type StepLifecyclePort } from "#context/core-host.js";
 import { CHANNEL_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import {
@@ -22,6 +23,7 @@ import {
   ContinuationTokenKey,
   ParentSessionKey,
   SessionCallbackKey,
+  SessionIdKey,
   SessionInboxKey,
   ToolChannelKey,
   ToolStubsKey,
@@ -79,13 +81,16 @@ import {
   isAppliedRunMessage,
 } from "#execution/session-workflow-tool-run.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
-import { toImportedHistoryMessages } from "#execution/session/delivery-facts.js";
+import {
+  principalOf as deliveryPrincipalOf,
+  toImportedHistoryMessages,
+} from "#execution/session/delivery-facts.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { ingestDelivery } from "#execution/session/ingest-delivery.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
-import { stopRuns, waitedCallRuns } from "#execution/stop-runs.js";
+import { waitedCallRuns } from "#execution/stop-runs.js";
 import { renderTaskWaitResult } from "#execution/tasks/render.js";
 import {
   answerTaskCancel,
@@ -99,10 +104,10 @@ import type {
   WorkflowToolRunMessage,
   WorkflowToolRunMessageBatch,
 } from "#execution/tools/workflow/messages.js";
-import { unchangedBy } from "#harness/session-machine/commit.js";
+import { sessionView, unchangedBy } from "#harness/session-machine/commit.js";
 import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
-import { settleControl } from "#harness/session-machine/deliveries.js";
-import { storedProjection } from "#harness/session-machine/view.js";
+import { admitDeliveries, settleControl } from "#harness/session-machine/deliveries.js";
+import { storedProjection, turnPosition } from "#harness/session-machine/view.js";
 import type {
   AuthorizationCallbackInput,
   HarnessStepInput,
@@ -140,6 +145,7 @@ import {
 import {
   applyRunMessagesOn,
   type AppliedRunMessage,
+  interruptWorkflowToolRun,
 } from "#hosts/workflow/tools/apply-run-messages.js";
 import {
   bindSessionInstrumentation,
@@ -154,12 +160,14 @@ import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools
 import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
 import { deserializeRuntimeAdapter } from "#runtime/channels/registry.js";
 import { ensureEveCoreHostRegistered } from "#runtime/register-eve-host.js";
+import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import { loadCompiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey, resolveSessionAgent } from "#runtime/sessions/runtime-context-keys.js";
 import {
   holdSessionAgent,
   resolveHeldSessionAgent,
   type SessionAgent,
+  type SessionAgentReference,
 } from "#runtime/sessions/session-agent.js";
 import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import type { RuntimeActionResult, RuntimeSubagentChildResult } from "#shared/action-types.js";
@@ -192,6 +200,14 @@ const SESSION_CMD_SUFFIX = ":inbox";
 const AUTH_HOOK_PREFIX = "eve:auth:";
 const SESSION_TIMEOUT_KEY_PREFIX = "local:session-timeout:";
 const sessionTimeoutStorageKey = (sessionId: string) => `${SESSION_TIMEOUT_KEY_PREFIX}${sessionId}`;
+const SESSION_AGENT_KEY_PREFIX = "local:session-agent:";
+const sessionAgentStorageKey = (sessionId: string) => `${SESSION_AGENT_KEY_PREFIX}${sessionId}`;
+
+interface PersistedSessionAgent {
+  readonly nodeId?: string;
+  readonly reference: SessionAgentReference;
+  readonly root: boolean;
+}
 
 const nextMacrotask = (): Promise<void> => new Promise((r) => setImmediate(r));
 
@@ -585,7 +601,6 @@ export function createLocalRuntime(
   const sessionRetentions = new Map<string, number>();
   const sessionContinuations = new Map<string, string>();
   const sessionIdle = new Map<string, SessionIdleState>();
-  const sessionRecoveries = new Map<string, Promise<void>>();
   let recoveryScan: Promise<void> = Promise.resolve();
   const sessionWakeCancels = new Map<string, () => void>();
   const seedingSessions = new Map<string, Promise<void>>();
@@ -669,6 +684,7 @@ export function createLocalRuntime(
     }
     await storage.delete(sessionStorageKey(sessionId));
     await storage.delete(sessionTimeoutStorageKey(sessionId));
+    await storage.delete(sessionAgentStorageKey(sessionId));
     await storage.deletePrefix?.(`${ALARM_KEY_PREFIX}${sessionId}:`);
     const cont = sessionContinuations.get(sessionId);
     if (cont !== undefined) {
@@ -702,7 +718,6 @@ export function createLocalRuntime(
     }
     sessionIdle.get(sessionId)?.cancel?.();
     sessionIdle.delete(sessionId);
-    sessionRecoveries.delete(sessionId);
     sessionWakeCancels.get(sessionId)?.();
     sessionWakeCancels.delete(sessionId);
     activeSessions.delete(sessionId);
@@ -1026,10 +1041,87 @@ export function createLocalRuntime(
       nodeId: config.nodeId,
     }));
 
+  const readPersistedSessionAgent = async (
+    sessionId: string,
+  ): Promise<PersistedSessionAgent | undefined> => {
+    const entry = await storage.get(sessionAgentStorageKey(sessionId));
+    if (entry === undefined) return undefined;
+    try {
+      const parsed = JSON.parse(entry.value) as Partial<PersistedSessionAgent>;
+      if (
+        parsed.reference !== undefined &&
+        typeof parsed.reference === "object" &&
+        parsed.reference !== null &&
+        (parsed.reference.kind === "bundle" || parsed.reference.kind === "runtime")
+      ) {
+        return {
+          ...(typeof parsed.nodeId === "string" && { nodeId: parsed.nodeId }),
+          reference: parsed.reference,
+          root: parsed.root === true,
+        };
+      }
+    } catch {}
+    return undefined;
+  };
+
+  const resolvePersistedSessionAgent = async (
+    sessionId: string,
+    persisted: PersistedSessionAgent,
+  ): Promise<SessionAgent> => {
+    if (persisted.reference.kind === "bundle") {
+      return await resolveSessionAgent(persisted.reference);
+    }
+    const defaultAgent = await resolveDefaultAgent();
+    if (
+      defaultAgent.reference.kind === "runtime" &&
+      defaultAgent.reference.id === persisted.reference.id
+    ) {
+      return defaultAgent;
+    }
+    try {
+      return await resolveSessionAgent(persisted.reference);
+    } catch (error) {
+      if (persisted.nodeId !== undefined) {
+        if (defaultAgent.compiled?.agentGraph !== undefined) {
+          const restored = fromAgentGraph(defaultAgent.compiled.agentGraph, {
+            nodeId: persisted.nodeId,
+          });
+          if (restored.reference.kind === "runtime") releases.push(holdSessionAgent(restored));
+          return restored;
+        }
+        if (config.compiledArtifactsSource !== undefined) {
+          const restored = await loadCompiledSessionAgent({
+            compiledArtifactsSource: config.compiledArtifactsSource,
+            nodeId: persisted.nodeId,
+          });
+          if (restored.reference.kind === "runtime") releases.push(holdSessionAgent(restored));
+          return restored;
+        }
+      }
+      if (persisted.root) return defaultAgent;
+      throw new Error(
+        `Cannot restore child session "${sessionId}": agent "${persisted.reference.id}" is not available in this process.`,
+        { cause: error },
+      );
+    }
+  };
+
   const agentForSession = async (sessionId: string): Promise<SessionAgent> => {
     let agent = sessionAgents.get(sessionId);
     if (agent === undefined) {
-      agent = await resolveDefaultAgent();
+      const persisted = await readPersistedSessionAgent(sessionId);
+      if (persisted === undefined) {
+        const record = await readRecord(sessionId);
+        if (record?.rootSessionId !== undefined && record.rootSessionId !== sessionId) {
+          throw new Error(
+            `Cannot restore child session "${sessionId}": its agent identity is unavailable.`,
+          );
+        }
+      }
+      agent =
+        persisted === undefined
+          ? await resolveDefaultAgent()
+          : await resolvePersistedSessionAgent(sessionId, persisted);
       sessionAgents.set(sessionId, agent);
     }
     return agent;
@@ -1066,6 +1158,7 @@ export function createLocalRuntime(
       const serializedContext: Record<string, unknown> = {
         ...joinSessionContext(record),
         [SESSION_AGENT_CONTEXT_KEY_NAME]: agent.reference,
+        [SessionIdKey.name]: sessionId,
       };
       const chunks: Uint8Array[] = [];
       const cursor = new SessionStateCursor({
@@ -1125,6 +1218,59 @@ export function createLocalRuntime(
       return result;
     }
     return undefined;
+  };
+
+  const settleIgnoredDelivery = async (
+    sessionId: string,
+    delivery: {
+      readonly auth?: SessionAuthContext | null;
+      readonly deliveryId: string;
+      readonly source?: DeliverySource;
+    },
+  ): Promise<void> => {
+    await enqueueSession(sessionId, async () => {
+      await waitSliceIdle(sessionId);
+      if (isRecordEnded(await readRecord(sessionId))) return;
+      const agent = await agentForSession(sessionId);
+      const runtimeIdentity = buildRuntimeIdentity(liveSessionAgent(agent));
+      const container = new ContextContainer();
+      container.set(SessionIdKey, sessionId);
+      await contextStorage.run(container, async () =>
+        withRecordCursor(sessionId, async (cursor) => {
+          await cursor.advance((state) =>
+            withSessionStateDelta(state, (target) =>
+              commitSessionStep(
+                target,
+                (view) => {
+                  const status = view.projection.view.deliveries[delivery.deliveryId]?.status;
+                  if (status === "settled") return [];
+                  const principal = deliveryPrincipalOf(delivery.auth);
+                  const started = turnPosition(view.projection).sessionStarted;
+                  return [
+                    unchangedBy(
+                      admitDeliveries(
+                        [
+                          {
+                            deliveryId: delivery.deliveryId,
+                            ignored: {},
+                            ...(principal !== undefined && { principal }),
+                            recorded: status !== undefined,
+                            ...(delivery.source !== undefined && { source: delivery.source }),
+                          },
+                        ],
+                        started ? {} : { start: { runtime: runtimeIdentity } },
+                      ),
+                      view.turn,
+                    ),
+                  ];
+                },
+                { origin: "own" },
+              ),
+            ),
+          );
+        }),
+      );
+    });
   };
 
   const runs = createInProcessRuns({
@@ -1216,11 +1362,73 @@ export function createLocalRuntime(
     return results;
   };
 
+  const stopSteeredWaitedRuns = async (
+    sessionId: string,
+    latest: SessionRecord | undefined,
+    extraDelivery?: {
+      readonly auth?: SessionAuthContext | null;
+      readonly caller?: TurnCaller;
+      readonly callerCallId?: string;
+      readonly channelKind?: string;
+      readonly payload: DeliverPayload;
+      readonly principalPolicy?: HarnessStepInput["principalPolicy"];
+      readonly turnPolicy?: HarnessStepInput["turnPolicy"];
+    },
+  ): Promise<void> => {
+    if (latest === undefined || isRecordEnded(latest)) return;
+    const latestProjection = storedProjection(latest.state);
+    if (activeTurnIdOf(latestProjection) === undefined) return;
+    const waited = waitedCallRuns({ sessionId, state: latest.state });
+    if (waited.length === 0) return;
+    const paused = openInteractions(latestProjection.view).length > 0;
+    const turn = {
+      callerCallId: extraDelivery?.callerCallId ?? sessionCallers.get(sessionId)?.callId,
+      principal: principalOf(latest.auth?.current),
+    };
+    const steerOptions = { heldOnPerson: paused, paused };
+    const steered =
+      sessionView(latestProjection, latest.state).turn.queued?.message !== undefined ||
+      (extraDelivery !== undefined &&
+        extraDelivery.payload.message !== undefined &&
+        isSteeringDelivery(
+          {
+            auth: extraDelivery.auth,
+            ...(extraDelivery.caller !== undefined && { caller: extraDelivery.caller }),
+            ...(extraDelivery.channelKind !== undefined && {
+              deliveryMetadata: [{ channelKind: extraDelivery.channelKind }],
+            }),
+            payloads: [extraDelivery.payload],
+            principalPolicy: extraDelivery.principalPolicy,
+            turnPolicy: extraDelivery.turnPolicy,
+          },
+          turn,
+          steerOptions,
+        )) ||
+      latest.pendingInputs.some(
+        (entry) =>
+          entry.message !== undefined &&
+          isSteeringDelivery(
+            {
+              auth: entry.auth,
+              payloads: [{ message: entry.message }],
+              principalPolicy: entry.principalPolicy,
+              turnPolicy: entry.turnPolicy,
+            },
+            turn,
+            steerOptions,
+          ),
+      );
+    if (!steered) return;
+    await Promise.all(
+      waited.map((target) => interruptWorkflowToolRun(target.run).catch(() => undefined)),
+    );
+  };
+
   const drainWorkflowTasks = async (sessionId: string): Promise<void> => {
     const immediateResults = await enqueueSession(sessionId, async () => {
       if (isRecordEnded(await readRecord(sessionId))) return undefined;
-      return await withRecordCursor(sessionId, async (cursor) => {
-        const results: RuntimeActionResult[] = [];
+      const results = await withRecordCursor(sessionId, async (cursor) => {
+        const collected: RuntimeActionResult[] = [];
         const prepared = await prepareCoordinationDispatch({
           serializedContext: cursor.serializedContext,
           sessionState: cursor.sessionState,
@@ -1241,11 +1449,13 @@ export function createLocalRuntime(
               publishDispatchedCallsStep({ ...state, pending: dispatched.pending }),
             );
           }
-          results.push(...dispatched.results);
+          collected.push(...dispatched.results);
         }
-        results.push(...(await resolveOpenTaskTools(sessionId, cursor)));
-        return results;
+        collected.push(...(await resolveOpenTaskTools(sessionId, cursor)));
+        return collected;
       });
+      await stopSteeredWaitedRuns(sessionId, await readRecord(sessionId));
+      return results;
     });
     if (immediateResults !== undefined && immediateResults.length > 0) {
       await driveDeliver(sessionId, { runtimeActionResults: immediateResults });
@@ -1303,7 +1513,7 @@ export function createLocalRuntime(
       restartSessionIdleWindow(sessionId);
       return;
     }
-    if (result.exit?.kind === "waiting") {
+    if (result.exit?.kind === "waiting" || result.exit?.kind === "idle") {
       await drainWorkflowTasks(sessionId);
       scheduleSessionWake(sessionId, result.wakeAt);
       return;
@@ -1381,13 +1591,7 @@ export function createLocalRuntime(
     working(async () => {
       const due = await scanAlarmIndex(storage, now(), isRecordEnded, undefined, isLocalOwnerAlive);
       for (const sessionId of due) {
-        const recovery = driveActor(sessionId, (actor) => actor.wake(sessionId))
-          .then(() => undefined)
-          .catch(() => undefined);
-        sessionRecoveries.set(sessionId, recovery);
-        void recovery.finally(() => {
-          if (sessionRecoveries.get(sessionId) === recovery) sessionRecoveries.delete(sessionId);
-        });
+        void driveActor(sessionId, (actor) => actor.wake(sessionId)).catch(() => undefined);
       }
     }).catch(() => undefined);
 
@@ -1472,7 +1676,6 @@ export function createLocalRuntime(
     const sessionId = await resolveActiveSessionId(token);
     if (sessionId === undefined) return inactiveCommandResult(identified);
     await recoveryScan;
-    await sessionRecoveries.get(sessionId);
     await adoptStored(sessionId);
     await adoptSessionDeadline(sessionId);
 
@@ -1594,6 +1797,11 @@ export function createLocalRuntime(
               sessionId,
             });
       if (preparedDelivery === undefined) {
+        if (deliveryId !== undefined) {
+          await working(() =>
+            settleIgnoredDelivery(sessionId, { auth: sendCommand.auth, deliveryId, source }),
+          );
+        }
         return activeCommandResult(sendCommand as TCommand, sessionId);
       }
       const statePatch = "statePatch" in preparedDelivery ? preparedDelivery.statePatch : undefined;
@@ -1608,42 +1816,19 @@ export function createLocalRuntime(
         turnPolicy: sendCommand.turnPolicy,
       });
       if (
-        (activeSlices.get(sessionId) ?? 0) === 0 &&
         (sendCommand.turnPolicy ?? "steer") === "steer" &&
         sendCommand.payload.message !== undefined
       ) {
         await enqueueSession(sessionId, async () => {
-          const latest = await readRecord(sessionId);
-          if (latest === undefined || isRecordEnded(latest)) return;
-          const latestProjection = storedProjection(latest.state);
-          if (activeTurnIdOf(latestProjection) === undefined) return;
-          const paused = openInteractions(latestProjection.view).length > 0;
-          const canSteer = isSteeringDelivery(
-            {
-              auth: stepInput.auth,
-              ...(sendCommand.caller !== undefined && { caller: sendCommand.caller }),
-              ...(sendCommand.delivery?.channelKind !== undefined && {
-                deliveryMetadata: [{ channelKind: sendCommand.delivery.channelKind }],
-              }),
-              payloads: [sendCommand.payload],
-              principalPolicy: stepInput.principalPolicy,
-              turnPolicy: stepInput.turnPolicy,
-            },
-            {
-              callerCallId: activeCallerCallId,
-              principal: principalOf(latest.auth?.current),
-            },
-            { heldOnPerson: paused, paused },
-          );
-          if (!canSteer) return;
-          const waited = waitedCallRuns({ sessionId, state: latest.state });
-          if (waited.length > 0) {
-            await stopRuns(
-              waited,
-              { kind: "cancel", reason: "The turn was steered by a new message." },
-              { waitForEnd: false },
-            );
-          }
+          await stopSteeredWaitedRuns(sessionId, await readRecord(sessionId), {
+            auth: stepInput.auth,
+            caller: sendCommand.caller,
+            callerCallId: activeCallerCallId,
+            channelKind: sendCommand.delivery?.channelKind,
+            payload: sendCommand.payload,
+            principalPolicy: stepInput.principalPolicy,
+            turnPolicy: stepInput.turnPolicy,
+          });
         });
       }
       const accepted = await enqueueSession(sessionId, async () => {
@@ -1834,7 +2019,6 @@ export function createLocalRuntime(
       sessionStubTokens.clear();
       sessionWakeCancels.clear();
       sessionIdle.clear();
-      sessionRecoveries.clear();
       admittedIdempotencyKeys.clear();
       pendingHistories.clear();
       await closeSharedPools();
@@ -1894,12 +2078,27 @@ export function createLocalRuntime(
     };
   };
 
+  const persistSessionAgent = async (
+    sessionId: string,
+    agent: SessionAgent,
+    root: boolean,
+  ): Promise<void> => {
+    const payload = JSON.stringify({
+      ...(agent.nodeId !== undefined && { nodeId: agent.nodeId }),
+      reference: agent.reference,
+      root,
+    } satisfies PersistedSessionAgent);
+    await storage.cas(sessionAgentStorageKey(sessionId), null, payload);
+  };
+
   const writeInitialSessionRecord = async (
     agent: SessionAgent,
     sessionId: string,
     entry: Omit<InitialWorkflowEntryInput, "ownerDeploymentId">,
+    root: boolean,
   ): Promise<void> => {
-    await casSessionRecord(storage, sessionId, (existing) =>
+    await persistSessionAgent(sessionId, agent, root);
+    const written = await casSessionRecord(storage, sessionId, (existing) =>
       existing !== undefined
         ? { kind: "done", result: false }
         : {
@@ -1908,6 +2107,7 @@ export function createLocalRuntime(
             result: true,
           },
     );
+    if (!written) await storage.delete(sessionAgentStorageKey(sessionId)).catch(() => {});
   };
 
   const seedSession = async (
@@ -1917,6 +2117,7 @@ export function createLocalRuntime(
     attributes: Readonly<Record<string, string>>,
     continuationToken: string | undefined,
     preseeded = false,
+    root = true,
   ): Promise<void> => {
     holdStream(sessionId);
     await lines.prepare(sessionId);
@@ -1940,7 +2141,7 @@ export function createLocalRuntime(
       sessionStubTokens.set(sessionId, rawStubs.token);
     }
     if (!preseeded) {
-      await writeInitialSessionRecord(agent, sessionId, entry);
+      await writeInitialSessionRecord(agent, sessionId, entry, root);
     }
     const sessionTimeoutMs = entry.sessionTimeoutMs;
     if (typeof sessionTimeoutMs === "number" && sessionTimeoutMs > 0) {
@@ -1968,6 +2169,7 @@ export function createLocalRuntime(
   const streamReaders = createSessionStreamReaders(adoptStored);
 
   const runtimeFor = createCachedRuntimeFactory<LocalRuntime>((cfg) => {
+    const isRoot = cfg === config;
     if (cfg.agent?.reference.kind === "runtime") releases.push(holdSessionAgent(cfg.agent));
     return {
       async createSession(input: RunInput): Promise<RunHandle> {
@@ -1977,7 +2179,7 @@ export function createLocalRuntime(
         let finishSeeding: (() => void) | undefined;
         try {
           if (input.continuationToken !== undefined) {
-            await writeInitialSessionRecord(prepared.agent, sessionId, prepared.entry);
+            await writeInitialSessionRecord(prepared.agent, sessionId, prepared.entry, isRoot);
             preseeded = true;
             const seeding = new Promise<void>((resolve) => {
               finishSeeding = resolve;
@@ -1989,6 +2191,7 @@ export function createLocalRuntime(
               finishSeeding?.();
               finishSeeding = undefined;
               await storage.delete(sessionStorageKey(sessionId)).catch(() => {});
+              await storage.delete(sessionAgentStorageKey(sessionId)).catch(() => {});
               await seedingSessions.get(claim.holder);
               if (prepared.entry.continuationConflictCommand !== undefined) {
                 await deliverCommand(
@@ -2015,6 +2218,7 @@ export function createLocalRuntime(
             },
             input.continuationToken,
             preseeded,
+            isRoot,
           );
         } finally {
           seedingSessions.delete(sessionId);
@@ -2060,11 +2264,22 @@ export function createLocalRuntime(
         if (stepInput?.deliveries !== undefined) {
           await mergeChannelStatePatch(sessionId, preparedDelivery?.statePatch);
           await deliverAndAwaitAccepted(sessionId, stepInput);
-        } else if (
-          prepared.entry.input.history !== undefined &&
-          prepared.entry.input.history.length > 0
-        ) {
-          pendingHistories.set(sessionId, prepared.entry.input.history);
+        } else {
+          if (preparedDelivery === undefined && deliveryId !== undefined) {
+            await working(() =>
+              settleIgnoredDelivery(sessionId, {
+                auth: prepared.input.auth,
+                deliveryId,
+                source,
+              }),
+            );
+          }
+          if (
+            prepared.entry.input.history !== undefined &&
+            prepared.entry.input.history.length > 0
+          ) {
+            pendingHistories.set(sessionId, prepared.entry.input.history);
+          }
         }
         restartSessionIdleWindow(sessionId);
         let events: ReadableStream | undefined;
