@@ -25,6 +25,7 @@ import type {
   PublicAgentStaticModelDefinition,
 } from "#shared/agent-definition.js";
 import type { HarnessRequest, HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
+import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { JsonObject } from "#shared/json.js";
 
 import type { CredentialedModel } from "./credential.js";
@@ -219,7 +220,7 @@ export async function createDirectModelCaller(
           const kept: ToolSet = {};
           const removed = new Set<string>();
           for (const [name, tool] of Object.entries(strippedTools)) {
-            if (Object.hasOwn(shaped.tools, name)) {
+            if (name === REPLY_TOOL_NAME || Object.hasOwn(shaped.tools, name)) {
               kept[name] = tool;
             } else {
               removed.add(name);
