@@ -282,7 +282,7 @@ export function createChannelHandler(
       (record.sessionId !== sessionId ||
         (record.channel && record.channel.channelKey !== channelName))
     ) {
-      throw new Error("Channel session binding does not match the requested session.");
+      throw new Error("Channel binding mismatch.");
     }
     return record;
   };
