@@ -913,4 +913,47 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
       { content: "Real assistant reply", role: "assistant" },
     ]);
   });
+
+  it("preserves raw eve-blob:// strings as blob refs without widening url protocols", () => {
+    const blobUri =
+      "eve-blob://attachment/session-1/eve-blob-01j00000000000000000000000?bytes=4&sha256=deadbeef";
+    const spilledUser: ModelMessage = {
+      content: [
+        {
+          data: blobUri,
+          filename: "report.pdf",
+          mediaType: "application/pdf",
+          type: "file",
+        },
+      ],
+      role: "user",
+    };
+
+    const eve = fromAiSdkMessage(spilledUser);
+    expect(eve).toEqual({
+      content: [
+        {
+          filename: "report.pdf",
+          mediaType: "application/pdf",
+          source: { kind: "blob", ref: blobUri },
+          type: "file",
+        },
+      ],
+      role: "user",
+    });
+    expect(toAiSdkMessage(eve)).toEqual(spilledUser);
+
+    expect(() =>
+      toAiSdkMessage({
+        content: [
+          {
+            mediaType: "application/pdf",
+            source: { kind: "url", url: blobUri },
+            type: "file",
+          },
+        ],
+        role: "user",
+      }),
+    ).toThrow(/Unsupported file URL protocol "eve-blob:"/);
+  });
 });
