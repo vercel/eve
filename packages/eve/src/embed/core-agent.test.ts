@@ -5,6 +5,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { createCoreAgent, defineTool as defineCoreTool } from "#embed/core-agent.js";
 import { createKernel } from "#execution/core/kernel-host.js";
+import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { eventsOf } from "#harness/publication.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { SessionEvent } from "#protocol/session-event.js";
@@ -13,7 +14,11 @@ import { createScriptedModel } from "#testing/scripted-model.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
-import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
+import {
+  isToolSchema,
+  serializeModelInputSchema,
+  UNSPECIFIED_INPUT_SCHEMA,
+} from "#tools/schema.js";
 
 async function runCoreTurn(core: ReturnType<typeof createCoreAgent>, message: string) {
   const sessionId = "core-session-1";
@@ -275,5 +280,68 @@ describe("createCoreAgent", () => {
     expect((standaloneScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([
       "deferred_check",
     ]);
+  });
+
+  it("advertises closed built-in schemas, strips unknown keys, and fails closed on invalid inputs", async () => {
+    const core = createCoreAgent({
+      model: createScriptedModel(["ok"]).model,
+      subagents: { helper: { description: "Help" } },
+    });
+    const sleep = core.tools.get("sleep")!;
+    const ask = core.tools.get("ask_question")!;
+    const agent = core.tools.get("agent")!;
+
+    const toModel = (schema: unknown) => {
+      if (!isToolSchema(schema)) throw new Error("Expected ToolSchema.");
+      return serializeModelInputSchema(schema);
+    };
+    expect(toModel(sleep.inputSchema)).toMatchObject({ additionalProperties: false });
+    expect(toModel(ask.inputSchema)).toMatchObject({
+      additionalProperties: false,
+      properties: { options: { items: { additionalProperties: false } } },
+    });
+
+    for (const [tool, input, expected] of [
+      [sleep, { extra: "drop", seconds: 2 }, { seconds: 2 }],
+      [
+        ask,
+        {
+          extra: 1,
+          options: [
+            { extra: "drop", label: "A" },
+            { description: undefined, label: "B" },
+          ],
+          question: "Pick",
+        },
+        {
+          options: [{ label: "A" }, { description: undefined, label: "B" }],
+          question: "Pick",
+        },
+      ],
+      [agent, { extra: true, prompt: "Go", target: "helper" }, { prompt: "Go", target: "helper" }],
+    ] as const) {
+      expect(await checkToolCallInput(tool, input, "ok")).toEqual({
+        kind: "valid",
+        value: expected,
+      });
+    }
+
+    const sparseOptions = [{ label: "A" }, undefined, { label: "C" }];
+    delete sparseOptions[1];
+
+    for (const [tool, badInput] of [
+      [sleep, {}],
+      [sleep, { seconds: 0 }],
+      [sleep, { seconds: Number.NaN }],
+      [sleep, { seconds: Number.POSITIVE_INFINITY }],
+      [sleep, { seconds: 1n }],
+      [ask, {}],
+      [ask, { options: sparseOptions, question: "Pick" }],
+      [ask, { options: [{ label: "" }, { label: "B" }], question: "Pick" }],
+      [agent, { prompt: "Go", target: "unknown" }],
+      [agent, { prompt: () => "Go", target: "helper" }],
+    ] as const) {
+      expect((await checkToolCallInput(tool, badInput, "bad")).kind).toBe("invalid");
+    }
   });
 });

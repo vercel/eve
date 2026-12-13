@@ -14,11 +14,7 @@ const VALIDATOR_PATH = path.join(
   "packages/eve/.generated/compiled",
   BUNDLED_VALIDATOR.slice("#compiled/".length),
 );
-const ALLOWED_COMPILED = new Set([
-  "#compiled/@ai-sdk/provider/index.js",
-  BUNDLED_VALIDATOR,
-  "#compiled/zod/index.js",
-]);
+const ALLOWED_COMPILED = new Set(["#compiled/@ai-sdk/provider/index.js", BUNDLED_VALIDATOR]);
 
 const NODE_RUNTIME = "shared/node-runtime.ts";
 const NODE_GLOBALS = new Set([
