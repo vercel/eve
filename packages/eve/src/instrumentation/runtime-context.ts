@@ -1,5 +1,5 @@
+import type { StepRuntimeContextInput } from "#instrumentation/session-contract.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
-import type { ModelMessage, SystemModelMessage } from "ai";
 
 import type {
   ChannelInstrumentationProjection,
@@ -14,8 +14,6 @@ import {
   InitiatorAuthKey,
   ParentSessionKey,
 } from "#context/keys.js";
-import type { TurnPosition } from "#harness/session-machine/view.js";
-import type { HarnessSession } from "#harness/types.js";
 import type { RuntimeContextResolver } from "#instrumentation/tracing/eve/otel-declaration.js";
 import { resolveInstrumentationProjection } from "#internal/instrumentation.js";
 import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
@@ -28,18 +26,10 @@ import { parseJsonValue, type JsonObject, type JsonValue } from "#shared/json.js
 
 const log = createLogger("harness.instrumentation-runtime-context");
 
-export interface BuildTelemetryRuntimeContextInput {
-  readonly attempt: number;
+export interface BuildTelemetryRuntimeContextInput extends StepRuntimeContextInput {
   readonly capturesContent: boolean;
   readonly context?: InstrumentationRuntimeContextSnapshot;
-  readonly emissionState: TurnPosition;
-  readonly environment: string;
-  readonly modelInput: {
-    readonly instructions: string | SystemModelMessage | readonly SystemModelMessage[] | undefined;
-    readonly messages: readonly ModelMessage[];
-  };
   readonly providerResolvers?: readonly RuntimeContextResolver[];
-  readonly session: HarnessSession;
 }
 
 export interface InstrumentationRuntimeContextSnapshot {

@@ -1,4 +1,4 @@
-import type { DeliverHookPayload } from "#channel/types.js";
+import type { AttemptPlace, StepHandleEventInput } from "#instrumentation/session-contract.js";
 import { instrumentationScope, turnScope } from "#instrumentation/scope.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { contextStorage } from "#context/container.js";
@@ -32,35 +32,21 @@ import { instrumentationPrincipal } from "#instrumentation/principal-summary.js"
 import type { HandleEventFn } from "#harness/types.js";
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
-import type { ConversationEnvironment } from "#context/conversation-context.js";
 import { shouldCaptureInstrumentationContent } from "#shared/trace-policy.js";
 import { authorizationReasonCode } from "#instrumentation/tracing/eve/connection-authorization.js";
 
-export interface CreateInstrumentationHandleEventInput {
-  readonly deliveryInput?: DeliverHookPayload;
-  readonly isFrameworkTool?: (name: string) => boolean;
-  readonly functionId?: string;
+export type { AttemptPlace } from "#instrumentation/session-contract.js";
+
+export interface CreateInstrumentationHandleEventInput extends StepHandleEventInput {
   readonly traceSessionId?: string;
   readonly agentName?: string;
   readonly channelKind?: string;
   readonly channelAudience?: ChannelAudience;
-  readonly environment?: ConversationEnvironment;
-  readonly handleEvent?: HandleEventFn;
   readonly hooks?: InstrumentationHooks;
   readonly parentLineage?: InstrumentationParentLineage;
   readonly parentTraceContext?: InstrumentationTraceContext;
   readonly rootSessionId?: string;
-  readonly scheduleId?: string;
   readonly sessionId: string;
-  readonly title?: string;
-  readonly relayed?: boolean;
-}
-
-export interface AttemptPlace {
-  readonly runId: string;
-  readonly turnId?: string;
-  readonly stepIndex?: number;
-  readonly attempt: number;
 }
 
 export function attemptScopeOf(

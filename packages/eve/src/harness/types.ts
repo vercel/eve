@@ -5,11 +5,11 @@ import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { AuthorizationCallback } from "#shared/connection-types.js";
 import type { MessageContent } from "#shared/message-content.js";
 
-import type { SessionAuthContext, SessionCapabilities } from "#channel/types.js";
+import type { SessionAuthContext, SessionCapabilities } from "#shared/session-types.js";
 import type { RuntimeIdentity } from "#protocol/session-events/families/session.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
+import type { RuntimeModel } from "#internal/runtime-model.js";
 import type { Answer } from "#shared/input.js";
 import type { SandboxState } from "#sandbox/state.js";
 import type { JsonObject } from "#shared/json.js";
@@ -20,7 +20,10 @@ import type { FactPosition, Principal } from "#protocol/session-events/envelope.
 import type { SessionUsageLimit } from "#shared/agent-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import type { InstrumentationStepScope, SessionInstrumentation } from "#instrumentation/runtime.js";
+import type {
+  InstrumentationStepScope,
+  SessionInstrumentation,
+} from "#instrumentation/session-contract.js";
 import type { SessionHistoryMessage } from "#internal/session-history.js";
 import type { TurnPrincipalPolicy } from "#kernel/principal.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";

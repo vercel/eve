@@ -356,8 +356,7 @@ function checkRule33(file, violations) {
 // ---------- Rule 37: instrumentation lifecycle provider boundary ----------
 
 const INSTRUMENTATION_LIFECYCLE_CONTRACT = "packages/eve/src/instrumentation/lifecycle.ts";
-const HARNESS_RUNTIME_IMPORTS = new Map([
-  ["InstrumentationAttempt", "type"],
+const HARNESS_INSTRUMENTATION_IMPORTS = new Map([
   ["InstrumentationStepScope", "type"],
   ["SessionInstrumentation", "type"],
 ]);
@@ -414,13 +413,13 @@ function checkRule37(file, violations) {
     if (productionHarness) {
       if (spec.startsWith("#instrumentation/tracing/"))
         return `imports "${spec}" directly. Tracing implementation belongs behind the bound instrumentation facade.`;
-      if (spec.startsWith("#instrumentation/") && spec !== "#instrumentation/runtime.js")
-        return `imports "${spec}" directly. Harness code may consume instrumentation only through the bound SessionInstrumentation facade from "#instrumentation/runtime.js".`;
+      if (spec.startsWith("#instrumentation/") && spec !== "#instrumentation/session-contract.js")
+        return `imports "${spec}" directly. Harness code may consume instrumentation only through the bound SessionInstrumentation facade from "#instrumentation/session-contract.js".`;
       if (
-        spec === "#instrumentation/runtime.js" &&
-        !hasOnlyAllowedNamedImports(imp.statement, HARNESS_RUNTIME_IMPORTS)
+        spec === "#instrumentation/session-contract.js" &&
+        !hasOnlyAllowedNamedImports(imp.statement, HARNESS_INSTRUMENTATION_IMPORTS)
       )
-        return `imports unsupported instrumentation runtime bindings. Harness code may use only the SessionInstrumentation, InstrumentationStepScope, and InstrumentationAttempt types.`;
+        return `imports unsupported instrumentation bindings. Harness code may use only the SessionInstrumentation and InstrumentationStepScope types.`;
       if (spec.startsWith("#compiled/@opentelemetry/"))
         return `imports OpenTelemetry directly. OTel implementation belongs behind the bound instrumentation facade.`;
     }
