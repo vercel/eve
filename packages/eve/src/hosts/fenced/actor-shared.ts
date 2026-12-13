@@ -97,6 +97,7 @@ export interface ActorSlicePlan {
   readonly steps: number;
   readonly stop: CoreStop | undefined;
   readonly takenId: string | undefined;
+  readonly takenIds: readonly string[];
   readonly turnId: string | undefined;
 }
 
@@ -382,9 +383,10 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
     local.activeTurnAuth = record.auth.current;
   }
   const takenId = deliveryIdOf(state.taken);
-  for (const id of deliveryIdsOf(state.taken)) state.takenIds.add(id);
+  const takenIds = deliveryIdsOf(state.taken);
+  for (const id of takenIds) state.takenIds.add(id);
   state.knownInputs = new Set(record.pendingInputs.map(deliveryIdOf));
-  return { control, steps, stop, takenId, turnId };
+  return { control, steps, stop, takenId, takenIds, turnId };
 }
 
 export function collectSliceAbortSignal(
@@ -611,7 +613,7 @@ export function resolveCompletedSliceMeta(
       ? undefined
       : (after.view.deliveries[plan.takenId]?.turnId ?? afterTurnId ?? latestTurnId);
   if (takenTurnId !== undefined) {
-    for (const id of deliveryIdsOf(state.taken)) state.turnOf.set(id, takenTurnId);
+    for (const id of plan.takenIds) state.turnOf.set(id, takenTurnId);
   }
   const turnSteps =
     afterTurnId === undefined

@@ -1009,6 +1009,7 @@ export function createLocalRuntime(
           : resolveRuntimeModelReference(reference);
       },
       runtimeIdentity: buildRuntimeIdentity(live),
+      abortSliceOnShutdown: true,
       shutdownSignal: disposeAbort.signal,
       storage,
       storeProgress: true,
@@ -1266,6 +1267,19 @@ export function createLocalRuntime(
     await deliverLocalChildResult(caller, lifecycle, sessionId, settled).catch(() => {});
   };
 
+  const scheduleSessionWake = (sessionId: string, wakeAt: number | undefined): void => {
+    if (wakeAt === undefined || disposed) return;
+    sessionWakeCancels.get(sessionId)?.();
+    sessionWakeCancels.set(
+      sessionId,
+      timers.schedule(wakeAt, () => {
+        sessionWakeCancels.delete(sessionId);
+        if (disposed) return;
+        void driveActor(sessionId, (actor) => actor.wake(sessionId)).catch(() => {});
+      }),
+    );
+  };
+
   const afterActorResult = async (
     sessionId: string,
     result: ActorDeliverResult | undefined,
@@ -1291,25 +1305,16 @@ export function createLocalRuntime(
     }
     if (result.exit?.kind === "waiting") {
       await drainWorkflowTasks(sessionId);
+      scheduleSessionWake(sessionId, result.wakeAt);
       return;
     }
-    if (result.queuedOnly === true && !disposed) {
+    if (result.queuedOnly === true) {
       const wakeAt =
         result.wakeAt ??
         (await readRecord(sessionId).then((rec) =>
           rec === undefined || isRecordEnded(rec) ? undefined : alarmWakeAtOf(rec, false),
         ));
-      if (wakeAt !== undefined) {
-        sessionWakeCancels.get(sessionId)?.();
-        sessionWakeCancels.set(
-          sessionId,
-          timers.schedule(wakeAt, () => {
-            sessionWakeCancels.delete(sessionId);
-            if (disposed) return;
-            void driveActor(sessionId, (actor) => actor.wake(sessionId)).catch(() => {});
-          }),
-        );
-      }
+      scheduleSessionWake(sessionId, wakeAt);
     }
   };
 

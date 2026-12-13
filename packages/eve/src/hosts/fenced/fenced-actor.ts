@@ -101,6 +101,7 @@ export interface FencedActorConfig {
   readonly leaseMs?: number;
   readonly maxDurationMs?: number;
   readonly handoverReserveMs?: number;
+  readonly abortSliceOnShutdown?: boolean;
   readonly shutdownSignal?: AbortSignal;
   readonly onHandover?: (sessionId: string, wakeAt?: number) => Promise<void> | void;
   readonly maxStepsPerSlice?: number;

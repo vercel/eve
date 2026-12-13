@@ -44,7 +44,7 @@ export function createActorSliceDriver(
       try {
         return await runCoreStep({
           abortSignal:
-            config.shutdownSignal === undefined
+            config.abortSliceOnShutdown !== true || config.shutdownSignal === undefined
               ? collectSliceAbortSignal(drive, plan, leaseLost, claimSignal)
               : AbortSignal.any([
                   collectSliceAbortSignal(drive, plan, leaseLost, claimSignal),
@@ -108,7 +108,8 @@ export function createActorSliceDriver(
       const runnable = slice.outcome.kind === "continue";
       const handover =
         !ended &&
-        (config.shutdownSignal?.aborted === true || (runnable && shouldHandover?.() === true));
+        ((config.abortSliceOnShutdown === true && config.shutdownSignal?.aborted === true) ||
+          (runnable && shouldHandover?.() === true));
       const stepWake = slice.outcome.kind === "waiting" ? slice.outcome.wakeAt : undefined;
       const wakeAt = handover
         ? now()
