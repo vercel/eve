@@ -540,7 +540,7 @@ export function createFetchHandler(
     caller: AuthorizedCaller | undefined,
     targetSessionId: string,
   ): Promise<boolean> => {
-    if (options.public === true || caller === undefined || options.canAccessSession === "any") {
+    if (options.public === true || caller === undefined) {
       return true;
     }
     const streamUrl = new URL(url);
@@ -556,7 +556,7 @@ export function createFetchHandler(
       headers: request.headers,
       method: "GET",
     });
-    return (await authorizeSessionAccess(readRequest, caller, targetSessionId)) === undefined;
+    return (await authorizeRequest(readRequest, targetSessionId)).ok;
   };
 
   const postTurnResponse = async (

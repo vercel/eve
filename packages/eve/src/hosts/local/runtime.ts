@@ -1114,9 +1114,10 @@ export function createLocalRuntime(
   const agentForSession = async (sessionId: string): Promise<SessionAgent> => {
     let agent = sessionAgents.get(sessionId);
     if (agent === undefined) {
+      const record = await readRecord(sessionId);
+      if (record?.retention === 0) sessionRetentions.set(sessionId, 0);
       const persisted = await readPersistedSessionAgent(sessionId);
       if (persisted === undefined) {
-        const record = await readRecord(sessionId);
         if (record?.rootSessionId !== undefined && record.rootSessionId !== sessionId) {
           throw new Error(
             `Cannot restore child session "${sessionId}": its agent identity is unavailable.`,
@@ -1592,12 +1593,30 @@ export function createLocalRuntime(
     return accepted;
   };
 
+  const scheduleFutureWakes = async (): Promise<void> => {
+    for (const key of await storage.list(SESSION_KEY_PREFIX)) {
+      try {
+        const entry = await storage.get(key);
+        if (entry === undefined) continue;
+        const record = parseSessionRecord(entry.value);
+        if (isRecordEnded(record)) continue;
+        const wakeAt = alarmWakeAtOf(record, false);
+        if (wakeAt !== undefined && wakeAt > now()) {
+          scheduleSessionWake(record.sessionId, wakeAt);
+        }
+      } catch {
+        continue;
+      }
+    }
+  };
+
   const beginDurableRecovery = (): Promise<void> =>
     working(async () => {
       const due = await scanAlarmIndex(storage, now(), isRecordEnded, undefined, isLocalOwnerAlive);
       for (const sessionId of due) {
         void driveActor(sessionId, (actor) => actor.wake(sessionId)).catch(() => undefined);
       }
+      await scheduleFutureWakes();
     }).catch(() => undefined);
 
   const handleWorkflowBatch = async (
@@ -2080,6 +2099,7 @@ export function createLocalRuntime(
       ...(entry.input.outputSchema !== undefined && {
         outputSchema: entry.input.outputSchema,
       }),
+      ...(entry.retention !== undefined && { retention: entry.retention }),
     };
   };
 

@@ -17,6 +17,7 @@ import {
 import { attachInputText, readInputText } from "#shared/input-text.js";
 import type { JsonObject } from "#shared/json.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
+import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { sha256HexAsync } from "#shared/sha256.js";
 import type { SessionStorage } from "./storage.js";
@@ -549,6 +550,7 @@ export interface SessionRecord extends SessionContextSlice {
   readonly linesClosed?: boolean;
   readonly turnSteps?: { readonly turnId: string; readonly steps: number };
   readonly channel?: ChannelBindingRecord;
+  readonly retention?: AgentWorkflowRetentionDefinition;
   readonly updatedAt: number;
 }
 
