@@ -24,7 +24,7 @@ import type { SessionStorage } from "./storage.js";
 export const SESSION_RECORD_SCHEMA_VERSION = 1;
 export const SESSION_KEY_PREFIX = "session:";
 export const ALARM_KEY_PREFIX = "alarm:";
-const ALARM_INDEXED_SENTINEL = `${ALARM_KEY_PREFIX}__indexed__`;
+export const ALARM_INDEXED_SENTINEL = `${ALARM_KEY_PREFIX}__indexed__`;
 const ORPHAN_INTENT_GRACE_MS = 60_000;
 const HISTORY_CHUNK_PREFIX = "chunk:";
 export const HISTORY_CHUNK_SIZE = 16;

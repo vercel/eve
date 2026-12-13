@@ -122,6 +122,7 @@ import {
 } from "#hosts/fenced/fenced-actor.js";
 import { createStoredLineStore, type StoredLineStore } from "#hosts/fenced/session-lines.js";
 import {
+  ALARM_INDEXED_SENTINEL,
   ALARM_KEY_PREFIX,
   alarmWakeAtOf,
   casSessionRecord,
@@ -131,6 +132,7 @@ import {
   joinSessionContext,
   parseSessionRecord,
   scanAlarmIndex,
+  SESSION_KEY_PREFIX,
   sessionStorageKey,
   splitSessionContext,
   type SessionRecord,
@@ -686,6 +688,9 @@ export function createLocalRuntime(
     await storage.delete(sessionTimeoutStorageKey(sessionId));
     await storage.delete(sessionAgentStorageKey(sessionId));
     await storage.deletePrefix?.(`${ALARM_KEY_PREFIX}${sessionId}:`);
+    if ((await storage.list(SESSION_KEY_PREFIX)).length === 0) {
+      await storage.delete(ALARM_INDEXED_SENTINEL);
+    }
     const cont = sessionContinuations.get(sessionId);
     if (cont !== undefined) {
       sessionContinuations.delete(sessionId);
