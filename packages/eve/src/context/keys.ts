@@ -1,4 +1,5 @@
 import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
+import type { TaskOutputObserver } from "#execution/core/background-tasks.js";
 
 import type { ChannelInstrumentationProjection } from "#shared/channel-context.js";
 import type {
@@ -77,6 +78,8 @@ export interface Session {
 
 export const AuthKey = new ContextKey<SessionAuthContext | null>("eve.auth");
 export const ToolStubsKey = new ContextKey<StubScope>(STUB_CONTEXT_KEY);
+
+export const TaskOutputObserverKey = new ContextKey<TaskOutputObserver>("eve.taskOutputObserver");
 export const InitiatorAuthKey = new ContextKey<SessionAuthContext | null>("eve.initiatorAuth");
 export const SteeredByKey = new ContextKey<readonly SessionAuthContext[]>("eve.steeredBy");
 export const SessionIdKey = new ContextKey<string>("eve.sessionId");
