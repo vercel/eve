@@ -960,7 +960,7 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
   it("classifies eve-blob:// image-url and file-url tool content as blob refs", () => {
     const blobUri =
       "eve-blob://attachment/session-1/eve-blob-01j00000000000000000000000?bytes=4&sha256=deadbeef";
-    const toolResult = {
+    const toolResult = decodeStoredMessage({
       content: [
         {
           output: {
@@ -976,7 +976,7 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
         },
       ],
       role: "tool",
-    } as unknown as ModelMessage;
+    });
 
     expect(fromAiSdkMessage(toolResult)).toEqual({
       content: [
