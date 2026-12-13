@@ -6,37 +6,18 @@ import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
 import { loadAgentRoster, type AgentRoster } from "#execution/agent-sessions/roster.js";
 import type { SubagentStartTarget } from "#execution/agent-sessions/target.js";
-import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
+import type { SessionRuntimeConfig } from "#runtime/sessions/session-config.js";
 import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SubagentParentContext } from "#subagents/invocation.js";
-import type { DynamicRemoteBinding } from "#definitions/remote.js";
+import type { AgentSessionAddress } from "#shared/agent-session-address.js";
 import { buildSubagentRunInput } from "#subagents/tool.js";
 import { resolveConversationId } from "#context/conversation-identity.js";
 import { scopeContinuationToken } from "#execution/request-agent.js";
 import { stubToolPath } from "#tool-stubs/target.js";
 
-export type AgentSessionAddress =
-  | {
-      readonly kind: "local";
-      readonly name: string;
-      readonly nodeId: string;
-      readonly sessionId: string;
-      readonly continuationToken: string;
-    }
-  | {
-      readonly callbackBaseUrl: string;
-      readonly kind: "remote";
-      readonly forwardPrincipal?: boolean;
-      readonly name: string;
-      readonly nodeId: string;
-      readonly resolverId?: string;
-      readonly dynamicBinding?: DynamicRemoteBinding;
-      readonly sessionId: string;
-      readonly url: string;
-      readonly earlierProtocol?: number;
-    };
+export type { AgentSessionAddress } from "#shared/agent-session-address.js";
 
 export interface OpenedAgentSession {
   readonly address: AgentSessionAddress;

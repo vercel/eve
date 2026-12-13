@@ -75,7 +75,6 @@ const ALLOWED_CORE_PREFIXES = [
 
 const ALLOWED_CORE_TYPE_FILES = new Set([
   "channel/cross-channel-receive.ts",
-  "definitions/remote.ts",
   "dynamic/session-frame.ts",
   "execution/agent-sessions/roster.ts",
   "execution/agent-sessions/runtime-overrides.ts",

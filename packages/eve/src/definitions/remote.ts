@@ -1,21 +1,12 @@
-import type { SessionFrame } from "#dynamic/definition.js";
+import type { DynamicRemoteBinding } from "#shared/agent-session-address.js";
 import type { ContextReader } from "#context/key.js";
 import { SessionIdKey } from "#context/keys.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
-import type { JsonValue } from "#shared/json.js";
 import { sessionFrameOf } from "./frame.js";
 import { effectiveModelId } from "./harness/stack.js";
 import { readDefinitionsState } from "./cached-slot.js";
 
-export interface DynamicRemoteBinding {
-  readonly session: SessionFrame["session"];
-  readonly channel: SessionFrame["channel"];
-  readonly conversation?: SessionFrame["conversation"];
-  readonly model?: string;
-  readonly at: string;
-  readonly position: number;
-  readonly memos: Readonly<Record<string, JsonValue>>;
-}
+export type { DynamicRemoteBinding } from "#shared/agent-session-address.js";
 
 export function bindingOf(ctx: ContextReader, nodeId: string): DynamicRemoteBinding {
   const state = readDefinitionsState(ctx);

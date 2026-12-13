@@ -6,7 +6,7 @@ import {
 } from "#execution/agent-sessions/sessions-over.js";
 import { remoteReplyHookToken } from "#execution/callback-hook-tokens.js";
 import { FRAMEWORK_WORKFLOW_BODIES } from "#hosts/workflow/runtime/framework-workflow-bodies.js";
-import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
+import type { SessionRuntimeConfig } from "#runtime/sessions/session-config.js";
 import type { RunHost } from "#execution/run-host.js";
 import type { ToolStubHost } from "#execution/tool-stub-host.js";
 import { resumeHookWherever } from "#execution/tools/workflow/resume-hook.js";

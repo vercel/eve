@@ -32,7 +32,7 @@ import type {
   DynamicRemoteAgentConfig,
   DynamicSubagentAgentConfig,
 } from "#shared/dynamic-agent-config.js";
-import type { DynamicRemoteBinding } from "#definitions/remote.js";
+import type { DynamicRemoteBinding } from "#shared/agent-session-address.js";
 import type { SandboxAccess, SandboxSessionEndReason } from "#sandbox/state.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { RuntimeModel } from "#internal/runtime-model.js";

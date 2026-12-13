@@ -1,4 +1,4 @@
-import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
+import type { SessionRuntimeConfig } from "#runtime/sessions/session-config.js";
 import {
   createLocalRuntime,
   type LocalRuntime,

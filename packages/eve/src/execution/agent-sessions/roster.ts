@@ -10,7 +10,7 @@ import {
   type SubagentStartTarget,
 } from "#execution/agent-sessions/target.js";
 import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
-import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
+import type { SessionRuntimeConfig } from "#runtime/sessions/session-config.js";
 import { isAgentReasoningDefinition } from "#internal/runtime-model.js";
 import { resolveOpenAgentModel } from "#runtime/agent/gateway-model-resolution.js";
 import {
