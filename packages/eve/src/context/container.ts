@@ -325,7 +325,11 @@ export function withContextScopeValue<T>(key: symbol, value: unknown, fn: () => 
 }
 
 export function withoutActiveContextScope<T>(fn: () => T, owner?: unknown): T {
-  return storage.suspend !== undefined ? storage.suspend(fn, owner) : fn();
+  if (storage.suspend !== undefined) return storage.suspend(fn, owner);
+  const current = storage.getStore();
+  if (current === undefined) return fn();
+  if (owner !== undefined && current.context !== owner) return fn();
+  return storage.run({ context: undefined }, fn);
 }
 
 export function runWithIsolatedAsyncContext<T>(

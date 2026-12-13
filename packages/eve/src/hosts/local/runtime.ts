@@ -6,6 +6,7 @@ import type {
   SessionCommand,
   SessionCommandResult,
 } from "#channel/types.js";
+import { withoutActiveContextScope } from "#context/container.js";
 import { readRemoteChildBinding } from "#execution/child-binding.js";
 import { dispatchCoordinationOn } from "#hosts/workflow/runtime/coordination-dispatch-step.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
@@ -324,7 +325,10 @@ export function createLocalRuntime(
     }
     actor.startSession(
       sessionId,
-      async () => void (await runPreparedSession(boot.session, boot.inbox, sessionHost)),
+      () =>
+        withoutActiveContextScope(async () => {
+          await runPreparedSession(boot.session, boot.inbox, sessionHost);
+        }),
       () => {
         completed = true;
         if (entry.retention === 0) expireSoon(sessionId);
