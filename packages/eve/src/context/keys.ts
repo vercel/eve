@@ -1,7 +1,10 @@
 import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
 import type { TaskOutputObserver } from "#execution/core/background-tasks.js";
 
-import type { ChannelInstrumentationProjection } from "#shared/channel-context.js";
+import type {
+  ChannelInstrumentationProjection,
+  CrossChannelToFn,
+} from "#shared/channel-context.js";
 import type {
   ChannelDeliveryMetadata,
   SessionAuthContext,
@@ -27,16 +30,10 @@ import type { HandleEventFn } from "#harness/types.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { Scope } from "#protocol/session-events/envelope.js";
 import type { DataEmittedData } from "#protocol/session-events/families/data.js";
-import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
-import type {
-  DynamicRemoteAgentConfig,
-  DynamicSubagentAgentConfig,
-} from "#shared/dynamic-agent-config.js";
-import type { DynamicRemoteBinding } from "#definitions/remote.js";
-import type { SandboxAccess, SandboxSessionEndReason } from "#sandbox/state.js";
+import type { DynamicSubagentAgentConfig } from "#shared/dynamic-agent-config.js";
+import type { SandboxAccess, SandboxSessionEndReason } from "#shared/sandbox-session.js";
 import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
-import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 
@@ -152,22 +149,6 @@ export interface LiveDynamicModelSelection {
   readonly model?: RuntimeModel;
   readonly reference: RuntimeModelReference;
 }
-
-export type DurableDynamicSubagentSelection =
-  | {
-      readonly agentConfig: DynamicSubagentAgentConfig;
-      readonly kind: "subagent";
-      readonly prepared: PreparedRuntimeDelegationTool;
-      readonly remoteAgent?: never;
-    }
-  | {
-      readonly agentConfig?: never;
-      readonly kind: "remote";
-      readonly prepared: PreparedRuntimeDelegationTool;
-      readonly remoteAgent: DynamicRemoteAgentConfig;
-      readonly binding?: DynamicRemoteBinding;
-    }
-  | null;
 
 export const DynamicSubagentAgentConfigKey = new ContextKey<DynamicSubagentAgentConfig>(
   "eve.dynamicSubagentAgentConfig",

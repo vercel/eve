@@ -6,12 +6,13 @@ import {
 import type { SendTurnPayload, SessionStreamOptions } from "#client/types.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { Delivery } from "#shared/delivery.js";
-import {
-  isSubagentReadable,
-  type SessionCancelOptions,
-  type SessionHandle,
-  type SubagentReadable,
-} from "#shared/session.js";
+import type { SessionCancelOptions, SessionHandle, SubagentReadable } from "#shared/session.js";
+
+function isSubagentReadable(value: unknown): value is SubagentReadable {
+  return (
+    typeof value === "object" && value !== null && typeof Reflect.get(value, "agent") === "function"
+  );
+}
 import { serializeOutputSchema, type ToolSchemaSource } from "#shared/schema-emission.js";
 
 export interface SessionStoreStreamOpenOptions {
