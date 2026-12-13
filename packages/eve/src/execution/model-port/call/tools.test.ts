@@ -1,6 +1,7 @@
 import { jsonSchema } from "ai";
 import { describe, expect, it } from "vitest";
 
+import { stepCatalogFromTable, type ToolEntry } from "#definitions/harness/stack.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
@@ -28,36 +29,13 @@ function definition(name: string, description: string): HarnessToolDefinition {
 }
 
 function catalogOf(...tools: HarnessToolDefinition[]): StepCatalog {
-  const advertised = new Map(tools.map((tool) => [tool.name, tool]));
-  const empty = new Map<string, HarnessToolDefinition>();
-  const describe = (tool: HarnessToolDefinition) => `${tool.description} ${ENDS_TURN_NOTE}`;
-  const get = (name: string) => advertised.get(name);
-  const catalog: StepCatalog = {
-    advertised,
-    callable: {
-      agentApproval: undefined,
-      channels: [],
-      connections: [],
-      deferred: empty,
-      describe,
-      entries: advertised,
-      get,
-      registry: undefined,
-      skills: new Map(),
-      subagent: false,
-    },
-    channels: [],
-    connections: [],
-    deferred: empty,
-    describe,
-    entries: advertised,
-    get,
-    narrow: () => catalog,
-    resolve: () => undefined,
-    skills: new Map(),
-    subagent: false,
+  const entries = new Map<string, ToolEntry>(
+    tools.map((tool) => [tool.name, { definition: tool }]),
+  );
+  return {
+    ...stepCatalogFromTable({ connections: [], entries, skills: new Map() }, false),
+    describe: (tool: HarnessToolDefinition) => `${tool.description} ${ENDS_TURN_NOTE}`,
   };
-  return catalog;
 }
 
 describe("prepareModelTools selected tools", () => {
