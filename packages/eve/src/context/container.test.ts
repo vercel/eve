@@ -6,6 +6,7 @@ import {
   contextStorage,
   createFallbackScopeStorage,
   withContextScopeValue,
+  withoutActiveContextScope,
 } from "./container.js";
 
 describe("createFallbackScopeStorage", () => {
@@ -155,6 +156,52 @@ describe("createFallbackScopeStorage", () => {
       }),
     );
     expect(observed).toBe("outer-port");
+  });
+
+  it("clears both context and contextScopeValue entries inside withoutActiveContextScope and restores them afterward", async () => {
+    const key = Symbol("scoped-flag");
+    const outerCtx = new ContextContainer();
+    const otherCtx = new ContextContainer();
+
+    const observed = await contextStorage.run(outerCtx, () =>
+      withContextScopeValue(key, true, async () => {
+        const inside = await withoutActiveContextScope(async () => {
+          await Promise.resolve();
+          return {
+            ctx: contextStorage.getStore(),
+            flag: contextScopeValue<boolean>(key),
+          };
+        });
+        const nonMatchingOwner = await withoutActiveContextScope(async () => {
+          await Promise.resolve();
+          return {
+            ctx: contextStorage.getStore(),
+            flag: contextScopeValue<boolean>(key),
+          };
+        }, otherCtx);
+        const matchingOwner = await withoutActiveContextScope(async () => {
+          await Promise.resolve();
+          return {
+            ctx: contextStorage.getStore(),
+            flag: contextScopeValue<boolean>(key),
+          };
+        }, outerCtx);
+        return {
+          after: {
+            ctx: contextStorage.getStore(),
+            flag: contextScopeValue<boolean>(key),
+          },
+          inside,
+          matchingOwner,
+          nonMatchingOwner,
+        };
+      }),
+    );
+
+    expect(observed.inside).toEqual({ ctx: undefined, flag: undefined });
+    expect(observed.matchingOwner).toEqual({ ctx: undefined, flag: undefined });
+    expect(observed.nonMatchingOwner).toEqual({ ctx: outerCtx, flag: true });
+    expect(observed.after).toEqual({ ctx: outerCtx, flag: true });
   });
 
   it("suspends outer fallback scopes around awaited nested child scopes and restores them", async () => {
