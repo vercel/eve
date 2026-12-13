@@ -341,7 +341,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         (effectiveInput?.context !== undefined && effectiveInput.context.length > 0);
       const base = {
         deliveryAuth: effectiveInput?.auth,
-        deliverySteeredBy: undefined,
+        deliverySteeredBy: effectiveInput?.steeredBy,
         hasDelivery:
           effectiveInput !== undefined &&
           (hasMsg || hasMatchingAnswers || (effectiveInput.deliveries?.length ?? 0) > 0),
