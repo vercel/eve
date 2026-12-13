@@ -26,6 +26,7 @@ import type {
   PublicAgentStaticModelDefinition,
 } from "#shared/agent-definition.js";
 import type { HarnessRequest, HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
+import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { JsonObject } from "#shared/json.js";
 
 import type { CredentialedModel } from "./credential.js";
