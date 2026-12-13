@@ -28,8 +28,12 @@ export async function prepareModelTools(input: {
   const describe =
     selectedTools === undefined
       ? catalog.describe
-      : (definition: HarnessToolDefinition) =>
-          selectedTools[definition.name]?.description ?? catalog.describe(definition);
+      : (definition: HarnessToolDefinition) => {
+          const selectedDescription = selectedTools[definition.name]?.description;
+          return selectedDescription !== undefined && selectedDescription !== definition.description
+            ? selectedDescription
+            : catalog.describe(definition);
+        };
   const modelTools = await buildToolSetWithProviderTools({
     describe,
     disabledProviderTools: input.disabledProviderTools,

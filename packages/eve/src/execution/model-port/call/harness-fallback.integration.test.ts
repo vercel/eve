@@ -333,4 +333,84 @@ describe("harness fallback, request redaction, and output sizing regressions", (
     expect(explicitModel.calls).toHaveLength(1);
     expect(explicitModel.calls[0]!.maxOutputTokens).toBe(64_000);
   });
+
+  it("restores the base model's instructions and tools after a nested switch returns to the base", async () => {
+    const primary = createScriptedModel([{ text: "recovered on primary" }], {
+      modelId: "primary-model",
+      provider: "test-primary",
+    });
+    const backup = createScriptedModel([], {
+      modelId: "backup-model",
+      provider: "test-backup",
+    });
+
+    const seenOnBackup: { instructions?: readonly string[]; modelId?: string } = {};
+    const inner = defineHarness({
+      async call(ctx, below) {
+        if (ctx.model?.id === "backup-model") {
+          seenOnBackup.modelId = ctx.model.id;
+          seenOnBackup.instructions = ctx.request.instructions.map((block) => block.text);
+          return await below({ model: primary.model });
+        }
+        return await below();
+      },
+    });
+    let switched = false;
+    const outer = defineHarness({
+      use: [inner],
+      provideTools: {
+        backup_only: defineTool({
+          description: "Tool available only on the backup model.",
+          execute: async () => "ok",
+          inputSchema: z.object({}),
+        }),
+        primary_only: defineTool({
+          description: "Tool available only on the primary model.",
+          execute: async () => "ok",
+          inputSchema: z.object({}),
+        }),
+      },
+      async tools(ctx, below) {
+        const all = await below();
+        const allowed = ctx.model?.id === "backup-model" ? "backup_only" : "primary_only";
+        return all[allowed] !== undefined ? { [allowed]: all[allowed] } : {};
+      },
+      instructions(ctx) {
+        return [`mode:${ctx.model?.id ?? "none"}`];
+      },
+      async call(_ctx, below) {
+        if (switched) return await below();
+        switched = true;
+        return await below({ model: backup.model });
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: outer,
+        model: primary.model,
+        modelContextWindowTokens: 200_000,
+      },
+      storage: memory(),
+    });
+
+    try {
+      const result = await session.send("run with nested fallback");
+      expect(result.status).toBe("idle");
+    } finally {
+      session.close();
+    }
+
+    expect(seenOnBackup.modelId).toBe("backup-model");
+    expect(seenOnBackup.instructions).toEqual(["mode:backup-model"]);
+    expect(primary.calls).toHaveLength(1);
+    expect(backup.calls).toHaveLength(0);
+
+    const wire = primary.calls[0]!;
+    expect((wire.tools ?? []).map((tool) => tool.name)).toEqual(["primary_only"]);
+    const prompt = JSON.stringify(wire.prompt);
+    expect(prompt).toContain("mode:primary-model");
+    expect(prompt).not.toContain("mode:backup-model");
+  });
 });
