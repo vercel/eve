@@ -96,7 +96,11 @@ export interface PendingDispatch {
 export function startDispatchedCalls(view: SessionView, pending: PendingDispatch): Transition {
   const introducedTasks = new Set(Object.keys(view.projection.view.tasks));
   return unchanged(view, [
-    ...pending.executing.map(({ callId, clearedBy }) => callStarted(callId, { clearedBy })),
+    ...pending.executing.flatMap(({ callId, clearedBy }) =>
+      view.projection.view.calls[callId]?.status === "running"
+        ? []
+        : [callStarted(callId, { clearedBy })],
+    ),
     ...pending.started.flatMap((task) => startTask(view, task, introducedTasks).events),
     ...pending.refused.map(({ policy, result }) =>
       callSettledFrom(result, {

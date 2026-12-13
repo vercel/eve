@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { startWorkflowToolRun } from "#hosts/workflow/host/start-run.js";
-import { startFailureResult } from "./start.js";
+import { startFailureResult, startWorkflowTask } from "./start.js";
+import { registerWorkflowToolRun } from "#execution/core/workflow-tool-runs.js";
 import type { WorkflowToolRunInput } from "./types.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
+import type { HarnessSessionBase } from "#harness/types.js";
 import { startWorkflowOnCurrentDeployment } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
 
@@ -84,5 +86,52 @@ describe("startFailureResult", () => {
       output: "no capacity",
       toolName: "deploy",
     });
+  });
+});
+
+describe("startWorkflowTask", () => {
+  afterEach(() => vi.resetAllMocks());
+
+  const base: HarnessSessionBase = {
+    compaction: {},
+    continuationToken: "cont-1",
+    sessionId: "session-1",
+  };
+
+  const call = (
+    startRun: ReturnType<typeof vi.fn>,
+    overrides: { readonly callId: string; readonly session: HarnessSessionBase },
+  ) =>
+    startWorkflowTask({
+      agentContext: {} as AgentSessionContext,
+      auth: { current: null, initiator: null },
+      batchEvent: { sequence: 0, stepIndex: 0, turnId: "turn-1" },
+      owner: { inbox: "owner-inbox" },
+      parentSession: undefined,
+      session: overrides.session,
+      startRun: startRun as never,
+      task: { callId: overrides.callId, toolName: "deploy" } as never,
+    });
+
+  it("reuses an already-registered workflow tool run instead of starting another", async () => {
+    const startRun = vi.fn().mockResolvedValue({ runId: "fresh-run", hookToken: "fresh-token" });
+    const registered = registerWorkflowToolRun(base, {
+      callId: "call-1",
+      origin: { turnId: "turn-1", stepIndex: 0 },
+      address: { runId: "existing-run", hookToken: "existing-token" },
+      toolName: "deploy",
+    });
+    const result = await call(startRun, { callId: "call-1", session: registered });
+
+    expect(startRun).not.toHaveBeenCalled();
+    expect(result.session).toBe(registered);
+  });
+
+  it("starts a run when no run is registered for the call", async () => {
+    const startRun = vi.fn().mockResolvedValue({ runId: "fresh-run", hookToken: "fresh-token" });
+    const result = await call(startRun, { callId: "call-2", session: base });
+
+    expect(startRun).toHaveBeenCalledTimes(1);
+    expect(result.session.state).toBeDefined();
   });
 });
