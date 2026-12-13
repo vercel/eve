@@ -20,7 +20,7 @@ import { resolveCallProviderOptions } from "#execution/model-port/provider-safet
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import type {
   AgentReasoningDefinition,
   PublicAgentStaticModelDefinition,
@@ -28,7 +28,7 @@ import type {
 import type { HarnessRequest, HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 
-import type { CredentialedModel } from "./credential.js";
+import type { CredentialedModel } from "#context/core-host.js";
 import { credentialedModelOf } from "./credentialed-model.js";
 import { normalizeModelStreamError } from "./errors.js";
 import {

@@ -75,14 +75,14 @@ export interface WebSearchProviderPort {
   resolveWebSearchProviderTool(backend: string): Promise<ToolSet[string]>;
 }
 
-export interface CredentialedModelPort {
+export interface CredentialedModel {
   readonly model: LanguageModel;
   readonly renew?: (rejection: unknown) => Promise<void>;
   readonly scoped?: ScopedAuthorization;
 }
 
 export interface ModelCredentialsPort {
-  credentialedModel(resolved: unknown): Promise<CredentialedModelPort>;
+  credentialedModel(resolved: unknown): Promise<CredentialedModel>;
   credentialFailureMessage(failure: ModelCredentialFailure, view: SessionView): string;
   prepareModelSignIn(error: ScopedAuthorizationRequiredError): Promise<AuthorizationSignal>;
 }

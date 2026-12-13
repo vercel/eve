@@ -35,7 +35,7 @@ import type { StepCatalog } from "#shared/step-catalog.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
 import { workingTaskIds } from "#execution/core/background-tasks.js";
-import type { AttachmentStager } from "#context/core-host.js";
+import type { AttachmentStager, CredentialedModel } from "#context/core-host.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import type { NextStageSnapshot } from "#execution/core/harness-next.js";
 import { enforceBudget, humanInputContext } from "#execution/hitl/intake.js";
@@ -116,7 +116,7 @@ import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextRunId } from "#protocol/session-projection.js";
 
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import type { EveMessage } from "#shared/eve-message.js";
@@ -132,7 +132,6 @@ import {
   keepValidSkillReloadNotice,
   narrowRequestTools,
 } from "./call.js";
-import type { CredentialedModel } from "./credential.js";
 import {
   credentialedModelOf,
   handleModelCredentialError,

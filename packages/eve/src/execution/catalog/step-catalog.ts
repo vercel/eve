@@ -17,12 +17,12 @@ import { isProgramTool, startsTasks } from "#execution/tasks/tool-entry-point.js
 import { runEntryCall } from "#harness/execute-call.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
-import type { Callable, Route, StepCatalog } from "#shared/step-catalog.js";
+import type { Callable as CoreCallable, Route, StepCatalog } from "#shared/step-catalog.js";
 import type { CallResolver, HarnessSession, HarnessToolMap, ToolCallLike } from "#harness/types.js";
 import { CALL_TOOL_NAME, SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { withToolStub } from "#tool-stubs/execute.js";
 import { guardSchema, refineJsonSchema } from "#tools/schema-combinators.js";
@@ -32,8 +32,11 @@ import { connectionEntry, connectionSignInEntry } from "./connection-entry.js";
 import { programOutputNote } from "./signatures.js";
 import { createSkillLoader } from "./skills.js";
 
+export interface Callable extends CoreCallable {
+  readonly channels: readonly ResolvedChannelDefinition[];
+}
+
 export type {
-  Callable,
   Route,
   RouteIssue,
   RouteMiss,
@@ -123,7 +126,6 @@ export function buildStepCatalog(input: CatalogInput, existing?: Callable): Step
   const catalog: StepCatalog = {
     advertised,
     callable,
-    channels: callable.channels,
     connections: callable.connections,
     deferred: callable.deferred,
     describe: callable.describe,
@@ -194,7 +196,7 @@ export function narrowStepCatalog(
       }),
     });
   }
-  const callable: Callable = {
+  const callable: CoreCallable = {
     ...catalog.callable,
     deferred,
     entries,

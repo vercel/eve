@@ -1,4 +1,5 @@
 import { PROGRAM_MAX_AGENT_CALLS, PROGRAM_MAX_OUTPUT_BYTES } from "#execution/code-mode/limits.js";
+import type { WorkflowProgramOptions } from "#execution/core/workflow-entry-point.js";
 import type {
   InteractionDisplay,
   InteractionOption,
@@ -30,10 +31,7 @@ export interface WorkflowProgramInput {
   readonly maxSubagents: number;
 }
 
-export interface WorkflowProgramOptions {
-  readonly maxSubagents: number;
-  readonly tools?: true;
-}
+export type { WorkflowProgramOptions };
 
 export interface WorkflowProgramAgentFile {
   readonly filename?: string;

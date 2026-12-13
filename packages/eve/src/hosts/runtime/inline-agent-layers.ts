@@ -85,7 +85,7 @@ import { matchSignIns } from "#harness/session-machine/host-transitions.js";
 import type { AuthorizationCallbackInput, SignInCompletions } from "#harness/types.js";
 import { memoryLayer, memoryToolsLayer } from "#compiler/stack/compiled-agent.js";
 import { isDefinedModel } from "#models/definition.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import {
   isRuntimeLanguageModel,
   resolveRuntimeModelReference,
