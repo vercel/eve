@@ -1,5 +1,18 @@
 # @eve/self-improvement
 
+## 0.5.1
+
+Released 2026-12-14 · [Compare with 0.5.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.5.0...%40eve%2Fself-improvement%400.5.1)
+
+### Bug Fixes
+
+- Have authorized self-improvement runs open tested draft PRs for reproducible gaps in evidence collection without asking for separate permission.
+  When missing information prevents diagnosis, the analyst can target the gap itself, such as a missing failure category. The same privacy, verification and release policies apply. Sparse traffic alone still does not justify a PR. ([#7783](https://github.com/vercel/eve/pull/7783))
+
+### Dependencies
+
+- Updated eve to 1.13.0.
+
 ## 0.5.0
 
 Released 2026-12-13 · [Compare with 0.4.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.4.0...%40eve%2Fself-improvement%400.5.0)
