@@ -42,9 +42,11 @@ export interface TypedReceiveDelivery<TDelivery extends Delivery = Delivery> {
 export type InferReceiveDelivery<TChannel> = [TChannel] extends [never]
   ? Delivery
   : TChannel extends TypedReceiveDelivery<infer TDelivery>
-    ? unknown extends TDelivery
-      ? Delivery
-      : TDelivery
+    ? 0 extends 1 & TDelivery
+      ? any
+      : unknown extends TDelivery
+        ? Delivery
+        : TDelivery
     : Delivery;
 
 /** Structural identity shared by public authored channels and compiled channels. */
@@ -65,7 +67,9 @@ export interface CrossChannelTargetHandle<TDelivery extends Delivery = Delivery>
 }
 
 /** Selects another authored channel and one of its proactive targets. */
-export type CrossChannelToFn = <TChannel extends ChannelReference<unknown>>(
+export type CrossChannelToFn = <
+  TChannel extends ChannelReference<unknown> & TypedReceiveDelivery<any>,
+>(
   channel: TChannel,
   target: InferReceiveTarget<TChannel>,
 ) => CrossChannelTargetHandle<InferReceiveDelivery<TChannel>>;

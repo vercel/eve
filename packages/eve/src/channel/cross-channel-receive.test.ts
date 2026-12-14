@@ -87,6 +87,18 @@ describe("createCrossChannelToFn", () => {
     expect(typeOnlyCalls).toBeTypeOf("function");
   });
 
+  it("remains assignable from a Vitest mock of CrossChannelToFn", () => {
+    const typeOnlyCalls = (accept: (to: CrossChannelToFn) => void) => {
+      const send = vi.fn<ReturnType<CrossChannelToFn>["send"]>().mockResolvedValue(makeSession());
+      const to = vi.fn<CrossChannelToFn>(() => ({ send }));
+      const empty = vi.fn<CrossChannelToFn>();
+      accept(to);
+      accept(empty);
+    };
+
+    expect(typeOnlyCalls).toBeTypeOf("function");
+  });
+
   it("requires an eve channel reference at compile time", () => {
     const fn = createCrossChannelToFn(makeRuntime(), []);
     const invalidCalls = () => {
