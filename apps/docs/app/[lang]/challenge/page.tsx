@@ -1,3 +1,4 @@
+import { SiGithub, SiX, SiYoutube } from "@icons-pack/react-simple-icons";
 import { ArrowRight, ArrowUpRight, Plus } from "lucide-react";
 import type { Metadata } from "next";
 import Image from "next/image";
@@ -123,6 +124,8 @@ const primaryAction =
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-gray-1000 px-4 text-label-14 font-medium text-background-100 hover:bg-gray-900";
 const secondaryAction =
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-gray-400 bg-background-100 px-4 text-label-14 font-medium text-gray-1000 hover:bg-gray-100";
+const winnerIconLink =
+  "inline-flex size-7 items-center justify-center rounded-md text-gray-900 transition-colors hover:bg-gray-200/70 hover:text-gray-1000";
 
 const challengeFaqEntries = [
   {
@@ -220,42 +223,84 @@ export default function ChallengePage() {
             Ten projects selected for technical complexity, usefulness, and creativity.
           </p>
           <div className="mt-8 grid gap-4 md:grid-cols-2">
-            {challengeWinners.map((winner, index) => (
-              <article
-                className="flex min-w-0 flex-col rounded-xl border border-gray-400 bg-background-100 p-5 transition-colors hover:border-gray-500 lg:p-6"
-                key={winner.title}
-              >
-                <div className="flex items-center justify-between gap-3 text-label-13 text-gray-900">
-                  <span className="font-mono">{String(index + 1).padStart(2, "0")}</span>
-                  <a
-                    className="truncate font-mono underline-offset-4 hover:text-gray-1000 hover:underline"
-                    href={winner.authorUrl}
-                    rel="noopener noreferrer"
-                    target="_blank"
-                  >
-                    {winner.author}
-                  </a>
-                </div>
-                <h3 className="mt-3 text-heading-20 text-gray-1000">{winner.title}</h3>
-                <p className="mt-2 mb-5 text-pretty text-copy-14 text-gray-900">
-                  {winner.description}
-                </p>
-                <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-400/60 pt-4">
-                  {winner.links.map((link) => (
+            {challengeWinners.map((winner) => {
+              const xHref = winner.xPostUrl ?? winner.authorUrl;
+              const xLabel = winner.xPostUrl
+                ? `Post on X for ${winner.title}`
+                : `${winner.author} on X`;
+              return (
+                <article
+                  className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-gray-400 bg-background-100 transition-colors hover:border-gray-500"
+                  key={winner.title}
+                >
+                  <div className="flex-1 p-5 lg:p-6">
+                    <h3 className="text-heading-20 text-gray-1000">{winner.title}</h3>
+                    <p className="mt-2 text-pretty text-copy-14 text-gray-900">
+                      {winner.description}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 border-t border-gray-400/60 bg-background-200/40 px-5 py-3 lg:px-6">
                     <a
-                      aria-label={`${link.label} for ${winner.title}`}
-                      className="inline-flex items-center gap-1 text-label-14 font-medium text-gray-1000 underline-offset-4 hover:underline"
-                      href={link.href}
-                      key={link.href}
+                      className="inline-flex min-w-0 items-center gap-2.5 text-label-14 font-medium text-gray-900 underline-offset-4 hover:text-gray-1000 hover:underline"
+                      href={winner.authorUrl}
                       rel="noopener noreferrer"
                       target="_blank"
                     >
-                      {link.label} <ArrowUpRight aria-hidden size={14} />
+                      {winner.avatar ? (
+                        <Image
+                          alt=""
+                          className="size-8 shrink-0 rounded-full border border-gray-400/60 object-cover"
+                          height={32}
+                          src={winner.avatar}
+                          width={32}
+                        />
+                      ) : (
+                        <span
+                          aria-hidden
+                          className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-gray-400/60 bg-gray-200 text-label-13 font-medium text-gray-900 uppercase"
+                        >
+                          {winner.author.replace(/^@/, "").slice(0, 1)}
+                        </span>
+                      )}
+                      <span className="truncate">{winner.author}</span>
                     </a>
-                  ))}
-                </div>
-              </article>
-            ))}
+                    <div className="-mr-1.5 flex shrink-0 items-center gap-0.5">
+                      {winner.youtubeUrl ? (
+                        <a
+                          aria-label={`Watch YouTube demo for ${winner.title}`}
+                          className={winnerIconLink}
+                          href={winner.youtubeUrl}
+                          rel="noopener noreferrer"
+                          target="_blank"
+                        >
+                          <SiYoutube aria-hidden className="size-[18px]" />
+                        </a>
+                      ) : null}
+                      {winner.githubUrl ? (
+                        <a
+                          aria-label={`GitHub repository for ${winner.title}`}
+                          className={winnerIconLink}
+                          href={winner.githubUrl}
+                          rel="noopener noreferrer"
+                          target="_blank"
+                        >
+                          <SiGithub aria-hidden className="size-4" />
+                        </a>
+                      ) : null}
+                      <a
+                        aria-label={xLabel}
+                        className={winnerIconLink}
+                        href={xHref}
+                        rel="noopener noreferrer"
+                        target="_blank"
+                      >
+                        <SiX aria-hidden className="size-3.5" />
+                      </a>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         </div>
       </section>
