@@ -10,7 +10,6 @@ import type { JobResult } from "./result.ts";
 import { modelVersionKey } from "./model-version.ts";
 import { contenderModels, describeEve, describeModels, modelIssues } from "./recorded-models.ts";
 import { HARNESSES } from "./harness-names.ts";
-import { renderCompactionTable } from "./compaction.ts";
 import { isMeasured } from "./measurement.ts";
 import { MAX_REFERENCE_HARNESSES } from "./result-store.ts";
 
@@ -278,11 +277,6 @@ export function renderHarnessComparison(
       : [heading(title, 2), "", ...body, ""];
   const summary = summarizeComparison(checked.results, names);
   lines.push(...renderMetricTables(summary, format, heading, escape));
-  const compaction = renderCompactionTable(
-    checked.results.map((result, index) => ({ label: names[index]!, result })),
-    format,
-  );
-  if (compaction) lines.push(heading("Compaction", 2), "", compaction, "");
   for (const [index, result] of checked.results.entries()) {
     const score = summary.scores[index]!;
     lines.push(

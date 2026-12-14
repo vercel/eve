@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { datasetTaskNames, readCohort, readDatasetLock, type DatasetLock } from "./core/dataset.ts";
-import type { CompactionOptions, Harness, ReasoningLevel } from "./core/harness.ts";
+import type { Harness, ReasoningLevel } from "./core/harness.ts";
 import { isHarnessName } from "./core/harness-names.ts";
 import { isAllowedEveCanaryUrl } from "./core/subject-eve.ts";
 import type { Task } from "./core/task.ts";
@@ -140,23 +140,17 @@ export interface HarnessSelection {
   readonly eve: string;
   readonly agentDir?: string;
   readonly reasoning: ReasoningLevel;
-  readonly compaction?: CompactionOptions;
 }
 
 export function selectHarness(
   name: string,
-  { eve, agentDir, reasoning, compaction }: HarnessSelection,
+  { eve, agentDir, reasoning }: HarnessSelection,
 ): Harness {
   if (!isHarnessName(name)) throw new Error(`unknown harness: ${name}`);
   if (name === "oracle") return createOracleHarness();
   if (name === "eve") {
     if (!agentDir) throw new Error("eve requires --agent pointing to an eve agent directory");
-    return createEveHarness({
-      agentDir: resolve(agentDir),
-      eve: parseEveSource(eve),
-      reasoning,
-      compaction,
-    });
+    return createEveHarness({ agentDir: resolve(agentDir), eve: parseEveSource(eve), reasoning });
   }
   if (name === "codex") return createCodexHarness({ reasoning });
   if (name === "claude-code") return createClaudeCodeHarness({});

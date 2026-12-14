@@ -204,7 +204,7 @@ test("a template recorded for another configuration fails before any sandbox is 
   const status = await f.backend.status(parent.job);
   assert.equal(
     status?.error,
-    `Template snap_kept was built for a different configuration (recorded key ${"f".repeat(64)}, this run needs ${fixtureKey}). The key covers the runner revision, agent source, harness, eve, model, reasoning, compaction, task selection, vCPUs, and image; one of them differs. Drop --template, or pass a template kept for this configuration.`,
+    `Template snap_kept was built for a different configuration (recorded key ${"f".repeat(64)}, this run needs ${fixtureKey}). The key covers the runner revision, agent source, harness, eve, model, reasoning, task selection, vCPUs, and image; one of them differs. Drop --template, or pass a template kept for this configuration.`,
   );
   assert.equal(f.all.length, 0);
   assert.equal(f.snapshotDeletes(), 0);
@@ -305,10 +305,6 @@ test("template keys change with every input that shapes the prepared bundle and 
   const variants = {
     model: key({ model: "openai/gpt-5" }),
     reasoning: key({ reasoning: "low" }),
-    compaction: key({ compaction: { strategy: "text" } }),
-    compactionStrategy: key({ compaction: { strategy: "reference" } }),
-    compactionWindow: key({ compaction: { strategy: "text", contextWindowTokens: 64_000 } }),
-    compactionThreshold: key({ compaction: { strategy: "text", threshold: 0.5 } }),
     harness: key({ harness: "pi" }),
     eve: key({ eve: "1.5.0" }),
     tasks: key({ selection: { ...base.selection, tasks: ["fix-git"] } }),
@@ -505,6 +501,7 @@ test("rate-limited trial sandbox creation backs off and retries instead of faili
   await until(
     async () => (await f.backend.status(parent.job))?.state === "completed",
     "job completion after 429s",
+    2_000,
   );
   const result = await f.backend.result(parent.job);
   assert.ok(result);
@@ -520,6 +517,7 @@ test("rate limiting that outlasts the retry budget still fails the trial with th
   await until(
     async () => (await f.backend.status(parent.job))?.state === "failed",
     "rate-limit failure",
+    2_000,
   );
   assert.match(
     (await f.backend.status(parent.job))?.error ?? "",
@@ -625,7 +623,7 @@ test("a 104-trial job at concurrency 16 completes every trial from one shared sn
   await until(
     async () => ["completed", "failed"].includes((await f.backend.status(parent.job))?.state ?? ""),
     "stress completion",
-    30_000,
+    20_000,
   );
   const result = await f.backend.result(parent.job);
   assert.equal((await f.backend.status(parent.job))?.state, "completed");
@@ -989,10 +987,9 @@ async function settle(): Promise<void> {
 async function until(
   predicate: () => boolean | Promise<boolean>,
   description: string,
-  timeoutMs = 5_000,
+  turns = 200,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  for (let turn = 0; turn < turns; turn++) {
     if (await predicate()) return;
     await setImmediate();
   }

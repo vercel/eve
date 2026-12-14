@@ -99,7 +99,7 @@ sequenceDiagram
 ```
 
 - **Overflow.** A provider's context-overflow error compacts and retries the call once, with or without a strategy, as on `main`. With a strategy set, eve asks it once more with `ctx.overflow`.
-- **Checks.** eve checks every result before storing it. A result fails the compaction and leaves the history unchanged when it drops a tool call or its result, answers a call twice or before it is made, drops half of a provider-executed exchange, puts a checkpoint in the middle of the messages, removes a user message's `kind`, or doesn't fit the window beside instructions, tools and recall. When a strategy fails, the history stays as it was.
+- **Checks.** eve checks every result before storing it. A result fails the compaction and leaves the history unchanged when it drops a tool call or its result, answers a call twice or before it is made, drops half of a provider-executed exchange, puts a checkpoint after other messages, removes a user message's `kind`, or doesn't fit the window beside instructions, tools and recall. When a strategy fails, the history stays as it was.
 - **Isolation.** The strategy receives a copy of the history, so mutating it changes nothing.
 - **Repeat detection.** In development and tests, a strategy that rewrites what it just returned fails, which catches the every-step loop from eve#5290.
 
