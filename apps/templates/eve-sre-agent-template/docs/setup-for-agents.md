@@ -7,7 +7,7 @@ description: Manual end-to-end setup. Create and link the Vercel project, wire c
 
 - The user is logged into the Vercel CLI (`vercel whoami` succeeds).
 - `pnpm` is installed.
-- Node 24 is active (see `.nvmrc`).
+- Node 26 is active (see `.nvmrc`).
 
 ## Main procedure
 

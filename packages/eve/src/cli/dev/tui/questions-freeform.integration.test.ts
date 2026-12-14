@@ -99,7 +99,10 @@ describe("EveTUIRunner ask_question freeform input", () => {
       await runPromise;
     } finally {
       await stop();
-      await session.end().catch(() => {});
+      await session
+        .end()
+        .then((delivery) => delivery.result())
+        .catch(() => {});
     }
   });
 });

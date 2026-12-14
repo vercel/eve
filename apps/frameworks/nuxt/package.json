@@ -21,5 +21,8 @@
     "@types/node": "catalog:",
     "typescript": "6.0.3",
     "vue-tsc": "3.3.14"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

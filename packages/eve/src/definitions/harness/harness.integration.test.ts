@@ -20,7 +20,13 @@ import { captureLogRecords } from "#testing/log-records.js";
 import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
-import { defineHarness } from "#shared/harness-definition.js";
+import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
+import { filterConversationHistory } from "#shared/eve-message.js";
+import {
+  defineHarness,
+  isModelCallError,
+  type InstructionBlock,
+} from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 
 installWorkflowSandboxRuntime();
@@ -232,7 +238,7 @@ describe("defineHarness stages end-to-end", () => {
     expect(JSON.stringify(calls[1]?.prompt)).not.toContain("verbose tool output");
   });
 
-  it("shapes instructions, tools (filter + add + defer), context, and request", async () => {
+  it("shapes instructions, tools (filter + add + defer), turnContext, and request", async () => {
     const calls: LanguageModelV4CallOptions[] = [];
     const seenHistoryLengths = { instructions: [] as number[], tools: [] as number[] };
     let contextRuns = 0;
@@ -247,10 +253,17 @@ describe("defineHarness stages end-to-end", () => {
         seenHistoryLengths.instructions.push(ctx.history.length);
         return [...(await below()), "Harness rule: stay brief."];
       },
+      provideTools: {
+        ping: defineTool({
+          description: "Returns pong.",
+          execute: async () => ({ pong: true }),
+          inputSchema: {},
+        }),
+      },
       tools: async (ctx, below) => {
         seenHistoryLengths.tools.push(ctx.history.length);
         const current = await below();
-        const kept = Object.fromEntries(
+        return Object.fromEntries(
           Object.entries(current)
             .filter(([name]) => name !== "blocked_tool")
             .map(([name, tool]) => [
@@ -258,26 +271,18 @@ describe("defineHarness stages end-to-end", () => {
               name === "deferred_tool" ? { ...tool, deferred: true } : tool,
             ]),
         );
-        return {
-          ...kept,
-          ping: defineTool({
-            description: "Returns pong.",
-            execute: async () => ({ pong: true }),
-            inputSchema: {},
-          }),
-        };
       },
-      context: async (_ctx, below) => {
+      turnContext: async (_ctx, below) => {
         contextRuns += 1;
         return [...(await below()), { content: "Anchored turn note.", role: "user" }];
       },
       request: async (ctx, below) => {
         const req = await below();
-        expect(req.instructions).toEqual(await ctx.harness.instructions());
+        expect(req.instructions).toEqual(ctx.instructions);
         const { ephemeral_drop: _dropped, ...tools } = req.tools;
         return {
           ...req,
-          instructions: [...req.instructions, "Ephemeral request note."],
+          instructions: [...req.instructions, { text: "Ephemeral request note." }],
           messages: [...req.messages, { content: "Ephemeral tail.", role: "user" }],
           providerOptions: {
             ...req.providerOptions,
@@ -348,7 +353,7 @@ describe("defineHarness stages end-to-end", () => {
     expect(secondSerialized.match(/Ephemeral tail\./g)).toHaveLength(1);
   });
 
-  it("overrides the model and keeps context on the same harness layer", async () => {
+  it("overrides the model and keeps turnContext on the same harness layer", async () => {
     const primaryCalls: LanguageModelV4CallOptions[] = [];
     const overrideCalls: LanguageModelV4CallOptions[] = [];
     const primary = captureModel(primaryCalls, () => textStreamResult("from primary"));
@@ -359,14 +364,14 @@ describe("defineHarness stages end-to-end", () => {
         agent: {
           harness: defineHarness([
             {
-              context: async (_ctx, below) => [
+              turnContext: async (_ctx, below) => [
                 ...(await below()),
                 {
                   content: [
                     { text: "Co-located context note.", type: "text" },
                     {
-                      data: new Uint8Array([1, 2, 3]),
                       mediaType: "application/octet-stream",
+                      source: { data: "AQID", kind: "base64" },
                       type: "file",
                     },
                   ],
@@ -429,12 +434,7 @@ describe("defineHarness stages end-to-end", () => {
       {
         agent: {
           harness: defineHarness({
-            request: async (_ctx, below) => {
-              const req = await below();
-              const { secret_action: _removed, ...rest } = req.tools;
-              return { ...req, tools: rest };
-            },
-            tools: {
+            provideTools: {
               deferred_helper: defineTool({
                 deferred: true,
                 description: "Deferred helper so eve__tool stays available.",
@@ -457,6 +457,11 @@ describe("defineHarness stages end-to-end", () => {
                 },
                 inputSchema: {},
               }),
+            },
+            request: async (_ctx, below) => {
+              const req = await below();
+              const { secret_action: _removed, ...rest } = req.tools;
+              return { ...req, tools: rest };
             },
           }),
           model,
@@ -495,6 +500,23 @@ describe("defineHarness stages end-to-end", () => {
         : textStreamResult("after compaction"),
     );
 
+    const seenCompactSnapshots: {
+      readonly input: string;
+      readonly history: readonly {
+        readonly content: unknown;
+        readonly origin?: string;
+        readonly role: string;
+      }[];
+      readonly instructions: readonly InstructionBlock[];
+      readonly model: {
+        readonly id: string;
+        readonly provider?: string;
+        readonly contextWindowTokens?: number;
+      };
+      readonly sessionId: string;
+      readonly toolNames: readonly string[];
+      readonly turnId: string | undefined;
+    }[] = [];
     const reply = await sendCoreTurn(
       {
         agent: {
@@ -502,14 +524,31 @@ describe("defineHarness stages end-to-end", () => {
             {
               compact: async (ctx, below) => {
                 order.push(`outer:${ctx.history.length}`);
+                seenCompactSnapshots.push({
+                  history: ctx.history.map(({ content, origin, role }) => ({
+                    content,
+                    ...(origin !== undefined && { origin }),
+                    role,
+                  })),
+                  input: ctx.input,
+                  instructions: ctx.instructions,
+                  model: {
+                    contextWindowTokens: ctx.model.contextWindowTokens,
+                    id: ctx.model.id,
+                    provider: ctx.model.provider,
+                  },
+                  sessionId: ctx.session.id,
+                  toolNames: Object.keys(ctx.tools),
+                  turnId: ctx.turn?.id,
+                });
                 if (ctx.history.length < 3) return undefined;
                 return await below();
               },
-              context: async (ctx, below) => [
+              turnContext: async (ctx, below) => [
                 ...(await below()),
                 { content: `Context for ${ctx.turn?.id ?? "none"}.`, role: "user" },
               ],
-              tools: {
+              provideTools: {
                 ping: defineTool({
                   description: "Produce verbose output.",
                   execute: async () => "verbose tool output",
@@ -531,6 +570,8 @@ describe("defineHarness stages end-to-end", () => {
               },
             },
           ]),
+          defaultTools: false,
+          instructions: "Keep answers brief.",
           model,
           modelContextWindowTokens: 200_000,
         },
@@ -539,10 +580,24 @@ describe("defineHarness stages end-to-end", () => {
     );
     expect(reply).toBe("after compaction");
 
-    expect(order).toEqual(["outer:1", "outer:3", "inner:3", "outer:1"]);
+    expect(order).toEqual(["outer:2", "outer:4", "inner:4", "outer:1"]);
+    const firstTurnId = seenCompactSnapshots[0]?.turnId;
+    expect(firstTurnId).toBeTruthy();
+    expect(seenCompactSnapshots[0]).toMatchObject({
+      history: [
+        { content: `Context for ${firstTurnId}.`, origin: "injected", role: "user" },
+        { content: "turn one", role: "user" },
+      ],
+      input: "turn one",
+      instructions: [{ text: "Keep answers brief." }],
+      model: { contextWindowTokens: 200_000, id: "claude-sonnet-4-5", provider: "anthropic" },
+      toolNames: ["ping"],
+    });
+    expect(seenCompactSnapshots[0]?.sessionId).toBeTruthy();
     expect(calls).toHaveLength(2);
     expect(JSON.stringify(calls[1]?.prompt)).toContain("Harness compacted checkpoint.");
     expect(JSON.stringify(calls[1]?.prompt)).not.toContain("verbose tool output");
+    expect(JSON.stringify(calls[1]?.prompt)).not.toContain(`Context for ${firstTurnId}.`);
   });
 
   it("blocks workflow programs from invoking a direct custom tool or search() removed by request", async () => {
@@ -592,7 +647,7 @@ describe("defineHarness stages end-to-end", () => {
               } = req.tools;
               return { ...req, tools: rest };
             },
-            tools: {
+            provideTools: {
               hidden_deferred: defineTool({
                 deferred: true,
                 description: "Hidden deferred tool metadata.",
@@ -663,7 +718,7 @@ describe("defineHarness stages end-to-end", () => {
         }
         return await below();
       },
-      tools: {
+      provideTools: {
         get_status: defineTool({
           description: "Check service status.",
           execute: async (input: { readonly scope: string }) => {
@@ -734,7 +789,7 @@ describe("defineHarness stages end-to-end", () => {
                 }
                 return { call: [{ input: {}, tag: "verify", tool: "run_tests" }] };
               },
-              tools: {
+              provideTools: {
                 blocked_action: defineTool({
                   approval: () => "denied",
                   description: "Always denied.",
@@ -774,5 +829,244 @@ describe("defineHarness stages end-to-end", () => {
     expect(deniedRuns).toBe(0);
     expect(innerContinuations.every((count) => count === 0)).toBe(true);
     expect(JSON.stringify(calls[1]?.prompt)).toContain("Tests failed; fix the bug.");
+  });
+
+  it("exposes structured ModelCallError via isModelCallError() to user call() fallback harnesses", async () => {
+    const primaryCalls: LanguageModelV4CallOptions[] = [];
+    const fallbackCalls: LanguageModelV4CallOptions[] = [];
+    const primary = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async (options) => {
+          primaryCalls.push(options);
+          throw Object.assign(new Error("Too many requests"), {
+            isRetryable: true,
+            name: "AI_APICallError",
+            responseHeaders: { "retry-after-ms": "1250" },
+            statusCode: 429,
+          });
+        },
+        modelId: "primary-model",
+        provider: "anthropic",
+      }),
+    );
+    const fallback = captureModel(fallbackCalls, () => textStreamResult("from fallback model"));
+    const observedReasons: unknown[] = [];
+
+    const reply = await sendCoreTurn(
+      {
+        agent: {
+          harness: defineHarness({
+            async call(ctx, below) {
+              try {
+                return await below();
+              } catch (err) {
+                if (!isModelCallError(err)) throw err;
+                observedReasons.push({ reason: err.reason, retryable: err.retryable });
+                switch (err.reason.kind) {
+                  case "rate_limit":
+                  case "transient":
+                    if (ctx.hasEmittedOutput) throw err;
+                    return await below({ model: fallback });
+                  default:
+                    throw err;
+                }
+              }
+            },
+            extends: false,
+          }),
+          model: primary,
+        },
+      },
+      "hello with fallback",
+    );
+
+    expect(reply).toBe("from fallback model");
+    expect(primaryCalls).toHaveLength(1);
+    expect(fallbackCalls).toHaveLength(1);
+    expect(observedReasons).toEqual([
+      { reason: { kind: "rate_limit", retryAfterMs: 1_250, status: 429 }, retryable: true },
+    ]);
+  });
+
+  it("commits turnContext once before input in canonical session.history() with custom kind and injected provenance, including no-op turns", async () => {
+    const calls: LanguageModelV4CallOptions[] = [];
+    let turnContextRuns = 0;
+    const model = captureModel(calls, (_options, index) => {
+      if (index === 0 || index === 2) {
+        return toolCallStreamResult({ input: "{}", toolCallId: `c_${index}`, toolName: "ping" });
+      }
+      return textStreamResult(`reply_${index}`);
+    });
+
+    const session = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          extends: false,
+          provideTools: {
+            ping: defineTool({
+              description: "Ping.",
+              execute: async () => "pong",
+              inputSchema: {},
+            }),
+          },
+          turnContext: () => {
+            turnContextRuns += 1;
+            return turnContextRuns === 1
+              ? [{ content: "cwd: /workspace", kind: "environment", role: "user" }]
+              : [];
+          },
+        }),
+        model,
+      },
+    });
+
+    try {
+      await session.send("first turn");
+      expect(turnContextRuns).toBe(1);
+      expect(calls).toHaveLength(2);
+
+      const historyAfterTurn1 = fromAiSdkMessages(await session.history());
+      expect(historyAfterTurn1[0]).toMatchObject({
+        content: "cwd: /workspace",
+        kind: "environment",
+        origin: "injected",
+        role: "user",
+      });
+      expect(historyAfterTurn1[1]).toMatchObject({
+        content: "first turn",
+        kind: "user",
+        role: "user",
+      });
+      expect(historyAfterTurn1[1]?.origin).toBeUndefined();
+      expect(filterConversationHistory(historyAfterTurn1).map((m) => m.role)).toEqual([
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+      ]);
+
+      await session.send("second turn");
+      expect(turnContextRuns).toBe(2);
+      expect(calls).toHaveLength(4);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("does not re-run or duplicate turnContext across durable approval resume or empty turnContext results", async () => {
+    const storage = createMemoryStorage();
+    const sessionId = "s-turn-context-approval-resume";
+    const calls: LanguageModelV4CallOptions[] = [];
+    let turnContextRuns = 0;
+    const model = captureModel(calls, (_options, index) => {
+      if (index === 0 || index === 2) {
+        return toolCallStreamResult({ input: "{}", toolCallId: `c_${index}`, toolName: "deploy" });
+      }
+      return textStreamResult(`done_${index}`);
+    });
+    const makeSession = () =>
+      createCoreSession({
+        agent: {
+          harness: defineHarness({
+            extends: false,
+            provideTools: {
+              deploy: defineTool({
+                approval: () => "user-approval",
+                description: "Deploy.",
+                execute: async () => "deployed",
+                inputSchema: {},
+              }),
+            },
+            turnContext: () => {
+              turnContextRuns += 1;
+              return turnContextRuns === 1
+                ? [{ content: "cwd: /workspace", kind: "environment", role: "user" }]
+                : [];
+            },
+          }),
+          model,
+        },
+        sessionId,
+        storage,
+      });
+
+    const first = makeSession();
+    const parked1 = await first.send("deploy first");
+    expect(parked1.status).toBe("parked");
+    expect(turnContextRuns).toBe(1);
+    const approval1 = parked1.openInteractionIds[0]!;
+
+    const resumed = makeSession();
+    try {
+      const done1 = await resumed.answer(approval1, { optionId: "approve" });
+      expect(done1.status).toBe("idle");
+      expect(turnContextRuns).toBe(1);
+
+      const history1 = fromAiSdkMessages(await resumed.history());
+      const injected = history1.filter((message) => message.origin === "injected");
+      expect(injected).toEqual([
+        expect.objectContaining({
+          content: "cwd: /workspace",
+          kind: "environment",
+          origin: "injected",
+          role: "user",
+        }),
+      ]);
+
+      const parked2 = await resumed.send("deploy second");
+      expect(parked2.status).toBe("parked");
+      expect(turnContextRuns).toBe(2);
+      const done2 = await resumed.answer(parked2.openInteractionIds[0]!, { optionId: "approve" });
+      expect(done2.status).toBe("idle");
+      expect(turnContextRuns).toBe(2);
+    } finally {
+      storage.close?.();
+    }
+  });
+
+  it("runs turnContext once before the model when next calls a tool first", async () => {
+    const calls: LanguageModelV4CallOptions[] = [];
+    let turnContextRuns = 0;
+    const model = captureModel(calls, () => textStreamResult("done"));
+    const session = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          next: (ctx, below) => {
+            if (ctx.reason === "input") {
+              return { call: [{ input: {}, tool: "prefetch" }] };
+            }
+            return below();
+          },
+          provideTools: {
+            prefetch: defineTool({
+              description: "Prefetch context.",
+              execute: async () => "prefetched",
+              inputSchema: {},
+            }),
+          },
+          turnContext: () => {
+            turnContextRuns += 1;
+            return [{ content: "cwd: /workspace", kind: "environment", role: "user" }];
+          },
+        }),
+        model,
+      },
+      sessionId: "s-next-tool-before-model-turn-context",
+    });
+
+    const result = await session.send("hello");
+    expect(result.status).toBe("idle");
+    expect(turnContextRuns).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(JSON.stringify(calls[0]!.prompt)).toContain("cwd: /workspace");
+    const history = fromAiSdkMessages(await session.history());
+    const injectedIndex = history.findIndex(
+      (message) => message.origin === "injected" && message.content === "cwd: /workspace",
+    );
+    const userIndex = history.findIndex(
+      (message) => message.role === "user" && message.content === "hello",
+    );
+    expect(injectedIndex).toBeGreaterThanOrEqual(0);
+    expect(injectedIndex).toBeLessThan(userIndex);
   });
 });

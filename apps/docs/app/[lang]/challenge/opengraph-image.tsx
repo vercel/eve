@@ -89,7 +89,7 @@ export default async function ChallengeOpenGraphImage() {
             color: "#a1a1a1",
           }}
         >
-          {"Submissions closed"}
+          {"Winners announced"}
         </div>
       </div>
       <img

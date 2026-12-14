@@ -93,5 +93,8 @@
     "tsx": "^4.23.15",
     "typescript": "6.0.3",
     "vitest": "catalog:"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

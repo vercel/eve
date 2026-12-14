@@ -22,6 +22,7 @@ import {
 } from "./budget.js";
 import { COMPACTION_PROMPT_OVERHEAD_TOKENS } from "./checkpoint-prompt.js";
 import {
+  type CheckpointPlacement,
   type CompactionStage,
   compactMessages,
   extractPreviousCheckpoint,
@@ -52,6 +53,11 @@ export interface TextCompactionOptions {
   readonly instructions?: string;
   /** The fraction of the context window at which it compacts. Defaults to 0.9. */
   readonly threshold?: number;
+  /**
+   * Where the summary goes. `"top"`, the default, puts it before the messages eve keeps. `"bottom"`
+   * puts it after them, next to the turn the model answers.
+   */
+  readonly placement?: CheckpointPlacement;
 }
 
 /**
@@ -72,10 +78,15 @@ export function textCompaction(
 ): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined> {
   const fraction = options.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
   assertThreshold(fraction);
+  const placement = options.placement ?? "top";
+  if (placement !== "top" && placement !== "bottom") {
+    throw new Error(`"placement" must be "top" or "bottom", not ${JSON.stringify(placement)}.`);
+  }
 
   const compactWithin = async (
     ctx: CompactionContext,
     budget: CompactionBudget,
+    nextStepRoom: "optional" | "required",
   ): Promise<readonly StoredHistoryMessage[] | undefined> => {
     if (belowThreshold(ctx, budget.threshold, COMPACTION_PROMPT_OVERHEAD_TOKENS)) return undefined;
     const { history } = ctx;
@@ -87,12 +98,15 @@ export function textCompaction(
       summaryRatio: summaryRatioOf(ctx),
     });
     const reactive = ctx.overflow && !ctx.requested;
+    const forced = ctx.requested || ctx.overflow;
     const { messages } = await compactMessages(
       history as ModelMessage[],
       {
         estimate: (messages) => own(messages as StoredHistoryMessage[]),
+        placement,
         lastStage:
           isRecompacting(ctx) && !ctx.requested ? stageOfPreviousResult(history) : undefined,
+        ...(!forced && { nextStepRoom }),
         recentWindowSize: RECENT_WINDOW_SIZE,
         target: reactive
           ? Math.max(1, Math.min(fitted.target, Math.floor(ctx.tokens * 0.5)))
@@ -111,7 +125,7 @@ export function textCompaction(
         if (text.trim().length === 0) throw emptySummaryError(finishReason);
         return text;
       },
-      ctx.requested || ctx.overflow,
+      forced,
       !ctx.requested,
       reactive
         ? Math.max(
@@ -128,7 +142,11 @@ export function textCompaction(
     const own = budgetAt(window, fraction);
     const scope = { sessionId: ctx.session.id };
     try {
-      return await compactWithin(ctx, own);
+      return await compactWithin(
+        ctx,
+        own,
+        window !== undefined && window > own.threshold ? "required" : "optional",
+      );
     } catch (error) {
       if (!(error instanceof CompactionOverLimitError)) throw error;
       if (ctx.requested) throw error;
@@ -145,7 +163,7 @@ export function textCompaction(
           scope,
         );
         try {
-          return await compactWithin(ctx, budgetAgainstWindow(window));
+          return await compactWithin(ctx, budgetAgainstWindow(window), "optional");
         } catch (overWindow) {
           if (!(overWindow instanceof CompactionOverLimitError)) throw overWindow;
         }

@@ -1,0 +1,74 @@
+[
+  {
+    "invoice_id": "BL-2024-338",
+    "supplier_name": "Suzhou Manufacturing Solutions Inc.",
+    "invoice_amount": 106183.48,
+    "purchaser_email": "dcooper@mcp.com",
+    "invoice_date": "2024-07-02",
+    "payment_amount": 106183.48,
+    "outstanding_flag": 0
+  },
+  {
+    "invoice_id": "BL-2024-400",
+    "supplier_name": "Suzhou Manufacturing Solutions Inc.",
+    "invoice_amount": 650659.65,
+    "purchaser_email": "brenda_rivera81@mcp.com",
+    "invoice_date": "2024-09-04",
+    "payment_amount": 0.0,
+    "outstanding_flag": 1
+  },
+  {
+    "invoice_id": "MCP-472528",
+    "supplier_name": "Suzhou Manufacturing Solutions Inc.",
+    "invoice_amount": 68989.96,
+    "purchaser_email": "dcooper@mcp.com",
+    "invoice_date": "2024-06-06",
+    "payment_amount": 68989.96,
+    "outstanding_flag": 0
+  },
+  {
+    "invoice_id": "PO95909-24",
+    "supplier_name": "Suzhou Manufacturing Solutions Inc.",
+    "invoice_amount": 451865.17,
+    "purchaser_email": "dcooper@mcp.com",
+    "invoice_date": "2024-04-19",
+    "payment_amount": 451865.17,
+    "outstanding_flag": 0
+  },
+  {
+    "invoice_id": "2024-1771",
+    "supplier_name": "Beijing Office Supplies Vendor",
+    "invoice_amount": 58678.11,
+    "purchaser_email": "anthony_murphy24@mcp.com",
+    "invoice_date": "2024-02-25",
+    "payment_amount": 58678.11,
+    "outstanding_flag": 0
+  },
+  {
+    "invoice_id": "MCP-632342",
+    "supplier_name": "Shenzhen Logistics Delivery Company",
+    "invoice_amount": 41185.54,
+    "purchaser_email": "ashley_anderson@mcp.com",
+    "invoice_date": "2024-09-25",
+    "payment_amount": 0.0,
+    "outstanding_flag": 1
+  },
+  {
+    "invoice_id": "INV-2024-007",
+    "supplier_name": "Hangzhou Business Consulting Ltd.",
+    "invoice_amount": 178999.92,
+    "purchaser_email": "turnerj@mcp.com",
+    "invoice_date": "2024-01-08",
+    "payment_amount": 178999.92,
+    "outstanding_flag": 0
+  },
+  {
+    "invoice_id": "2024-9479",
+    "supplier_name": "Shenzhen Logistics Delivery Company",
+    "invoice_amount": 28533.44,
+    "purchaser_email": "ashley_anderson@mcp.com",
+    "invoice_date": "2024-06-15",
+    "payment_amount": 28533.44,
+    "outstanding_flag": 0
+  }
+]

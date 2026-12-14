@@ -1,7 +1,6 @@
 import { adoptLegacyStateLayout } from "#backcompat/state-layout/adopt-legacy-state-layout.js";
 import {
   hydrateSandboxAttachments,
-  moveToolResultFilesToUserMessages,
   stageAttachmentsToSandbox,
   stageHistoryAttachments,
   stageToolResultMedia,
@@ -23,10 +22,6 @@ import { SANDBOX_RULES } from "#execution/model-port/semantic-errors/rules/sandb
 import { WORKFLOW_RULES } from "#execution/model-port/semantic-errors/rules/workflow.js";
 import { bindSandboxAbortSignal } from "#sandbox/runtime/abort-bound-session.js";
 import { forwardSessionFastPaths } from "#sandbox/runtime/internal-shell.js";
-import { dispatchCalls } from "#execution/tasks/dispatch.js";
-import { appendTaskContext, workingTaskIds } from "#execution/tasks/model-step.js";
-import { renderFinalOutputWhileWorkingError } from "#execution/tasks/render.js";
-import { readTaskTable, takeTaskResults, writeTaskTable } from "#execution/tasks/table.js";
 import { buildApprovalResponseAuth } from "#execution/tool-auth.js";
 import { handleAuthorizationError } from "#connections/runtime/scoped-authorization.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
@@ -54,18 +49,9 @@ export function ensureEveCoreHostRegistered(): void {
       bindSandboxAbortSignal,
       forwardSessionFastPaths,
       hydrateSandboxAttachments,
-      moveToolResultFilesToUserMessages,
       stageAttachmentsToSandbox,
       stageHistoryAttachments,
       stageToolResultMedia,
-    },
-    backgroundTasks: {
-      appendTaskContext,
-      clearTaskResults: (session) =>
-        writeTaskTable(session, takeTaskResults(readTaskTable(session.state)).table),
-      dispatchCalls,
-      renderFinalOutputWhileWorkingError,
-      workingTaskIds,
     },
     authorization: {
       settleEndingSignIns,

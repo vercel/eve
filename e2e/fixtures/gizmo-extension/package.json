@@ -30,6 +30,9 @@
   "peerDependencies": {
     "eve": "*"
   },
+  "engines": {
+    "node": "26.x"
+  },
   "eve": {
     "extension": {
       "source": "./extension",

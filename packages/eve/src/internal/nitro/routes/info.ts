@@ -15,14 +15,18 @@ import {
   type NitroArtifactsConfig,
 } from "#internal/nitro/routes/runtime-artifacts.js";
 import { getDefaultCodexTokenBroker } from "#models/openai/chatgpt/token-broker.js";
+import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { ModelRouting } from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { isChatGptModelRouting } from "#shared/chatgpt-model.js";
 
-export async function createAgentInfoPayload(input: NitroArtifactsConfig) {
-  const data = await loadAgentInfoData({
-    compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input),
-  });
+export async function createAgentInfoPayload(
+  input: NitroArtifactsConfig,
+  compiledArtifactsSource: RuntimeCompiledArtifactsSource = resolveNitroCompiledArtifactsSource(
+    input,
+  ),
+) {
+  const data = await loadAgentInfoData({ compiledArtifactsSource });
 
   const rootConfig = data.graph.root.agent.config;
   const routing =
@@ -87,11 +91,17 @@ async function resolveGatewayCredentialPresence(
   }
 }
 
-export async function handleAgentInfoRequest(input: NitroArtifactsConfig): Promise<Response> {
-  return new Response(JSON.stringify(await createAgentInfoPayload(input)), {
-    headers: {
-      "cache-control": "no-store",
-      "content-type": "application/json; charset=utf-8",
+export async function handleAgentInfoRequest(
+  input: NitroArtifactsConfig,
+  compiledArtifactsSource: RuntimeCompiledArtifactsSource,
+): Promise<Response> {
+  return new Response(
+    JSON.stringify(await createAgentInfoPayload(input, compiledArtifactsSource)),
+    {
+      headers: {
+        "cache-control": "no-store",
+        "content-type": "application/json; charset=utf-8",
+      },
     },
-  });
+  );
 }

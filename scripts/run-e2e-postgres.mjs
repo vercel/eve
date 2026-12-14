@@ -38,6 +38,8 @@ const url = "http://127.0.0.1:3000";
 const work = mkdtempSync(join(tmpdir(), `eve-e2e-postgres-${fixture}-`));
 const serverLog = join(work, "server.log");
 const junit = join(work, `${fixture}.xml`);
+const SERVER_EXIT_TIMEOUT_MS = 2_000;
+const SERVER_KILL_TIMEOUT_MS = 1_000;
 const stagedSources = process.env.CI
   ? ["toolkit-extension", "js-only-extension"].map((name) =>
       join(repoRoot, "e2e", "fixtures", name, "extension"),
@@ -74,19 +76,45 @@ const printServerLog = () => {
 
 let server;
 const moved = [];
-const cleanUp = () => {
-  if (server?.pid !== undefined && server.exitCode === null) {
-    try {
-      process.kill(-server.pid, "SIGTERM");
-    } catch {}
-  }
+const serverAlive = () =>
+  server !== undefined && server.exitCode === null && server.signalCode === null;
+const stopServer = (signal) => {
+  if (!serverAlive()) return;
+  try {
+    process.kill(-server.pid, signal);
+  } catch {}
+};
+const releaseWorkTree = () => {
   for (const source of moved.splice(0)) renameSync(`${source}.e2e-staged`, source);
   rmSync(work, { force: true, recursive: true });
 };
+const waitForServerExit = (timeoutMs) =>
+  new Promise((resolvePromise) => {
+    if (!serverAlive()) {
+      resolvePromise(true);
+      return;
+    }
+    const timer = setTimeout(() => resolvePromise(false), timeoutMs);
+    timer.unref();
+    server.once("exit", () => {
+      clearTimeout(timer);
+      resolvePromise(true);
+    });
+  });
+const cleanUpAsync = async () => {
+  const startedAt = Date.now();
+  stopServer("SIGTERM");
+  if (!(await waitForServerExit(SERVER_EXIT_TIMEOUT_MS))) {
+    stopServer("SIGKILL");
+    await waitForServerExit(SERVER_KILL_TIMEOUT_MS);
+  }
+  if (serverAlive()) server.unref();
+  releaseWorkTree();
+  console.log(`Stopped the eve server in ${Date.now() - startedAt}ms.`);
+};
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
-    cleanUp();
-    process.exit(1);
+    void cleanUpAsync().finally(() => process.exit(1));
   });
 }
 
@@ -215,5 +243,5 @@ try {
     console.log(`Verified ${runs} workflow run(s) in PostgreSQL.`);
   }
 } finally {
-  cleanUp();
+  await cleanUpAsync();
 }
