@@ -29,11 +29,11 @@ it("lists the token of every subscription key hook across pages, and skips the o
 
   expect(tokens).toEqual([keyToken("github"), keyToken("slack")]);
   expect(mocks.list).toHaveBeenNthCalledWith(1, {
-    pagination: { cursor: undefined, limit: 100, sortOrder: "desc" },
+    pagination: { cursor: undefined, limit: 100 },
     resolveData: "none",
   });
   expect(mocks.list).toHaveBeenNthCalledWith(2, {
-    pagination: { cursor: "page-2", limit: 100, sortOrder: "desc" },
+    pagination: { cursor: "page-2", limit: 100 },
     resolveData: "none",
   });
 });

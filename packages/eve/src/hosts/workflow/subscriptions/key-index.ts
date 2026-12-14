@@ -53,19 +53,27 @@ const KEY_LIST_PAGE_SIZE = 100;
 /**
  * The token of every subscription key hook alive in the Workflow backend, read page by page without
  * hook payloads. An index that starts empty, or lost its data, seeds itself from this before it
- * reports ready. Hooks come newest first.
+ * reports ready.
  */
 export async function* listSubscriptionKeyTokens(): AsyncGenerator<string> {
   const world = await getWorld();
   let cursor: string | undefined;
   do {
     const page = await world.hooks.list({
-      pagination: { cursor, limit: KEY_LIST_PAGE_SIZE, sortOrder: "desc" },
+      pagination: { cursor, limit: KEY_LIST_PAGE_SIZE },
       resolveData: "none",
     });
     const g = globalThis as any;
-    const d = (g.__keyListDebug ??= { pages: 0, hooks: 0, first: page.data[0], firstTokens: page.data.slice(0, 5).map((h: any) => [h.token, String(h.createdAt)]) });
-    d.pages += 1; d.hooks += page.data.length; d.lastCreated = String(page.data.at(-1)?.createdAt); d.hasMore = page.hasMore;
+    const d = (g.__keyListDebug ??= {
+      pages: 0,
+      hooks: 0,
+      first: page.data[0],
+      firstTokens: page.data.slice(0, 5).map((h: any) => [h.token, String(h.createdAt)]),
+    });
+    d.pages += 1;
+    d.hooks += page.data.length;
+    d.lastCreated = String(page.data.at(-1)?.createdAt);
+    d.hasMore = page.hasMore;
     for (const hook of page.data) {
       if (hook.token.startsWith(SUBSCRIPTION_KEY_HOOK_PREFIX)) yield hook.token;
     }

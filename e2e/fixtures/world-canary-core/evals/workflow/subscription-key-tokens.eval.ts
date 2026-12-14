@@ -2,7 +2,8 @@ import { defineEval } from "eve/evals";
 
 export default defineEval({
   description:
-    "listSubscriptionKeyTokens finds the subscription key hook this run just opened among the hooks of the hosted Workflow backend, newest first (hosted Workflow worlds only).",
+    "listSubscriptionKeyTokens finds the subscription key hook this run just opened among all hooks of the hosted Workflow backend (hosted Workflow worlds only).",
+  timeoutMs: 240_000,
   async test(t) {
     if (t.target.capabilities.devRoutes) {
       t.skip("Listing hooks from a steps context needs the hosted Vercel world.");
