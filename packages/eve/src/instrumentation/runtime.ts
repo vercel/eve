@@ -15,11 +15,14 @@ import {
   snapshotInstrumentationRuntimeContext,
 } from "#instrumentation/runtime-context.js";
 import {
-  aiSdkCapture,
   ensureOtelIntegration,
   getRegisteredTelemetryIntegrations,
 } from "#instrumentation/ai-sdk-telemetry.js";
-import { createAiSdkHookBridge } from "#instrumentation/ai-sdk-hook-bridge.js";
+import {
+  createAiSdkHookBridge,
+  type UnfilteredModelCallEnd,
+  type UnfilteredModelCallStart,
+} from "#instrumentation/ai-sdk-hook-bridge.js";
 import {
   attemptScopeOf,
   createInstrumentationHandleEvent,
@@ -288,10 +291,6 @@ export function bindInstrumentationRuntime(
               : defaultContent.recordOutputs),
         };
         const suppressGatewayTranscripts = shouldSuppressGatewayTranscripts(content);
-        const aiSdkContent =
-          settings !== undefined && !executionRuntime.ownsAgentSpans
-            ? content
-            : aiSdkCapture(content, hooks);
         const telemetry = (telemetryInput: {
           readonly bridgeIntegration?: Telemetry;
           readonly runtimeContext?: Readonly<Record<string, unknown>>;
@@ -322,8 +321,8 @@ export function bindInstrumentationRuntime(
                   : undefined
                 : [telemetryInput.bridgeIntegration, ...integrations()],
             isEnabled: true,
-            recordInputs: aiSdkContent.recordInputs,
-            recordOutputs: aiSdkContent.recordOutputs,
+            recordInputs: content.recordInputs,
+            recordOutputs: content.recordOutputs,
           };
         };
         const attemptSession = {
@@ -353,23 +352,44 @@ export function bindInstrumentationRuntime(
               }),
             prepareAttempt: (attemptInput) => {
               const scope = attemptScopeOf(attemptSession, attemptInput);
-              const providerMetadata = new Map<string, Readonly<Record<string, unknown>>>();
+              const callStarts = new Map<string, UnfilteredModelCallStart>();
+              const callEnds = new Map<string, UnfilteredModelCallEnd>();
               const bridgeIntegration = createAiSdkHookBridge(
                 scope,
                 hooks,
                 runtime.runInContext,
                 attemptInput.runtimeContext,
                 attemptInput.isFrameworkTool,
-                (callId) => {
-                  const metadata = providerMetadata.get(callId);
-                  providerMetadata.delete(callId);
-                  return metadata;
+                {
+                  callStart: (callId) => {
+                    const start = callStarts.get(callId);
+                    callStarts.delete(callId);
+                    return start;
+                  },
+                  callEnd: (callId) => {
+                    const end = callEnds.get(callId);
+                    callEnds.delete(callId);
+                    return end;
+                  },
                 },
               );
               return {
+                onLanguageModelCallStart: (event) => {
+                  if (hooks.capturesInputs ?? hooks.capturesContent) {
+                    callStarts.set(event.callId, {
+                      instructions: event.instructions,
+                      messages: event.messages,
+                      tools: event.tools,
+                    });
+                  }
+                },
                 onLanguageModelCallEnd: (event) => {
-                  if (event.providerMetadata !== undefined) {
-                    providerMetadata.set(event.callId, event.providerMetadata);
+                  const capturesOutputs = hooks.capturesOutputs ?? hooks.capturesContent;
+                  if (capturesOutputs || event.providerMetadata !== undefined) {
+                    callEnds.set(event.callId, {
+                      ...(capturesOutputs ? { content: event.content } : undefined),
+                      providerMetadata: event.providerMetadata,
+                    });
                   }
                 },
                 telemetry: telemetry({
@@ -461,6 +481,7 @@ function createDefaultContentSessionInstrumentation(ctx: ContextContainer): Sess
         suppressGatewayTranscripts,
         createHandleEvent: ({ handleEvent }) => handleEvent,
         prepareAttempt: () => ({
+          onLanguageModelCallStart: () => {},
           onLanguageModelCallEnd: () => {},
           telemetry,
         }),

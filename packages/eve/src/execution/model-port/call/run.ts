@@ -1132,6 +1132,7 @@ export async function runModelStep(
           },
           onLanguageModelCallStart: (event: LanguageModelCallStartEvent) => {
             modelCallId = event.callId;
+            attemptInstrumentation?.onLanguageModelCallStart(event);
           },
           onLanguageModelCallEnd: (event: LanguageModelCallEndEvent) => {
             attemptInstrumentation?.onLanguageModelCallEnd(event);

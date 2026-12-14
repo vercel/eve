@@ -12,10 +12,7 @@ import { context } from "#compiled/@opentelemetry/api/index.js";
 import { currentCapture } from "#compiled/@vercel/agent-runs/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
-import {
-  aiSdkCapture,
-  getRegisteredTelemetryIntegrations,
-} from "#instrumentation/ai-sdk-telemetry.js";
+import { getRegisteredTelemetryIntegrations } from "#instrumentation/ai-sdk-telemetry.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import {
@@ -80,16 +77,13 @@ export async function decideWithTracing<
     );
   }
   const agentName = ctx.get(SessionAgentKey)?.name ?? "eve";
-  const ceiling = session.forwardedTracePolicy?.ceiling;
-  const hooks =
-    runtime.hooks.forTrace?.({ agentName, ...session.conversation }, { ceiling }) ?? runtime.hooks;
   const settings = runtime.otelSettings;
   const traceDecision = runtime.decision;
   if (settings === undefined || traceDecision === undefined) {
     const defaultCapture = resolveDefaultContentCapture(session, currentCapture());
     const suppress = shouldSuppressGatewayTranscripts(defaultCapture);
     return decideWithMetadata(applyDecisionGatewayTranscripts(options, model, suppress), {
-      telemetry: aiSdkCapture(defaultCapture, hooks),
+      telemetry: defaultCapture,
     });
   }
   const sessionId = ctx.get(SessionIdKey);
@@ -116,10 +110,11 @@ export async function decideWithTracing<
         );
   const inherited = currentCapture();
   const record = effective?.action === "record";
+  const emit = record && inherited?.emit !== false;
   const capture = {
-    emit: record && inherited?.emit !== false,
-    recordInputs: record && effective.recordInputs && inherited?.recordInputs !== false,
-    recordOutputs: record && effective.recordOutputs && inherited?.recordOutputs !== false,
+    emit,
+    recordInputs: emit && effective.recordInputs && inherited?.recordInputs !== false,
+    recordOutputs: emit && effective.recordOutputs && inherited?.recordOutputs !== false,
   };
   let host = withChannelAudience(context.active(), session.audience);
   if (sessionId !== undefined)
@@ -141,15 +136,23 @@ export async function decideWithTracing<
     parent: turnContext ?? session.traceSeed,
     context: host,
   });
+  const captureContent = {
+    recordInputs:
+      capture.emit &&
+      capture.recordInputs &&
+      operation.capture.emit &&
+      operation.capture.recordInputs,
+    recordOutputs:
+      capture.emit &&
+      capture.recordOutputs &&
+      operation.capture.emit &&
+      operation.capture.recordOutputs,
+  };
   const telemetry = {
     integrations: [...getRegisteredTelemetryIntegrations({ excludeEveOtelIntegration: true })],
-    ...aiSdkCapture(operation.capture, hooks),
+    ...captureContent,
   };
-  const suppress =
-    !capture.emit ||
-    !operation.capture.emit ||
-    shouldSuppressGatewayTranscripts(capture) ||
-    shouldSuppressGatewayTranscripts(operation.capture);
+  const suppress = shouldSuppressGatewayTranscripts(captureContent);
   const requestOptions = applyDecisionGatewayTranscripts(options, model, suppress);
   try {
     const result = await operation.run(() => decideWithMetadata(requestOptions, { telemetry }));

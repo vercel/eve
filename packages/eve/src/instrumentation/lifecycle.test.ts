@@ -923,9 +923,9 @@ describe("trace policies", () => {
     });
 
     expect(hooks).toMatchObject({
-      authoredCapturesInputs: false,
-      authoredCapturesOutputs: false,
       capturesContent: false,
+      capturesInputs: false,
+      capturesOutputs: false,
     });
     expect(observed).toMatchObject([{ input: undefined }]);
   });

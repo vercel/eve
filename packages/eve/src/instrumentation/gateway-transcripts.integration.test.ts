@@ -19,7 +19,12 @@ import {
   SessionKey,
   type SessionTraceSeed,
 } from "#context/keys.js";
-import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
+import {
+  createInstrumentationHooks,
+  type InstrumentationModelCallStartedEvent,
+  type InstrumentationModelCallTerminalEvent,
+  type InstrumentationProviderDefinition,
+} from "#instrumentation/lifecycle.js";
 import {
   bindSessionInstrumentation,
   registerInstrumentationRuntime,
@@ -61,6 +66,7 @@ interface CapturedTelemetryEvent {
   readonly messages: unknown;
   readonly state: unknown;
   readonly questions: unknown;
+  readonly callEndContent?: readonly unknown[];
 }
 
 const gatewayUsage = {
@@ -169,7 +175,10 @@ function createCapturingGateway(
   });
 }
 
-function useOtelRuntime(tracePolicy?: TraceCapturePolicy): InstrumentationRuntime {
+function useOtelRuntime(
+  tracePolicy?: TraceCapturePolicy,
+  authoredProviders: readonly InstrumentationProviderDefinition[] = [],
+): InstrumentationRuntime {
   delete (globalThis as Record<symbol, unknown>)[RUNTIME_SYMBOL];
   const agent = createAgentOtelInstrumentation({
     environment: "production",
@@ -185,6 +194,7 @@ function useOtelRuntime(tracePolicy?: TraceCapturePolicy): InstrumentationRuntim
     ...agent,
     hooks: createInstrumentationHooks({
       serialBefore: [{ ...agent.hook, name: "internal:otel" }],
+      ...(authoredProviders.length > 0 ? { parallel: authoredProviders } : undefined),
     }),
     ownsAgentSpans: true,
     otelSettings: {
@@ -196,10 +206,14 @@ function useOtelRuntime(tracePolicy?: TraceCapturePolicy): InstrumentationRuntim
   });
 }
 
-function useHooksOnlyRuntime(): InstrumentationRuntime {
+function useHooksOnlyRuntime(
+  authoredProviders: readonly InstrumentationProviderDefinition[] = [],
+): InstrumentationRuntime {
   delete (globalThis as Record<symbol, unknown>)[RUNTIME_SYMBOL];
   return registerInstrumentationRuntime({
-    hooks: createInstrumentationHooks({}),
+    hooks: createInstrumentationHooks(
+      authoredProviders.length > 0 ? { parallel: authoredProviders } : {},
+    ),
     otelSettings: undefined,
     runInContext: (_operation, execute) => execute(),
     forceFlush: async () => {},
@@ -304,6 +318,15 @@ beforeEach(() => {
   const captureIntegration: Telemetry = {
     onStart(event) {
       recordTelemetry(event);
+    },
+    onLanguageModelCallEnd(event) {
+      const latest = telemetryEvents.at(-1);
+      if (latest !== undefined) {
+        telemetryEvents[telemetryEvents.length - 1] = {
+          ...latest,
+          callEndContent: event.content,
+        };
+      }
     },
     experimental_onDecideStart(event) {
       recordTelemetry(event);
@@ -905,6 +928,435 @@ describe("Gateway transcript suppression and AI SDK telemetry alignment", () => 
         expect(event.recordInputs).toBe(false);
         expect(event.recordOutputs).toBe(false);
       }
+    });
+  });
+
+  describe("authored defineInstrumentation providers with independent tracePolicy", () => {
+    function createAuthoredRecorder(tracePolicy: TraceCapturePolicy) {
+      const started: InstrumentationModelCallStartedEvent[] = [];
+      const settled: InstrumentationModelCallTerminalEvent[] = [];
+      const provider: InstrumentationProviderDefinition = {
+        name: "authored-audit",
+        tracePolicy,
+        events: {
+          "model.call.started": (event) => {
+            started.push(event);
+          },
+          "model.call.settled": (event) => {
+            settled.push(event);
+          },
+        },
+      };
+      return { provider, started, settled };
+    }
+
+    const recordAllPolicy: TraceCapturePolicy = () => ({
+      emit: true,
+      recordInputs: true,
+      recordOutputs: true,
+    });
+
+    it("keeps Gateway transcripts and AI SDK telemetry off on private turns with otel() while delivering full content to the authored provider", async () => {
+      const authored = createAuthoredRecorder(recordAllPolicy);
+      const runtime = useOtelRuntime(undefined, [authored.provider]);
+      const requests: CapturedRequest[] = [];
+
+      await runGatewayTurn({
+        ctx: createSessionContext(conversationOf("private"), { initialize: true }),
+        runtime,
+        gateway: createCapturingGateway(requests),
+      });
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.url).toContain("/language-model");
+      expect(requests[0]!.body.providerOptions?.gateway?.transcripts).toBe(false);
+      expect(telemetryEvents).toHaveLength(1);
+      expect(telemetryEvents[0]!.recordInputs).toBe(false);
+      expect(telemetryEvents[0]!.recordOutputs).toBe(false);
+      expect(telemetryEvents[0]!.messages).toEqual([]);
+      expect(telemetryEvents[0]!.callEndContent).toEqual([]);
+
+      expect(authored.started).toHaveLength(1);
+      expect(authored.started[0]!.input?.instructions).toEqual({
+        role: "system",
+        content: "You help Alice.",
+      });
+      expect(JSON.stringify(authored.started[0]!.input?.messages)).toContain(
+        "Secret question for Alice.",
+      );
+      expect(authored.settled).toHaveLength(1);
+      expect(authored.settled[0]).toMatchObject({
+        outcome: "completed",
+        content: [{ type: "text", text: "Done." }],
+      });
+    });
+
+    it("keeps Gateway transcripts and AI SDK telemetry off on private hooks-only turns while delivering full content to the authored provider", async () => {
+      const authored = createAuthoredRecorder(recordAllPolicy);
+      const runtime = useHooksOnlyRuntime([authored.provider]);
+      const requests: CapturedRequest[] = [];
+
+      await runGatewayTurn({
+        ctx: createSessionContext(conversationOf("private")),
+        runtime,
+        gateway: createCapturingGateway(requests),
+      });
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.body.providerOptions?.gateway?.transcripts).toBe(false);
+      expect(telemetryEvents).toHaveLength(1);
+      expect(telemetryEvents[0]!.recordInputs).toBe(false);
+      expect(telemetryEvents[0]!.recordOutputs).toBe(false);
+      expect(telemetryEvents[0]!.messages).toEqual([]);
+      expect(telemetryEvents[0]!.callEndContent).toEqual([]);
+
+      expect(authored.started).toHaveLength(1);
+      expect(JSON.stringify(authored.started[0]!.input?.messages)).toContain(
+        "Secret question for Alice.",
+      );
+      expect(authored.settled).toHaveLength(1);
+      expect(authored.settled[0]).toMatchObject({
+        outcome: "completed",
+        content: [{ type: "text", text: "Done." }],
+      });
+    });
+
+    it("keeps Gateway transcripts and AI SDK telemetry off on private compaction while delivering compaction and turn content to the authored provider", async () => {
+      const authored = createAuthoredRecorder(recordAllPolicy);
+      const runtime = useOtelRuntime(undefined, [authored.provider]);
+      const requests: CapturedRequest[] = [];
+      const respondLanguage = (body: CapturedRequest["body"]) =>
+        body.providerOptions?.openai?.compactionTrigger === true
+          ? gatewayCompactionItem()
+          : gatewayText("Compacted answer.");
+
+      await runGatewayTurn({
+        ctx: createSessionContext(conversationOf("private"), { initialize: true }),
+        runtime,
+        gateway: createCapturingGateway(requests, { respondLanguage }),
+        providerOptions: {
+          gateway: { transcripts: true },
+          openai: { store: false },
+        },
+        thresholdPercent: 0.02,
+      });
+
+      expect(requests.length).toBeGreaterThanOrEqual(2);
+      expect(requests[0]!.body.providerOptions?.openai?.compactionTrigger).toBe(true);
+      for (const req of requests) {
+        expect(req.body.providerOptions?.gateway?.transcripts).toBe(false);
+      }
+      expect(telemetryEvents.length).toBeGreaterThanOrEqual(2);
+      for (const event of telemetryEvents) {
+        expect(event.recordInputs).toBe(false);
+        expect(event.recordOutputs).toBe(false);
+        expect(event.messages).toEqual([]);
+        expect(event.callEndContent).toEqual([]);
+      }
+
+      expect(authored.started.length).toBeGreaterThanOrEqual(2);
+      for (const started of authored.started) {
+        expect(started.input?.messages.length).toBeGreaterThan(0);
+      }
+      expect(JSON.stringify(authored.started[0]!.input?.messages)).toContain(
+        "Review Alice's contract.",
+      );
+      expect(JSON.stringify(authored.started.at(-1)!.input?.messages)).toContain(
+        "Secret question for Alice.",
+      );
+      expect(authored.settled.length).toBeGreaterThanOrEqual(2);
+      expect(authored.settled.at(-1)).toMatchObject({
+        outcome: "completed",
+        content: [{ type: "text", text: "Compacted answer." }],
+      });
+    });
+
+    it("keeps Gateway transcripts and AI SDK telemetry off on private decide() and auto() with an authored provider (with otel() and hooks-only)", async () => {
+      for (const mode of ["otel", "hooks-only"] as const) {
+        telemetryEvents = [];
+        const authored = createAuthoredRecorder(recordAllPolicy);
+        if (mode === "otel") {
+          useOtelRuntime(undefined, [authored.provider]);
+        } else {
+          useHooksOnlyRuntime([authored.provider]);
+        }
+
+        const ctx = createSessionContext(conversationOf("private"), {
+          initialize: mode === "otel",
+        });
+        ctx.set(SessionKey, {
+          id: "sess-auto-authored",
+          messages: async () => [{ role: "user", content: "Quick private question." }],
+          turn: { id: "turn-1", memo: async (_k: unknown, fn: () => unknown) => fn() },
+        } as never);
+
+        const decideRequests: CapturedRequest[] = [];
+        const decideGateway = createCapturingGateway(decideRequests);
+        await contextStorage.run(ctx, () =>
+          decide({
+            model: decideGateway.decisionModel("typesafe-ai/jev"),
+            state: decisionState,
+            questions: decisionQuestions,
+          }),
+        );
+
+        const autoModelRequests: CapturedRequest[] = [];
+        const autoModelGateway = createCapturingGateway(autoModelRequests, {
+          decisionAnswers: { route: { type: "choice", choice: "fast" } },
+        });
+        const selector = autoModel({
+          model: autoModelGateway.decisionModel("typesafe-ai/jev"),
+          options: {
+            fast: { model: "openai/gpt-5-mini", description: "Fast answers" },
+            deep: { model: "openai/gpt-5", description: "Deep reasoning" },
+          },
+        });
+        await contextStorage.run(ctx, () =>
+          selector[DYNAMIC_SENTINEL]({
+            messages: async () => [{ role: "user", content: "Quick private question." }],
+            memo: async (
+              _key: unknown,
+              fn: (occurrence: { abortSignal: AbortSignal; idempotencyKey: string }) => unknown,
+            ) => fn({ abortSignal: new AbortController().signal, idempotencyKey: "k1" }),
+            turn: {
+              id: "turn-1",
+              input: [{ kind: "text", text: "Quick private question." }],
+              index: 0,
+              kind: "user",
+            },
+          } as never),
+        );
+
+        const approvalRequests: CapturedRequest[] = [];
+        const approvalGateway = createCapturingGateway(approvalRequests, {
+          decisionAnswers: { permission: { type: "choice", choice: "clear" } },
+        });
+        const policy = autoApproval({
+          model: approvalGateway.decisionModel("typesafe-ai/jev"),
+        });
+        const approvalDecision = await contextStorage.run(ctx, () =>
+          policy({
+            abortSignal: new AbortController().signal,
+            session: {
+              auth: { current: null, steeredBy: [] },
+              id: "sess-auto-authored",
+              messages: async () => [{ role: "user", content: "Run private lookup." }],
+            },
+            toolInput: { id: 1 },
+            toolName: "lookup",
+          } as never),
+        );
+
+        expect(approvalDecision).toBe("approved");
+        const allRequests = [...decideRequests, ...autoModelRequests, ...approvalRequests];
+        expect(allRequests).toHaveLength(3);
+        for (const req of allRequests) {
+          expect(req.url).toContain("/decision-model");
+          expect(req.body.providerOptions?.gateway?.transcripts).toBe(false);
+        }
+        expect(telemetryEvents).toHaveLength(3);
+        for (const event of telemetryEvents) {
+          expect(event.recordInputs).toBe(false);
+          expect(event.recordOutputs).toBe(false);
+          expect(event.state).toEqual({});
+        }
+      }
+    });
+
+    it("aligns local subagents and enforces remote eve.audience ceilings with an authored provider", async () => {
+      const subagentAuthored = createAuthoredRecorder(recordAllPolicy);
+      const subagentRuntime = useOtelRuntime(recordAllPolicy, [subagentAuthored.provider]);
+      const childCtx = createSessionContext(conversationOf("public"), {
+        parentTraceContext: {
+          traceId: "a".repeat(32),
+          spanId: "b".repeat(16),
+          traceFlags: 1,
+          decision: { action: "record", recordInputs: false, recordOutputs: false },
+        },
+        initialize: true,
+      });
+      const subagentRequests: CapturedRequest[] = [];
+      const subagentGateway = createCapturingGateway(subagentRequests);
+      await runGatewayTurn({ ctx: childCtx, runtime: subagentRuntime, gateway: subagentGateway });
+      await contextStorage.run(childCtx, () =>
+        decide({
+          model: subagentGateway.decisionModel("typesafe-ai/jev"),
+          state: decisionState,
+          questions: decisionQuestions,
+        }),
+      );
+
+      expect(subagentRequests).toHaveLength(2);
+      for (const req of subagentRequests) {
+        expect(req.body.providerOptions?.gateway?.transcripts).toBe(false);
+      }
+      expect(telemetryEvents).toHaveLength(2);
+      for (const event of telemetryEvents) {
+        expect(event.recordInputs).toBe(false);
+        expect(event.recordOutputs).toBe(false);
+      }
+      expect(JSON.stringify(subagentAuthored.started[0]!.input?.messages)).toContain(
+        "Secret question for Alice.",
+      );
+      expect(subagentAuthored.settled[0]).toMatchObject({
+        outcome: "completed",
+        content: [{ type: "text", text: "Done." }],
+      });
+
+      telemetryEvents = [];
+      const clampedAuthored = createAuthoredRecorder(recordAllPolicy);
+      const clampedRuntime = useOtelRuntime(recordAllPolicy, [clampedAuthored.provider]);
+      const encodedFalse = writeForwardedAudienceBaggage(undefined, {
+        originAudience: "public",
+        ceiling: { recordInputs: false, recordOutputs: false },
+      });
+      const parsedFalse = readForwardedAudienceBaggage(encodedFalse ?? null);
+      if (parsedFalse === "absent" || parsedFalse === "malformed") {
+        throw new Error("Expected parsed false/false forwarded trace assertion");
+      }
+      const clampedCtx = createSessionContext(conversationOf("public"), {
+        parentTraceContext: {
+          traceId: "c".repeat(32),
+          spanId: "d".repeat(16),
+          traceFlags: 1,
+          isRemote: true,
+          forwardedTracePolicy: parsedFalse,
+        } as SessionTraceSeed,
+        initialize: true,
+      });
+      const clampedRequests: CapturedRequest[] = [];
+      const clampedGateway = createCapturingGateway(clampedRequests);
+      await runGatewayTurn({ ctx: clampedCtx, runtime: clampedRuntime, gateway: clampedGateway });
+      await contextStorage.run(clampedCtx, () =>
+        decide({
+          model: clampedGateway.decisionModel("typesafe-ai/jev"),
+          state: decisionState,
+          questions: decisionQuestions,
+        }),
+      );
+
+      expect(clampedRequests).toHaveLength(2);
+      for (const req of clampedRequests) {
+        expect(req.body.providerOptions?.gateway?.transcripts).toBe(false);
+      }
+      expect(telemetryEvents).toHaveLength(2);
+      for (const event of telemetryEvents) {
+        expect(event.recordInputs).toBe(false);
+        expect(event.recordOutputs).toBe(false);
+      }
+      expect(clampedAuthored.started).toHaveLength(1);
+      expect(clampedAuthored.started[0]!.input).toBeUndefined();
+      expect(clampedAuthored.settled).toHaveLength(1);
+      expect(clampedAuthored.settled[0]).toMatchObject({
+        outcome: "completed",
+        content: undefined,
+      });
+
+      telemetryEvents = [];
+      const permissiveAuthored = createAuthoredRecorder(recordAllPolicy);
+      const permissiveRuntime = useOtelRuntime(undefined, [permissiveAuthored.provider]);
+      const encodedTrue = writeForwardedAudienceBaggage(undefined, {
+        originAudience: "public",
+        ceiling: { recordInputs: true, recordOutputs: true },
+      });
+      const parsedTrue = readForwardedAudienceBaggage(encodedTrue ?? null);
+      if (parsedTrue === "absent" || parsedTrue === "malformed") {
+        throw new Error("Expected parsed true/true forwarded trace assertion");
+      }
+      const permissiveCtx = createSessionContext(conversationOf("private"), {
+        parentTraceContext: {
+          traceId: "e".repeat(32),
+          spanId: "f".repeat(16),
+          traceFlags: 1,
+          isRemote: true,
+          forwardedTracePolicy: parsedTrue,
+        } as SessionTraceSeed,
+        initialize: true,
+      });
+      const permissiveRequests: CapturedRequest[] = [];
+      const permissiveGateway = createCapturingGateway(permissiveRequests);
+      await runGatewayTurn({
+        ctx: permissiveCtx,
+        runtime: permissiveRuntime,
+        gateway: permissiveGateway,
+      });
+      await contextStorage.run(permissiveCtx, () =>
+        decide({
+          model: permissiveGateway.decisionModel("typesafe-ai/jev"),
+          state: decisionState,
+          questions: decisionQuestions,
+        }),
+      );
+
+      expect(permissiveRequests).toHaveLength(2);
+      for (const req of permissiveRequests) {
+        expect(req.body.providerOptions?.gateway?.transcripts).toBe(false);
+      }
+      expect(telemetryEvents).toHaveLength(2);
+      for (const event of telemetryEvents) {
+        expect(event.recordInputs).toBe(false);
+        expect(event.recordOutputs).toBe(false);
+      }
+      expect(JSON.stringify(permissiveAuthored.started[0]!.input?.messages)).toContain(
+        "Secret question for Alice.",
+      );
+      expect(permissiveAuthored.settled[0]).toMatchObject({
+        outcome: "completed",
+        content: [{ type: "text", text: "Done." }],
+      });
+    });
+
+    it("respects partial authored tracePolicy without opening AI SDK capture, and allows explicit otel({ tracePolicy }) control", async () => {
+      const partialAuthored = createAuthoredRecorder(() => ({
+        emit: true,
+        recordInputs: true,
+        recordOutputs: false,
+      }));
+      const partialRuntime = useOtelRuntime(undefined, [partialAuthored.provider]);
+      const partialRequests: CapturedRequest[] = [];
+
+      await runGatewayTurn({
+        ctx: createSessionContext(conversationOf("private"), { initialize: true }),
+        runtime: partialRuntime,
+        gateway: createCapturingGateway(partialRequests),
+      });
+
+      expect(partialRequests).toHaveLength(1);
+      expect(partialRequests[0]!.body.providerOptions?.gateway?.transcripts).toBe(false);
+      expect(telemetryEvents).toHaveLength(1);
+      expect(telemetryEvents[0]!.recordInputs).toBe(false);
+      expect(telemetryEvents[0]!.recordOutputs).toBe(false);
+      expect(JSON.stringify(partialAuthored.started[0]!.input?.messages)).toContain(
+        "Secret question for Alice.",
+      );
+      expect(partialAuthored.settled[0]).toMatchObject({
+        outcome: "completed",
+        content: undefined,
+      });
+
+      telemetryEvents = [];
+      const allowAuthored = createAuthoredRecorder(recordAllPolicy);
+      const allowRuntime = useOtelRuntime(recordAllPolicy, [allowAuthored.provider]);
+      const allowRequests: CapturedRequest[] = [];
+
+      await runGatewayTurn({
+        ctx: createSessionContext(conversationOf("private"), { initialize: true }),
+        runtime: allowRuntime,
+        gateway: createCapturingGateway(allowRequests),
+      });
+
+      expect(allowRequests).toHaveLength(1);
+      expect(allowRequests[0]!.body.providerOptions?.gateway).not.toHaveProperty("transcripts");
+      expect(telemetryEvents).toHaveLength(1);
+      expect(telemetryEvents[0]!.recordInputs).toBe(true);
+      expect(telemetryEvents[0]!.recordOutputs).toBe(true);
+      expect(JSON.stringify(allowAuthored.started[0]!.input?.messages)).toContain(
+        "Secret question for Alice.",
+      );
+      expect(allowAuthored.settled[0]).toMatchObject({
+        outcome: "completed",
+        content: [{ type: "text", text: "Done." }],
+      });
     });
   });
 });
