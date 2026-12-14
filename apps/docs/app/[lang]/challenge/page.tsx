@@ -17,13 +17,14 @@ import {
 } from "./challenge-details";
 import { GlyphField } from "./glyph-field";
 import { HarnessLoop } from "./harness-loop-view";
+import { challengeWinners } from "./winners";
 
 const credits = "$100 in Vercel AI Gateway credits";
 const swag = "limited-edition eve swag";
 const prizes = `${credits} and ${swag}`;
 const closingMessage =
-  "Thank you for your submissions. Stay tuned as we will be announcing winners shortly.";
-const description = `Submissions for the ${challengeTitle} are closed. ${closingMessage}`;
+  "Meet the 10 winning projects built with eve. Thank you to everyone who submitted.";
+const description = `Meet the ${winnerCount} winners of the ${challengeTitle}.`;
 const title = pageTitleMetadata(challengeTitle);
 
 export const metadata: Metadata = {
@@ -55,7 +56,7 @@ const brief = [
   [
     "Status",
     <>
-      <span className={briefValue}>Submissions closed</span>
+      <span className={briefValue}>Winners announced</span>
       <span className="block pt-1 text-copy-14 text-gray-900">Closed {challengeDeadline}</span>
     </>,
   ],
@@ -89,8 +90,8 @@ const templates = [
 
 const faqs = [
   [
-    "How are winners chosen?",
-    "The eve team is reviewing entries and taking into consideration technical complexity, usefulness, and creativity.",
+    "How were winners chosen?",
+    "The eve team reviewed entries for technical complexity, usefulness, and creativity.",
   ],
   [
     "How will winners hear from the eve team?",
@@ -125,9 +126,8 @@ const secondaryAction =
 
 const challengeFaqEntries = [
   {
-    question: "How are winners chosen?",
-    answer:
-      "The eve team is reviewing entries and taking into consideration technical complexity, usefulness, and creativity.",
+    question: "How were winners chosen?",
+    answer: "The eve team reviewed entries for technical complexity, usefulness, and creativity.",
   },
   {
     question: "How will winners hear from the eve team?",
@@ -172,7 +172,7 @@ export default function ChallengePage() {
           </div>
           <div className="relative -mt-8 min-w-0 sm:-mt-12 lg:col-start-1 lg:row-start-1 lg:mt-0">
             <p className="inline-flex items-center rounded-full border border-gray-400 bg-background-100 px-3 py-1 text-label-13 font-medium text-gray-900">
-              Submissions closed
+              Winners announced
             </p>
             <h1
               className="mt-4 max-w-[11ch] text-balance text-heading-48 text-gray-1000 sm:text-heading-56 xl:text-heading-64"
@@ -185,8 +185,8 @@ export default function ChallengePage() {
               {closingMessage}
             </p>
             <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-              <a className={primaryAction} href={eveOnX}>
-                Follow @eve on X <ArrowUpRight aria-hidden size={16} />
+              <a className={primaryAction} href="#winners">
+                View winners <ArrowRight aria-hidden size={16} />
               </a>
               <Link className={secondaryAction} href="/docs/getting-started" prefetch={true}>
                 Get started with eve <ArrowRight aria-hidden size={16} />
@@ -208,6 +208,54 @@ export default function ChallengePage() {
               </div>
             ))}
           </dl>
+        </div>
+      </section>
+
+      <section aria-labelledby="winners" className="border-b border-gray-400">
+        <div className={`${container} py-16 sm:py-24`}>
+          <h2 className={heading} id="winners">
+            Winners
+          </h2>
+          <p className="mt-3 max-w-[42rem] text-pretty text-copy-16 text-gray-900">
+            Ten projects selected for technical complexity, usefulness, and creativity.
+          </p>
+          <div className="mt-8 grid gap-4 md:grid-cols-2">
+            {challengeWinners.map((winner, index) => (
+              <article
+                className="flex min-w-0 flex-col rounded-xl border border-gray-400 bg-background-100 p-5 transition-colors hover:border-gray-500 lg:p-6"
+                key={winner.title}
+              >
+                <div className="flex items-center justify-between gap-3 text-label-13 text-gray-900">
+                  <span className="font-mono">{String(index + 1).padStart(2, "0")}</span>
+                  <a
+                    className="truncate font-mono underline-offset-4 hover:text-gray-1000 hover:underline"
+                    href={winner.authorUrl}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
+                    {winner.author}
+                  </a>
+                </div>
+                <h3 className="mt-3 text-heading-20 text-gray-1000">{winner.title}</h3>
+                <p className="mt-2 mb-5 text-pretty text-copy-14 text-gray-900">
+                  {winner.description}
+                </p>
+                <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-400/60 pt-4">
+                  {winner.links.map((link) => (
+                    <a
+                      className="inline-flex items-center gap-1 text-label-14 font-medium text-gray-1000 underline-offset-4 hover:underline"
+                      href={link.href}
+                      key={link.href}
+                      rel="noopener noreferrer"
+                      target="_blank"
+                    >
+                      {link.label} <ArrowUpRight aria-hidden size={14} />
+                    </a>
+                  ))}
+                </div>
+              </article>
+            ))}
+          </div>
         </div>
       </section>
 
