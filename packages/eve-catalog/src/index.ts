@@ -749,6 +749,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "fly",
+    name: "Fly.io",
+    kind: "connection",
+    tagline: "Manage Sprites, apps, Machines, and Managed Postgres through Fly.io's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Fly.io: manage Sprites, apps, Machines, volumes, app secrets, and Managed Postgres.",
+      mcp: { url: "https://mcp.fly.io" },
+    },
+  },
+  {
     slug: "gitlab",
     name: "GitLab",
     kind: "connection",
@@ -808,6 +820,17 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
       description:
         "Jira and Confluence: search, read, create, and update work items and pages through Atlassian's remote MCP server.",
       mcp: { url: "https://mcp.atlassian.com/v2/mcp" },
+    },
+  },
+  {
+    slug: "keenable",
+    name: "Keenable",
+    kind: "connection",
+    tagline: "Search the web and fetch pages as clean markdown through Keenable's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description: "Keenable: search the web and fetch pages as clean markdown.",
+      mcp: { url: "https://api.keenable.ai/mcp" },
     },
   },
   {
@@ -1048,6 +1071,17 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "specstream",
+    name: "SpecStream",
+    kind: "connection",
+    tagline: "Search the live web and read pages as markdown through SpecStream's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description: "SpecStream: search the live web and read pages as markdown.",
+      mcp: { url: "https://api.specstream.ai/mcp" },
+    },
+  },
+  {
     slug: "stripe",
     name: "Stripe",
     kind: "connection",
@@ -1260,6 +1294,27 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     name: "Oodle",
     kind: "instrumentation",
     tagline: "Send agent traces to Oodle over OpenTelemetry.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "langfuse",
+    name: "Langfuse",
+    kind: "instrumentation",
+    tagline: "Export agent traces to Langfuse over OpenTelemetry for LLM observability and evals.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "langsmith",
+    name: "LangSmith",
+    kind: "instrumentation",
+    tagline: "Send OpenTelemetry agent traces to LangSmith for debugging and evaluation.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
+    slug: "laminar",
+    name: "Laminar",
+    kind: "instrumentation",
+    tagline: "Export OpenTelemetry agent traces to Laminar for LLM tracing and evaluation.",
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
