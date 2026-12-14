@@ -21,7 +21,6 @@ export interface InMemoryScheduleProviderOptions {
 
 interface StoredSchedule extends ScheduleRecord {
   readonly payload: unknown;
-  readonly target: ScheduleProviderContext["target"];
 }
 
 /**
@@ -60,7 +59,6 @@ export function inMemoryScheduleProvider(
               timestamp
               ? "completed"
               : "active",
-          target: context.target,
           updatedAt: timestamp,
         };
         schedules.set(key, record);
@@ -140,7 +138,7 @@ export function inMemoryScheduleProvider(
         },
       };
       operationResults.set(context.operationId, delivery);
-      if (schedule.target.deliver !== undefined) await schedule.target.deliver(delivery);
+      if (context.target.deliver !== undefined) await context.target.deliver(delivery);
     },
 
     async delete(context: ScheduleProviderContext, name: string) {

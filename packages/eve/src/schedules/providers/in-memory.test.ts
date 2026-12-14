@@ -28,8 +28,8 @@ describe("inMemoryScheduleProvider", () => {
       payload: { request: "do work" },
     });
     expect(created.state).toBe("active");
-    await provider.invoke(context("invoke-1"), "daily");
-    await provider.invoke(context("invoke-2"), "daily");
+    await provider.invoke(context("invoke-1", { key: "app", deliver }), "daily");
+    await provider.invoke(context("invoke-2", { key: "app", deliver }), "daily");
     expect(deliveries).toHaveLength(2);
     const [first, second] = deliveries as Array<{
       occurrence: { scheduleId: string; executionId: string };
@@ -52,7 +52,7 @@ describe("inMemoryScheduleProvider", () => {
       expression: { type: "cron", cron: "0 9 * * 1" },
       payload: { request: "do work" },
     });
-    await provider.invoke(context("invoke-1"), "weekly");
+    await provider.invoke(context("invoke-1", { key: "app", deliver }), "weekly");
     await provider.invoke(context("invoke-2", { key: "app", deliver }), "weekly");
     await provider.invoke(context("invoke-2", { key: "app", deliver }), "weekly");
     expect(deliveries).toHaveLength(3);
@@ -108,7 +108,7 @@ describe("inMemoryScheduleProvider", () => {
       expression: { type: "single", at: "2026-09-28T12:01", timezone: "UTC" },
       payload: { request: "do work" },
     });
-    await provider.invoke(context("invoke"), "once");
+    await provider.invoke(context("invoke", { key: "app", deliver }), "once");
     expect(deliver).toHaveBeenCalledOnce();
   });
 });

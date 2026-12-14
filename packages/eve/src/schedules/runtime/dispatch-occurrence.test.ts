@@ -86,6 +86,24 @@ describe("the schedule handle an occurrence callback receives", () => {
     },
   );
 
+  it("delivers a schedule created outside a turn when it is invoked inside a turn", async () => {
+    const run = vi.fn(async () => {});
+    const { definition } = setup(inMemoryScheduleProvider(), run);
+    const route = createScheduleCollectionClient(definition, {
+      ...callContext,
+      ctx: new ContextContainer(),
+      outOfTurn: true,
+    });
+    const created = await route.create({ name: "fired", expression, payload: { task: "a" } });
+    const turnCtx = new ContextContainer();
+    turnCtx.set(SessionAgentKey, fromCompiledBundle(bundle));
+    const inTurn = createScheduleCollectionClient(definition, { ...callContext, ctx: turnCtx });
+
+    await inTurn.invoke(created.name);
+
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   it("hands the provider the scope the schedule was created in when an occurrence fires", async () => {
     const inner = inMemoryScheduleProvider();
     const scopes: unknown[] = [];
