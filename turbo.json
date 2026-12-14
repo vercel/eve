@@ -9,7 +9,6 @@
     "pnpm-workspace.yaml",
     "packages/tsconfig.extension.json",
     "scripts/install-ci-tools.mjs",
-    "scripts/turbopack-roots.mjs",
     "tsconfig.json"
   ],
   "globalPassThroughEnv": ["EVE_TELEMETRY_DISABLED", "PNPM_CONFIG_VIRTUAL_STORE_TYPE"],

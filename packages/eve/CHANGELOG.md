@@ -1,5 +1,18 @@
 # eve
 
+## 1.14.0
+
+Released 2026-12-14 · [Compare with 1.13.0](https://github.com/vercel/eve/compare/eve%401.13.0...eve%401.14.0)
+
+### Features
+
+- Automatically suppress AI Gateway transcripts (`providerOptions.gateway.transcripts: false`) and align AI SDK telemetry content capture (`recordInputs` / `recordOutputs`) with the resolved `tracePolicy` decision across turns, compaction, `decide()` / `auto()`, local subagents, and remote `eve.audience` baggage, including when OpenTelemetry is disabled. ([#7850](https://github.com/vercel/eve/pull/7850))
+
+### Bug Fixes
+
+- Align AI SDK telemetry content capture (`recordInputs` / `recordOutputs`) with AI Gateway transcript suppression when authored `defineInstrumentation` providers record content, while delivering unfiltered model prompts and responses to custom instrumentation event handlers according to their own `tracePolicy`. ([#7854](https://github.com/vercel/eve/pull/7854))
+- Update the generated Next.js Web Chat app to Next.js 16.5.1 and enable `experimental.turbopackDetectGlobalVirtualStore`. ([#7846](https://github.com/vercel/eve/pull/7846))
+
 ## 1.13.0
 
 Released 2026-12-14 · [Compare with 1.12.0](https://github.com/vercel/eve/compare/eve%401.12.0...eve%401.13.0)

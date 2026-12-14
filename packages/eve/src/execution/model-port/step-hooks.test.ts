@@ -145,4 +145,55 @@ describe("prepareStepRequest", () => {
     expect(prepared.providerOptions).toEqual({ openai: { promptCacheKey: expect.any(String) } });
     expect(prepared.messages?.[0]?.providerOptions).toBeUndefined();
   });
+
+  it("preserves Gateway transcript suppression alongside auto-caching and 1-hour caching, without touching direct models", () => {
+    const autoCached = prepareStepRequest({
+      messages: [{ content: "hi", role: "user" }],
+      profile: resolveModelProfile("anthropic/claude-sonnet-4-5"),
+      providerOptions: { gateway: { order: ["anthropic"], transcripts: true } },
+      session: createSession(),
+      suppressGatewayTranscripts: true,
+    });
+    expect(autoCached.providerOptions).toEqual({
+      gateway: {
+        cacheAnchorMessageIndex: 0,
+        caching: "auto",
+        order: ["anthropic"],
+        sessionId: "session-test",
+        transcripts: false,
+      },
+    });
+
+    const explicitCache = prepareStepRequest({
+      messages: [{ content: "hi", role: "user" }],
+      profile: resolveModelProfile("anthropic/claude-sonnet-4-5", { anthropic: { ttl: "1h" } }),
+      providerOptions: { gateway: { caching: "auto", transcripts: { enabled: true } } },
+      session: createSession(),
+      suppressGatewayTranscripts: true,
+    });
+    expect(explicitCache.providerOptions).toEqual({
+      gateway: { sessionId: "session-test", transcripts: false },
+    });
+
+    const allowed = prepareStepRequest({
+      messages: [{ content: "hi", role: "user" }],
+      profile: resolveModelProfile("anthropic/claude-sonnet-4-5"),
+      session: createSession(),
+      suppressGatewayTranscripts: false,
+    });
+    expect(allowed.providerOptions).toEqual({
+      gateway: { cacheAnchorMessageIndex: 0, caching: "auto", sessionId: "session-test" },
+    });
+
+    const directModel = new MockLanguageModelV4({ modelId: "gpt-5", provider: "openai.chat" });
+    const directPrepared = prepareStepRequest({
+      messages: [{ content: "hi", role: "user" }],
+      profile: resolveModelProfile(directModel),
+      session: createSession(),
+      suppressGatewayTranscripts: true,
+    });
+    expect(directPrepared.providerOptions).toEqual({
+      openai: { promptCacheKey: expect.any(String) },
+    });
+  });
 });

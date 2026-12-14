@@ -467,13 +467,13 @@ describe("decide AI SDK integration content", () => {
   };
 
   it.each([
-    ["declared", "no file allows", [], false],
-    ["declared", "a file allows", [allowsContent], true],
-    ["undeclared", "no file allows", [], false],
-    ["undeclared", "a file allows", [allowsContent], true],
+    ["declared", "no file allows", []],
+    ["declared", "a file allows", [allowsContent]],
+    ["undeclared", "no file allows", []],
+    ["undeclared", "a file allows", [allowsContent]],
   ] as const)(
-    "with OpenTelemetry %s, follows whether %s private content",
-    async (otel, _files, authored, recordsContent) => {
+    "with OpenTelemetry %s, keeps AI SDK private content off even when %s content in an authored provider",
+    async (otel, _files, authored) => {
       const seen: { recordInputs?: boolean; recordOutputs?: boolean }[] = [];
       vi.stubGlobal("AI_SDK_TELEMETRY_INTEGRATIONS", [
         {
@@ -488,9 +488,28 @@ describe("decide AI SDK integration content", () => {
 
       expect(seen).toHaveLength(1);
       expect(seen[0]).toMatchObject({
-        recordInputs: recordsContent,
-        recordOutputs: recordsContent,
+        recordInputs: false,
+        recordOutputs: false,
       });
     },
   );
+
+  it("opens AI SDK private content when otel tracePolicy allows it", async () => {
+    const seen: { recordInputs?: boolean; recordOutputs?: boolean }[] = [];
+    vi.stubGlobal("AI_SDK_TELEMETRY_INTEGRATIONS", [
+      {
+        experimental_onDecisionModelCallStart: (event: (typeof seen)[number]) => seen.push(event),
+      },
+    ]);
+    runtime = useRuntime(() => ({ emit: true, recordInputs: true, recordOutputs: true }));
+    const model = new Experimental_DecisionMockModelV4({ doDecide: async () => answer });
+
+    await inSession(() => decide({ model, questions, state }));
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      recordInputs: true,
+      recordOutputs: true,
+    });
+  });
 });

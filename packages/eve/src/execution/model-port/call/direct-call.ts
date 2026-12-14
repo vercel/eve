@@ -245,6 +245,7 @@ export async function createDirectModelCaller(
           promptCache: promptCache === "turn" ? undefined : "none",
           providerOptions: active.reference.providerOptions,
           session,
+          suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
         }) as Record<string, JsonObject> | undefined;
         const cleanedProviderOptions =
           removedTools !== undefined
@@ -289,6 +290,7 @@ export async function createDirectModelCaller(
               runtime.instrumentation?.gatewayTraceContextHeaders,
             ),
             onError: () => {},
+            onLanguageModelCallStart: attempt?.onLanguageModelCallStart,
             onLanguageModelCallEnd: attempt?.onLanguageModelCallEnd,
             ...(nativePrepared.providerOptions !== undefined && {
               providerOptions: nativePrepared.providerOptions,

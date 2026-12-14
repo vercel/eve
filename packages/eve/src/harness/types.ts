@@ -174,11 +174,22 @@ export interface StepInstrumentationAttemptPlace {
   readonly turnId?: string;
 }
 
+export interface StepInstrumentationModelCallStartEvent {
+  readonly callId: string;
+  readonly instructions?: unknown;
+  readonly messages: readonly unknown[];
+  readonly tools?: readonly unknown[];
+}
+
+export interface StepInstrumentationModelCallEndEvent {
+  readonly callId: string;
+  readonly content?: readonly unknown[];
+  readonly providerMetadata?: Readonly<Record<string, unknown>>;
+}
+
 export interface StepInstrumentationAttempt {
-  readonly onLanguageModelCallEnd: (event: {
-    readonly callId: string;
-    readonly providerMetadata?: Readonly<Record<string, unknown>>;
-  }) => void;
+  readonly onLanguageModelCallStart: (event: StepInstrumentationModelCallStartEvent) => void;
+  readonly onLanguageModelCallEnd: (event: StepInstrumentationModelCallEndEvent) => void;
   readonly telemetry: TelemetryOptions | undefined;
 }
 
@@ -202,6 +213,7 @@ export interface StepInstrumentationRuntimeContextInput {
 
 export interface StepInstrumentation<TSession = HarnessSession> {
   readonly gatewayTraceContextHeaders?: () => Record<string, string> | undefined;
+  readonly suppressGatewayTranscripts?: boolean;
   readonly createHandleEvent: (input: {
     readonly handleEvent?: HandleEventFn;
     readonly isFrameworkTool?: (name: string) => boolean;

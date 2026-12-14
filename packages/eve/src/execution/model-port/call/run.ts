@@ -1132,6 +1132,7 @@ export async function runModelStep(
           },
           onLanguageModelCallStart: (event: LanguageModelCallStartEvent) => {
             modelCallId = event.callId;
+            attemptInstrumentation?.onLanguageModelCallStart(event);
           },
           onLanguageModelCallEnd: (event: LanguageModelCallEndEvent) => {
             attemptInstrumentation?.onLanguageModelCallEnd(event);
@@ -1150,6 +1151,7 @@ export async function runModelStep(
               profile: active.profile,
               providerOptions: effectiveProviderOptions,
               session,
+              suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
             }),
           reasoning:
             runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
