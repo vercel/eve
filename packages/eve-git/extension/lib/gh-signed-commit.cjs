@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-const { execFileSync } = require("node:child_process");
+const childProcess = require("node:child_process");
 const fs = require("node:fs");
 
 const args = process.argv.slice(2);
@@ -32,17 +32,104 @@ const headers = {
   "X-GitHub-Api-Version": "2022-11-28",
 };
 
-class RuleTimeout extends Error {}
-class RefUpdateTimeout extends Error {}
+const timeouts = [];
+const publication = { branch: options.branch, destination: "not_attempted" };
 
-function isRuleTimeout(status, reason) {
-  return (
-    [409, 422].includes(status) &&
-    /^Repository rule violations found\s+Timed out validating the rule\.$/iu.test(reason.trim())
+main().then(
+  () => reportTimeouts(true),
+  async (error) => {
+    await reportTimeouts(false);
+    process.stderr.write(
+      "gh-signed-commit: " + (error instanceof Error ? error.message : String(error)) + "\n",
+    );
+    process.exitCode = 1;
+  },
+);
+
+async function reportTimeouts(completed) {
+  if (!timeouts.length) return;
+  if (publication.destination === "unknown" && !("observed" in publication)) {
+    const tip = await branchHead(options.branch).catch(() => undefined);
+    publication.observed = tip;
+    if (tip !== undefined) {
+      if (tip === publication.before) publication.destination = "unchanged";
+      else if (tip === publication.base) publication.destination = "base_created";
+      else publication.destination = "changed";
+    }
+  }
+  const next = completed
+    ? "Do not replay the write; inspect any cleanup warning."
+    : publication.destination === "published"
+      ? "The remote write succeeded. Check local sync; do not republish."
+      : publication.destination === "not_attempted"
+        ? "No destination write attempted. Check local and temporary state before retrying."
+        : "Recheck the destination and compare parents and tree with the intended change before any retry. Do not assume a timed-out write failed.";
+  process.stderr.write(
+    "gh-signed-commit-status: " +
+      JSON.stringify({ ...publication, completed, timeouts, next }) +
+      "\n",
   );
 }
 
-main().catch((error) => fail(error instanceof Error ? error.message : String(error)));
+function isTimeout(error) {
+  return [error, error?.cause].some(
+    (e) =>
+      e?.name === "TimeoutError" ||
+      /^(?:ETIMEDOUT|ESOCKETTIMEDOUT|UND_ERR_.*TIMEOUT)$/u.test(e?.code) ||
+      /\b(?:timeout|timed out)\b/iu.test(e?.message),
+  );
+}
+
+async function github(operation, url, init) {
+  let response;
+  try {
+    response = await fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
+    let payload = {};
+    if (response.status !== 204) {
+      try {
+        payload = await response.json();
+      } catch (error) {
+        if (isTimeout(error)) throw error;
+        if (response.ok) throw new Error("Invalid GitHub response for " + operation);
+      }
+    }
+    const errors = Array.isArray(payload?.errors) ? payload.errors : [];
+    if (
+      [408, 502, 504].includes(response.status) ||
+      (!response.ok && isTimeout(payload)) ||
+      errors.some((e) => e.type === "TIMEOUT" || e.extensions?.code === "TIMEOUT" || isTimeout(e))
+    ) {
+      throw new Error(
+        "Timeout: " +
+          (payload?.message || errors.map((e) => e.message).join("; ") || response.status),
+      );
+    }
+    return { response, payload };
+  } catch (error) {
+    if (!isTimeout(error)) throw error;
+    const requestId = response?.headers.get("x-github-request-id");
+    timeouts.push({ operation, status: response?.status, requestId });
+    throw new Error(
+      operation +
+        " timed out" +
+        (requestId ? " (request " + requestId + ")" : "") +
+        ": " +
+        error.message,
+    );
+  }
+}
+
+function execFileSync(command, args, settings) {
+  try {
+    return childProcess.execFileSync(command, args, settings);
+  } catch (error) {
+    if (isTimeout({ code: error.code, message: error.stderr?.toString() })) {
+      timeouts.push({ operation: "git " + args[0] });
+      throw new Error("git " + args[0] + " timed out");
+    }
+    throw error;
+  }
+}
 
 async function main() {
   const inRepo = isGitRepository();
@@ -56,12 +143,14 @@ async function main() {
   if (changes.additions.length === 0 && changes.deletions.length === 0) {
     throw new Error("no staged changes; stage files with git add before running gh-signed-commit");
   }
+  publication.stagedTree = git("write-tree").toString().trim();
   const resolved = await resolveBranchAndBase(options.branch, options.base);
   let head = resolved.branchHead;
   if (head === null) {
     if (resolved.baseHead === null) {
       throw new Error("base ref not found: " + (resolved.baseName || options.base || "default"));
     }
+    Object.assign(publication, { destination: "unknown", before: null, base: resolved.baseHead });
     await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", {
       ref: "refs/heads/" + options.branch,
       sha: resolved.baseHead,
@@ -69,20 +158,22 @@ async function main() {
     head = resolved.baseHead;
   }
 
+  Object.assign(publication, { destination: "unknown", before: head });
   const oid = await createCommitOnBranch(
     options.branch,
     head,
     commitMessage(options.message, options.body),
     changes,
   );
-  syncStagedCheckout(oid, git("write-tree").toString().trim());
+  Object.assign(publication, { destination: "published", oid });
+  syncStagedCheckout(oid, publication.stagedTree);
   process.stdout.write(oid + "\n");
 }
 
 async function createCommitOnBranch(branchName, expectedHeadOid, message, changes) {
   const query =
     "mutation CreateCommitOnBranch($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid url } } }";
-  const response = await fetch(api + "/graphql", {
+  const { response, payload } = await github("create commit on " + branchName, api + "/graphql", {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -97,7 +188,6 @@ async function createCommitOnBranch(branchName, expectedHeadOid, message, change
       },
     }),
   });
-  const payload = await response.json();
   if (!response.ok || payload.errors?.length) {
     throw new Error(
       "GitHub commit failed: " +
@@ -119,6 +209,7 @@ async function publishServerMerge(inRepo) {
   if (head === null) throw new Error("branch not found: " + options.branch);
   const localHead = inRepo ? tryRevParse("HEAD") : null;
   const headline = options.message || "Merge " + options.merge + " into " + options.branch;
+  Object.assign(publication, { destination: "unknown", before: head });
   const oid = await mergeBranchOnGitHub(
     options.branch,
     options.merge,
@@ -128,6 +219,7 @@ async function publishServerMerge(inRepo) {
     process.stdout.write(head + "\n");
     return;
   }
+  Object.assign(publication, { destination: "published", oid });
   if (inRepo && localHead === head) {
     try {
       const shallow = isShallowRepository();
@@ -167,9 +259,13 @@ async function publishLocalMerge(mergeHead) {
         "); fetch and re-merge from the latest remote branch",
     );
   }
-  const remoteMerge = await fetch(api + "/repos/" + owner + "/" + repo + "/commits/" + mergeHead, {
-    headers,
-  });
+  const { response: remoteMerge } = await github(
+    "check merge head",
+    api + "/repos/" + owner + "/" + repo + "/commits/" + mergeHead,
+    {
+      headers,
+    },
+  );
   if (!remoteMerge.ok) {
     throw new Error(
       "merge head " +
@@ -184,6 +280,7 @@ async function publishLocalMerge(mergeHead) {
     options.message || readMergeHeadline() || "Merge " + label + " into " + options.branch;
   const stagedTree = git("write-tree").toString().trim();
 
+  Object.assign(publication, { before: head, stagedTree, mergeHead });
   let restore = [];
   let mergeParent = head;
   if (tryMergeTree(head, mergeHead) === null) {
@@ -215,32 +312,14 @@ async function publishLocalMerge(mergeHead) {
 
   const temp =
     "gh-signed-commit/" + mergeHead.slice(0, 12) + "-" + require("node:crypto").randomUUID();
-  const reverse = temp + "-reverse";
-  let active = temp;
-  const temporaryBranches = [];
-  async function createTemporaryBranch(branch, sha) {
-    try {
-      await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", {
-        ref: "refs/heads/" + branch,
-        sha,
-      });
-    } catch (error) {
-      if (error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
-      const tip = await branchHead(branch).catch(() => undefined);
-      if (tip === sha) temporaryBranches.push(branch);
-      else if (tip !== null)
-        process.stderr.write(
-          "gh-signed-commit: could not confirm temporary branch ownership; check " +
-            branch +
-            " manually\n",
-        );
-      throw error;
-    }
-    temporaryBranches.push(branch);
-  }
+  let created = false;
   let oid = null;
   try {
-    await createTemporaryBranch(temp, head);
+    await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", {
+      ref: "refs/heads/" + temp,
+      sha: head,
+    });
+    created = true;
     let tip = head;
     if (restore.length > 0) {
       const trailers = (options.body || "")
@@ -254,37 +333,17 @@ async function publishLocalMerge(mergeHead) {
         prep,
       );
     }
-    const message = options.body ? headline + "\n\n" + options.body : headline;
-    let mergeOid;
-    try {
-      mergeOid = await mergeBranchOnGitHub(temp, mergeHead, message);
-    } catch (error) {
-      if (
-        !(error instanceof RuleTimeout) ||
-        (await branchHead(options.branch)) !== head ||
-        (await branchHead(temp)) !== tip
-      )
-        throw error;
-      process.stderr.write(
-        error.message + "; trying once with the incoming commit as first parent\n",
-      );
-      await createTemporaryBranch(reverse, mergeHead);
-      active = reverse;
-      mergeOid = await mergeBranchOnGitHub(reverse, tip, message);
-    }
-    if (mergeOid === null) throw new Error("GitHub reported no merge for " + label);
-    const reversed = active === reverse;
-    expectFetched(
-      active,
-      mergeOid,
-      reversed ? mergeHead : tip,
-      expectedTree,
-      reversed ? tip : mergeHead,
+    const mergeOid = await mergeBranchOnGitHub(
+      temp,
+      mergeHead,
+      options.body ? headline + "\n\n" + options.body : headline,
     );
+    if (mergeOid === null) throw new Error("GitHub reported " + tip + " already contains " + label);
+    expectFetched(temp, mergeOid, tip, expectedTree, mergeHead);
     const resolve = stagedChanges("FETCH_HEAD");
     if (resolve.additions.length > 0 || resolve.deletions.length > 0) {
       const resolution = await createCommitOnBranch(
-        active,
+        temp,
         mergeOid,
         commitMessage(
           restore.length > 0 ? headline + " (resolve conflicts)" : headline,
@@ -292,21 +351,21 @@ async function publishLocalMerge(mergeHead) {
         ),
         resolve,
       );
-      expectFetched(active, resolution, mergeOid, stagedTree);
+      expectFetched(temp, resolution, mergeOid, stagedTree);
       oid = resolution;
     } else oid = mergeOid;
+    Object.assign(publication, { destination: "unknown", before: head, oid });
     await request(
       "PATCH",
       "/repos/" + owner + "/" + repo + "/git/refs/" + refPath(options.branch),
       { sha: oid, force: false },
     );
+    publication.destination = "published";
   } catch (error) {
-    const now = await branchHead(options.branch).catch(() => null);
+    const now = await branchHead(options.branch).catch(() => undefined);
+    publication.observed = now;
+    if (now !== undefined) publication.destination = now === head ? "unchanged" : "changed";
     if (oid === null || now !== oid) {
-      const recovery =
-        oid !== null && now === head && active === reverse && error instanceof RefUpdateTimeout
-          ? await publishRecovery(oid)
-          : "";
       const state =
         now === head
           ? options.branch + " was not changed"
@@ -315,22 +374,27 @@ async function publishLocalMerge(mergeHead) {
         (error instanceof Error ? error.message : String(error)) +
           "; " +
           state +
-          ", and the staged resolution is preserved" +
-          recovery +
-          (error instanceof RuleTimeout && active === reverse
-            ? "; both merge directions timed out. Inspect the rule evaluations and git diff --cached MERGE_HEAD before proposing a new branch from the incoming commit"
-            : ""),
+          ", and the staged resolution is preserved",
       );
     }
+    publication.destination = "published";
   } finally {
-    for (const branch of temporaryBranches.reverse()) {
-      const deleted = await fetch(
-        api + "/repos/" + owner + "/" + repo + "/git/refs/" + refPath(branch),
+    const candidate = created ? head : await branchHead(temp).catch(() => undefined);
+    if (candidate !== head && candidate !== null)
+      process.stderr.write(
+        "gh-signed-commit: could not confirm temporary branch ownership; check " +
+          temp +
+          " manually\n",
+      );
+    if (candidate === head) {
+      const deleted = await github(
+        "delete " + temp,
+        api + "/repos/" + owner + "/" + repo + "/git/refs/" + refPath(temp),
         { method: "DELETE", headers },
       ).catch(() => null);
-      if (!deleted || !deleted.ok)
+      if (!deleted || !deleted.response.ok)
         process.stderr.write(
-          "gh-signed-commit: could not delete temporary branch " + branch + "; delete it by hand\n",
+          "gh-signed-commit: could not delete temporary branch " + temp + "; delete it by hand\n",
         );
     }
   }
@@ -375,34 +439,21 @@ function refPath(branch) {
 async function mergeBranchOnGitHub(base, head, commitMessage) {
   const body = { base, head };
   if (commitMessage) body.commit_message = commitMessage;
-  const response = await fetch(api + "/repos/" + owner + "/" + repo + "/merges", {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-  });
+  const { response, payload } = await github(
+    "merge into " + base,
+    api + "/repos/" + owner + "/" + repo + "/merges",
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    },
+  );
   if (response.status === 204) return null;
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const reason = String(payload.message || response.status).trim();
-    const requestId = response.headers.get("x-github-request-id");
-    const detail =
-      "GitHub merge failed (" +
-      response.status +
-      (requestId ? ", request " + requestId : "") +
-      "): " +
-      reason;
-    if (isRuleTimeout(response.status, reason)) {
-      throw new RuleTimeout(
-        detail +
-          (base === options.branch
-            ? "; check the remote tip before preparing a local merge with git merge --no-commit --no-ff and publishing it with gh-signed-commit"
-            : ""),
-      );
-    }
-    if (base !== options.branch || /repository rule violations/i.test(reason))
-      throw new Error(detail);
-  }
-  if (response.status === 409) {
+  if (
+    base === options.branch &&
+    response.status === 409 &&
+    /merge conflict/iu.test(payload.message ?? "")
+  ) {
     throw new Error(
       "merge conflict merging " +
         head +
@@ -418,9 +469,7 @@ async function mergeBranchOnGitHub(base, head, commitMessage) {
   }
   if (!response.ok)
     throw new Error(
-      "GitHub merge failed: " +
-        (payload.message || response.status) +
-        "; --merge takes a branch name or commit SHA that exists on GitHub, such as main rather than origin/main",
+      "GitHub merge failed (" + response.status + "): " + (payload.message || response.status),
     );
   if (!payload.sha) throw new Error("GitHub merge returned no sha");
   if (payload.commit?.verification && payload.commit.verification.verified !== true) {
@@ -580,7 +629,8 @@ function diffNameOnly(fromRef, toRef) {
 function findMergeBase(left, right) {
   try {
     return git("merge-base", left, right).toString().trim();
-  } catch {
+  } catch (error) {
+    if (isTimeout(error)) throw error;
     throw new Error(
       "could not find merge-base between " +
         left +
@@ -615,7 +665,8 @@ function isGitRepository() {
         .toString()
         .trim() === "true"
     );
-  } catch {
+  } catch (error) {
+    if (isTimeout(error)) throw error;
     return false;
   }
 }
@@ -629,7 +680,8 @@ function tryRevParse(ref) {
         .toString()
         .trim() || null
     );
-  } catch {
+  } catch (error) {
+    if (isTimeout(error)) throw error;
     return null;
   }
 }
@@ -666,12 +718,11 @@ async function resolveBranchAndBase(branchName, baseName) {
   const variables = baseName
     ? { owner, repo, branch: "refs/heads/" + branchName, base: "refs/heads/" + baseName }
     : { owner, repo, branch: "refs/heads/" + branchName };
-  const response = await fetch(api + "/graphql", {
+  const { response, payload } = await github("resolve branch", api + "/graphql", {
     method: "POST",
     headers,
     body: JSON.stringify({ query, variables }),
   });
-  const payload = await response.json();
   if (!response.ok || payload.errors?.length) {
     throw new Error(
       "GitHub ref lookup failed: " +
@@ -690,73 +741,41 @@ async function resolveBranchAndBase(branchName, baseName) {
 }
 
 async function branchHead(branch) {
-  const response = await fetch(
+  const { response, payload } = await github(
+    "read " + branch,
     api + "/repos/" + owner + "/" + repo + "/git/ref/" + encodeURIComponent("heads/" + branch),
     { headers },
   );
   if (response.status === 404) return null;
-  const payload = await response.json();
   if (!response.ok) throw new Error("GitHub ref lookup failed: " + response.status);
   return payload.object.sha;
 }
 
-async function publishRecovery(oid) {
-  const branch = "eve-recovery/" + oid;
-  let failure;
-  try {
-    await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", {
-      ref: "refs/heads/" + branch,
-      sha: oid,
-    });
-  } catch (error) {
-    failure = error;
-  }
-  if ((await branchHead(branch).catch(() => null)) !== oid) {
-    return (
-      "; could not confirm recovery branch " +
-      branch +
-      (failure instanceof Error ? ": " + failure.message : "")
-    );
-  }
-  return (
-    "; verified signed merge on recovery branch " +
-    branch +
-    ". Recheck the original branch for a delayed update. If still unchanged, offer a replacement PR from the recovery branch; do not force-push or close the original PR."
-  );
-}
-
 async function request(method, path, body) {
-  const response = await fetch(api + path, {
+  const { response, payload } = await github(method + " " + path, api + path, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const payload = await response.json().catch(() => null);
-  if (!response.ok) {
-    const reason = String(payload?.message || "");
-    const id = response.headers.get("x-github-request-id");
-    const message =
+  if (!response.ok)
+    throw new Error(
       "GitHub " +
-      method +
-      " " +
-      path +
-      " failed: " +
-      response.status +
-      (id ? " (request " + id + ")" : "") +
-      (reason ? ": " + reason : "");
-    if (
-      method === "PATCH" &&
-      ([408, 502, 504].includes(response.status) || isRuleTimeout(response.status, reason))
-    )
-      throw new RefUpdateTimeout(message);
-    throw Object.assign(new Error(message), { status: response.status });
-  }
-  if (!payload) throw new Error("Invalid GitHub response for " + method + " " + path);
+        method +
+        " " +
+        path +
+        " failed: " +
+        response.status +
+        ": " +
+        (payload.message ?? ""),
+    );
   return payload;
 }
 
 function git(...values) {
-  return execFileSync("git", values, { stdio: ["ignore", "pipe", "inherit"], maxBuffer: Infinity });
+  return execFileSync("git", values, {
+    stdio: ["ignore", "pipe", values[0] === "fetch" ? "pipe" : "inherit"],
+    maxBuffer: Infinity,
+  });
 }
 
 function fail(message) {
