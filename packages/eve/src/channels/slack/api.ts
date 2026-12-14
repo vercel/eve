@@ -267,9 +267,9 @@ export interface SlackThread {
    * starting author. Bot messages and user-less system messages are
    * excluded.
    *
-   * Shares {@link refresh} semantics: it observes at most the newest 600
-   * messages of the thread, and refresh failures are logged and swallowed,
-   * so the returned list may be empty or stale.
+   * Shares {@link refresh} semantics: it observes at most 600 messages
+   * (the newest in threads up to 2,400 replies), and refresh failures are
+   * logged and swallowed, so the returned list may be empty or stale.
    */
   listParticipants(): Promise<readonly string[]>;
 
@@ -323,10 +323,10 @@ export interface SlackThread {
   startTyping(status?: string): Promise<void>;
 
   /**
-   * Fetch the latest replies in this thread into {@link recentMessages}
-   * via `conversations.replies` (up to the newest 600 messages). Overlapping
-   * calls share one request. Failures are logged and swallowed without
-   * discarding the most recently loaded messages.
+   * Fetch replies in this thread into {@link recentMessages} via
+   * `conversations.replies` (up to 600 messages, the newest in threads up
+   * to 2,400 replies). Overlapping calls share one request. Failures are
+   * logged and swallowed without discarding previously loaded messages.
    */
   refresh(): Promise<void>;
 
@@ -519,6 +519,7 @@ export function buildSlackBinding(input: {
     readonly latest?: string;
     readonly size: number;
     readonly allowPartial?: boolean;
+    readonly keepPartialOnError?: boolean;
   }): Promise<readonly SlackThreadMessage[] | undefined> {
     if (!input.channelId || !currentThreadTs || codeChannel) {
       return undefined;
@@ -526,29 +527,44 @@ export function buildSlackBinding(input: {
     let window: Record<string, unknown>[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < THREAD_MAX_PAGES; page += 1) {
-      const response = await fetchSlackThreadReplies({
-        ...apiOptions,
-        channel: input.channelId,
-        cursor,
-        inclusive: options.latest === undefined ? undefined : true,
-        latest: options.latest,
-        limit: THREAD_PAGE_SIZE,
-        ts: currentThreadTs,
-      });
+      let response: Awaited<ReturnType<typeof fetchSlackThreadReplies>>;
+      try {
+        response = await fetchSlackThreadReplies({
+          ...apiOptions,
+          channel: input.channelId,
+          cursor,
+          inclusive: options.latest === undefined ? undefined : true,
+          latest: options.latest,
+          limit: THREAD_PAGE_SIZE,
+          ts: currentThreadTs,
+        });
+      } catch (error) {
+        if (
+          options.allowPartial &&
+          window.length > 0 &&
+          (options.keepPartialOnError === true || isSlackRateLimitError(error))
+        ) {
+          logError(log, "refresh page threw — keeping partial window", error, {
+            channelId: input.channelId,
+            page,
+          });
+          break;
+        }
+        throw error;
+      }
       window = [...window, ...(response.messages as Record<string, unknown>[])].slice(
         -options.size,
       );
       cursor = response.nextCursor;
       if (cursor === undefined || cursor === "") {
-        return window.map((raw) =>
-          parseThreadMessage(raw, currentThreadTs, {
-            appId: input.appId,
-            botUserId: input.botUserId,
-          }),
-        );
+        return parseThreadWindow(window);
       }
     }
     if (!options.allowPartial) return undefined;
+    return parseThreadWindow(window);
+  }
+
+  function parseThreadWindow(window: readonly Record<string, unknown>[]): SlackThreadMessage[] {
     return window.map((raw) =>
       parseThreadMessage(raw, currentThreadTs, {
         appId: input.appId,
@@ -567,7 +583,11 @@ export function buildSlackBinding(input: {
       }
       try {
         messages =
-          (await fetchThreadPages({ allowPartial: true, size: THREAD_REFRESH_LIMIT })) ?? [];
+          (await fetchThreadPages({
+            allowPartial: true,
+            keepPartialOnError: messages.length === 0,
+            size: THREAD_REFRESH_LIMIT,
+          })) ?? [];
       } catch (error) {
         logError(log, "refresh threw — swallowed", error, { channelId: input.channelId });
       }
@@ -775,6 +795,15 @@ function buildPostMessageOptions(
   }
   base.text = message.text;
   return base;
+}
+
+function isSlackRateLimitError(error: unknown): boolean {
+  if (!isObject(error)) return false;
+  const candidate = error as {
+    readonly status?: unknown;
+    readonly response?: { readonly error?: unknown };
+  };
+  return candidate.status === 429 || candidate.response?.error === "ratelimited";
 }
 
 function normalizeSlackApiBody(body: unknown): Record<string, unknown> {

@@ -878,6 +878,47 @@ describe("SlackThread.refresh", () => {
       expect.objectContaining({ level: "error", message: "refresh threw — swallowed" }),
     );
   });
+
+  it("keeps the partial window when a later page is rate-limited on a cold binding", async () => {
+    const logs = captureLogRecords();
+    const { thread } = buildSlackBinding({
+      botToken: "xoxb-test",
+      channelId: "C01",
+      threadTs: "1.0",
+      teamId: undefined,
+    });
+
+    mock.fetch
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            messages: [
+              { text: "msg 1", ts: "1.0", user: "U01" },
+              { text: "msg 2", ts: "2.0", user: "U02" },
+            ],
+            ok: true,
+            response_metadata: { next_cursor: "page-2" },
+          }),
+          { headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "ratelimited", ok: false }), {
+          headers: { "content-type": "application/json", "retry-after": "60" },
+          status: 429,
+        }),
+      );
+
+    await thread.refresh();
+
+    expect(thread.recentMessages.map((message) => message.ts)).toEqual(["1.0", "2.0"]);
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({
+        level: "error",
+        message: "refresh page threw — keeping partial window",
+      }),
+    );
+  });
 });
 
 describe("SlackThread.listParticipants", () => {
