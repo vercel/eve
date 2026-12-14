@@ -113,8 +113,10 @@ export function subscriptionHookToken(bindingId: string): string {
   return `eve:subscription:${bindingId}`;
 }
 
+export const SUBSCRIPTION_KEY_HOOK_PREFIX = "eve:subscription-key:";
+
 export function subscriptionKeyHookToken(source: SubscriptionKeySource, key: string): string {
-  return `eve:subscription-key:${source.kind}:${encodeURIComponent(source.name)}:${encodeURIComponent(key)}`;
+  return `${SUBSCRIPTION_KEY_HOOK_PREFIX}${source.kind}:${encodeURIComponent(source.name)}:${encodeURIComponent(key)}`;
 }
 
 export function sourceRef(source: SubscriptionSource): SubscriptionSourceRef {
