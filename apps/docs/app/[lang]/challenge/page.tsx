@@ -48,14 +48,6 @@ const brief = [
   ],
   ["Winners", <span className={briefValue}>{winnerCount}</span>],
   [
-    "Judging",
-    <ul className="space-y-1 text-copy-14 text-gray-900 sm:text-copy-16" role="list">
-      <li>Technical complexity</li>
-      <li>Usefulness</li>
-      <li>Creativity</li>
-    </ul>,
-  ],
-  [
     "Status",
     <>
       <span className={briefValue}>Winners announced</span>
@@ -175,11 +167,8 @@ export default function ChallengePage() {
             <HarnessLoop />
           </div>
           <div className="relative -mt-8 min-w-0 sm:-mt-12 lg:col-start-1 lg:row-start-1 lg:mt-0">
-            <p className="inline-flex items-center rounded-full border border-gray-400 bg-background-100 px-3 py-1 text-label-13 font-medium text-gray-900">
-              Winners announced
-            </p>
             <h1
-              className="mt-4 max-w-[11ch] text-balance text-heading-48 text-gray-1000 sm:text-heading-56 xl:text-heading-64"
+              className="max-w-[11ch] text-balance text-heading-48 text-gray-1000 sm:text-heading-56 xl:text-heading-64"
               id="challenge-title"
             >
               <span className="sr-only">eve </span>
@@ -200,7 +189,7 @@ export default function ChallengePage() {
         </div>
         <div className="relative bg-background-200">
           <dl
-            className={`${container} grid divide-y divide-gray-400 border-t border-gray-400 sm:grid-cols-2 sm:gap-x-8 sm:divide-y-0 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.5fr)_minmax(0,1fr)_minmax(0,0.9fr)]`}
+            className={`${container} grid divide-y divide-gray-400 border-t border-gray-400 sm:grid-cols-3 sm:gap-x-8 sm:divide-y-0 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.7fr)_minmax(0,1fr)]`}
           >
             {brief.map(([term, value]) => (
               <div
@@ -220,9 +209,6 @@ export default function ChallengePage() {
           <h2 className={heading} id="winners">
             Winners
           </h2>
-          <p className="mt-3 max-w-[42rem] text-pretty text-copy-16 text-gray-900">
-            Ten projects selected for technical complexity, usefulness, and creativity.
-          </p>
           <div className="mt-8 grid gap-4 md:grid-cols-2">
             {challengeWinners.map((winner) => {
               const xHref = winner.xPostUrl ?? winner.authorUrl;
