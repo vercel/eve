@@ -1,3 +1,4 @@
+import { isSummaryMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
 import { createFrameworkUserMessage } from "#harness/messages.js";
@@ -14,7 +15,7 @@ import {
   COMPACTION_PROMPT_ENVELOPE,
   COMPACTION_PROMPT_OVERHEAD_TOKENS,
 } from "./checkpoint-prompt.js";
-import { checkpointHead } from "./default-engine.js";
+import { checkpointHead, extractPreviousCheckpoint } from "./default-engine.js";
 import { textCompaction } from "./text.js";
 
 const user = (text: string): StoredHistoryMessage => ({
@@ -100,7 +101,7 @@ describe("textCompaction()", () => {
     );
 
     expect(requests).toHaveLength(1);
-    expect(kept.slice(0, 2)).toEqual(checkpointHead("SUMMARY"));
+    expect(kept.slice(0, 1)).toEqual(checkpointHead("SUMMARY"));
     expect(kept.at(-1)).toEqual(user("Now."));
   });
 
@@ -262,5 +263,83 @@ describe("textCompaction()", () => {
         createFrameworkUserMessage("context.compaction", COMPACTION_PROMPT_ENVELOPE.prompt),
       ]),
     );
+  });
+});
+
+describe("textCompaction({ placement })", () => {
+  const history = [user("First."), answer(filler), user("Second."), answer(filler), user("Now.")];
+
+  it("keeps the live user turn after the summary when placement is bottom", async () => {
+    const { ctx, requests } = context("automatic");
+
+    const kept = [...(await textCompaction({ placement: "bottom" })(withHistory(ctx, history)))!];
+
+    expect(kept.slice(-2)).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
+    expect(extractPreviousCheckpoint(kept as never).previousCheckpoint).toBe("SUMMARY");
+    expect(
+      kept.filter((message) => message.role === "user" && message.content === "Now."),
+    ).toHaveLength(1);
+    expect(JSON.stringify(requests[0]!.messages)).toContain("First.");
+    expect(JSON.stringify(requests[0]!.messages)).not.toContain("Second.");
+    expect(kept).toContainEqual(user("Second."));
+    expect(JSON.stringify(requests[0]!.messages)).not.toContain("Now.");
+  });
+
+  it("builds on the previous summary when it sits at the bottom", async () => {
+    const first = context("automatic");
+    const strategy = textCompaction({ placement: "bottom" });
+    const kept = [...(await strategy(withHistory(first.ctx, history)))!];
+
+    const later = [
+      ...kept.slice(0, -1),
+      answer(filler),
+      user("Later."),
+      answer(filler),
+      user("Now."),
+    ];
+    expect(extractPreviousCheckpoint(later as never).previousCheckpoint).toBe("SUMMARY");
+
+    const second = context("automatic", true);
+    const next = [...(await strategy(withHistory(second.ctx, later)))!];
+
+    expect(next.filter((message) => isSummaryMessage(message as never))).toHaveLength(1);
+    expect(next.slice(-2)).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
+    expect(JSON.stringify(second.requests[0]!.messages)).not.toContain("Now.");
+  });
+
+  it("escalates to the summary alone with the live user turn when the tail does not fit", async () => {
+    const strategy = textCompaction({ placement: "bottom" });
+    const recent = [
+      user("Old notes."),
+      answer(filler),
+      user("Read it."),
+      ...toolTurn("a"),
+      answer("Done."),
+      user("Now."),
+    ];
+    const first = [...(await strategy(withHistory(context("automatic").ctx, recent)))!];
+    const second = [...(await strategy(withHistory(context("automatic", true).ctx, first)))!];
+    const third = [...(await strategy(withHistory(context("automatic", true).ctx, second)))!];
+
+    expect(first.some((message) => message.role === "tool")).toBe(true);
+    expect(second.some((message) => message.role === "tool")).toBe(false);
+    expect(third).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
+  });
+
+  it("keeps the live turn and its tool loop verbatim and puts the summary after them mid-turn", async () => {
+    const { ctx, requests } = context("automatic");
+    const midTurn = [user("First."), answer(filler), user("Now."), ...toolTurn("live")];
+
+    const kept = [...(await textCompaction({ placement: "bottom" })(withHistory(ctx, midTurn)))!];
+
+    expect(kept.slice(1, 4)).toEqual([user("Now."), ...toolTurn("live")]);
+    expect(kept.slice(4, 5)).toEqual(checkpointHead("SUMMARY"));
+    expect(kept.at(-1)).toMatchObject({ kind: "execution.continuation" });
+    expect(JSON.stringify(requests[0]!.messages)).not.toContain("live");
+    expect(JSON.stringify(requests[0]!.messages)).not.toContain("Now.");
+  });
+
+  it("rejects a placement other than top or bottom", () => {
+    expect(() => textCompaction({ placement: "middle" as never })).toThrow("placement");
   });
 });

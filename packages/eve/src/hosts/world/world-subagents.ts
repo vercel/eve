@@ -167,11 +167,12 @@ export function createWorldAgentRuntime(
   }
   const route = options.route ?? [];
   let base!: WorldActorRuntime;
+  const { channelHost: _childChannelHost, ...subagentOptions } = options;
   const driver =
     agent.subagents !== undefined && Object.keys(agent.subagents).length > 0
       ? createWorldSubagentDriver(
           agent.subagents,
-          options,
+          subagentOptions,
           (sessionId) => base.getRecord(sessionId),
           (sessionId) => base.driveLimits(sessionId),
         )
@@ -281,9 +282,17 @@ export function createWorldAgentRuntime(
   };
   const self: WorldAgentRuntime = {
     ...wrapped,
-    async cancel(sessionId) {
-      await wrapped.stopTasks(sessionId);
-      return base.cancel(sessionId);
+    async cancel(sessionId, cancelOptions) {
+      let matched = false;
+      const result = await base.cancel(sessionId, {
+        ...cancelOptions,
+        onMatch: () => {
+          matched = true;
+          cancelOptions?.onMatch?.();
+        },
+      });
+      if (matched) await wrapped.stopTasks(sessionId);
+      return result;
     },
     async end(sessionId, reason) {
       await wrapped.stopTasks(sessionId);

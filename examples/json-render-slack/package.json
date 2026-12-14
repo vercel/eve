@@ -19,5 +19,8 @@
     "@types/node": "26.6.6",
     "chat": "4.45.0",
     "typescript": "7.0.2"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

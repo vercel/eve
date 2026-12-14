@@ -62,20 +62,11 @@
       {
         "content": [
           {
-            "text": "Summary of our conversation so far:",
+            "text": "Summary of our conversation so far:\n\nAlice asked about QA; it passed.",
             "type": "text"
           }
         ],
         "role": "user"
-      },
-      {
-        "content": [
-          {
-            "text": "Alice asked about QA; it passed.",
-            "type": "text"
-          }
-        ],
-        "role": "assistant"
       },
       {
         "content": [

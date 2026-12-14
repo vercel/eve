@@ -1,4 +1,4 @@
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import type {
   AgentLimitsDefinition,
   AgentReasoningDefinition,

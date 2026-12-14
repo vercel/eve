@@ -20,6 +20,7 @@ import {
   type WorkflowExtensionMount,
 } from "#internal/bundler/extension-mount-plugin.js";
 import { stripUnusedNodeEsmCompatBanner } from "#internal/node-esm-compat-banner.js";
+import { workflowTransformFilename } from "#internal/workflow-build/workflow-file-identity.js";
 import {
   applyWorkflowTransform,
   getImportPath,
@@ -287,7 +288,6 @@ export function createWorkflowTransformPlugin(input: {
   manifest: WorkflowManifest;
   projectRoot: string;
   sideEffectFiles?: readonly string[];
-  workingDir: string;
 }): WorkflowRolldownPlugin {
   const sideEffectFiles = new Set(
     input.sideEffectFiles?.map((filePath) => normalizeWorkflowModuleKey(filePath)) ?? [],
@@ -305,7 +305,11 @@ export function createWorkflowTransformPlugin(input: {
       }
 
       const code = await readFile(filePath, "utf8");
-      const relativeFilepath = createManifestRelativeFilepath(input.workingDir, filePath);
+      const relativeFilepath = workflowTransformFilename(
+        input.projectRoot,
+        filePath,
+        resolvePackageRoot(),
+      );
       const extensionMount = resolveExtensionMountForId(id, input.extensionMounts);
       const transformed = await applyWorkflowTransform(
         relativeFilepath,
@@ -528,21 +532,6 @@ function mergeWorkflowManifestSection<
   }
 
   return nextSection as TSection;
-}
-
-export function createManifestRelativeFilepath(workingDir: string, absolutePath: string): string {
-  const normalizedFile = absolutePath.replaceAll("\\", "/");
-  const normalizedWorkingDir = workingDir.replaceAll("\\", "/");
-  let relativePath = relative(normalizedWorkingDir, normalizedFile).replaceAll("\\", "/");
-
-  if (relativePath.startsWith("../")) {
-    relativePath = relativePath
-      .split("/")
-      .filter((part) => part !== "..")
-      .join("/");
-  }
-
-  return relativePath;
 }
 
 function isJavaScriptLikePath(path: string): boolean {

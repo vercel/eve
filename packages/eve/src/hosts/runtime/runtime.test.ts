@@ -919,6 +919,34 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
     await runtime.close();
   });
 
+  it("wakes other workers only when the durable line prefix advances", async () => {
+    const db = createMemoryStorage();
+    const prefixes: number[] = [];
+    const runtime = createRuntime({
+      agent: defineAgent({
+        model: createScriptedModel(["Hello"]).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: storageStrategy(db, {
+        pubsub: {
+          async publish(id) {
+            prefixes.push((await db.list(`lines:${id}/c/`)).length);
+          },
+          subscribe: () => () => {},
+        },
+      }),
+    });
+    try {
+      const session = runtime.session("notify");
+      expect((await (await session.send("Hi")).result()).reply).toBe("Hello");
+      await session.wake();
+    } finally {
+      await runtime.close();
+    }
+    expect(prefixes.at(-1)).toBe((await db.list("lines:notify/c/")).length);
+    expect(prefixes).toEqual([...new Set(prefixes)]);
+  });
+
   it("supports custom storage(adapter, options) with maxValueBytes blob spilling, encryption, and pubsub", async () => {
     const rawKv = createMemoryStorage();
     const published: string[] = [];

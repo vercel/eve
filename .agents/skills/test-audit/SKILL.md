@@ -184,8 +184,8 @@ Never edit source or tests while Vitest is running in the checkout.
    and `pnpm lint` are the proof that nothing else depended on it.
 5. Inspect `git diff --numstat`; report production/tooling separately from
    tests and test support. Report before and after tier timings for speed work.
-6. Follow the root `AGENTS.md` changeset rule. Test-only changes need none;
-   removing dead production code from `packages/eve` still needs one.
+6. Follow the root `AGENTS.md` changeset rule. Test-only changes and pure
+   internal dead-code removals with no user-visible effect need no changeset.
 
 ## Landing and continuation
 

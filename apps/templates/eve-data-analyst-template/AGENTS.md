@@ -1,6 +1,6 @@
 # eve Data Analyst
 
-This repository is a reusable Slack-based data analyst built on eve. It answers questions by exploring a Postgres database, applying the team's metric definitions, and running read-only SQL as the asking person's database role. Use Node.js 24 and pnpm.
+This repository is a reusable Slack-based data analyst built on eve. It answers questions by exploring a Postgres database, applying the team's metric definitions, and running read-only SQL as the asking person's database role. Use Node.js 26 and pnpm.
 
 These instructions are for agents maintaining the repository. The analyst's behavior is defined in [agent/instructions.md](agent/instructions.md), the skills under `agent/skills/`, and the dynamic instructions under `agent/instructions/`.
 
