@@ -1,6 +1,5 @@
 autoDedupe: true
 addMissingPeerTypes: true
-extendNodePath: false
 virtualStoreType: global
 
 lockfile:
