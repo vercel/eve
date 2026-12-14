@@ -87,6 +87,13 @@ globalThis.fetch = async (url, init = {}) => {
     const headSha = exists(body.head);
     if (!baseSha || !headSha) return Response.json({ message: "Head does not exist" }, { status: 404 });
     if (git(["merge-base", baseSha, headSha]) === headSha) return new Response(null, { status: 204 });
+    const rule = process.env.FAKE_MERGE_RULE;
+    if (rule === "deny" || rule === "timeout" || headSha === rule) {
+      const reason = rule === "deny" ? "Changes must be made through a pull request." : "Timed out validating the rule.";
+      return Response.json({ message: "Repository rule violations found\n\n" + reason + "\n\n" }, {
+        status: 409, headers: { "x-github-request-id": "ABC:123" },
+      });
+    }
     let tree;
     try {
       tree = git(["merge-tree", "--write-tree", baseSha, headSha]).split("\n")[0];

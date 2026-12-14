@@ -32,6 +32,8 @@ const headers = {
   "X-GitHub-Api-Version": "2022-11-28",
 };
 
+class RuleTimeout extends Error {}
+
 main().catch((error) => fail(error instanceof Error ? error.message : String(error)));
 
 async function main() {
@@ -204,14 +206,16 @@ async function publishLocalMerge(mergeHead) {
   stagedChanges(expectedTree);
 
   const temp = "gh-signed-commit/" + mergeHead.slice(0, 12) + "-" + Date.now().toString(36);
-  let created = false;
+  const reverse = temp + "-reverse";
+  let active = temp;
+  const temporaryBranches = [];
   let oid = null;
   try {
     await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", {
       ref: "refs/heads/" + temp,
       sha: head,
     });
-    created = true;
+    temporaryBranches.push(temp);
     let tip = head;
     if (restore.length > 0) {
       const trailers = (options.body || "")
@@ -225,17 +229,41 @@ async function publishLocalMerge(mergeHead) {
         prep,
       );
     }
-    const mergeOid = await mergeBranchOnGitHub(
-      temp,
-      mergeHead,
-      options.body ? headline + "\n\n" + options.body : headline,
+    const message = options.body ? headline + "\n\n" + options.body : headline;
+    let mergeOid;
+    try {
+      mergeOid = await mergeBranchOnGitHub(temp, mergeHead, message);
+    } catch (error) {
+      if (
+        !(error instanceof RuleTimeout) ||
+        (await branchHead(options.branch)) !== head ||
+        (await branchHead(temp)) !== tip
+      )
+        throw error;
+      process.stderr.write(
+        error.message + "; trying once with the incoming commit as first parent\n",
+      );
+      await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", {
+        ref: "refs/heads/" + reverse,
+        sha: mergeHead,
+      });
+      temporaryBranches.push(reverse);
+      active = reverse;
+      mergeOid = await mergeBranchOnGitHub(reverse, tip, message);
+    }
+    if (mergeOid === null) throw new Error("GitHub reported no merge for " + label);
+    const reversed = active === reverse;
+    expectFetched(
+      active,
+      mergeOid,
+      reversed ? mergeHead : tip,
+      expectedTree,
+      reversed ? tip : mergeHead,
     );
-    if (mergeOid === null) throw new Error("GitHub reported " + tip + " already contains " + label);
-    expectFetched(temp, mergeOid, tip, expectedTree, mergeHead);
     const resolve = stagedChanges("FETCH_HEAD");
     if (resolve.additions.length > 0 || resolve.deletions.length > 0) {
       const resolution = await createCommitOnBranch(
-        temp,
+        active,
         mergeOid,
         commitMessage(
           restore.length > 0 ? headline + " (resolve conflicts)" : headline,
@@ -243,7 +271,7 @@ async function publishLocalMerge(mergeHead) {
         ),
         resolve,
       );
-      expectFetched(temp, resolution, mergeOid, stagedTree);
+      expectFetched(active, resolution, mergeOid, stagedTree);
       oid = resolution;
     } else oid = mergeOid;
     await request(
@@ -262,18 +290,21 @@ async function publishLocalMerge(mergeHead) {
         (error instanceof Error ? error.message : String(error)) +
           "; " +
           state +
-          ", and the staged resolution is preserved",
+          ", and the staged resolution is preserved" +
+          (error instanceof RuleTimeout && active === reverse
+            ? "; both merge directions timed out. Inspect the rule evaluations and git diff --cached MERGE_HEAD before proposing a new branch from the incoming commit"
+            : ""),
       );
     }
   } finally {
-    if (created || (await branchHead(temp).catch(() => null))) {
+    for (const branch of temporaryBranches.reverse()) {
       const deleted = await fetch(
-        api + "/repos/" + owner + "/" + repo + "/git/refs/" + refPath(temp),
+        api + "/repos/" + owner + "/" + repo + "/git/refs/" + refPath(branch),
         { method: "DELETE", headers },
       ).catch(() => null);
       if (!deleted || !deleted.ok)
         process.stderr.write(
-          "gh-signed-commit: could not delete temporary branch " + temp + "; delete it by hand\n",
+          "gh-signed-commit: could not delete temporary branch " + branch + "; delete it by hand\n",
         );
     }
   }
@@ -325,14 +356,28 @@ async function mergeBranchOnGitHub(base, head, commitMessage) {
   });
   if (response.status === 204) return null;
   const payload = await response.json().catch(() => ({}));
-  if (base !== options.branch && !response.ok) {
-    throw new Error(
-      "GitHub could not merge " +
-        head +
-        " the way the local merge did (" +
-        (payload.message || response.status) +
-        "); ask a person to push this merge with a signing key",
-    );
+  if (!response.ok) {
+    const reason = String(payload.message || response.status).trim();
+    const requestId = response.headers.get("x-github-request-id");
+    const detail =
+      "GitHub merge failed (" +
+      response.status +
+      (requestId ? ", request " + requestId : "") +
+      "): " +
+      reason;
+    if (
+      [409, 422].includes(response.status) &&
+      /^Repository rule violations found\s+Timed out validating the rule\.$/iu.test(reason)
+    ) {
+      throw new RuleTimeout(
+        detail +
+          (base === options.branch
+            ? "; check the remote tip before preparing a local merge with git merge --no-commit --no-ff and publishing it with gh-signed-commit"
+            : ""),
+      );
+    }
+    if (base !== options.branch || /repository rule violations/i.test(reason))
+      throw new Error(detail);
   }
   if (response.status === 409) {
     throw new Error(
@@ -640,7 +685,15 @@ async function request(method, path, body) {
   });
   const payload = await response.json();
   if (!response.ok)
-    throw new Error("GitHub " + method + " " + path + " failed: " + response.status);
+    throw new Error(
+      "GitHub " +
+        method +
+        " " +
+        path +
+        " failed: " +
+        response.status +
+        (payload.message ? ": " + payload.message : ""),
+    );
   return payload;
 }
 

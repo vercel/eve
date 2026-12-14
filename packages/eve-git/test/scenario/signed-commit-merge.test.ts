@@ -333,6 +333,73 @@ for (const [name, env] of [
   });
 }
 
+test("distinguishes a direct rule timeout from a conflict and stops recovery if the branch moves", async () => {
+  await conflictOnShared();
+  const args = ["--repo", "owner/repo", "--branch", "feature", "--merge", "main"];
+  await assert.rejects(
+    run(args, dir, { FAKE_MERGE_RULE: "timeout" }),
+    stderrMatches(/Timed out validating the rule.*check the remote tip/u),
+  );
+  await resolve({ "shared.txt": "resolved\n" });
+  await writeFile(log, "");
+  await assert.rejects(
+    run(args, work, { FAKE_MERGE_RULE: "timeout", FAKE_PUSH_BEFORE_MERGE: "feature" }),
+    stderrMatches(/feature now points at/u),
+  );
+  assert.equal((await readRequests()).filter((r) => r.pathname.endsWith("/merges")).length, 1);
+  assert.equal(await git(remote, "show", "feature:bob.txt"), "bob");
+  assert.equal(await tempBranches(), "");
+});
+
+test("recovers when GitHub times out validating incoming history without losing either parent", async () => {
+  await conflictOnShared();
+  await resolve({ "shared.txt": "resolved\n" });
+  const tree = await git(work, "write-tree");
+  const feature = await git(work, "rev-parse", "HEAD");
+  const main = await git(work, "rev-parse", "MERGE_HEAD");
+  const { stdout } = await run(
+    ["--repo", "owner/repo", "--branch", "feature", "--merge", main],
+    work,
+    { FAKE_MERGE_RULE: main },
+  );
+  assert.equal(await git(remote, "rev-parse", "feature"), stdout.trim());
+  assert.equal(await git(remote, "rev-parse", "feature^{tree}"), tree);
+  for (const parent of [feature, main])
+    await git(remote, "merge-base", "--is-ancestor", parent, "feature");
+  assert.equal(await tempBranches(), "");
+  assert.equal(await git(work, "status", "--porcelain"), "");
+});
+
+for (const [rule, attempts, reason] of [
+  ["timeout", 2, "Timed out validating the rule"],
+  ["deny", 1, "Changes must be made through a pull request"],
+] as const) {
+  test(`preserves the staged resolution on a persistent repository rule failure: ${rule}`, async () => {
+    await conflictOnShared();
+    await resolve({ "shared.txt": "resolved\n" });
+    const tree = await git(work, "write-tree");
+    const before = await git(remote, "rev-parse", "feature");
+    const main = await git(work, "rev-parse", "MERGE_HEAD");
+    await assert.rejects(
+      run(["--repo", "owner/repo", "--branch", "feature"], work, { FAKE_MERGE_RULE: rule }),
+      (error: { stderr: string }) => {
+        assert.ok(error.stderr.includes(reason));
+        assert.match(error.stderr, /ABC:123/u);
+        assert.doesNotMatch(error.stderr, /signing key|merge conflict/u);
+        return true;
+      },
+    );
+    assert.equal(
+      (await readRequests()).filter((r) => r.pathname.endsWith("/merges")).length,
+      attempts,
+    );
+    assert.equal(await git(remote, "rev-parse", "feature"), before);
+    assert.equal(await git(work, "write-tree"), tree);
+    assert.equal(await git(work, "rev-parse", "MERGE_HEAD"), main);
+    assert.equal(await tempBranches(), "");
+  });
+}
+
 test("publishes to the named branch even when its name contains #", async () => {
   await commitOn("main#hotfix", { "shared.txt": "hotfix\n" });
   const main = await commitOn("main", { "shared.txt": "main\n" });
