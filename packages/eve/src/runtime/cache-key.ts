@@ -19,15 +19,26 @@ const diskKeys = new Map<string, { readonly key: string; readonly mtimeMs: numbe
 export async function resolveRuntimeCompiledArtifactsVersionedCacheKey(
   source: RuntimeCompiledArtifactsSource,
 ): Promise<string> {
+  const own = await resolveOwnVersionedCacheKey(source);
+  if (source.kind !== "disk" || source.scheduleCollectionsSource === undefined) return own;
+  const host = await resolveRuntimeCompiledArtifactsVersionedCacheKey(
+    source.scheduleCollectionsSource,
+  );
+  return `${own}:host-version=${host}`;
+}
+
+async function resolveOwnVersionedCacheKey(
+  source: RuntimeCompiledArtifactsSource,
+): Promise<string> {
   const baseKey = getRuntimeCompiledArtifactsCacheKey(source);
 
   if (source.kind !== "disk") {
     const artifacts = readBundledCompiledArtifacts();
     if (artifacts === null) return baseKey;
-    const known = bundledKeys.get(artifacts);
-    if (known !== undefined) return known;
+    const knownSuffix = bundledKeys.get(artifacts);
+    if (knownSuffix !== undefined) return `${baseKey}${knownSuffix}`;
     const { key } = await resolveVersionedKey(source, baseKey, undefined);
-    bundledKeys.set(artifacts, key);
+    bundledKeys.set(artifacts, key.slice(baseKey.length));
     return key;
   }
 

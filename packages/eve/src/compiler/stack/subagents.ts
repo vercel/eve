@@ -2,7 +2,7 @@ import { isRemoteAgentDefinition } from "#compiler/normalize-subagent.js";
 import { assertNotConnectionOwned } from "#shared/connection-ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
-import type { DurableDynamicSubagentSelection } from "#context/keys.js";
+import type { DurableDynamicSubagentSelection } from "#execution/agent-sessions/target.js";
 import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";

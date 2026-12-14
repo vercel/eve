@@ -1,3 +1,4 @@
+import { SiGithub, SiX, SiYoutube } from "@icons-pack/react-simple-icons";
 import { ArrowRight, ArrowUpRight, Plus } from "lucide-react";
 import type { Metadata } from "next";
 import Image from "next/image";
@@ -17,13 +18,15 @@ import {
 } from "./challenge-details";
 import { GlyphField } from "./glyph-field";
 import { HarnessLoop } from "./harness-loop-view";
+import { WinnerArtwork } from "./winner-artwork";
+import { challengeWinners } from "./winners";
 
 const credits = "$100 in Vercel AI Gateway credits";
 const swag = "limited-edition eve swag";
 const prizes = `${credits} and ${swag}`;
 const closingMessage =
-  "Thank you for your submissions. Stay tuned as we will be announcing winners shortly.";
-const description = `Submissions for the ${challengeTitle} are closed. ${closingMessage}`;
+  "Meet the 10 winning projects built with eve. Thank you to everyone who submitted.";
+const description = `Meet the ${winnerCount} winners of the ${challengeTitle}.`;
 const title = pageTitleMetadata(challengeTitle);
 
 export const metadata: Metadata = {
@@ -45,17 +48,9 @@ const brief = [
   ],
   ["Winners", <span className={briefValue}>{winnerCount}</span>],
   [
-    "Judging",
-    <ul className="space-y-1 text-copy-14 text-gray-900 sm:text-copy-16" role="list">
-      <li>Technical complexity</li>
-      <li>Usefulness</li>
-      <li>Creativity</li>
-    </ul>,
-  ],
-  [
     "Status",
     <>
-      <span className={briefValue}>Submissions closed</span>
+      <span className={briefValue}>Winners announced</span>
       <span className="block pt-1 text-copy-14 text-gray-900">Closed {challengeDeadline}</span>
     </>,
   ],
@@ -89,8 +84,8 @@ const templates = [
 
 const faqs = [
   [
-    "How are winners chosen?",
-    "The eve team is reviewing entries and taking into consideration technical complexity, usefulness, and creativity.",
+    "How were winners chosen?",
+    "The eve team reviewed entries for technical complexity, usefulness, and creativity.",
   ],
   [
     "How will winners hear from the eve team?",
@@ -122,12 +117,13 @@ const primaryAction =
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-gray-1000 px-4 text-label-14 font-medium text-background-100 hover:bg-gray-900";
 const secondaryAction =
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-gray-400 bg-background-100 px-4 text-label-14 font-medium text-gray-1000 hover:bg-gray-100";
+const winnerIconLink =
+  "inline-flex size-7 items-center justify-center rounded-md text-gray-900 transition-colors hover:bg-gray-200/70 hover:text-gray-1000";
 
 const challengeFaqEntries = [
   {
-    question: "How are winners chosen?",
-    answer:
-      "The eve team is reviewing entries and taking into consideration technical complexity, usefulness, and creativity.",
+    question: "How were winners chosen?",
+    answer: "The eve team reviewed entries for technical complexity, usefulness, and creativity.",
   },
   {
     question: "How will winners hear from the eve team?",
@@ -171,11 +167,8 @@ export default function ChallengePage() {
             <HarnessLoop />
           </div>
           <div className="relative -mt-8 min-w-0 sm:-mt-12 lg:col-start-1 lg:row-start-1 lg:mt-0">
-            <p className="inline-flex items-center rounded-full border border-gray-400 bg-background-100 px-3 py-1 text-label-13 font-medium text-gray-900">
-              Submissions closed
-            </p>
             <h1
-              className="mt-4 max-w-[11ch] text-balance text-heading-48 text-gray-1000 sm:text-heading-56 xl:text-heading-64"
+              className="max-w-[11ch] text-balance text-heading-48 text-gray-1000 sm:text-heading-56 xl:text-heading-64"
               id="challenge-title"
             >
               <span className="sr-only">eve </span>
@@ -185,8 +178,8 @@ export default function ChallengePage() {
               {closingMessage}
             </p>
             <div className="mt-6 flex flex-col gap-3 sm:flex-row">
-              <a className={primaryAction} href={eveOnX}>
-                Follow @eve on X <ArrowUpRight aria-hidden size={16} />
+              <a className={primaryAction} href="#winners">
+                View winners <ArrowRight aria-hidden size={16} />
               </a>
               <Link className={secondaryAction} href="/docs/getting-started" prefetch={true}>
                 Get started with eve <ArrowRight aria-hidden size={16} />
@@ -196,7 +189,7 @@ export default function ChallengePage() {
         </div>
         <div className="relative bg-background-200">
           <dl
-            className={`${container} grid divide-y divide-gray-400 border-t border-gray-400 sm:grid-cols-2 sm:gap-x-8 sm:divide-y-0 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.5fr)_minmax(0,1fr)_minmax(0,0.9fr)]`}
+            className={`${container} grid divide-y divide-gray-400 border-t border-gray-400 sm:grid-cols-3 sm:gap-x-8 sm:divide-y-0 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.7fr)_minmax(0,1fr)]`}
           >
             {brief.map(([term, value]) => (
               <div
@@ -208,6 +201,95 @@ export default function ChallengePage() {
               </div>
             ))}
           </dl>
+        </div>
+      </section>
+
+      <section aria-labelledby="winners" className="border-b border-gray-400">
+        <div className={`${container} py-16 sm:py-24`}>
+          <h2 className={heading} id="winners">
+            Winners
+          </h2>
+          <div className="mt-8 grid gap-4 md:grid-cols-2">
+            {challengeWinners.map((winner) => {
+              const xHref = winner.xPostUrl ?? winner.authorUrl;
+              const xLabel = winner.xPostUrl
+                ? `Post on X for ${winner.title}`
+                : `${winner.author} on X`;
+              return (
+                <article
+                  className="group flex min-w-0 flex-col overflow-hidden rounded-xl border border-gray-400 bg-background-100 transition-colors hover:border-gray-500"
+                  key={winner.title}
+                >
+                  <WinnerArtwork id={winner.id} />
+                  <div className="flex-1 p-5 lg:p-6">
+                    <h3 className="text-heading-20 text-gray-1000">{winner.title}</h3>
+                    <p className="mt-2 text-pretty text-copy-14 text-gray-900">
+                      {winner.description}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 border-t border-gray-400/60 bg-background-200/40 px-5 py-3 lg:px-6">
+                    <a
+                      className="inline-flex min-w-0 items-center gap-2.5 text-label-14 font-medium text-gray-900 underline-offset-4 hover:text-gray-1000 hover:underline"
+                      href={winner.authorUrl}
+                      rel="noopener noreferrer"
+                      target="_blank"
+                    >
+                      {winner.avatar ? (
+                        <Image
+                          alt=""
+                          className="size-8 shrink-0 rounded-full border border-gray-400/60 object-cover"
+                          height={32}
+                          src={winner.avatar}
+                          width={32}
+                        />
+                      ) : (
+                        <span
+                          aria-hidden
+                          className="inline-flex size-8 shrink-0 items-center justify-center rounded-full border border-gray-400/60 bg-gray-200 text-label-13 font-medium text-gray-900 uppercase"
+                        >
+                          {winner.author.replace(/^@/, "").slice(0, 1)}
+                        </span>
+                      )}
+                      <span className="truncate">{winner.author}</span>
+                    </a>
+                    <div className="-mr-1.5 flex shrink-0 items-center gap-0.5">
+                      {winner.youtubeUrl ? (
+                        <a
+                          aria-label={`Watch YouTube demo for ${winner.title}`}
+                          className={winnerIconLink}
+                          href={winner.youtubeUrl}
+                          rel="noopener noreferrer"
+                          target="_blank"
+                        >
+                          <SiYoutube aria-hidden className="size-[18px]" />
+                        </a>
+                      ) : null}
+                      {winner.githubUrl ? (
+                        <a
+                          aria-label={`GitHub repository for ${winner.title}`}
+                          className={winnerIconLink}
+                          href={winner.githubUrl}
+                          rel="noopener noreferrer"
+                          target="_blank"
+                        >
+                          <SiGithub aria-hidden className="size-4" />
+                        </a>
+                      ) : null}
+                      <a
+                        aria-label={xLabel}
+                        className={winnerIconLink}
+                        href={xHref}
+                        rel="noopener noreferrer"
+                        target="_blank"
+                      >
+                        <SiX aria-hidden className="size-3.5" />
+                      </a>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
         </div>
       </section>
 

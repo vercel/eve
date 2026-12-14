@@ -1,6 +1,7 @@
 import path from "node:path";
 import { createGeistdocs } from "@vercel/geistdocs/next";
 import type { NextConfig } from "next";
+import { turbopackAdditionalRoots } from "../../scripts/turbopack-roots.mjs";
 import {
   compatibilityRedirects,
   defaultLanguageRedirects,
@@ -30,6 +31,7 @@ const config: NextConfig = {
   experimental: {
     globalNotFound: true,
     turbopackFileSystemCacheForDev: true,
+    turbopackAdditionalRoots: turbopackAdditionalRoots(import.meta.dirname),
   },
 
   images: {

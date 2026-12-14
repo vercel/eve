@@ -1,4 +1,9 @@
 // @linux-only: session edge cases; compiled from memory; Workflow + in-process cells
+import { hydrateStepReturnValue } from "#compiled/@workflow/core/serialization.js";
+import type {
+  WorkflowToolRunMessage,
+  WorkflowToolRunMessageBatch,
+} from "#execution/tools/workflow/messages.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import type { DeliverPayload, SessionAuthContext, SessionParent } from "#channel/types.js";
 import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
@@ -327,6 +332,7 @@ interface ToolSpec {
 type Stage = SessionStreamEvent[];
 
 interface Session {
+  readonly runId: string;
   readonly next: (label: string) => Promise<Stage>;
   readonly until: (
     label: string,
@@ -548,6 +554,7 @@ async function withSession(
           });
         },
         next: (label) => read(label, stream.nextTurn()),
+        runId: run.runId,
         async send(message, auth = ALICE, extra: Record<string, unknown> = {}) {
           await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
             auth,
@@ -2627,7 +2634,6 @@ describe("work delegated to a child session", () => {
   });
 
   it("does not stop a subagent whose approval opens at the step boundary after the user's steering message arrived", async () => {
-    const parentStreaming = gate();
     const releaseParent = gate();
     const childGate = gate();
     const { events, ran } = await withSession(
@@ -2672,17 +2678,56 @@ describe("work delegated to a child session", () => {
           }
           if (prompt.includes("Child deployed.")) return "All done.";
           if (prompt.includes("Also note X")) return "Noted X.";
-          parentStreaming.open();
           return heldReply("Streaming parent update.", releaseParent.wait, "Working...");
         }),
         tools: [{ approval: true, name: "deploy" }],
       },
       async (session) => {
-        await waitForOwnerGate(parentStreaming.wait, "parent streaming", session.events);
-        await session.send("Also note X", ALICE);
-        childGate.open();
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        releaseParent.open();
+        try {
+          await session.until(
+            "parent streaming",
+            (event) => event.type === "content.delta" && event.data.delta.includes("Working..."),
+          );
+          await session.send("Also note X", ALICE);
+          childGate.open();
+          const world = await getWorld();
+          await vi.waitFor(
+            async () => {
+              const { data } = await world.events.list({
+                runId: session.runId,
+                resolveData: "all",
+                pagination: { limit: 25, sortOrder: "desc" },
+              });
+              for (const event of data) {
+                if (event.eventType !== "hook_received") continue;
+                const payload = (await hydrateStepReturnValue(
+                  event.eventData.payload,
+                  session.runId,
+                  undefined,
+                )) as WorkflowToolRunMessage | WorkflowToolRunMessageBatch | undefined;
+                const messages = payload?.kind === "workflow-batch" ? payload.messages : [payload];
+                if (
+                  messages.some(
+                    (message) =>
+                      message?.kind === "request" &&
+                      message.request.kind === "relay" &&
+                      message.request.event.events.some(
+                        (entry) =>
+                          entry.type === "interaction.opened" &&
+                          entry.data.request.kind === "approval",
+                      ),
+                  )
+                )
+                  return;
+              }
+              throw new Error("Child approval has not reached the parent inbox.");
+            },
+            { timeout: 10_000 },
+          );
+        } finally {
+          childGate.open();
+          releaseParent.open();
+        }
         await session.until(
           "child approval opened",
           (event) => event.type === "interaction.opened",

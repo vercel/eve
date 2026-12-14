@@ -4,9 +4,9 @@ import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js"
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { CallResolver, HarnessToolLookup, HarnessToolMap } from "#harness/types.js";
-import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import type { JsonObject } from "#shared/json.js";
+import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 
 export interface CatalogSkill {
   readonly deferred: boolean;
@@ -48,7 +48,6 @@ export interface Route {
 }
 export interface Callable {
   readonly agentApproval: ApprovalPolicy | undefined;
-  readonly channels: readonly ResolvedChannelDefinition[];
   readonly entries: HarnessToolMap;
   readonly deferred: HarnessToolMap;
   readonly connections: readonly ResolvedConnectionDefinition[];
@@ -62,7 +61,6 @@ export interface Callable {
 export interface StepCatalog extends HarnessToolLookup {
   readonly advertised: HarnessToolMap;
   readonly callable: Callable;
-  readonly channels: readonly ResolvedChannelDefinition[];
   readonly connections: readonly ResolvedConnectionDefinition[];
   readonly deferred: HarnessToolMap;
   readonly entries: HarnessToolMap;

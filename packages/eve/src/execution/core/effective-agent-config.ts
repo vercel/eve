@@ -1,6 +1,6 @@
 import type { ContextReader } from "#context/key.js";
 import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import { sessionAgent } from "#definitions/agent.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { AgentLimitsDefinition, AgentReasoningDefinition } from "#shared/agent-definition.js";

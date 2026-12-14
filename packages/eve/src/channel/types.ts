@@ -18,7 +18,7 @@ import type {
 import type { ResponseOutcome } from "#protocol/session-events/families/response.js";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import type { JsonObject } from "#shared/json.js";
-import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { ConversationContext } from "#context/conversation-context.js";
 import type { StubScope } from "#tool-stubs/types.js";
 
@@ -85,30 +85,8 @@ export interface DeliverPayload extends Omit<ChannelDelivery, "state"> {
   readonly [key: string]: unknown;
 }
 
-import type { TurnMode } from "#protocol/turn-mode.js";
-export type { TurnMode };
-
-/**
- * What a steering message does when the running turn runs as another principal.
- * - `"match"` (the default): it joins only a turn whose caller is its sender.
- * - `"retain"`: it also joins another principal's turn as input, and the turn retains its caller.
- */
-export type PrincipalPolicy = "match" | "retain";
-
-/**
- * Controls how a channel message interacts with an active turn: `"steer"` joins it, and
- * `"queue"` waits for it to end. `"steer"` is `{ mode: "steer" }`, and `"queue"` is
- * `{ mode: "queue" }`.
- *
- * A steering policy's `principal` decides what the message does when the turn runs as someone
- * else:
- * - `"match"` (the default): the message waits for the turn to end, then starts a turn as its sender.
- * - `"retain"`: the message joins as input, and the turn retains its caller.
- */
-export type TurnPolicy =
-  | TurnMode
-  | { readonly mode: "queue" }
-  | { readonly mode: "steer"; readonly principal?: PrincipalPolicy };
+import type { PrincipalPolicy, TurnMode, TurnPolicy } from "#protocol/turn-mode.js";
+export type { PrincipalPolicy, TurnMode, TurnPolicy };
 
 export const DEFAULT_TURN_POLICY: TurnMode = "steer";
 
@@ -155,11 +133,6 @@ export type SessionCommand =
 
 export interface SessionControlIdentity {
   readonly deliveryId: string;
-  readonly auth?: SessionAuthContext | null;
-}
-
-/** Who sends a control, so the delivery it arrives as names them. */
-export interface SessionControlOptions {
   readonly auth?: SessionAuthContext | null;
 }
 
@@ -399,5 +372,5 @@ export interface Runtime {
   prewarmSession?(sessionId: string): Promise<PrewarmSessionResult>;
 }
 
-export type { SessionStreamOptions } from "#shared/session.js";
-import type { SessionStreamOptions } from "#shared/session.js";
+export type { SessionControlOptions, SessionStreamOptions } from "#shared/session.js";
+import type { SessionControlOptions, SessionStreamOptions } from "#shared/session.js";
