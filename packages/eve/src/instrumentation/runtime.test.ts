@@ -724,11 +724,11 @@ describe("bindInstrumentationRuntime", () => {
   );
 
   it.each([
-    ["an authored file's", { parallel: [{ name: "sentry", tracePolicy: allowsInputs }] }, true],
-    ["eve's own", { serialBefore: [{ name: "internal:otel", tracePolicy: allowsInputs }] }, false],
+    ["an authored file's", { parallel: [{ name: "sentry", tracePolicy: allowsInputs }] }],
+    ["eve's own", { serialBefore: [{ name: "internal:otel", tracePolicy: allowsInputs }] }],
   ] as const)(
-    "lets %s policy open AI SDK inputs on a private call",
-    async (_label, groups, recordsInputs) => {
+    "does not let %s policy open AI SDK inputs on a private call",
+    async (_label, groups) => {
       const instrumentation = bindInstrumentationRuntime(
         {
           ...createRuntime(createInstrumentationHooks(groups)),
@@ -750,7 +750,7 @@ describe("bindInstrumentationRuntime", () => {
             .telemetry,
       );
 
-      expect(telemetry).toMatchObject({ recordInputs: recordsInputs, recordOutputs: false });
+      expect(telemetry).toMatchObject({ recordInputs: false, recordOutputs: false });
     },
   );
 

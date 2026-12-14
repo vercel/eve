@@ -290,6 +290,7 @@ export async function createDirectModelCaller(
               runtime.instrumentation?.gatewayTraceContextHeaders,
             ),
             onError: () => {},
+            onLanguageModelCallStart: attempt?.onLanguageModelCallStart,
             onLanguageModelCallEnd: attempt?.onLanguageModelCallEnd,
             ...(nativePrepared.providerOptions !== undefined && {
               providerOptions: nativePrepared.providerOptions,
