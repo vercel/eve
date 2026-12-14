@@ -1,6 +1,7 @@
 import type { LanguageModel, ModelMessage } from "ai";
 
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
+import { SandboxKey } from "#context/keys.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
   type RequestPrefix,
@@ -241,6 +242,10 @@ export async function decideHistory(
     defaultOptions,
     estimateRatio: estimateScale(compaction),
     fixedTokens,
+    getSandbox: async (options) => {
+      const access = runtime.ctx.get(SandboxKey);
+      return (options?.start === true ? await access?.get() : access?.peek?.()) ?? undefined;
+    },
     identity,
     overflow: run.overflow,
     requested: run.requested,

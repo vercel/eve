@@ -50,9 +50,16 @@ export function checkHistory(
     isCheckpointMarker(message) ? [index] : [],
   );
   const afterOpaque = leadingOpaqueItems(messages);
-  if (checkpoints.some((index) => index !== afterOpaque) || checkpoints.length > 1) {
+  const atTail = (index: number) =>
+    messages[index + 1]?.role === "assistant" &&
+    (index + 2 === messages.length ||
+      (index + 3 === messages.length && messages.at(-1)?.role === "user"));
+  if (
+    checkpoints.some((index) => index !== afterOpaque && !atTail(index)) ||
+    checkpoints.length > 1
+  ) {
     throw new Error(
-      `${subject} has a checkpoint after other messages. A checkpoint goes first, or right after the provider-opaque items that open the history.`,
+      `${subject} has a checkpoint in the middle of the messages. A checkpoint goes first, right after the provider-opaque items that open the history, or last, followed by at most one user message.`,
     );
   }
   const size = estimateTokens(messages);
