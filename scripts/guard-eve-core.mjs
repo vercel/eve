@@ -73,7 +73,6 @@ const ALLOWED_CORE_TYPE_FILES = new Set([
   "tools/auth.ts",
   "tools/behavior.ts",
   "tools/definition.ts",
-  "tools/workflow-definition.ts",
 ]);
 
 const rootRequire = createRequire(import.meta.url);

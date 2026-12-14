@@ -2,6 +2,7 @@ import type { ToolResultPart } from "ai";
 
 import { withoutActiveContextScope } from "#context/container.js";
 import {
+  bindCoreAgentStepLifecycle,
   composeModelResolver,
   CORE_SUBAGENT_TOOL_NAME,
   CORE_TASK_CANCEL_TOOL_NAME,
@@ -662,10 +663,14 @@ export function createSubagentDriver(
     let child = runtimes.get(target);
     if (!child) {
       const def = subagents[target]!;
-      child = host.child(target, { ...def, id: def.id ?? target, name: def.name ?? target }, [
-        ...baseRoute,
+      child = host.child(
         target,
-      ]);
+        bindCoreAgentStepLifecycle(
+          { ...def, id: def.id ?? target, name: def.name ?? target },
+          coreAgentStepLifecycleOf(def),
+        ),
+        [...baseRoute, target],
+      );
       runtimes.set(target, child);
     }
     return child;
