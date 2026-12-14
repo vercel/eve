@@ -15,6 +15,10 @@ import type { ModelResponse } from "#execution/model-port/call/run.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import type { JsonValue } from "#shared/json.js";
 import {
+  renderFinalOutputWhileWorkingError,
+  workingTaskIds,
+} from "#execution/core/background-tasks.js";
+import {
   failTurnForEffect,
   hasQueuedTurnInput,
   type SessionStore,
@@ -151,12 +155,12 @@ export async function handleStepResult(
 
   const finalOutput =
     store.session().outputSchema === undefined ? undefined : extractFinalOutput(result);
-  const workingTasks = runtime.hostPorts.backgroundTasks.workingTaskIds(store.session());
+  const workingTasks = workingTaskIds(store.session());
   const calledFinalOutput = finalOutput !== undefined;
   const endsTurn = await stepEndsTurn(result, responseMessages, input.endsTurnTools);
   const rejectOutput = calledFinalOutput && workingTasks.length > 0;
   const responseTail: readonly ModelMessage[] = rejectOutput
-    ? rejectFinalOutput(runtime, responseMessages, result, workingTasks)
+    ? rejectFinalOutput(responseMessages, result, workingTasks)
     : responseMessages;
   const hasOutputSchema = store.session().outputSchema !== undefined;
   const decision = decideAfterModel({
@@ -288,7 +292,6 @@ async function callEndsTurn(
 }
 
 function rejectFinalOutput(
-  runtime: StepRuntime,
   responseMessages: readonly ModelMessage[],
   result: HarnessStepResult,
   workingTasks: readonly string[],
@@ -298,7 +301,7 @@ function rejectFinalOutput(
   const rejection: ToolResultPart = {
     output: {
       type: "error-text",
-      value: runtime.hostPorts.backgroundTasks.renderFinalOutputWhileWorkingError(workingTasks),
+      value: renderFinalOutputWhileWorkingError(workingTasks),
     },
     toolCallId: call.toolCallId,
     toolName: REPLY_TOOL_NAME,
