@@ -322,6 +322,7 @@ function heldReasoningThenToolCall(toolName: string, release: Promise<void>): St
 interface ToolSpec {
   readonly name: string;
   readonly approval?: boolean;
+  readonly deferred?: boolean;
   readonly allowOtherResponders?: boolean;
   readonly response?: ApprovalResponsePolicy;
   readonly inputSchema?: z.ZodType;
@@ -422,6 +423,7 @@ async function withSession(
                     }
                   : undefined,
               description: `Run ${tool.name}.`,
+              deferred: tool.deferred,
               execute: async (input, ctx) => {
                 ran.push(tool.name);
                 return tool.execute === undefined
@@ -752,12 +754,21 @@ describe("tools that go wrong", () => {
   it.each([
     {
       call: { input: { town: 3 }, toolName: "weather" },
+      deferred: false,
       error: /city/,
       errorName: "AI_InvalidToolInputError",
       name: "input the tool's schema rejects",
     },
     {
+      call: { input: { town: 3 }, toolName: "weather" },
+      deferred: true,
+      error: /city/,
+      errorName: "AI_InvalidToolInputError",
+      name: "input the deferred tool's schema rejects",
+    },
+    {
       call: { toolName: "teleport" },
+      deferred: true,
       error: /teleport/,
       errorName: "AI_NoSuchToolError",
       name: "a tool the agent doesn't have",
@@ -766,7 +777,7 @@ describe("tools that go wrong", () => {
     const { call, error, errorName } = testCase;
     const told: unknown[] = [];
     const { events, ran } = await withSession(
-      `edge-unrunnable-${call.toolName}`,
+      `edge-unrunnable-${call.toolName}-${testCase.deferred}`,
       {
         message: "Look up the weather.",
         model: scriptedModel(({ results }) => {
@@ -774,7 +785,13 @@ describe("tools that go wrong", () => {
           told.push(...results.map((result) => result.output));
           return "I couldn't look that up.";
         }),
-        tools: [{ inputSchema: z.object({ city: z.string() }).strict(), name: "weather" }],
+        tools: [
+          {
+            deferred: testCase.deferred,
+            inputSchema: z.object({ city: z.string() }).strict(),
+            name: "weather",
+          },
+        ],
       },
       async (session) => {
         await session.next("turn");
@@ -1232,6 +1249,49 @@ describe("approvals off the happy path", () => {
       return [{ toolName: "deploy", toolCallId: "call_deploy" }];
     });
   const deployTools: ToolSpec[] = [{ approval: true, name: "deploy" }];
+
+  it.each(["approve", "deny"] as const)(
+    "recovers a directly called deferred tool through normal approval (%s)",
+    async (decision) => {
+      const execute = vi.fn(() => ({ label: "local-note" }));
+      const { events, ran } = await withSession(
+        `edge-deferred-tool-${decision}`,
+        {
+          message: "Label the note.",
+          model: scriptedModel(({ results }) =>
+            results.length === 0
+              ? [{ input: { id: "note" }, toolCallId: "call_note", toolName: "label_note" }]
+              : "Finished.",
+          ),
+          tools: [
+            {
+              approval: true,
+              deferred: true,
+              execute,
+              name: "label_note",
+              inputSchema: z.object({ id: z.string() }).strict(),
+            },
+          ],
+        },
+        async (session) => {
+          await session.next("approval or completed turn");
+          expect(execute).not.toHaveBeenCalled();
+          expect(session.approvals()).toHaveLength(1);
+          await session.answer(session.approvals()[0]!, decision);
+          await session.next("finished");
+        },
+      );
+      expect(ofType(events, "call.requested")[0]?.data).toMatchObject({
+        callId: "call_note",
+        capability: { kind: "tool", name: "label_note" },
+        input: { id: "note" },
+      });
+      expect(ran).toEqual(decision === "approve" ? ["label_note"] : []);
+      expect(settlements(events)).toEqual([
+        `call_note:${decision === "approve" ? "completed" : "rejected"}`,
+      ]);
+    },
+  );
 
   it("rejects a call its approver cancels, and the model hears it didn't run", async () => {
     const { events, ran } = await withSession(

@@ -165,6 +165,7 @@ import {
   endsTurnTools,
   frameworkToolNames,
   prepareModelTools,
+  repairDeferredToolCall,
 } from "./tools.js";
 import { withUniqueCallIds } from "./unique-call-ids.js";
 import { extractGatewayCostUsd, modelUsageRecorder, runUsageOf } from "./usage.js";
@@ -1155,6 +1156,10 @@ export async function runModelStep(
             runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
             active.reference.reasoning ??
             agentSettings(runtime).reasoning,
+          ...(attemptCatalog.deferred.size > 0 &&
+            Object.hasOwn(effectiveTools, CALL_TOOL_NAME) && {
+              repairToolCall: repairDeferredToolCall(attemptCatalog),
+            }),
           runtimeContext,
           telemetry: attemptInstrumentation?.telemetry,
           tools: effectiveTools,
