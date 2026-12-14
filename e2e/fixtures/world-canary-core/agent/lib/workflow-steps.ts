@@ -42,6 +42,7 @@ export async function listKeyTokensStep(marker: string): Promise<{
 
   // The shared preview project holds tens of thousands of old hooks, so scan until the hook this run
   // just opened shows up. The eval's own timeout bounds a scan that never finds it.
+  (globalThis as any).__probeMarker = marker;
   const matching: string[] = [];
   for await (const token of listSubscriptionKeyTokens()) {
     if (token.includes(marker)) {
@@ -50,5 +51,5 @@ export async function listKeyTokensStep(marker: string): Promise<{
     }
   }
   const dd = (globalThis as any).__kld;
-  return { matching, debug: JSON.stringify({ ...dd, cursors: dd.cursors.size, elapsed: Date.now() - dd.t0 }) } as never;
+  return { matching, debug: JSON.stringify({ ...dd, seen: dd.seen.size, elapsed: Date.now() - dd.t0 }) } as never;
 }
