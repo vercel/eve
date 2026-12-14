@@ -97,7 +97,7 @@ import {
   owningSandboxDefinition,
   type RuntimeSandboxRegistry,
 } from "#runtime/sandbox/registry.js";
-import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
+import { runtimeNodeId, type AgentSandbox } from "#runtime/sessions/session-agent.js";
 import { resolveConnectionValue } from "#runtime/resolve-resources.js";
 import type {
   MemoryDefinition,
@@ -345,7 +345,7 @@ export function createRuntimeStepLifecycle(
       let trackedSandboxKey: string | undefined;
       if (sandboxCreated !== undefined) {
         ctx.setVirtualContext(SandboxKey, sandboxCreated.value);
-        const agentSandbox = await agent.sandbox();
+        const agentSandbox = (await agent.sandbox()) as AgentSandbox | undefined;
         const owner =
           agentSandbox === undefined
             ? undefined

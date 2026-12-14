@@ -1,3 +1,4 @@
+import { createCoreSessionAgent } from "#context/session-agent.js";
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import type { AgentNodeBundle } from "#runtime/graph-types.js";
 import type {
@@ -24,41 +25,30 @@ export interface SessionAgentInput {
 }
 
 export function createSessionAgent(input: SessionAgentInput): SessionAgent {
-  let reference: SessionAgentReference | undefined;
-  let settings: SessionAgentSettings | undefined;
-  let harness: Promise<HarnessStack> | undefined;
+  const base = createCoreSessionAgent(input);
   return {
     adapters: input.adapters,
     ...(input.compiled !== undefined && { compiled: input.compiled }),
-    connections: input.connections,
+    connections: base.connections,
     delegates: input.delegates,
-    harness: () => {
-      if (harness === undefined) {
-        const building = input.harness();
-        harness = building;
-        building.catch(() => {
-          if (harness === building) harness = undefined;
-        });
-      }
-      return harness;
-    },
+    harness: base.harness,
     roster: input.roster,
-    revision: input.revision,
+    revision: base.revision,
     sandbox: input.sandbox,
     get id() {
-      return input.id();
+      return base.id;
     },
     get name() {
-      return input.name?.();
+      return base.name;
     },
     get nodeId() {
-      return input.nodeId?.();
+      return base.nodeId;
     },
     get reference() {
-      return (reference ??= input.reference());
+      return base.reference as SessionAgentReference;
     },
     get settings() {
-      return (settings ??= input.settings());
+      return base.settings;
     },
   };
 }

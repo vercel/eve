@@ -21,7 +21,7 @@ import type { SessionView } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
 import type { RuntimeModelReference } from "#shared/agent-definition.js";
-import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import { CoreSessionAgentKey } from "#context/session-agent.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import type { SessionEvent, WrittenEvent } from "#protocol/session-event.js";
@@ -491,7 +491,7 @@ export function stackOf(
 }
 
 export const sessionHarness = async (ctx: Pick<ContextReader, "get">): Promise<HarnessStack> =>
-  (await ctx.get(SessionAgentKey)?.harness()) ?? EMPTY_STACK;
+  (await ctx.get(CoreSessionAgentKey)?.harness()) ?? EMPTY_STACK;
 
 export const hasStage = (stack: HarnessStack, stage: HarnessStage): boolean =>
   (stack.activeStages & HARNESS_STAGE[stage]) !== 0;
@@ -1191,7 +1191,9 @@ export const givenModel = (ctx: Pick<ContextReader, "get">): RuntimeModelReferen
   ctx.get(AgentSessionRuntimeOverridesKey)?.model ?? ctx.get(DynamicSubagentAgentConfigKey)?.model;
 
 export const currentModel = (ctx: Pick<ContextReader, "get">): RuntimeModelReference | undefined =>
-  ctx.get(ChosenModelKey)?.reference ?? givenModel(ctx) ?? compiledBundleOf(ctx)?.turnAgent.model;
+  ctx.get(ChosenModelKey)?.reference ??
+  givenModel(ctx) ??
+  ctx.get(CoreSessionAgentKey)?.compiled?.turnAgent.model;
 
 export const effectiveModelId = (ctx: Pick<ContextReader, "get">): string | undefined =>
   currentModel(ctx)?.id;

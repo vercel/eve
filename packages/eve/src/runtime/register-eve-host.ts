@@ -65,8 +65,9 @@ export function ensureEveCoreHostRegistered(): void {
       prepareModelSignIn,
     },
     sessionAgentResolver: {
-      adoptLegacyStateLayout,
-      resolveSessionAgent: (reference) => runtimeContextKeys.resolveSessionAgent(reference),
+      adoptLegacyStateLayout: (data, bundle) => adoptLegacyStateLayout(data, bundle as never),
+      resolveSessionAgent: (reference) =>
+        runtimeContextKeys.resolveSessionAgent(reference as never),
     },
     telemetry: {
       ...eveLoggingTelemetrySink,

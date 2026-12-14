@@ -96,8 +96,7 @@ import type {
 } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import { CoreSessionAgentKey, type CoreSessionAgent } from "#context/session-agent.js";
 import type { SessionCapabilities } from "#shared/session-types.js";
 
 const log = createLogger("execution.core-step");
@@ -143,7 +142,7 @@ export interface CoreSnapshot {
 }
 
 export interface CoreStepInput {
-  readonly agent: SessionAgent;
+  readonly agent: CoreSessionAgent;
   readonly resolveModel: KernelConfig["resolveModel"];
   readonly tools: HarnessToolMap;
   readonly continuations?: readonly ContinuationDriver[];
@@ -208,7 +207,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
   const execute = async (): Promise<CoreStepResult> => {
     const ctx = await hydrateCoreContext(input.serializedContext);
     ctx.set(SessionIdKey, input.session.sessionId);
-    ctx.set(SessionAgentKey, input.agent);
+    ctx.set(CoreSessionAgentKey, input.agent);
     if (input.agent.id !== undefined) {
       ctx.setVirtualContext(LiveCacheScopeKey, input.agent.id);
     }
@@ -716,7 +715,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
 
 async function reactTo(
   ctx: ContextContainer,
-  agent: SessionAgent,
+  agent: CoreSessionAgent,
   facts: readonly SessionEvent[],
   history: HarnessSession["history"],
   isolate: boolean,

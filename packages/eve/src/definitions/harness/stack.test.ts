@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
+import { CoreSessionAgentKey } from "#context/session-agent.js";
 import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
 import { agentContentsOf, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { defineState } from "#definitions/authoring/state.js";
@@ -405,7 +406,7 @@ describe("defineHarness and stack composition", () => {
       harness: defineHarness({ extends: false }),
       model: "openai/gpt-5.4",
     });
-    container.setVirtualContext(SessionAgentKey, {
+    container.setVirtualContext(CoreSessionAgentKey, {
       ...core.agent,
       harness: async () => stack,
     });

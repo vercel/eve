@@ -21,8 +21,11 @@ import type {
   SessionPublication,
   SignInCompletions,
 } from "#harness/types.js";
-import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
-import type { SessionAgent, SessionAgentReference } from "#runtime/sessions/session-agent.js";
+import type {
+  CoreCompiledAgent,
+  CoreSessionAgent,
+  CoreSessionAgentReference,
+} from "#context/session-agent.js";
 import type {
   ScopedAuthorization,
   ScopedAuthorizationRequiredError,
@@ -88,10 +91,10 @@ export interface ModelCredentialsPort {
 }
 
 export interface SessionAgentResolver {
-  resolveSessionAgent(reference: SessionAgentReference): Promise<SessionAgent>;
+  resolveSessionAgent(reference: CoreSessionAgentReference): Promise<CoreSessionAgent>;
   adoptLegacyStateLayout(
     data: Record<string, unknown>,
-    bundle: CompiledBundle,
+    bundle: CoreCompiledAgent,
   ): Promise<Record<string, unknown>>;
 }
 
@@ -126,7 +129,7 @@ export interface StepLifecycleScope {
 export interface StepLifecyclePort {
   openStep?(input: {
     readonly abortSignal?: AbortSignal;
-    readonly agent: SessionAgent;
+    readonly agent: CoreSessionAgent;
     readonly ctx: ContextContainer;
     readonly input?: HarnessStepInput;
     readonly now?: () => number;

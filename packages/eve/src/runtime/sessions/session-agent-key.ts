@@ -1,21 +1,15 @@
-import { ContextKey, type ContextReader } from "#context/key.js";
-import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { ContextKey, ContextReader } from "#context/key.js";
+import {
+  CoreSessionAgentKey,
+  readAgentReference as readCoreAgentReference,
+  writeAgentReference as writeCoreAgentReference,
+} from "#context/session-agent.js";
 import type { AgentNodeBundle } from "#runtime/graph-types.js";
-import type {
-  BundleReference,
-  SessionAgent,
-  SessionAgentReference,
-} from "#runtime/sessions/session-agent.js";
+import type { SessionAgent, SessionAgentReference } from "#runtime/sessions/session-agent.js";
 
 export type CompiledBundle = AgentNodeBundle;
 
-interface SerializedBundleReference {
-  readonly nodeId?: string;
-  readonly source: RuntimeCompiledArtifactsSource;
-}
-
-export const SessionAgentKey = new ContextKey<SessionAgent>(SESSION_AGENT_CONTEXT_KEY_NAME);
+export const SessionAgentKey = CoreSessionAgentKey as ContextKey<SessionAgent>;
 
 export function compiledBundleOf(ctx: Pick<ContextReader, "get">): CompiledBundle | undefined {
   return ctx.get(SessionAgentKey)?.compiled;
@@ -32,27 +26,11 @@ export function requireCompiledBundle(ctx: Pick<ContextReader, "get">): Compiled
 }
 
 export function writeAgentReference(reference: SessionAgentReference): readonly [string, unknown] {
-  switch (reference.kind) {
-    case "bundle": {
-      const stored: SerializedBundleReference = {
-        nodeId: reference.nodeId,
-        source: reference.source,
-      };
-      return [BUNDLE_CONTEXT_KEY_NAME, stored];
-    }
-    case "runtime":
-      return [SESSION_AGENT_CONTEXT_KEY_NAME, reference];
-  }
+  return writeCoreAgentReference(reference);
 }
 
 export function readAgentReference(
   data: Readonly<Record<string, unknown>>,
 ): SessionAgentReference | undefined {
-  const bundle = data[BUNDLE_CONTEXT_KEY_NAME] as SerializedBundleReference | undefined;
-  if (bundle !== undefined) return compiledReference(bundle);
-  return data[SESSION_AGENT_CONTEXT_KEY_NAME] as SessionAgentReference | undefined;
-}
-
-function compiledReference(stored: SerializedBundleReference): BundleReference {
-  return { kind: "bundle", nodeId: stored.nodeId, source: stored.source };
+  return readCoreAgentReference(data) as SessionAgentReference | undefined;
 }

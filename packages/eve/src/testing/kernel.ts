@@ -14,8 +14,7 @@ import { foldPublication } from "#harness/session-machine/current.js";
 import type { KernelConfig, StepFn } from "#harness/types.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import { CoreSessionAgentKey, type CoreSessionAgent } from "#context/session-agent.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import { defineHarness } from "#shared/harness-definition.js";
 
@@ -39,7 +38,7 @@ export function createTestKernel({ agent, compactOnly, ctx, ...config }: TestKer
     const ambient = ctx ?? contextStorage.getStore();
     if (ambient !== undefined) {
       if (!ambient.has(SessionIdKey)) ambient.set(SessionIdKey, session.sessionId);
-      if (!ambient.has(SessionAgentKey)) ambient.set(SessionAgentKey, testAgent(agent));
+      if (!ambient.has(CoreSessionAgentKey)) ambient.set(CoreSessionAgentKey, testAgent(agent));
       if (!ambient.has(ConnectionRegistryKey)) {
         ambient.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
       }
@@ -47,7 +46,7 @@ export function createTestKernel({ agent, compactOnly, ctx, ...config }: TestKer
     }
     const own = new ContextContainer();
     own.set(SessionIdKey, session.sessionId);
-    own.set(SessionAgentKey, testAgent(agent));
+    own.set(CoreSessionAgentKey, testAgent(agent));
     own.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
     const folding = createKernel({
       ...base,
@@ -62,7 +61,7 @@ export function createTestKernel({ agent, compactOnly, ctx, ...config }: TestKer
   return run;
 }
 
-function testAgent(agent: TestKernelConfig["agent"]): SessionAgent {
+function testAgent(agent: TestKernelConfig["agent"]): CoreSessionAgent {
   const { agent: base } = createCoreAgent({
     ...(agent.thresholdPercent !== undefined && {
       compaction: { threshold: agent.thresholdPercent },

@@ -18,7 +18,7 @@ import { storedProjection } from "#harness/session-machine/view.js";
 import { encodeLineBytes } from "#protocol/session-events/envelope.js";
 import { linesOf } from "#protocol/session-lines.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { CoreSessionAgent } from "#context/session-agent.js";
 import { bytesToBase64 } from "#shared/bytes.js";
 import {
   activeChannelKeyOf,
@@ -90,7 +90,7 @@ const log = createLogger("execution.fenced-actor");
 
 export interface FencedActorConfig {
   readonly storage: SessionStorage;
-  readonly agent: SessionAgent;
+  readonly agent: CoreSessionAgent;
   readonly resolveModel: KernelConfig["resolveModel"];
   readonly tools: HarnessToolMap;
   readonly continuations?: readonly ContinuationDriver[];

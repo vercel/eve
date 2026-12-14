@@ -283,7 +283,7 @@
  *   rule 86 — `context/` core purity: value imports leaving `packages/eve/src/context/`
  *             stay within core-safe domains (`context/`, `shared/`, `protocol/`,
  *             `approval/`, `kernel/`, `harness/`, `definitions/`, `execution/core/`,
- *             `#compiled/`, external packages, and core session-agent modules).
+ *             `#compiled/`, and external packages).
  *   rule 87 — Extended leaf isolation: `acp/`, `source-change/`, `setup/`,
  *             `memory/`, and `framework/` are leaf domains reachable only from
  *             their declared callers and exact allowlisted integration edges.

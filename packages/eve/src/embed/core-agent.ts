@@ -11,13 +11,15 @@ import {
   type HarnessLayer,
   type HarnessStack,
 } from "#definitions/harness/stack.js";
-import { createSessionAgent } from "#definitions/session-agent.js";
+import {
+  CoreSessionAgentKey,
+  createCoreSessionAgent,
+  type CoreSessionAgent,
+  type SessionAgentSettings,
+} from "#context/session-agent.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessToolMap, KernelConfig } from "#harness/types.js";
 import type { RuntimeModelReference } from "#shared/agent-definition.js";
-import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
-import type { SessionAgent, SessionAgentSettings } from "#runtime/sessions/session-agent.js";
 import type {
   AgentReasoningDefinition,
   EveLanguageModel,
@@ -81,8 +83,8 @@ export interface CoreAgentInput {
   readonly catalogLayer?: HarnessLayer;
   readonly preLayers?: readonly HarnessLayer[];
   readonly postLayers?: readonly HarnessLayer[];
-  readonly sandbox?: SessionAgent["sandbox"];
-  readonly connections?: SessionAgent["connections"];
+  readonly sandbox?: CoreSessionAgent["sandbox"];
+  readonly connections?: CoreSessionAgent["connections"];
   readonly resolveModel?: KernelConfig["resolveModel"];
   readonly reasoning?: AgentReasoningDefinition;
   readonly compaction?: {
@@ -241,16 +243,6 @@ const DEFAULT_SLEEP = defineBuiltinDurableTool<{ readonly seconds: number }>({
   toModelOutput: toInterruptibleModelOutput,
 });
 
-const EMPTY_ADAPTERS: RuntimeAdapterRegistry = {
-  adaptersByKind: new Map(),
-};
-
-const EMPTY_ROSTER = {
-  all: () => [],
-  get: () => undefined,
-  resolve: () => undefined,
-};
-
 function coreSettings(input: CoreAgentInput): SessionAgentSettings {
   const limit = input.limits?.sessionUsage;
   return {
@@ -266,7 +258,7 @@ function coreSettings(input: CoreAgentInput): SessionAgentSettings {
 }
 
 export function createCoreAgent(input: CoreAgentInput): {
-  readonly agent: SessionAgent;
+  readonly agent: CoreSessionAgent;
   readonly modelReference: RuntimeModelReference;
   readonly resolveModel: KernelConfig["resolveModel"];
   readonly tools: HarnessToolMap;
@@ -383,7 +375,7 @@ export function createCoreAgent(input: CoreAgentInput): {
         if (run.where.model?.purpose === "compaction") {
           const reference =
             run.container.get(DynamicSubagentAgentConfigKey)?.compaction?.model ??
-            run.container.get(SessionAgentKey)?.settings.compaction?.model;
+            run.container.get(CoreSessionAgentKey)?.settings.compaction?.model;
           return reference !== undefined ? { reference } : below();
         }
         if (input.model === undefined) return below();
@@ -406,18 +398,15 @@ export function createCoreAgent(input: CoreAgentInput): {
     naked: userHarness.naked,
   };
 
-  const agent = createSessionAgent({
-    adapters: EMPTY_ADAPTERS,
+  const agent = createCoreSessionAgent({
     connections: input.connections ?? (() => undefined),
-    delegates: () => ({}),
     harness: async () => stack,
     id: () => id,
     name: () => input.name,
     ...(input.nodeId !== undefined && { nodeId: () => input.nodeId }),
     reference: () => ({ id: `core:${id}`, kind: "runtime" }),
     revision: async () => "core",
-    roster: () => EMPTY_ROSTER as never,
-    sandbox: input.sandbox ?? (async () => undefined),
+    sandbox: input.sandbox,
     settings: () => coreSettings(input),
   });
 

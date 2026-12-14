@@ -4,11 +4,12 @@ import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#contex
 import { coreHost } from "#context/core-host.js";
 import { createLogger, logError } from "#context/logging.js";
 import {
+  CoreSessionAgentKey,
   readAgentReference,
-  SessionAgentKey,
+  resolveHeldCoreSessionAgent,
   writeAgentReference,
-} from "#runtime/sessions/session-agent-key.js";
-import { resolveHeldSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+  type CoreSessionAgent,
+} from "#context/session-agent.js";
 
 const log = createLogger("context.serialize");
 const STATE_LAYOUT_KEY = "eve.stateLayout";
@@ -23,8 +24,8 @@ export function serializeContext(ctx: AlsContext): Record<string, unknown> {
   let holdsAgent = false;
   for (const [key, value] of ctx.entries()) {
     try {
-      if (key.name === SessionAgentKey.name) {
-        const [name, reference] = writeAgentReference((value as SessionAgent).reference);
+      if (key.name === CoreSessionAgentKey.name) {
+        const [name, reference] = writeAgentReference((value as CoreSessionAgent).reference);
         data[name] = reference;
         holdsAgent = true;
         continue;
@@ -63,7 +64,7 @@ export async function deserializeContext(
       resolver !== undefined
         ? await resolver.resolveSessionAgent(reference)
         : reference.kind === "runtime"
-          ? resolveHeldSessionAgent(reference.id)
+          ? resolveHeldCoreSessionAgent(reference.id)
           : (() => {
               throw new Error(
                 "Deserializing a compiled bundle agent requires CoreHost.sessionAgentResolver (import #runtime/register-eve-host.js).",
@@ -76,7 +77,7 @@ export async function deserializeContext(
     ) {
       data = await resolver.adoptLegacyStateLayout(data, agent.compiled);
     }
-    ctx.set(SessionAgentKey, agent);
+    ctx.set(CoreSessionAgentKey, agent);
   }
 
   for (const [name, raw] of Object.entries(data)) {

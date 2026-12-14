@@ -1,9 +1,11 @@
 import type { ContextReader } from "#context/key.js";
 import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
-import type { RuntimeModelReference } from "#shared/agent-definition.js";
-import { sessionAgent } from "#definitions/agent.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
-import type { AgentLimitsDefinition, AgentReasoningDefinition } from "#shared/agent-definition.js";
+import { coreSessionAgent, type CoreSessionAgent } from "#context/session-agent.js";
+import type {
+  AgentLimitsDefinition,
+  AgentReasoningDefinition,
+  RuntimeModelReference,
+} from "#shared/agent-definition.js";
 
 export interface AgentSettings {
   readonly compactionModel?: RuntimeModelReference;
@@ -22,7 +24,7 @@ export function agentSettings(step: {
       thresholdPercent: config.compaction?.thresholdPercent,
     };
   }
-  const { settings } = sessionAgent(step.ctx);
+  const { settings } = coreSessionAgent(step.ctx);
   return {
     compactionModel: settings.compaction?.model,
     reasoning: settings.reasoning,
@@ -31,7 +33,7 @@ export function agentSettings(step: {
 }
 
 export function agentLimits(
-  agent: Pick<SessionAgent, "settings">,
+  agent: Pick<CoreSessionAgent, "settings">,
   ctx: Pick<ContextReader, "get">,
 ): Pick<AgentLimitsDefinition, "sessionTimeoutMs"> | undefined {
   const config = ctx.get(DynamicSubagentAgentConfigKey);
