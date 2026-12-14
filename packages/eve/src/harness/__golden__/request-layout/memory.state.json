@@ -259,6 +259,7 @@
                   "owner": {
                     "turnId": "turn_1"
                   },
+                  "responseModelId": "layout",
                   "runId": "run_2",
                   "startedAt": "<time>",
                   "status": "settled",

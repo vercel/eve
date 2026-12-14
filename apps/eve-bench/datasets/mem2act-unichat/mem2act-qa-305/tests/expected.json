@@ -8,12 +8,7 @@
   },
   "caseInsensitive": [],
   "acceptedValues": {
-    "aircraft": [
-      "Airbus A320"
-    ]
+    "aircraft": ["Airbus A320"]
   },
-  "schemaParameters": [
-    "aircraft",
-    "flight_number"
-  ]
+  "schemaParameters": ["aircraft", "flight_number"]
 }
