@@ -281,7 +281,7 @@ async function prepare(
     taskMcpServers: "$FX_HOME/mcp.json, plain HTTP through a 127.0.0.1 relay",
     sha256: Object.fromEntries(ARCHES.map((arch) => [arch, FX_RELEASES[arch].sha256])),
   };
-  const node = await ensureNodeRuntime(ctx.cacheDir, NODE_VERSION);
+  const node = await ensureNodeRuntime(ctx.cacheDir);
   const dir = await buildBundle(ctx.cacheDir, `fx-${key}`, async (building) => {
     await writeFile(join(building, "run.sh"), RUN_SH, { mode: 0o755 });
     await writeFile(join(building, "write-result.mjs"), RESULT_WRITER);

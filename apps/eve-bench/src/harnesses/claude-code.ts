@@ -165,7 +165,7 @@ async function prepare(version: string, ctx: HarnessPrepareContext): Promise<Har
     await hashInputs("claude-code", version, NODE_VERSION, RUN_SH, RESULT_WRITER, SUPERVISE_MJS)
   ).slice(0, 16);
   const provenance = { key, version, nodeVersion: NODE_VERSION };
-  const node = await ensureNodeRuntime(ctx.cacheDir, NODE_VERSION);
+  const node = await ensureNodeRuntime(ctx.cacheDir);
   const dir = await buildBundle(ctx.cacheDir, `claude-code-${key}`, async (building) => {
     const app = join(building, "app");
     await npmInstall(app, `@anthropic-ai/claude-code@${version}`);

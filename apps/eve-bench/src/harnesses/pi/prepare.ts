@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import type { HarnessBundle, HarnessPrepareContext } from "../../core/harness.ts";
-import { NODE_VERSION } from "../node-runtime.ts";
+import { hashInputs } from "../bundle.ts";
+import { ensureNodeRuntime, NODE_VERSION } from "../node-runtime.ts";
 import { packageName, type CliOptions, type SupportedCliName } from "./plan.ts";
 
 const exec = promisify(execFile);
@@ -63,6 +64,7 @@ export async function prepareCliBundle(
     if (await exists(join(dir, "provenance.json"))) return await bundleAt(dir);
 
     const started = Date.now();
+    const nodeRuntime = await ensureNodeRuntime(ctx.cacheDir);
     const building = join(scratch, "bundle");
     const common = join(building, "common");
     await mkdir(common, { recursive: true });
@@ -150,7 +152,9 @@ export async function prepareCliBundle(
         JSON.stringify({ entry: relative(archDir, entry), native }),
       );
       lockSha256[arch] = sha256(await readFile(join(app, "pnpm-lock.yaml")));
-      nodeSha256[arch] = await installNode(archDir, arch, scratch);
+      const nodePath = join(archDir, "node");
+      await cp(join(nodeRuntime[arch], "node"), nodePath);
+      nodeSha256[arch] = await hashInputs({ file: nodePath });
     }
     const provenance = {
       key,
@@ -207,40 +211,6 @@ async function bundleAt(dir: string): Promise<HarnessBundle> {
       unknown
     >,
   };
-}
-
-async function installNode(archDir: string, arch: string, scratch: string): Promise<string> {
-  const name = `node-v${NODE_VERSION}-linux-${arch}`;
-  const base = `https://nodejs.org/dist/v${NODE_VERSION}`;
-  const sums = (await download(`${base}/SHASUMS256.txt`, 1024 * 1024)).toString("utf8");
-  const expected = sums
-    .split("\n")
-    .find((line) => line.trim().endsWith(` ${name}.tar.xz`))
-    ?.split(/\s+/)[0];
-  if (!expected || !/^[a-f0-9]{64}$/.test(expected))
-    throw new Error("Pinned Node checksum is missing");
-  const archive = await download(`${base}/${name}.tar.xz`, 128 * 1024 * 1024);
-  if (sha256(archive) !== expected) throw new Error("Pinned Node archive checksum mismatch");
-  const path = join(scratch, `${name}.tar.xz`);
-  await writeFile(path, archive);
-  await exec("tar", ["-xJf", path, "--strip-components=2", "-C", archDir, `${name}/bin/node`]);
-  await chmod(join(archDir, "node"), 0o755);
-  await rm(path);
-  return expected;
-}
-
-async function download(url: string, limit: number): Promise<Buffer> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(120_000), redirect: "error" });
-  if (!response.ok || !response.body)
-    throw new Error(`Pinned Node download failed (HTTP ${response.status})`);
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for await (const chunk of response.body) {
-    size += chunk.length;
-    if (size > limit) throw new Error("Pinned Node download exceeds size limit");
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
 }
 
 function sha256(value: string | Buffer): string {

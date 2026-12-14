@@ -365,7 +365,7 @@ async function prepare(
       "stdin, verbatim and once (argument messages are quote-wrapped, and arguments after -- are sent twice)",
   };
   const [nodeRuntime, opencodeRuntime] = await Promise.all([
-    ensureNodeRuntime(ctx.cacheDir, NODE_VERSION),
+    ensureNodeRuntime(ctx.cacheDir),
     ensureOpenCodeRuntime(ctx.cacheDir, version),
   ]);
   const arch = Object.fromEntries(

@@ -23,6 +23,11 @@ export function discordDaemonFiles(
   options: { readonly messageContent: boolean } = { messageContent: false },
 ): Readonly<Record<string, string>> {
   const evePackage = resolveEvePackageContract();
+  const nodeEngine = pinnedNodeEngineMajor(evePackage.nodeEngine);
+  const nodeMajor = /^(\d+)\.x$/.exec(nodeEngine)?.[1];
+  if (!nodeMajor) {
+    throw new Error(`Expected a pinned Node.js major range, received "${nodeEngine}".`);
+  }
   const packageJson = {
     private: true,
     type: "module",
@@ -31,12 +36,12 @@ export function discordDaemonFiles(
       eve: formatEveDependencySpecifier(evePackage.version),
     },
     engines: {
-      node: pinnedNodeEngineMajor(evePackage.nodeEngine),
+      node: nodeEngine,
     },
   };
   return {
     ".dockerignore": "node_modules\n",
-    Dockerfile: `FROM node:26-slim
+    Dockerfile: `FROM node:${nodeMajor}-slim
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package*.json ./

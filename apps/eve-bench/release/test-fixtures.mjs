@@ -1,4 +1,6 @@
 // Shared fixtures for the release test modules.
+import { NODE_VERSION } from "../src/harnesses/node-runtime.ts";
+
 const sha = "a".repeat(40);
 
 /** Catalog release the tests' `openai/test` model resolves to. */
@@ -17,10 +19,10 @@ export function harnessProvenance(harness, revision = sha) {
         key: `bundle-${revision.slice(0, 8)}`,
         source: { gitSha: revision },
         reasoning: "high",
-        nodeVersion: "26.15.0",
+        nodeVersion: NODE_VERSION,
         adapterSha256: "adapter",
       },
-      harnessSettings: { eve: "installed@1.5.0", reasoning: "high", nodeVersion: "26.15.0" },
+      harnessSettings: { eve: "installed@1.5.0", reasoning: "high", nodeVersion: NODE_VERSION },
     };
   }
   return {
@@ -31,7 +33,7 @@ export function harnessProvenance(harness, revision = sha) {
       sourceSha256: "src",
       hostPrepareMs: 1234,
       containerInstallMs: 0,
-      nodeVersion: "26.15.0",
+      nodeVersion: NODE_VERSION,
       reasoning: "high",
       baseUrl: "https://ai-gateway.vercel.sh/v1",
       protocol: "chat-completions",
@@ -41,7 +43,7 @@ export function harnessProvenance(harness, revision = sha) {
       reasoning: "high",
       baseUrl: "https://ai-gateway.vercel.sh/v1",
       protocol: "chat-completions",
-      nodeVersion: "26.15.0",
+      nodeVersion: NODE_VERSION,
     },
   };
 }
