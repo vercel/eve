@@ -240,13 +240,9 @@ jobs:
             gh release edit "eve@$version" --latest
           fi
 
-      # `latest` serves authors who reference an image directly; eve pins its
-      # own tags. The tags come from the published eve package, not this
-      # commit, so `latest` never points at an unreleased image. A prerelease
-      # leaves it on npm's `latest` release. Every main run converges, so a
-      # failed move heals on the next push.
-      - name: Point latest sandbox image tags at the released eve images
+      - name: Wait for npm to serve the released eve package
         if: github.ref == 'refs/heads/main'
+        id: released-eve
         timeout-minutes: 20
         env:
           PUBLISHED_PACKAGES: ${{ steps.changesets.outputs.published-packages }}
@@ -270,6 +266,33 @@ jobs:
             fi
             sleep 10
           done
+          echo "version=${version}" >>"$GITHUB_OUTPUT"
+          echo "tarball=${tarball}" >>"$GITHUB_OUTPUT"
+
+      # VCR rejects the first login's token once the npm wait above runs past
+      # about ten minutes, so log in again right before retagging.
+      - name: Log in to Vercel Container Registry again
+        if: github.ref == 'refs/heads/main'
+        uses: ./.github/actions/vcr-login
+        with:
+          team: ${{ secrets.VCR_TEAM_ID }}
+
+      # `latest` serves authors who reference an image directly; eve pins its
+      # own tags. The tags come from the published eve package, not this
+      # commit, so `latest` never points at an unreleased image. A prerelease
+      # leaves it on npm's `latest` release. Every main run converges, so a
+      # failed move heals on the next push.
+      - name: Point latest sandbox image tags at the released eve images
+        if: github.ref == 'refs/heads/main'
+        timeout-minutes: 5
+        env:
+          EVE_VERSION: ${{ steps.released-eve.outputs.version }}
+          EVE_TARBALL: ${{ steps.released-eve.outputs.tarball }}
+        run: |
+          set -euo pipefail
+
+          version="$EVE_VERSION"
+          tarball="$EVE_TARBALL"
 
           dist="$(mktemp)"
           curl -fsSL "$tarball" | tar -xzO --wildcards 'package/dist/*.js' >"$dist"
