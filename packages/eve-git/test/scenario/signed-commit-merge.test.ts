@@ -355,7 +355,7 @@ for (const [phase, outcome] of [
       assert.ok(status, error.stderr);
       const report = JSON.parse(status.slice("gh-signed-commit-status: ".length));
       assert.equal(report.destination, outcome);
-      assert.ok(report.timeouts.length);
+      assert.ok(report.events.length);
       assert.ok(report.next);
       return true;
     });
@@ -382,7 +382,12 @@ test("distinguishes a direct rule timeout from a conflict and reports a concurre
   await writeFile(log, "");
   await assert.rejects(
     run(args, work, { FAKE_MERGE_RULE: "timeout", FAKE_PUSH_BEFORE_MERGE: "feature" }),
-    stderrMatches(/feature now points at/u),
+    (error: { stderr: string }) => {
+      assert.match(error.stderr, /feature now points at/u);
+      assert.match(error.stderr, /"destination":"not_attempted"/u);
+      assert.match(error.stderr, /"kind":"rejected"/u);
+      return true;
+    },
   );
   assert.equal((await readRequests()).filter((r) => r.pathname.endsWith("/merges")).length, 1);
   assert.equal(await git(remote, "show", "feature:bob.txt"), "bob");
@@ -400,7 +405,7 @@ for (const direction of ["502", "malformed"]) {
         FAKE_MERGE_RULE: "timeout",
         FAKE_LOST_CREATE: direction,
       }),
-      stderrMatches(direction === "502" ? /502/u : /Invalid GitHub response/u),
+      stderrMatches(direction === "502" ? /502/u : /invalid_response/u),
     );
     assert.equal(await tempBranches(), "");
     assert.equal(await git(remote, "rev-parse", "feature"), head);
@@ -446,6 +451,19 @@ test("a cleanup timeout does not turn a completed merge into a retry", async () 
   assert.match(stderr, /"destination":"published"/u);
   assert.match(stderr, /"completed":true/u);
   assert.match(stderr, /Do not replay/u);
+});
+
+test("does not treat ref names containing timeout as timeouts", async () => {
+  await conflictOnShared();
+  await resolve({ "shared.txt": "resolved\n" });
+  await assert.rejects(
+    run(["--repo", "owner/repo", "--branch", "feature", "--merge", "release/timeout-fix"]),
+    (error: { stderr: string }) => {
+      assert.match(error.stderr, /does not match active MERGE_HEAD/u);
+      assert.doesNotMatch(error.stderr, /gh-signed-commit-status/u);
+      return true;
+    },
+  );
 });
 
 test("reports the rule failure and preserves the resolution without starting another merge", async () => {
