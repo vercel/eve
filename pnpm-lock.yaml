@@ -246,8 +246,8 @@ catalogs:
       specifier: 18.2.0
       version: 18.2.0
     next:
-      specifier: 16.4.6
-      version: 16.4.6
+      specifier: 16.5.1
+      version: 16.5.1
     picocolors:
       specifier: 1.1.1
       version: 1.1.1
@@ -361,13 +361,13 @@ importers:
         version: 2.0.0(@types/react@19.3.0)(react@19.3.1)
       '@vercel/analytics':
         specifier: 2.0.1
-        version: 2.0.1(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@types/react@19.3.0)(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(nuxt@4.6.4(b808e6b800d73d2fb6f2a3d7092a5fd0))(react@19.3.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vue@3.5.45(typescript@6.0.3))
+        version: 2.0.1(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@types/react@19.3.0)(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(nuxt@4.6.4(b808e6b800d73d2fb6f2a3d7092a5fd0))(react@19.3.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vue@3.5.45(typescript@6.0.3))
       '@vercel/geistdocs':
         specifier: 3.1.7
-        version: 3.1.7(patch_hash=21f7c81dc97e5938be34e16c33ee14f8e461ac3e22a0f4b5f7fd3e0685c85ad4)(f7af628b093b3beec7c451e15ac0f018)
+        version: 3.1.7(patch_hash=21f7c81dc97e5938be34e16c33ee14f8e461ac3e22a0f4b5f7fd3e0685c85ad4)(2bc26585eab630cfad0ca6a59cfa08ce)
       '@vercel/speed-insights':
         specifier: 2.1.0
-        version: 2.1.0(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@types/react@19.3.0)(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(nuxt@4.6.4(b808e6b800d73d2fb6f2a3d7092a5fd0))(react@19.3.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vue@3.5.45(typescript@6.0.3))
+        version: 2.1.0(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@types/react@19.3.0)(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(nuxt@4.6.4(b808e6b800d73d2fb6f2a3d7092a5fd0))(react@19.3.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vue@3.5.45(typescript@6.0.3))
       clsx:
         specifier: 2.1.1
         version: 2.1.1
@@ -376,16 +376,16 @@ importers:
         version: 6.0.0
       fumadocs-core:
         specifier: 16.2.2
-        version: 16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
+        version: 16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
       fumadocs-mdx:
         specifier: 14.0.4
-        version: 14.0.4(22d5b7d095c60314d66cd595bf89ef59)
+        version: 14.0.4(2bb41bdbaa5192df59beba8a13cdcece)
       fumadocs-ui:
         specifier: 16.2.2
-        version: 16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.5)
+        version: 16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.5)
       geist:
         specifier: 1.7.1
-        version: 1.7.1(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))
+        version: 1.7.1(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))
       lil-gui:
         specifier: 0.21.0
         version: 0.21.0
@@ -397,7 +397,7 @@ importers:
         version: 11.17.2(@types/d3-selection@3.0.12)
       next:
         specifier: 'catalog:'
-        version: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+        version: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       pngjs:
         specifier: ^7.0.0
         version: 7.0.0
@@ -443,7 +443,7 @@ importers:
         version: link:../../packages/eve-self-improvement
       '@github-tools/eve-extension':
         specifier: ^0.15.0
-        version: 0.15.0(98480b448bcd0026133d9738a2d7481a)
+        version: 0.15.0(1bf229c8c7ed14f1f4a8ba632daad2c5)
       '@jetty/eve':
         specifier: ^0.4.0
         version: 0.4.0(eve@packages+eve)
@@ -464,7 +464,7 @@ importers:
         version: 0.2.0(eve@packages+eve)
       '@onkernel/eve-extension':
         specifier: ^0.1.4
-        version: 0.1.4(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(1ed441c745e1c06b3be6e9276e3526f4))(eve@packages+eve)
+        version: 0.1.4(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
       '@opentelemetry/api':
         specifier: 1.9.1
         version: 1.9.1
@@ -518,7 +518,7 @@ importers:
         version: 0.3.1(eve@packages+eve)
       '@vercel/connect':
         specifier: 'catalog:'
-        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(1ed441c745e1c06b3be6e9276e3526f4))(eve@packages+eve)
+        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
       '@vercel/otel':
         specifier: 'catalog:'
         version: 2.3.0(@opentelemetry/api-logs@0.223.2)(@opentelemetry/api@1.9.1)(@opentelemetry/instrumentation@0.219.0(@opentelemetry/api@1.9.1)(supports-color@10.2.2))(@opentelemetry/resources@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-logs@0.223.2(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-metrics@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))
@@ -530,7 +530,7 @@ importers:
         version: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       claude-mem:
         specifier: 17.1.1
-        version: 17.1.1(e171d57410fe61b10213816c35a5f546)
+        version: 17.1.1(6602f840c7c4d7612fb22c6e8898fa09)
       eve:
         specifier: workspace:*
         version: link:../../packages/eve
@@ -706,7 +706,7 @@ importers:
         version: 0.41.3
       '@vercel/connect':
         specifier: 'catalog:'
-        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(1ed441c745e1c06b3be6e9276e3526f4))(eve@packages+eve)
+        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
       ai:
         specifier: 'catalog:'
         version: 7.1.4(zod@4.6.7)
@@ -715,7 +715,7 @@ importers:
         version: link:../../../packages/eve
       next:
         specifier: 'catalog:'
-        version: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+        version: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       react:
         specifier: 'catalog:'
         version: 19.3.1
@@ -745,8 +745,8 @@ importers:
         specifier: 10.14.0
         version: 10.14.0(jiti@2.7.0)(supports-color@10.2.2)
       eslint-config-next:
-        specifier: 16.4.6
-        version: 16.4.6(@typescript-eslint/parser@8.70.0(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3))(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)
+        specifier: 16.5.1
+        version: 16.5.1(@typescript-eslint/parser@8.70.0(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3))(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)
       tailwindcss:
         specifier: 4.3.5
         version: 4.3.5
@@ -764,7 +764,7 @@ importers:
         version: link:../../../packages/eve
       next:
         specifier: 'catalog:'
-        version: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+        version: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       react:
         specifier: 'catalog:'
         version: 19.3.1
@@ -1305,7 +1305,7 @@ importers:
         version: link:../../../packages/eve-agent-browser
       '@vercel/connect':
         specifier: 2.9.2
-        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(9ab9327d39c7b30efabd749a77901215))(eve@packages+eve)
+        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)
       '@workflow/world-postgres':
         specifier: 'catalog:'
         version: 5.6.3(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.0.2)
@@ -2093,7 +2093,7 @@ importers:
         version: 18.2.0
       next:
         specifier: 'catalog:'
-        version: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+        version: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       pg:
         specifier: 8.23.1
         version: 8.23.1(@types/pg@8.23.1)
@@ -2175,7 +2175,7 @@ importers:
     dependencies:
       '@vercel/board':
         specifier: 0.59.0
-        version: 0.59.0(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@2.9.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(9ab9327d39c7b30efabd749a77901215))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))
+        version: 0.59.0(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@2.9.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -2200,7 +2200,7 @@ importers:
     dependencies:
       '@vercel/connect':
         specifier: 'catalog:'
-        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(9ab9327d39c7b30efabd749a77901215))(eve@packages+eve)
+        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)
       eve:
         specifier: workspace:*
         version: link:../eve
@@ -2273,7 +2273,7 @@ importers:
         version: 1.9.1
       '@vercel/connect':
         specifier: 'catalog:'
-        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(9ab9327d39c7b30efabd749a77901215))(eve@packages+eve)
+        version: 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)
       eve:
         specifier: workspace:*
         version: link:../eve
@@ -3985,8 +3985,20 @@ packages:
     cpu: [arm64]
     os: [darwin]
 
+  '@img/sharp-darwin-arm64@0.35.6':
+    resolution: {integrity: sha512-KYADSb7k/uEBsH4qROTt7d3Kyw/6EhJ7U3cfAnS3lNLahelMWpLkCNkkYQEcC0fvo2B5v4zbRS+iNvcARKS57A==}
+    engines: {node: '>=20.9.0'}
+    cpu: [arm64]
+    os: [darwin]
+
   '@img/sharp-darwin-x64@0.35.5':
     resolution: {integrity: sha512-+BR255RhDlpygUpOc/Jdt1nT6DQ3XG/ERo5wbcdOf5Q320dKtPCKPLR1LJs9VGXRaMa8l1uUa0tkCNOXiAxZUw==}
+    engines: {node: '>=20.9.0'}
+    cpu: [x64]
+    os: [darwin]
+
+  '@img/sharp-darwin-x64@0.35.6':
+    resolution: {integrity: sha512-JmPryNzWaIMVgJp0wtGH9Cnzg2y9iZBCh0ZpydpjX81GrrJ6TV5fdZ2iqY/41dzXZNi7zUfNCrOEO/gyxb9WzA==}
     engines: {node: '>=20.9.0'}
     cpu: [x64]
     os: [darwin]
@@ -3996,8 +4008,18 @@ packages:
     engines: {node: '>=20.9.0'}
     os: [freebsd]
 
+  '@img/sharp-freebsd-wasm32@0.35.6':
+    resolution: {integrity: sha512-LJKJXPzEEodPm/sxojGM3Hyw+ZRLEyiGWb7kbFSKp45Myu5z6Nz8AtXvPxRPYLqrovf57fVx2vMJjp8QpyK1kw==}
+    engines: {node: '>=20.9.0'}
+    os: [freebsd]
+
   '@img/sharp-libvips-darwin-arm64@1.3.4':
     resolution: {integrity: sha512-5R89nBYiRdUlSWJxPhO+GVtaXzXSxKnRu/xqMn3KTA3L9EB9Oy/P+Nn2f2vlhPuUdy/Zusb2DarbyTpGCfEDuw==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@img/sharp-libvips-darwin-arm64@1.3.5':
+    resolution: {integrity: sha512-MJiGpG6czDeMzK6UdnrrCLYJEouGtLtsqiZZK8MOk0i+GPuKQ+lcpt7Hdi28h5Q0PLGpgTSm1AdWtAxSn6CD+A==}
     cpu: [arm64]
     os: [darwin]
 
@@ -4006,8 +4028,19 @@ packages:
     cpu: [x64]
     os: [darwin]
 
+  '@img/sharp-libvips-darwin-x64@1.3.5':
+    resolution: {integrity: sha512-jFJxbGYWkY2heVwjNBMGq0C3p/iXO185mnTXXHmMsSU++/gUJRKRaeyEkNXAMq4/G5S+0wgI9cgJi6uPI+N1xw==}
+    cpu: [x64]
+    os: [darwin]
+
   '@img/sharp-libvips-linux-arm64@1.3.4':
     resolution: {integrity: sha512-Y3dgX/6lE2QhQb+Gxy0WZxfg9MEm/JBjamZpS2IklP7xIQoKN4hzAm7KcMVGtaVDt3neE9OKBC7vAfonA/Lr1A==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@img/sharp-libvips-linux-arm64@1.3.5':
+    resolution: {integrity: sha512-uobFASVW42cKPBb+Vzk/ISzq9POzJ2BurZFvZqamTctzBxcAHc8mOBg3m+kxywHoDaOFziZeTg6uCcMv3s3vkA==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
@@ -4018,8 +4051,20 @@ packages:
     os: [linux]
     libc: [glibc]
 
+  '@img/sharp-libvips-linux-arm@1.3.5':
+    resolution: {integrity: sha512-rxz62CIW3nu8nVQtjNzLsxU3I590vF3KyD5WIlGAxkFRAF8SRgCxuwJDxMUDFoRXDohHFuBO9l3KNOBY4FfPzQ==}
+    cpu: [arm]
+    os: [linux]
+    libc: [glibc]
+
   '@img/sharp-libvips-linux-ppc64@1.3.4':
     resolution: {integrity: sha512-Le6boB8Tai0Nis+gIxIpKx68UDVVIqdR8Tin5Yf1z2LJJQLDJvCDRqRu+jC2qCoD+eIomonmOwB4smBRxfVpYQ==}
+    cpu: [ppc64]
+    os: [linux]
+    libc: [glibc]
+
+  '@img/sharp-libvips-linux-ppc64@1.3.5':
+    resolution: {integrity: sha512-GGNQrxW1GlzSrAYU1s0e6Uf8w24xefGnqxdeC5nebMq/3vG5zhn1nejvUOEmCP97K2W8OnE3jkz+mJiYZonR9g==}
     cpu: [ppc64]
     os: [linux]
     libc: [glibc]
@@ -4030,8 +4075,20 @@ packages:
     os: [linux]
     libc: [glibc]
 
+  '@img/sharp-libvips-linux-riscv64@1.3.5':
+    resolution: {integrity: sha512-GPkVkpYZ0SUIntq4rVW5rdw9MDYCMHnRk4rk7jUb9kyBHaK4hZIyzaco5c4scbcOrihrx00ju2moYIVwaQb76g==}
+    cpu: [riscv64]
+    os: [linux]
+    libc: [glibc]
+
   '@img/sharp-libvips-linux-s390x@1.3.4':
     resolution: {integrity: sha512-ra/mB6MikESDUO7Yg+Mi95bFBb9GsObURuhnOv3OqknjGe9sZrG8tCe9q0xSIGrtLgvgw0gKnFWcK4blSgQOuQ==}
+    cpu: [s390x]
+    os: [linux]
+    libc: [glibc]
+
+  '@img/sharp-libvips-linux-s390x@1.3.5':
+    resolution: {integrity: sha512-euEyiYAiYzQsQaMiD2ozdHIhv6z7zpQAQ/+DF4U+rK+WX5O/HOtoUG4gzE9RDG3SnH14fjmb0doIETOmSXIXnQ==}
     cpu: [s390x]
     os: [linux]
     libc: [glibc]
@@ -4042,8 +4099,20 @@ packages:
     os: [linux]
     libc: [glibc]
 
+  '@img/sharp-libvips-linux-x64@1.3.5':
+    resolution: {integrity: sha512-3VGDsRGFGVidz6AIeLWYxNlo6yZizVkEr0O3dgex6rsNHtCm6jgIj6bseSfOamn8Nq/Hcw6JZ9TxTT5ASjy+Sg==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
   '@img/sharp-libvips-linuxmusl-arm64@1.3.4':
     resolution: {integrity: sha512-hvulFwtjUcagsis6BBxHwGFwWoNZjgYmULGVrZcyfNbjA8hKILbRxGg15/7w5HDyXHXUos/j6baAWqnCyQ2DWA==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@img/sharp-libvips-linuxmusl-arm64@1.3.5':
+    resolution: {integrity: sha512-9HL8D3phclHet2O7tYDc2iCvXWwK53K2Aq8vAhyRP0sGlaaPkNrjPSIHB0Zv70OV/k2XEOfM/R/TOQZf5YqTuA==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
@@ -4054,8 +4123,21 @@ packages:
     os: [linux]
     libc: [musl]
 
+  '@img/sharp-libvips-linuxmusl-x64@1.3.5':
+    resolution: {integrity: sha512-jqKulDPZucLJvnGhItA8h48eIiV8NbN5pPhYfv2KOYAA7JhuKSLIyrkhXcSoOpeTGpp6M9ALEPWR3WSD1lWTFg==}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
   '@img/sharp-linux-arm64@0.35.5':
     resolution: {integrity: sha512-LYVx5JTsOM2CBzmxreh+nl64/3H6Xb09iSLknqH47z2T2DFFxDeFLP5y4dJwe6H7uGQlHPyEEtIqyo3DYsRwdQ==}
+    engines: {node: '>=20.9.0'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@img/sharp-linux-arm64@0.35.6':
+    resolution: {integrity: sha512-XcdFuf3VFqBnbe6GzK2HJVrm4qxZFjvVt7MUO3+kIY2vVVt92/6RgnFlyYPr2jIMMYh2L0u3y6Cu51W+vlDeXg==}
     engines: {node: '>=20.9.0'}
     cpu: [arm64]
     os: [linux]
@@ -4068,8 +4150,22 @@ packages:
     os: [linux]
     libc: [glibc]
 
+  '@img/sharp-linux-arm@0.35.6':
+    resolution: {integrity: sha512-Bt+upJ9wz8U77LRFAX+Js8m4YV77rSJzQaproiujWp+iuGixrb5K7fiB45r4z6Ggr2bNKtwOTAAYz/QwfLtGjw==}
+    engines: {node: '>=20.9.0'}
+    cpu: [arm]
+    os: [linux]
+    libc: [glibc]
+
   '@img/sharp-linux-ppc64@0.35.5':
     resolution: {integrity: sha512-QVxAAq8evVRI9ia2vqgwrmWucn5Dfv+JdWzj75pD8omHLPSP7f8p20O8jxzjCcuCEQEOtYOZUmX1hkiZ0kdevA==}
+    engines: {node: '>=20.9.0'}
+    cpu: [ppc64]
+    os: [linux]
+    libc: [glibc]
+
+  '@img/sharp-linux-ppc64@0.35.6':
+    resolution: {integrity: sha512-kjOL3DyNNtMZp/yMMNjak5F0LrAB0tdkI23mq5vLBqKBbT/z4+Xm3BIt588j/1OIuj2/zT37B6HuuL65KLDUJQ==}
     engines: {node: '>=20.9.0'}
     cpu: [ppc64]
     os: [linux]
@@ -4082,8 +4178,22 @@ packages:
     os: [linux]
     libc: [glibc]
 
+  '@img/sharp-linux-riscv64@0.35.6':
+    resolution: {integrity: sha512-Py3xmzx9Kdfon125Y8mhUxty+8HT002EZvXpO/5ChlBUssL7/wTsdioqe90ssgcKUacBIY6XPWDCNy3ga3vO7g==}
+    engines: {node: '>=20.9.0'}
+    cpu: [riscv64]
+    os: [linux]
+    libc: [glibc]
+
   '@img/sharp-linux-s390x@0.35.5':
     resolution: {integrity: sha512-UZasTOFiYzotTsGOCu42BfUzP6Tu6Do/947iRm1RsLKvlllxwGcn4RN27LibGWceix4Y+Pmw3jsnTcCQIgWjqA==}
+    engines: {node: '>=20.9.0'}
+    cpu: [s390x]
+    os: [linux]
+    libc: [glibc]
+
+  '@img/sharp-linux-s390x@0.35.6':
+    resolution: {integrity: sha512-zaUowlVkx7BNhLh4FwTiR3rPK24BzgdS31V2FBdYZPVPqCjevlWj+UyoEvAjUEsaVAIBBWvJ3ykExLgMAIz/rQ==}
     engines: {node: '>=20.9.0'}
     cpu: [s390x]
     os: [linux]
@@ -4096,8 +4206,22 @@ packages:
     os: [linux]
     libc: [glibc]
 
+  '@img/sharp-linux-x64@0.35.6':
+    resolution: {integrity: sha512-z3/TzV7HWy04uyYKJwZPoUIbiKeFhDZCfDbnSs8QidcXNT+EIWm5TqveYCRqcpN3prdZsG4rp58ImdPZXmeKQQ==}
+    engines: {node: '>=20.9.0'}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
   '@img/sharp-linuxmusl-arm64@0.35.5':
     resolution: {integrity: sha512-9HbMclmI1zlNkFRs3z9/eBtDjfD0sGlrX1z6b1qwmiFY5ElDLh4BC0LPBdVp7z1DXFiKlIcznf+ZlsuZzLxQqg==}
+    engines: {node: '>=20.9.0'}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@img/sharp-linuxmusl-arm64@0.35.6':
+    resolution: {integrity: sha512-1Zm1Fls7MArY5PYUDb9NXjm12oKCmhMoT0gd2u+gIzzXURtEe00Z7iBOYmgHmeSOk2vnQt1mQ73wvnRoWLT5Ag==}
     engines: {node: '>=20.9.0'}
     cpu: [arm64]
     os: [linux]
@@ -4110,8 +4234,19 @@ packages:
     os: [linux]
     libc: [musl]
 
+  '@img/sharp-linuxmusl-x64@0.35.6':
+    resolution: {integrity: sha512-PW4giS1EckJ9xRssMaqByoapbipIlHqeisneFxzyMfe6DzWm7l0n7P/6pYXisNKVG0YCLpGi2O7SHlap0qn7Fg==}
+    engines: {node: '>=20.9.0'}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
   '@img/sharp-wasm32@0.35.5':
     resolution: {integrity: sha512-Ptsga1su4tQx+LLF1ECS9U6nz5kmrXKo6XVbtR48Ke3ZRxxgaWBu7IDtEe1quo8hiupwm6WFqxVlXaSf7IINGQ==}
+    engines: {node: '>=20.9.0'}
+
+  '@img/sharp-wasm32@0.35.6':
+    resolution: {integrity: sha512-rHnklXQRJbyqcbSXK6mKSep9M9XM70xtiYQfwmlgzlWDgXutzvDXRL8Si2lYleuypW1VENqZoupsiKJEaS0kjg==}
     engines: {node: '>=20.9.0'}
 
   '@img/sharp-webcontainers-wasm32@0.35.5':
@@ -4119,8 +4254,19 @@ packages:
     engines: {node: '>=20.9.0'}
     cpu: [wasm32]
 
+  '@img/sharp-webcontainers-wasm32@0.35.6':
+    resolution: {integrity: sha512-N7Bw58M1wpNGLdW7i0PQ79Mrp9btFePJEee68kD1ucxBcMbEwbQHGrzClqDZ1S7eNDK5LuSqs661VwW9LilAlA==}
+    engines: {node: '>=20.9.0'}
+    cpu: [wasm32]
+
   '@img/sharp-win32-arm64@0.35.5':
     resolution: {integrity: sha512-X4t7g+7ZA5DKblCBEXGjUqqemj4vczING/5viFwAL8h4N3qYeyjwdCvRLHi4EdOUI+2Z7UFlp1VM+p/AuEtm6Q==}
+    engines: {node: '>=20.9.0'}
+    cpu: [arm64]
+    os: [win32]
+
+  '@img/sharp-win32-arm64@0.35.6':
+    resolution: {integrity: sha512-KpzGhqW+gri4DQI2qWNSWFluXyX6Ads+9I+zAvfTzBJGPV77M8fx7pNSrt/U9LiYpgQwLFxINl0QpKckYD5h3A==}
     engines: {node: '>=20.9.0'}
     cpu: [arm64]
     os: [win32]
@@ -4131,8 +4277,20 @@ packages:
     cpu: [ia32]
     os: [win32]
 
+  '@img/sharp-win32-ia32@0.35.6':
+    resolution: {integrity: sha512-c/6yly6sQDY0C4f95WJ798K6pkzVETMrxCoWeaZAS7G/GKdQAgJXZZ410KhTle0xsmVYn1APJgiuSERRIgX4FQ==}
+    engines: {node: ^20.9.0}
+    cpu: [ia32]
+    os: [win32]
+
   '@img/sharp-win32-x64@0.35.5':
     resolution: {integrity: sha512-x76eH0vEiHlcMQu8Y8IenntaACtddpT6W0wmXtWrnKcnKI7ME5DdgqhAD6SEWOEl1v2zDvkZDhFA9KnURwpfqg==}
+    engines: {node: '>=20.9.0'}
+    cpu: [x64]
+    os: [win32]
+
+  '@img/sharp-win32-x64@0.35.6':
+    resolution: {integrity: sha512-EUgDbmorr4LYwGXHxhioVad3HkCu3kFVuuDzIQqEKrk6XwOCxXEIgqQchMdZpzfb1rnWLa/jDlC2ZLU5hz6zNQ==}
     engines: {node: '>=20.9.0'}
     cpu: [x64]
     os: [win32]
@@ -4476,60 +4634,130 @@ packages:
   '@next/env@16.3.3':
     resolution: {integrity: sha512-U2eYQRwXj+dsqxV79zFqExDdatnNY/ZWc2nsJU1p/OgT7fd3dXwlF6OjYaFQCfMoeTA19PWq+wVmYgimVA+V+g==}
 
-  '@next/env@16.4.6':
-    resolution: {integrity: sha512-SunBjJ6t+oBtecS3dTjdVuMhUogP5wD/vrGL5EVuQYM1iS4O5ilL51HkiJ3sPjMzRHiCChvr4dbaSJbR7F3lxA==}
+  '@next/env@16.5.1':
+    resolution: {integrity: sha512-D1m3eyvnEKz7i2HtYrcghprEvR5WGLI1AfVaWRmJzdWy2glqibp9r03UGhdqyR5XVKmLVvn7eABIvDDe622CgA==}
 
-  '@next/eslint-plugin-next@16.4.6':
-    resolution: {integrity: sha512-HdqERVOafOD8JaUSAkwf9aSu/1rsHlkN8C5GcXYBH3C/z1MxBhZFxB5rz/xqMMRiIj7r9tIv8OCLQ9JWUxCvWA==}
+  '@next/eslint-plugin-next@16.5.1':
+    resolution: {integrity: sha512-3OZEjHBzhqx7EdtYsF0H+u4uDoebQoCsZvnMudKtLV03CYk8dCf2RO+JrvneQHjjlSckQT8QAY7dDE9JRraqrg==}
 
-  '@next/swc-darwin-arm64@16.4.6':
-    resolution: {integrity: sha512-kJ4VVZkley17xKaJx72QN2IBqjrj7zenCQZaUF0l9ShS/1Mt2kW4+Z5KGG6vgr3L/J562xTOizVyM1iA/u5nlg==}
+  '@next/safe-image-optimization-darwin-arm64@0.0.5':
+    resolution: {integrity: sha512-eLmNqQUXb15/Rxdax/VJAgumutFqlSs5pcWYFYv/34UXaI9uTaguhBcPCkSlJWzrpmtLhDWR/iF86efmmcglJA==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@next/safe-image-optimization-darwin-x64@0.0.5':
+    resolution: {integrity: sha512-SpqHyvCK+jtk3M+59OVW03TMhBzTiCIUBsXyRljwywbY55TaihFHeh0LbIxEx4jICQ/bSP/WtaD4CzBjYqU8Jg==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@next/safe-image-optimization-freebsd-wasm@0.0.5':
+    resolution: {integrity: sha512-S/xpJgpT896h4810OAeeuktMUvpYZkufyZNmtJt1IqJ//0a/nRrDjS8gN2UZZqkdiZ26mGYQCxBj8TpObcDzHg==}
+    os: [freebsd]
+
+  '@next/safe-image-optimization-linux-arm64-gnu@0.0.5':
+    resolution: {integrity: sha512-pZYheG6IhQq12VBIdLtUAtbq1yPNzNQEYfqZJXqtQ1+P19rejv44Wxrtfe3JaAciOo+UTXeM+rS9FICrwWJ7/w==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@next/safe-image-optimization-linux-arm64-musl@0.0.5':
+    resolution: {integrity: sha512-g2lSdTmpnU2ULugbJtNhzhV669YSpPY6byzu7YV/7qV03jbqagfH8P4YimUAsh19WXNqggSYbdR1UlQ//z1n1Q==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@next/safe-image-optimization-linux-riscv64-gnu@0.0.5':
+    resolution: {integrity: sha512-N1R6Dznkh17P0YMNCBQ51L92wEsiDP9aN8XyscAl0oCV7wUopTKLK48FY7WQRNh24jwmOOUDW7IN+QL5ULN8TA==}
+    cpu: [riscv64]
+    os: [linux]
+    libc: [glibc]
+
+  '@next/safe-image-optimization-linux-x64-gnu@0.0.5':
+    resolution: {integrity: sha512-rxBGESBTQdfisRmo+FgeQCVlPW5MQNLG3A6SSRsXNvQKO7K94jeVcauKNC/q1XVLbLxESBIyCEl8Gn766IqZiw==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@next/safe-image-optimization-linux-x64-musl@0.0.5':
+    resolution: {integrity: sha512-KEi4amkdIZWcjhs8p1oadtcyYMJFczwgmv3yuwoCFevOf1X2Xz0nkM1zu6HFnwOUQMqnzpMaDccxBkGovbPqtg==}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@next/safe-image-optimization-webcontainers-wasm@0.0.5':
+    resolution: {integrity: sha512-IhmSJ+5fTIVQW8bWqtviIQo43RZuiVmoJaCOB86Bi2tRrov1GdrFOvA9dboUJXy4sgCy38wxt2Ea0aLWLhG1+w==}
+    cpu: [wasm32]
+
+  '@next/safe-image-optimization-win32-arm64-msvc@0.0.5':
+    resolution: {integrity: sha512-P1NN2LzIXhZ79/F5VP+BURACSoqF7UnGT9Xm8fGFg4SHFRjxA3kT0czdEPkSkYOnNtpcUc5G4gkONBV9nTT4kQ==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@next/safe-image-optimization-win32-x64-msvc@0.0.5':
+    resolution: {integrity: sha512-TgGf3u/dnGZnnHd+BPBnZC80Uj7qt5ZGVF8sH2yc5+qTPZZERnqAhLW2/r6KTCdf/E0dIJWmka7KYOtyF5zqjw==}
+    cpu: [x64]
+    os: [win32]
+
+  '@next/safe-image-optimization@0.0.5':
+    resolution: {integrity: sha512-KlYlGEYo8Jc80n00QN9d2UALO5V92sk8/b7iR1/AFgVEtmU+gXK5OWCSBIt+a3+jUPe4clOXEi8LaQuXVKEbLw==}
+    engines: {node: '>= 20.9.0'}
+    peerDependencies:
+      '@next/safe-image-optimization-wasm32': 0.0.5
+      '@types/next__safe-image-optimization-wasm32': '*'
+    peerDependenciesMeta:
+      '@next/safe-image-optimization-wasm32':
+        optional: true
+      '@types/next__safe-image-optimization-wasm32':
+        optional: true
+
+  '@next/swc-darwin-arm64@16.5.1':
+    resolution: {integrity: sha512-6FqbasT2/e2spNL/4aBe9OkeKTry6CMqHQ6IFpOLNP6tZCxYoppAIQpXaKb2z35to+JotXh312OG6RGtp0KWXw==}
     engines: {node: '>= 10'}
     cpu: [arm64]
     os: [darwin]
 
-  '@next/swc-darwin-x64@16.4.6':
-    resolution: {integrity: sha512-eIPGZIqC+8JKaeZmvnCANJQF4xWkkHqSnAAajtFxgwDMAOnCgxNvP52SeWZ41PyVwoe+Le/NQuZSaQ8j7YshSA==}
+  '@next/swc-darwin-x64@16.5.1':
+    resolution: {integrity: sha512-Oo4Opvz+vVZEtIa8aMd8VngQswuCv+9T/erwkWQk503qTTv+x0e7X+JOF7/JeQRLiDM8W/MlWlKkr0BcsN9Y1Q==}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [darwin]
 
-  '@next/swc-linux-arm64-gnu@16.4.6':
-    resolution: {integrity: sha512-9nI6O8vvczH2D9ZNdMGqb/3NuT15T9ksOZnAmx9/gjF2cOi74+xxyf1Hk96uIMfm14c9y6wHeBq6SH8g6udvcA==}
+  '@next/swc-linux-arm64-gnu@16.5.1':
+    resolution: {integrity: sha512-HwPS+z+G1hHtme6dZoFRGRc6ftYWKUE0vTUKw4UOAB3eZwQ7xDG07nqpe9r77CC3VCCE44/D6zKT+EUS5/M9VA==}
     engines: {node: '>= 10'}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@next/swc-linux-arm64-musl@16.4.6':
-    resolution: {integrity: sha512-7/qPhTxDp2ScluOJOhLuhWmlA17o1yZ0SIgpISBCpBxXgtnK4+KGywBpFkfLPiU1rnSM1faFGzYkH6i7JdTrqA==}
+  '@next/swc-linux-arm64-musl@16.5.1':
+    resolution: {integrity: sha512-EUDi0kB0vikVzg7u9ptYnhcNIn5k3EkmsAr1VB5TTLoXNoKukzPClFQpZo+l6sSUj1PYUFbeq98mci46LC94tQ==}
     engines: {node: '>= 10'}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@next/swc-linux-x64-gnu@16.4.6':
-    resolution: {integrity: sha512-oOpbNa8XOW1qCGd9VvzC4fbkkRxEls7/WI6tz+YHC0xRA7KpV1U7DrAnCPjzVyOk/karzWEepCOcTIDmwK8FwQ==}
+  '@next/swc-linux-x64-gnu@16.5.1':
+    resolution: {integrity: sha512-YmxdXdsqOhG78kaoU4XWi5nIurt3QMEr4W1lK/e3NSnDVkfN8V7HZezk61omXtB1D4nxrfVv9l39Zd2L+kkzXQ==}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@next/swc-linux-x64-musl@16.4.6':
-    resolution: {integrity: sha512-aM8CZ+OR2EwXaAYw7KGkW2GDmNDsLBIRe1MMRZCJPTdw/xhTD0IMUVO4sf3KqrzuRouGzwwLZn34+gFeVXiUQA==}
+  '@next/swc-linux-x64-musl@16.5.1':
+    resolution: {integrity: sha512-2d8Sa5sZDOBtsPFZs4PonzFU6Od5uVLWofba7ZbUVVIBk6mDnimAtyYoU8RK9JfgUJYolBRJWRaAL7lmATh8xA==}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@next/swc-win32-arm64-msvc@16.4.6':
-    resolution: {integrity: sha512-U0p7/tEtqvHX2crhd841CDwKtp5CFkKXVjOhmfccR3Pvp64sj8KBwRqsvltqLOwVBbj0NtkxwXSDpEHYGbxeXQ==}
+  '@next/swc-win32-arm64-msvc@16.5.1':
+    resolution: {integrity: sha512-e1WqZja1QchFf4U25ltA8gSWzhkd7TVRHfd3K4QMTo9iOG0zWKI5Pz/2dp+ENabh5JtE+uv7XQNfWu9AenDXTw==}
     engines: {node: '>= 10'}
     cpu: [arm64]
     os: [win32]
 
-  '@next/swc-win32-x64-msvc@16.4.6':
-    resolution: {integrity: sha512-3ZG15/5WIdlTQsIEvc9sPTTSL5XFrlLklIKmfF4fwsDnoAhu6NcBDXsk3mbGxNyo6aVLEGex+fHCv2MahY7a9g==}
+  '@next/swc-win32-x64-msvc@16.5.1':
+    resolution: {integrity: sha512-xWyqkDtS21d3PyKdQSHb6EqLAeCePWSADum3rbkEuYsY/ZYoJtS0dJ+qLum4Z8CAMrGRUvDKru+/+5LOH8BC+A==}
     engines: {node: '>= 10'}
     cpu: [x64]
     os: [win32]
@@ -8085,8 +8313,8 @@ packages:
       '@types/svta__cml-utils':
         optional: true
 
-  '@swc/helpers@0.5.23':
-    resolution: {integrity: sha512-5lSsMOTXURePglDfvuAQUqkGek9Hg2kksOYay2m0+XR++b2NWYL/4sWyuvVBIs8oKnJaxkdi9whaL/sqN13afw==}
+  '@swc/helpers@0.5.24':
+    resolution: {integrity: sha512-6tcXo4kA8HgGO7AVmawB57RYi/piBPYVHVcO6dXjX+SZw8GoHmi262sp4v2Ha2kNP9Cx84qei27yT+fjS1lxgg==}
 
   '@tailwindcss/node@4.3.5':
     resolution: {integrity: sha512-yT53FzV4ke0cr/BguDxhWMpm5MJu1O2muzk+tKw6lKHjODAsYArBbWwFbJiaksfzFv1tpkO9QHGzmfs1hJT66g==}
@@ -11890,13 +12118,13 @@ packages:
     engines: {node: '>=6.0'}
     hasBin: true
 
-  eslint-config-next@16.4.6:
-    resolution: {integrity: sha512-IBGGrVf9E6pL0NGL0hmeicVGeSyv1VEzIWq6IecDqkw+YFByhEtDJS9u1r6s6a1VxK6rssh69KyNFQUgfaacqw==}
+  eslint-config-next@16.5.1:
+    resolution: {integrity: sha512-FaF8p6DX2js9Ividy+lba/T4BtCiqOnNrpgEM8/3KvYN8+D/8uR+3TExNRBGXdV/BsSnyGkMVDqGDZhObCbJmg==}
     peerDependencies:
       '@types/eslint': '*'
       '@types/typescript': '*'
       eslint: '>=9.0.0'
-      typescript: '>=3.3.1'
+      typescript: '>=4.8.4 <6.1.0'
     peerDependenciesMeta:
       '@types/eslint':
         optional: true
@@ -12647,6 +12875,7 @@ packages:
 
   gadget-extension@file:e2e/fixtures/gadget-extension:
     resolution: {directory: e2e/fixtures/gadget-extension, type: directory}
+    engines: {node: 26.x}
     peerDependencies:
       '@types/eve': '*'
       eve: workspace:*
@@ -12741,6 +12970,7 @@ packages:
 
   gizmo-extension@file:e2e/fixtures/gizmo-extension:
     resolution: {directory: e2e/fixtures/gizmo-extension, type: directory}
+    engines: {node: 26.x}
     peerDependencies:
       '@types/eve': '*'
       eve: workspace:*
@@ -14414,8 +14644,8 @@ packages:
       '@types/react-dom':
         optional: true
 
-  next@16.4.6:
-    resolution: {integrity: sha512-QZJiYhaZLJMo2KpkQGQIwvmd79WVsAWeYIU554a8d7zArS3si/IRy3lBNV/rtYhE70oLwdLYhPAXLPx8HwcwtA==}
+  next@16.5.1:
+    resolution: {integrity: sha512-xGxfPz9+YECp/Cc9ayKaIYvAJ9QvsHIcI3EI2dffX0f4XRN6JJTOGuys7zZVvQPfYCC5turaww9qfpUjrhGCHw==}
     engines: {node: '>=20.9.0'}
     hasBin: true
     peerDependencies:
@@ -15936,6 +16166,15 @@ packages:
 
   sharp@0.35.5:
     resolution: {integrity: sha512-Ywn4OnzGukp7CDMrp08RQ50YKmuwG47brZgIVPTvBaaAfQlRlygrRqSrxdCiL9M+LlzLBiJ68IR1QqvzHyjC7g==}
+    engines: {node: '>=20.9.0'}
+    peerDependencies:
+      '@types/node': '*'
+    peerDependenciesMeta:
+      '@types/node':
+        optional: true
+
+  sharp@0.35.6:
+    resolution: {integrity: sha512-6MTx2/BiKtKIqmYG49Rovjaw9pSk/CM8w4Dy6gMCPFKw+ZpK/icwIJQnEGlkIzCR+HS4arUBzxNM6sE9CgNyeA==}
     engines: {node: '>=20.9.0'}
     peerDependencies:
       '@types/node': '*'
@@ -18311,11 +18550,11 @@ snapshots:
       - workflow
       - zod
 
-  '@better-auth/api-key@1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(better-auth@1.7.19(1ed441c745e1c06b3be6e9276e3526f4))(better-call@1.4.5(zod@4.6.7))':
+  '@better-auth/api-key@1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(better-call@1.4.5(zod@4.6.7))':
     dependencies:
       '@better-auth/core': 1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5)
       '@better-auth/utils': 0.5.1
-      better-auth: 1.7.19(1ed441c745e1c06b3be6e9276e3526f4)
+      better-auth: 1.7.19(c54246fe6c21a0db0a981bc83321b651)
       better-call: 1.4.5(zod@4.6.7)
       zod: 4.6.7
 
@@ -19254,13 +19493,13 @@ snapshots:
       - react-native
       - supports-color
 
-  '@github-tools/eve-extension@0.15.0(98480b448bcd0026133d9738a2d7481a)':
+  '@github-tools/eve-extension@0.15.0(1bf229c8c7ed14f1f4a8ba632daad2c5)':
     dependencies:
-      '@github-tools/sdk': 1.24.0(fcafdaf565fd9764ab6e51503039b55a)
+      '@github-tools/sdk': 1.24.0(11f92bf411c11d30177faf62a830bbfd)
       eve: link:packages/eve
       zod: 4.6.7
     optionalDependencies:
-      '@vercel/connect': 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(1ed441c745e1c06b3be6e9276e3526f4))(eve@packages+eve)
+      '@vercel/connect': 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
     transitivePeerDependencies:
       - '@ai-sdk/workflow'
       - '@nestjs/common'
@@ -19311,14 +19550,14 @@ snapshots:
       - vite
       - workflow
 
-  '@github-tools/sdk@1.24.0(fcafdaf565fd9764ab6e51503039b55a)':
+  '@github-tools/sdk@1.24.0(11f92bf411c11d30177faf62a830bbfd)':
     dependencies:
       ai: 7.1.4(zod@4.6.7)
-      evlog: 2.35.1(eb2525958f85c602054073ecb38cec29)
+      evlog: 2.35.1(35facd5c0eafefa543f1b09ed4db6194)
       octokit: 5.0.5
       zod: 4.6.7
     optionalDependencies:
-      '@vercel/connect': 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(1ed441c745e1c06b3be6e9276e3526f4))(eve@packages+eve)
+      '@vercel/connect': 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
       eve: link:packages/eve
     transitivePeerDependencies:
       - '@nestjs/common'
@@ -19422,9 +19661,19 @@ snapshots:
       '@img/sharp-libvips-darwin-arm64': 1.3.4
     optional: true
 
+  '@img/sharp-darwin-arm64@0.35.6':
+    optionalDependencies:
+      '@img/sharp-libvips-darwin-arm64': 1.3.5
+    optional: true
+
   '@img/sharp-darwin-x64@0.35.5':
     optionalDependencies:
       '@img/sharp-libvips-darwin-x64': 1.3.4
+    optional: true
+
+  '@img/sharp-darwin-x64@0.35.6':
+    optionalDependencies:
+      '@img/sharp-libvips-darwin-x64': 1.3.5
     optional: true
 
   '@img/sharp-freebsd-wasm32@0.35.5':
@@ -19432,34 +19681,69 @@ snapshots:
       '@img/sharp-wasm32': 0.35.5
     optional: true
 
+  '@img/sharp-freebsd-wasm32@0.35.6':
+    dependencies:
+      '@img/sharp-wasm32': 0.35.6
+    optional: true
+
   '@img/sharp-libvips-darwin-arm64@1.3.4':
+    optional: true
+
+  '@img/sharp-libvips-darwin-arm64@1.3.5':
     optional: true
 
   '@img/sharp-libvips-darwin-x64@1.3.4':
     optional: true
 
+  '@img/sharp-libvips-darwin-x64@1.3.5':
+    optional: true
+
   '@img/sharp-libvips-linux-arm64@1.3.4':
+    optional: true
+
+  '@img/sharp-libvips-linux-arm64@1.3.5':
     optional: true
 
   '@img/sharp-libvips-linux-arm@1.3.4':
     optional: true
 
+  '@img/sharp-libvips-linux-arm@1.3.5':
+    optional: true
+
   '@img/sharp-libvips-linux-ppc64@1.3.4':
+    optional: true
+
+  '@img/sharp-libvips-linux-ppc64@1.3.5':
     optional: true
 
   '@img/sharp-libvips-linux-riscv64@1.3.4':
     optional: true
 
+  '@img/sharp-libvips-linux-riscv64@1.3.5':
+    optional: true
+
   '@img/sharp-libvips-linux-s390x@1.3.4':
+    optional: true
+
+  '@img/sharp-libvips-linux-s390x@1.3.5':
     optional: true
 
   '@img/sharp-libvips-linux-x64@1.3.4':
     optional: true
 
+  '@img/sharp-libvips-linux-x64@1.3.5':
+    optional: true
+
   '@img/sharp-libvips-linuxmusl-arm64@1.3.4':
     optional: true
 
+  '@img/sharp-libvips-linuxmusl-arm64@1.3.5':
+    optional: true
+
   '@img/sharp-libvips-linuxmusl-x64@1.3.4':
+    optional: true
+
+  '@img/sharp-libvips-linuxmusl-x64@1.3.5':
     optional: true
 
   '@img/sharp-linux-arm64@0.35.5':
@@ -19467,9 +19751,19 @@ snapshots:
       '@img/sharp-libvips-linux-arm64': 1.3.4
     optional: true
 
+  '@img/sharp-linux-arm64@0.35.6':
+    optionalDependencies:
+      '@img/sharp-libvips-linux-arm64': 1.3.5
+    optional: true
+
   '@img/sharp-linux-arm@0.35.5':
     optionalDependencies:
       '@img/sharp-libvips-linux-arm': 1.3.4
+    optional: true
+
+  '@img/sharp-linux-arm@0.35.6':
+    optionalDependencies:
+      '@img/sharp-libvips-linux-arm': 1.3.5
     optional: true
 
   '@img/sharp-linux-ppc64@0.35.5':
@@ -19477,9 +19771,19 @@ snapshots:
       '@img/sharp-libvips-linux-ppc64': 1.3.4
     optional: true
 
+  '@img/sharp-linux-ppc64@0.35.6':
+    optionalDependencies:
+      '@img/sharp-libvips-linux-ppc64': 1.3.5
+    optional: true
+
   '@img/sharp-linux-riscv64@0.35.5':
     optionalDependencies:
       '@img/sharp-libvips-linux-riscv64': 1.3.4
+    optional: true
+
+  '@img/sharp-linux-riscv64@0.35.6':
+    optionalDependencies:
+      '@img/sharp-libvips-linux-riscv64': 1.3.5
     optional: true
 
   '@img/sharp-linux-s390x@0.35.5':
@@ -19487,9 +19791,19 @@ snapshots:
       '@img/sharp-libvips-linux-s390x': 1.3.4
     optional: true
 
+  '@img/sharp-linux-s390x@0.35.6':
+    optionalDependencies:
+      '@img/sharp-libvips-linux-s390x': 1.3.5
+    optional: true
+
   '@img/sharp-linux-x64@0.35.5':
     optionalDependencies:
       '@img/sharp-libvips-linux-x64': 1.3.4
+    optional: true
+
+  '@img/sharp-linux-x64@0.35.6':
+    optionalDependencies:
+      '@img/sharp-libvips-linux-x64': 1.3.5
     optional: true
 
   '@img/sharp-linuxmusl-arm64@0.35.5':
@@ -19497,12 +19811,27 @@ snapshots:
       '@img/sharp-libvips-linuxmusl-arm64': 1.3.4
     optional: true
 
+  '@img/sharp-linuxmusl-arm64@0.35.6':
+    optionalDependencies:
+      '@img/sharp-libvips-linuxmusl-arm64': 1.3.5
+    optional: true
+
   '@img/sharp-linuxmusl-x64@0.35.5':
     optionalDependencies:
       '@img/sharp-libvips-linuxmusl-x64': 1.3.4
     optional: true
 
+  '@img/sharp-linuxmusl-x64@0.35.6':
+    optionalDependencies:
+      '@img/sharp-libvips-linuxmusl-x64': 1.3.5
+    optional: true
+
   '@img/sharp-wasm32@0.35.5':
+    dependencies:
+      '@emnapi/runtime': 1.11.3
+    optional: true
+
+  '@img/sharp-wasm32@0.35.6':
     dependencies:
       '@emnapi/runtime': 1.11.3
     optional: true
@@ -19512,13 +19841,27 @@ snapshots:
       '@img/sharp-wasm32': 0.35.5
     optional: true
 
+  '@img/sharp-webcontainers-wasm32@0.35.6':
+    dependencies:
+      '@img/sharp-wasm32': 0.35.6
+    optional: true
+
   '@img/sharp-win32-arm64@0.35.5':
+    optional: true
+
+  '@img/sharp-win32-arm64@0.35.6':
     optional: true
 
   '@img/sharp-win32-ia32@0.35.5':
     optional: true
 
+  '@img/sharp-win32-ia32@0.35.6':
+    optional: true
+
   '@img/sharp-win32-x64@0.35.5':
+    optional: true
+
+  '@img/sharp-win32-x64@0.35.6':
     optional: true
 
   '@inkbox/chat-sdk-adapter@0.7.42(ai@7.1.4(zod@4.6.7))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
@@ -19942,9 +20285,9 @@ snapshots:
 
   '@next/env@16.3.3': {}
 
-  '@next/env@16.4.6': {}
+  '@next/env@16.5.1': {}
 
-  '@next/eslint-plugin-next@16.4.6(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))':
+  '@next/eslint-plugin-next@16.5.1(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))':
     dependencies:
       '@eslint-community/eslint-utils': 4.9.1(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))
       fast-glob: 3.3.1
@@ -19952,28 +20295,75 @@ snapshots:
       - '@types/eslint'
       - eslint
 
-  '@next/swc-darwin-arm64@16.4.6':
+  '@next/safe-image-optimization-darwin-arm64@0.0.5':
     optional: true
 
-  '@next/swc-darwin-x64@16.4.6':
+  '@next/safe-image-optimization-darwin-x64@0.0.5':
     optional: true
 
-  '@next/swc-linux-arm64-gnu@16.4.6':
+  '@next/safe-image-optimization-freebsd-wasm@0.0.5':
     optional: true
 
-  '@next/swc-linux-arm64-musl@16.4.6':
+  '@next/safe-image-optimization-linux-arm64-gnu@0.0.5':
     optional: true
 
-  '@next/swc-linux-x64-gnu@16.4.6':
+  '@next/safe-image-optimization-linux-arm64-musl@0.0.5':
     optional: true
 
-  '@next/swc-linux-x64-musl@16.4.6':
+  '@next/safe-image-optimization-linux-riscv64-gnu@0.0.5':
     optional: true
 
-  '@next/swc-win32-arm64-msvc@16.4.6':
+  '@next/safe-image-optimization-linux-x64-gnu@0.0.5':
     optional: true
 
-  '@next/swc-win32-x64-msvc@16.4.6':
+  '@next/safe-image-optimization-linux-x64-musl@0.0.5':
+    optional: true
+
+  '@next/safe-image-optimization-webcontainers-wasm@0.0.5':
+    optional: true
+
+  '@next/safe-image-optimization-win32-arm64-msvc@0.0.5':
+    optional: true
+
+  '@next/safe-image-optimization-win32-x64-msvc@0.0.5':
+    optional: true
+
+  '@next/safe-image-optimization@0.0.5':
+    optionalDependencies:
+      '@next/safe-image-optimization-darwin-arm64': 0.0.5
+      '@next/safe-image-optimization-darwin-x64': 0.0.5
+      '@next/safe-image-optimization-freebsd-wasm': 0.0.5
+      '@next/safe-image-optimization-linux-arm64-gnu': 0.0.5
+      '@next/safe-image-optimization-linux-arm64-musl': 0.0.5
+      '@next/safe-image-optimization-linux-riscv64-gnu': 0.0.5
+      '@next/safe-image-optimization-linux-x64-gnu': 0.0.5
+      '@next/safe-image-optimization-linux-x64-musl': 0.0.5
+      '@next/safe-image-optimization-webcontainers-wasm': 0.0.5
+      '@next/safe-image-optimization-win32-arm64-msvc': 0.0.5
+      '@next/safe-image-optimization-win32-x64-msvc': 0.0.5
+
+  '@next/swc-darwin-arm64@16.5.1':
+    optional: true
+
+  '@next/swc-darwin-x64@16.5.1':
+    optional: true
+
+  '@next/swc-linux-arm64-gnu@16.5.1':
+    optional: true
+
+  '@next/swc-linux-arm64-musl@16.5.1':
+    optional: true
+
+  '@next/swc-linux-x64-gnu@16.5.1':
+    optional: true
+
+  '@next/swc-linux-x64-musl@16.5.1':
+    optional: true
+
+  '@next/swc-win32-arm64-msvc@16.5.1':
+    optional: true
+
+  '@next/swc-win32-x64-msvc@16.5.1':
     optional: true
 
   '@nimble-way/eve@0.2.0(eve@packages+eve)':
@@ -20761,9 +21151,9 @@ snapshots:
       '@octokit/request-error': 7.1.2
       '@octokit/webhooks-methods': 6.0.0
 
-  '@onkernel/eve-extension@0.1.4(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(1ed441c745e1c06b3be6e9276e3526f4))(eve@packages+eve)':
+  '@onkernel/eve-extension@0.1.4(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)':
     dependencies:
-      '@vercel/connect': 0.4.3(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(1ed441c745e1c06b3be6e9276e3526f4))(eve@packages+eve)
+      '@vercel/connect': 0.4.3(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)
       eve: link:packages/eve
       zod: 4.6.7
     transitivePeerDependencies:
@@ -23451,9 +23841,7 @@ snapshots:
     dependencies:
       '@svta/cml-utils': 1.5.0
 
-  '@swc/helpers@0.5.23':
-    dependencies:
-      tslib: 2.8.1
+  '@swc/helpers@0.5.24': {}
 
   '@tailwindcss/node@4.3.5':
     dependencies:
@@ -24687,18 +25075,18 @@ snapshots:
       - workflow
       - zod
 
-  '@vercel/agent-readability@0.7.0(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@vercel/functions@3.13.0(@types/ws@8.18.1)(ws@8.23.1))(h3@1.15.11)(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))':
+  '@vercel/agent-readability@0.7.0(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@vercel/functions@3.13.0(@types/ws@8.18.1)(ws@8.23.1))(h3@1.15.11)(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))':
     optionalDependencies:
       '@sveltejs/kit': 3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
       '@vercel/functions': 3.13.0(@types/ws@8.18.1)(ws@8.23.1)
       h3: 1.15.11
-      next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+      next: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
 
-  '@vercel/analytics@2.0.1(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@types/react@19.3.0)(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(nuxt@4.6.4(b808e6b800d73d2fb6f2a3d7092a5fd0))(react@19.3.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vue@3.5.45(typescript@6.0.3))':
+  '@vercel/analytics@2.0.1(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@types/react@19.3.0)(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(nuxt@4.6.4(b808e6b800d73d2fb6f2a3d7092a5fd0))(react@19.3.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vue@3.5.45(typescript@6.0.3))':
     optionalDependencies:
       '@sveltejs/kit': 3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
       '@types/react': 19.3.0
-      next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+      next: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       nuxt: 4.6.4(b808e6b800d73d2fb6f2a3d7092a5fd0)
       react: 19.3.1
       svelte: 5.57.3(@typescript-eslint/types@8.70.0)
@@ -24713,7 +25101,7 @@ snapshots:
       throttleit: 2.1.0
       undici: 6.28.1
 
-  '@vercel/board@0.59.0(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@2.9.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(9ab9327d39c7b30efabd749a77901215))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))':
+  '@vercel/board@0.59.0(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@2.9.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))':
     dependencies:
       '@vercel/oidc': 3.8.10
       jose: 6.2.17
@@ -24722,7 +25110,7 @@ snapshots:
       '@chat-adapter/slack': 4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
       '@types/pg': 8.23.1
       '@vercel/blob': 2.9.0
-      '@vercel/connect': 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(9ab9327d39c7b30efabd749a77901215))(eve@packages+eve)
+      '@vercel/connect': 2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)
       '@vercel/queue': 0.11.1(@opentelemetry/api@1.9.1)
       chat: 4.45.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
       pg: 8.23.1(@types/pg@8.23.1)
@@ -24759,7 +25147,7 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/connect@0.4.3(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(1ed441c745e1c06b3be6e9276e3526f4))(eve@packages+eve)':
+  '@vercel/connect@0.4.3(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)':
     dependencies:
       '@vercel/oidc': 3.8.1
     optionalDependencies:
@@ -24767,7 +25155,7 @@ snapshots:
       '@auth/core': 0.41.3
       '@chat-adapter/slack': 4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
       ai: 7.1.4(zod@4.6.7)
-      better-auth: 1.7.19(1ed441c745e1c06b3be6e9276e3526f4)
+      better-auth: 1.7.19(c54246fe6c21a0db0a981bc83321b651)
       eve: link:packages/eve
 
   '@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))':
@@ -24779,7 +25167,7 @@ snapshots:
       '@chat-adapter/slack': 4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
       ai: 7.1.4(zod@4.6.7)
 
-  '@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(1ed441c745e1c06b3be6e9276e3526f4))(eve@packages+eve)':
+  '@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee))(eve@packages+eve)':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
@@ -24787,10 +25175,10 @@ snapshots:
       '@auth/core': 0.41.3
       '@chat-adapter/slack': 4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
       ai: 7.1.4(zod@4.6.7)
-      better-auth: 1.7.19(1ed441c745e1c06b3be6e9276e3526f4)
+      better-auth: 1.7.19(b22f4992a3c54e728a424d9a753125ee)
       eve: link:packages/eve
 
-  '@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(9ab9327d39c7b30efabd749a77901215))(eve@packages+eve)':
+  '@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(eve@packages+eve)':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
@@ -24798,7 +25186,7 @@ snapshots:
       '@auth/core': 0.41.3
       '@chat-adapter/slack': 4.45.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
       ai: 7.1.4(zod@4.6.7)
-      better-auth: 1.7.19(9ab9327d39c7b30efabd749a77901215)
+      better-auth: 1.7.19(c54246fe6c21a0db0a981bc83321b651)
       eve: link:packages/eve
 
   '@vercel/detect-agent@1.2.5': {}
@@ -24816,7 +25204,7 @@ snapshots:
       '@types/ws': 8.18.1
       ws: 8.23.1
 
-  '@vercel/geistdocs@3.1.7(patch_hash=21f7c81dc97e5938be34e16c33ee14f8e461ac3e22a0f4b5f7fd3e0685c85ad4)(f7af628b093b3beec7c451e15ac0f018)':
+  '@vercel/geistdocs@3.1.7(patch_hash=21f7c81dc97e5938be34e16c33ee14f8e461ac3e22a0f4b5f7fd3e0685c85ad4)(2bc26585eab630cfad0ca6a59cfa08ce)':
     dependencies:
       '@ai-sdk/react': 3.0.288(@types/react@19.3.0)(react@19.3.1)(zod@4.6.7)
       '@clack/prompts': 0.11.0
@@ -24828,7 +25216,7 @@ snapshots:
       '@streamdown/cjk': 1.0.3(@types/mdast@4.0.4)(@types/react@19.3.0)(micromark-util-types@2.0.2)(micromark@4.0.3(supports-color@10.2.2))(react@19.3.1)(supports-color@10.2.2)(unified@11.0.5)
       '@types/mdx': 2.0.14
       '@types/react': 19.3.0
-      '@vercel/agent-readability': 0.7.0(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@vercel/functions@3.13.0(@types/ws@8.18.1)(ws@8.23.1))(h3@1.15.11)(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))
+      '@vercel/agent-readability': 0.7.0(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@vercel/functions@3.13.0(@types/ws@8.18.1)(ws@8.23.1))(h3@1.15.11)(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))
       '@vercel/firewall': 1.2.6
       '@vercel/oidc': 3.8.10
       ai: 6.0.301(zod@4.6.7)
@@ -24836,13 +25224,13 @@ snapshots:
       clsx: 2.1.1
       commander: 14.0.3
       dexie: 4.4.6
-      fumadocs-core: 16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
-      fumadocs-mdx: 14.0.4(22d5b7d095c60314d66cd595bf89ef59)
-      fumadocs-ui: 16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.5)
-      geist: 1.7.1(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))
+      fumadocs-core: 16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
+      fumadocs-mdx: 14.0.4(2bb41bdbaa5192df59beba8a13cdcece)
+      fumadocs-ui: 16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.5)
+      geist: 1.7.1(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))
       glob: 11.1.0
-      mcp-handler: 2.2.0(@modelcontextprotocol/server@2.4.0)(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))
-      next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+      mcp-handler: 2.2.0(@modelcontextprotocol/server@2.4.0)(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))
+      next: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       next-themes: 0.4.6(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       phase: 0.5.4(@types/react@19.3.0)(react@19.3.1)
       radix-ui: 1.6.4(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
@@ -25043,11 +25431,11 @@ snapshots:
     dependencies:
       zod: 4.6.7
 
-  '@vercel/speed-insights@2.1.0(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@types/react@19.3.0)(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(nuxt@4.6.4(b808e6b800d73d2fb6f2a3d7092a5fd0))(react@19.3.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vue@3.5.45(typescript@6.0.3))':
+  '@vercel/speed-insights@2.1.0(@sveltejs/kit@3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(@types/react@19.3.0)(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(nuxt@4.6.4(b808e6b800d73d2fb6f2a3d7092a5fd0))(react@19.3.1)(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vue@3.5.45(typescript@6.0.3))':
     optionalDependencies:
       '@sveltejs/kit': 3.4.1(@opentelemetry/api@1.9.1)(@sveltejs/vite-plugin-svelte@7.3.0(svelte@5.57.3(@typescript-eslint/types@8.70.0))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(svelte@5.57.3(@typescript-eslint/types@8.70.0))(typescript@6.0.3)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
       '@types/react': 19.3.0
-      next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+      next: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       nuxt: 4.6.4(b808e6b800d73d2fb6f2a3d7092a5fd0)
       react: 19.3.1
       svelte: 5.57.3(@typescript-eslint/types@8.70.0)
@@ -25813,7 +26201,52 @@ snapshots:
 
   before-after-hook@4.0.0: {}
 
-  better-auth@1.7.19(1ed441c745e1c06b3be6e9276e3526f4):
+  better-auth@1.7.19(b22f4992a3c54e728a424d9a753125ee):
+    dependencies:
+      '@better-auth/core': 1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5)
+      '@better-auth/drizzle-adapter': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(drizzle-orm@0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(pg@8.23.1(@types/pg@8.23.1))(sql.js@1.14.2))
+      '@better-auth/kysely-adapter': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(kysely@0.29.8)
+      '@better-auth/memory-adapter': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)
+      '@better-auth/mongo-adapter': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)
+      '@better-auth/prisma-adapter': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)
+      '@better-auth/telemetry': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)
+      '@better-auth/utils': 0.5.1
+      '@better-fetch/fetch': 1.3.3
+      '@noble/ciphers': 2.4.0
+      '@noble/hashes': 2.4.0
+      better-call: 1.4.5(zod@4.6.7)
+      defu: 6.1.7
+      jose: 6.2.17
+      kysely: 0.29.8
+      nanostores: 1.5.5
+      zod: 4.6.7
+    optionalDependencies:
+      '@tanstack/react-start': 1.169.5(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(esbuild@0.28.2)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(rolldown@1.3.2)(rollup@4.68.2)(supports-color@10.2.2)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
+      '@types/pg': 8.23.1
+      '@types/react': 19.3.0
+      '@types/react-dom': 19.3.0(@types/react@19.3.0)
+      drizzle-orm: 0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(pg@8.23.1(@types/pg@8.23.1))(sql.js@1.14.2)
+      next: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+      pg: 8.23.1(@types/pg@8.23.1)
+      react: 19.3.1
+      react-dom: 19.3.1(@types/react@19.3.0)(react@19.3.1)
+      svelte: 5.57.3(@typescript-eslint/types@8.70.0)
+      vitest: 5.1.0(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
+      vue: 3.5.45(typescript@7.0.2)
+    transitivePeerDependencies:
+      - '@opentelemetry/api'
+      - '@types/better-auth__core'
+      - '@types/better-auth__utils'
+      - '@types/better-call'
+      - '@types/better-fetch__fetch'
+      - '@types/jose'
+      - '@types/kysely'
+      - '@types/nanostores'
+      - '@types/opentelemetry__api'
+      - '@types/zod'
+    optional: true
+
+  better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651):
     dependencies:
       '@better-auth/core': 1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5)
       '@better-auth/drizzle-adapter': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(drizzle-orm@0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(pg@8.23.1(@types/pg@8.23.1))(sql.js@1.14.2))
@@ -25839,7 +26272,7 @@ snapshots:
       '@types/react': 19.3.0
       '@types/react-dom': 19.3.0(@types/react@19.3.0)
       drizzle-orm: 0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(pg@8.23.1(@types/pg@8.23.1))(sql.js@1.14.2)
-      next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+      next: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       pg: 8.23.1(@types/pg@8.23.1)
       react: 19.3.1
       react-dom: 19.3.1(@types/react@19.3.0)(react@19.3.1)
@@ -25857,51 +26290,6 @@ snapshots:
       - '@types/nanostores'
       - '@types/opentelemetry__api'
       - '@types/zod'
-
-  better-auth@1.7.19(9ab9327d39c7b30efabd749a77901215):
-    dependencies:
-      '@better-auth/core': 1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5)
-      '@better-auth/drizzle-adapter': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(drizzle-orm@0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(pg@8.23.1(@types/pg@8.23.1))(sql.js@1.14.2))
-      '@better-auth/kysely-adapter': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(kysely@0.29.8)
-      '@better-auth/memory-adapter': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)
-      '@better-auth/mongo-adapter': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)
-      '@better-auth/prisma-adapter': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)
-      '@better-auth/telemetry': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)
-      '@better-auth/utils': 0.5.1
-      '@better-fetch/fetch': 1.3.3
-      '@noble/ciphers': 2.4.0
-      '@noble/hashes': 2.4.0
-      better-call: 1.4.5(zod@4.6.7)
-      defu: 6.1.7
-      jose: 6.2.17
-      kysely: 0.29.8
-      nanostores: 1.5.5
-      zod: 4.6.7
-    optionalDependencies:
-      '@tanstack/react-start': 1.169.5(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(esbuild@0.28.2)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(rolldown@1.3.2)(rollup@4.68.2)(supports-color@10.2.2)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
-      '@types/pg': 8.23.1
-      '@types/react': 19.3.0
-      '@types/react-dom': 19.3.0(@types/react@19.3.0)
-      drizzle-orm: 0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(pg@8.23.1(@types/pg@8.23.1))(sql.js@1.14.2)
-      next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
-      pg: 8.23.1(@types/pg@8.23.1)
-      react: 19.3.1
-      react-dom: 19.3.1(@types/react@19.3.0)(react@19.3.1)
-      svelte: 5.57.3(@typescript-eslint/types@8.70.0)
-      vitest: 5.1.0(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
-      vue: 3.5.45(typescript@7.0.2)
-    transitivePeerDependencies:
-      - '@opentelemetry/api'
-      - '@types/better-auth__core'
-      - '@types/better-auth__utils'
-      - '@types/better-call'
-      - '@types/better-fetch__fetch'
-      - '@types/jose'
-      - '@types/kysely'
-      - '@types/nanostores'
-      - '@types/opentelemetry__api'
-      - '@types/zod'
-    optional: true
 
   better-call@1.4.5(zod@4.6.7):
     dependencies:
@@ -26337,10 +26725,10 @@ snapshots:
     dependencies:
       clsx: 2.1.1
 
-  claude-mem@17.1.1(e171d57410fe61b10213816c35a5f546):
+  claude-mem@17.1.1(6602f840c7c4d7612fb22c6e8898fa09):
     dependencies:
-      '@better-auth/api-key': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(better-auth@1.7.19(1ed441c745e1c06b3be6e9276e3526f4))(better-call@1.4.5(zod@4.6.7))
-      better-auth: 1.7.19(1ed441c745e1c06b3be6e9276e3526f4)
+      '@better-auth/api-key': 1.7.19(@better-auth/core@1.7.19(@better-auth/utils@0.5.1)(@better-fetch/fetch@1.3.3)(@opentelemetry/api@1.9.1)(better-call@1.4.5(zod@4.6.7))(jose@6.2.17)(kysely@0.29.8)(nanostores@1.5.5))(@better-auth/utils@0.5.1)(better-auth@1.7.19(c54246fe6c21a0db0a981bc83321b651))(better-call@1.4.5(zod@4.6.7))
+      better-auth: 1.7.19(c54246fe6c21a0db0a981bc83321b651)
       sharp: 0.35.5(@types/node@26.6.6)
     optionalDependencies:
       eve: link:packages/eve
@@ -27432,9 +27820,9 @@ snapshots:
     optionalDependencies:
       source-map: 0.6.1
 
-  eslint-config-next@16.4.6(@typescript-eslint/parser@8.70.0(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3))(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3):
+  eslint-config-next@16.5.1(@typescript-eslint/parser@8.70.0(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3))(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3):
     dependencies:
-      '@next/eslint-plugin-next': 16.4.6(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))
+      '@next/eslint-plugin-next': 16.5.1(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))
       eslint: 10.14.0(jiti@2.7.0)(supports-color@10.2.2)
       eslint-import-resolver-node: 0.3.10(supports-color@10.2.2)
       eslint-import-resolver-typescript: 3.10.1(eslint-plugin-import@2.32.0)(eslint@10.14.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)
@@ -27730,7 +28118,7 @@ snapshots:
 
   eventsource-parser@4.1.3: {}
 
-  evlog@2.35.1(eb2525958f85c602054073ecb38cec29):
+  evlog@2.35.1(35facd5c0eafefa543f1b09ed4db6194):
     optionalDependencies:
       '@nuxt/kit': 4.6.4(@nuxt/schema@4.6.4)(confbox@0.3.2)(dotenv@17.4.2)(giget@3.3.1)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.2.19)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.2.19)(rollup@4.68.2)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))
       '@tanstack/start-client-core': 1.170.39
@@ -27738,7 +28126,7 @@ snapshots:
       ai: 7.1.4(zod@4.6.7)
       eve: link:packages/eve
       h3: 1.15.11
-      next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+      next: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       nitropack: 2.13.6(@electric-sql/pglite@0.5.16)(@upstash/redis@1.41.1)(@vercel/blob@2.9.0)(@vercel/functions@3.13.0(@types/ws@8.18.1)(ws@8.23.1))(drizzle-orm@0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(pg@8.23.1(@types/pg@8.23.1))(sql.js@1.14.2))(rolldown@1.2.19)(srvx@1.0.8)(supports-color@10.2.2)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
       ofetch: 1.5.1
       react: 19.3.1
@@ -28055,7 +28443,7 @@ snapshots:
   fsevents@2.3.3:
     optional: true
 
-  fumadocs-core@16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2):
+  fumadocs-core@16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2):
     dependencies:
       '@formatjs/intl-localematcher': 0.6.2
       '@orama/orama': 3.1.18
@@ -28080,20 +28468,20 @@ snapshots:
       '@types/react': 19.3.0
       '@types/react-dom': 19.3.0(@types/react@19.3.0)
       lucide-react: 1.72.0(@types/react@19.3.0)(react@19.3.1)
-      next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+      next: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       react: 19.3.1
       react-dom: 19.3.1(@types/react@19.3.0)(react@19.3.1)
     transitivePeerDependencies:
       - supports-color
 
-  fumadocs-mdx@14.0.4(22d5b7d095c60314d66cd595bf89ef59):
+  fumadocs-mdx@14.0.4(2bb41bdbaa5192df59beba8a13cdcece):
     dependencies:
       '@mdx-js/mdx': 3.1.1(supports-color@10.2.2)
       '@standard-schema/spec': 1.1.0
       chokidar: 5.0.0
       esbuild: 0.27.7
       estree-util-value-to-estree: 3.5.0
-      fumadocs-core: 16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
+      fumadocs-core: 16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
       js-yaml: 4.3.2
       lru-cache: 11.5.3
       mdast-util-to-markdown: 2.2.3
@@ -28109,7 +28497,7 @@ snapshots:
       zod: 4.6.7
     optionalDependencies:
       '@types/react': 19.3.0
-      next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+      next: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       react: 19.3.1
       vite: 8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)
     transitivePeerDependencies:
@@ -28117,7 +28505,7 @@ snapshots:
       - '@types/picomatch'
       - supports-color
 
-  fumadocs-ui@16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.5):
+  fumadocs-ui@16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.5):
     dependencies:
       '@radix-ui/react-accordion': 1.3.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-collapsible': 1.2.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
@@ -28130,7 +28518,7 @@ snapshots:
       '@radix-ui/react-slot': 1.5.0(@types/react@19.3.0)(react@19.3.1)
       '@radix-ui/react-tabs': 1.2.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       class-variance-authority: 0.7.1
-      fumadocs-core: 16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
+      fumadocs-core: 16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)
       lodash.merge: 4.6.2
       next-themes: 0.4.6(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       postcss-selector-parser: 7.1.6
@@ -28142,7 +28530,7 @@ snapshots:
     optionalDependencies:
       '@types/react': 19.3.0
       '@types/react-dom': 19.3.0(@types/react@19.3.0)
-      next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+      next: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       tailwindcss: 4.3.5
     transitivePeerDependencies:
       - '@mixedbread/sdk'
@@ -28204,9 +28592,9 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  geist@1.7.1(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)):
+  geist@1.7.1(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)):
     dependencies:
-      next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+      next: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
 
   generator-function@2.0.1: {}
 
@@ -29544,13 +29932,13 @@ snapshots:
       '@types/events': 3.0.3
       events: 3.3.0
 
-  mcp-handler@2.2.0(@modelcontextprotocol/server@2.4.0)(next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)):
+  mcp-handler@2.2.0(@modelcontextprotocol/server@2.4.0)(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)):
     dependencies:
       '@modelcontextprotocol/server': 2.4.0
       chalk: 5.6.2
       commander: 11.1.0
     optionalDependencies:
-      next: 16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+      next: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
 
   mdast-util-find-and-replace@3.0.2:
     dependencies:
@@ -30435,10 +30823,11 @@ snapshots:
       '@types/react': 19.3.0
       '@types/react-dom': 19.3.0(@types/react@19.3.0)
 
-  next@16.4.6(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1):
+  next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1):
     dependencies:
-      '@next/env': 16.4.6
-      '@swc/helpers': 0.5.23
+      '@next/env': 16.5.1
+      '@next/safe-image-optimization': 0.0.5
+      '@swc/helpers': 0.5.24
       baseline-browser-mapping: 2.11.35
       caniuse-lite: 1.0.30001826
       postcss: 8.5.23
@@ -30446,20 +30835,22 @@ snapshots:
       react-dom: 19.3.1(@types/react@19.3.0)(react@19.3.1)
       styled-jsx: 5.1.6(@babel/core@7.29.7(supports-color@10.2.2))(@types/react@19.3.0)(react@19.3.1)
     optionalDependencies:
-      '@next/swc-darwin-arm64': 16.4.6
-      '@next/swc-darwin-x64': 16.4.6
-      '@next/swc-linux-arm64-gnu': 16.4.6
-      '@next/swc-linux-arm64-musl': 16.4.6
-      '@next/swc-linux-x64-gnu': 16.4.6
-      '@next/swc-linux-x64-musl': 16.4.6
-      '@next/swc-win32-arm64-msvc': 16.4.6
-      '@next/swc-win32-x64-msvc': 16.4.6
+      '@next/swc-darwin-arm64': 16.5.1
+      '@next/swc-darwin-x64': 16.5.1
+      '@next/swc-linux-arm64-gnu': 16.5.1
+      '@next/swc-linux-arm64-musl': 16.5.1
+      '@next/swc-linux-x64-gnu': 16.5.1
+      '@next/swc-linux-x64-musl': 16.5.1
+      '@next/swc-win32-arm64-msvc': 16.5.1
+      '@next/swc-win32-x64-msvc': 16.5.1
       '@opentelemetry/api': 1.9.1
       '@types/react': 19.3.0
       '@types/react-dom': 19.3.0(@types/react@19.3.0)
-      sharp: 0.35.5(@types/node@26.6.6)
+      sharp: 0.35.6(@types/node@26.6.6)
     transitivePeerDependencies:
       - '@babel/core'
+      - '@next/safe-image-optimization-wasm32'
+      - '@types/next__safe-image-optimization-wasm32'
       - '@types/node'
       - babel-plugin-macros
 
@@ -32707,6 +33098,40 @@ snapshots:
       '@img/sharp-win32-ia32': 0.35.5
       '@img/sharp-win32-x64': 0.35.5
       '@types/node': 26.6.6
+
+  sharp@0.35.6(@types/node@26.6.6):
+    dependencies:
+      '@img/colour': 1.1.0
+      detect-libc: 2.1.2
+      semver: 7.8.6
+    optionalDependencies:
+      '@img/sharp-darwin-arm64': 0.35.6
+      '@img/sharp-darwin-x64': 0.35.6
+      '@img/sharp-freebsd-wasm32': 0.35.6
+      '@img/sharp-libvips-darwin-arm64': 1.3.5
+      '@img/sharp-libvips-darwin-x64': 1.3.5
+      '@img/sharp-libvips-linux-arm': 1.3.5
+      '@img/sharp-libvips-linux-arm64': 1.3.5
+      '@img/sharp-libvips-linux-ppc64': 1.3.5
+      '@img/sharp-libvips-linux-riscv64': 1.3.5
+      '@img/sharp-libvips-linux-s390x': 1.3.5
+      '@img/sharp-libvips-linux-x64': 1.3.5
+      '@img/sharp-libvips-linuxmusl-arm64': 1.3.5
+      '@img/sharp-libvips-linuxmusl-x64': 1.3.5
+      '@img/sharp-linux-arm': 0.35.6
+      '@img/sharp-linux-arm64': 0.35.6
+      '@img/sharp-linux-ppc64': 0.35.6
+      '@img/sharp-linux-riscv64': 0.35.6
+      '@img/sharp-linux-s390x': 0.35.6
+      '@img/sharp-linux-x64': 0.35.6
+      '@img/sharp-linuxmusl-arm64': 0.35.6
+      '@img/sharp-linuxmusl-x64': 0.35.6
+      '@img/sharp-webcontainers-wasm32': 0.35.6
+      '@img/sharp-win32-arm64': 0.35.6
+      '@img/sharp-win32-ia32': 0.35.6
+      '@img/sharp-win32-x64': 0.35.6
+      '@types/node': 26.6.6
+    optional: true
 
   shebang-command@2.0.0:
     dependencies:

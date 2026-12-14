@@ -276,7 +276,7 @@ export async function preserveHostedWebConfig(
   appRoot: string,
   framework: WebChatFramework,
 ): Promise<() => Promise<void>> {
-  const { file, source } = FRAMEWORK_HOSTED_CONFIGS[framework];
+  const { file, sources } = FRAMEWORK_HOSTED_CONFIGS[framework];
   const path = join(appRoot, "apps", "web", file);
   let current: string | undefined;
   try {
@@ -284,10 +284,11 @@ export async function preserveHostedWebConfig(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  if (current !== source) return async () => {};
+  if (current === undefined || !sources.includes(current)) return async () => {};
+  const preserved = current;
   return async () => {
-    if ((await readFile(path, "utf8").catch(() => undefined)) !== source) {
-      await writeFile(path, source, "utf8");
+    if ((await readFile(path, "utf8").catch(() => undefined)) !== preserved) {
+      await writeFile(path, preserved, "utf8");
     }
   };
 }

@@ -10,6 +10,7 @@ import { WEB_AUTHENTICATION_QUESTION } from "./auth-options.js";
 import { detectWebChatFramework, type WebChatFramework } from "./framework.js";
 import {
   FRAMEWORK_HOSTED_CONFIGS,
+  LEGACY_NEXT_HOSTED_CONFIG,
   NEXT_HOSTED_CONFIG,
   TANSTACK_HOSTED_VITE_CONFIG,
 } from "./hosted-config.js";
@@ -31,11 +32,32 @@ import {
 
 const PEER_SERVICE_NEXT_CONFIG = `import type { NextConfig } from "next";
 
+const nextConfig: NextConfig = {
+  experimental: {
+    turbopackDetectGlobalVirtualStore: true,
+  },
+};
+
+export default nextConfig;
+`;
+const LEGACY_PEER_SERVICE_NEXT_CONFIG = `import type { NextConfig } from "next";
+
 const nextConfig: NextConfig = {};
 
 export default nextConfig;
 `;
 const REGISTRY_NEXT_CONFIG = `import type { NextConfig } from "next";
+import { withEve } from "eve/next";
+
+const nextConfig: NextConfig = {
+  experimental: {
+    turbopackDetectGlobalVirtualStore: true,
+  },
+};
+
+export default withEve(nextConfig);
+`;
+const LEGACY_REGISTRY_NEXT_CONFIG = `import type { NextConfig } from "next";
 import { withEve } from "eve/next";
 
 const nextConfig: NextConfig = {};
@@ -96,12 +118,11 @@ async function hostsAgentInApp(
   webRoot: string,
   deps: WebSetupDeps,
 ): Promise<boolean> {
-  const { file, source } = FRAMEWORK_HOSTED_CONFIGS[framework];
+  const { file, sources } = FRAMEWORK_HOSTED_CONFIGS[framework];
   const path = join(webRoot, file);
-  return (
-    (await deps.pathExists(path)) &&
-    normalizeLineEndings(await deps.readTextFile(path)) === normalizeLineEndings(source)
-  );
+  if (!(await deps.pathExists(path))) return false;
+  const content = normalizeLineEndings(await deps.readTextFile(path));
+  return sources.some((source) => content === normalizeLineEndings(source));
 }
 
 export async function prepareWebSetup(
@@ -149,7 +170,14 @@ function hostConfig(plan: WebSetupPlan, webRoot: string) {
   return {
     path: join(webRoot, "next.config.ts"),
     source: vercelServices ? PEER_SERVICE_NEXT_CONFIG : hostedNextConfig,
-    owned: [REGISTRY_NEXT_CONFIG, NEXT_HOSTED_CONFIG, PEER_SERVICE_NEXT_CONFIG],
+    owned: [
+      REGISTRY_NEXT_CONFIG,
+      LEGACY_REGISTRY_NEXT_CONFIG,
+      NEXT_HOSTED_CONFIG,
+      LEGACY_NEXT_HOSTED_CONFIG,
+      PEER_SERVICE_NEXT_CONFIG,
+      LEGACY_PEER_SERVICE_NEXT_CONFIG,
+    ],
   };
 }
 
