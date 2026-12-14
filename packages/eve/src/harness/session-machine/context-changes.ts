@@ -24,6 +24,7 @@ export function startSummaryRun(input: {
 
 export function completeCompaction(input: {
   readonly changeId: string;
+  readonly responseModelId?: string;
   readonly runId: string;
   readonly runOpen: boolean;
   readonly summarized: boolean;
@@ -32,7 +33,13 @@ export function completeCompaction(input: {
   const { runId } = input;
   return commitOf([
     ...(input.summarized
-      ? runSettledFacts({ finishReason: "stop", outcome: "completed", runId, usage: input.usage })
+      ? runSettledFacts({
+          finishReason: "stop",
+          outcome: "completed",
+          responseModelId: input.responseModelId,
+          runId,
+          usage: input.usage,
+        })
       : input.runOpen
         ? runSettledFacts({ outcome: "abandoned", runId })
         : []),

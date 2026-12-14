@@ -12,6 +12,7 @@ import type { SessionSendOptions } from "#channel/session.js";
 import type { ChannelResolveSession, ChannelSource } from "#channel/channel-operations.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { Delivery } from "#shared/delivery.js";
+import type { TypedReceiveDelivery } from "#shared/channel-context.js";
 import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import type { SlackHitlRoute } from "#channels/slack/hitl.js";
@@ -398,7 +399,19 @@ export interface SlackEventRespondOptions {
 export type SlackEventSendFn = (
   message: MessageContent,
   options: SlackEventSendOptions,
-) => Promise<Delivery>;
+) => Promise<SlackDelivery>;
+
+/**
+ * What a send to the Slack channel returns: the accepted {@link Delivery} and
+ * the Slack channel its session lives in.
+ */
+export interface SlackDelivery extends Delivery {
+  /**
+   * Slack channel id of the session's conversation: the target's `channelId`,
+   * or the new code channel's id for a `codeChannel` target.
+   */
+  readonly channelId: string;
+}
 
 /** Answers pending input requests on one Slack thread. */
 export type SlackEventRespondFn = <const TResponses extends readonly Answer[]>(
@@ -1065,8 +1078,7 @@ export interface SlackChannelConfig {
  * default-export a `slackChannel(...)` call under `declaration: true`
  * without TypeScript emitting an internal path for `Channel`.
  */
-export interface SlackChannel extends Channel<
-  SlackChannelState,
-  SlackReceiveTarget,
-  SlackInstrumentationMetadata
-> {}
+export interface SlackChannel
+  extends
+    Channel<SlackChannelState, SlackReceiveTarget, SlackInstrumentationMetadata>,
+    TypedReceiveDelivery<SlackDelivery> {}

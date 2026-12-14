@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { CHANNEL_SENTINEL, type CompiledChannel } from "#channel/compiled-channel.js";
+import {
+  CHANNEL_SENTINEL,
+  type ChannelReference,
+  type CompiledChannel,
+} from "#channel/compiled-channel.js";
 import {
   createCrossChannelToFn,
   type CrossChannelTarget,
@@ -62,6 +66,42 @@ describe("createCrossChannelToFn", () => {
       to(slack, target);
       // @ts-expect-error Slack receive targets require a channel id.
       to(slack, {});
+    };
+
+    expect(typeOnlyCalls).toBeTypeOf("function");
+  });
+
+  it("types a send's result from the channel's receive delivery", () => {
+    const typeOnlyCalls = async (
+      to: CrossChannelToFn,
+      slack: SlackChannel,
+      other: CompiledChannel,
+      reference: ChannelReference<unknown>,
+      options: SessionSendOptions,
+    ) => {
+      const slackDelivery = await to(slack, { channelId: "C1" }).send("hello", options);
+      const channelId: string = slackDelivery.channelId;
+      const otherDelivery = await to(other, {}).send("hello", options);
+      // @ts-expect-error channels without a delivery marker return a plain Delivery.
+      void otherDelivery.channelId;
+      const referenceDelivery = await to(reference, {}).send("hello", options);
+      // @ts-expect-error plain ChannelReference values still return a plain Delivery.
+      void referenceDelivery.channelId;
+      const neverDelivery = await to(other as never, {} as never).send("hello", options);
+      const neverSessionId: string = neverDelivery.sessionId;
+      return [channelId, neverSessionId];
+    };
+
+    expect(typeOnlyCalls).toBeTypeOf("function");
+  });
+
+  it("remains assignable from a Vitest mock of CrossChannelToFn", () => {
+    const typeOnlyCalls = (accept: (to: CrossChannelToFn) => void) => {
+      const send = vi.fn<ReturnType<CrossChannelToFn>["send"]>().mockResolvedValue(makeSession());
+      const to = vi.fn<CrossChannelToFn>(() => ({ send }));
+      const empty = vi.fn<CrossChannelToFn>();
+      accept(to);
+      accept(empty);
     };
 
     expect(typeOnlyCalls).toBeTypeOf("function");

@@ -192,6 +192,7 @@ export async function decideHistory(
   const { change, compaction } = input;
   const before = validateHarnessModelMessages(input.messages);
   const summaryUsage: (TokenUsageDelta | undefined)[] = [];
+  let responseModelId: string | undefined;
   let runOpen = false;
   const turnModel = once(input.turnModel);
   const stack = await sessionHarness(runtime.ctx);
@@ -293,6 +294,7 @@ export async function decideHistory(
       throw error;
     }
     summaryUsage.push(called.usage);
+    responseModelId = called.responseModelId ?? responseModelId;
     return {
       finishReason: called.finishReason,
       messages: fromAiSdkMessages(validateHarnessModelMessages(called.messages)),
@@ -455,7 +457,8 @@ export async function decideHistory(
           "The model rejected the request as longer than its context window, and the compaction strategy kept the history as it was.",
         );
       }
-      if (change.opened) await settleChange(store, { ...input, runOpen, summaryUsage }, before);
+      if (change.opened)
+        await settleChange(store, { ...input, responseModelId, runOpen, summaryUsage }, before);
       return undefined;
     }
     messages = kept;
@@ -465,7 +468,7 @@ export async function decideHistory(
     await failOpenChange(error);
     throw error;
   }
-  await settleChange(store, { ...input, runOpen, summaryUsage }, messages);
+  await settleChange(store, { ...input, responseModelId, runOpen, summaryUsage }, messages);
   const rewritten = changeHistory(store.session(), { rewrite: messages });
   store.setSession({ ...rewritten, compaction: { ...rewritten.compaction, recentRewrite: true } });
   return messages;
@@ -531,6 +534,7 @@ async function settleChange(
   input: {
     readonly betweenTurns?: true;
     readonly change: LazyChange;
+    readonly responseModelId: string | undefined;
     readonly runOpen: boolean;
     readonly summaryUsage: readonly (TokenUsageDelta | undefined)[];
   },
@@ -542,6 +546,7 @@ async function settleChange(
   await store.publish(
     completeCompaction({
       changeId: change.changeId,
+      responseModelId: input.responseModelId,
       runId: change.runId,
       runOpen: input.runOpen,
       summarized: input.summaryUsage.length > 0,

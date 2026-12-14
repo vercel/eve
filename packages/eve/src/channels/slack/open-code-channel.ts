@@ -4,14 +4,15 @@ import type { SlackChannel, SlackOpenCodeChannelOptions } from "./slackChannel.j
 
 /** What {@link openCodeChannel} returns to the tool that calls it. */
 export type SlackCodeChannelOpenResult =
-  | { readonly sessionId: string; readonly status: "opened" }
+  | { readonly channelId: string; readonly sessionId: string; readonly status: "opened" }
   | { readonly reason: string; readonly status: "unavailable" };
 
 /**
  * Forks the Slack conversation that called a tool into a new Slack code
  * channel. The code channel's session starts with the conversation the model
  * saw, then `message`. Slack links the channel in the conversation, and people
- * continue the work there.
+ * continue the work there. A DM, group DM, or private channel opens a private
+ * code channel. Returns the new channel's id and its session's id.
  *
  * Call it from your own tool, passing your Slack channel, which needs
  * `codeChannels: true`:
@@ -54,7 +55,7 @@ export async function openCodeChannel(
       history: textHistory(ctx.messages),
       idempotencyKey: `${ctx.session.id}:${ctx.callId}`,
     });
-  return { sessionId: delivery.sessionId, status: "opened" };
+  return { channelId: delivery.channelId, sessionId: delivery.sessionId, status: "opened" };
 }
 
 function unavailable(reason: string): SlackCodeChannelOpenResult {
