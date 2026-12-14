@@ -6,6 +6,7 @@ import {
   prepareReplayPayload,
   stateSourceId,
 } from "#compiled/@workflow/core/serialization.js";
+import { unpackSessionStateValues } from "#execution/session/compact-state-leaves.js";
 import { applySessionStateDelta, type SessionStateValues } from "#execution/session/state-delta.js";
 import type { TurnStepInput, TurnStepResult } from "#execution/session/turn-step-types.js";
 import { getWorld } from "#hosts/workflow/runtime/runtime.js";
@@ -126,7 +127,7 @@ export async function readTurnStepStates(runId: string): Promise<SessionStateVal
       globalThis,
       revivers,
     );
-    states.push(applySessionStateDelta(args[0], result.stateDelta));
+    states.push(unpackSessionStateValues(applySessionStateDelta(args[0], result.stateDelta)));
   }
   return states;
 }

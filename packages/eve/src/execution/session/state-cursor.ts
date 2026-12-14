@@ -1,3 +1,4 @@
+import { ContinuationHookTokensKey } from "#context/keys.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type {
   SessionHistoryStepInput,
@@ -100,9 +101,16 @@ export class SessionStateCursor {
         throw new Error("A session step that was not given the history cannot change it.");
       }
       const next = applySessionStateDelta(base, result.stateDelta);
-      const known = new Set(sessionHookTokens(base));
-      const added = sessionHookTokens(next).filter((token) => !known.has(token));
-      if (added.length > 0) await this.inbox.claimSessionHooks(added);
+      if (
+        base.serializedContext[ContinuationHookTokensKey.name] !==
+          next.serializedContext[ContinuationHookTokensKey.name] ||
+        base.sessionState.continuationToken !== next.sessionState.continuationToken ||
+        base.sessionState.sessionId !== next.sessionState.sessionId
+      ) {
+        const known = new Set(sessionHookTokens(base));
+        const added = sessionHookTokens(next).filter((token) => !known.has(token));
+        if (added.length > 0) await this.inbox.claimSessionHooks(added);
+      }
       if (this.values !== base) {
         throw new Error("Session state changed while a step ran, so its state delta cannot apply.");
       }

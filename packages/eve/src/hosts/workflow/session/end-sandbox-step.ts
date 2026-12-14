@@ -1,5 +1,9 @@
 import { SandboxTerminalCleanupKey } from "#context/keys.js";
 import { withContextScope } from "#execution/session/step-scope/run-step.js";
+import {
+  unpackSerializedContext,
+  unpackSessionState,
+} from "#execution/session/compact-state-leaves.js";
 import { deserializeContext } from "#context/serialize.js";
 import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
 import { hydrateDurableSession } from "#execution/session.js";
@@ -28,8 +32,8 @@ export async function endSessionSandboxStep(input: {
 }): Promise<void> {
   "use step";
 
-  const ctx = await deserializeContext(input.serializedContext);
-  const durable = readDurableSession(input.sessionState);
+  const ctx = await deserializeContext(unpackSerializedContext(input.serializedContext));
+  const durable = readDurableSession(unpackSessionState(input.sessionState));
   const session = hydrateDurableSession(durable);
   await withContextScope(ctx, session, async (enrichedSession) => {
     await ctx.get(SandboxTerminalCleanupKey)?.(input.reason);

@@ -51,7 +51,10 @@ export function withModelUsage(view: SessionView, usage: TokenUsage): SessionVie
 }
 
 function reportedUsage(state: SessionStateMap | undefined): TokenUsage {
-  return (state?.[REPORTED_SESSION_USAGE_STATE_KEY] as TokenUsage | undefined) ?? NO_USAGE;
+  const raw = state?.[REPORTED_SESSION_USAGE_STATE_KEY];
+  if (raw === undefined) return NO_USAGE;
+  if (typeof raw === "string") return JSON.parse(raw) as TokenUsage;
+  return raw as TokenUsage;
 }
 
 function withReported<T extends { readonly state?: SessionStateMap }>(

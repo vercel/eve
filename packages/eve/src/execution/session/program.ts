@@ -273,7 +273,7 @@ async function runSessionLoop(
     await cursor.advance((state) => settleControlDeliveryStep({ ...state, settlement }));
   };
   const settleUnstarted = async (): Promise<void> => {
-    if (!started()) return;
+    if ((unstarted.length === 0 && unstartedData.length === 0) || !started()) return;
     for (const settlement of unstarted.splice(0))
       await cursor.advance((state) => settleControlDeliveryStep({ ...state, settlement }));
     for (const data of unstartedData.splice(0))

@@ -3,6 +3,10 @@ import type { ControlDelivery, SettledTurn } from "#harness/types.js";
 import type { ControlSettlement } from "#harness/facts.js";
 import { latestTurnIdOf, turnCoordinatesOf } from "#protocol/session-projection.js";
 import type { TurnCaller } from "#channel/types.js";
+import {
+  unpackSerializedContext,
+  unpackSessionState,
+} from "#execution/session/compact-state-leaves.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import { closeSessionStreamStep } from "#hosts/workflow/runtime/close-session-stream-step.js";
 import { emitTerminalSessionCompletionStep } from "#hosts/workflow/runtime/terminal-session-completion-step.js";
@@ -68,7 +72,11 @@ export async function finalizeSession(
   outcome: SessionTerminalOutcome,
   context: SessionFinalizationContext,
 ): Promise<WorkflowEntryResult> {
-  const { serializedContext, sessionState } = context.cursor;
+  const serializedContext = unpackSerializedContext(context.cursor.serializedContext);
+  const sessionState =
+    context.cursor.sessionState === undefined
+      ? undefined
+      : unpackSessionState(context.cursor.sessionState);
   const sessionId = sessionState?.sessionId ?? (serializedContext["eve.sessionId"] as string);
   if (sessionState !== undefined && mayHaveLiveRuns(sessionState)) {
     try {

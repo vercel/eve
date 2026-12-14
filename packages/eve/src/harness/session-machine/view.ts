@@ -56,9 +56,59 @@ export interface SessionView {
   readonly signIns: readonly AuthorizationChallenge[];
 }
 
-export function storedProjection(state: SessionStateMap | undefined): SessionProjection {
-  const stored = state?.[SESSION_PROJECTION_STATE_KEY] as Partial<SessionProjection> | undefined;
-  if (stored === undefined) return initialSessionProjection();
+const VIEW_DICTIONARY_TABLES = [
+  "deliveries",
+  "turns",
+  "runs",
+  "calls",
+  "tasks",
+  "interactions",
+  "responses",
+  "changes",
+  "parts",
+  "children",
+] as const;
+
+let lastCompactProjectionRaw: string | undefined;
+let lastCompactProjectionValue: SessionProjection | undefined;
+
+function toNullProtoDictionary(value: unknown): Record<string, unknown> {
+  const out = Object.create(null) as Record<string, unknown>;
+  if (typeof value === "object" && value !== null) {
+    Object.assign(out, value);
+  }
+  return out;
+}
+
+export function unpackCompactProjection(raw: string): SessionProjection {
+  if (raw === lastCompactProjectionRaw && lastCompactProjectionValue !== undefined) {
+    return lastCompactProjectionValue;
+  }
+  const parsed = JSON.parse(raw) as Partial<SessionProjection>;
+  const view = parsed.view as Record<string, unknown> | undefined;
+  if (view !== undefined) {
+    for (const table of VIEW_DICTIONARY_TABLES) {
+      if (table in view) view[table] = toNullProtoDictionary(view[table]);
+    }
+    const usage = view.usage as { byKind?: unknown } | undefined;
+    if (usage !== undefined && "byKind" in usage) {
+      usage.byKind = toNullProtoDictionary(usage.byKind);
+    }
+  }
+  const projection = normalizeStoredProjection(parsed);
+  lastCompactProjectionRaw = raw;
+  lastCompactProjectionValue = projection;
+  return projection;
+}
+
+function normalizeStoredProjection(stored: Partial<SessionProjection>): SessionProjection {
+  if (
+    stored.counters !== undefined &&
+    stored.view !== undefined &&
+    stored.view.data !== undefined
+  ) {
+    return stored as SessionProjection;
+  }
   const initial = initialSessionProjection();
   const projection: SessionProjection = {
     counters: stored.counters ?? initial.counters,
@@ -73,6 +123,13 @@ export function storedProjection(state: SessionStateMap | undefined): SessionPro
   return stored.outputStarted === undefined
     ? projection
     : { ...projection, outputStarted: stored.outputStarted };
+}
+
+export function storedProjection(state: SessionStateMap | undefined): SessionProjection {
+  const raw = state?.[SESSION_PROJECTION_STATE_KEY];
+  if (raw === undefined) return initialSessionProjection();
+  if (typeof raw === "string") return unpackCompactProjection(raw);
+  return normalizeStoredProjection(raw as Partial<SessionProjection>);
 }
 
 export interface TurnPosition {
