@@ -54,7 +54,7 @@ export function readPublishedGatewayModelIds(): readonly string[] | undefined {
   }
 }
 
-function publishGatewayModelIds(): void {
+export function publishGatewayModelIds(): void {
   process.env[GATEWAY_MODEL_IDS_ENV] ??= JSON.stringify(scanGatewayModelIds());
 }
 

@@ -1496,6 +1496,48 @@ describe("slackChannel message status and guidance", () => {
     expect(permalinks).toHaveLength(1);
   });
 
+  it.each([
+    { name: "off by default", unfurls: undefined, links: "false", media: "false" },
+    { name: "link opt-in", unfurls: { unfurlLinks: true }, links: "true", media: "false" },
+    { name: "media opt-in", unfurls: { unfurlMedia: true }, links: "false", media: "true" },
+  ])(
+    "sends Slack preview flags for a completed reply: $name",
+    async ({ unfurls, links, media }) => {
+      const harness = slackRenderingHarness(
+        slackChannel({ credentials: { botToken: "xoxb-test" }, ...(unfurls && { unfurls }) }),
+        { channelId: "C01", teamId: "T01", threadTs: "1700000000.000001" },
+      );
+      const reply = "See https://example.com/report";
+
+      await harness.event({
+        type: "content.completed",
+        data: { kind: "text", phase: "reply", value: reply, runId: "r1", partId: "p1" },
+        scope: { runId: "r1", turnId: "t1" },
+      });
+
+      expect(slackCalls("chat.postMessage")).toEqual([
+        expect.objectContaining({ markdown_text: reply, unfurl_links: links, unfurl_media: media }),
+      ]);
+    },
+  );
+
+  it("lets a thread post override the configured preview defaults", async () => {
+    const harness = slackRenderingHarness(
+      slackChannel({ credentials: { botToken: "xoxb-test" }, unfurls: { unfurlLinks: true } }),
+      { channelId: "C01", teamId: "T01", threadTs: "1700000000.000001" },
+    );
+
+    await harness.channel.thread.post({
+      markdown: "See https://example.com/image.png",
+      unfurlLinks: false,
+      unfurlMedia: true,
+    });
+
+    expect(slackCalls("chat.postMessage")).toEqual([
+      expect.objectContaining({ unfurl_links: "false", unfurl_media: "true" }),
+    ]);
+  });
+
   it("prefetches chat.getPermalink on the first text delta and reuses it for that run's final reply", async () => {
     const background: Promise<unknown>[] = [];
     const harness = slackRenderingHarness(

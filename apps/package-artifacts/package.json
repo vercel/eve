@@ -22,5 +22,8 @@
     "@vercel/agent-runs": "workspace:*",
     "eve": "workspace:*",
     "vitest": "catalog:"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

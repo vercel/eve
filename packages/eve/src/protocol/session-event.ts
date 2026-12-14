@@ -1,5 +1,6 @@
 import type { FactPosition } from "#protocol/session-events/envelope.js";
 import type { Fact, Progress } from "#protocol/session-events/facts.js";
+import type { SessionView } from "#protocol/session-projection/tables.js";
 
 /** What a session publishes: v27 facts and progress records. */
 export type SessionEvent = Fact | Progress;
@@ -21,3 +22,10 @@ export interface SessionEventMeta {
 
 /** One event as a reader reads it back. */
 export type SessionStreamEvent = SessionEvent & { readonly meta: SessionEventMeta };
+
+export interface WrittenEvent {
+  readonly event: SessionStreamEvent;
+  readonly position: FactPosition;
+  readonly progress: boolean;
+  readonly view: SessionView;
+}

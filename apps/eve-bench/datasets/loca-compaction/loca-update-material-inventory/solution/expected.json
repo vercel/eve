@@ -1,0 +1,20 @@
+{
+  "woocommerce_stock": {
+    "BOOKCASE_001": 2208,
+    "TABLE_002": 388,
+    "CHAIR_003": 31,
+    "CONSOLE_004": 1602
+  },
+  "material_stock": {
+    "RUBBER_FEET": 35074.97,
+    "METAL_LEG": 5050.98,
+    "WOOD_MAPLE": 8479.63,
+    "METAL_BRACKET": 11217.5,
+    "FINISH_VARNISH": 1795.42,
+    "WOOD_PINE": 9056.71,
+    "WOOD_OAK": 10369.56,
+    "MARBLE_TOP": 405.06999999999994,
+    "SCREW_M6": 56644.26,
+    "SCREW_M8": 35651.78
+  }
+}

@@ -177,28 +177,8 @@ export type SendTurnPayload<TOutput = unknown> =
       readonly message?: never;
     });
 
-/** Settings for opening client stream connections and retrying bounded reads. */
-export interface ReconnectOptions {
-  /** Initial delay before retrying a connection open, in milliseconds (default: 250). */
-  readonly baseDelayMs?: number;
-
-  /**
-   * Maximum attempts to open each HTTP connection (default: 12). Also bounds consecutive
-   * transport failures for `follow: false`; following reads reconnect until stopped.
-   */
-  readonly maxAttempts?: number;
-
-  /** Maximum delay between connection-open retries, in milliseconds (default: 5000). */
-  readonly maxDelayMs?: number;
-
-  /**
-   * HTTP response statuses to retry; replaces the default list
-   * (404, 409, 425, 500, 502, 503, 504).
-   */
-  readonly retryableStatuses?: readonly number[];
-}
-
-export type { SessionStreamOptions } from "#shared/session.js";
+import type { ReconnectOptions } from "#shared/session.js";
+export type { ReconnectOptions, SessionStreamOptions } from "#shared/session.js";
 
 export type CancelSessionResult = CancelTurnResult;
 

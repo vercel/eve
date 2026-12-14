@@ -57,6 +57,7 @@ export const instructionsLayer: HarnessLayer = {
       ...lower,
       section("eve.instructions", block === undefined ? "" : renderInstructionsBlock(block), {
         order: SECTION_ORDER.instructions,
+        staticPrefix: true,
       }),
     ];
   },
@@ -70,7 +71,7 @@ export const workspaceLayer: HarnessLayer = {
     const existing = await below();
     const spec = compiledBundleOf(run.container)?.turnAgent?.workspaceSpec;
     const workspaceText = spec === undefined ? undefined : createWorkspacePromptSection(spec);
-    const tools = await run.tools();
+    const tools = run.tools;
     const hasSandboxTool = [...tools.entries.keys()].some((name) => SANDBOX_TOOL_NAMES.has(name));
     const cwd = hasSandboxTool ? await resolveWorkingDirectory(run) : undefined;
     const parts = [
@@ -81,7 +82,10 @@ export const workspaceLayer: HarnessLayer = {
       ? existing
       : [
           ...existing,
-          section("eve.workspace", parts.join("\n\n"), { order: SECTION_ORDER.workspace }),
+          section("eve.workspace", parts.join("\n\n"), {
+            order: SECTION_ORDER.workspace,
+            staticPrefix: true,
+          }),
         ];
   },
 };

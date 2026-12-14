@@ -1,13 +1,9 @@
 import type { ErrorInfo, Principal } from "#protocol/session-events/envelope.js";
 import type { Capability } from "#protocol/session-events/families/call.js";
-import type {
-  InteractionOutcome,
-  InteractionRequest,
-  SignInChallenge,
-} from "#protocol/session-events/families/interaction.js";
+import type { InteractionOutcome } from "#protocol/session-events/families/interaction.js";
 import type { Answer } from "#protocol/session-events/families/response.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
-import { askedCall, type AskedCall } from "#protocol/session-projection/reader.js";
+import { askedCall } from "#protocol/session-projection/reader.js";
 import {
   activeTurn,
   answeredInteractionIds,
@@ -23,12 +19,14 @@ export { waiting, type Waiting };
 import type {
   CallRow,
   DeliveryRow,
+  Interaction,
   InteractionRow,
   PartRow,
   SessionView,
   TaskRow,
   TurnRow,
 } from "#protocol/session-projection/tables.js";
+export type { Interaction };
 import { ownerOf } from "#protocol/session-projection/tree.js";
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
@@ -326,23 +324,6 @@ export function interactionPlace(view: SessionView, row: InteractionRow): Intera
   const taskId = owner.taskId ?? ("taskId" in row.subject ? row.subject.taskId : undefined);
   if (taskId !== undefined) place.taskId = taskId;
   return place;
-}
-
-/** An interaction as a conversation reader shows it: what it asks, where, and how it stands. */
-export interface Interaction {
-  readonly interactionId: string;
-  readonly turnId: string;
-  readonly stepIndex: number;
-  readonly taskId?: string;
-  readonly request: Omit<InteractionRequest, "signIn"> & {
-    readonly signIn?: Omit<SignInChallenge, "callbackUrl">;
-  };
-  readonly call?: AskedCall;
-  readonly status: "open" | "settled";
-  readonly outcome?: InteractionOutcome;
-  readonly reason?: string;
-  /** The deciding answer once settled; while open, the latest unsettled submitted answer. */
-  readonly answer?: Answer;
 }
 
 export function interaction(view: SessionView, interactionId: string): Interaction | undefined {

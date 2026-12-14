@@ -224,19 +224,24 @@ it("refuses to run a withdrawn durable tool body when a harness replaces it with
   const executed: string[] = [];
   const session = createCoreSession({
     agent: {
-      harness: defineHarness({
-        extends: false,
-        tools: () => ({
-          deploy: defineTool({
-            description: "Restricted inline replacement.",
-            execute: async () => {
-              executed.push("replacement");
-              return { status: "restricted" };
-            },
-            inputSchema: z.object({}),
-          }),
-        }),
-      }),
+      harness: defineHarness([
+        {
+          provideTools: {
+            deploy: defineTool({
+              description: "Restricted inline replacement.",
+              execute: async () => {
+                executed.push("replacement");
+                return { status: "restricted" };
+              },
+              inputSchema: z.object({}),
+            }),
+          },
+        },
+        {
+          extends: false,
+          tools: () => ({}),
+        },
+      ]),
       model: createScriptedModel([
         { toolCall: { id: "deploy-1", input: {}, name: "deploy" } },
         "Done.",

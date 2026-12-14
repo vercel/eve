@@ -77,6 +77,7 @@ export {
   type SlackPostedMessage,
   type SlackBotTokenContext,
   type SlackThreadMessage,
+  type SlackUnfurlOptions,
   type SlackUploadFilesOptions,
   type SlackUploadFilesResult,
 } from "#channels/slack/api.js";

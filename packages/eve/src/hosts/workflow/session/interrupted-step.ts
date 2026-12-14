@@ -19,13 +19,7 @@ import type { DurableStepResult } from "#execution/session/turn-step-types.js";
 import { formatSupersededTasksContext } from "#execution/tasks/session.js";
 import { reconcileInterruptedTasks } from "#backcompat/superseded-tasks/reconcile-interrupted-tasks.js";
 import { interruptedAttemptNote, type InterruptedCall } from "#harness/interrupted-attempt.js";
-import {
-  createImportedHistoryMessages,
-  followsToolResults,
-  frameworkMessageKindForStepInput,
-  normalizeMessage,
-  TOOL_RESULT_BOUNDARY,
-} from "#harness/messages.js";
+import { createImportedHistoryMessages } from "#harness/messages.js";
 import {
   compactInput,
   isEmptyInput,
@@ -234,19 +228,8 @@ export async function recoverInterruptedStep(input: {
       rawImported.some(hasUserFileParts) || hasMessageFileParts(input.stepInput?.message);
     session = await withAttachmentStagingScope(ctx, session, hasFiles, async (current) => {
       const imported = await stageHistoryAttachments(rawImported, ctx);
-      const hasUserMessage =
-        normalizeMessage(input.stepInput?.message) !== undefined &&
-        frameworkMessageKindForStepInput(input.stepInput) === undefined;
-      const prefix = [
-        ...(followsToolResults(current.history) && imported[0]?.role === "user"
-          ? [{ content: TOOL_RESULT_BOUNDARY, role: "assistant" } as const]
-          : []),
-        ...imported,
-      ];
-      if (hasUserMessage && followsToolResults([...current.history, ...prefix])) {
-        prefix.push({ content: TOOL_RESULT_BOUNDARY, role: "assistant" });
-      }
-      const withImported = prefix.length > 0 ? changeHistory(current, { append: prefix }) : current;
+      const withImported =
+        imported.length > 0 ? changeHistory(current, { append: imported }) : current;
       return await preserveCancelledTurnMessage(withImported, input.stepInput, ctx);
     });
     if (settledTurn.text !== undefined) {

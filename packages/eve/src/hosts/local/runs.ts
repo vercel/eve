@@ -1,5 +1,5 @@
 import type { Runtime } from "#channel/types.js";
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextContainer, contextStorage, withoutActiveContextScope } from "#context/container.js";
 import {
   agentSessionsOver,
   type LocalAgentSessions,
@@ -50,9 +50,10 @@ export function createInProcessRuns(host: {
       : { callbackBaseUrl: () => host.callbackBaseUrl! };
   const local: LocalAgentSessions = {
     async start(prepared, { context }) {
-      const started = await contextStorage.run(
-        new ContextContainer({ localDevRequest: context.localDevRequest }),
-        () => host.runtimeFor(prepared.runtime).createSession(prepared.runInput),
+      const started = await withoutActiveContextScope(() =>
+        contextStorage.run(new ContextContainer({ localDevRequest: context.localDevRequest }), () =>
+          host.runtimeFor(prepared.runtime).createSession(prepared.runInput),
+        ),
       );
       return { address: prepared.address(started.sessionId), deliveryId: prepared.deliveryId };
     },
@@ -112,8 +113,10 @@ export function createInProcessRuns(host: {
       host.mailbox.reserve(runId, { prefix: runHookPrefix(runId) }),
     ];
     const currentRunHost = runHost(runId);
-    run.finished = runWithInProcessWorkflowHost(currentRunHost, () =>
-      runWorkflowToolRun(crossed, currentRunHost),
+    run.finished = withoutActiveContextScope(() =>
+      runWithInProcessWorkflowHost(currentRunHost, () =>
+        runWorkflowToolRun(crossed, currentRunHost),
+      ),
     )
       .catch((error: unknown) => {
         logError(log, "workflow tool run failed", error, { runId });

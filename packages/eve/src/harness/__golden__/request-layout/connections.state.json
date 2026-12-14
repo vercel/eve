@@ -81,7 +81,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "2UgAzORQtANMkUCo-7otMp"
+      "shape": "fsJa19T6ND9T_J2OMTIVeG"
     },
     "eve.historyState": {
       "announcements": {
@@ -172,17 +172,17 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.00046598322460391424,
+          "estimateRatio": 0.00046446818392940084,
           "lastKnownInputTokens": 1,
           "lastKnownPromptMessageCount": 4,
           "measurementsByModel": {
             "eve-test/layout": {
               "inputTokens": 1,
               "promptMessageCount": 4,
-              "requestEnvelopeTokens": 1962
+              "requestEnvelopeTokens": 1969
             }
           },
-          "requestEnvelopeTokens": 1962
+          "requestEnvelopeTokens": 1969
         },
         "continuationToken": "http:layout-connections",
         "sandboxState": {

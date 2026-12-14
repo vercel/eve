@@ -1,34 +1,15 @@
-import type { MessageContent } from "#shared/message-content.js";
-
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { createChannelOperations } from "#channel/channel-operations.js";
-import {
-  isCompiledChannel,
-  type ChannelReference,
-  type CompiledChannel,
-} from "#channel/compiled-channel.js";
+import { isCompiledChannel, type CompiledChannel } from "#channel/compiled-channel.js";
 import type { ChannelDeliverySource } from "#channel/delivery-metadata.js";
-import type { InferReceiveTarget } from "#channel/receive-target.js";
-import { toSessionSendOptions, type SessionSendOptions } from "#channel/session.js";
+import { toSessionSendOptions } from "#channel/session.js";
 import type { GenericReceiveInput } from "#shared/channel-definition.js";
+import type { CrossChannelTargetHandle, CrossChannelToFn } from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { Runtime, TurnPolicy } from "#channel/types.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 
-/** Message delivery bound to one channel-specific proactive target. */
-export interface CrossChannelTargetHandle {
-  /**
-   * Starts a session at the target, or continues the one that owns it. The
-   * channel's `receive()` hook gets `options` with the message and target.
-   */
-  send(message: MessageContent, options: SessionSendOptions): Promise<Delivery>;
-}
-
-/** Selects another authored channel and one of its proactive targets. */
-export type CrossChannelToFn = <TChannel extends ChannelReference<unknown>>(
-  channel: TChannel,
-  target: InferReceiveTarget<TChannel>,
-) => CrossChannelTargetHandle;
+export type { CrossChannelTargetHandle, CrossChannelToFn };
 
 export interface CrossChannelTarget {
   readonly name: string;

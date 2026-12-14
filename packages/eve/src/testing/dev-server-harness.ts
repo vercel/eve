@@ -167,6 +167,21 @@ export async function stopChildProcess(child: ChildProcess): Promise<void> {
   });
 }
 
+function stripInheritedNodePathEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const next = { ...env };
+  delete next.NODE_PATH;
+  if (typeof next.NODE_OPTIONS === "string") {
+    const filtered = next.NODE_OPTIONS.split(/\s+/u)
+      .filter(
+        (token) => token.length > 0 && !/^--import=data:text\/javascript,.*NODE_PATH/u.test(token),
+      )
+      .join(" ");
+    if (filtered.length === 0) delete next.NODE_OPTIONS;
+    else next.NODE_OPTIONS = filtered;
+  }
+  return next;
+}
+
 function spawnEveDev(
   appRoot: string,
   options: StartEveDevOptions,
@@ -188,7 +203,7 @@ function spawnEveDev(
   return spawn(command, args, {
     cwd: appRoot,
     env: {
-      ...process.env,
+      ...stripInheritedNodePathEnv(process.env),
       NODE_ENV: "test",
       ...options.env,
     },

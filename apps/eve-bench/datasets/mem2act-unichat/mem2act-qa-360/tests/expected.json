@@ -1,0 +1,10 @@
+{
+  "tool": "Get User Story",
+  "arguments": {
+    "username": "H78J90KD"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["username"]
+}

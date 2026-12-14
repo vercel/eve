@@ -15,7 +15,7 @@ import type {
 } from "#approval/definition.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { ChannelReference } from "#channel/compiled-channel.js";
-import type { InferReceiveTarget } from "#channel/receive-target.js";
+import type { InferReceiveTarget } from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
 import { SCHEDULE_COLLECTION_DEFINITION_BRAND } from "#shared/schedule-collection-definition.js";
 import type { ScheduleProviderContext } from "#schedules/provider-types.js";

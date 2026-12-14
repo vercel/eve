@@ -141,10 +141,11 @@ export default defineConfig({
   test: {
     env: {
       EVE_CHECK_SESSION_EVENTS: "1",
+      EVE_DEVELOPMENT_LINUX_DOCKER_AVAILABLE: "0",
       RAYON_NUM_THREADS: process.env.RAYON_NUM_THREADS ?? "2",
     },
     environment: "node",
-    globalSetup: ["./test/setup/sandbox-image.ts"],
+    globalSetup: ["./test/setup/gateway-model-ids.ts"],
     hookTimeout: 60_000,
     maxWorkers: Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2))),
     sequence: { sequencer: WeightFirstSequencer },
