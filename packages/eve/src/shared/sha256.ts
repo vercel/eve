@@ -3,10 +3,13 @@ import { nodeBuiltin } from "#shared/node-runtime.js";
 
 const nodeCrypto = nodeBuiltin("node:crypto");
 
-const words = (hex: string) =>
-  Uint32Array.from({ length: hex.length / 8 }, (_, i) =>
-    Number.parseInt(hex.slice(i * 8, i * 8 + 8), 16),
-  );
+function words(hex: string): Uint32Array {
+  const result = new Uint32Array(hex.length / 8);
+  for (let i = 0; i < result.length; i++) {
+    result[i] = Number.parseInt(hex.slice(i * 8, i * 8 + 8), 16);
+  }
+  return result;
+}
 
 const K = words(
   "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5" +
