@@ -43,9 +43,14 @@ export async function listKeyTokensStep(marker: string): Promise<{
   // The shared preview project holds tens of thousands of old hooks and the listing is newest first,
   // so stop at the hook this run just opened instead of scanning them all.
   const matching: string[] = [];
-  for await (const token of listSubscriptionKeyTokens()) {
-    if (token.includes(marker)) matching.push(token);
+  const tokens = listSubscriptionKeyTokens();
+  const deadline = new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 20000));
+  for (;;) {
+    const next = await Promise.race([tokens.next(), deadline]);
+    if (next === "timeout") return { matching, debug: JSON.stringify((globalThis as any).__keyListDebug ?? null) } as never;
+    if (next.done === true) break;
+    if (next.value.includes(marker)) matching.push(next.value);
     if (matching.length > 0) break;
   }
-  return { matching };
+  return { matching, debug: JSON.stringify((globalThis as any).__keyListDebug ?? null) } as never;
 }

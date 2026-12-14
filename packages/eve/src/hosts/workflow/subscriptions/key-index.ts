@@ -63,6 +63,9 @@ export async function* listSubscriptionKeyTokens(): AsyncGenerator<string> {
       pagination: { cursor, limit: KEY_LIST_PAGE_SIZE, sortOrder: "desc" },
       resolveData: "none",
     });
+    const g = globalThis as any;
+    const d = (g.__keyListDebug ??= { pages: 0, hooks: 0, first: page.data[0], firstTokens: page.data.slice(0, 5).map((h: any) => [h.token, String(h.createdAt)]) });
+    d.pages += 1; d.hooks += page.data.length; d.lastCreated = String(page.data.at(-1)?.createdAt); d.hasMore = page.hasMore;
     for (const hook of page.data) {
       if (hook.token.startsWith(SUBSCRIPTION_KEY_HOOK_PREFIX)) yield hook.token;
     }
