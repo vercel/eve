@@ -39,7 +39,12 @@ export interface Envelope<TType extends string, TData> {
   readonly data: TData;
 }
 
+export type LiveProgress<TProgress = unknown> = ProgressLine<TProgress> & {
+  readonly $eve: "progress";
+};
+
 export type TransportRecord =
+  | LiveProgress
   | PositionMarker
   | { readonly $eve: "heartbeat" }
   | { readonly $eve: "stream.lease-ended" }
@@ -76,6 +81,10 @@ export function classifyRecord<TFact = unknown, TProgress = unknown>(
   const record = value as Record<string, unknown>;
   if (typeof record.$eve === "string") {
     switch (record.$eve) {
+      case "progress":
+        return record.progress !== null && typeof record.progress === "object"
+          ? { kind: "transport", record: { $eve: "progress", progress: record.progress } }
+          : { kind: "unknown-transport", name: record.$eve };
       case "position":
         return typeof record.next === "number" && Number.isSafeInteger(record.next)
           ? { kind: "transport", record: { $eve: "position", next: record.next } }
@@ -95,6 +104,10 @@ export function classifyRecord<TFact = unknown, TProgress = unknown>(
     return { kind: "progress", line: value as ProgressLine<TProgress> };
   }
   return { kind: "invalid", value };
+}
+
+export function isLiveProgress(line: StoredLine): line is LiveProgress {
+  return "$eve" in line && line.$eve === "progress";
 }
 
 export function isStoredLine(value: unknown): value is StoredLine {

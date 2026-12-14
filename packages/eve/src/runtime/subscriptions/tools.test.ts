@@ -31,9 +31,13 @@ vi.mock("#execution/hosts.js", () => ({
     },
   }),
 }));
+const servedAgent = vi.hoisted(() => ({ id: undefined as string | undefined }));
 vi.mock("#runtime/sessions/runtime-context-keys.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#runtime/sessions/runtime-context-keys.js")>()),
-  requireCompiledBundle: () => ({ bundle: true }),
+  requireCompiledBundle: () => ({
+    bundle: true,
+    compiledArtifactsSource: { kind: "bundled", agentId: servedAgent.id },
+  }),
 }));
 
 const { offeredSubscriptions, stopSubscriptionEntry, subscribeToChannel } =
@@ -122,6 +126,22 @@ it("offers each channel with subscriptions once", () => {
   const two = channelsOf(["github", () => null], ["github", () => null], ["email", undefined]);
   expect(offeredSubscriptions(two).map(({ channelName }) => channelName)).toEqual(["github"]);
   expect(offeredSubscriptions([{ name: "slack", definition: {} }] as never)).toEqual([]);
+});
+
+it("keys a served agent's subscription apart from the deployment's own", async () => {
+  servedAgent.id = "alpha";
+  try {
+    await subscribeAs("s1", "rui");
+  } finally {
+    servedAgent.id = undefined;
+  }
+
+  expect((host.start.mock.calls[0]![0] as SubscriptionBinding).source).toMatchObject({
+    key: channelEventKey("checks_finished", { owner: "vercel", pull: 7 }, "alpha"),
+  });
+  expect((host.start.mock.calls[0]![0] as SubscriptionBinding).source).not.toMatchObject({
+    key: channelEventKey("checks_finished", { owner: "vercel", pull: 7 }),
+  });
 });
 
 it("starts a binding carrying the event, the derived key, ttl and principal", async () => {

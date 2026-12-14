@@ -190,7 +190,8 @@ export async function subscribeToChannel(
     });
     if (grant !== undefined) subscriptionInput = await checked(grant.input);
   }
-  const key = channelEventKey(event, subscriptionInput);
+  const bundle = requireCompiledBundle(sessionCtx);
+  const key = channelEventKey(event, subscriptionInput, bundle.compiledArtifactsSource.agentId);
   const binding: SubscriptionBinding = {
     id: channelSubscriptionId({ channelName, key, sessionId, executionPrincipal }),
     source: {
@@ -206,7 +207,7 @@ export async function subscribeToChannel(
     auth: structuredClone(auth),
     traceSeed: sessionCtx.get(SessionTraceSeedKey),
   };
-  const opened = await host.start(binding, requireCompiledBundle(sessionCtx), signal);
+  const opened = await host.start(binding, bundle, signal);
   return opened === undefined ? pending(binding) : active(binding, opened);
 }
 

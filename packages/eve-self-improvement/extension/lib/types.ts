@@ -135,9 +135,28 @@ export interface TraceInsights {
     costPerTurnUsd?: Spread;
   };
 }
+export interface FailureCoverage {
+  failures: number;
+  uncategorized: number;
+  withShape: number;
+  missingText: number;
+  unrecorded: number;
+  shapes: { shape: string; count: number }[];
+  groups: {
+    target: string;
+    signature?: string;
+    exitCode?: number;
+    status?: string;
+    shape?: string;
+    missingText?: boolean;
+    count: number;
+  }[];
+  remaining: number;
+}
 /** Window-wide tool, turn, feedback and run counts the analyst reads beside a finding. */
 export interface TelemetryOverview {
   window: Window;
+  failureCoverage?: FailureCoverage;
   tools: { target: string; calls: number; failures: number; delegated: number }[];
   turns: Record<string, number>;
   rejectedCalls: number;

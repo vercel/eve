@@ -1,0 +1,10 @@
+{
+  "tool": "Zodiac Sign Information",
+  "arguments": {
+    "sign": "aquarius"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["sign"]
+}

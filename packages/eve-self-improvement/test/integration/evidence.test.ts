@@ -436,7 +436,7 @@ test("a declined or interrupted retry does not count as recovery", () => {
 
 test("uncategorized failures are counted with their most common unknown error shapes", async () => {
   const { uncategorizedFailures } = await import("../../extension/lib/analyze.js");
-  const failed = (id: string, attributes: Record<string, string | number> = {}) => ({
+  const failed = (id: string, attributes: Record<string, string | number | boolean> = {}) => ({
     id,
     at: 1,
     session: "s",
@@ -454,15 +454,43 @@ test("uncategorized failures are counted with their most common unknown error sh
     failed("c", { errorCategory: "other", errorShape: "bbb" }),
     failed("d", { errorCategory: "not_found" }),
     { ...failed("e"), degraded: false },
+    failed("f", { exitCode: 1, failure: "rg:other", errorTextMissing: true }),
+    { ...failed("g"), error: { code: "ACCESS_DENIED" } },
+    { ...failed("h", { status: "failed" }), target: "deploy" },
   ]);
   assert.deepEqual(result, {
-    failures: 4,
-    uncategorized: 3,
+    failures: 7,
+    uncategorized: 5,
+    withShape: 3,
+    missingText: 1,
+    unrecorded: 1,
+    groups: [
+      { target: "bash", shape: "aaa", count: 2 },
+      { target: "bash", shape: "bbb", count: 1 },
+      { target: "bash", exitCode: 1, signature: "rg:other", missingText: true, count: 1 },
+      { target: "deploy", status: "failed", count: 1 },
+    ],
+    remaining: 0,
     shapes: [
       { shape: "aaa", count: 2 },
       { shape: "bbb", count: 1 },
     ],
   });
+});
+
+test("unknown failure groups are bounded and account for the long tail", async () => {
+  const { uncategorizedFailures } = await import("../../extension/lib/analyze.js");
+  const failures = Array.from({ length: 12 }, (_, i) =>
+    observation(i, { outcome: "failed", attributes: { errorShape: `shape-${i}` } }),
+  );
+  const result = uncategorizedFailures([
+    ...failures,
+    observation(12, { target: "deploy", outcome: "failed", attributes: { errorShape: "shape-0" } }),
+  ]);
+  assert.equal(result.groups.length, 8);
+  assert.equal(result.remaining, 5);
+  assert.equal(result.groups[0].count, 1, "different tools with the same shape stay separate");
+  assert.equal(result.shapes[0].count, 2);
 });
 
 test("uncategorized failures skip the self-improvement agent's own sessions", async () => {
@@ -503,7 +531,16 @@ test("failure signatures carry their spread, unrecovered count and prior-window 
     failed(3, "gh api:rate_limit", { session: "c", turn: "t3" }),
   ]);
   const prior = evidence([
-    failed(10, "gh run view:not_found"),
+    observation(10, {
+      target: "git__gh",
+      outcome: "failed",
+      attributes: {
+        program: "gh",
+        subcommand: "run view",
+        errorCategory: "not_found",
+        failure: "gh run view:other",
+      },
+    }),
     observation(11, { target: "git__gh" }),
   ]);
   const finding = {

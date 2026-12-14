@@ -11,11 +11,12 @@ import { createApp } from "capable-kit";
 
 import { app as defaultApp, createDefinition } from "../src/app.ts";
 import { renderDimensionSections } from "../src/core/dimension-tables.ts";
-import { REASONING_LEVELS } from "../src/core/harness.ts";
+import { COMPACTION_STRATEGIES, REASONING_LEVELS } from "../src/core/harness.ts";
 import { HARNESSES } from "../src/core/harness-names.ts";
 import { isMeasured } from "../src/core/measurement.ts";
 import { contenderModels, describeEve, describeModels } from "../src/core/recorded-models.ts";
 import { modelVersionKey, resolveModelVersion } from "../src/core/model-version.ts";
+import { renderCompactionTable, summarizeCompaction } from "../src/core/compaction.ts";
 import { renderOverheadTable, summarizeOverhead } from "../src/core/overhead.ts";
 import { aggregateTasks, renderPerformanceDetails, renderTaskTable } from "../src/core/report.ts";
 import { canPoolResults, poolJobResults } from "../src/core/result-pool.ts";
@@ -46,6 +47,7 @@ export { commentMarkdown, diagnosticEntries, EVE_FAMILY, HARNESSES, trialName };
 
 /**
  * @typedef {import("../src/core/harness.ts").ReasoningLevel} ReasoningLevel
+ * @typedef {import("../src/core/harness.ts").CompactionOptions} CompactionOptions
  * @typedef {import("../src/core/harness-names.ts").HarnessName} HarnessName
  * @typedef {import("../src/core/model-version.ts").ModelVersion} ModelVersion
  * @typedef {import("../src/core/result.ts").JobResult} JobResult
@@ -78,6 +80,9 @@ export { commentMarkdown, diagnosticEntries, EVE_FAMILY, HARNESSES, trialName };
  *   readonly vcpus?: number | string;
  *   readonly nativeBuild?: boolean | string;
  *   readonly reasoning?: string;
+ *   readonly compaction?: string;
+ *   readonly contextWindow?: string;
+ *   readonly compactionThreshold?: string;
  *   readonly execution?: string;
  *   readonly executionId?: string;
  *   readonly prepare?: string;
@@ -107,6 +112,7 @@ export { commentMarkdown, diagnosticEntries, EVE_FAMILY, HARNESSES, trialName };
  *   readonly vcpus: number;
  *   readonly nativeBuild: boolean;
  *   readonly reasoning: ReasoningLevel;
+ *   readonly compaction: CompactionOptions | undefined;
  *   readonly execution: "local" | "vercel-sandbox";
  *   readonly executionId: string | undefined;
  *   readonly prepare?: string;
@@ -207,6 +213,7 @@ export { commentMarkdown, diagnosticEntries, EVE_FAMILY, HARNESSES, trialName };
  *     readonly compatibility: CompatibilityCheck | null;
  *   }>;
  *   overhead: Record<string, ReturnType<typeof summarizeOverhead>>;
+ *   compaction: Record<string, ReturnType<typeof summarizeCompaction>>;
  *   issues: string[];
  *   store: StoreState;
  *   comparison?: ComparisonOutcome;
@@ -304,6 +311,9 @@ export const KNOWN_INPUTS = new Set([
   "vcpus",
   "nativeBuild",
   "reasoning",
+  "compaction",
+  "contextWindow",
+  "compactionThreshold",
   "execution",
   "executionId",
   "prepare",
@@ -401,6 +411,7 @@ export function validateConfig(input) {
   if (!reasoningLevels.includes(reasoningRaw))
     throw new Error(`reasoning must be one of ${REASONING_LEVELS.join(", ")}`);
   const reasoning = /** @type {ReasoningLevel} */ (reasoningRaw);
+  const compaction = compactionConfig(input, needsAgent);
   const publishRaw =
     input.publish === undefined || input.publish === "" ? "auto" : String(input.publish);
   if (!publishModes.has(publishRaw)) throw new Error("publish must be auto, true, or false");
@@ -440,6 +451,7 @@ export function validateConfig(input) {
     vcpus,
     nativeBuild,
     reasoning,
+    compaction,
     publish,
     template,
     keepTemplate,
@@ -452,6 +464,40 @@ export function validateConfig(input) {
         }
       : {}),
   };
+}
+
+/**
+ * The eve harness's compaction option from the action inputs, or undefined when none is set.
+ * @param {RawActionConfig} input
+ * @param {boolean} needsAgent
+ * @returns {CompactionOptions | undefined}
+ */
+function compactionConfig(input, needsAgent) {
+  const { compaction: strategy, contextWindow, compactionThreshold } = input;
+  if (!strategy) {
+    if (contextWindow || compactionThreshold)
+      throw new Error("context-window and compaction-threshold require compaction");
+    return undefined;
+  }
+  /** @type {readonly string[]} */
+  const strategies = COMPACTION_STRATEGIES;
+  if (!strategies.includes(strategy))
+    throw new Error(`compaction must be one of ${COMPACTION_STRATEGIES.join(", ")}`);
+  if (!needsAgent) throw new Error("compaction only applies to eve");
+  /** @type {{ -readonly [K in keyof CompactionOptions]: CompactionOptions[K] }} */
+  const compaction = { strategy: /** @type {CompactionOptions["strategy"]} */ (strategy) };
+  if (contextWindow) {
+    if (!/^[1-9]\d*$/u.test(contextWindow))
+      throw new Error("context-window must be a positive integer");
+    compaction.contextWindowTokens = Number(contextWindow);
+  }
+  if (compactionThreshold) {
+    const threshold = Number(compactionThreshold);
+    if (!(threshold > 0 && threshold <= 1))
+      throw new Error("compaction-threshold must be greater than 0 and at most 1");
+    compaction.threshold = threshold;
+  }
+  return compaction;
 }
 
 /**
@@ -668,6 +714,7 @@ export function harnessRequest(config, harness, selection, job, workspace = proc
     concurrency: config.concurrency,
     nativeBuild: config.nativeBuild,
     reasoning: config.reasoning,
+    ...(config.compaction ? { compaction: config.compaction } : {}),
     selection,
   };
 }
@@ -965,6 +1012,12 @@ export function buildReport(manifest, assessments) {
         summarizeOverhead(assessment.result.trials ?? []),
       ]),
     ),
+    compaction: Object.fromEntries(
+      list.map((assessment) => [
+        assessment.harness,
+        summarizeCompaction(assessment.result.trials ?? []),
+      ]),
+    ),
     issues: list.flatMap((assessment) => assessment.issues),
     store: emptyStore(manifest.store?.status ?? "unavailable", [...(manifest.store?.issues ?? [])]),
   };
@@ -1093,6 +1146,7 @@ async function resolveStore(config, dataset, capabilities, env, modelVersion) {
         harness,
         candidateRevision: config.agentRef ?? "",
         ...(modelVersion ? { modelVersion } : {}),
+        ...(config.compaction ? { compaction: config.compaction } : {}),
       });
       store.baselines[harness] = resolution.baseline;
       store.baselinePools[harness] = [
@@ -1283,6 +1337,8 @@ export async function reportMarkdown(report) {
     lines.push("", renderDimensionSections(columns));
     const overhead = renderOverheadTable(columns);
     if (overhead) lines.push("", "## Overhead", "", overhead);
+    const compaction = renderCompactionTable(columns);
+    if (compaction) lines.push("", "## Compaction", "", compaction);
   }
   if (compared) lines.push("", ...renderComparedInputs(report));
   const diagnostics = diagnosticEntries(report.diagnostics ?? [], columns);

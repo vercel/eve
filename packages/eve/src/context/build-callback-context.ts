@@ -1,7 +1,10 @@
 import { resolvedCoreHost } from "#context/core-host.js";
 import type { SessionContext } from "#context/session-context.js";
-import type { SandboxEnvironmentIdentity } from "#context/sandbox-environment.js";
-import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
+import type {
+  RuntimeSandboxSession,
+  SandboxEnvironmentIdentity,
+  SandboxSession,
+} from "#shared/sandbox-session.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
 import { type AlsContext, loadContext } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";

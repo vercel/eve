@@ -1,6 +1,6 @@
 # eve TanStack Start
 
-This repository is a reusable web chat for an eve agent. The agent lives in `agent/`, and the TanStack Start app that serves the chat lives in `apps/web/`. `vercel.ts` deploys both as services of one Vercel project. Use Node.js 24 and pnpm. The root `package.json` holds every dependency, and `apps/web` is a pnpm workspace package with none of its own.
+This repository is a reusable web chat for an eve agent. The agent lives in `agent/`, and the TanStack Start app that serves the chat lives in `apps/web/`. `vercel.ts` deploys both as services of one Vercel project. Use Node.js 26 and pnpm. The root `package.json` holds every dependency, and `apps/web` is a pnpm workspace package with none of its own.
 
 These instructions are for agents maintaining the repository. The agent's behavior is defined in [agent/instructions.md](agent/instructions.md) and the tools under `agent/tools/`.
 

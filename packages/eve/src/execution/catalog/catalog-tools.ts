@@ -19,6 +19,7 @@ import { createSearchTool, type SearchOutput } from "./search.js";
 import { subscriptionSources, subscriptionTools } from "./subscription-tools.js";
 import { entrySignature } from "./signatures.js";
 import { unknownSkillMessage } from "./skills.js";
+import type { Callable as CoreCallable } from "#shared/step-catalog.js";
 import type { Callable } from "./step-catalog.js";
 
 const CALL_TOOL_DESCRIPTION = `Call a tool that isn't in your tool list by its exact name from ${SEARCH_TOOL_NAME}, with \`input\` matching its signature.`;
@@ -33,7 +34,7 @@ import { callableByName, programEntry, unknownEntryMessage } from "./program-ent
 export { programEntry };
 
 export function programInputIssue(
-  callable: Callable,
+  callable: CoreCallable,
   entry: HarnessToolDefinition,
   message: string,
 ): string {
@@ -43,7 +44,7 @@ export function programInputIssue(
 }
 
 export async function programSearch(
-  callable: Callable,
+  callable: CoreCallable,
   input: unknown,
   ctx?: AlsContext,
 ): Promise<SearchOutput> {

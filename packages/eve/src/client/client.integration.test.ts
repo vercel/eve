@@ -1,6 +1,10 @@
-// @linux-only: client redirect policy
+// @linux-only: client redirect and response lifetime
 import { createServer, type Server } from "node:http";
 
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+import { EVE_MESSAGE_STREAM_VERSION, EVE_STREAM_VERSION_HEADER } from "#protocol/session-http.js";
+import { openedStreamFromResponse } from "./open-stream.js";
 import { describe, expect, it } from "vitest";
 
 import { Client } from "./client.js";
@@ -41,4 +45,23 @@ describe("Client redirect policy", () => {
       ]);
     }
   });
+});
+
+it("keeps the fetch Response alive while a prefetched stream waits for POST acceptance", async () => {
+  setFlagsFromString("--expose_gc");
+  const gc = runInNewContext("gc") as () => void;
+  function prefetch() {
+    const response = new Response("unread", {
+      headers: { [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION },
+    });
+    return { owner: new WeakRef(response), opened: openedStreamFromResponse(response) };
+  }
+  const { owner, opened } = prefetch();
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    gc();
+    expect(owner.deref()).toBeDefined();
+  } finally {
+    opened.close();
+  }
 });

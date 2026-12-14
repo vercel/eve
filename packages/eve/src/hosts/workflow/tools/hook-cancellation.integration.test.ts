@@ -29,6 +29,7 @@ describe("workflow hook cancellation", () => {
         execute: confirmDeployWorkflow,
         toolName: "confirm_deploy",
       });
+      const deliveryId = `answer-delivery-${mode}`;
       await runtime.run(async () => {
         const alice = {
           attributes: {},
@@ -63,7 +64,7 @@ describe("workflow hook cancellation", () => {
           await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(run.runId)), {
             kind: "send",
             auth: alice,
-            delivery: { channelKind: "http", channelName: "test", deliveryId: "answer-delivery" },
+            delivery: { channelKind: "http", channelName: "test", deliveryId },
             payload:
               mode === "button"
                 ? {
@@ -72,11 +73,10 @@ describe("workflow hook cancellation", () => {
                 : { message: "Deploy" },
           });
           const answered = await stream.nextUntil(
-            (event) =>
-              event.type === "delivery.settled" && event.data.deliveryId === "answer-delivery",
+            (event) => event.type === "delivery.settled" && event.data.deliveryId === deliveryId,
           );
           expect(filterEventsByType(answered, "delivery.settled").at(-1)?.data).toMatchObject({
-            deliveryId: "answer-delivery",
+            deliveryId,
             outcome: "handled",
             turnId: "turn_0",
           });

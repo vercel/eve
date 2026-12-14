@@ -1,8 +1,12 @@
+virtualStoreType: project
+
 packages:
   - apps/web
 overrides:
   "zod@>=4.0.0 <4.6.6": 4.6.7
   "dompurify@>=3.0.0 <3.4.17": 3.4.17
+  "@mongodb-js/zstd:optional": "-"
+  "node-liblzma:optional": "-"
 minimumReleaseAgeExclude:
   - "@ai-sdk/*"
   - ai
@@ -11,6 +15,3 @@ minimumReleaseAgeExclude:
   - "@vercel/*"
   - "@json-render/*"
   - eslint-plugin-jsdoc@65.3.0
-ignoredOptionalDependencies:
-  - "@mongodb-js/zstd"
-  - node-liblzma

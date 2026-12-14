@@ -164,6 +164,14 @@ interface SlackPostWithFiles {
   readonly files?: readonly FileUpload[];
 }
 
+/** Controls the link and media previews Slack adds to a posted message. */
+export interface SlackUnfurlOptions {
+  /** Allow previews of links. Defaults to false. */
+  readonly unfurlLinks?: boolean;
+  /** Allow previews of media links. Defaults to false. */
+  readonly unfurlMedia?: boolean;
+}
+
 /**
  * Inbound shape for {@link SlackThread.post} and
  * {@link SlackThread.postEphemeral}.
@@ -178,9 +186,12 @@ interface SlackPostWithFiles {
  *   Block Kit internally. `fallbackText` overrides the text extracted
  *   from card children.
  *
- * Every variant also accepts an optional `files` field.
+ * Every variant also accepts an optional `files` field. When posting a
+ * message with {@link SlackThread.post}, the unfurl options override channel
+ * defaults. They do not apply to file upload comments or ephemeral messages.
  */
 export type SlackPostInput = SlackPostWithFiles &
+  SlackUnfurlOptions &
   (
     | { readonly markdown: string }
     | { readonly text: string }
@@ -446,6 +457,7 @@ export function buildSlackBinding(input: {
   readonly teamId: string | undefined;
   readonly onThreadTsChanged?: (ts: string) => void;
   readonly onPosted?: () => void;
+  readonly unfurls?: SlackUnfurlOptions;
 }): SlackBinding {
   const context = { teamId: input.installationTeamId };
   const token = () => resolveSlackBotToken(input.botToken, context);
@@ -614,7 +626,10 @@ export function buildSlackBinding(input: {
 
       const replyTo = postThreadTs();
       const response = await postSlackMessage(
-        buildPostMessageOptions(message, input.channelId, postThreadTs(), apiOptions),
+        buildPostMessageOptions(message, input.channelId, replyTo, apiOptions, {
+          unfurlLinks: message.unfurlLinks ?? input.unfurls?.unfurlLinks,
+          unfurlMedia: message.unfurlMedia ?? input.unfurls?.unfurlMedia,
+        }),
       );
       const id = response.id;
       if (replyTo || codeChannel) input.onPosted?.();
@@ -714,13 +729,17 @@ function buildPostMessageOptions(
   channelId: string,
   threadTs: string,
   apiOptions: SlackApiOptions,
+  unfurls?: {
+    readonly unfurlLinks: boolean | undefined;
+    readonly unfurlMedia: boolean | undefined;
+  },
 ): SlackMessageOptions {
   const base: SlackMessageOptions = {
     ...apiOptions,
     channel: channelId,
     threadTs: slackThreadTsParam(threadTs),
-    unfurlLinks: false,
-    unfurlMedia: false,
+    unfurlLinks: unfurls?.unfurlLinks ?? false,
+    unfurlMedia: unfurls?.unfurlMedia ?? false,
   };
 
   if ("card" in message) {
