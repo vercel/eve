@@ -181,6 +181,10 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@mongodb-js/zstd:optional': '-'
+  node-liblzma:optional: '-'
+
 importers:
 
   .:
@@ -1167,10 +1171,6 @@ packages:
 
   zod@4.6.7:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
-
-ignoredOptionalDependencies:
-  - '@mongodb-js/zstd'
-  - node-liblzma
 
 snapshots:
 
