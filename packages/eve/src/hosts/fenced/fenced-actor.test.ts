@@ -82,11 +82,9 @@ describe("FencedActor + chunked SessionRecord", () => {
 
     const core1 = makeAgent();
     const actor1 = createFencedActorRuntime({
-      agent: core1.agent,
+      ...core1,
       capabilities: { requestInput: true },
-      resolveModel: core1.resolveModel,
       storage,
-      tools: core1.tools,
     });
 
     const first = await actor1.deliver("sess-mem-1", { message: "Record my visit" });
@@ -98,16 +96,14 @@ describe("FencedActor + chunked SessionRecord", () => {
     const core2 = makeAgent();
     const beforeViews: (string | undefined)[] = [];
     const actor2 = createFencedActorRuntime({
-      agent: core2.agent,
+      ...core2,
       capabilities: { requestInput: true },
       onEvent(_sessionId, publication, _messages, context) {
         if (Array.isArray(publication)) {
           beforeViews.push(context?.beforeView.interactions[interactionId]?.status);
         }
       },
-      resolveModel: core2.resolveModel,
       storage,
-      tools: core2.tools,
     });
 
     const second = await actor2.deliver("sess-mem-1", {
@@ -142,22 +138,18 @@ describe("FencedActor + chunked SessionRecord", () => {
     });
 
     const actorA = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       leaseMs: 10_000,
       now: () => clock,
       ownerId: "owner-A",
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
     const actorB = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       leaseMs: 10_000,
       now: () => clock,
       ownerId: "owner-B",
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     await actorA.deliver("sess-concurrent", { message: "Turn 1" });
@@ -215,11 +207,9 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "same-owner-serial",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       ownerId: "same-owner",
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     const firstPromise = actor.deliver("sess-serial", { message: "First" });
@@ -275,12 +265,10 @@ describe("FencedActor + chunked SessionRecord", () => {
       tools: { sleep: sleepTool.tool },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       continuations: [createBuiltinDurableDriver({ sleep: sleepTool.body }, { now: () => clock })],
       now: () => clock,
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     const parked = await actor.deliver("sess-wake-q", { message: "Sleep" });
@@ -369,14 +357,12 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "fenced-events",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       onEvent: (_sid, pub) => {
         emitted.push(pub);
       },
       ownerId: "owner-1",
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     const delivering = actor.deliver("sess-lost-lease", { message: "Hello" });
@@ -452,11 +438,9 @@ describe("FencedActor + chunked SessionRecord", () => {
       },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       capabilities: { requestInput: true },
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     const asked = await actor.deliver("sess-park-drain", { message: "Run A and B" });
@@ -517,12 +501,10 @@ describe("FencedActor + chunked SessionRecord", () => {
       });
       const actorFor = (ownerId: string) =>
         createFencedActorRuntime({
-          agent: core.agent,
+          ...core,
           leaseMs: 300,
           ownerId,
-          resolveModel: core.resolveModel,
           storage,
-          tools: core.tools,
         });
       const alice = actorFor("owner-alice");
       const bob = actorFor("owner-bob");
@@ -578,12 +560,10 @@ describe("FencedActor + chunked SessionRecord", () => {
       });
       const actor = () =>
         createFencedActorRuntime({
-          agent: core.agent,
+          ...core,
           leaseMs: 300,
           ownerId: "stable-owner",
-          resolveModel: core.resolveModel,
           storage,
-          tools: core.tools,
         });
       const original = actor();
       const restarted = actor();
@@ -623,11 +603,9 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "throw-recover",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       ownerId: "owner-alice",
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     await expect(actor.deliver("sess-throw", { message: "First" })).rejects.toThrow(
@@ -673,10 +651,8 @@ describe("FencedActor + chunked SessionRecord", () => {
       },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage: createMemoryStorage(),
-      tools: core.tools,
     });
 
     await expect(actor.deliver("sess-poison", { message: "First" })).rejects.toThrow();
@@ -704,12 +680,10 @@ describe("FencedActor + chunked SessionRecord", () => {
       tools: { sleep: sleepTool.tool },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       continuations: [createBuiltinDurableDriver({ sleep: sleepTool.body }, { now: () => clock })],
       now: () => clock,
-      resolveModel: core.resolveModel,
       storage: createMemoryStorage(),
-      tools: core.tools,
     });
 
     const parked = await actor.deliver("sess-naps", { message: "Take two naps" });
@@ -747,11 +721,9 @@ describe("FencedActor + chunked SessionRecord", () => {
       },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       maxStepsPerTurn: 3,
-      resolveModel: core.resolveModel,
       storage: createMemoryStorage(),
-      tools: core.tools,
     });
 
     const first = await actor.deliver("sess-ticks", { message: "Start ticking" });
@@ -776,10 +748,8 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "chunk-gc",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage,
-      tools: core.tools,
     });
 
     for (let turn = 1; turn <= 20; turn += 1) {
@@ -813,7 +783,7 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "slow-observer",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       onEvent: async (_sid, publication) => {
         if (blocked || !Array.isArray(publication)) return;
         if (!publication.some((fact) => fact.type === "turn.settled")) return;
@@ -821,9 +791,7 @@ describe("FencedActor + chunked SessionRecord", () => {
         observing();
         await observerGate;
       },
-      resolveModel: core.resolveModel,
       storage: createMemoryStorage(),
-      tools: core.tools,
     });
 
     const first = actor.deliver("sess-observer", { message: "Alice asks first" });
@@ -851,10 +819,8 @@ describe("FencedActor + chunked SessionRecord", () => {
     });
     const core = createCoreAgent({ model, modelContextWindowTokens: 128_000, name: "retry" });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage: createMemoryStorage(),
-      tools: core.tools,
     });
     const input = { deliveries: [{ deliveryId: "d-alice", parts: [] }], message: "Send it" };
 
@@ -894,13 +860,11 @@ describe("FencedActor + chunked SessionRecord", () => {
       });
       const actorFor = (ownerId: string) =>
         createFencedActorRuntime({
-          agent: core.agent,
+          ...core,
           leaseMs: 300,
           now: () => 1_000,
           ownerId,
-          resolveModel: core.resolveModel,
           storage,
-          tools: core.tools,
         });
       const owner = actorFor("owner-A");
       const remote = actorFor("owner-B");
@@ -962,10 +926,8 @@ describe("FencedActor + chunked SessionRecord", () => {
       },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage,
-      tools: core.tools,
     });
     for (let turn = 1; turn <= 7; turn += 1) {
       await actor.deliver("sess-staged", { message: `Message ${turn}` });
@@ -1010,10 +972,8 @@ describe("FencedActor + chunked SessionRecord", () => {
         },
       });
       const config = {
-        agent: core.agent,
-        resolveModel: core.resolveModel,
+        ...core,
         storage: createMemoryStorage(),
-        tools: core.tools,
       };
       const actor = createFencedActorRuntime(config);
       const successor = createFencedActorRuntime(config);
@@ -1062,10 +1022,8 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "unknown-session",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage,
-      tools: core.tools,
     });
 
     expect(await actor.wake("sess-unknown")).toBeUndefined();
@@ -1082,11 +1040,9 @@ describe("FencedActor + chunked SessionRecord", () => {
         name,
       });
       return createFencedActorRuntime({
-        agent: core.agent,
-        resolveModel: core.resolveModel,
+        ...core,
         rootSessionIdOf: (sessionId) => `root:${sessionId}`,
         storage,
-        tools: core.tools,
       });
     };
     const alpha = actorFor("alpha");
@@ -1118,10 +1074,8 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "scan-corrupt",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage,
-      tools: core.tools,
     });
     await storage.cas("session:sess-corrupt", null, "{not json");
     await storage.cas("alarm:sess-corrupt:1", null, JSON.stringify({ wakeAt: 0 }));
@@ -1143,29 +1097,27 @@ describe("FencedActor + chunked SessionRecord", () => {
     expect(await actor.scanDueAlarms()).toEqual(["sess-due"]);
   });
 
-  it("answers a committed turn even when loading the harness for its event handlers fails", async () => {
+  it("answers a committed turn even when an event observer throws", async () => {
     const core = createCoreAgent({
-      harness: defineHarness({ on: { "turn.settled": () => undefined } }),
+      harness: defineHarness({
+        on: {
+          "turn.settled": () => {
+            throw new Error("observer failed");
+          },
+        },
+      }),
       model: createScriptedModel(["Committed reply."]).model,
       modelContextWindowTokens: 128_000,
       name: "observer-harness-failure",
     });
     let settled = false;
     const actor = createFencedActorRuntime({
-      agent: {
-        ...core.agent,
-        harness: async () => {
-          if (settled) throw new Error("harness unavailable");
-          return await core.agent.harness();
-        },
-      },
+      ...core,
       onEvent: (_sid, publication) => {
         if (Array.isArray(publication) && publication.some((f) => f.type === "turn.settled"))
           settled = true;
       },
-      resolveModel: core.resolveModel,
       storage: createMemoryStorage(),
-      tools: core.tools,
     });
 
     const result = await actor.deliver("sess-observer-harness", { message: "Hello" });
@@ -1200,12 +1152,10 @@ describe("FencedActor + chunked SessionRecord", () => {
         },
       });
       const actor = createFencedActorRuntime({
-        agent: core.agent,
+        ...core,
         leaseMs: 300,
         ownerId: "owner-alice",
-        resolveModel: core.resolveModel,
         storage,
-        tools: core.tools,
       });
 
       const running = actor.deliver("sess-lease-loss", { message: "Export the report" });
@@ -1242,10 +1192,8 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "scan-reject",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage,
-      tools: core.tools,
     });
     await base.cas("session:sess-unreachable", null, "{}");
     await base.cas("alarm:sess-unreachable:1", null, JSON.stringify({ wakeAt: 0 }));
@@ -1293,11 +1241,9 @@ describe("FencedActor + chunked SessionRecord", () => {
       },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       now: () => 1_000,
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
     await base.cas("alarm:__indexed__", null, "1");
     const running = actor.deliver("hop", { message: "Echo" });
@@ -1346,12 +1292,10 @@ describe("FencedActor + chunked SessionRecord", () => {
       tools: { sleep: sleepTool.tool },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       continuations: [createBuiltinDurableDriver({ sleep: sleepTool.body }, { now: () => clock })],
       now: () => clock,
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     await actor.scanDueAlarms(clock);
@@ -1378,11 +1322,9 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "legacy-alarm-agent",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       now: () => clock,
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
     await actor.deliver("legacy-due", { message: "Seed" });
     const legacyEntry = await storage.get("session:legacy-due");
@@ -1437,11 +1379,9 @@ describe("FencedActor + chunked SessionRecord", () => {
       },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       maxStepsPerSlice: 1,
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     const first = actor.deliver("sess-drop", {
@@ -1495,11 +1435,9 @@ describe("FencedActor + chunked SessionRecord", () => {
       modelContextWindowTokens: 128_000,
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       now: () => 2_000,
-      resolveModel: core.resolveModel,
       storage: flakyStorage,
-      tools: core.tools,
     });
 
     expect(await actor.scanDueAlarms(2_000)).toEqual([]);
@@ -1541,7 +1479,7 @@ describe("FencedActor + chunked SessionRecord", () => {
     });
 
     const worker1 = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       handoverReserveMs: 5_000,
       maxDurationMs: 25_000,
       now: () => clock,
@@ -1549,10 +1487,8 @@ describe("FencedActor + chunked SessionRecord", () => {
         handovers.push({ sessionId, wakeAt });
       },
       ownerId: "worker-1",
-      resolveModel: core.resolveModel,
       shutdownSignal: shutdown.signal,
       storage,
-      tools: core.tools,
     });
 
     const first = await worker1.deliver("sess-ho", { message: "Run pipeline" });
@@ -1564,12 +1500,10 @@ describe("FencedActor + chunked SessionRecord", () => {
     expect(await worker1.scanDueAlarms(clock)).toEqual(["sess-ho"]);
 
     const worker2 = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       now: () => clock,
       ownerId: "worker-2",
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
     const resumed = await worker2.wake("sess-ho");
     expect(resumed?.settledTurn?.output).toBe("All done after handover.");
@@ -1602,10 +1536,8 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "hook-cont-unit",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
-      resolveModel: core.resolveModel,
+      ...core,
       storage: createMemoryStorage(),
-      tools: core.tools,
     });
     await actor.deliver("sess-cont", { auth: alice, message: "Hello" });
     const rec = (await actor.getRecord("sess-cont"))!;
@@ -1704,10 +1636,8 @@ describe("FencedActor + chunked SessionRecord", () => {
       });
     const core1 = makeCore();
     const actor1 = createFencedActorRuntime({
-      agent: core1.agent,
-      resolveModel: core1.resolveModel,
+      ...core1,
       storage,
-      tools: core1.tools,
     });
     const parked = await actor1.deliver("sess-cold-steer", {
       auth: alice,
@@ -1743,10 +1673,8 @@ describe("FencedActor + chunked SessionRecord", () => {
       },
     });
     const actor2 = createFencedActorRuntime({
-      agent: core2.agent,
-      resolveModel: core2.resolveModel,
+      ...core2,
       storage,
-      tools: core2.tools,
     });
     const bobQueued = await actor2.deliver("sess-cold-steer", {
       auth: bob,
@@ -1831,12 +1759,10 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "alarm-race",
     });
     const actorA = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       now: () => clock,
       ownerId: "worker-a",
-      resolveModel: core.resolveModel,
       storage: intercepted,
-      tools: core.tools,
     });
 
     const deliverA = actorA.deliver("sess-race-alarm", { message: "Queued by A" });
@@ -1897,12 +1823,10 @@ describe("FencedActor + chunked SessionRecord", () => {
       },
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       now: () => clock,
       ownerId: "worker-a",
-      resolveModel: core.resolveModel,
       storage: intercepted,
-      tools: core.tools,
     });
 
     const deliverA = actor.deliver("sess-stale-intent", { message: "Run A" });
@@ -1954,14 +1878,12 @@ describe("FencedActor + chunked SessionRecord", () => {
       name: "liveness-test",
     });
     const actor = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       isOwnerAlive: (id) => aliveOwners.has(id),
       leaseMs: 60_000,
       now: () => clock,
       ownerId: "tab:new",
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     expect(await actor.scanDueAlarms(clock)).toEqual([]);
@@ -2145,13 +2067,11 @@ describe("FencedActor + chunked SessionRecord", () => {
     });
     const actorFor = (ownerId: string) =>
       createFencedActorRuntime({
-        agent: core.agent,
+        ...core,
         leaseMs: 300,
         now: () => 1_000,
         ownerId,
-        resolveModel: core.resolveModel,
         storage,
-        tools: core.tools,
       });
     const owner = actorFor("owner-A");
     const remote = actorFor("owner-B");

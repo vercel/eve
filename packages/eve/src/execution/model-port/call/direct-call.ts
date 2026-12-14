@@ -8,7 +8,6 @@ import {
   modelSnapshotOf,
   runCallStage,
   runRequestStage,
-  sessionHarness,
 } from "#definitions/harness/stack.js";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import {
@@ -121,7 +120,7 @@ export async function createDirectModelCaller(
               runtime.hostPorts.modelCredentials,
             );
   const profile = resolveModelProfile(model);
-  const stack = await sessionHarness(runtime.ctx);
+  const stack = runtime.config.harness;
   const headers = buildGatewayAttributionHeaders(profile, config.runtimeIdentity);
   const agentTag = gatewayAgentTag(
     reference?.gatewayAgentTag ?? turnReference.gatewayAgentTag,

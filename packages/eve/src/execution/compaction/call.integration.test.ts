@@ -5,7 +5,6 @@ import { SessionIdKey } from "#context/keys.js";
 import { createCoreAgent, defineTool } from "#embed/core-agent.js";
 import { createTestKernel } from "#testing/kernel.js";
 import { foldingHandler } from "#testing/session-machine.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import {
   defineHarness,
   type Harness,
@@ -85,7 +84,11 @@ function withHarness(
   compact: HarnessCompactionStrategy,
   compactOnly = false,
 ) {
-  const { agent, tools, modelReference } = createCoreAgent({
+  const {
+    harness: stack,
+    tools,
+    modelReference,
+  } = createCoreAgent({
     defaultTools: false,
     harness: defineHarness({ compact, use: [harness] }),
     instructions: "You help Alice.",
@@ -99,11 +102,11 @@ function withHarness(
     },
   });
   const ctx = new ContextContainer();
-  ctx.set(SessionAgentKey, agent);
   const kernel = createTestKernel({
     agent: { model: modelReference },
     ...(compactOnly && { compactOnly: true as const }),
     handleEvent: foldingHandler(),
+    harness: stack,
     resolveModel: async () => model,
     tools,
   });
@@ -302,7 +305,7 @@ describe("a strategy that calls the model with ctx.call()", () => {
         return await below();
       },
     });
-    const { agent, tools, modelReference } = createCoreAgent({
+    const { harness, tools, modelReference } = createCoreAgent({
       defaultTools: false,
       harness: defineHarness({
         compact: SUMMARIZE,
@@ -313,7 +316,6 @@ describe("a strategy that calls the model with ctx.call()", () => {
     });
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, "compaction-fallback-2-layer");
-    ctx.set(SessionAgentKey, agent);
     let fallbackResolutions = 0;
     const kernel = createTestKernel({
       agent: {
@@ -324,6 +326,7 @@ describe("a strategy that calls the model with ctx.call()", () => {
       },
       compactOnly: true,
       handleEvent: foldingHandler(),
+      harness,
       resolveModel: async (reference) => {
         if (reference.id === "openai/gpt-5-mini") {
           fallbackResolutions += 1;
@@ -437,7 +440,7 @@ describe("unified model stage with purpose: compaction", () => {
       textReply("Compaction harness summary."),
     );
     const seenPurposes: { readonly purpose: string; readonly turnModelId?: string }[] = [];
-    const { agent, tools, modelReference } = createCoreAgent({
+    const { harness, tools, modelReference } = createCoreAgent({
       defaultTools: false,
       harness: defineHarness({
         compact: SUMMARIZE,
@@ -452,9 +455,9 @@ describe("unified model stage with purpose: compaction", () => {
     });
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, "send-test");
-    ctx.set(SessionAgentKey, agent);
     const kernel = createTestKernel({
       agent: { model: modelReference },
+      harness,
       handleEvent: foldingHandler(),
       resolveModel: async (reference) =>
         reference.id === "anthropic/claude-haiku-4.5" ? compactionModel : turnModel,
@@ -476,7 +479,7 @@ describe("unified model stage with purpose: compaction", () => {
     const turnBodies: ResponsesBody[] = [];
     const turnModel = openaiWithFetch(turnBodies, () => textReply("Turn answer."));
     const seenPurposes: string[] = [];
-    const { agent, tools, modelReference } = createCoreAgent({
+    const { harness, tools, modelReference } = createCoreAgent({
       harness: defineHarness({
         model: async (ctx, below) => {
           seenPurposes.push(ctx.purpose);
@@ -492,9 +495,9 @@ describe("unified model stage with purpose: compaction", () => {
     });
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, "lazy-compaction-model");
-    ctx.set(SessionAgentKey, agent);
     const kernel = createTestKernel({
       agent: { model: modelReference },
+      harness,
       handleEvent: foldingHandler(),
       resolveModel: async () => turnModel,
       tools,
@@ -522,7 +525,7 @@ describe("unified model stage with purpose: compaction", () => {
     const turnBodies: ResponsesBody[] = [];
     const turnModel = openaiWithFetch(turnBodies, () => textReply("Summary from live turn model."));
     let resolvedIds = 0;
-    const { agent, tools, modelReference } = createCoreAgent({
+    const { harness, tools, modelReference } = createCoreAgent({
       defaultTools: false,
       harness: defineHarness({
         compact: SUMMARIZE,
@@ -542,9 +545,9 @@ describe("unified model stage with purpose: compaction", () => {
     });
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, "live-compaction-options");
-    ctx.set(SessionAgentKey, agent);
     const kernel = createTestKernel({
       agent: { model: modelReference },
+      harness,
       handleEvent: foldingHandler(),
       resolveModel: async () => {
         resolvedIds += 1;
@@ -570,7 +573,7 @@ describe("unified model stage with purpose: compaction", () => {
     const compactionModel = openaiWithFetch(compactionBodies, () =>
       textReply("Compaction summary with reasoning."),
     );
-    const { agent, tools, modelReference } = createCoreAgent({
+    const { harness, tools, modelReference } = createCoreAgent({
       defaultTools: false,
       harness: defineHarness({
         compact: SUMMARIZE,
@@ -586,9 +589,9 @@ describe("unified model stage with purpose: compaction", () => {
     });
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, "compaction-model-reasoning");
-    ctx.set(SessionAgentKey, agent);
     const kernel = createTestKernel({
       agent: { model: modelReference },
+      harness,
       handleEvent: foldingHandler(),
       resolveModel: async () => turnModel,
       tools,
@@ -607,7 +610,7 @@ describe("unified model stage with purpose: compaction", () => {
         ? textReply("Compacted with reply tool.")
         : textReply("Final answer."),
     );
-    const { agent, tools, modelReference } = createCoreAgent({
+    const { harness, tools, modelReference } = createCoreAgent({
       defaultTools: false,
       harness: defineHarness({
         compact: async (ctx) => {
@@ -635,9 +638,9 @@ describe("unified model stage with purpose: compaction", () => {
     });
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, "compaction-turn-tools-reply");
-    ctx.set(SessionAgentKey, agent);
     const kernel = createTestKernel({
       agent: { model: modelReference },
+      harness,
       handleEvent: foldingHandler(),
       resolveModel: async () => turnModel,
       tools,

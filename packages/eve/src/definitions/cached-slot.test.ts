@@ -1,9 +1,11 @@
 import type { ModelMessage } from "ai";
+import { sessionHarness } from "#definitions/agent.js";
+import { evaluateValues } from "#testing/definition-session.js";
 import {
   DefinitionFailedError,
-  evaluateValues,
   stepCatalog,
   stepModel,
+  type HarnessStack,
 } from "#definitions/harness/stack.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { defineHarness } from "#shared/harness-definition.js";
@@ -360,12 +362,13 @@ describe("evaluateValues", () => {
     async (change) => {
       const ctx = session(noTools);
       turnRunning(ctx);
-      const step = {
-        config: { tools: new Map() },
+      let currentHarness!: HarnessStack;
+      const step = () => ({
+        config: { harness: currentHarness },
         ctx,
         finalReplyOnly: false,
         session: { history: [], rootSessionId: ctx.require(SessionIdKey) },
-      };
+      });
       const deploy = (reasoning: "low" | "high", extraLayer = false) => {
         const policy = defineHarness({
           model: async (_ctx, below) => {
@@ -373,18 +376,19 @@ describe("evaluateValues", () => {
             return typeof model === "string" ? { model, reasoning } : model;
           },
         });
-        const { agent } = createCoreAgent({
+        const { harness } = createCoreAgent({
           harness: extraLayer
             ? defineHarness([defineHarness({ instructions: "New policy." }), policy])
             : policy,
           model: "openai/gpt-5.4",
         });
-        ctx.set(SessionAgentKey, agent);
+        currentHarness = harness;
+        ctx.set(SessionAgentKey, { harness: async () => harness } as never);
       };
       const restore = (revision: string) =>
         restoreDefinitions(ctx, { restoreLive: false, revision });
       const held = async () => ({
-        reasoning: (await stepModel(step))?.reference.reasoning,
+        reasoning: (await stepModel(step()))?.reference.reasoning,
       });
 
       deploy("low");
@@ -470,9 +474,9 @@ describe("evaluateValues", () => {
     expect(readDefinitionsState(ctx).revision).toBe("r2");
     expect(seen).toEqual([2]);
 
-    const catalog = await contextStorage.run(ctx, () =>
+    const catalog = await contextStorage.run(ctx, async () =>
       stepCatalog({
-        config: { tools: new Map() },
+        config: { harness: await sessionHarness(ctx) },
         ctx,
         finalReplyOnly: false,
         session: { history: [user("a"), user("b")], rootSessionId: ctx.get(SessionIdKey)! },

@@ -7,7 +7,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { forgetSessionLive, readDefinitionsState } from "#definitions/cached-slot.js";
-import { evaluateValues } from "#definitions/harness/stack.js";
+import { evaluateValues } from "#testing/definition-session.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import * as compaction from "#execution/compaction/strategies/default-engine.js";

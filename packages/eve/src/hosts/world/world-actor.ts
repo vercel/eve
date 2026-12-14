@@ -1195,14 +1195,6 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     const settlement = waiterSettlement(run);
     const scheduler = wakeScheduler(run, lease, settlement);
     const stream = sliceStream(run, lease, scheduler);
-    const driver = createActorSliceDriver(
-      config,
-      run,
-      stream,
-      run.leaseLost.signal,
-      run.drive.claimSignal,
-      run.drive.priority,
-    );
 
     try {
       if (local.flushing) await local.flushing;
@@ -1268,6 +1260,14 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       }
       let session = await hydrate(handle, run.record);
       assertContinuationDrivers(sessionId, session.state, config.continuations);
+      const driver = createActorSliceDriver(
+        config,
+        run,
+        stream,
+        run.leaseLost.signal,
+        run.drive.claimSignal,
+        run.drive.priority,
+      );
       let settledTurn: SettledTurn | undefined;
 
       while (true) {

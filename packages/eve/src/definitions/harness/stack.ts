@@ -18,10 +18,9 @@ import type { Announcement } from "#harness/announcements.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SessionView } from "#harness/session-machine/view.js";
-import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
+import type { HarnessSession } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
 import type { RuntimeModelReference } from "#shared/agent-definition.js";
-import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import type { SessionEvent, WrittenEvent } from "#protocol/session-event.js";
@@ -137,14 +136,16 @@ export const section = (
 });
 
 export type StepInfo = {
-  readonly agentTools: HarnessToolMap;
   readonly endsTurn: boolean;
   readonly finalReplyOnly: boolean;
   readonly session: Pick<HarnessSession, "rootSessionId">;
   readonly view?: () => SessionView;
 };
 export type StepSource = {
-  readonly config: { readonly abortSignal?: AbortSignal; readonly tools: HarnessToolMap };
+  readonly config: {
+    readonly abortSignal?: AbortSignal;
+    readonly harness: HarnessStack;
+  };
   readonly ctx: ContextAccessor;
   readonly finalReplyOnly: boolean;
   readonly endsTurn?: boolean;
@@ -490,25 +491,22 @@ export function stackOf(
   };
 }
 
-export const sessionHarness = async (ctx: Pick<ContextReader, "get">): Promise<HarnessStack> =>
-  (await ctx.get(SessionAgentKey)?.harness()) ?? EMPTY_STACK;
-
 export const hasStage = (stack: HarnessStack, stage: HarnessStage): boolean =>
   (stack.activeStages & HARNESS_STAGE[stage]) !== 0;
 
 export async function runHarnessObservers(
-  ctx: ContextContainer,
+  ctx: ContextReader,
+  stack: HarnessStack,
   events: readonly SessionEvent[],
   history: readonly ModelMessage[] = [],
 ): Promise<void> {
-  if (events.length === 0) return;
-  const stack = await sessionHarness(ctx);
-  if (!hasStage(stack, "on")) return;
+  if (events.length === 0 || !hasStage(stack, "on")) return;
+  const layers = stack.layers.filter((layer) => layer.definition?.on !== undefined);
+  if (layers.length === 0) return;
   let observerContext: HarnessObserverContext | undefined;
   await runInReadOnlyState(async () => {
-    for (const layer of stack.layers.toReversed()) {
-      const handlers = layer.definition?.on as Readonly<Record<string, unknown>> | undefined;
-      if (handlers === undefined) continue;
+    for (const layer of layers.toReversed()) {
+      const handlers = layer.definition!.on as Readonly<Record<string, unknown>>;
       for (const event of events) {
         const handler = handlers[event.type];
         if (typeof handler !== "function") continue;
@@ -1094,7 +1092,6 @@ const makeWhere = (
   history: extra.run?.conversation ?? extra.call?.record ?? step.session.history,
   signal: extra.run?.abortSignal ?? step.config.abortSignal,
   step: {
-    agentTools: step.config.tools,
     endsTurn: step.endsTurn ?? false,
     finalReplyOnly: step.finalReplyOnly,
     session: step.session,
@@ -1191,7 +1188,7 @@ export const givenModel = (ctx: Pick<ContextReader, "get">): RuntimeModelReferen
   ctx.get(AgentSessionRuntimeOverridesKey)?.model ?? ctx.get(DynamicSubagentAgentConfigKey)?.model;
 
 export const currentModel = (ctx: Pick<ContextReader, "get">): RuntimeModelReference | undefined =>
-  ctx.get(ChosenModelKey)?.reference ?? givenModel(ctx) ?? compiledBundleOf(ctx)?.turnAgent.model;
+  ctx.get(ChosenModelKey)?.reference ?? givenModel(ctx);
 
 export const effectiveModelId = (ctx: Pick<ContextReader, "get">): string | undefined =>
   currentModel(ctx)?.id;
@@ -1201,7 +1198,7 @@ export const stepDraft = async (
   call?: CallInput,
   model?: HarnessModelSnapshot,
 ): Promise<HarnessStepDraft> =>
-  harnessStepDraft(await sessionHarness(step.ctx), {
+  harnessStepDraft(step.config.harness, {
     container: step.ctx,
     mode: "read",
     ...(model !== undefined && { model }),
@@ -1214,7 +1211,7 @@ export async function evaluateStepValues(
   options?: { readonly keepModel?: boolean; readonly evaluateTurnContext?: boolean },
 ): Promise<readonly EveModelMessage[]> {
   const container = step.ctx as ContextContainer;
-  const stack = await sessionHarness(container);
+  const stack = step.config.harness;
   const input: RunInput = { container, mode: "evaluate", where: makeWhere(step, { run }) };
   if (options?.keepModel !== true) await chooseModel(stack, container, input);
   const draft = harnessStepDraft(stack, input);
@@ -1230,7 +1227,7 @@ export async function evaluateStepValues(
 }
 
 const runStepModel = async (step: StepSource, mode: "evaluate" | "read", run?: ValueRun) =>
-  chooseModel(await sessionHarness(step.ctx), step.ctx as ContextContainer, {
+  chooseModel(step.config.harness, step.ctx as ContextContainer, {
     container: step.ctx,
     mode,
     where: makeWhere(step, { run }),
@@ -1239,16 +1236,6 @@ const runStepModel = async (step: StepSource, mode: "evaluate" | "read", run?: V
 export const evaluateStepModel = (step: StepSource, run: ValueRun) =>
   runStepModel(step, "evaluate", run);
 export const stepModel = (step: StepSource) => runStepModel(step, "read");
-export const evaluateValues = (ctx: ContextContainer, run: ValueRun) =>
-  evaluateStepValues(
-    {
-      config: { tools: new Map() },
-      ctx,
-      finalReplyOnly: false,
-      session: { rootSessionId: ctx.get(SessionIdKey) ?? "" },
-    },
-    run,
-  );
 
 export function stepCatalogFromTable(table: ToolTable, subagent: boolean): StepCatalog {
   if (table.catalog !== undefined) return table.catalog;

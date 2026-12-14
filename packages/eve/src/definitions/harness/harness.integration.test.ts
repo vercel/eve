@@ -55,34 +55,14 @@ async function sendCatalogCoreTurn(
   message: string,
 ): Promise<string | undefined> {
   const core = createCoreAgent(options.agent);
-  const agent = {
-    ...core.agent,
-    harness: async () => {
-      const stack = await core.agent.harness();
-      return { ...stack, layers: [catalogLayer, ...stack.layers] };
-    },
-    get id() {
-      return core.agent.id;
-    },
-    get name() {
-      return core.agent.name;
-    },
-    get nodeId() {
-      return core.agent.nodeId;
-    },
-    get reference() {
-      return core.agent.reference;
-    },
-    get settings() {
-      return core.agent.settings;
-    },
-  };
   const runtime = createFencedActorRuntime({
-    agent,
+    ...(core.actorName !== undefined && { actorName: core.actorName }),
+    cacheScope: core.cacheScope,
     continuations: options.continuations,
+    harness: { ...core.harness, layers: [catalogLayer, ...core.harness.layers] },
     resolveModel: core.resolveModel,
+    ...(core.sessionUsageLimit !== undefined && { sessionUsageLimit: core.sessionUsageLimit }),
     storage: createMemoryStorage(),
-    tools: core.tools,
   });
   const result = await runtime.deliver("harness-catalog-session", { message });
   if (result.settledTurn === undefined) {

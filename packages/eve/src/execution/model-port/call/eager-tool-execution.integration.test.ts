@@ -11,7 +11,6 @@ import { suspendedSteps } from "#harness/session-machine/view.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import type { HarnessSession } from "#harness/types.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { createTestKernel } from "#testing/kernel.js";
 import { eachEvent } from "#testing/session-machine.js";
@@ -1449,28 +1448,27 @@ describe("eager inline tool execution (real AI SDK)", () => {
       .mockResolvedValueOnce(replyStream("Should never retry."));
 
     const ctx = new ContextContainer();
-    ctx.set(
-      SessionAgentKey,
-      createCoreAgent({
-        harness: defineHarness({
-          extends: false,
-          async call(callCtx, below) {
-            try {
-              return await below();
-            } catch {
-              customCaught += 1;
-              sawEmittedOutput = callCtx.hasEmittedOutput;
-              return await below();
-            }
-          },
-        }),
-        model: "m",
-      }).agent,
-    );
+    const { harness } = createCoreAgent({
+      defaultTools: false,
+      harness: defineHarness({
+        extends: false,
+        async call(callCtx, below) {
+          try {
+            return await below();
+          } catch {
+            customCaught += 1;
+            sawEmittedOutput = callCtx.hasEmittedOutput;
+            return await below();
+          }
+        },
+      }),
+      model: "m",
+    });
 
     const runStep = createTestKernel({
       ctx,
       eagerToolExecution: true,
+      harness,
       agent: { model: { id: "m" } },
       handleEvent: eachEvent(async () => {}),
       resolveModel: async () => new MockLanguageModelV3({ doStream }),
@@ -1526,27 +1524,26 @@ describe("eager inline tool execution (real AI SDK)", () => {
       .mockResolvedValueOnce(replyStream("Already posted."));
 
     const ctx = new ContextContainer();
-    ctx.set(
-      SessionAgentKey,
-      createCoreAgent({
-        harness: defineHarness({
-          extends: false,
-          async call(callCtx, below) {
-            const staleSnapshot = [...(callCtx.request.messages ?? [])];
-            try {
-              return await below();
-            } catch {
-              return await below({ messages: staleSnapshot });
-            }
-          },
-        }),
-        model: "m",
-      }).agent,
-    );
+    const { harness } = createCoreAgent({
+      defaultTools: false,
+      harness: defineHarness({
+        extends: false,
+        async call(callCtx, below) {
+          const staleSnapshot = [...(callCtx.request.messages ?? [])];
+          try {
+            return await below();
+          } catch {
+            return await below({ messages: staleSnapshot });
+          }
+        },
+      }),
+      model: "m",
+    });
 
     const runStep = createTestKernel({
       ctx,
       eagerToolExecution: true,
+      harness,
       agent: { model: { id: "m" } },
       handleEvent: eachEvent(async (event) => {
         if (event.type === "call.settled" && event.data.callId === "call_1") {

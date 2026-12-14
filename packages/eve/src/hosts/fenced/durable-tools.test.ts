@@ -61,12 +61,10 @@ describe("builtin-durable ContinuationDriver on FencedActor", () => {
 
     const storage = createMemoryStorage();
     const runtime = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       continuations: [driver],
       now: () => clock,
-      resolveModel: core.resolveModel,
       storage,
-      tools: core.tools,
     });
 
     const parked = await runtime.deliver("sess-durable-1", { message: "Run job-42" });
@@ -109,11 +107,9 @@ it.each([Number.POSITIVE_INFINITY, Number.NaN])(
       },
     });
     const runtime = createFencedActorRuntime({
-      agent: core.agent,
+      ...core,
       continuations: [createBuiltinDurableDriver({ nap: napBody })],
-      resolveModel: core.resolveModel,
       storage: createMemoryStorage(),
-      tools: core.tools,
     });
 
     const settled = await runtime.deliver("sess-nap", { message: "Take a nap" });
@@ -197,7 +193,7 @@ it("fails fast instead of deadlocking when ctx.sleep() is called inside ctx.step
     },
   });
   const runtime = createFencedActorRuntime({
-    agent: core.agent,
+    ...core,
     continuations: [
       createBuiltinDurableDriver({
         bad_sleep: async (_input, ctx) =>
@@ -209,7 +205,6 @@ it("fails fast instead of deadlocking when ctx.sleep() is called inside ctx.step
     ],
     resolveModel: core.resolveModel,
     storage,
-    tools: core.tools,
   });
 
   const result = await runtime.deliver("sess-bad-sleep", { message: "Run bad_sleep" });

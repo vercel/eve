@@ -571,15 +571,18 @@ export function createCoreActorRuntime(
       : { ...options.hostPorts, stepLifecycle: agent.stepLifecycle };
   const fenced = createFencedActorRuntime({
     ...options,
-    agent: core.agent,
+    ...(core.actorName !== undefined && { actorName: core.actorName }),
+    cacheScope: core.cacheScope,
     continuations,
+    ...(core.defaultSettings !== undefined && { defaultSettings: core.defaultSettings }),
     ...(subagents !== undefined && {
       externalUsage: (sid) => unchargedTaskUsage(options.storage, sid),
     }),
+    harness: core.harness,
     ...(hostPorts !== undefined && { hostPorts }),
     resolveModel: composeModelResolver(core.resolveModel, options.resolveModel),
     rootSessionIdOf,
-    tools: core.tools,
+    ...(core.sessionUsageLimit !== undefined && { sessionUsageLimit: core.sessionUsageLimit }),
   });
   const resolveByRoute = (route: readonly string[]): CoreActorRuntime | undefined => {
     let cur: CoreActorRuntime | undefined = self;

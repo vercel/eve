@@ -8,7 +8,7 @@ import {
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionKey, SteeredByKey, type Session } from "#context/keys.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
-import { createCoreAgent } from "#embed/core-agent.js";
+import { EMPTY_STACK } from "#definitions/harness/stack.js";
 import {
   createRuntimeStepLifecycle,
   toServerCoreAgentInput,
@@ -847,8 +847,8 @@ describe("McpToolCatalogCache", () => {
       ctx.set(SessionIdKey, sessionId);
       ctx.set(AuthKey, makeSession({ sessionId }).auth.current);
       const scope = await node.stepLifecycle!.openStep!({
-        agent: createCoreAgent(node).agent,
         ctx,
+        harness: EMPTY_STACK,
         session: {
           compaction: {},
           continuationToken: `tok:${sessionId}`,

@@ -225,10 +225,8 @@ describe("SessionRecord v1 schema & context split", () => {
         },
       });
       return createFencedActorRuntime({
-        agent: core.agent,
-        resolveModel: core.resolveModel,
+        ...core,
         storage,
-        tools: core.tools,
       });
     };
 
@@ -326,7 +324,7 @@ describe("SessionRecord v1 schema & context split", () => {
         },
       });
       return createFencedActorRuntime({
-        agent: core.agent,
+        ...core,
         continuations: [
           createBuiltinDurableDriver({ durable_sleep: durableSleep.body }, { now: () => clock }),
         ],
@@ -334,7 +332,6 @@ describe("SessionRecord v1 schema & context split", () => {
         now: () => clock,
         resolveModel: core.resolveModel,
         storage,
-        tools: core.tools,
       });
     };
 
@@ -387,7 +384,7 @@ describe("SessionRecord v1 schema & context split", () => {
         },
       });
       return createFencedActorRuntime({
-        agent: core.agent,
+        ...core,
         continuations: [
           createBuiltinDurableDriver({ sleep: durableSleep.body }, { now: () => clock }),
         ],
@@ -395,7 +392,6 @@ describe("SessionRecord v1 schema & context split", () => {
         now: () => clock,
         resolveModel: core.resolveModel,
         storage,
-        tools: core.tools,
       });
     };
 

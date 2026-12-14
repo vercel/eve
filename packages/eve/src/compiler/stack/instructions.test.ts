@@ -6,7 +6,9 @@ import {
   evaluationError,
   definitionSession,
 } from "#testing/definition-session.js";
+import { sessionHarness } from "#definitions/agent.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import { evaluateStepValues, stepSystem } from "#definitions/harness/stack.js";
 import { restoreStack as restoreDefinitions } from "#definitions/cached-slot.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -21,7 +23,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 
 const system = async (ctx: ReturnType<typeof definitionSession>["ctx"]) => {
   const prompt = await stepSystem({
-    config: { tools: new Map() },
+    config: { harness: await sessionHarness(ctx) },
     ctx,
     finalReplyOnly: false,
     session: {},
@@ -150,7 +152,7 @@ describe("workspace working directory instruction", () => {
   it("adds Current working directory: /workspace when a sandbox tool exists on an isolated provider without opening the sandbox", async () => {
     const { ctx, getSandbox } = workspaceContext({ provider: "default" });
     const step = {
-      config: { tools: stubTools("bash") },
+      config: { harness: withCompiledStaticTools(await sessionHarness(ctx), stubTools("bash")) },
       ctx,
       finalReplyOnly: false,
       session: {},
@@ -165,7 +167,9 @@ describe("workspace working directory instruction", () => {
   it("omits Current working directory when no sandbox tools are offered", async () => {
     const { ctx, getSandbox } = workspaceContext({ provider: "host" });
     const step = {
-      config: { tools: stubTools("web_fetch") },
+      config: {
+        harness: withCompiledStaticTools(await sessionHarness(ctx), stubTools("web_fetch")),
+      },
       ctx,
       finalReplyOnly: false,
       session: {},
@@ -184,7 +188,9 @@ describe("workspace working directory instruction", () => {
       sandboxCwd: "/testbed",
     });
     const step = {
-      config: { tools: stubTools("read_file") },
+      config: {
+        harness: withCompiledStaticTools(await sessionHarness(ctx), stubTools("read_file")),
+      },
       ctx,
       finalReplyOnly: false,
       session: {},

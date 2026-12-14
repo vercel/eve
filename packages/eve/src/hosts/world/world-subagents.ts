@@ -51,7 +51,7 @@ const unchargedUsageCollectors = new WeakMap<
 
 export type WorldAgentOptions = Omit<
   WorldActorConfig,
-  "agent" | "resolveModel" | "tools" | "onDetachedSettled"
+  "harness" | "resolveModel" | "onDetachedSettled"
 > & {
   readonly resolveModel?: CoreModelResolver;
 };
@@ -221,16 +221,19 @@ export function createWorldAgentRuntime(
       : { ...options.hostPorts, stepLifecycle: agent.stepLifecycle };
   base = createWorldActorRuntime({
     ...options,
-    agent: core.agent,
+    ...(core.actorName !== undefined && { actorName: core.actorName }),
+    cacheScope: core.cacheScope,
     continuations,
+    ...(core.defaultSettings !== undefined && { defaultSettings: core.defaultSettings }),
     ...(externalUsage !== undefined && { externalUsage }),
+    harness: core.harness,
     ...(hostPorts !== undefined && { hostPorts }),
     onDetachedSettled: async (result) => {
       if (result.exit?.kind === "ended") await stopIfEnded(result.sessionId);
     },
     resolveModel: composeModelResolver(core.resolveModel, options.resolveModel),
     rootSessionIdOf: options.rootSessionIdOf ?? rootSessionIdOf,
-    tools: core.tools,
+    ...(core.sessionUsageLimit !== undefined && { sessionUsageLimit: core.sessionUsageLimit }),
   });
   if (driver === undefined) {
     return withSubagentTasks(base, {

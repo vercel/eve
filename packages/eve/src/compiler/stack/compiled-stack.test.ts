@@ -125,7 +125,6 @@ describe("buildAgentStack", () => {
         where: {
           history: [],
           step: {
-            agentTools: new Map(),
             endsTurn: false,
             finalReplyOnly: false,
             session,

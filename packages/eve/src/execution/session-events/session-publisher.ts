@@ -6,6 +6,7 @@ import {
 } from "#channel/adapter.js";
 import { type ContextContainer } from "#context/container.js";
 import { runEffects, type RunEffectsInput } from "#definitions/cached-slot.js";
+import { sessionHarness } from "#definitions/agent.js";
 import { runHarnessObservers } from "#definitions/harness/stack.js";
 import { PendingDataPublicationsKey } from "#context/keys.js";
 import { setChannelContext } from "#execution/channel-context.js";
@@ -233,12 +234,9 @@ function createSessionEventDispatcher(input: {
       if (written.length === 0) return Promise.resolve();
       const reacted = reacting.then(async () => {
         await runEffects(ctx, { ...options, written });
-        await withUsageInEffect(() =>
-          runHarnessObservers(
-            ctx,
-            written.map(({ event }) => event),
-            options?.conversation,
-          ),
+        const events = written.map(({ event }) => event);
+        await withUsageInEffect(async () =>
+          runHarnessObservers(ctx, await sessionHarness(ctx), events, options?.conversation),
         );
         await flushPendingData();
       });

@@ -5,6 +5,7 @@ import { createInitialSessionRecord } from "#hosts/fenced/session-record.js";
 import { wrapWorldCipherBlobs, type WorldEncryption } from "#hosts/storage/encryption.js";
 import { worldStreamBlobs, type BlobRef, type PlatformBlobStore } from "#hosts/storage/blobs.js";
 import { acquireDefaultWorld } from "#hosts/workflow/default-world.js";
+import { compiledAgentActorBindings } from "./session-agent-actor.js";
 import {
   createWorldActorRuntime,
   isWakeInput,
@@ -100,19 +101,18 @@ function toWorldEncryptionConfig(
   };
 }
 
-function buildWorldRuntime(
+async function buildWorldRuntime(
   agentInput: RuntimeAgentInput,
   options: WorldAgentOptions,
   init: StrategyInit,
-): WorldAgentRuntime {
+): Promise<WorldAgentRuntime> {
   const loaded = getLoadedAgentInternals(agentInput);
   if (loaded !== undefined) {
+    const bindings = await compiledAgentActorBindings(loaded.sessionAgent, init.hostPorts);
     const base: WorldActorRuntime = createWorldActorRuntime({
       ...options,
-      agent: loaded.sessionAgent,
-      hostPorts: init.hostPorts,
+      ...bindings,
       resolveModel: composeModelResolver(loaded.resolveModel, init.resolveModel),
-      tools: new Map(),
     });
     return withSubagentTasks(base, {
       now: options.now,

@@ -272,7 +272,7 @@ export function createRuntimeStepLifecycle(
     stepArgs: Parameters<NonNullable<StepLifecyclePort["openStep"]>>[0],
     resources?: InlineNodeResources,
   ): Promise<StepLifecycleScope> => {
-    const { ctx, input, now, session } = stepArgs;
+    const { ctx, harness, input, now, session } = stepArgs;
     const stepNow = now ?? (() => Date.now());
     if (ctx.get(ChannelInstrumentationKey) === undefined) {
       ctx.set(ChannelInstrumentationKey, { kind: "runtime", metadata: {} });
@@ -443,7 +443,7 @@ export function createRuntimeStepLifecycle(
       ctx.delete(SandboxIdleDeadlineKey);
     }
 
-    await installStack(ctx);
+    await installStack(ctx, harness);
 
     const syncSandboxState = async (): Promise<void> => {
       if (sandboxCreated === undefined) return;
@@ -573,6 +573,7 @@ export function createRuntimeStepLifecycle(
     abortSignal,
     cancelTurn,
     ctx,
+    harness,
     history,
     publication,
     view,
@@ -592,13 +593,17 @@ export function createRuntimeStepLifecycle(
         view,
       };
     });
-    await runEffects(ctx, {
-      abortSignal,
-      cancelBeforeTurn: cancelTurn,
-      cancelTurn,
-      conversation: history,
-      written,
-    });
+    await runEffects(
+      ctx,
+      {
+        abortSignal,
+        cancelBeforeTurn: cancelTurn,
+        cancelTurn,
+        conversation: history,
+        written,
+      },
+      harness,
+    );
   };
 
   const port: StepLifecyclePort = {
@@ -1397,29 +1402,26 @@ export function toServerCoreAgentInput(
   const hasLimits =
     def.limits?.sessionTimeoutMs !== undefined || effectiveSessionUsage !== undefined;
 
-  const sandboxGetter =
-    sandboxInfo === undefined
-      ? undefined
-      : async () => {
-          const manifest = await sandboxInfo.prepare();
-          return {
-            registry: sandboxInfo.registry,
-            template: {
-              appRoot: isolatedSandboxAppRoot!,
-              preparedArtifacts: () => manifest,
-            },
-          };
-        };
-
   const stepLifecycle =
-    lifecycle !== undefined && (connectionInfo.hasConnections || sandboxGetter !== undefined)
+    lifecycle !== undefined && (connectionInfo.hasConnections || sandboxInfo !== undefined)
       ? lifecycle.bindNode({
           agentId,
           ...(connectionInfo.hasConnections && {
             connections: () => connectionInfo.staticConnections,
           }),
           nodeId: resolvedNodeId,
-          ...(sandboxGetter !== undefined && { sandbox: sandboxGetter }),
+          ...(sandboxInfo !== undefined && {
+            sandbox: async () => {
+              const manifest = await sandboxInfo.prepare();
+              return {
+                registry: sandboxInfo.registry,
+                template: {
+                  appRoot: isolatedSandboxAppRoot!,
+                  preparedArtifacts: () => manifest,
+                },
+              };
+            },
+          }),
         })
       : undefined;
 
@@ -1428,10 +1430,6 @@ export function toServerCoreAgentInput(
     ...(def.compaction?.threshold !== undefined && {
       compaction: { threshold: def.compaction.threshold },
     }),
-    ...(lifecycle === undefined &&
-      connectionInfo.hasConnections && {
-        connections: () => connectionInfo.staticConnections,
-      }),
     ...(def.defaultTools !== undefined && { defaultTools: def.defaultTools }),
     id: agentId,
     ...(staticSystem.length > 0 && { instructions: staticSystem }),
@@ -1460,7 +1458,6 @@ export function toServerCoreAgentInput(
       }
       return reference.id;
     },
-    ...(lifecycle === undefined && sandboxGetter !== undefined && { sandbox: sandboxGetter }),
     ...(stepLifecycle !== undefined && { stepLifecycle }),
     ...(subagents !== undefined && Object.keys(subagents).length > 0 && { subagents }),
     ...(Object.keys(tools).length > 0 && { tools }),

@@ -1477,10 +1477,8 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       name: "world-declined-hold",
     });
     actorRef = createWorldActorRuntime({
-      agent: core.agent,
+      ...core,
       leaseMs: 1_000,
-      resolveModel: core.resolveModel,
-      tools: core.tools,
       world: wrappedWorld,
     });
 
@@ -1527,12 +1525,10 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
         name: "world-channel-heartbeat",
       });
       return createWorldActorRuntime({
-        agent: core.agent,
+        ...core,
         channelHost,
         leaseMs: 90,
         ownerId,
-        resolveModel: core.resolveModel,
-        tools: core.tools,
         world,
       });
     };

@@ -49,25 +49,38 @@ import {
   slotsOf,
   type InternalContext,
 } from "#definitions/cached-slot.js";
-import type { HarnessLayer, ToolEntry } from "#definitions/harness/stack.js";
+import type { HarnessLayer, HarnessStack, ToolEntry } from "#definitions/harness/stack.js";
+import type { HarnessToolMap } from "#harness/types.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
 
-const makeStaticToolsLayer = (authoredOnly: boolean): HarnessLayer => ({
+export const staticToolsLayer: HarnessLayer = {
   id: "eve.tools",
   label: "the agent's tools",
-  resolveTools: async (run, below) => {
-    const lower = await below();
-    const list = [...(run.where.step?.agentTools.values() ?? [])];
-    const added = toolEntries(
-      authoredOnly ? list.filter((tool) => tool.frameworkTool !== true) : list,
-      "eve.tools",
-    );
-    return { ...lower, entries: mergeToolEntries(lower.entries, added) };
-  },
-});
+};
 
-export const staticToolsLayer = makeStaticToolsLayer(false);
-export const authoredStaticToolsLayer = makeStaticToolsLayer(true);
+export function withCompiledStaticTools(stack: HarnessStack, tools: HarnessToolMap): HarnessStack {
+  if (tools.size === 0) return stack;
+  const list = [...tools.values()];
+  const added = toolEntries(
+    stack.naked ? list.filter((tool) => tool.frameworkTool !== true) : list,
+    "eve.tools",
+  );
+  if (added.size === 0) return stack;
+  return {
+    ...stack,
+    layers: stack.layers.map((layer): HarnessLayer =>
+      layer.id === "eve.tools"
+        ? {
+            ...layer,
+            resolveTools: async (_run, below) => {
+              const lower = await below();
+              return { ...lower, entries: mergeToolEntries(lower.entries, added) };
+            },
+          }
+        : layer,
+    ),
+  };
+}
 
 export function toolLayer(resolver: ResolvedDynamicDefinition<"tool">): HarnessLayer {
   return toolsLayer(resolver, authoredEvaluate(resolver.evaluate));

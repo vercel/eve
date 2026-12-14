@@ -21,7 +21,6 @@ import {
   rebaseCallRequest,
   runCallStage,
   runRequestStage,
-  sessionHarness,
   stepCatalog,
   stepCatalogFromTable,
   stepDraft,
@@ -366,7 +365,7 @@ export async function runModelStep(
     profile,
     runtime.config.runtimeIdentity,
   );
-  const stack = await sessionHarness(runtime.ctx);
+  const stack = runtime.config.harness;
   const { approvalMemory } = humanInputContext(store);
   const recordUsage = modelUsageRecorder(
     {

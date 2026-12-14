@@ -21,7 +21,6 @@ import type {
   SessionPublication,
   SignInCompletions,
 } from "#harness/types.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type {
   ScopedAuthorization,
   ScopedAuthorizationRequiredError,
@@ -115,10 +114,11 @@ export interface StepLifecycleScope {
 }
 
 export interface StepLifecyclePort {
+  seedContext?(ctx: ContextContainer): void;
   openStep?(input: {
     readonly abortSignal?: AbortSignal;
-    readonly agent: SessionAgent;
     readonly ctx: ContextContainer;
+    readonly harness: import("#definitions/harness/stack.js").HarnessStack;
     readonly input?: HarnessStepInput;
     readonly now?: () => number;
     readonly session: HarnessSession;
@@ -127,6 +127,7 @@ export interface StepLifecyclePort {
     readonly abortSignal?: AbortSignal;
     readonly cancelTurn?: (cancel: { readonly hook: string; readonly reason?: string }) => void;
     readonly ctx: ContextContainer;
+    readonly harness: import("#definitions/harness/stack.js").HarnessStack;
     readonly history: readonly ModelMessage[];
     readonly publication: SessionPublication;
     readonly view: SessionView;
