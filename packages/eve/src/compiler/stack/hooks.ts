@@ -24,13 +24,12 @@ import { principalOf } from "#execution/session/principal.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { SessionView as SessionTables } from "#protocol/session-projection/tables.js";
-import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { SessionStreamEvent, WrittenEvent } from "#protocol/session-event.js";
 import type { TurnSettledData } from "#protocol/session-events/families/turn.js";
 import type { ResolvedHookDefinition } from "#runtime/types.js";
 import { currentProjection } from "#harness/session-machine/current.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
 import { activeTurn } from "#protocol/session-projection/selectors.js";
-import type { WrittenEvent } from "#execution/publish-session-events.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { continuationKey } from "#definitions/continuation.js";
 import {

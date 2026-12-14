@@ -21,8 +21,7 @@ import {
 import { type SessionPublication } from "#harness/types.js";
 import { withUsageInEffect } from "#harness/usage-sink.js";
 import { eventsOfLine } from "#protocol/session-lines.js";
-import { type SessionStreamEvent } from "#protocol/session-event.js";
-import { type FactPosition } from "#protocol/session-events/envelope.js";
+import { type WrittenEvent } from "#protocol/session-event.js";
 import { commitDataFact } from "#harness/session-machine/data.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import { type SessionView } from "#protocol/session-projection/tables.js";
@@ -35,13 +34,6 @@ export type SessionEventOrigin = "own" | "relayed";
 export interface SessionEventWriter {
   close(): Promise<void>;
   release(): void;
-}
-
-export interface WrittenEvent {
-  readonly event: SessionStreamEvent;
-  readonly position: FactPosition;
-  readonly progress: boolean;
-  readonly view: SessionView;
 }
 
 interface StreamWriter extends SessionEventWriter {

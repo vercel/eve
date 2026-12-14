@@ -5,9 +5,11 @@ import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { AuthorizationCallback } from "#shared/connection-types.js";
 import type { MessageContent } from "#shared/message-content.js";
 
-import type { SessionAuthContext, SessionCapabilities } from "#channel/types.js";
-import type { RuntimeIdentity } from "#protocol/session-events/families/session.js";
-import type { RuntimeActionResult } from "#shared/action-types.js";
+import type { ModelMessage, SystemModelMessage, TelemetryOptions } from "ai";
+
+import type { SessionAuthContext, SessionCapabilities } from "#shared/session-types.js";
+import type { RuntimeIdentity, TraceContext } from "#protocol/session-events/families/session.js";
+import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { RuntimeModel } from "#runtime/agent/resolve-model.js";
 import type { Answer } from "#shared/input.js";
@@ -18,7 +20,7 @@ import type { Principal } from "#protocol/session-events/envelope.js";
 import type { SessionUsageLimit } from "#shared/agent-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import type { InstrumentationStepScope, SessionInstrumentation } from "#instrumentation/runtime.js";
+import type { TurnPosition } from "#harness/session-machine/view.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { TurnPrincipalPolicy } from "#kernel/principal.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
@@ -158,10 +160,83 @@ export interface StepCoordinates {
 
 export type HandleEventFn = (
   publication: SessionPublication,
-  messages?: readonly import("ai").ModelMessage[],
+  messages?: readonly ModelMessage[],
 ) => Promise<void>;
 
-export type StepInstrumentation = InstrumentationStepScope<HarnessSession>;
+export interface StepInstrumentationSession {
+  readonly sessionId: string;
+  readonly state?: SessionStateMap;
+}
+
+export interface StepInstrumentationAttemptPlace {
+  readonly attempt: number;
+  readonly runId: string;
+  readonly stepIndex?: number;
+  readonly turnId?: string;
+}
+
+export interface StepInstrumentationAttempt {
+  readonly onLanguageModelCallEnd: (event: {
+    readonly callId: string;
+    readonly providerMetadata?: Readonly<Record<string, unknown>>;
+  }) => void;
+  readonly telemetry: TelemetryOptions | undefined;
+}
+
+export interface StepInstrumentationPreambleInput {
+  readonly sequence: number;
+  readonly sessionStarted: boolean;
+  readonly traceContext?: TraceContext;
+  readonly turnId?: string;
+}
+
+export interface StepInstrumentationRuntimeContextInput {
+  readonly attempt: number;
+  readonly emissionState: TurnPosition;
+  readonly environment: string;
+  readonly modelInput: {
+    readonly instructions: string | SystemModelMessage | readonly SystemModelMessage[] | undefined;
+    readonly messages: readonly ModelMessage[];
+  };
+  readonly session: HarnessSession;
+}
+
+export interface StepInstrumentation<TSession = HarnessSession> {
+  readonly gatewayTraceContextHeaders?: () => Record<string, string> | undefined;
+  readonly createHandleEvent: (input: {
+    readonly handleEvent?: HandleEventFn;
+    readonly isFrameworkTool?: (name: string) => boolean;
+  }) => HandleEventFn | undefined;
+  readonly prepareAttempt: (
+    input: StepInstrumentationAttemptPlace & {
+      readonly isFrameworkTool?: (name: string) => boolean;
+      readonly runtimeContext?: Readonly<Record<string, unknown>>;
+    },
+  ) => StepInstrumentationAttempt;
+  readonly preparePreamble: (
+    input: StepInstrumentationPreambleInput,
+  ) => Promise<TraceContext | undefined>;
+  readonly recordError: (error: unknown) => void;
+  readonly resolveRuntimeContext: (
+    input: StepInstrumentationRuntimeContextInput,
+  ) => Record<string, unknown> | undefined;
+  readonly session: TSession;
+  readonly setTurnId: (turnId: string) => void;
+  readonly traceContext?: TraceContext;
+}
+
+export interface SessionInstrumentation {
+  readonly installAiSdkWarningLogger: () => void;
+  readonly runStep: <TSession extends StepInstrumentationSession, TResult>(
+    input: {
+      readonly environment: string;
+      readonly eveVersion: string;
+      readonly hasInput: boolean;
+      readonly session: TSession;
+    },
+    execute: (scope: StepInstrumentation<TSession>) => Promise<TResult>,
+  ) => Promise<TResult>;
+}
 
 export interface KernelConfig {
   readonly steeringSignal?: AbortSignal;
