@@ -1,19 +1,38 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
-import { buildCoreBrowserBundle } from "#testing/core-browser-bundle.js";
+import * as nodeCore from "#embed/core-entry.js";
+import { buildCoreBrowserBundle, type CoreBrowserBundle } from "#testing/core-browser-bundle.js";
+import {
+  assertCoreReferenceHelloResult,
+  runCoreReferenceHelloTurn,
+} from "#testing/core-reference-turn.js";
 
 describe("@eve/core self-contained browser bundle", () => {
+  let bundle!: CoreBrowserBundle;
+  let core!: typeof import("#embed/core-entry.js");
+
+  beforeAll(async () => {
+    bundle = await buildCoreBrowserBundle();
+    const dataUrl = `data:text/javascript;base64,${Buffer.from(bundle.code, "utf8").toString("base64")}`;
+    core = (await import(dataUrl)) as typeof import("#embed/core-entry.js");
+  });
+
+  it("matches Node source on the typed reference hello turn", async () => {
+    const [nodeResult, browserResult] = await Promise.all([
+      runCoreReferenceHelloTurn(nodeCore),
+      runCoreReferenceHelloTurn(core),
+    ]);
+    assertCoreReferenceHelloResult(nodeResult);
+    expect(browserResult).toEqual(nodeResult);
+  });
+
   it("bundles with zero external imports and executes without Node-only globals", async () => {
-    const bundle = await buildCoreBrowserBundle();
     expect(bundle.imports).toEqual([]);
     expect(bundle.exports).toContain("createCoreSession");
     expect(bundle.exports).toContain("createCoreAgent");
     expect(bundle.exports).toContain("createFencedActorRuntime");
     expect(bundle.exports).toContain("defineHarness");
     expect(bundle.exports).toContain("memory");
-
-    const dataUrl = `data:text/javascript;base64,${Buffer.from(bundle.code, "utf8").toString("base64")}`;
-    const core = (await import(dataUrl)) as typeof import("#embed/core-entry.js");
 
     let clock = 1_000;
     let calls = 0;

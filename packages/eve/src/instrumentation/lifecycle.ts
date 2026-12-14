@@ -575,8 +575,6 @@ export interface InstrumentationHooks {
   readonly capturesContent: boolean;
   readonly capturesInputs?: boolean;
   readonly capturesOutputs?: boolean;
-  readonly authoredCapturesInputs?: boolean;
-  readonly authoredCapturesOutputs?: boolean;
   readonly forTrace?: (
     trace: TraceCaptureContext,
     options?: InstrumentationTraceBindingOptions,

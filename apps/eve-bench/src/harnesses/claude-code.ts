@@ -11,12 +11,11 @@ import type {
   HarnessSettings,
 } from "../core/harness.ts";
 import { buildBundle, hashInputs } from "./bundle.ts";
-import { ensureNodeRuntime } from "./node-runtime.ts";
+import { ensureNodeRuntime, NODE_VERSION } from "./node-runtime.ts";
 import { agentBudgetEnv, SUPERVISE_MJS, withAgentTimeout } from "./agent-deadline.ts";
 
 const execFileAsync = promisify(execFile);
 const CLAUDE_CODE_VERSION = "2.1.267";
-const NODE_VERSION = "24.19.0";
 
 export interface ClaudeCodeHarnessOptions {
   readonly version?: string;
@@ -166,7 +165,7 @@ async function prepare(version: string, ctx: HarnessPrepareContext): Promise<Har
     await hashInputs("claude-code", version, NODE_VERSION, RUN_SH, RESULT_WRITER, SUPERVISE_MJS)
   ).slice(0, 16);
   const provenance = { key, version, nodeVersion: NODE_VERSION };
-  const node = await ensureNodeRuntime(ctx.cacheDir, NODE_VERSION);
+  const node = await ensureNodeRuntime(ctx.cacheDir);
   const dir = await buildBundle(ctx.cacheDir, `claude-code-${key}`, async (building) => {
     const app = join(building, "app");
     await npmInstall(app, `@anthropic-ai/claude-code@${version}`);

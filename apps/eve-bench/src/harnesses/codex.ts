@@ -13,7 +13,7 @@ import type {
 import { REASONING_LEVELS } from "../core/harness.ts";
 import type { McpServer } from "../core/task.ts";
 import { buildBundle, hashInputs } from "./bundle.ts";
-import { ensureNodeRuntime, type NodeRuntimeArch } from "./node-runtime.ts";
+import { ensureNodeRuntime, NODE_VERSION, type NodeRuntimeArch } from "./node-runtime.ts";
 import {
   AGENT_BUDGET_ENV,
   agentBudgetEnv,
@@ -29,14 +29,12 @@ import { GATEWAY_BASE_URL, WITHHELD_CREDENTIAL_ENV } from "./pi/plan.ts";
 const execFileAsync = promisify(execFile);
 const ARCHES = ["x64", "arm64"] as const;
 const CODEX_VERSION = "0.154.0";
-const NODE_VERSION = "24.19.0";
 // The fixed cutoff makes the install reproducible and also permits a release that
 // is newer than npm's package-age guard at the time this harness was authored.
 const NPM_BEFORE = "2026-09-11T00:00:00Z";
 
 export interface CodexHarnessOptions {
   readonly version?: string;
-  readonly nodeVersion?: string;
   /** Written as `model_reasoning_effort`. */
   readonly reasoning: ReasoningLevel;
 }
@@ -60,10 +58,9 @@ export interface CodexResult {
 /** Installs pinned Codex CLI builds for both Linux architectures. */
 export function createCodexHarness(options: CodexHarnessOptions): Harness {
   const version = options.version ?? CODEX_VERSION;
-  const nodeVersion = options.nodeVersion ?? NODE_VERSION;
   return {
     name: "codex",
-    prepare: (ctx) => prepare(version, nodeVersion, options.reasoning, ctx),
+    prepare: (ctx) => prepare(version, options.reasoning, ctx),
     command: (ctx) => `sh ${ctx.installDir}/run.sh`,
     env: (ctx: HarnessRunContext) => ({
       CODEX_INSTRUCTION_PATH: ctx.instructionPath,
@@ -262,16 +259,15 @@ function number(value: unknown): number | undefined {
 
 async function prepare(
   version: string,
-  nodeVersion: string,
   reasoning: CodexHarnessOptions["reasoning"],
   ctx: HarnessPrepareContext,
 ): Promise<HarnessBundle> {
   const runner = runnerSource();
   const key = (
-    await hashInputs("codex", version, nodeVersion, `reasoning:${reasoning}`, RUN_SH, runner)
+    await hashInputs("codex", version, NODE_VERSION, `reasoning:${reasoning}`, RUN_SH, runner)
   ).slice(0, 16);
-  const provenance = { key, codex: version, node: nodeVersion, reasoningEffort: reasoning };
-  const runtime = await ensureNodeRuntime(ctx.cacheDir, nodeVersion);
+  const provenance = { key, codex: version, node: NODE_VERSION, reasoningEffort: reasoning };
+  const runtime = await ensureNodeRuntime(ctx.cacheDir);
   const dir = await buildBundle(ctx.cacheDir, `codex-${key}`, async (building) => {
     await writeFile(join(building, "run.sh"), RUN_SH, { mode: 0o755 });
     await writeFile(join(building, "runner.mjs"), runner);
@@ -286,7 +282,7 @@ async function prepare(
     dir,
     arch: Object.fromEntries(archEntries) as Record<NodeRuntimeArch, string>,
     provenance,
-    settings: { version, reasoning, nodeVersion, usageSemantics: 2 },
+    settings: { version, reasoning, nodeVersion: NODE_VERSION, usageSemantics: 2 },
   };
 }
 

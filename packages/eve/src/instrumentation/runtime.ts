@@ -3,7 +3,6 @@ import type { Telemetry, TelemetryOptions } from "ai";
 import { context as otelContext, trace } from "#compiled/@opentelemetry/api/index.js";
 
 import type {
-  InstrumentationScope,
   InstrumentationContextRunner,
   InstrumentationHooks,
   InstrumentationSessionStartedEvent,
@@ -14,27 +13,23 @@ import type {
 import {
   buildTelemetryRuntimeContext,
   snapshotInstrumentationRuntimeContext,
-  type BuildTelemetryRuntimeContextInput,
 } from "#instrumentation/runtime-context.js";
 import {
-  aiSdkCapture,
   getRegisteredTelemetryIntegrations,
   hasRegisteredEveOtelIntegration,
 } from "#instrumentation/ai-sdk-telemetry-registry.js";
-import type { createAiSdkHookBridge as CreateAiSdkHookBridge } from "#instrumentation/ai-sdk-hook-bridge.js";
+import type {
+  createAiSdkHookBridge as CreateAiSdkHookBridge,
+  UnfilteredModelCallEnd,
+  UnfilteredModelCallStart,
+} from "#instrumentation/ai-sdk-hook-bridge.js";
 import {
   attemptScopeOf,
   createInstrumentationHandleEvent,
-  type AttemptPlace,
-  type CreateInstrumentationHandleEventInput,
 } from "#instrumentation/native-events.js";
-import type { HandleEventFn } from "#harness/types.js";
+import type { HandleEventFn, SessionInstrumentation, StepInstrumentation } from "#harness/types.js";
 import { recordErrorOnSpan } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
-import {
-  prepareTurnTraceContext,
-  type PrepareTurnTraceContextInput,
-} from "#instrumentation/prepare-trace-context.js";
-import type { TraceContext } from "#protocol/session-events/families/session.js";
+import { prepareTurnTraceContext } from "#instrumentation/prepare-trace-context.js";
 import type {
   OtelHarnessSettings,
   RuntimeContextResolver,
@@ -51,8 +46,15 @@ import type { AgentRun } from "#compiled/@vercel/agent-runs/index.js";
 import type { SamplingOperation as AgentSamplingOperation } from "#instrumentation/tracing/eve/otel-registration.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import { readSessionTraceDecision } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
-import { resolveInstrumentationTraceDecision } from "#instrumentation/content-policy.js";
-import { applyLiveDeliveryAudienceCeiling, defaultContentCapture } from "#shared/trace-policy.js";
+import {
+  fallbackTelemetryForContentCapture,
+  resolveDefaultContentCapture,
+  resolveInstrumentationTraceDecision,
+} from "#instrumentation/content-policy.js";
+import {
+  applyLiveDeliveryAudienceCeiling,
+  shouldSuppressGatewayTranscripts,
+} from "#shared/trace-policy.js";
 import { readConversationId } from "#context/conversation-identity.js";
 import { resolveTraceRootSessionId } from "#context/trace-root.js";
 import {
@@ -74,58 +76,6 @@ async function loadCreateAiSdkHookBridge(): Promise<typeof CreateAiSdkHookBridge
   const mod = await import("#instrumentation/ai-sdk-hook-bridge.js");
   cachedCreateAiSdkHookBridge = mod.createAiSdkHookBridge;
   return cachedCreateAiSdkHookBridge;
-}
-
-interface InstrumentedStepSession {
-  readonly sessionId: string;
-  readonly state?: Readonly<Record<string, unknown>>;
-}
-
-export interface InstrumentationStepScope<TSession> {
-  readonly gatewayTraceContextHeaders?: () => Record<string, string> | undefined;
-  readonly createHandleEvent: (
-    input: Omit<
-      CreateInstrumentationHandleEventInput,
-      | "agentName"
-      | "channelAudience"
-      | "channelKind"
-      | "hooks"
-      | "parentLineage"
-      | "parentTraceContext"
-      | "rootSessionId"
-      | "traceSessionId"
-      | "sessionId"
-    >,
-  ) => HandleEventFn | undefined;
-  readonly prepareAttempt: (
-    input: AttemptPlace & {
-      readonly isFrameworkTool?: (name: string) => boolean;
-      readonly runtimeContext?: Readonly<Record<string, unknown>>;
-    },
-  ) => PreparedInstrumentationAttempt;
-  readonly preparePreamble: (
-    input: Omit<PrepareTurnTraceContextInput, "instrumentation" | "principals" | "session">,
-  ) => Promise<TraceContext | undefined>;
-  readonly recordError: (error: unknown) => void;
-  readonly resolveRuntimeContext: (
-    input: Omit<
-      BuildTelemetryRuntimeContextInput,
-      "capturesContent" | "context" | "providerResolvers"
-    >,
-  ) => Record<string, unknown> | undefined;
-  readonly session: TSession;
-  readonly setTurnId: (turnId: string) => void;
-  readonly telemetry: () => TelemetryOptions | undefined;
-  readonly traceContext?: InstrumentationTraceContext;
-}
-
-export interface PreparedInstrumentationAttempt {
-  readonly onLanguageModelCallEnd: (event: {
-    readonly callId: string;
-    readonly providerMetadata?: Readonly<Record<string, unknown>>;
-  }) => void;
-  readonly scope: InstrumentationScope;
-  readonly telemetry: TelemetryOptions | undefined;
 }
 
 export interface BoundInstrumentationSession {
@@ -159,19 +109,6 @@ export interface InstrumentationRuntime {
   readonly shutdown: () => Promise<void>;
 }
 
-export interface SessionInstrumentation {
-  readonly installAiSdkWarningLogger: () => void;
-  readonly runStep: <TSession extends InstrumentedStepSession, TResult>(
-    input: {
-      readonly environment: string;
-      readonly eveVersion: string;
-      readonly hasInput: boolean;
-      readonly session: TSession;
-    },
-    execute: (scope: InstrumentationStepScope<TSession>) => Promise<TResult>,
-  ) => Promise<TResult>;
-}
-
 export interface ExecutionInstrumentation {
   readonly prepareDelivery: (delivery: DeliverHookPayload) => void;
   readonly createHandleEvent: (input: {
@@ -181,7 +118,7 @@ export interface ExecutionInstrumentation {
   readonly flush: () => Promise<void>;
   readonly memory?: MemoryInstrumentation;
   readonly prepareExecution: () => SessionInstrumentation;
-  readonly preparePreamble: InstrumentationStepScope<never>["preparePreamble"];
+  readonly preparePreamble: StepInstrumentation<never>["preparePreamble"];
 }
 
 export function bindInstrumentationRuntime(
@@ -342,10 +279,7 @@ export function bindInstrumentationRuntime(
         );
         const conversation = sessionContext.conversation;
         const audience = conversation.audience;
-        const defaultContent = defaultContentCapture(
-          conversation,
-          sessionContext.forwardedTracePolicy?.ceiling,
-        );
+        const defaultContent = resolveDefaultContentCapture(sessionContext);
         const effectiveDecision =
           decision === undefined
             ? decision
@@ -372,16 +306,13 @@ export function bindInstrumentationRuntime(
               ? effectiveDecision.recordOutputs
               : defaultContent.recordOutputs),
         };
-        const aiSdkContent =
-          settings !== undefined && !executionRuntime.ownsAgentSpans
-            ? content
-            : aiSdkCapture(content, hooks);
+        const suppressGatewayTranscripts = shouldSuppressGatewayTranscripts(content);
         const telemetry = (telemetryInput: {
           readonly bridgeIntegration?: Telemetry;
           readonly runtimeContext?: Readonly<Record<string, unknown>>;
         }): TelemetryOptions | undefined => {
           if (settings === undefined && telemetryInput.bridgeIntegration === undefined) {
-            return undefined;
+            return fallbackTelemetryForContentCapture(content);
           }
           const includeRuntimeContext: Record<string, true> = {};
           for (const key of Object.keys(telemetryInput.runtimeContext ?? {})) {
@@ -406,8 +337,8 @@ export function bindInstrumentationRuntime(
                   : undefined
                 : [telemetryInput.bridgeIntegration, ...integrations()],
             isEnabled: true,
-            recordInputs: aiSdkContent.recordInputs,
-            recordOutputs: aiSdkContent.recordOutputs,
+            recordInputs: content.recordInputs,
+            recordOutputs: content.recordOutputs,
           };
         };
         const attemptSession = {
@@ -420,6 +351,7 @@ export function bindInstrumentationRuntime(
         const run = () =>
           execute({
             gatewayTraceContextHeaders: createGatewayTraceContextHeaders,
+            suppressGatewayTranscripts,
             createHandleEvent: (eventInput) =>
               createInstrumentationHandleEvent({
                 ...eventInput,
@@ -436,26 +368,46 @@ export function bindInstrumentationRuntime(
               }),
             prepareAttempt: (attemptInput) => {
               const scope = attemptScopeOf(attemptSession, attemptInput);
-              const providerMetadata = new Map<string, Readonly<Record<string, unknown>>>();
+              const callStarts = new Map<string, UnfilteredModelCallStart>();
+              const callEnds = new Map<string, UnfilteredModelCallEnd>();
               const bridgeIntegration = createAiSdkHookBridge(
                 scope,
                 hooks,
                 runtime.runInContext,
                 attemptInput.runtimeContext,
                 attemptInput.isFrameworkTool,
-                (callId) => {
-                  const metadata = providerMetadata.get(callId);
-                  providerMetadata.delete(callId);
-                  return metadata;
+                {
+                  callStart: (callId) => {
+                    const start = callStarts.get(callId);
+                    callStarts.delete(callId);
+                    return start;
+                  },
+                  callEnd: (callId) => {
+                    const end = callEnds.get(callId);
+                    callEnds.delete(callId);
+                    return end;
+                  },
                 },
               );
               return {
-                onLanguageModelCallEnd: (event) => {
-                  if (event.providerMetadata !== undefined) {
-                    providerMetadata.set(event.callId, event.providerMetadata);
+                onLanguageModelCallStart: (event) => {
+                  if (hooks.capturesInputs ?? hooks.capturesContent) {
+                    callStarts.set(event.callId, {
+                      instructions: event.instructions,
+                      messages: event.messages,
+                      tools: event.tools,
+                    });
                   }
                 },
-                scope,
+                onLanguageModelCallEnd: (event) => {
+                  const capturesOutputs = hooks.capturesOutputs ?? hooks.capturesContent;
+                  if (capturesOutputs || event.providerMetadata !== undefined) {
+                    callEnds.set(event.callId, {
+                      ...(capturesOutputs ? { content: event.content } : undefined),
+                      providerMetadata: event.providerMetadata,
+                    });
+                  }
+                },
                 telemetry: telemetry({
                   bridgeIntegration,
                   runtimeContext: attemptInput.runtimeContext,
@@ -476,7 +428,6 @@ export function bindInstrumentationRuntime(
             },
             session,
             setTurnId: (turnId) => turnSpan?.setAttribute("eve.turn.id", turnId),
-            telemetry: () => telemetry({}),
             traceContext:
               spanContext === undefined || !isValidSpanContext(spanContext)
                 ? undefined
@@ -534,6 +485,32 @@ export function bindInstrumentationRuntime(
   };
 }
 
+function createDefaultContentSessionInstrumentation(ctx: ContextContainer): SessionInstrumentation {
+  return {
+    installAiSdkWarningLogger: () => {},
+    runStep: async (input, execute) => {
+      const sessionContext = readInstrumentationSessionContext(ctx);
+      const defaultContent = resolveDefaultContentCapture(sessionContext);
+      const suppressGatewayTranscripts = shouldSuppressGatewayTranscripts(defaultContent);
+      const telemetry = fallbackTelemetryForContentCapture(defaultContent);
+      return execute({
+        suppressGatewayTranscripts,
+        createHandleEvent: ({ handleEvent }) => handleEvent,
+        prepareAttempt: () => ({
+          onLanguageModelCallStart: () => {},
+          onLanguageModelCallEnd: () => {},
+          telemetry,
+        }),
+        preparePreamble: () => Promise.resolve(undefined),
+        recordError: () => {},
+        resolveRuntimeContext: () => undefined,
+        session: input.session,
+        setTurnId: () => {},
+      });
+    },
+  };
+}
+
 export function bindSessionInstrumentation(input: {
   readonly agentName: string;
   readonly ctx: ContextContainer;
@@ -546,7 +523,16 @@ export function bindSessionInstrumentation(input: {
     traceSessionId: resolveTraceRootSessionId(input.ctx, input.sessionId),
     sessionId: input.sessionId,
   };
-  return bindInstrumentationRuntime(getInstrumentationRuntime(), input.ctx, session);
+  const bound = bindInstrumentationRuntime(getInstrumentationRuntime(), input.ctx, session);
+  if (bound !== undefined) return bound;
+  return {
+    createHandleEvent: ({ handleEvent }) => handleEvent,
+    flush: () => Promise.resolve(),
+    memory: undefined,
+    prepareDelivery: () => {},
+    prepareExecution: () => createDefaultContentSessionInstrumentation(input.ctx),
+    preparePreamble: () => Promise.resolve(undefined),
+  };
 }
 
 function isValidSpanContext(spanContext: {

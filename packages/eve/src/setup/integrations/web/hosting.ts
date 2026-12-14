@@ -97,7 +97,7 @@ export function normalizeLineEndings(value: string): string {
   return value.replaceAll("\r\n", "\n");
 }
 
-async function readFileOwnership(
+export async function readFileOwnership(
   path: string,
   allowed: readonly string[],
   deps: WebChatHostingDeps,

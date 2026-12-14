@@ -10,6 +10,7 @@ import {
   compactMessages as compactWith,
   type CompactionStage,
   type CompactionSummarizer,
+  extractPreviousCheckpoint,
 } from "./default-engine.js";
 import type { SkillLoadResultPart } from "#execution/catalog/skills.js";
 import { createFrameworkUserMessage } from "#harness/messages.js";
@@ -128,11 +129,14 @@ function toolResultOutput(message: ModelMessage | undefined) {
 }
 
 function isCheckpointHead(messages: readonly ModelMessage[]): boolean {
-  return messages[0]?.content === CHECKPOINT_MARKER;
+  const [first] = messages;
+  return typeof first?.content === "string" && first.content.startsWith(CHECKPOINT_MARKER);
 }
 
 function checkpointHead(text: string): ModelMessage[] {
-  return [compactionMarker(CHECKPOINT_MARKER), assistant(text)];
+  return [
+    { ...compactionMarker(`${CHECKPOINT_MARKER}\n\n${text}`), summary: true } as ModelMessage,
+  ];
 }
 
 function expectWellFormedCompaction(result: ModelMessage[], threshold: number): void {
@@ -229,6 +233,18 @@ async function compactWithToolInTail(exchange: readonly ModelMessage[]) {
   expect(summarizer).toHaveBeenCalledOnce();
   return { result, tool: result.find((message) => message.role === "tool") };
 }
+
+describe("extractPreviousCheckpoint", () => {
+  it("strips a leading checkpoint marker from a summary:true message on re-compaction", () => {
+    const summaryText = "Alice asked for the report.";
+    const { conversation, previousCheckpoint } = extractPreviousCheckpoint([
+      ...checkpointHead(summaryText),
+      user("Continue."),
+    ]);
+    expect(previousCheckpoint).toBe(summaryText);
+    expect(conversation).toEqual([user("Continue.")]);
+  });
+});
 
 describe("compactMessages: summarizing a history over the trigger", () => {
   it("summarizes the older region, large tool results included, in one call", async () => {
@@ -684,8 +700,7 @@ describe("compactMessages: capped tool results", () => {
     const { result, summarizer } = await compact(messages, { recentWindowSize: 1 });
 
     expect(summarizer).toHaveBeenCalledOnce();
-    expect(result[0]).toEqual(compactionMarker(CHECKPOINT_MARKER));
-    expect(result[1]).toEqual(assistant("checkpoint text"));
+    expect(result[0]).toEqual(checkpointHead("checkpoint text")[0]);
     expect(result).not.toContainEqual(olderCall);
   });
 });
@@ -703,7 +718,7 @@ describe("compactMessages: forced summary", () => {
     );
 
     expect(summarize).toHaveBeenCalledOnce();
-    expect(result).toContainEqual({ content: "forced checkpoint", role: "assistant" });
+    expect(result).toContainEqual(checkpointHead("forced checkpoint")[0]);
   });
 
   it("replays nothing between turns, where every request already has its answer", async () => {
@@ -812,8 +827,7 @@ describe("compactMessages: summarization fallback", () => {
     expect(summarizer.mock.calls[0]?.[0]?.messages?.[0]?.content).toContain(
       "old context to fold away",
     );
-    expect(result[0]).toEqual(compactionMarker(CHECKPOINT_MARKER));
-    expect(result[1]).toEqual(assistant("Distilled story"));
+    expect(result[0]).toEqual(checkpointHead("Distilled story")[0]);
     expect(result.some((m) => m.content === "old context to fold away")).toBe(false);
   });
 
@@ -834,7 +848,9 @@ describe("compactMessages: summarization fallback", () => {
     expect(summarizer.mock.calls[0]?.[0]?.messages?.[0]?.content).toContain(previousCheckpoint);
     expect(summarizer.mock.calls[0]?.[0]?.messages?.[0]?.content).toContain(markerPast280);
     expect(result.filter((m) => m.content === previousCheckpoint)).toHaveLength(0);
-    expect(result.filter((m) => m.content === "Updated checkpoint")).toHaveLength(1);
+    expect(
+      result.filter((m) => m.content === checkpointHead("Updated checkpoint")[0]?.content),
+    ).toHaveLength(1);
   });
 
   it("keeps the recent window verbatim after summarizing when it fits", async () => {
@@ -848,7 +864,7 @@ describe("compactMessages: summarization fallback", () => {
     });
 
     expect(summarizer).toHaveBeenCalledTimes(1);
-    expect(result.slice(2, 4)).toEqual([recentCall, recentResult]);
+    expect(result.slice(1, 3)).toEqual([recentCall, recentResult]);
   });
 
   it("replays a folded-away task when recent tool results survive", async () => {
@@ -930,8 +946,7 @@ describe("compactMessages: summarization fallback", () => {
     });
 
     expect(result).toEqual([
-      compactionMarker(CHECKPOINT_MARKER),
-      assistant("Summary of the large SQL result"),
+      checkpointHead("Summary of the large SQL result")[0],
       user("Find the relevant rows."),
     ]);
   });
@@ -1298,8 +1313,8 @@ describe("compactMessages: fixed kept-tail budget", () => {
         summarizeWith("Checkpoint. " + "word ".repeat(4_000)),
       );
 
-      expect(result[1]?.content).toContain("Checkpoint.");
-      expect(result[1]?.content).toContain("chars omitted");
+      expect(result[0]?.content).toContain("Checkpoint.");
+      expect(result[0]?.content).toContain("chars omitted");
       expect(estimateTokens([...result, ...toolStep("call-2")])).toBeLessThanOrEqual(
         historyThreshold,
       );
@@ -1547,5 +1562,6 @@ describe("compactMessages: fixed kept-tail budget", () => {
 });
 
 function isCheckpoint(message: ModelMessage): boolean {
+  if (message.summary === true) return true;
   return message.content === CHECKPOINT_MARKER;
 }

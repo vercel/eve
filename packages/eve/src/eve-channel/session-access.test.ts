@@ -9,6 +9,7 @@ import type { RouteHandlerArgs } from "#channel/routes.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { registerInProcessRun } from "#execution/hosts.js";
+import { SESSION_AGENT_ATTRIBUTE, bindRequestToAgent } from "#execution/request-agent.js";
 import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import { eveChannel } from "#eve-channel/index.js";
 import type { EveChannelConfig } from "#eve-channel/types.js";
@@ -131,10 +132,17 @@ function user(name: string): SessionAuthContext {
   };
 }
 
-function createdBy(input: Parameters<typeof sessionMembersAttribute>[0]) {
+function createdBy(input: Parameters<typeof sessionMembersAttribute>[0], agent?: string) {
   world.get.mockResolvedValue({
-    attributes: { [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input) },
+    attributes: {
+      [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
+      ...(agent !== undefined && { [SESSION_AGENT_ATTRIBUTE]: agent }),
+    },
   });
+}
+
+function servedBy(agent: string | undefined) {
+  return (request: Request) => bindRequestToAgent(request, agent);
 }
 
 beforeEach(() => {
@@ -351,6 +359,139 @@ describe("session access", () => {
   });
 });
 
+describe("sessions of agents served by one deployment", () => {
+  it.each(ROUTES.filter((route) => route.name !== "stubs"))(
+    "answers $name for another served agent's session the way it answers an unknown session",
+    async ({ method, path, body, unavailable }) => {
+      createdBy({ auth: alice, audienceAuth: alice }, "ref:private");
+      const sessionAccess = vi.fn(() => true);
+      const { response, attached, dispatched } = await request(
+        { auth: () => alice, sessionAccess },
+        method,
+        path,
+        body,
+        servedBy("ref:shared"),
+      );
+      expect(response.status).toBe(unavailable.status);
+      expect(await response.json()).toMatchObject(unavailable.body);
+      expect(attached).toEqual([]);
+      expect(dispatched).toEqual([]);
+      expect(sessionAccess).not.toHaveBeenCalled();
+    },
+  );
+
+  it("lets a served agent use its own sessions", async () => {
+    createdBy({ auth: alice }, "ref:shared");
+    const { attached } = await request(
+      { auth: () => alice },
+      "GET",
+      STREAM,
+      undefined,
+      servedBy("ref:shared"),
+    );
+    expect(attached).toEqual(["session"]);
+  });
+
+  it("keeps a served agent out of sessions recorded before agents were tracked", async () => {
+    createdBy({ auth: alice });
+    const { response } = await request(
+      { auth: () => alice },
+      "GET",
+      STREAM,
+      undefined,
+      servedBy("ref:shared"),
+    );
+    expect(response.status).toBe(404);
+  });
+
+  it("lets the deployment's own agent use sessions recorded before agents were tracked", async () => {
+    createdBy({ auth: alice });
+    const { attached } = await request(
+      { auth: () => alice },
+      "GET",
+      STREAM,
+      undefined,
+      servedBy(undefined),
+    );
+    expect(attached).toEqual(["session"]);
+  });
+
+  it("keeps the deployment's own agent out of a served agent's sessions", async () => {
+    createdBy({ auth: alice }, "ref:private");
+    const { response } = await request(
+      { auth: () => alice },
+      "GET",
+      STREAM,
+      undefined,
+      servedBy(undefined),
+    );
+    expect(response.status).toBe(404);
+  });
+});
+
+describe("operators across sessions of agents served by one deployment", () => {
+  it.each(ROUTES.filter((route) => route.name !== "stubs"))(
+    "keeps the deployment's runtime principal out of another served agent's session on $name",
+    async ({ method, path, body, unavailable }) => {
+      createdBy({ auth: alice, audienceAuth: alice }, "ref:private");
+      const { response, attached, dispatched } = await request(
+        { auth: () => deployment },
+        method,
+        path,
+        body,
+        servedBy("ref:shared"),
+      );
+      expect(response.status).toBe(unavailable.status);
+      expect(await response.json()).toMatchObject(unavailable.body);
+      expect(attached).toEqual([]);
+      expect(dispatched).toEqual([]);
+    },
+  );
+
+  it("keeps local development out of another served agent's session", async () => {
+    vi.stubEnv("EVE_DEV", "1");
+    try {
+      createdBy({ auth: alice }, "ref:private");
+      const { response, attached } = await request(
+        { auth: localDev() },
+        "GET",
+        STREAM,
+        undefined,
+        servedBy("ref:shared"),
+      );
+      expect(response.status).toBe(404);
+      expect(attached).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("lets the runtime principal use any session of the agent it reaches", async () => {
+    createdBy({ auth: alice, audienceAuth: alice }, "ref:shared");
+    const { attached } = await request(
+      { auth: () => deployment },
+      "GET",
+      STREAM,
+      undefined,
+      servedBy("ref:shared"),
+    );
+    expect(attached).toEqual(["session"]);
+  });
+
+  it("keeps the runtime principal out of a session whose agent is unknown or unreadable", async () => {
+    createdBy({ auth: alice });
+    expect(
+      (await request({ auth: () => deployment }, "GET", STREAM, undefined, servedBy("ref:shared")))
+        .response.status,
+    ).toBe(404);
+    world.get.mockRejectedValue(new WorkflowRunNotFoundError("session"));
+    expect(
+      (await request({ auth: () => deployment }, "GET", STREAM, undefined, servedBy("ref:shared")))
+        .response.status,
+    ).toBe(404);
+  });
+});
+
 describe("sessionAccess", () => {
   it("admits a non-member the policy allows, per request", async () => {
     createdBy({ auth: alice, audienceAuth: alice });
@@ -437,6 +578,7 @@ async function request(
   method: "GET" | "POST",
   path: string,
   body?: Record<string, unknown>,
+  prepare?: (request: Request) => void,
 ): Promise<{
   readonly attached: string[];
   readonly dispatched: string[];
@@ -492,6 +634,8 @@ async function request(
     body === undefined
       ? { method }
       : { body: JSON.stringify(body), headers: { "content-type": "application/json" }, method };
-  const response = (await route.handler(new Request(url, init), args)) as Response;
+  const incoming = new Request(url, init);
+  prepare?.(incoming);
+  const response = (await route.handler(incoming, args)) as Response;
   return { attached, dispatched, response };
 }

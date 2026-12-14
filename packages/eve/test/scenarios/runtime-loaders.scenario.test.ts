@@ -20,6 +20,10 @@ import {
   withRuntimeSession,
 } from "../../src/runtime/sessions/runtime-session.js";
 import type { ResolvedAgent } from "../../src/runtime/types.js";
+import {
+  BUNDLE_FORMAT_VERSION,
+  IncompatibleBundleFormatError,
+} from "../../src/shared/bundle-format.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
@@ -498,12 +502,29 @@ describe("runtime compiled artifact loaders", () => {
     ).resolves.toEqual({ city: "Brooklyn", source: "updated-lib" });
   });
 
-  it("rejects invalid compiled agent entry modules", async () => {
+  it("rejects compiled agent entry modules written without a bundle format", async () => {
     const { appRoot } = await createAppRoot("eve-runtime-loader-bad-entry-", APP_ROOT_OPTIONS);
     const entryPath = join(appRoot, ".eve", "compile", "agent-entry.mjs");
 
     await mkdir(join(appRoot, ".eve", "compile"), { recursive: true });
     await writeFile(entryPath, "export default { notAnEntry: true };\n");
+
+    await expect(
+      loadBundledAgentEntry({
+        compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(appRoot),
+      }),
+    ).rejects.toBeInstanceOf(IncompatibleBundleFormatError);
+  });
+
+  it("rejects versioned compiled agent entry modules that build an invalid entry", async () => {
+    const { appRoot } = await createAppRoot("eve-runtime-loader-bad-entry-", APP_ROOT_OPTIONS);
+    const entryPath = join(appRoot, ".eve", "compile", "agent-entry.mjs");
+
+    await mkdir(join(appRoot, ".eve", "compile"), { recursive: true });
+    await writeFile(
+      entryPath,
+      `export const bundleFormatVersion = ${BUNDLE_FORMAT_VERSION};\nexport const agentEntryData = {};\nexport const createAgentEntry = () => ({ notAnEntry: true });\n`,
+    );
 
     await expect(
       loadBundledAgentEntry({

@@ -72,7 +72,7 @@ import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.j
 import { matchAuthorizationCallbacks } from "#execution/authorization-callback-match.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { ResumeSignInKey } from "#execution/hitl/sign-in-callbacks.js";
-import type { WrittenEvent } from "#execution/publish-session-events.js";
+import type { WrittenEvent } from "#protocol/session-event.js";
 import { formatAvailableSkillsSection, skillFilePath } from "#execution/skills/instructions.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
 import { readHitlState } from "#harness/hitl/index.js";
@@ -85,7 +85,7 @@ import { matchSignIns } from "#harness/session-machine/host-transitions.js";
 import type { AuthorizationCallbackInput, SignInCompletions } from "#harness/types.js";
 import { memoryLayer, memoryToolsLayer } from "#compiler/stack/compiled-agent.js";
 import { isDefinedModel } from "#models/definition.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import {
   isRuntimeLanguageModel,
   resolveRuntimeModelReference,
@@ -700,7 +700,7 @@ function inlineWorkspaceLayer(provider: string | undefined): HarnessLayer | unde
     ...spec,
     resolveSystem: async (run, below) => {
       const existing = await below();
-      const tools = await run.tools();
+      const tools = run.tools;
       const hasSandboxTool = [...tools.entries.keys()].some((name) => SANDBOX_TOOL_NAMES.has(name));
       if (!hasSandboxTool) return existing;
       let cwd: string | undefined;
@@ -723,6 +723,7 @@ function inlineWorkspaceLayer(provider: string | undefined): HarnessLayer | unde
         ...existing,
         section("eve.workspace", `Current working directory: ${cwd}`, {
           order: SECTION_ORDER.workspace,
+          staticPrefix: true,
         }),
       ];
     },
@@ -784,7 +785,7 @@ function inlineStaticSkillsLayer(
     label: "the agent's skills",
     resolveSystem: async (run, below) => {
       const existing = await below();
-      const lower = await run.tools();
+      const lower = run.tools;
       const listed = formatAvailableSkillsSection(
         skills
           .map((skill) => lower.skills.get(skill.name) ?? skill)
@@ -794,7 +795,10 @@ function inlineStaticSkillsLayer(
       );
       return listed === null
         ? existing
-        : [...existing, section("eve.skills", listed, { order: SECTION_ORDER.skills })];
+        : [
+            ...existing,
+            section("eve.skills", listed, { order: SECTION_ORDER.skills, staticPrefix: true }),
+          ];
     },
     resolveTools: async (run, below) => {
       const lower = await below();
@@ -1275,12 +1279,12 @@ export function toServerCoreAgentInput(
     memoryLayers.some((layer) => layer.id?.startsWith("tool:")) ||
     Object.values(tools).some((tool) => tool.deferred === true);
 
-  const preLayers: HarnessLayer[] = [
-    ...(hasCatalogFeatures
-      ? [catalogLayerFor({ trackDynamicTools: memoryLayers.length > 0 })]
-      : []),
-    ...(effectiveApproval !== undefined ? [inlineAgentApprovalLayer(effectiveApproval)] : []),
-  ];
+  const catalogLayer = hasCatalogFeatures
+    ? catalogLayerFor({ trackDynamicTools: memoryLayers.length > 0 })
+    : undefined;
+
+  const preLayers =
+    effectiveApproval === undefined ? [] : [inlineAgentApprovalLayer(effectiveApproval)];
 
   const postLayers: HarnessLayer[] = [
     approvalsLayer,
@@ -1337,6 +1341,7 @@ export function toServerCoreAgentInput(
     def.limits?.sessionTimeoutMs !== undefined || effectiveSessionUsage !== undefined;
 
   return {
+    ...(catalogLayer !== undefined && { catalogLayer }),
     ...(def.compaction?.threshold !== undefined && {
       compaction: { threshold: def.compaction.threshold },
     }),

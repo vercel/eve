@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
+import { isInModelCallScope } from "#context/model-call-scope.js";
+import { isInWorkflowStep } from "#context/workflow-step.js";
+import { defineState } from "#definitions/authoring/state.js";
 import { createAgent } from "#embed/create-agent.js";
 import { defineEval } from "#evals/define-eval.js";
 import { equals } from "#evals/expect/index.js";
@@ -10,7 +13,10 @@ import { mockModel, type MockModelRequest } from "#evals/mock-model.js";
 import { defineHook } from "#public/hooks/index.js";
 import { always } from "#public/tools/approval/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { getInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
+import {
+  activeInProcessWorkflowShim,
+  getInProcessWorkflowShim,
+} from "#hosts/in-process-workflow-shim.js";
 import { installWorkflowSandboxLoader } from "#shared/workflow-sandbox.js";
 import { defineTool } from "#tools/definition.js";
 import { defineDynamic as defineDynamicTool } from "#tools/dynamic.js";
@@ -661,4 +667,179 @@ describe("agent-workflow-tools behavioral defineEval suite (in-process over crea
       restoreSandboxLoader();
     }
   }, 120_000);
+
+  it("isolates child ctx.agent() sessions from the in-process workflow step scope", async () => {
+    const childState = defineState("workflow-tools.child-state", () => ({
+      entries: [] as string[],
+      hookTurns: 0,
+    }));
+    const bodyState = defineState("workflow-tools.body-state", () => 0);
+    const observedScopes: {
+      readonly hookInModelCall: boolean;
+      readonly hookInWorkflowStep: boolean;
+      readonly hookHasShim: boolean;
+    }[] = [];
+    let bodyStateError: string | undefined;
+    let startedWorkflowScope:
+      | {
+          readonly hasShim: boolean;
+          readonly inModelCall: boolean;
+          readonly inWorkflowStep: boolean;
+        }
+      | undefined;
+
+    const agent = await createAgent({
+      instructions: "Run stateful workflow delegation.",
+      model: mockModel({
+        modelId: "workflow-child-state-parent",
+        respond(request) {
+          if (!hasToolAfterLastUser(request)) {
+            return { toolCalls: [{ input: { notes: ["first", "second"] }, name: "run_child" }] };
+          }
+          const out = [...request.toolResults]
+            .reverse()
+            .find((r) => r.name === "run_child")?.output;
+          return `RESULT:${JSON.stringify(out ?? null)}`;
+        },
+      }),
+      modelContextWindowTokens: 128_000,
+      name: "workflow-child-state-parent",
+      subagents: {
+        "stateful-worker": {
+          description: "Subagent whose tools and hooks read and update defineState().",
+          hooks: {
+            "state-tracker": defineHook({
+              events: {
+                "turn.started"() {
+                  observedScopes.push({
+                    hookHasShim: activeInProcessWorkflowShim() !== undefined,
+                    hookInModelCall: isInModelCallScope(),
+                    hookInWorkflowStep: isInWorkflowStep(),
+                  });
+                  childState.update((current) => ({
+                    ...current,
+                    hookTurns: current.hookTurns + 1,
+                  }));
+                },
+              },
+            }),
+          },
+          instructions: "Record each note using record_note.",
+          model: mockModel({
+            modelId: "workflow-child-state-worker",
+            respond(request) {
+              const note = (request.lastUserMessage ?? "").trim().split("\n").at(-1)!;
+              if (!hasToolAfterLastUser(request)) {
+                return { toolCalls: [{ input: { note }, name: "record_note" }] };
+              }
+              const out = [...request.toolResults]
+                .reverse()
+                .find((r) => r.name === "record_note")?.output;
+              return JSON.stringify(out ?? null);
+            },
+          }),
+          modelContextWindowTokens: 128_000,
+          tools: {
+            record_note: defineTool({
+              description: "Reads and updates child session state.",
+              execute: async ({ note }) => {
+                const before = childState.get();
+                childState.update((current) => ({
+                  ...current,
+                  entries: [...current.entries, note],
+                }));
+                const after = childState.get();
+                return {
+                  after,
+                  beforeCount: before.entries.length,
+                  hasShim: activeInProcessWorkflowShim() !== undefined,
+                  inWorkflowStep: isInWorkflowStep(),
+                };
+              },
+              inputSchema: z.object({ note: z.string() }),
+            }),
+          },
+        },
+      },
+      tools: {
+        run_child: defineWorkflowTool({
+          description: "Spawns a stateful child agent across two turns.",
+          execute: async ({ notes }, ctx) => {
+            try {
+              bodyState.get();
+            } catch (error) {
+              bodyStateError = error instanceof Error ? error.message : String(error);
+            }
+            const started = (await getInProcessWorkflowShim()!.start(async () => ({
+              hasShim: activeInProcessWorkflowShim() !== undefined,
+              inModelCall: isInModelCallScope(),
+              inWorkflowStep: isInWorkflowStep(),
+            }))) as { readonly returnValue: Promise<unknown> };
+            startedWorkflowScope = (await started.returnValue) as typeof startedWorkflowScope;
+            const worker = ctx.agent("stateful-worker");
+            const records: unknown[] = [];
+            for (const note of notes) {
+              const handle = await worker.send(note);
+              const result = await handle.result();
+              records.push(result.reply === undefined ? null : JSON.parse(result.reply));
+            }
+            return { records };
+          },
+          inputSchema: z.strictObject({ notes: z.array(z.string()) }),
+        }),
+      },
+    });
+
+    const harness = await createInProcessEvalHarness(agent);
+    try {
+      const result = await harness.run(
+        {
+          ...defineEval({
+            description:
+              "Child ctx.agent() tools and hooks can read and write defineState() across turns.",
+            async test(t) {
+              const turn = (await t.send("Run child")).expectOk();
+              turn.calledTool("run_child", {
+                count: 1,
+                output: {
+                  records: [
+                    {
+                      after: { entries: ["first"], hookTurns: 1 },
+                      beforeCount: 0,
+                      hasShim: false,
+                      inWorkflowStep: false,
+                    },
+                    {
+                      after: { entries: ["first", "second"], hookTurns: 2 },
+                      beforeCount: 1,
+                      hasShim: false,
+                      inWorkflowStep: false,
+                    },
+                  ],
+                },
+              });
+            },
+          }),
+          id: "workflow-tools/child-agent-state-isolation",
+        },
+        { timeoutMs: 30_000 },
+      );
+      expect(result.error, `eval failed: ${result.error}`).toBeUndefined();
+      expect(result.verdict, `assertions=${JSON.stringify(result.assertions)}`).toBe("passed");
+      expect(bodyStateError).toContain(
+        'defineState() get() and update() are unavailable inside a "use step" function.',
+      );
+      expect(startedWorkflowScope).toEqual({
+        hasShim: true,
+        inModelCall: false,
+        inWorkflowStep: false,
+      });
+      expect(observedScopes).toEqual([
+        { hookHasShim: false, hookInModelCall: false, hookInWorkflowStep: false },
+        { hookHasShim: false, hookInModelCall: false, hookInWorkflowStep: false },
+      ]);
+    } finally {
+      await harness.close();
+    }
+  }, 60_000);
 });

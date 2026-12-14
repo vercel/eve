@@ -10,7 +10,7 @@ import type { SessionAuthContext, TurnMode, TurnPolicy } from "#channel/types.js
 import type { RemoteAgentBinding } from "#shared/session-types.js";
 
 export type { RemoteAgentBinding } from "#shared/session-types.js";
-import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { workflowEntryReference } from "#hosts/workflow/references.js";
 import { createLogger, logError } from "#context/logging.js";
 import {

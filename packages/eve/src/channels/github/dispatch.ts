@@ -1,5 +1,5 @@
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
-import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { ChannelFrom } from "#channel/channel-operations.js";
 
 import { createLogger, logError } from "#context/logging.js";

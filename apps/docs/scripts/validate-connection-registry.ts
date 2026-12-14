@@ -48,6 +48,7 @@ const API_KEY_CONNECTIONS: Readonly<Record<string, readonly string[]>> = {
   context7: ["CONTEXT7_API_KEY"],
   dataforseo: ["DATAFORSEO_USERNAME", "DATAFORSEO_PASSWORD"],
   firecrawl: ["FIRECRAWL_API_KEY"],
+  parallel: ["PARALLEL_API_KEY"],
   stacktree: ["STACKTREE_API_KEY"],
   waydock: ["WAYDOCK_MCP_KEY"],
 };
@@ -65,6 +66,7 @@ const CONNECT_SERVICES: Readonly<Record<string, string>> = {
   honeycomb: "mcp.honeycomb.io",
   context: "mcp.context.dev",
   flora: "agents.flora.ai/mcp",
+  fly: "mcp.fly.io",
   natural: "mcp.natural.com",
   upstash: "upstash-redis",
 };
@@ -78,8 +80,10 @@ const CONNECT_METHODS: Readonly<Record<string, "mcp" | "oauth">> = {
   exa: "mcp",
   fireflies: "mcp",
   inkbox: "mcp",
+  keenable: "mcp",
   resend: "mcp",
   sanity: "mcp",
+  search1api: "mcp",
   tavily: "mcp",
   vercel: "mcp",
 };

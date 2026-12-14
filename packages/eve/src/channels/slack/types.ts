@@ -12,10 +12,11 @@ import type { SessionSendOptions } from "#channel/session.js";
 import type { ChannelResolveSession, ChannelSource } from "#channel/channel-operations.js";
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { Delivery } from "#shared/delivery.js";
+import type { TypedReceiveDelivery } from "#shared/channel-context.js";
 import type { VercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import type { SlackHitlRoute } from "#channels/slack/hitl.js";
-import type { SessionHistoryMessage } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { Answer, StrictAnswers, ValidatedAnswer } from "#shared/input.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import type {
@@ -23,6 +24,7 @@ import type {
   SlackHandle,
   SlackPostInput,
   SlackThread,
+  SlackUnfurlOptions,
   SlackWorkspaceHandle,
 } from "#channels/slack/api.js";
 import type { SlackTransportOptions } from "#channels/slack/transport.js";
@@ -397,7 +399,19 @@ export interface SlackEventRespondOptions {
 export type SlackEventSendFn = (
   message: MessageContent,
   options: SlackEventSendOptions,
-) => Promise<Delivery>;
+) => Promise<SlackDelivery>;
+
+/**
+ * What a send to the Slack channel returns: the accepted {@link Delivery} and
+ * the Slack channel its session lives in.
+ */
+export interface SlackDelivery extends Delivery {
+  /**
+   * Slack channel id of the session's conversation: the target's `channelId`,
+   * or the new code channel's id for a `codeChannel` target.
+   */
+  readonly channelId: string;
+}
 
 /** Answers pending input requests on one Slack thread. */
 export type SlackEventRespondFn = <const TResponses extends readonly Answer[]>(
@@ -800,6 +814,9 @@ export interface SlackChannelConfig {
   readonly credentials?: SlackChannelCredentials;
   readonly botName?: string;
 
+  /** Defaults for link and media previews in session thread posts, including agent replies. Both default to false. */
+  readonly unfurls?: SlackUnfurlOptions;
+
   /**
    * Chooses where each input request is delivered. Direct-message and ephemeral requests
    * go only to the Slack user who triggered the active turn; the session thread names that
@@ -1061,8 +1078,7 @@ export interface SlackChannelConfig {
  * default-export a `slackChannel(...)` call under `declaration: true`
  * without TypeScript emitting an internal path for `Channel`.
  */
-export interface SlackChannel extends Channel<
-  SlackChannelState,
-  SlackReceiveTarget,
-  SlackInstrumentationMetadata
-> {}
+export interface SlackChannel
+  extends
+    Channel<SlackChannelState, SlackReceiveTarget, SlackInstrumentationMetadata>,
+    TypedReceiveDelivery<SlackDelivery> {}

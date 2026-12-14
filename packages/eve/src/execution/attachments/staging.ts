@@ -8,7 +8,7 @@ import { getAdapterKind } from "#channel/adapter.js";
 import { buildChannelContext } from "#channel/session.js";
 import type { ContextAccessor } from "#context/key.js";
 import { SandboxKey, SessionIdKey, UploadPolicyKey } from "#context/keys.js";
-import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
+import type { HarnessModelMessage } from "#harness/messages.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import { isUnresolvedFileData, readFileData } from "#attachments/data.js";
 import { EveAttachmentError } from "#attachments/errors.js";
@@ -18,7 +18,7 @@ import { verifyMediaType } from "#shared/attachments/media-metadata.js";
 import { readMediaMetadata } from "#attachments/read-media-metadata.js";
 import {
   DEFAULT_UPLOAD_POLICY,
-  isMediaTypeAllowed,
+  uploadPolicyRejectionNote,
   type UploadPolicy,
 } from "#channel/upload-policy.js";
 import { createPublicDownloads, type PublicDownloads } from "#attachments/public-link.js";
@@ -104,36 +104,18 @@ async function createContentStager(
     return async (content) =>
       reconstitueFilePartUrls(content).map((part) => {
         if (part.type !== "file" || isSandboxRefUrl(part.data)) return part;
-        if (policy === "disabled") {
-          return attachmentNote(
-            part,
-            "was not accepted: file uploads are disabled on this channel.",
-          );
-        }
+        if (policy === "disabled") return uploadPolicyRejectionNote(part, policy)!;
         const data = readFileData(part.data);
-        if (policy !== undefined && data.kind === "bytes") {
-          const limit = maxBytesOf(policy);
-          if (data.bytes.byteLength > limit) {
-            return attachmentNote(
-              part,
-              `was not accepted: it is ${data.bytes.byteLength} bytes, over this channel's ${limit}-byte upload limit.`,
-            );
-          }
-          const mediaType = verifyMediaType(data.bytes, part.mediaType ?? DEFAULT_MEDIA_TYPE);
-          if (!isMediaTypeAllowed(mediaType, policy)) {
-            return attachmentNote(
-              part,
-              `was not accepted: this channel doesn't accept ${mediaType} files.`,
-            );
-          }
-        } else if (policy !== undefined && data.kind === "reference") {
+        if (policy !== undefined && (data.kind === "bytes" || data.kind === "reference")) {
           const declared = part.mediaType ?? DEFAULT_MEDIA_TYPE;
-          if (!isMediaTypeAllowed(declared, policy)) {
-            return attachmentNote(
-              part,
-              `was not accepted: this channel doesn't accept ${declared} files.`,
-            );
-          }
+          const bytes = data.kind === "bytes" ? data.bytes : undefined;
+          const rejected = uploadPolicyRejectionNote(
+            part,
+            policy,
+            bytes ? verifyMediaType(bytes, declared) : declared,
+            bytes?.byteLength,
+          );
+          if (rejected) return rejected;
         }
         return data.kind !== "reference"
           ? attachmentNote(part, "could not be stored: no sandbox is available.")
@@ -472,47 +454,6 @@ function renderMissingSandboxRef(ref: SandboxRef): TextPart {
   };
 }
 
-export function moveToolResultFilesToUserMessages(
-  messages: readonly ModelMessage[],
-): ModelMessage[] {
-  const moved: ModelMessage[] = [];
-  let files: FilePart[] = [];
-  for (const message of messages) {
-    if (message.role !== "tool" && files.length > 0) {
-      moved.push(createReturnedFilesMessage(files));
-      files = [];
-    }
-    if (message.role !== "tool") {
-      moved.push(message);
-      continue;
-    }
-    const content = message.content.map((part) => {
-      if (part.type !== "tool-result" || part.output.type !== "content") return part;
-      const value = part.output.value.map((entry): ToolOutputContentPart => {
-        if (entry.type !== "file") return entry;
-        const file = { data: entry.data, mediaType: entry.mediaType, type: "file" } as FilePart;
-        if (entry.filename !== undefined) file.filename = entry.filename;
-        files.push(file);
-        return {
-          text: `Attached file ${entry.filename ?? "file"} (${entry.mediaType}) follows this tool result.`,
-          type: "text",
-        };
-      });
-      return { ...part, output: { ...part.output, value } };
-    });
-    moved.push({ ...message, content });
-  }
-  if (files.length > 0) moved.push(createReturnedFilesMessage(files));
-  return moved;
-}
-
-function createReturnedFilesMessage(files: readonly FilePart[]): ModelMessage {
-  return createFrameworkUserMessage("context.state", [
-    { text: "Files returned by the preceding tool results:", type: "text" },
-    ...files,
-  ]);
-}
-
 function renderSandboxRefAsTextPart(ref: SandboxRef): TextPart {
   return { text: `Attached file ${ref.path} (${ref.mediaType})`, type: "text" };
 }
@@ -578,21 +519,8 @@ async function stageResolvedBytes(
     resolved.bytes,
     resolved.mediaType ?? part.mediaType ?? DEFAULT_MEDIA_TYPE,
   );
-  if (policy !== undefined) {
-    const limit = maxBytesOf(policy);
-    if (resolved.bytes.byteLength > limit) {
-      return attachmentNote(
-        part,
-        `was not accepted: it is ${resolved.bytes.byteLength} bytes, over this channel's ${limit}-byte upload limit.`,
-      );
-    }
-    if (!isMediaTypeAllowed(mediaType, policy)) {
-      return attachmentNote(
-        part,
-        `was not accepted: this channel doesn't accept ${mediaType} files.`,
-      );
-    }
-  }
+  const rejected = uploadPolicyRejectionNote(part, policy, mediaType, resolved.bytes.byteLength);
+  if (rejected) return rejected;
   const ref = await writeSandboxRef(
     resolved.bytes,
     mediaType,

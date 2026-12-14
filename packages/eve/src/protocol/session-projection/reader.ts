@@ -1,18 +1,16 @@
-import type { JsonValue } from "#protocol/session-events/envelope.js";
 import {
   answeredInteractionIds,
   openInteractions,
 } from "#protocol/session-projection/selectors.js";
-import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
+import type {
+  AskedCall,
+  InteractionRow,
+  SessionView,
+} from "#protocol/session-projection/tables.js";
+
+export type { AskedCall };
 
 export const SUPERSEDED_BY_MESSAGE = "superseded-by-message";
-
-/** The call an interaction asks about. */
-export interface AskedCall {
-  readonly callId: string;
-  readonly name: string;
-  readonly input?: JsonValue;
-}
 
 export function askedCall(view: SessionView, row: InteractionRow): AskedCall | undefined {
   if (row.origin !== undefined) return row.origin.call;

@@ -46,6 +46,16 @@ export async function watchAgent(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inflight: Promise<SessionAgent> = Promise.resolve(current);
 
+  const cancelScheduledReload = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    pendingTimerPath = undefined;
+    pendingReloadPath = undefined;
+    pendingNonMarkdown = false;
+  };
+
   const reload = async (changedPath?: string, forceFull?: boolean): Promise<SessionAgent> => {
     const run = async (): Promise<SessionAgent> => {
       if (closed) return current;
@@ -162,14 +172,14 @@ export async function watchAgent(
         await reload(path, forceFull);
       }
     },
-    reload: (changedPath?: string) => reload(changedPath, true),
+    reload: (changedPath?: string) => {
+      cancelScheduledReload();
+      return reload(changedPath, true);
+    },
     async close() {
       if (closed) return;
       closed = true;
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
+      cancelScheduledReload();
       await watcherReady;
       await watcher?.close();
       await inflight.catch(() => {});

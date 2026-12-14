@@ -1,5 +1,92 @@
 # eve
 
+## 1.13.0
+
+Released 2026-12-14 · [Compare with 1.12.0](https://github.com/vercel/eve/compare/eve%401.12.0...eve%401.13.0)
+
+### Features
+
+- Add `nativeCompaction()` and `referenceCompaction()` to `eve/experimental/compaction` and a `placement` option on `textCompaction()`.
+  `nativeCompaction()` runs the model's own compaction and throws on a model that has none, and `defaultCompaction()` now runs it where it applies. `placement: "bottom"` puts the checkpoint after the kept messages and keeps the live user turn last; eve's checks and `extractPreviousCheckpoint` accept a checkpoint before that turn. `referenceCompaction()` saves what it compacts to the sandbox under `/tmp/.eve/compaction` and lists the paths in the summary, through `getSandbox` on `CompactionContext`. `getSandbox()` resolves the sandbox only when it is open, and `getSandbox({ start: true })` starts it. The shared sandbox file listing also works on the local just-bash sandbox now, so `offloadContent()` can evict old results there. ([#7261](https://github.com/vercel/eve/pull/7261))
+- Record the model that answered each model run as `responseModelId` on `model.settled` and on `runs()` from `eve/events`.
+  Through the AI Gateway it's the slug of the model that served the request, so a run the gateway answered with a fallback model names that model. Other providers report the AI SDK response model id. `modelId` still names the model the run requested. Compaction summary runs record it too. ([#7778](https://github.com/vercel/eve/pull/7778))
+- Return the Slack channel id from `openCodeChannel()` and from `ctx.to(slack, target).send()`, so a tool that opens a code channel can store the new channel's id.
+  `openCodeChannel()` now resolves `{ status: "opened", channelId, sessionId }`. A send to a Slack channel resolves to a `SlackDelivery`, which adds `channelId` to the `Delivery`: the target's channel for a thread, or the new code channel for a `codeChannel` target. `ctx.to()` types its result from the channel, so other channels still return a plain `Delivery`. ([#7264](https://github.com/vercel/eve/pull/7264))
+- Add opt-in Slack link and media previews for session replies.
+  Both stay off by default, and individual thread posts can override the channel settings. ([#7803](https://github.com/vercel/eve/pull/7803))
+- Add `eve add connection/fly` to connect Fly.io's hosted MCP server with Vercel Connect user OAuth and user approval for tools outside the read-only allowlist, including Sprite mutations. ([#7308](https://github.com/vercel/eve/pull/7308))
+- Add `eve add connection/keenable` to connect Keenable's hosted MCP server with Vercel Connect user OAuth scoped to `search_web_pages` and `fetch_page_content`. ([#7322](https://github.com/vercel/eve/pull/7322))
+- Add `instrumentation/langfuse`, `instrumentation/langsmith`, and `instrumentation/laminar` OpenTelemetry registry items for exporting agent traces over OTLP. ([#7670](https://github.com/vercel/eve/pull/7670))
+- Add `eve add connection/parallel` to connect Parallel's hosted MCP server for web search and page fetch, authenticated with an optional `PARALLEL_API_KEY`. ([#7752](https://github.com/vercel/eve/pull/7752))
+- Add `eve add connection/search1api` to connect Search1API's hosted MCP server with Vercel Connect user OAuth and approval gating. ([#7324](https://github.com/vercel/eve/pull/7324))
+- Add `eve add connection/specstream` to connect SpecStream's hosted MCP server with Vercel Connect user OAuth and approval gating. ([#7323](https://github.com/vercel/eve/pull/7323))
+- Stream eligible JSON turns inline on `POST` in `eve/client`, reset stream reconnect backoff on progress records, retain the owning `Response` on `OpenedStream` so Node 26/Undici garbage collection does not cancel unread streams early, and scope `session.cancel({ turnId })` to a single turn. ([#7732](https://github.com/vercel/eve/pull/7732))
+
+### Bug Fixes
+
+- Preserve channel reply ownership across worker handoffs and share adapter dispatch and CORS helpers across channel routes used by `eve/next`. ([#7733](https://github.com/vercel/eve/pull/7733))
+- Keep Workflow step IDs consistent between the workflow driver and Nitro when eve runs from compiled package files without a versioned module specifier.
+  Unversioned local runs now use package-relative workflow IDs rather than `rootDir`-relative IDs, so runs persisted under old unversioned IDs will not match after upgrading. ([#7723](https://github.com/vercel/eve/pull/7723))
+- Preserve spilled attachment classification when session history reloads and return a `202` receipt instead of an inline history stream for send-only callers negotiating `Accept: application/x-ndjson`. ([#7789](https://github.com/vercel/eve/pull/7789))
+
+## 1.12.0
+
+Released 2026-12-13 · [Compare with 1.11.0](https://github.com/vercel/eve/compare/eve%401.11.0...eve%401.12.0)
+
+### Features
+
+- Add `eve/internal/compiled-artifacts-override`, a hook that lets one deployment serve several compiled agents.
+  `resolve(request)` picks the compiled artifacts a request runs, and `materialize(source)` writes them back before a Workflow step resumes on an instance whose disk no longer has them, so the step no longer fails with `LoadCompiledManifestError`. Each runtime session calls `materialize` once per source, so it must restore files in place only when they are missing and may run again on a new instance.
+  `resolve` runs before channel authentication, for every channel request, CORS preflight and websocket upgrade, because the channels and their auth belong to the agent it picks. It must authenticate the request itself, or pick only agents that are safe to load for an anonymous caller, since a pick can trigger `materialize`. Return `undefined` to use the deployment's own agent. When `resolve`, `materialize` or loading the picked agent throws, the request fails with a structured 500 that carries an `errorId` and not the cause. ([#7571](https://github.com/vercel/eve/pull/7571))
+- Add `getCurrentAuth()` to `eve/context`.
+  It returns the caller of the session the running code belongs to, or `undefined` outside eve-run code, so a library that serves several callers from one process can tell which one it is serving without being handed the context. ([#7571](https://github.com/vercel/eve/pull/7571))
+- Add `experimental.eagerToolExecution` on `defineAgent()` to opt into starting auto-approved inline tool calls eagerly as each `tool-call` arrives in the model stream instead of waiting for stream completion.
+  Off by default. When enabled, tools that require human approval, are denied by policy, declare `endsTurn`, or run as workflow tools continue waiting for stream completion, while inline tools that can promote to background tasks (such as `bash`) also run eagerly and hand off after stream completion. Because execution begins before the provider's finish reason arrives, auto-approved inline tools emitted before a response ends early (`length`, `content-filter`, or a mid-stream failure) may already have run; on a mid-stream failure after eager work started, eve settles in-flight calls (cancelling any promoted tasks) and appends an interrupted-attempt note listing the executed calls and their status (without raw tool outputs) to session history so retries do not repeat completed side effects. ([#7056](https://github.com/vercel/eve/pull/7056))
+- Add the `eve/bundle` entry point, whose `compilePortableBundle({ startPath, outDir })` compiles an app into a bundle with no host-local paths that runs from any directory.
+  A portable bundle loads under any eve release with the same `BUNDLE_FORMAT_VERSION` and fails with `IncompatibleBundleFormatError` otherwise. It imports the compiled `zod` copy through the new `eve/internal/compiled/*` export, and rejects extensions that import other eve-internal `#` modules, such as `eve/extensions/self-modification/local`, with an explicit error. Paths outside the app root, such as an extension installed in a hoisted `node_modules`, are written as `eve-package:` paths relative to their package, never as host paths.
+  Every compiled `agent-entry.mjs` now exports `bundleFormatVersion`, `agentEntryData` (paths relative to the app) and `createAgentEntry(data)` instead of a default `agentEntry`, and every `compile-metadata.json` records `bundleFormatVersion`. ([#7570](https://github.com/vercel/eve/pull/7570))
+- Add an optional `session` field (`id` and `auth`) to `SpanExportContext` so trace destination export policies can filter spans using the active session's auth state. ([#7764](https://github.com/vercel/eve/pull/7764))
+- Add `eve add connection/attio` to connect Attio's hosted MCP server with Vercel Connect user OAuth, requiring approval for CRM writes. ([#7669](https://github.com/vercel/eve/pull/7669))
+- Add `eve add connection/brightdata` to connect Bright Data's hosted MCP server with Vercel Connect user OAuth, scoped to `search_engine` and `web_fetch`. ([#7711](https://github.com/vercel/eve/pull/7711))
+- Add `eve add connection/cloudflare` to connect Cloudflare's API MCP server with Vercel Connect user OAuth, requiring approval for every `execute` call. ([#7713](https://github.com/vercel/eve/pull/7713))
+- Allow concurrent same-session `eve/extensions/git` (`git__gh`) GitHub API commands with matching credential scope to share one sandbox credential lease and run in parallel instead of serializing behind one another. ([#7307](https://github.com/vercel/eve/pull/7307))
+- Add `eve add connection/fireflies` to connect Fireflies' hosted MCP server with Vercel Connect user OAuth, requiring approval for meeting changes, uploads, and Fred sessions. ([#7672](https://github.com/vercel/eve/pull/7672))
+- Add `eve add connection/gitlab` to connect GitLab's MCP server with Vercel Connect user OAuth, requiring approval for every tool that GitLab does not mark read-only. ([#7714](https://github.com/vercel/eve/pull/7714))
+- Arm the schedules of a bundle the deployment serves for another agent under the deployment's own.
+  A request that the compiled-artifacts override sends to another agent's bundle now resolves that bundle's schedule collections from the deployment's own artifacts, matched by name, so the `schedule__*` tools arm timers whose deliveries the deployment receives. Before, they armed timers on a queue only the other agent's own deployment reads, and every delivery was dropped. A collection the deployment does not mount is left out of the bundle.
+  The compiled-artifacts cache key now includes the host's version, a collection takes its named scope from the host's definition, and deleting a one-time Vercel schedule that is being dispatched (409 `schedule_single_at_passed`) counts as already deleted. ([#7571](https://github.com/vercel/eve/pull/7571))
+- Add `eve add connection/incident-io` to connect incident.io's remote MCP server with Vercel Connect user OAuth, requiring approval for incident, on-call, status page, and workflow changes. ([#7715](https://github.com/vercel/eve/pull/7715))
+- Add `eve add connection/jira` to connect Jira and Confluence through Atlassian's remote MCP server with Vercel Connect user OAuth, requiring approval for writes and Rovo-credit tools. ([#7668](https://github.com/vercel/eve/pull/7668))
+- Overlap instrumentation flushing with post-step teardown and run provider and OpenTelemetry flushes concurrently, flushing once per durable turn step instead of blocking after every model call. ([#7312](https://github.com/vercel/eve/pull/7312))
+- Reduce per-turn runtime overhead by advancing session delivery stream cursors, caching lowered tool model schemas and envelope measurements, using Node native UTF-8/base64/SHA-256 fast paths when available, and avoiding redundant projection, dynamic-slot, and Immer proxy work across turns and tool steps. ([#7634](https://github.com/vercel/eve/pull/7634))
+- Add `eve add connection/resend` to connect Resend's hosted MCP server with Vercel Connect user OAuth, requiring approval for sends and account changes. ([#7671](https://github.com/vercel/eve/pull/7671))
+- Keep the agents one deployment serves apart.
+  A session now belongs to the agent that started it, so a request that selects another agent cannot read, message or end it, and channel continuation tokens are scoped per served agent. The selected agent's own CORS policy is applied to its channel responses and preflights, and `/eve/v1/info` describes the selected agent instead of the deployment's own.
+  A source can set `agentId` to name the agent it runs, so sessions and threads keep belonging to it when its files are republished under a new `materializationRef`. Child sessions carry the same agent as their parent. ([#7571](https://github.com/vercel/eve/pull/7571))
+- Resume a session that a deployment serves for another agent on the files and schedule collections of the deployment that resumes it.
+  The compiled-artifacts override's `materialize` may now return the source to load, and a recorded source with a materialization reference arms its schedules under the deployment's own collections when the deployment has a build of its own. Before, a session recorded under an earlier deployment could not hand off to a newer one, or kept arming its timers on a queue nothing reads. ([#7571](https://github.com/vercel/eve/pull/7571))
+- Update the bundled Workflow runtime and worlds to Workflow 5.10.1 and enable speculative decisions by default.
+  Updates `@workflow/core` to 5.10.1, `@workflow/errors` to 5.2.5, `@workflow/world` to 5.4.5, `@workflow/world-local` to 5.6.6, and `@workflow/world-vercel` to 5.10.1. Workflow runs started through `eve` now default to `allowSpeculativeDecisions: true` so sequential steps run ahead across open hooks instead of waiting for every intermediate event write; set `WORKFLOW_ALLOW_SPECULATIVE_DECISIONS=0` (or `"false"`) to disable speculative decisions.
+  **Upgrade notes for self-hosted Postgres:** Upgrade `@workflow/world-postgres` to 5.6.3 and run `bootstrap` before deploying so migrations `0035` and `0036` apply and speculative decisions take effect on Postgres. For rolling deployments sharing a Postgres queue with older `eve` processes, deploy with `WORKFLOW_ALLOW_SPECULATIVE_DECISIONS=0` until every worker is running the new version. ([#7643](https://github.com/vercel/eve/pull/7643))
+
+### Bug Fixes
+
+- `read_file` and `edit_file` now stop reading files larger than 20 MiB and return an error that points to working on the file in the sandbox, instead of loading the whole file into memory.
+  Attachment re-reads stop at the recorded size, the host sandbox streams file reads, and cancelling a Docker sandbox read stops `cat` inside the container. ([#7629](https://github.com/vercel/eve/pull/7629))
+- Fix locked `ReadableStream` cancel errors and abort teardown races in `eve/client` message sends and event streams. ([#7679](https://github.com/vercel/eve/pull/7679))
+- Avoid unnecessary GitHub sign-in prompts when a sandbox command fails but GitHub has not rejected the caller's credential. ([#7755](https://github.com/vercel/eve/pull/7755))
+- Use POSIX `set -C` (`O_CREAT|O_EXCL`) instead of `mkdir` for `eve/extensions/git`'s sandbox credential lease lock so concurrent subagents sharing an Ubuntu 26.04 (`uutils/coreutils`) sandbox cannot both acquire the lock and clobber each other's GitHub network policy. ([#7746](https://github.com/vercel/eve/pull/7746))
+- Isolate child `ctx.agent()` sessions and started local workflows from the parent in-process workflow step scope so child tools and hooks can use `defineState()`. ([#7786](https://github.com/vercel/eve/pull/7786))
+- Preserve `defineState` updates written before a turn is cancelled mid-step so `turn.settled` hooks and subsequent turns observe them. ([#7780](https://github.com/vercel/eve/pull/7780))
+- Stop compacting before every model call when a large system prompt and tool set leave little room for tool results.
+  Automatic text compaction now clips the summary so the next tool step of the same size fits below the threshold, and it does not summarize a checkpoint again when that cannot shrink the history. When a single tool step is bigger than the room left for history, eve compacts as before instead of failing the turn.
+  Thanks @justcarlson for reporting this in #6810. ([#6878](https://github.com/vercel/eve/pull/6878))
+- The parent model now sees a task paused on a person's approval, question, sign-in or session-limit prompt as `waiting_on_person` in the `[Tasks]` note and in `eve__task_wait` results, and an interrupted wait no longer tells it to keep such a task. ([#7476](https://github.com/vercel/eve/pull/7476))
+- Reloading a watched agent in `eve dev` now cancels any pending debounced reload timer before compiling so an explicit reload does not trigger a duplicate second compile. ([#7765](https://github.com/vercel/eve/pull/7765))
+- Harden `eve` channels, CLI/setup/TUI, eval runners, OpenTelemetry tracing, framework adapters, and runtime channel resolution with bounded webhook/media reads, Slack retry and timeout fixes, atomic `.env` updates, unified non-interactive contracts, isolated eval reporters and deduplicated usage aggregation, browser-safe SvelteKit handles, and cloned resolved channels. ([#7696](https://github.com/vercel/eve/pull/7696))
+- Harden sandbox network policy leases, pre-read size limits, and command timeouts in `@eve/self-improvement` and `@eve/agent-browser`, pin `@eve/video` manifest protocols and catalog-driven capabilities, replace unsafe casts and regex claim settlement in `@eve/board`, and embed built-in computer-use and git scripts as raw asset imports. ([#7695](https://github.com/vercel/eve/pull/7695))
+- Forward `"background"` priority from `WorldActor` wake paths into `runCoreStep()` so foreground sends preempt queued background wakes without native async context. ([#7700](https://github.com/vercel/eve/pull/7700))
+
 ## 1.11.0
 
 Released 2026-12-10 · [Compare with 1.10.0](https://github.com/vercel/eve/compare/eve%401.10.0...eve%401.11.0)

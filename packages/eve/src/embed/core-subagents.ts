@@ -546,6 +546,7 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
 export function createCoreActorRuntime(
   agent: CoreAgentInput,
   options: CoreSubagentDriverOptions & {
+    readonly channelHost?: FencedActorConfig["channelHost"];
     readonly continuations?: readonly ContinuationDriver[];
     readonly subagentRuntime?: true;
   },
@@ -856,7 +857,7 @@ export function createSubagentDriver(
         await ensureChildOpened();
         await host.writeTask(parentId, taskId, storedTask);
         if (await isParentStopped()) {
-          await stopChild(child, childSessionId);
+          await stopChild(child, childSessionId, runtime.ctx);
           return await done(err(CANCELLED));
         }
         if (!running.has(childSessionId)) {
@@ -876,7 +877,8 @@ export function createSubagentDriver(
               });
             }
           };
-          const work = withoutActiveContextScope(() => child.deliver(childSessionId, promptInput()))
+          const work = child
+            .deliver(childSessionId, promptInput())
             .catch(recordFailure)
             .finally(() => running.delete(childSessionId));
           running.set(childSessionId, work);
@@ -913,30 +915,35 @@ export function createSubagentDriver(
       });
       const recordedResponders = runtime.ctx.get(AnswerRespondersKey) ?? {};
       const deliveryId = `relay:${answered[0]?.answer.responseId}`;
-      let delivered = await withoutActiveContextScope(() =>
-        child.deliver(
-          childSessionId,
-          answered.length === 0
-            ? promptInput()
-            : {
-                answers: answered.map(({ answer, interactionId }) => ({
-                  deliveryId,
-                  interactionId,
-                  responder:
-                    answer.responseId in recordedResponders
-                      ? (recordedResponders[answer.responseId] ?? null)
-                      : null,
-                  responseId: answer.responseId,
-                  ...answerOf(answer),
-                })),
-                deliveries: [{ deliveryId, parts: [] }],
-              },
-          opts,
-        ),
+      let delivered = await withoutActiveContextScope(
+        () =>
+          child.deliver(
+            childSessionId,
+            answered.length === 0
+              ? promptInput()
+              : {
+                  answers: answered.map(({ answer, interactionId }) => ({
+                    deliveryId,
+                    interactionId,
+                    responder:
+                      answer.responseId in recordedResponders
+                        ? (recordedResponders[answer.responseId] ?? null)
+                        : null,
+                    responseId: answer.responseId,
+                    ...answerOf(answer),
+                  })),
+                  deliveries: [{ deliveryId, parts: [] }],
+                },
+            opts,
+          ),
+        runtime.ctx,
       );
       throwIfTurnAborted(abortSignal);
       if (delivered.duplicate && delivered.status !== "idle") {
-        const woken = await withoutActiveContextScope(() => child.wake(childSessionId, opts));
+        const woken = await withoutActiveContextScope(
+          () => child.wake(childSessionId, opts),
+          runtime.ctx,
+        );
         throwIfTurnAborted(abortSignal);
         if (woken) delivered = woken;
       }

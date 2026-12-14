@@ -1,5 +1,6 @@
 import { posix, win32 } from "node:path";
 
+import { BUNDLE_FORMAT_VERSION } from "#shared/bundle-format.js";
 import {
   bindingMountId,
   type HostBuildMetadata,
@@ -11,6 +12,7 @@ import { tagExtensionMountId } from "#internal/bundler/extension-mount-plugin.js
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import { bundledNodeDescriptorOf, type BundledNodeDescriptor } from "#runtime/resolve-resources.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
+import { relativizeAppRootPaths } from "#shared/portable-app-root.js";
 
 interface BoundModule {
   readonly binding: CompiledModuleBinding;
@@ -66,6 +68,72 @@ export function createAgentEntryData(input: {
   return { hostMetadata: input.hostMetadata, nodes: Object.fromEntries(nodes) };
 }
 
+interface RenderedBoundModule {
+  readonly bindingName: string;
+  readonly importSpecifier?: string;
+  readonly initializer: string;
+  readonly sourceId: string;
+}
+
+function renderBoundNodeModules(input: {
+  readonly fromDirectory: string;
+  readonly nextBindingName: () => string;
+  readonly nodeMeta: HostNodeMetadata;
+  readonly rawModules: readonly BoundModule[];
+  readonly style: "absolute" | "relative";
+}): {
+  readonly modules: readonly RenderedBoundModule[];
+  readonly usesProgrammaticLoader: boolean;
+} {
+  const mounts = new Map(input.nodeMeta.extensionMounts.map((m) => [m.mountSourceId, m]));
+  const mountSourceIds = new Map(
+    input.nodeMeta.extensionMounts.map((m) => [m.mountId, m.mountSourceId]),
+  );
+  const bindingNames = new Map(
+    input.rawModules.map((m) => [m.sourceId, input.nextBindingName()] as const),
+  );
+  const ordered = orderBoundModules(input.rawModules, (b) =>
+    mountSourceIds.get(bindingMountId(b) ?? ""),
+  );
+  let usesProgrammaticLoader = false;
+  const modules = ordered.map(({ binding, sourceId }): RenderedBoundModule => {
+    const bindingName = bindingNames.get(sourceId)!;
+    if (binding.backing.kind === "filesystem") {
+      const mountId = bindingMountId(binding);
+      const baseSpecifier = createImportSpecifier(
+        input.fromDirectory,
+        input.style,
+        binding.backing.sourcePath,
+      );
+      const specifier =
+        mountId === undefined ? baseSpecifier : tagExtensionMountId(baseSpecifier, mountId);
+      const contribution = mountId !== undefined && !mounts.has(sourceId);
+      return {
+        bindingName,
+        importSpecifier: contribution ? undefined : specifier,
+        initializer: `memoizeModuleNamespaceFactories(interopAuthoredModuleNamespace(${contribution ? `await import(${JSON.stringify(specifier)})` : `imported_${bindingName}`}))`,
+        sourceId,
+      };
+    }
+    const mount = mounts.get(sourceId);
+    if (mount?.programmaticImport !== undefined) {
+      const specifier = tagExtensionMountId(mount.programmaticImport.specifier, mount.mountId);
+      return {
+        bindingName,
+        initializer: `memoizeModuleNamespaceFactories({ default: (await import(${JSON.stringify(specifier)})).default(${JSON.stringify(mount.programmaticImport.config)}) })`,
+        sourceId,
+      };
+    }
+    usesProgrammaticLoader = true;
+    return {
+      bindingName,
+      initializer: `await loadProgrammaticModule(${JSON.stringify(binding.backing)})`,
+      sourceId,
+    };
+  });
+  return { modules, usesProgrammaticLoader };
+}
+
 export function createAgentEntrySource(input: {
   readonly agentEntryPath: string;
   readonly data: "factory" | "inline";
@@ -82,53 +150,15 @@ export function createAgentEntrySource(input: {
   const scopes = agentEntryNodeIds(input.hostMetadata).map((nodeId) => {
     const nodeMeta = input.hostMetadata.nodes[nodeId];
     if (nodeMeta === undefined) throw new Error(`Missing host metadata for node "${nodeId}".`);
-    const mounts = new Map(nodeMeta.extensionMounts.map((m) => [m.mountSourceId, m]));
-    const mountSourceIds = new Map(
-      nodeMeta.extensionMounts.map((m) => [m.mountId, m.mountSourceId]),
-    );
-    const rawModules = collectRuntimeModuleBindingsForNode(nodeMeta);
-    const bindingNames = new Map(rawModules.map((m) => [m.sourceId, `module_${index++}`] as const));
-    const ordered = orderBoundModules(rawModules, (b) =>
-      mountSourceIds.get(bindingMountId(b) ?? ""),
-    );
-    return {
-      modules: ordered.map(({ binding, sourceId }) => {
-        const bindingName = bindingNames.get(sourceId)!;
-        if (binding.backing.kind === "filesystem") {
-          const mountId = bindingMountId(binding);
-          const baseSpecifier = createImportSpecifier(
-            fromDirectory,
-            style,
-            binding.backing.sourcePath,
-          );
-          const specifier =
-            mountId === undefined ? baseSpecifier : tagExtensionMountId(baseSpecifier, mountId);
-          const contribution = mountId !== undefined && !mounts.has(sourceId);
-          return {
-            bindingName,
-            importSpecifier: contribution ? undefined : specifier,
-            initializer: `memoizeModuleNamespaceFactories(interopAuthoredModuleNamespace(${contribution ? `await import(${JSON.stringify(specifier)})` : `imported_${bindingName}`}))`,
-            sourceId,
-          };
-        }
-        const mount = mounts.get(sourceId);
-        if (mount?.programmaticImport !== undefined) {
-          const specifier = tagExtensionMountId(mount.programmaticImport.specifier, mount.mountId);
-          return {
-            bindingName,
-            initializer: `memoizeModuleNamespaceFactories({ default: (await import(${JSON.stringify(specifier)})).default(${JSON.stringify(mount.programmaticImport.config)}) })`,
-            sourceId,
-          };
-        }
-        usesProgrammaticLoader = true;
-        return {
-          bindingName,
-          initializer: `await loadProgrammaticModule(${JSON.stringify(binding.backing)})`,
-          sourceId,
-        };
-      }),
-      nodeId,
-    };
+    const rendered = renderBoundNodeModules({
+      fromDirectory,
+      nextBindingName: () => `module_${index++}`,
+      nodeMeta,
+      rawModules: collectRuntimeModuleBindingsForNode(nodeMeta),
+      style,
+    });
+    if (rendered.usesProgrammaticLoader) usesProgrammaticLoader = true;
+    return { modules: rendered.modules, nodeId };
   });
 
   const modules = scopes.flatMap((s) => s.modules);
@@ -177,9 +207,9 @@ export function createAgentEntrySource(input: {
     ...(input.data === "inline"
       ? [
           "",
-          `export const agentEntry = createAgentEntry(${JSON.stringify(createAgentEntryData(input))});`,
+          `export const bundleFormatVersion = ${BUNDLE_FORMAT_VERSION};`,
           "",
-          "export default agentEntry;",
+          `export const agentEntryData = ${JSON.stringify(relativizeAppRootPaths(createAgentEntryData(input), input.hostMetadata.appRoot))};`,
         ]
       : []),
     "",
@@ -199,7 +229,6 @@ export function createChannelsEntrySource(input: {
   if (nodeMeta === undefined) {
     throw new Error(`Missing host metadata for node "${ROOT_COMPILED_AGENT_NODE_ID}".`);
   }
-  const mounts = new Map(nodeMeta.extensionMounts.map((m) => [m.mountSourceId, m]));
   const mountSourceIds = new Map(nodeMeta.extensionMounts.map((m) => [m.mountId, m.mountSourceId]));
   const requiredIds = new Set<string>();
   const addWithMount = (sourceId: string): void => {
@@ -219,38 +248,13 @@ export function createChannelsEntrySource(input: {
   const rawModules = [...requiredIds]
     .sort((a, b) => a.localeCompare(b))
     .map((sourceId) => ({ binding: nodeMeta.bindings[sourceId]!, sourceId }));
-  const ordered = orderBoundModules(rawModules, (b) => mountSourceIds.get(bindingMountId(b) ?? ""));
-  let usesProgrammaticLoader = false;
-  const modules = ordered.map(({ binding, sourceId }, index) => {
-    const bindingName = `channel_module_${index}`;
-    if (binding.backing.kind === "filesystem") {
-      const mountId = bindingMountId(binding);
-      const specifier =
-        createImportSpecifier(fromDirectory, style, binding.backing.sourcePath) +
-        (mountId === undefined ? "" : `?eve-mount=${encodeURIComponent(mountId)}`);
-      const contribution = mountId !== undefined && !mounts.has(sourceId);
-      return {
-        bindingName,
-        importSpecifier: contribution ? undefined : specifier,
-        initializer: `memoizeModuleNamespaceFactories(interopAuthoredModuleNamespace(${contribution ? `await import(${JSON.stringify(specifier)})` : `imported_${bindingName}`}))`,
-        sourceId,
-      };
-    }
-    const mount = mounts.get(sourceId);
-    if (mount?.programmaticImport !== undefined) {
-      const specifier = `${mount.programmaticImport.specifier}?eve-mount=${encodeURIComponent(mount.mountId)}`;
-      return {
-        bindingName,
-        initializer: `memoizeModuleNamespaceFactories({ default: (await import(${JSON.stringify(specifier)})).default(${JSON.stringify(mount.programmaticImport.config)}) })`,
-        sourceId,
-      };
-    }
-    usesProgrammaticLoader = true;
-    return {
-      bindingName,
-      initializer: `await loadProgrammaticModule(${JSON.stringify(binding.backing)})`,
-      sourceId,
-    };
+  let index = 0;
+  const { modules, usesProgrammaticLoader } = renderBoundNodeModules({
+    fromDirectory,
+    nextBindingName: () => `channel_module_${index++}`,
+    nodeMeta,
+    rawModules,
+    style,
   });
   const imports = modules.flatMap((m) =>
     m.importSpecifier === undefined

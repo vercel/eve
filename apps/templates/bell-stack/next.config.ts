@@ -10,6 +10,9 @@ const config: NextConfig = {
     "playwright-core",
     "pg",
   ],
+  experimental: {
+    turbopackDetectGlobalVirtualStore: true,
+  },
   turbopack: { root: process.cwd() },
 };
 export default withEve(config, { eveBuildCommand: "pnpm build:agent" });

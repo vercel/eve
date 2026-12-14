@@ -1,21 +1,5 @@
 import type { Telemetry } from "ai";
-import type { InstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { createLogger } from "#context/logging.js";
-
-interface ContentCapture {
-  readonly recordInputs: boolean;
-  readonly recordOutputs: boolean;
-}
-
-export function aiSdkCapture(
-  content: ContentCapture,
-  hooks: Pick<InstrumentationHooks, "authoredCapturesInputs" | "authoredCapturesOutputs">,
-): ContentCapture {
-  return {
-    recordInputs: content.recordInputs || hooks.authoredCapturesInputs === true,
-    recordOutputs: content.recordOutputs || hooks.authoredCapturesOutputs === true,
-  };
-}
 
 const log = createLogger("harness.ai-sdk-telemetry");
 let registered = false;
@@ -27,15 +11,17 @@ export function hasRegisteredEveOtelIntegration(): boolean {
   return registered;
 }
 
-export function registerEveOtelIntegration(createIntegration: () => Telemetry): void {
+export function registerEveOtelIntegration(
+  createIntegration: () => Telemetry,
+  register: (integration: Telemetry) => void,
+): void {
   if (registered) {
     return;
   }
   registered = true;
   eveOtelIntegration = createIntegration();
   errorSafeEveOtelIntegration = telemetryWithoutErrorContent(eveOtelIntegration);
-  globalThis.AI_SDK_TELEMETRY_INTEGRATIONS ??= [];
-  globalThis.AI_SDK_TELEMETRY_INTEGRATIONS.push(eveOtelIntegration);
+  register(eveOtelIntegration);
 }
 
 export function getRegisteredTelemetryIntegrations(options?: {

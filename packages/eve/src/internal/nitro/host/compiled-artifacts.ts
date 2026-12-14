@@ -63,7 +63,10 @@ export async function writeCompiledArtifactsFiles(input: {
     ),
   );
   const agentEntryPath = join(input.outDir, prepared.agentEntryFileName);
-  const channelsEntryPath = join(input.outDir, prepared.channelsEntryFileName);
+  const channelsEntryPath = join(
+    input.outDir,
+    prepared.channelsEntryFileName ?? "compiled-artifacts-channels-entry.mjs",
+  );
   await writeFile(
     bootstrapPath,
     createCompiledArtifactsBootstrapSource({

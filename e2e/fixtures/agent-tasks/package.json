@@ -20,6 +20,9 @@
     "@types/node": "catalog:",
     "typescript": "catalog:"
   },
+  "engines": {
+    "node": "26.x"
+  },
   "e2e": {
     "modelMatrix": "full",
     "modelShards": [

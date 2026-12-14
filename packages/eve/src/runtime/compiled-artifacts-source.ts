@@ -9,7 +9,17 @@ export type RuntimeCompiledArtifactsSource =
   | RuntimeDiskCompiledArtifactsSource
   | RuntimeMemoryCompiledArtifactsSource;
 
-export interface RuntimeMemoryCompiledArtifactsSource {
+interface RuntimeCompiledArtifactsSourceIdentity {
+  /**
+   * Names the agent this source runs when the deployment serves it for another agent. Sessions and
+   * channel threads started under it belong to this name, so it must stay the same when the agent's
+   * files are republished under a new `materializationRef`. Defaults to a name derived from the
+   * source's location.
+   */
+  readonly agentId?: string;
+}
+
+export interface RuntimeMemoryCompiledArtifactsSource extends RuntimeCompiledArtifactsSourceIdentity {
   readonly appRoot: string;
   readonly graph: ResolvedAgentGraphBundle;
   readonly hostMetadata: HostBuildMetadata;
@@ -22,16 +32,24 @@ export interface RuntimeMemoryCompiledArtifactsSource {
   readonly sandboxScope?: string;
 }
 
-export interface RuntimeBundledCompiledArtifactsSource {
+export interface RuntimeBundledCompiledArtifactsSource extends RuntimeCompiledArtifactsSourceIdentity {
   readonly kind: "bundled";
   readonly sandboxScope?: string;
 }
 
-export interface RuntimeDiskCompiledArtifactsSource {
+export interface RuntimeDiskCompiledArtifactsSource extends RuntimeCompiledArtifactsSourceIdentity {
   readonly appRoot: string;
   readonly kind: "disk";
   readonly sandboxAppRoot?: string;
   readonly sandboxScope?: string;
+  /** Opaque, JSON-safe reference a materializer turns back into the files under `appRoot`. */
+  readonly materializationRef?: string;
+  /**
+   * The deployment's own artifacts, whose schedule collections replace the same-named ones in this
+   * bundle. A schedule's deliveries reach only the deployment that compiled it, so a bundle that
+   * the deployment serves for another agent must arm its schedules under the deployment's own.
+   */
+  readonly scheduleCollectionsSource?: RuntimeCompiledArtifactsSource;
 }
 
 export function createBundledRuntimeCompiledArtifactsSource(
@@ -85,7 +103,12 @@ export function getRuntimeCompiledArtifactsSandboxAppRoot(
 export function getRuntimeCompiledArtifactsCacheKey(
   source: RuntimeCompiledArtifactsSource,
 ): string {
-  if (source.kind === "memory") return `memory:${source.id}`;
-  if (source.kind !== "disk") return "bundled";
-  return `disk:${source.appRoot}`;
+  const agent = source.agentId === undefined ? "" : `:agent=${encodeURIComponent(source.agentId)}`;
+  if (source.kind === "memory") return `memory:${source.id}${agent}`;
+  if (source.kind !== "disk") return `bundled${agent}`;
+
+  const base = `disk:${source.appRoot}${agent}`;
+  return source.scheduleCollectionsSource === undefined
+    ? base
+    : `${base}:schedules=${getRuntimeCompiledArtifactsCacheKey(source.scheduleCollectionsSource)}`;
 }

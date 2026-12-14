@@ -6,7 +6,6 @@ import {
   resolvePackageDependencyPath,
   resolvePackageSourceFilePath,
 } from "#internal/application/package.js";
-import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 
 function importSourceModule(relativeSourcePath: string): string {
   return stringifyEsmImportSpecifier(resolvePackageSourceFilePath(relativeSourcePath));
@@ -44,69 +43,42 @@ export function renderChannelHandler(input: {
   readonly allow?: readonly string[];
   readonly builtInHealth?: boolean;
   readonly channelName?: string;
-  readonly cors?: NormalizedChannelCorsOptions;
   readonly routeKey: string;
   readonly websocketRouteKey?: string;
 }): string {
   const guard = headGuard(input.allow);
-  if (input.builtInHealth === true && input.websocketRouteKey === undefined) {
-    const channelName = input.channelName ?? "eve";
-    const channelKind = `channel:${channelName}`;
-    const body = [
-      ...(input.cors === undefined
-        ? []
-        : [
-            `  const corsResponse = handleCors(event, cors);`,
-            `  if (corsResponse !== false) return corsResponse;`,
-          ]),
-      ...guard.statements,
-      `  return await traceChannelRequest({ request: event.req, routeKey: ${JSON.stringify(input.routeKey)} }, async (span) => {`,
-      `    span?.channel({ channelName: ${JSON.stringify(channelName)}, channelKind: ${JSON.stringify(channelKind)} });`,
-      `    return Response.json({ ok: true, status: "ready", workflowId: workflowEntryReference.workflowId });`,
-      `  });`,
-    ];
-    return [
-      ...guard.imports,
-      ...(input.cors === undefined
-        ? []
-        : [
-            `import { handleCors } from ${importNitroModule("nitro/h3")};`,
-            `const cors = ${JSON.stringify(input.cors)};`,
-          ]),
-      `import { traceChannelRequest } from ${importSourceModule("src/internal/nitro/routes/channel-request-instrumentation.ts")};`,
-      `import { workflowEntryReference } from ${importSourceModule("src/hosts/workflow/references.ts")};`,
-      `export default async (event) => {`,
-      ...body,
-      `};`,
-    ].join("\n");
-  }
   const dispatch = `Promise.all([ensureWorkflowWorldInstalled(), loadChannelDispatch()]).then(([, mod]) => mod.dispatchChannelRequest(event, ${JSON.stringify(input.routeKey)}, config))`;
-  const body = [
-    ...(input.cors === undefined
-      ? []
-      : [
-          `  const corsResponse = handleCors(event, cors);`,
-          `  if (corsResponse !== false) return corsResponse;`,
-        ]),
-    ...guard.statements,
-  ];
-  const handler =
-    body.length === 0
-      ? `async (event) => ${dispatch}`
-      : [`async (event) => {`, ...body, `  return ${dispatch};`, `}`].join("\n");
   const dispatchLoader = [
     `import { ensureWorkflowWorldInstalled } from ${importSourceModule("src/hosts/workflow/world-lifecycle.ts")};`,
     `let channelDispatchModule;`,
     `const loadChannelDispatch = () => (channelDispatchModule ??= import(${importSourceModule("src/internal/nitro/routes/channel-dispatch.ts")}));`,
   ];
+  if (input.builtInHealth === true && input.websocketRouteKey === undefined) {
+    const channelName = input.channelName ?? "eve";
+    const channelKind = `channel:${channelName}`;
+    return [
+      ...guard.imports,
+      `import { readCompiledArtifactsOverride } from ${importSourceModule("src/runtime/compiled-artifacts-override.ts")};`,
+      `import { traceChannelRequest } from ${importSourceModule("src/internal/nitro/routes/channel-request-instrumentation.ts")};`,
+      `import { workflowEntryReference } from ${importSourceModule("src/hosts/workflow/references.ts")};`,
+      importRouteConfig,
+      ...dispatchLoader,
+      `export default async (event) => {`,
+      ...guard.statements,
+      `  if (readCompiledArtifactsOverride() !== undefined) return ${dispatch};`,
+      `  return await traceChannelRequest({ request: event.req, routeKey: ${JSON.stringify(input.routeKey)} }, async (span) => {`,
+      `    span?.channel({ channelName: ${JSON.stringify(channelName)}, channelKind: ${JSON.stringify(channelKind)} });`,
+      `    return Response.json({ ok: true, status: "ready", workflowId: workflowEntryReference.workflowId });`,
+      `  });`,
+      `};`,
+    ].join("\n");
+  }
+  const handler =
+    guard.statements.length === 0
+      ? `async (event) => ${dispatch}`
+      : [`async (event) => {`, ...guard.statements, `  return ${dispatch};`, `}`].join("\n");
   return [
     ...guard.imports,
-    ...(input.cors === undefined
-      ? []
-      : [
-          `import { handleCors } from ${importNitroModule("nitro/h3")};`,
-          `const cors = ${JSON.stringify(input.cors)};`,
-        ]),
     ...(input.websocketRouteKey === undefined
       ? []
       : [`import { defineWebSocketHandler } from ${importNitroModule("nitro")};`]),
@@ -118,17 +90,12 @@ export function renderChannelHandler(input: {
   ].join("\n");
 }
 
-export function renderChannelPreflightHandler(input: {
-  readonly cors: NormalizedChannelCorsOptions;
-}): string {
+export function renderChannelPreflightHandler(input: { readonly urlPath: string }): string {
   return [
-    `import { handleCors } from ${importNitroModule("nitro/h3")};`,
-    `const cors = ${JSON.stringify(input.cors)};`,
-    `export default (event) => {`,
-    `  const corsResponse = handleCors(event, cors);`,
-    `  if (corsResponse !== false) return corsResponse;`,
-    `  return new Response(null, { status: 204 });`,
-    `};`,
+    importRouteConfig,
+    `let channelDispatchModule;`,
+    `const loadChannelDispatch = () => (channelDispatchModule ??= import(${importSourceModule("src/internal/nitro/routes/channel-dispatch.ts")}));`,
+    `export default async (event) => (await loadChannelDispatch()).dispatchChannelPreflightRequest(event, ${JSON.stringify(input.urlPath)}, config);`,
   ].join("\n");
 }
 

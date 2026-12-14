@@ -275,7 +275,7 @@ describe("createHostRouteTable", () => {
     },
   );
 
-  it("renders built-in health routes without loading channel-dispatch or the workflow world", () => {
+  it("renders built-in health routes on the fast path unless an artifacts override is active", () => {
     const healthSource = renderChannelHandler({
       builtInHealth: true,
       channelName: "eve",
@@ -284,8 +284,8 @@ describe("createHostRouteTable", () => {
     expect(healthSource).toContain("traceChannelRequest");
     expect(healthSource).toContain('channelName: "eve", channelKind: "channel:eve"');
     expect(healthSource).toContain("workflowEntryReference");
-    expect(healthSource).not.toContain("channel-dispatch");
-    expect(healthSource).not.toContain("ensureWorkflowWorldInstalled");
+    expect(healthSource).toContain("if (readCompiledArtifactsOverride() !== undefined) return");
+    expect(healthSource).not.toMatch(/import\s+\{[^}]*\}\s+from\s+.*channel-dispatch/);
 
     const customNameHealthSource = renderChannelHandler({
       builtInHealth: true,

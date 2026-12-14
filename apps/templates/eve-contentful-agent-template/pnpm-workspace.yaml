@@ -1,8 +1,8 @@
-allowBuilds:
-  lefthook: false
-ignoredOptionalDependencies:
-  - "@mongodb-js/zstd"
-  - node-liblzma
+virtualStoreType: project
+
+permissions:
+  lefthook:
+    build: false
 minimumReleaseAgeExclude:
   - "@ai-sdk/*"
   - ai
@@ -16,3 +16,5 @@ overrides:
   "fast-uri@>=3.0.0 <3.1.9": 3.1.9
   "fast-xml-parser@>=5.0.0 <5.12.0": 5.12.0
   "vite@>=8.0.0 <8.3.7": 8.3.8
+  "@mongodb-js/zstd:optional": "-"
+  "node-liblzma:optional": "-"

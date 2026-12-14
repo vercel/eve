@@ -5,17 +5,18 @@ import { createCoreAgent } from "#embed/core-agent.js";
 import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { computeCommitTransition } from "#hosts/fenced/actor-shared.js";
+import { projectActorCheckpoint } from "#hosts/fenced/actor-shared.js";
 import { createFencedActorRuntime, type FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import {
   canAdmitDuringActiveTurn,
   createInitialSessionRecord,
   deleteHistoryChunks,
+  joinSessionContext,
   loadHistoryChunks,
   saveHistoryChunks,
   type SessionRecord,
 } from "#hosts/fenced/session-record.js";
-import { anchorToTurn, createUserMessage } from "#harness/messages.js";
+import { anchorToTurn, createUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -298,6 +299,53 @@ describe("FencedActor + chunked SessionRecord", () => {
     expect(done?.settledTurn?.output).toBe("Reply 3");
     expect((await queued).settledTurn?.output).toBe("Reply 3");
     expect(calls).toBe(3);
+  });
+
+  it("requires a fenced checkpoint before a superseded local slice can execute a tool", async () => {
+    const storage = createMemoryStorage();
+    let clock = 1_000;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const call = { toolCall: { id: "once", name: "record", input: {} } };
+    let executions = 0;
+    const core = createCoreAgent({
+      model: createScriptedModel([
+        async () => {
+          entered.resolve();
+          await release.promise;
+          return call;
+        },
+        call,
+        "Done.",
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        record: defineTool({
+          description: "Record once.",
+          inputSchema: z.object({}),
+          execute: () => ++executions,
+        }),
+      },
+    });
+    const actor = createFencedActorRuntime({ ...core, storage, now: () => clock });
+    await storage.cas(
+      "session:race",
+      null,
+      JSON.stringify({
+        ...createInitialSessionRecord("race", clock),
+        pendingInputs: [
+          { deliveryId: "d", deliveries: [{ deliveryId: "d", parts: [] }], message: "Record" },
+        ],
+      }),
+    );
+    const old = actor.wake("race");
+    await entered.promise;
+    clock += 60_000;
+    const newer = await actor.wake("race");
+    release.resolve();
+    await expect(old).rejects.toThrow(/Lost fenced actor lease/);
+    expect(newer?.settledTurn?.output).toBe("Done.");
+    expect(executions).toBe(1);
   });
 
   it("does not emit uncommitted facts via onEvent when the actor lease is lost", async () => {
@@ -1213,6 +1261,59 @@ describe("FencedActor + chunked SessionRecord", () => {
     expect(await actor.scanDueAlarms()).toEqual(["sess-due"]);
   });
 
+  it("keeps an interrupted tool turn recoverable without refreshing the alarm between model calls", async () => {
+    const base = createMemoryStorage();
+    const reads: string[] = [];
+    let alarmWrites = 0;
+    const storage: SessionStorage = {
+      ...base,
+      get(key) {
+        reads.push(key);
+        return base.get(key);
+      },
+      cas(key, version, value) {
+        if (key.startsWith("alarm:")) alarmWrites++;
+        return base.cas(key, version, value);
+      },
+    };
+    const resumed = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const core = createCoreAgent({
+      model: createScriptedModel([
+        { toolCall: { id: "echo-1", input: {}, name: "echo" } },
+        async () => {
+          resumed.resolve();
+          await finish.promise;
+          return "Done";
+        },
+      ]).model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        echo: defineTool({ description: "Echo", execute: () => "ok", inputSchema: z.object({}) }),
+      },
+    });
+    const actor = createFencedActorRuntime({
+      agent: core.agent,
+      now: () => 1_000,
+      resolveModel: core.resolveModel,
+      storage,
+      tools: core.tools,
+    });
+    await base.cas("alarm:__indexed__", null, "1");
+    const running = actor.deliver("hop", { message: "Echo" });
+    try {
+      await resumed.promise;
+      expect(reads.filter((key) => key.startsWith("session:") || key.startsWith("alarm:"))).toEqual(
+        ["session:hop"],
+      );
+      expect(alarmWrites).toBe(1);
+      expect(await actor.scanDueAlarms(32_000)).toEqual(["hop"]);
+    } finally {
+      finish.resolve();
+      await running;
+    }
+  });
+
   it("scans only active alarm: keys without reading idle historical session: records", async () => {
     const base = createMemoryStorage();
     const readKeys: string[] = [];
@@ -1510,15 +1611,6 @@ describe("FencedActor + chunked SessionRecord", () => {
     const rec = (await actor.getRecord("sess-cont"))!;
     const settledProjection = storedProjection(rec.state);
     const turnId = settledProjection.view.session.latestTurnId!;
-    const baseRecord = {
-      auth: undefined,
-      cancelRequested: undefined,
-      deliveredIds: [] as string[],
-      pendingInputs: [] as never[],
-      reactions: undefined,
-      state: rec.state,
-    };
-
     const continuation = {
       delivery: {
         auth: null,
@@ -1533,19 +1625,18 @@ describe("FencedActor + chunked SessionRecord", () => {
       auth: { current: alice, initiator: alice },
       reactions: { continuation },
     };
-    const first = computeCommitTransition(
-      baseRecord,
-      undefined,
-      settledProjection,
-      false,
-      false,
-      undefined,
-      0,
-      false,
-      rec.state,
-      nextCtx,
-    );
-    expect(first.leased).toBe(true);
+    const session = { ...rec, history: [] };
+    const commit = {
+      hasControls: false,
+      historyChunkIds: rec.historyChunkIds,
+      leaseMs: 30_000,
+      now: rec.updatedAt,
+      ownerId: "worker",
+      runnable: false,
+      snapshot: { session, serializedContext: joinSessionContext(nextCtx)! },
+    };
+    const first = projectActorCheckpoint(rec, commit);
+    expect(first.ownerId).toBe("worker");
     expect(first.pendingInputs).toHaveLength(1);
     expect(first.pendingInputs[0]?.auth).toBeNull();
     expect(first.pendingInputs[0]?.message).toBe("Follow up as anonymous");
@@ -1553,40 +1644,24 @@ describe("FencedActor + chunked SessionRecord", () => {
       `sess-cont:continue:${turnId}`,
     );
 
-    const duplicate = computeCommitTransition(
-      { ...baseRecord, deliveredIds: [`sess-cont:continue:${turnId}`] },
-      undefined,
-      settledProjection,
-      false,
-      false,
-      undefined,
-      0,
-      false,
-      rec.state,
-      nextCtx,
+    const duplicate = projectActorCheckpoint(
+      { ...rec, deliveredIds: [continuation.delivery.idempotencyKey] },
+      commit,
     );
-    expect(duplicate.leased).toBe(false);
+    expect(duplicate.ownerId).toBeUndefined();
     expect(duplicate.pendingInputs).toEqual([]);
 
-    const withEnd = computeCommitTransition(
-      baseRecord,
-      undefined,
-      settledProjection,
-      false,
-      false,
-      undefined,
-      0,
-      false,
-      rec.state,
-      {
-        auth: { current: alice, initiator: alice },
-        reactions: {
-          continuation,
-          sessionEnd: { hook: "stopper" },
-        },
+    const withEnd = projectActorCheckpoint(rec, {
+      ...commit,
+      snapshot: {
+        session,
+        serializedContext: joinSessionContext({
+          ...nextCtx,
+          reactions: { continuation, sessionEnd: { hook: "stopper" } },
+        })!,
       },
-    );
-    expect(withEnd.leased).toBe(true);
+    });
+    expect(withEnd.ownerId).toBe("worker");
     expect(withEnd.pendingInputs).toEqual([]);
   });
 
@@ -1899,5 +1974,209 @@ describe("FencedActor + chunked SessionRecord", () => {
     expect(recovered).toBeDefined();
     expect(recovered?.fence).toBe(2);
     expect(recovered?.settledTurn?.output).toBe("Recovered after tab reload.");
+  });
+
+  it("stores canonical EveMessage JSON in history chunks and hydrates back to HarnessModelMessage losslessly", async () => {
+    const storage = createMemoryStorage();
+    const history: HarnessModelMessage[] = [
+      anchorToTurn(
+        createUserMessage("user", [
+          { text: "Analyze chart", type: "text" },
+          {
+            data: new Uint8Array([1, 2, 3]),
+            filename: "chart.png",
+            mediaType: "image/png",
+            type: "file",
+          },
+        ]),
+        "turn_1",
+      ),
+      {
+        content: [
+          {
+            providerOptions: { anthropic: { signature: "sig-1" } },
+            text: "Thinking.",
+            type: "reasoning",
+          },
+          { input: { metric: "p95" }, toolCallId: "call_1", toolName: "query", type: "tool-call" },
+        ],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            output: { type: "error-text", value: "Timed out" },
+            toolCallId: "call_1",
+            toolName: "query",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+
+    const chunkIds = await saveHistoryChunks(storage, "sess-eve-chunk", history, []);
+    expect(chunkIds).toHaveLength(1);
+
+    const rawChunk = await storage.get(`chunk:${chunkIds[0]!}`);
+    const parsed = JSON.parse(rawChunk!.value) as unknown[];
+    expect(parsed).toEqual([
+      {
+        content: [
+          { text: "Analyze chart", type: "text" },
+          {
+            filename: "chart.png",
+            mediaType: "image/png",
+            source: { data: "AQID", kind: "base64" },
+            type: "file",
+          },
+        ],
+        kind: "user",
+        metadata: { "eve.turn": "turn_1" },
+        role: "user",
+      },
+      {
+        content: [
+          { signature: "sig-1", text: "Thinking.", type: "reasoning" },
+          { callId: "call_1", input: { metric: "p95" }, toolName: "query", type: "tool-call" },
+        ],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            callId: "call_1",
+            isError: true,
+            output: "Timed out",
+            toolName: "query",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ]);
+
+    const hydrated = await loadHistoryChunks(storage, chunkIds);
+    expect(hydrated[0]).toEqual({
+      content: [
+        { text: "Analyze chart", type: "text" },
+        { data: "AQID", filename: "chart.png", mediaType: "image/png", type: "file" },
+      ],
+      kind: "user",
+      metadata: { "eve.turn": "turn_1" },
+      role: "user",
+    });
+    expect(hydrated[1]).toEqual(history[1]);
+    expect(hydrated[2]).toEqual(history[2]);
+  });
+
+  it("hydrates pre-upgrade AI SDK ModelMessage history chunks without corrupting tool calls or files", async () => {
+    const storage = createMemoryStorage();
+    const legacyChunk = [
+      {
+        content: [
+          {
+            data: "AQID",
+            filename: "legacy.bin",
+            mediaType: "application/octet-stream",
+            type: "file",
+          },
+        ],
+        kind: "user",
+        role: "user",
+      },
+      {
+        content: [
+          { input: { id: 1 }, toolCallId: "legacy_c1", toolName: "lookup", type: "tool-call" },
+        ],
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            providerOptions: { anthropic: { signature: "sig-legacy-1" } },
+            text: "Legacy thought.",
+            type: "reasoning",
+          },
+          {
+            providerOptions: { anthropic: { signature: "sig-cmp-1", type: "compaction" } },
+            text: "Legacy summary.",
+            type: "text",
+          },
+        ],
+        providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } },
+        role: "assistant",
+      },
+      {
+        content: [
+          {
+            output: { type: "text", value: "ok" },
+            toolCallId: "legacy_c1",
+            toolName: "lookup",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+    await storage.cas("chunk:legacy-chunk-1", null, JSON.stringify(legacyChunk));
+
+    expect(await loadHistoryChunks(storage, ["legacy-chunk-1"])).toEqual(legacyChunk);
+  });
+
+  it("ignores stale and null targets but honors a matching cancellation from another worker", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const release = Promise.withResolvers<void>();
+    const storage = createMemoryStorage();
+    let calls = 0;
+    const core = createCoreAgent({
+      model: createScriptedModel(async ({ abortSignal }) => {
+        calls += 1;
+        if (calls === 1) {
+          abortSignal?.addEventListener("abort", () => release.resolve(), { once: true });
+          entered.resolve(abortSignal);
+          await release.promise;
+        }
+        return `Reply ${calls}.`;
+      }).model,
+      modelContextWindowTokens: 128_000,
+      name: "target-cancel",
+    });
+    const actorFor = (ownerId: string) =>
+      createFencedActorRuntime({
+        agent: core.agent,
+        leaseMs: 300,
+        now: () => 1_000,
+        ownerId,
+        resolveModel: core.resolveModel,
+        storage,
+        tools: core.tools,
+      });
+    const owner = actorFor("owner-A");
+    const remote = actorFor("owner-B");
+    const sessionId = "sess-target-cancel";
+    const first = owner.deliver(sessionId, { message: "Hello" });
+    try {
+      const signal = await entered.promise;
+      await owner.cancel(sessionId, { turnId: "never-existed" });
+      await owner.cancel(sessionId, { turnId: null });
+      await remote.cancel(sessionId, { turnId: "never-existed" });
+      await remote.cancel(sessionId, { turnId: null });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(signal?.aborted).toBe(false);
+
+      await remote.cancel(sessionId, { turnId: "turn_0" });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(signal?.aborted).toBe(true);
+
+      const result = await first;
+      expect(result).toMatchObject({ cancelled: true, exit: { kind: "settled" } });
+      expect((await owner.getRecord(sessionId))?.cancelRequested).toBeUndefined();
+    } finally {
+      release.resolve();
+      await first.catch(() => undefined);
+      vi.useRealTimers();
+    }
   });
 });
