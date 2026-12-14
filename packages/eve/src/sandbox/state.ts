@@ -1,25 +1,22 @@
-import type { SandboxSession } from "#definitions/authoring/sandbox.js";
 import type { SandboxProviderRuntime } from "#sandbox/provider.js";
-import type { SandboxEnvironmentIdentity } from "#context/sandbox-environment.js";
-import type { SandboxDeleteOptions, SandboxPreparedArtifact } from "#shared/sandbox-provider.js";
+import type { SandboxPreparedArtifact } from "#shared/sandbox-provider.js";
+import type {
+  SandboxAccess,
+  SandboxPreparation,
+  SandboxRunning,
+  SandboxSessionEndReason,
+  SandboxSessionState,
+  SandboxState,
+} from "#shared/sandbox-session.js";
 
-export type SandboxSessionEndReason = "completed" | "expired" | "failed";
-
-export interface SandboxSessionState {
-  readonly generation?: string;
-  readonly providerName: string;
-  readonly state: SandboxPreparedArtifact;
-  readonly stateProtocolVersion: number;
-}
-
-export interface SandboxRunning {
-  readonly idleTimeoutMs: number;
-}
-
-export interface SandboxState {
-  readonly session: SandboxSessionState | null;
-  readonly running?: SandboxRunning;
-}
+export type {
+  SandboxAccess,
+  SandboxPreparation,
+  SandboxRunning,
+  SandboxSessionEndReason,
+  SandboxSessionState,
+  SandboxState,
+};
 
 export function clearSandboxRunning(state: SandboxState | undefined): SandboxState | undefined {
   return state?.running === undefined ? state : { session: state.session };
@@ -119,18 +116,4 @@ export function recordedSandboxStopsIdle(
   return entry === undefined
     ? provider.implementation.onSessionIdle !== undefined
     : entry.stopsIdle(recorded.state);
-}
-
-export type SandboxPreparation = (open: () => Promise<SandboxSession>) => Promise<void>;
-
-export interface SandboxAccess {
-  readonly environment?: SandboxEnvironmentIdentity;
-  readonly sessionId?: string;
-  captureState(): Promise<SandboxState>;
-  currentGeneration?(): string | null;
-  delete?(options?: SandboxDeleteOptions): Promise<void>;
-  get(): Promise<SandboxSession | null>;
-  open(): Promise<SandboxSession | null>;
-  prepare(work?: SandboxPreparation): void;
-  stop(): Promise<void>;
 }

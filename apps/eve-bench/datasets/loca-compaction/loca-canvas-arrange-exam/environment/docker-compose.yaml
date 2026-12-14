@@ -1,0 +1,25 @@
+services:
+  main:
+    depends_on:
+      loca:
+        condition: service_healthy
+
+  # One sidecar serves both MCP servers, as in the other multi-server tasks. /evaluate is on the
+  # Canvas server and receives the agent's exam_schedule.xlsx in the request body.
+  loca:
+    build:
+      context: .
+      dockerfile: loca/Dockerfile
+    expose:
+      - "8001"
+      - "8002"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; [urllib.request.urlopen(f'http://127.0.0.1:{p}/healthz', timeout=3) for p in (8001, 8002)]"
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s

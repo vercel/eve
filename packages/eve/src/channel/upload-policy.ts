@@ -143,3 +143,25 @@ export function formatUploadPolicyViolation(violation: UploadPolicyViolation): s
       : "";
   return `${fileLabel} has media type "${violation.mediaType}" which is not allowed by this route.${allowed}`;
 }
+
+export function uploadPolicyRejectionNote(
+  part: { readonly filename?: string },
+  policy: UploadPolicy | undefined,
+  mediaType?: string,
+  byteLength?: number,
+): { readonly text: string; readonly type: "text" } | undefined {
+  if (policy === undefined) return;
+  const reject = (reason: string) => ({
+    text: `Attachment ${part.filename?.trim() || "file"} was not accepted: ${reason}`,
+    type: "text" as const,
+  });
+  if (policy === "disabled") return reject("file uploads are disabled on this channel.");
+  if (byteLength !== undefined && byteLength > policy.maxBytes) {
+    return reject(
+      `it is ${byteLength} bytes, over this channel's ${policy.maxBytes}-byte upload limit.`,
+    );
+  }
+  if (mediaType !== undefined && !isMediaTypeAllowed(mediaType, policy)) {
+    return reject(`this channel doesn't accept ${mediaType} files.`);
+  }
+}

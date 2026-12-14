@@ -14,11 +14,11 @@ import { CONTENT_OUTPUT_COMPACTION_MARKER } from "../constants";
 // failing run names the broken clause.
 // The exact conversation shape, rendered by the mock model per request: the
 // pre-compaction call sees only the task; the post-compaction call sees the
-// checkpoint pair, then the kept tool call and its stubbed result, then the
+// checkpoint summary, then the kept tool call and its stubbed result, then the
 // task replayed as the turn to resume from.
 const EXPECTED_HISTORY =
   "HISTORY<1: system > user:task ;; " +
-  "2: system > user:checkpoint-marker > assistant:checkpoint > assistant:tool-call > tool:result > user:task>";
+  "2: system > user:checkpoint > assistant:tool-call > tool:result > user:task>";
 
 export default defineEval({
   tags: ["real-model"],

@@ -70,7 +70,6 @@ describe("HostPorts concurrent isolation and fault-injection DST", () => {
                   if (failHydrate) throw new Error(`hydrate-fault:${tenant}`);
                   return [...messages];
                 },
-                moveToolResultFilesToUserMessages: (messages) => [...messages],
                 stageAttachmentsToSandbox: async (message) => {
                   agents.push(resolvedCoreHost().telemetry.packageUserAgent());
                   if (failStage) throw new Error(`stage-fault:${tenant}`);
@@ -180,14 +179,6 @@ describe("HostPorts concurrent isolation and fault-injection DST", () => {
       expect(() => ports.webSearchProvider.resolveWebSearchProviderTool("openai")).toThrow(
         CoreHostNotRegisteredError,
       );
-      expect(() =>
-        ports.backgroundTasks.dispatchCalls({} as never, {
-          calls: [{ input: {}, toolCallId: "c1", toolName: "bg" }],
-          clearances: {},
-          tools: { get: () => undefined },
-          turnId: "t1",
-        }),
-      ).toThrow(CoreHostNotRegisteredError);
     });
   });
 });

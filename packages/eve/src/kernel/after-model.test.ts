@@ -6,8 +6,6 @@ function base(overrides: Partial<AfterModelDecisionInput> = {}): AfterModelDecis
   return {
     calledFinalOutput: false,
     endsTurn: false,
-    finishReason: "stop",
-    hasOutputSchema: false,
     hasQueuedTurnInput: false,
     lastResponseRoleIsTool: false,
     outcomeEndsResponse: false,
@@ -38,22 +36,12 @@ describe("decideAfterModel", () => {
     });
   });
 
-  it("hands length and missing-final-output retries to the harness when the turn would settle", () => {
-    expect(decideAfterModel(base({ finishReason: "length" }))).toEqual({
-      deliverFinalOutput: false,
-      kind: "settle_turn",
-      retry: "length",
-    });
-    expect(decideAfterModel(base({ hasOutputSchema: true }))).toEqual({
-      deliverFinalOutput: false,
-      kind: "settle_turn",
-      retry: "missing_final_output",
-    });
-    expect(decideAfterModel(base({ endsTurn: true, hasOutputSchema: true }))).toEqual({
+  it("settles the turn and records whether final output is delivered", () => {
+    expect(decideAfterModel(base())).toEqual({
       deliverFinalOutput: false,
       kind: "settle_turn",
     });
-    expect(decideAfterModel(base({ calledFinalOutput: true, hasOutputSchema: true }))).toEqual({
+    expect(decideAfterModel(base({ calledFinalOutput: true }))).toEqual({
       deliverFinalOutput: true,
       kind: "settle_turn",
     });

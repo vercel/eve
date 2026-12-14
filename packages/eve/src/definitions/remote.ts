@@ -1,4 +1,4 @@
-import type { SessionFrame } from "#dynamic/definition.js";
+import type { SessionFrame } from "#dynamic/session-frame.js";
 import type { ContextReader } from "#context/key.js";
 import { SessionIdKey } from "#context/keys.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";

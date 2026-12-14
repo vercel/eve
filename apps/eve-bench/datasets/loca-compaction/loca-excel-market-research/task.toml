@@ -1,0 +1,27 @@
+schema_version = "1.4"
+
+[task]
+name = "loca-compaction/loca-excel-market-research"
+version = "1.0.0"
+description = "LOCA-bench Excel market research task at the 64K setting: convert 20 raw market categories (mixed mn and bn USD, 40 years) to the company's internal categories and write the yearly growth rates of one internal category and its raw categories to growth_rate.xlsx."
+authors = []
+keywords = ["loca-bench", "compaction", "long-context", "excel", "spreadsheet"]
+
+[metadata]
+suite = "loca-compaction"
+source_task = "excel_market_research_s2l"
+context_setting = "64K"
+seed = 42
+
+[verifier]
+timeout_sec = 180.0
+
+[agent]
+timeout_sec = 1800.0
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 900.0
+cpus = 1
+memory_mb = 2048
+storage_mb = 4096

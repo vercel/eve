@@ -1,8 +1,12 @@
 import type { ModelMessage, SystemModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
 
-import { CONTINUATION_MESSAGE, createFrameworkUserMessage } from "#harness/messages.js";
-import { modelInstructions, withTrailingUserNote } from "./request.js";
+import {
+  CONTINUATION_MESSAGE,
+  createFrameworkUserMessage,
+  TOOL_RESULT_BOUNDARY,
+} from "#harness/messages.js";
+import { modelInstructions, withToolResultBoundary, withTrailingUserNote } from "./request.js";
 
 const other = { anthropicCache: undefined, gateway: false, provider: "openai" } as const;
 const gatewayAuto = { anthropicCache: undefined, gateway: true, provider: "anthropic" } as const;
@@ -37,7 +41,7 @@ describe("modelInstructions", () => {
     ).toEqual({ role: "system", content: "rules", providerOptions: marker("5m") });
   });
 
-  it("marks the base alone and sends the own parts after it unmarked", () => {
+  it("marks the base alone and preserves subsequent blocks in order without flattening", () => {
     expect(
       modelInstructions({
         instructions: ["base", "", "own a", "own b"],
@@ -45,7 +49,52 @@ describe("modelInstructions", () => {
       }),
     ).toEqual([
       { role: "system", content: "base", providerOptions: marker("1h") },
-      { role: "system", content: "own a\n\nown b" },
+      { role: "system", content: "own a" },
+      { role: "system", content: "own b" },
+    ]);
+  });
+
+  it("automatically marks the base block for direct Anthropic InstructionBlock[] input with a dynamic suffix", () => {
+    const first = modelInstructions({
+      instructions: [{ text: "base" }, { text: "turn 1 dynamic suffix" }],
+      profile: direct("1h"),
+    }) as SystemModelMessage[];
+    const second = modelInstructions({
+      instructions: [{ text: "base" }, { text: "turn 2 dynamic suffix" }],
+      profile: direct("1h"),
+    }) as SystemModelMessage[];
+    expect(first).toEqual([
+      { role: "system", content: "base", providerOptions: marker("1h") },
+      { role: "system", content: "turn 1 dynamic suffix" },
+    ]);
+    expect(first[0]).toEqual(second[0]);
+    expect(first[1]).not.toEqual(second[1]);
+  });
+
+  it("honors explicit cacheControl breakpoints exclusively without adding an automatic base marker", () => {
+    expect(
+      modelInstructions({
+        instructions: [
+          { text: "preamble" },
+          { cacheControl: true, text: "stable prefix" },
+          { text: "dynamic tail" },
+        ],
+        profile: direct("5m"),
+      }),
+    ).toEqual([
+      { role: "system", content: "preamble" },
+      { role: "system", content: "stable prefix", providerOptions: marker("5m") },
+      { role: "system", content: "dynamic tail" },
+    ]);
+
+    expect(
+      modelInstructions({
+        instructions: [{ cacheControl: true, text: "stable prefix" }, { text: "dynamic tail" }],
+        profile: other,
+      }),
+    ).toEqual([
+      { role: "system", content: "stable prefix" },
+      { role: "system", content: "dynamic tail" },
     ]);
   });
 
@@ -71,7 +120,8 @@ describe("modelInstructions", () => {
       }),
     ).toEqual([
       { role: "system", content: "base", providerOptions: marker("1h") },
-      { role: "system", content: "own\n\nnote" },
+      { role: "system", content: "own" },
+      { role: "system", content: "note" },
     ]);
   });
 
@@ -95,19 +145,30 @@ describe("modelInstructions", () => {
     });
   });
 
-  it("appends the note after base and own parts so the cached system prefix stays stable", () => {
+  it("appends the note after base and own blocks in order without flattening on non-Anthropic profiles", () => {
     expect(
       modelInstructions({
         instructions: ["base", "own"],
         profile: other,
         extraSystemNote: "note",
       }),
-    ).toEqual({ role: "system", content: "base\n\nown\n\nnote" });
+    ).toEqual([
+      { role: "system", content: "base" },
+      { role: "system", content: "own" },
+      { role: "system", content: "note" },
+    ]);
   });
 
   it("sends nothing when every part is empty", () => {
+    expect(modelInstructions({ instructions: "", profile: other })).toBeUndefined();
     expect(modelInstructions({ instructions: [], profile: other })).toBeUndefined();
     expect(modelInstructions({ instructions: [""], profile: direct("1h") })).toBeUndefined();
+    expect(
+      modelInstructions({
+        instructions: [{ cacheControl: true, text: "" }, { text: "" }],
+        profile: direct("1h"),
+      }),
+    ).toBeUndefined();
   });
 
   it("splits the base from the own parts on Gateway's automatic caching, with no marker", () => {
@@ -121,13 +182,16 @@ describe("modelInstructions", () => {
     expect(modelInstructions({ instructions: "rules", profile: gatewayAuto })).toBe("rules");
   });
 
-  it("keeps one message for a Gateway model of another vendor", () => {
+  it("preserves logical block order for a Gateway model of another vendor", () => {
     expect(
       modelInstructions({
         instructions: ["base", "own"],
         profile: { anthropicCache: undefined, gateway: true, provider: "openai" },
       }),
-    ).toEqual({ role: "system", content: "base\n\nown" });
+    ).toEqual([
+      { role: "system", content: "base" },
+      { role: "system", content: "own" },
+    ]);
   });
 });
 
@@ -165,5 +229,82 @@ describe("withTrailingUserNote", () => {
     expect(
       withTrailingUserNote(userTail, undefined, { rejectsAssistantFinalPrompt: true }),
     ).toEqual(userTail);
+  });
+
+  it("inserts a synthetic assistant separator between tool results and real user input only when the profile needs it", () => {
+    const toolResult: ModelMessage = {
+      content: [
+        {
+          output: { type: "text", value: "ok" },
+          toolCallId: "call_1",
+          toolName: "lookup",
+          type: "tool-result",
+        },
+      ],
+      role: "tool",
+    };
+    const contextNote = createFrameworkUserMessage("context.instruction", "Context");
+    const userMsg: ModelMessage = { content: "Any update?", role: "user" };
+
+    expect(
+      withToolResultBoundary([toolResult, contextNote, userMsg], {
+        rejectsAssistantFinalPrompt: true,
+      }),
+    ).toEqual([
+      toolResult,
+      { content: TOOL_RESULT_BOUNDARY, role: "assistant" },
+      contextNote,
+      userMsg,
+    ]);
+
+    expect(
+      withToolResultBoundary([toolResult, userMsg], {
+        rejectsAssistantFinalPrompt: false,
+      }),
+    ).toEqual([toolResult, userMsg]);
+
+    expect(
+      withToolResultBoundary([toolResult, createFrameworkUserMessage("context.state", "State")], {
+        rejectsAssistantFinalPrompt: true,
+      }),
+    ).toEqual([toolResult, createFrameworkUserMessage("context.state", "State")]);
+
+    const literalEllipsis: ModelMessage = { content: TOOL_RESULT_BOUNDARY, role: "assistant" };
+    expect(
+      withToolResultBoundary([toolResult, literalEllipsis, userMsg], {
+        rejectsAssistantFinalPrompt: true,
+      }),
+    ).toEqual([toolResult, literalEllipsis, userMsg]);
+  });
+
+  it("relocates tool-result files to a user message when filesOutsideToolResults is set", () => {
+    const messages: readonly ModelMessage[] = [
+      {
+        content: [
+          {
+            output: {
+              type: "content",
+              value: [
+                {
+                  data: { data: "iVBORw0KGgo=", type: "data" },
+                  filename: "chart.png",
+                  mediaType: "image/png",
+                  type: "file",
+                },
+              ],
+            },
+            toolCallId: "call_1",
+            toolName: "render",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+    const encoded = withTrailingUserNote(messages, undefined, {
+      filesOutsideToolResults: true,
+      rejectsAssistantFinalPrompt: false,
+    });
+    expect(encoded.map((m) => m.role)).toEqual(["tool", "user"]);
   });
 });

@@ -71,6 +71,28 @@ export interface ResolveInput extends StoreScope {
   readonly modelVersion?: ModelVersion;
   /** Maximum number of recent compatible runs to include in `baselinePool` (default 5). */
   readonly poolWindow?: number;
+  /**
+   * The candidate's compaction setup. A baseline of `harness` is selected only from results that
+   * measured the same strategy, window and threshold; unset selects results that set none. Only
+   * `eve`-family harnesses have compaction.
+   */
+  readonly compaction?: CompactionSelector;
+}
+
+export interface CompactionSelector {
+  readonly strategy: string;
+  readonly contextWindowTokens?: number;
+  readonly threshold?: number;
+}
+
+/** The compaction a result measured, as recorded in its declared harness settings. */
+function measuredCompaction(result: JobResult): [unknown, unknown, unknown] {
+  const settings = result.provenance?.harnessSettings;
+  return [
+    settings?.compaction ?? null,
+    settings?.contextWindowTokens ?? null,
+    settings?.compactionThreshold ?? null,
+  ];
 }
 
 export interface Resolution {
@@ -353,6 +375,18 @@ export function createResultStore(client: BlobClient, options: ResultStoreOption
         ) {
           issues.push(
             `Skipped a ${harness} store entry published ${entry.publishedAt}: it measured ${measured ? formatModelVersion(measured, result.model) : `${result.model} with no recorded release`}, not ${formatModelVersion(input.modelVersion, input.model)}.`,
+          );
+          return null;
+        }
+        if (harness === input.harness && isEveFamily(harness)) {
+          const wanted = [
+            input.compaction?.strategy ?? null,
+            input.compaction?.contextWindowTokens ?? null,
+            input.compaction?.threshold ?? null,
+          ];
+          if (JSON.stringify(measuredCompaction(result)) === JSON.stringify(wanted)) return result;
+          issues.push(
+            `Skipped a ${harness} store entry published ${entry.publishedAt}: it measured a different compaction setup.`,
           );
           return null;
         }

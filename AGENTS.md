@@ -225,20 +225,26 @@ packages), regenerating `pnpm-lock.yaml` in the same PR. See
 
 ## Changesets & contributor credit
 
-- Every PR touching published `eve` needs `pnpm changeset` (`patch` for
-  fixes/non-API changes, `minor` for additive public API, `major` only for
-  breaking stable API; never `major` for experimental/internal). Docs-only,
-  internal-tooling, and fixture PRs need none. When in doubt, add one.
+- Add `pnpm changeset` only when a PR changes user-visible behavior,
+  performance, or the public API of a published package (`patch` for
+  user-facing fixes/perf, `minor` for additive public API, `major` only for
+  breaking stable API; never `major` for experimental/internal). Do not add a
+  changeset for pure refactors or type/file moves with no user-visible effect,
+  for unpublished or inaccessible internal surfaces (such as in-memory or
+  embedded runtime code not exported in `package.json`), or for docs-only,
+  test-only, internal-tooling, and fixture PRs.
 - Start the changeset body with one release-note sentence. PRs with changesets
   must prefix the PR title (and squash-merge subject) with `feat:`, `perf:`,
   `fix:`, `docs(feature):`, `docs(bugfix):`, or an internal type (`chore:`,
   `refactor:`, `test:`, `ci:`, `build:`, `internal:`). Validate with
   `pnpm guard:invariants`. See
   [Changeset summaries](./CONTRIBUTING.md#changeset-summaries).
-- When building on an external contributor's issue, prompt, plan, or closed PR,
-  thank them by `@handle` in the changeset (or PR description if no changeset),
-  link their issue/PR, and add `Co-authored-by` when following their code or
-  plan. See [Crediting contributors](./CONTRIBUTING.md#crediting-contributors).
+- When building on an **external** (non-maintainer / non-Vercel) contributor's
+  issue, prompt, plan, or closed PR, thank them by `@handle` in the changeset
+  (or PR description if no changeset), link their issue/PR, and add
+  `Co-authored-by` when following their code or plan. Never add `Thanks @handle`
+  credits for core `eve` developers or teammates. See
+  [Crediting contributors](./CONTRIBUTING.md#crediting-contributors).
 
 ## Security
 

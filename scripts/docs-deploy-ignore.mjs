@@ -25,7 +25,7 @@ const hasRef = (name) => {
 };
 
 const DOCS_BUILD_PATH_RE =
-  /^(apps\/docs\/|docs\/|packages\/eve-catalog\/|packages\/eve-recall\/|packages\/eve-agent-browser\/|packages\/eve-agent-desktop\/|packages\/eve-board\/|packages\/eve-self-improvement\/|packages\/eve\/public-api\/|packages\/eve\/src\/public\/|scripts\/materialize-registry-release-requirements|scripts\/validate-public-registry-requirements|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)/;
+  /^(apps\/docs\/|docs\/|packages\/eve-catalog\/|packages\/eve-recall\/|packages\/eve-agent-browser\/|packages\/eve-agent-desktop\/|packages\/eve-board\/|packages\/eve-self-improvement\/|packages\/eve\/public-api\/|packages\/eve\/src\/public\/|scripts\/materialize-registry-release-requirements|scripts\/validate-public-registry-requirements|scripts\/turbopack-roots\.mjs$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$)/;
 
 try {
   let base = "";

@@ -1,4 +1,4 @@
-import type { SessionAuthContext } from "#channel/types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ToolSchema } from "#tools/schema.js";
 

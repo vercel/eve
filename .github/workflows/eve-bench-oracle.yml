@@ -15,6 +15,7 @@ on:
         required: true
 permissions:
   contents: read
+
 jobs:
   plan:
     if: >-
