@@ -1,9 +1,9 @@
 {
   "id": "02-harness-internal-stage-gate",
-  "invariant": "A public defineHarness() layer cannot declare the internal call or intake stages that eve reserves for its own layers.",
+  "invariant": "defineHarness() rejects unknown or unexposed stages (such as intake) and invalid layer options.",
   "file": "packages/eve/src/shared/harness-definition.ts",
-  "find": "check(entry, internal ? INTERNAL_STAGES : PUBLIC_STAGES)",
-  "replace": "check(entry, INTERNAL_STAGES)",
+  "find": "if (!STAGES.has(key)) {",
+  "replace": "if (false) {",
   "test": "src/definitions/harness/stack.test.ts",
-  "filter": "accepts only the public stages, extends: false, and stage values of the right type"
+  "filter": "accepts only the valid stages, extends: false, and stage values of the right type"
 }

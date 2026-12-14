@@ -120,7 +120,6 @@ export class WorkflowBundleBuilder {
       outfile: stepsPath,
       projectRoot: this.transformProjectRoot,
       sideEffectFiles: [this.#compiledArtifactsBootstrapPath],
-      workingDir: this.config.workingDir,
     });
     const { manifest: workflowsManifest } = await this.createWorkflowsBundle({
       appWorkflowFiles: appEntries.workflowModules,
@@ -279,7 +278,6 @@ export class WorkflowBundleBuilder {
           manifest,
           projectRoot: this.transformProjectRoot,
           sideEffectFiles: [...workflowFiles, ...serdeOnlyFiles],
-          workingDir: this.config.workingDir,
         }),
         ...(isAppLayer
           ? [

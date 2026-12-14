@@ -1,3 +1,4 @@
+import { isSummaryMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
 import { createFrameworkUserMessage } from "#harness/messages.js";
@@ -9,7 +10,6 @@ import {
   withCompactionInternals,
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
-import { COMPACTION_CHECKPOINT_MARKER } from "#shared/compaction-checkpoint.js";
 
 import {
   COMPACTION_PROMPT_ENVELOPE,
@@ -101,7 +101,7 @@ describe("textCompaction()", () => {
     );
 
     expect(requests).toHaveLength(1);
-    expect(kept.slice(0, 2)).toEqual(checkpointHead("SUMMARY"));
+    expect(kept.slice(0, 1)).toEqual(checkpointHead("SUMMARY"));
     expect(kept.at(-1)).toEqual(user("Now."));
   });
 
@@ -274,7 +274,7 @@ describe("textCompaction({ placement })", () => {
 
     const kept = [...(await textCompaction({ placement: "bottom" })(withHistory(ctx, history)))!];
 
-    expect(kept.slice(-3)).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
+    expect(kept.slice(-2)).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
     expect(extractPreviousCheckpoint(kept as never).previousCheckpoint).toBe("SUMMARY");
     expect(
       kept.filter((message) => message.role === "user" && message.content === "Now."),
@@ -302,10 +302,8 @@ describe("textCompaction({ placement })", () => {
     const second = context("automatic", true);
     const next = [...(await strategy(withHistory(second.ctx, later)))!];
 
-    expect(next.filter((message) => message.content === COMPACTION_CHECKPOINT_MARKER)).toHaveLength(
-      1,
-    );
-    expect(next.slice(-3)).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
+    expect(next.filter((message) => isSummaryMessage(message as never))).toHaveLength(1);
+    expect(next.slice(-2)).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
     expect(JSON.stringify(second.requests[0]!.messages)).not.toContain("Now.");
   });
 
@@ -335,7 +333,7 @@ describe("textCompaction({ placement })", () => {
     const kept = [...(await textCompaction({ placement: "bottom" })(withHistory(ctx, midTurn)))!];
 
     expect(kept.slice(1, 4)).toEqual([user("Now."), ...toolTurn("live")]);
-    expect(kept.slice(4, 6)).toEqual(checkpointHead("SUMMARY"));
+    expect(kept.slice(4, 5)).toEqual(checkpointHead("SUMMARY"));
     expect(kept.at(-1)).toMatchObject({ kind: "execution.continuation" });
     expect(JSON.stringify(requests[0]!.messages)).not.toContain("live");
     expect(JSON.stringify(requests[0]!.messages)).not.toContain("Now.");

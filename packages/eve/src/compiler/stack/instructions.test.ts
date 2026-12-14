@@ -26,7 +26,7 @@ const system = async (ctx: ReturnType<typeof definitionSession>["ctx"]) => {
     finalReplyOnly: false,
     session: {},
   });
-  return typeof prompt === "string" ? [] : prompt.slice(1);
+  return prompt.map((block) => block.text);
 };
 
 describe("dynamic instructions", () => {
@@ -156,7 +156,7 @@ describe("workspace working directory instruction", () => {
       session: {},
     };
     await evaluateStepValues(step, { conversation: [] });
-    const prompt = await stepSystem(step);
+    const prompt = (await stepSystem(step)).map((block) => block.text).join("\n\n");
 
     expect(prompt).toContain("Current working directory: /workspace");
     expect(getSandbox).not.toHaveBeenCalled();
@@ -171,7 +171,7 @@ describe("workspace working directory instruction", () => {
       session: {},
     };
     await evaluateStepValues(step, { conversation: [] });
-    const prompt = await stepSystem(step);
+    const prompt = (await stepSystem(step)).map((block) => block.text).join("\n\n");
 
     expect(prompt).not.toContain("Current working directory:");
     expect(getSandbox).not.toHaveBeenCalled();
@@ -190,9 +190,9 @@ describe("workspace working directory instruction", () => {
       session: {},
     };
     await evaluateStepValues(step, { conversation: [] });
-    const first = await stepSystem(step);
+    const first = (await stepSystem(step)).map((block) => block.text).join("\n\n");
     await evaluateStepValues(step, { conversation: [] });
-    const second = await stepSystem(step);
+    const second = (await stepSystem(step)).map((block) => block.text).join("\n\n");
 
     expect(first).toContain("Current working directory: /testbed");
     expect(first).toContain("Workspace\n- You have access to authored files");

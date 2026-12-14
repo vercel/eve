@@ -19,6 +19,7 @@ import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 import {
   buildAgentStack,
+  compactionModelLayer,
   loadDynamicModelLayer,
   resolveEveDynamicModel,
   settingsOf,
@@ -26,6 +27,7 @@ import {
   type AgentLayers,
 } from "./compiled-stack.js";
 import { connectionLayer } from "./connections.js";
+import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { stackOf, type HarnessLayer } from "#definitions/harness/stack.js";
@@ -183,6 +185,7 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
   const agent = bundle.resolvedAgent;
   const model = await loadDynamicModelLayer(bundle);
   const staticModel = staticModelLayer(bundle);
+  const compactionModel = compactionModelLayer(bundle.turnAgent.compactionModel);
   const compaction = agent.config?.experimental?.compaction;
   const harness = stackOf(
     [
@@ -190,11 +193,11 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
         ? []
         : [
             {
-              harness: defineHarness({ compact: compaction }),
+              harness: defineHarness({ compact: adaptCompactionStrategy(compaction) }),
               label: agent.config?.source?.logicalPath ?? "agent.ts",
             },
           ]),
-      { harness: defaultEveHarness, label: "eve" },
+      { harness: defaultEveHarness, implicit: true, label: "eve" },
     ],
     (result) => resolveEveDynamicModel(result, bundle),
   );
@@ -215,7 +218,7 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
       ),
     },
     instructions: declared(agent, "instructions").map(dynamicInstructionsLayer),
-    model: [staticModel, model].filter((layer) => layer !== undefined),
+    model: [compactionModel, staticModel, model].filter((layer) => layer !== undefined),
     skills: declared(agent, "skill").map(skillLayer),
     tools: declared(agent, "tool").map(toolLayer),
   };

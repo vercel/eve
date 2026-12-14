@@ -21,7 +21,6 @@ describe("writeNitroStepEntrypoint", () => {
         outfile,
         projectRoot: "G:\\projects\\eve",
         sideEffectFiles: [],
-        workingDir: "G:\\projects\\eve",
       });
 
       await expect(readFile(outfile, "utf8")).resolves.toBe(

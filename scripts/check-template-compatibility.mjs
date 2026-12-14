@@ -18,6 +18,26 @@ import { execFileSync, spawn } from "node:child_process";
 import { resolveSandboxImage } from "./resolve-sandbox-image.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
+
+const resolveWorkspaceCatalogVersion = (packageName) => {
+  const contents = readFileSync(join(repoRoot, "pnpm-workspace.yaml"), "utf8");
+  let inCatalog = false;
+  for (const line of contents.split(/\r?\n/)) {
+    if (/^catalog:\s*$/.test(line)) {
+      inCatalog = true;
+      continue;
+    }
+    if (inCatalog) {
+      if (/^\S/.test(line)) break;
+      const match = line.match(/^\s+(?:"([^"]+)"|([\w@/.-]+)):\s*"([^"]+)"/);
+      if (!match) continue;
+      if ((match[1] ?? match[2]) === packageName) return match[3];
+    }
+  }
+  return undefined;
+};
+
+const WORKSPACE_AI_SDK_VERSION = resolveWorkspaceCatalogVersion("ai");
 const templatesDirectory = join(repoRoot, "apps", "templates");
 
 // Each template runs in its own copy under `temporaryDirectory` with its own
@@ -659,6 +679,14 @@ const checkTemplate = async (
   }
 
   manifest.dependencies.eve = `file:${tarball}`;
+  if (WORKSPACE_AI_SDK_VERSION !== undefined) {
+    if (manifest.dependencies?.ai !== undefined) {
+      manifest.dependencies.ai = WORKSPACE_AI_SDK_VERSION;
+    }
+    if (manifest.devDependencies?.ai !== undefined) {
+      manifest.devDependencies.ai = WORKSPACE_AI_SDK_VERSION;
+    }
+  }
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
   process.stdout.write(
