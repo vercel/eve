@@ -33,9 +33,7 @@ runs:
     - name: Resolve the pnpm store
       id: store
       shell: bash
-      run: |
-        echo "path=$(pnpm store path --silent)" >>"$GITHUB_OUTPUT"
-        echo "PNPM_CONFIG_VIRTUAL_STORE_TYPE=project" >>"$GITHUB_ENV"
+      run: echo "path=$(pnpm store path --silent)" >>"$GITHUB_OUTPUT"
 
     # Restore the pnpm store and lockfile verification verdict in one request.
     # The combined cache starts cold until main saves a v2 entry for the job.

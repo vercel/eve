@@ -34,9 +34,6 @@ permissions:
   contents: read
   actions: read
 
-env:
-  PNPM_CONFIG_VIRTUAL_STORE_TYPE: project
-
 jobs:
   mirror:
     name: mirror
