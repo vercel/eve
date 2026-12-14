@@ -130,10 +130,23 @@ function compactionEnv(compaction: CompactionOptions | undefined): Record<string
   return env;
 }
 
+const EVE_CONNECTION_NAME = /^[a-z][a-z0-9-]{0,63}$/u;
+
+function assertEveConnectionNames(mcpServers: HarnessPrepareContext["mcpServers"]): void {
+  for (const { name } of mcpServers) {
+    if (!EVE_CONNECTION_NAME.test(name)) {
+      throw new Error(
+        `eve connection names are lowercase letters, digits and dashes, starting with a letter (max 64): rename MCP server "${name}" in task.toml`,
+      );
+    }
+  }
+}
+
 async function prepare(
   options: EveHarnessOptions,
   ctx: HarnessPrepareContext,
 ): Promise<HarnessBundle> {
+  assertEveConnectionNames(ctx.mcpServers);
   if (options.eve.kind === "prebuilt") {
     return preparePrebuilt(options.agentDir, options.reasoning, options.compaction, ctx);
   }
