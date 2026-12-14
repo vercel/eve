@@ -6,10 +6,17 @@ import {
   messageMatches,
   nameIs,
   typeIs,
+  type LinkPredicate,
   type SemanticErrorRule,
 } from "../rule.js";
 
 const GATEWAY_AUTH_FAILURE_SUMMARY_NAME = "AI Gateway authentication failed";
+
+function textMatches(pattern: RegExp): LinkPredicate {
+  return (link) =>
+    pattern.test(link.message) ||
+    (link.bodyMessage !== undefined && pattern.test(link.bodyMessage));
+}
 
 const gatewayAuthenticationFailure = anyOf(
   nameIs("GatewayAuthenticationError"),
@@ -46,12 +53,36 @@ export const GATEWAY_RULES: readonly SemanticErrorRule[] = [
     hint: "Add credits in the Vercel dashboard, then retry.",
   },
   {
-    id: "gateway-budget-exhausted",
+    id: "gateway-user-budget-exhausted",
+    name: "AI Gateway user budget exceeded",
+    tags: ["gateway", "config", "recoverable"],
+    when: textMatches(/User budget exceeded/i),
+    message: "Your AI Gateway user budget has been exceeded.",
+    hint: "Increase your user budget in AI Gateway settings, or ask an administrator to raise it, then retry.",
+  },
+  {
+    id: "gateway-team-budget-exhausted",
+    name: "AI Gateway team budget exceeded",
+    tags: ["gateway", "config", "recoverable"],
+    when: textMatches(/Team budget exceeded/i),
+    message: "The AI Gateway team budget has been exceeded.",
+    hint: "Ask your administrator to increase the team budget, then retry.",
+  },
+  {
+    id: "gateway-project-budget-exhausted",
     name: "AI Gateway project budget exceeded",
     tags: ["gateway", "config", "recoverable"],
-    when: anyOf(typeIs("quota_for_entity_exceeded"), messageMatches(/Project budget exceeded/i)),
+    when: textMatches(/Project budget exceeded/i),
     message: "The AI Gateway project budget has been exceeded.",
     hint: "Ask your administrator to increase the project budget, then retry.",
+  },
+  {
+    id: "gateway-budget-exhausted",
+    name: "AI Gateway budget exceeded",
+    tags: ["gateway", "config", "recoverable"],
+    when: typeIs("quota_for_entity_exceeded"),
+    message: "An AI Gateway budget has been exceeded.",
+    hint: "Check your AI Gateway budgets in the Vercel dashboard or ask an administrator to increase the limit, then retry.",
   },
   {
     id: "gateway-free-tier-model-restricted",
