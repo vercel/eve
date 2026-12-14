@@ -95,6 +95,14 @@ describe("summarizeKnownError (catalog table)", () => {
       id: "gateway-project-budget-exhausted",
     },
     {
+      title: "gateway api key budget exhausted by upstream type",
+      error: gatewayUpstreamBillingError(
+        "quota_for_entity_exceeded",
+        "API key budget exceeded. Current spend: $10.01, limit: $10.00.",
+      ),
+      id: "gateway-api-key-budget-exhausted",
+    },
+    {
       title: "gateway unspecified entity budget exhausted by upstream type",
       error: gatewayUpstreamBillingError(
         "quota_for_entity_exceeded",
@@ -456,6 +464,7 @@ describe("summarizeKnownError (catalog table)", () => {
 
   it("returns null for unrecognized errors and non-error throwables", () => {
     expect(summarizeKnownError(new Error("something else went wrong"))).toBeNull();
+    expect(summarizeKnownError(new Error("Team budget exceeded in custom hook"))).toBeNull();
     expect(summarizeKnownError("string throw")).toBeNull();
     expect(summarizeKnownError(null)).toBeNull();
     expect(summarizeKnownError(undefined)).toBeNull();
