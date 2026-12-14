@@ -562,10 +562,10 @@ export async function deliverSlackMessage(input: {
       input.resolvesTypedInput && edit === undefined
         ? slackTypedText(message.text, input.botUserId)
         : "";
+    const idempotencyKey = deliveryKey(input.kind, rawMessage, edit, input.eventId);
     const sendOptions: SlackSendOptions = {
       auth: input.result.auth,
-      ...(input.eventId !== undefined &&
-        input.eventId.length > 0 && { idempotencyKey: input.eventId }),
+      ...(idempotencyKey !== undefined && { idempotencyKey }),
       ...(input.result.turnPolicy !== undefined && { turnPolicy: input.result.turnPolicy }),
       ...(channelContext.length > 0 && { context: channelContext }),
       ...(edit === undefined && { title, ...(history !== undefined && { history }) }),
@@ -585,6 +585,18 @@ export async function deliverSlackMessage(input: {
 export function slackTypedText(text: string, botUserId: string | undefined): string {
   if (botUserId === undefined) return text;
   return text.replace(new RegExp(`<@${botUserId}(?:\\|[^>]*)?>`, "gu"), "").trim();
+}
+
+function deliveryKey(
+  kind: string,
+  message: SlackMessage,
+  edit: SlackMessageEdit | undefined,
+  eventId: string | undefined,
+): string | undefined {
+  if (kind === "app_mention" && edit === undefined) {
+    return `slack-mention:${message.channelId}:${message.ts}`;
+  }
+  return eventId !== undefined && eventId.length > 0 ? eventId : undefined;
 }
 
 export function threadlessIdentityFromKey(idempotencyKey: string): string {

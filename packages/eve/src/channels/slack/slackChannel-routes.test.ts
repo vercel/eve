@@ -2020,7 +2020,7 @@ describe("slackChannel Slackbot system notices", () => {
     );
   });
 
-  it("processes an unseen http_timeout retry, passes event_id as idempotencyKey, and drops duplicates", async () => {
+  it("processes an unseen http_timeout retry, keys the mention by its message, and drops duplicates", async () => {
     const channel = slackChannel({
       credentials: { botToken: "xoxb-test" },
       onAppMention: () => ({ auth: null }),
@@ -2048,7 +2048,7 @@ describe("slackChannel Slackbot system notices", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledWith(
       "C01:1700000000.000500",
-      expect.objectContaining({ idempotencyKey: "EvRetryColdStart" }),
+      expect.objectContaining({ idempotencyKey: "slack-mention:C01:1700000000.000500" }),
     );
 
     const duplicateRetry = signed(body);
@@ -2056,6 +2056,89 @@ describe("slackChannel Slackbot system notices", () => {
     duplicateRetry.headers.set("x-slack-retry-reason", "http_timeout");
     const duplicateResponse = await firePost(channel, duplicateRetry, send);
     expect(duplicateResponse.status).toBe(200);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  function mentionEvents(ts: string): { readonly appMention: Request; readonly message: Request } {
+    const event = {
+      channel: "C01",
+      channel_type: "channel",
+      text: "<@UBOT> what happened to the deploy?",
+      thread_ts: "1700000000.000800",
+      ts,
+      user: "U01",
+    };
+    const envelope = (type: string, eventId: string) =>
+      signed(
+        JSON.stringify({
+          authorizations: [{ is_bot: true, user_id: "UBOT" }],
+          event: { ...event, type },
+          event_id: eventId,
+          team_id: "T01",
+          type: "event_callback",
+        }),
+      );
+    return {
+      appMention: envelope("app_mention", `EvMention${ts}`),
+      message: envelope("message", `EvMessage${ts}`),
+    };
+  }
+
+  it("answers a mention from its message event when the app_mention never arrives", async () => {
+    const onAppMention = vi.fn(() => ({ auth: null }));
+    const onMessage = vi.fn(() => null);
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onAppMention,
+      onMessage,
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+
+    await firePost(channel, mentionEvents("1700000000.000801").message, send);
+
+    expect(onAppMention).toHaveBeenCalledTimes(1);
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith(
+      "C01:1700000000.000800",
+      expect.objectContaining({ idempotencyKey: "slack-mention:C01:1700000000.000801" }),
+    );
+  });
+
+  it("gives a mention's message and app_mention events the same delivery key", async () => {
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onAppMention: () => ({ auth: null }),
+      onMessage: () => null,
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const { appMention, message } = mentionEvents("1700000000.000802");
+
+    await firePost(channel, message, send);
+    await firePost(channel, appMention, send);
+
+    const keys = send.mock.calls.map(
+      ([, input]) => (input as ObservedChannelDelivery<SlackChannelState>).idempotencyKey,
+    );
+    expect(keys).toEqual([
+      "slack-mention:C01:1700000000.000802",
+      "slack-mention:C01:1700000000.000802",
+    ]);
+  });
+
+  it("sends a mention's message event to onMessage as a mention when there is no onAppMention", async () => {
+    const mentioned = vi.fn();
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onMessage: (ctx) => {
+        mentioned(ctx.isBotMentioned());
+        return { auth: null };
+      },
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+
+    await firePost(channel, mentionEvents("1700000000.000803").message, send);
+
+    expect(mentioned).toHaveBeenCalledWith(true);
     expect(send).toHaveBeenCalledTimes(1);
   });
 

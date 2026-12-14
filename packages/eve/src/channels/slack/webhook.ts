@@ -201,10 +201,14 @@ export async function handleEventPost(input: {
   }
 
   const onMessage = config.onMessage;
-  if (dispatch === null && onMessage !== undefined) {
+  if (dispatch === null && builtinDefault === null) {
     const message = parseMessageEvent(envelope);
     if (message !== null && !isIgnoredSlackMessage({ appId, botUserId }, message)) {
-      if (botUserId === undefined || !message.text.includes(`<@${botUserId}`)) {
+      if (mentionsBot(message.text, botUserId)) {
+        const handler = config.onAppMention ?? onMessage;
+        if (handler !== undefined) dispatch = dispatchMessage("app_mention", message, handler);
+        else builtinDefault = dispatchMessage("app_mention", message, defaultOnMessage);
+      } else if (onMessage !== undefined) {
         dispatch = dispatchMessage("channel_message", message, onMessage);
       }
     }
