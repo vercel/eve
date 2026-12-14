@@ -42,7 +42,7 @@ export const COMPACTION_STRATEGIES = ["default", "text", "text-bottom", "referen
 export const DEFAULT_DATASET = "swe-lean";
 
 /**
- * A weekly run of one compaction strategy on a compaction dataset, eve alone. The window is
+ * A daily run of one compaction strategy on a compaction dataset, eve alone. The window is
  * small enough that the dataset's tasks reach the compaction threshold. Each run has its own
  * cron, hours from the others, because Vercel Sandbox limits how fast vCPUs can be allocated.
  * Native compaction is OpenAI's server-side compaction and throws on any other provider, so
@@ -62,7 +62,7 @@ function compactionRun(dataset, compaction, contextWindow) {
  * run refreshes the default harnesses' deepswe-lean baselines on every model family. The
  * daily run benchmarks how well a coding agent authors eve projects on the commit:
  * Claude Code on the low-tier Anthropic model, as the nightly run of the retired
- * authoring-benchmark.yml did. The Wednesday runs compare eve's compaction strategies on
+ * authoring-benchmark.yml did. The Tuesday to Sunday runs compare eve's compaction strategies on
  * loca-compaction (a 32K window) and mem2act-unichat (an 8K window), on Anthropic and OpenAI,
  * except the native runs, which cover only OpenAI.
  */
@@ -73,12 +73,12 @@ export const SCHEDULES = {
     harnesses: ["claude-code"],
     families: ["anthropic-low"],
   },
-  "23 0 * * 3": compactionRun("loca-compaction", "default", "32000"),
-  "23 4 * * 3": compactionRun("loca-compaction", "text", "32000"),
-  "23 8 * * 3": compactionRun("loca-compaction", "native", "32000"),
-  "23 15 * * 3": compactionRun("mem2act-unichat", "default", "8000"),
-  "23 17 * * 3": compactionRun("mem2act-unichat", "text", "8000"),
-  "23 19 * * 3": compactionRun("mem2act-unichat", "native", "8000"),
+  "23 0 * * 0,2-6": compactionRun("loca-compaction", "default", "32000"),
+  "23 4 * * 0,2-6": compactionRun("loca-compaction", "text", "32000"),
+  "23 8 * * 0,2-6": compactionRun("loca-compaction", "native", "32000"),
+  "23 15 * * 0,2-6": compactionRun("mem2act-unichat", "default", "8000"),
+  "23 17 * * 0,2-6": compactionRun("mem2act-unichat", "text", "8000"),
+  "23 19 * * 0,2-6": compactionRun("mem2act-unichat", "native", "8000"),
 };
 
 /**

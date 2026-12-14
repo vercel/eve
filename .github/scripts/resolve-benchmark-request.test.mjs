@@ -509,8 +509,8 @@ test("the daily schedule publishes authoring for Claude Code on Haiku with the c
   });
 });
 
-test("the Wednesday schedules run each compaction strategy on the compaction datasets", async () => {
-  const runs = Object.entries(SCHEDULES).filter(([cron]) => cron.endsWith(" * * 3"));
+test("the Tuesday to Sunday schedules run each compaction strategy on the compaction datasets", async () => {
+  const runs = Object.entries(SCHEDULES).filter(([cron]) => cron.endsWith(" * * 0,2-6"));
   assert.deepEqual(
     runs.map(([, run]) => [run.dataset, run.compaction.compaction, run.compaction.contextWindow]),
     [
@@ -523,7 +523,7 @@ test("the Wednesday schedules run each compaction strategy on the compaction dat
     ],
   );
   const input = fixture({ eventName: "schedule" });
-  input.context.payload.schedule = "23 8 * * 3";
+  input.context.payload.schedule = "23 8 * * 0,2-6";
   assert.deepEqual(await resolve(input), {
     harness: "eve",
     slug: "eve+native+w32000",
@@ -539,9 +539,9 @@ test("the Wednesday schedules run each compaction strategy on the compaction dat
     sha: input.context.sha,
     pr: "",
   });
-  input.context.payload.schedule = "23 4 * * 3";
+  input.context.payload.schedule = "23 4 * * 0,2-6";
   assert.deepEqual((await resolve(input)).models, [anthropic, openai]);
-  input.context.payload.schedule = "23 19 * * 3";
+  input.context.payload.schedule = "23 19 * * 0,2-6";
   assert.deepEqual((await resolve(input)).models, [openai]);
 });
 
