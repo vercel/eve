@@ -15,16 +15,21 @@ const marker = (ttl: "5m" | "1h") => ({
 });
 
 describe("cache-aware waits", () => {
-  it("does not advertise an unsupported, disabled or unknown cache", () => {
-    expect(cacheWaitGuidance(other, true)).toBeUndefined();
-    expect(cacheWaitGuidance(gatewayAuto, undefined)).toBeUndefined();
-    expect(cacheWaitGuidance(gatewayAuto, false)).toBeUndefined();
-    expect(cacheWaitGuidance(gatewayAuto, true, { gateway: { caching: "off" } })).toBeUndefined();
-    expect(cacheWaitGuidance({ ...gatewayAuto, provider: "vercel" }, true)).toBeUndefined();
+  it("does not advertise an unsupported, disabled or unknown cache, or a missing wait tool", () => {
+    expect(cacheWaitGuidance(other, true, undefined, true)).toBeUndefined();
+    expect(cacheWaitGuidance(gatewayAuto, undefined, undefined, true)).toBeUndefined();
+    expect(cacheWaitGuidance(gatewayAuto, false, undefined, true)).toBeUndefined();
+    expect(
+      cacheWaitGuidance(gatewayAuto, true, { gateway: { caching: "off" } }, true),
+    ).toBeUndefined();
+    expect(
+      cacheWaitGuidance({ ...gatewayAuto, provider: "vercel" }, true, undefined, true),
+    ).toBeUndefined();
+    expect(cacheWaitGuidance(gatewayAuto, true, undefined, false)).toBeUndefined();
   });
   it("preserves the base breakpoint and derives a stable wait budget from the model", () => {
     for (const profile of [gatewayAuto, direct("5m"), direct("1h")]) {
-      const waitGuidance = cacheWaitGuidance(profile, true);
+      const waitGuidance = cacheWaitGuidance(profile, true, undefined, true);
       expect(waitGuidance).toContain(
         profile.anthropicCache?.ttl === "1h" ? "timeoutSeconds=3000" : "timeoutSeconds=240",
       );

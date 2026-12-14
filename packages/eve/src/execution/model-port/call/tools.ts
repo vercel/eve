@@ -29,11 +29,7 @@ export async function prepareModelTools(input: {
     tools: catalog.advertised,
   });
   const wait = modelTools[TASK_WAIT_TOOL_NAME];
-  if (
-    input.cacheAwareWaits &&
-    wait &&
-    catalog.advertised.get(TASK_WAIT_TOOL_NAME)?.frameworkAction === "task-wait"
-  ) {
+  if (input.cacheAwareWaits && wait && offersTaskWait(catalog)) {
     wait.inputSchema = toModelSchema(cacheAwareTaskWaitTool.inputSchema, "input");
   }
   if (input.outputSchema !== undefined) {
@@ -51,6 +47,10 @@ export async function prepareModelTools(input: {
     }
   }
   return effectiveTools;
+}
+
+export function offersTaskWait(catalog: Pick<StepCatalog, "advertised">): boolean {
+  return catalog.advertised.get(TASK_WAIT_TOOL_NAME)?.frameworkAction === "task-wait";
 }
 
 export function endsTurnTools(catalog: StepCatalog, applies: boolean): EndsTurnTools {

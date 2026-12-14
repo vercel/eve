@@ -63,9 +63,10 @@ export function prepareStepRequest(input: {
 export function cacheWaitGuidance(
   profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
   enabled: boolean | undefined,
-  providerOptions?: Record<string, JsonObject>,
+  providerOptions: Record<string, JsonObject> | undefined,
+  offersTaskWait: boolean,
 ): string | undefined {
-  if (!enabled) return undefined;
+  if (!enabled || !offersTaskWait) return undefined;
   const ttl =
     profile.anthropicCache?.ttl ??
     (profile.gateway &&

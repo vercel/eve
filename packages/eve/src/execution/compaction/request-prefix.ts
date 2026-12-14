@@ -4,7 +4,7 @@ import { stepCatalog, stepSystem, type StepSource } from "#definitions/harness/s
 import type { RequestPrefix } from "#execution/compaction/strategy.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { cacheWaitGuidance, modelInstructions } from "#execution/model-port/call/request.js";
-import { prepareModelTools } from "#execution/model-port/call/tools.js";
+import { offersTaskWait, prepareModelTools } from "#execution/model-port/call/tools.js";
 import { resolveModelProfile } from "#execution/model-port/model-profile.js";
 import type { HarnessSession } from "#harness/types.js";
 
@@ -15,7 +15,13 @@ export async function requestPrefix(
 ): Promise<RequestPrefix> {
   const enabled = reference.promptCache?.experimentalCacheAwareWaits;
   const profile = resolveModelProfile(model, enabled ? reference.promptCache : undefined);
-  const waitGuidance = cacheWaitGuidance(profile, enabled, reference.providerOptions);
+  const catalog = await stepCatalog(step);
+  const waitGuidance = cacheWaitGuidance(
+    profile,
+    enabled,
+    reference.providerOptions,
+    offersTaskWait(catalog),
+  );
   return {
     instructions: modelInstructions({
       instructions: await stepSystem(step),
@@ -24,7 +30,7 @@ export async function requestPrefix(
     }),
     tools: await prepareModelTools({
       cacheAwareWaits: waitGuidance !== undefined,
-      catalog: await stepCatalog(step),
+      catalog,
       outputSchema: step.session.outputSchema,
       profile,
     }),

@@ -147,6 +147,7 @@ import {
   type EndsTurnTools,
   endsTurnTools,
   frameworkToolNames,
+  offersTaskWait,
   prepareModelTools,
 } from "./tools.js";
 import { withUniqueCallIds } from "./unique-call-ids.js";
@@ -359,13 +360,24 @@ export async function runModelStep(
       await store.apply(retryRun({ attempt, error: modelCallErrorInfo(error), runId, usage }));
     }
   };
-  const waitGuidance = cacheWaitGuidance(
-    profile,
-    reference.promptCache?.experimentalCacheAwareWaits,
-    reference.providerOptions,
-  );
-  const turnInstructions = (extraSystemNote: string | undefined, instructions = system) =>
-    modelInstructions({ extraSystemNote, instructions, profile, waitGuidance });
+  const waitGuidanceFor = (offered: Pick<StepCatalog, "advertised">) =>
+    cacheWaitGuidance(
+      profile,
+      reference.promptCache?.experimentalCacheAwareWaits,
+      reference.providerOptions,
+      offersTaskWait(offered),
+    );
+  const turnInstructions = (
+    extraSystemNote: string | undefined,
+    offered: Pick<StepCatalog, "advertised">,
+    instructions = system,
+  ) =>
+    modelInstructions({
+      extraSystemNote,
+      instructions,
+      profile,
+      waitGuidance: waitGuidanceFor(offered),
+    });
   const shapeRequest = hasStage(stack, "request");
 
   const prepareMessages = async () => {
@@ -395,7 +407,7 @@ export async function runModelStep(
     runtime.setFrameworkTools(frameworkToolNames(catalog));
     const tools = await prepareModelTools({
       applyCacheBreakpoint: !shapeRequest,
-      cacheAwareWaits: waitGuidance !== undefined,
+      cacheAwareWaits: waitGuidanceFor(catalog) !== undefined,
       catalog,
       disabledProviderTools: override.disabledProviderTools,
       outputSchema: store.session().outputSchema,
@@ -409,7 +421,7 @@ export async function runModelStep(
       providerOptions: reference.providerOptions,
     });
     const framed = callFraming(override, native.messages, profile);
-    const instructions = turnInstructions(framed.extraSystemNote);
+    const instructions = turnInstructions(framed.extraSystemNote, catalog);
     const envelopeTokens = await estimateRequestEnvelope({
       history: prepareNativeCompactionRequest(profile, {
         messages: projectedMessages,
@@ -642,7 +654,7 @@ export async function runModelStep(
     );
     generation.begin();
     const framed = await materializeAttempt(override, messages, profile, runtime.ctx);
-    let instructions = turnInstructions(framed.extraSystemNote);
+    let instructions = turnInstructions(framed.extraSystemNote, catalog);
     let callMessages = framed.messages;
     let effectiveTools = tools;
     let attemptCatalog = catalog;
@@ -680,9 +692,8 @@ export async function runModelStep(
           ),
         }),
       );
-      instructions = turnInstructions(
-        framed.extraSystemNote,
-        renderSystem(sectionsOf(draftSections, shaped.instructions, "harness:request")),
+      const shapedSystem = renderSystem(
+        sectionsOf(draftSections, shaped.instructions, "harness:request"),
       );
       callMessages = [...shaped.messages];
       effectiveTools = narrowRequestTools(tools, shaped.tools);
@@ -703,6 +714,7 @@ export async function runModelStep(
           };
         }
       }
+      instructions = turnInstructions(framed.extraSystemNote, attemptCatalog, shapedSystem);
       if (profile.anthropicCache) {
         effectiveTools = applyLastToolCacheBreakpoint(effectiveTools, profile.anthropicCache);
       }
