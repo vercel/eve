@@ -1,37 +1,52 @@
-let workflowWorldLoader: (() => Promise<unknown>) | undefined;
-let workflowWorldLoadPromise: Promise<void> | undefined;
-let workflowWorldCloser: (() => Promise<void>) | undefined;
+import { eveGlobal } from "#shared/eve-global.js";
+
+interface WorkflowWorldLifecycleState {
+  closer: (() => Promise<void>) | undefined;
+  loadPromise: Promise<void> | undefined;
+  loader: (() => Promise<unknown>) | undefined;
+}
+
+function lifecycleState(): WorkflowWorldLifecycleState {
+  return eveGlobal("eve.workflow-world-lifecycle", () => ({
+    closer: undefined,
+    loadPromise: undefined,
+    loader: undefined,
+  }));
+}
 
 export function registerWorkflowWorldLoader(loader: () => Promise<unknown>): void {
-  workflowWorldLoader = loader;
-  workflowWorldLoadPromise = undefined;
-  workflowWorldCloser = undefined;
+  const state = lifecycleState();
+  state.loader = loader;
+  state.loadPromise = undefined;
+  state.closer = undefined;
 }
 
 export async function ensureWorkflowWorldInstalled(): Promise<void> {
-  const loader = workflowWorldLoader;
+  const state = lifecycleState();
+  const loader = state.loader;
   if (loader === undefined) return;
-  workflowWorldLoadPromise ??= Promise.resolve(loader()).then(
+  state.loadPromise ??= Promise.resolve(loader()).then(
     () => undefined,
     (error) => {
-      workflowWorldLoadPromise = undefined;
+      state.loadPromise = undefined;
       throw error;
     },
   );
-  await workflowWorldLoadPromise;
+  await state.loadPromise;
 }
 
 export function registerWorkflowWorldCloser(closer: () => Promise<void>): void {
-  workflowWorldCloser = closer;
+  lifecycleState().closer = closer;
 }
 
 export async function closeInstalledWorkflowWorld(): Promise<void> {
-  if (workflowWorldLoadPromise !== undefined) {
-    await workflowWorldLoadPromise.catch(() => undefined);
-    workflowWorldLoadPromise = undefined;
+  const state = lifecycleState();
+  if (state.loadPromise !== undefined) {
+    await state.loadPromise.catch(() => undefined);
+    state.loadPromise = undefined;
   }
-  const closer = workflowWorldCloser;
-  workflowWorldCloser = undefined;
+  const closer = state.closer;
+  state.closer = undefined;
   if (closer !== undefined) {
     await closer();
   }
