@@ -5,5 +5,8 @@
   "type": "module",
   "scripts": {
     "postgres": "node postgres.mjs"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

@@ -104,7 +104,7 @@ pnpm dev
 
 Hand the agent a task ("users report the password reset email arrives twice, fix it") and watch triage and the three change stations run in order, ending in a draft PR on `FACTORY_REPO`. Local runs are treated as untrusted, so changes to GitHub wait for your approval in the TUI.
 
-`pnpm validate` runs formatting/lint checks, TypeScript, offline regression tests, and discovery with zero errors or warnings. The standalone workflow in `.github/workflows/ci.yml` splits those checks and tests Node 24/26; GitHub only executes it when this template is a repository root. Live sandboxes, model calls, builds, and full-pipeline evals require deployment credentials and a scratch repository.
+`pnpm validate` runs formatting/lint checks, TypeScript, offline regression tests, and discovery with zero errors or warnings. The standalone workflow in `.github/workflows/ci.yml` splits those checks and tests Node 26; GitHub only executes it when this template is a repository root. Live sandboxes, model calls, builds, and full-pipeline evals require deployment credentials and a scratch repository.
 
 ## Resources
 

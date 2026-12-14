@@ -6,11 +6,11 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import type { HarnessBundle, HarnessPrepareContext } from "../../core/harness.ts";
+import { NODE_VERSION } from "../node-runtime.ts";
 import { packageName, type CliOptions, type SupportedCliName } from "./plan.ts";
 
 const exec = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
-const NODE_VERSION = "24.19.0";
 const ARCHES = ["x64", "arm64"] as const;
 const SOURCES = [
   "plan.ts",

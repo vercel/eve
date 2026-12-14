@@ -13,7 +13,7 @@ import type {
 import { REASONING_LEVELS } from "../core/harness.ts";
 import type { McpServer } from "../core/task.ts";
 import { buildBundle, hashInputs } from "./bundle.ts";
-import { ensureNodeRuntime, type NodeRuntimeArch } from "./node-runtime.ts";
+import { ensureNodeRuntime, NODE_VERSION, type NodeRuntimeArch } from "./node-runtime.ts";
 import {
   AGENT_BUDGET_ENV,
   agentBudgetEnv,
@@ -29,7 +29,6 @@ import { GATEWAY_BASE_URL, WITHHELD_CREDENTIAL_ENV } from "./pi/plan.ts";
 const execFileAsync = promisify(execFile);
 const ARCHES = ["x64", "arm64"] as const;
 const CODEX_VERSION = "0.154.0";
-const NODE_VERSION = "24.19.0";
 // The fixed cutoff makes the install reproducible and also permits a release that
 // is newer than npm's package-age guard at the time this harness was authored.
 const NPM_BEFORE = "2026-09-11T00:00:00Z";

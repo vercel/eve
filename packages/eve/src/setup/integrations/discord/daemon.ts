@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 
 import { isErrnoCode, isObject } from "#shared/guards.js";
+import { pinnedNodeEngineMajor } from "#setup/node-engine.js";
 import { resolveConnectPackageVersion } from "#setup/scaffold/version-tokens.js";
 import {
   formatEveDependencySpecifier,
@@ -21,12 +22,16 @@ export function discordDaemonFiles(
   connectorUid: string,
   options: { readonly messageContent: boolean } = { messageContent: false },
 ): Readonly<Record<string, string>> {
+  const evePackage = resolveEvePackageContract();
   const packageJson = {
     private: true,
     type: "module",
     dependencies: {
       "@vercel/connect": resolveConnectPackageVersion(),
-      eve: formatEveDependencySpecifier(resolveEvePackageContract().version),
+      eve: formatEveDependencySpecifier(evePackage.version),
+    },
+    engines: {
+      node: pinnedNodeEngineMajor(evePackage.nodeEngine),
     },
   };
   return {

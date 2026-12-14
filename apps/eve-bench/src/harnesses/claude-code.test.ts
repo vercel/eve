@@ -14,6 +14,7 @@ import {
   RESULT_WRITER,
   RUN_SH,
 } from "./claude-code.ts";
+import { NODE_VERSION } from "./node-runtime.ts";
 import { agentTimeoutFailure, SUPERVISE_MJS } from "./agent-deadline.ts";
 import { exited } from "./test-processes.ts";
 
@@ -55,7 +56,7 @@ const splitResponses = [
 test("records no reasoning level, which the adapter does not pass to Claude Code", () => {
   assert.deepEqual(claudeCodeSettings("2.1.267"), {
     version: "2.1.267",
-    nodeVersion: "24.19.0",
+    nodeVersion: NODE_VERSION,
     usageSemantics: 2,
   });
 });
@@ -211,7 +212,7 @@ test(
     });
     const cacheDir = join(root, "cache");
     for (const arch of ["x64", "arm64"]) {
-      const dir = join(cacheDir, "node-v24.19.0", arch);
+      const dir = join(cacheDir, `node-v${NODE_VERSION}`, arch);
       await mkdir(dir, { recursive: true });
       await writeFile(
         join(dir, "node"),

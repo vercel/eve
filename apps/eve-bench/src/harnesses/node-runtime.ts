@@ -10,9 +10,11 @@ const ARCHES = ["x64", "arm64"] as const;
 
 export type NodeRuntimeArch = (typeof ARCHES)[number];
 
+export const NODE_VERSION = "26.15.0";
+
 export async function ensureNodeRuntime(
   cacheDir: string,
-  version = "24.19.0",
+  version = NODE_VERSION,
 ): Promise<Record<NodeRuntimeArch, string>> {
   const nodeDir = join(cacheDir, `node-v${version}`);
   const runtimes = Object.fromEntries(ARCHES.map((arch) => [arch, join(nodeDir, arch)])) as Record<

@@ -29,13 +29,13 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.9",
-    "@types/node": "24.12.2",
+    "@types/node": "26.x",
     "microsandbox": "^0.5.10",
     "typescript": "7.0.2",
     "ultracite": "^7.10.5"
   },
   "packageManager": "pnpm@12.28.0",
   "engines": {
-    "node": ">=24"
+    "node": "26.x"
   }
 }

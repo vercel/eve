@@ -35,7 +35,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/node": "24.x",
+    "@types/node": "26.x",
     "@types/pg": "^8.23.1",
     "eslint-plugin-jsdoc": "^65.2.1",
     "eslint-plugin-tsdoc": "^0.5.4",
@@ -48,7 +48,7 @@
     "vitest": "^5.0.3"
   },
   "engines": {
-    "node": "24.x"
+    "node": "26.x"
   },
   "packageManager": "pnpm@12.28.0"
 }

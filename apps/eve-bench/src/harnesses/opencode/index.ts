@@ -15,12 +15,11 @@ import type {
 import { REASONING_LEVELS } from "../../core/harness.ts";
 import type { McpServer } from "../../core/task.ts";
 import { buildBundle, hashInputs } from "../bundle.ts";
-import { ensureNodeRuntime, type NodeRuntimeArch } from "../node-runtime.ts";
+import { ensureNodeRuntime, NODE_VERSION, type NodeRuntimeArch } from "../node-runtime.ts";
 import { agentBudgetEnv, SUPERVISE_MJS, withAgentTimeout } from "../agent-deadline.ts";
 
 const execFileAsync = promisify(execFile);
 const OPENCODE_VERSION = "2.4.2";
-const NODE_VERSION = "24.19.0";
 const ARCHES = ["x64", "arm64"] as const;
 /** SHA-256 of the npm platform tarballs `@opencode/cli-linux-<arch>@<version>`; their sha512 integrity matches the registry's. */
 const RELEASES: Readonly<Record<NodeRuntimeArch, { readonly sha256: string }>> = {

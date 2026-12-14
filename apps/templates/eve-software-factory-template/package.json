@@ -34,13 +34,13 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.14",
-    "@types/node": "~24.19.0",
+    "@types/node": "26.x",
     "tsx": "4.21.0",
     "typescript": "7.0.2",
     "ultracite": "^7.12.1"
   },
   "engines": {
-    "node": "24.x"
+    "node": "26.x"
   },
   "packageManager": "pnpm@12.28.0"
 }

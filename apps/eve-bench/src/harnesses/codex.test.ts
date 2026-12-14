@@ -7,6 +7,7 @@ import test from "node:test";
 
 import { hashInputs } from "./bundle.ts";
 import { agentTimeoutFailure } from "./agent-deadline.ts";
+import { NODE_VERSION } from "./node-runtime.ts";
 import { exited } from "./test-processes.ts";
 
 import {
@@ -270,7 +271,7 @@ test("generated Codex runner writes Gateway config and structured result using a
   });
   const cacheDir = join(root, "cache");
   for (const arch of ["x64", "arm64"]) {
-    const dir = join(cacheDir, "node-v24.19.0", arch);
+    const dir = join(cacheDir, `node-v${NODE_VERSION}`, arch);
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, "node"), "unused test runtime");
   }
@@ -304,7 +305,7 @@ test("generated Codex runner writes Gateway config and structured result using a
   const runSh = await readFile(join(bundle.dir, "run.sh"), "utf8");
   const keyFor = async (source: string, reasoning = "low") =>
     (
-      await hashInputs("codex", "0.154.0", "24.19.0", `reasoning:${reasoning}`, runSh, source)
+      await hashInputs("codex", "0.154.0", NODE_VERSION, `reasoning:${reasoning}`, runSh, source)
     ).slice(0, 16);
   assert.equal(bundle.provenance?.key, await keyFor(runner));
   assert.notEqual(bundle.provenance?.key, await keyFor(runner, "high"));
@@ -312,7 +313,7 @@ test("generated Codex runner writes Gateway config and structured result using a
   assert.deepEqual(bundle.settings, {
     version: "0.154.0",
     reasoning: "low",
-    nodeVersion: "24.19.0",
+    nodeVersion: NODE_VERSION,
     usageSemantics: 2,
   });
   assert.notEqual(

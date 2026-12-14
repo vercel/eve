@@ -29,7 +29,7 @@ import type {
   ReasoningLevel,
 } from "../../core/harness.ts";
 import { buildBundle, hashFile, hashInputs, listFiles } from "../bundle.ts";
-import { ensureNodeRuntime } from "../node-runtime.ts";
+import { ensureNodeRuntime, NODE_VERSION } from "../node-runtime.ts";
 import { agentTimeoutVariable, runnerFiles } from "./runner-files.ts";
 import { RUNNER_PROTOCOL } from "./runner-protocol.ts";
 import { copySource, hashTree } from "./snapshot.ts";
@@ -37,7 +37,6 @@ import { copySource, hashTree } from "./snapshot.ts";
 const execFileAsync = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
 export { runnerFiles };
-const NODE_VERSION = "24.19.0";
 const EVE_BUNDLE_RECIPE_VERSION = "13";
 
 export type EveSource =

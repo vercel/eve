@@ -796,7 +796,10 @@ export async function executeCalls(
       throwIfSessionStreamDead(error);
       throwIfTurnAborted(options.abortSignal);
       if (options.mode === "recheck") throw error;
-      return { callId, outcome: await settleFailedCall({ callId, toolName }, error, options.publish) };
+      return {
+        callId,
+        outcome: await settleFailedCall({ callId, toolName }, error, options.publish),
+      };
     }
   };
   const runBatch = async (): Promise<
