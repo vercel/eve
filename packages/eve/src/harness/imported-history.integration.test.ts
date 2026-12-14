@@ -7,10 +7,8 @@ import { TOOL_RESULT_BOUNDARY } from "#harness/messages.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import { eachEvent, withPublished } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import {
-  toImportedHistoryMessages,
-  type SessionHistoryMessage,
-} from "#internal/session-history.js";
+import { toImportedHistoryMessages } from "#internal/session-history.js";
+import type { SessionHistoryMessage } from "#shared/session-history.js";
 
 const usage = {
   inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 10, total: 10 },

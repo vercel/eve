@@ -12,7 +12,7 @@ import type {
   SessionHistoryAssistantPart,
   SessionHistoryMessage,
   SessionHistoryToolPart,
-} from "#internal/session-history.js";
+} from "#shared/session-history.js";
 
 export type FrameworkMessageKind = Exclude<HistoryMessageKind, "user">;
 
