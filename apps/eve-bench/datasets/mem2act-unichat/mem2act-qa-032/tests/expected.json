@@ -1,0 +1,14 @@
+{
+  "tool": "GetStampAnnotation",
+  "arguments": {
+    "annotationId": "456",
+    "name": "Blueprints.pdf"
+  },
+  "optionalArguments": {
+    "folder": "",
+    "storage": ""
+  },
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["annotationId", "folder", "name", "storage"]
+}

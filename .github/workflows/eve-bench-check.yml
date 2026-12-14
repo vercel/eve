@@ -99,3 +99,6 @@ jobs:
       - name: Test cancellation verifier readiness and rejection of broken implementations
         working-directory: apps/eve-bench
         run: uv run --no-project --python 3.13 python -m unittest release/verifier_test.py -v
+      - name: Test the LOCA market research grader against incomplete workbooks
+        working-directory: apps/eve-bench
+        run: uv run --no-project --python 3.13 --with numpy==2.2.6 --with pandas==3.1.2 --with openpyxl==3.1.5 python -m unittest release/loca_excel_market_research_test.py -v

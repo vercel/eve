@@ -1,0 +1,12 @@
+{
+  "tool": "getTechnologicalAdvancements",
+  "arguments": {
+    "country": "United States",
+    "industry": "military",
+    "year": 1943
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["country", "industry", "year"]
+}
