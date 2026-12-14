@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { THREAD_REFRESH_LIMIT } from "#channels/slack/api.js";
 import {
   buildSlackTurnMessage,
   collectInboundFileParts,
@@ -474,7 +475,7 @@ describe("collectInboundFileParts", () => {
 
   it("fetches the window ending at a trigger past the cached first page", async () => {
     const thread = {
-      recentMessages: Array.from({ length: 50 }, (_, index) => ({
+      recentMessages: Array.from({ length: THREAD_REFRESH_LIMIT }, (_, index) => ({
         isMe: false,
         raw: { files: [slackFile(`EARLY${index}`)] },
         text: "",
@@ -485,11 +486,11 @@ describe("collectInboundFileParts", () => {
     const fetchThreadWindow = vi.fn(
       async () =>
         [
-          { isMe: false, raw: { files: [slackFile("F79")] }, text: "", ts: "79.0" },
-          { isMe: false, raw: {}, text: "<@UBOT> what is this?", ts: "80.0" },
+          { isMe: false, raw: { files: [slackFile("F679")] }, text: "", ts: "679.0" },
+          { isMe: false, raw: {}, text: "<@UBOT> what is this?", ts: "680.0" },
         ] as never,
     );
-    const mention = { attachments: [], threadTs: "1.0", ts: "80.0" };
+    const mention = { attachments: [], threadTs: "1.0", ts: "680.0" };
 
     const parts = await collect({
       fetchThreadWindow,
@@ -498,8 +499,8 @@ describe("collectInboundFileParts", () => {
       policy: DEFAULT_UPLOAD_POLICY,
     });
 
-    expect(fetchThreadWindow).toHaveBeenCalledWith("80.0", 11);
-    expect(parts.map((part) => part.filename)).toEqual(["F79.csv"]);
+    expect(fetchThreadWindow).toHaveBeenCalledWith("680.0", 11);
+    expect(parts.map((part) => part.filename)).toEqual(["F679.csv"]);
     const shortThread = { recentMessages: [], refresh: vi.fn() } as never;
     const notCalled = vi.fn(async () => undefined);
     await expect(

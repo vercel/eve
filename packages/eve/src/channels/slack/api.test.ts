@@ -770,6 +770,114 @@ describe("SlackThread.refresh", () => {
 
     expect(thread.recentMessages.map((message) => message.isMe)).toEqual([true, false, true]);
   });
+
+  it("paginates conversations.replies and keeps the newest 600 messages", async () => {
+    const bodies: (Record<string, unknown> | undefined)[] = [];
+    const totalPages = 4;
+    const pageSize = 200;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const contentType = init?.headers ? new Headers(init.headers).get("content-type") : null;
+        bodies.push(decodeSlackApiBody(init?.body, contentType) as Record<string, unknown>);
+        const pageIndex = bodies.length - 1;
+        const start = pageIndex * pageSize + 1;
+        const pageMessages = Array.from({ length: pageSize }, (_, offset) => ({
+          text: `msg ${start + offset}`,
+          ts: `${start + offset}.0`,
+          user: "U01",
+        }));
+        const nextCursor = pageIndex + 1 < totalPages ? `cursor-${pageIndex + 2}` : "";
+        return Response.json({
+          messages: pageMessages,
+          ok: true,
+          response_metadata: { next_cursor: nextCursor },
+        });
+      }),
+    );
+    const { thread } = buildSlackBinding({
+      botToken: "xoxb-test",
+      channelId: "C01",
+      threadTs: "1.0",
+      teamId: undefined,
+    });
+
+    await thread.refresh();
+
+    expect(bodies).toHaveLength(4);
+    expect(bodies[0]).toMatchObject({ channel: "C01", limit: "200", ts: "1.0" });
+    expect(bodies[1]).toMatchObject({ cursor: "cursor-2" });
+    expect(bodies[3]).toMatchObject({ cursor: "cursor-4" });
+    expect(thread.recentMessages).toHaveLength(600);
+    expect(thread.recentMessages[0]?.ts).toBe("201.0");
+    expect(thread.recentMessages.at(-1)?.ts).toBe("800.0");
+  });
+
+  it("stops paging at the 12-page cap and keeps the last 600 messages read", async () => {
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        calls += 1;
+        const start = (calls - 1) * 200 + 1;
+        const pageMessages = Array.from({ length: 200 }, (_, offset) => ({
+          text: `msg ${start + offset}`,
+          ts: `${start + offset}.0`,
+          user: "U01",
+        }));
+        return Response.json({
+          messages: pageMessages,
+          ok: true,
+          response_metadata: { next_cursor: `cursor-${calls + 1}` },
+        });
+      }),
+    );
+    const { thread } = buildSlackBinding({
+      botToken: "xoxb-test",
+      channelId: "C01",
+      threadTs: "1.0",
+      teamId: undefined,
+    });
+
+    await thread.refresh();
+
+    expect(calls).toBe(12);
+    expect(thread.recentMessages).toHaveLength(600);
+    expect(thread.recentMessages[0]?.ts).toBe("1801.0");
+    expect(thread.recentMessages.at(-1)?.ts).toBe("2400.0");
+  });
+
+  it("preserves previously loaded messages when a later pagination page throws", async () => {
+    const logs = captureLogRecords();
+    const { thread } = buildSlackBinding({
+      botToken: "xoxb-test",
+      channelId: "C01",
+      threadTs: "1.0",
+      teamId: undefined,
+    });
+    await thread.refresh();
+    const loadedMessages = [...thread.recentMessages];
+
+    mock.fetch
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            messages: [{ text: "page 1", ts: "1.0", user: "U01" }],
+            ok: true,
+            response_metadata: { next_cursor: "page-2" },
+          }),
+          { headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockRejectedValueOnce(new Error("Slack unavailable on page 2"));
+
+    await thread.refresh();
+
+    expect(thread.recentMessages).toEqual(loadedMessages);
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({ level: "error", message: "refresh threw — swallowed" }),
+    );
+  });
 });
 
 describe("SlackThread.listParticipants", () => {

@@ -267,7 +267,7 @@ export interface SlackThread {
    * starting author. Bot messages and user-less system messages are
    * excluded.
    *
-   * Shares {@link refresh} semantics: it observes at most the first 50
+   * Shares {@link refresh} semantics: it observes at most the newest 600
    * messages of the thread, and refresh failures are logged and swallowed,
    * so the returned list may be empty or stale.
    */
@@ -324,9 +324,9 @@ export interface SlackThread {
 
   /**
    * Fetch the latest replies in this thread into {@link recentMessages}
-   * via `conversations.replies` (50-message cap). Overlapping calls share
-   * one request. Failures are logged and swallowed without discarding the
-   * most recently loaded messages.
+   * via `conversations.replies` (up to the newest 600 messages). Overlapping
+   * calls share one request. Failures are logged and swallowed without
+   * discarding the most recently loaded messages.
    */
   refresh(): Promise<void>;
 
@@ -414,9 +414,9 @@ interface SlackBinding {
   readonly slack: SlackHandle;
 }
 
-export const THREAD_REFRESH_LIMIT = 50;
-const WINDOW_PAGE_SIZE = 200;
-const WINDOW_MAX_PAGES = 5;
+export const THREAD_REFRESH_LIMIT = 600;
+const THREAD_PAGE_SIZE = 200;
+const THREAD_MAX_PAGES = 12;
 
 type ThreadWindowFetcher = (
   latest: string,
@@ -515,6 +515,48 @@ export function buildSlackBinding(input: {
     return result;
   }
 
+  async function fetchThreadPages(options: {
+    readonly latest?: string;
+    readonly size: number;
+    readonly allowPartial?: boolean;
+  }): Promise<readonly SlackThreadMessage[] | undefined> {
+    if (!input.channelId || !currentThreadTs || codeChannel) {
+      return undefined;
+    }
+    let window: Record<string, unknown>[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < THREAD_MAX_PAGES; page += 1) {
+      const response = await fetchSlackThreadReplies({
+        ...apiOptions,
+        channel: input.channelId,
+        cursor,
+        inclusive: options.latest === undefined ? undefined : true,
+        latest: options.latest,
+        limit: THREAD_PAGE_SIZE,
+        ts: currentThreadTs,
+      });
+      window = [...window, ...(response.messages as Record<string, unknown>[])].slice(
+        -options.size,
+      );
+      cursor = response.nextCursor;
+      if (cursor === undefined || cursor === "") {
+        return window.map((raw) =>
+          parseThreadMessage(raw, currentThreadTs, {
+            appId: input.appId,
+            botUserId: input.botUserId,
+          }),
+        );
+      }
+    }
+    if (!options.allowPartial) return undefined;
+    return window.map((raw) =>
+      parseThreadMessage(raw, currentThreadTs, {
+        appId: input.appId,
+        botUserId: input.botUserId,
+      }),
+    );
+  }
+
   function refreshMessages(): Promise<void> {
     if (refreshInFlight !== undefined) return refreshInFlight;
 
@@ -524,18 +566,8 @@ export function buildSlackBinding(input: {
         return;
       }
       try {
-        const response = await fetchSlackThreadReplies({
-          ...apiOptions,
-          channel: input.channelId,
-          limit: THREAD_REFRESH_LIMIT,
-          ts: currentThreadTs,
-        });
-        messages = (response.messages as Record<string, unknown>[]).map((raw) =>
-          parseThreadMessage(raw, currentThreadTs, {
-            appId: input.appId,
-            botUserId: input.botUserId,
-          }),
-        );
+        messages =
+          (await fetchThreadPages({ allowPartial: true, size: THREAD_REFRESH_LIMIT })) ?? [];
       } catch (error) {
         logError(log, "refresh threw — swallowed", error, { channelId: input.channelId });
       }
@@ -554,33 +586,7 @@ export function buildSlackBinding(input: {
     latest: string,
     size: number,
   ): Promise<readonly SlackThreadMessage[] | undefined> {
-    if (!input.channelId || !currentThreadTs || codeChannel) {
-      return undefined;
-    }
-    let window: Record<string, unknown>[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < WINDOW_MAX_PAGES; page += 1) {
-      const response = await fetchSlackThreadReplies({
-        ...apiOptions,
-        channel: input.channelId,
-        cursor,
-        inclusive: true,
-        latest,
-        limit: WINDOW_PAGE_SIZE,
-        ts: currentThreadTs,
-      });
-      window = [...window, ...(response.messages as Record<string, unknown>[])].slice(-size);
-      cursor = response.nextCursor;
-      if (cursor === undefined || cursor === "") {
-        return window.map((raw) =>
-          parseThreadMessage(raw, currentThreadTs, {
-            appId: input.appId,
-            botUserId: input.botUserId,
-          }),
-        );
-      }
-    }
-    return undefined;
+    return fetchThreadPages({ latest, size });
   }
 
   async function fetchFileInfo(fileId: string): Promise<Record<string, unknown>> {
