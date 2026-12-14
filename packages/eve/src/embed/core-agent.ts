@@ -275,12 +275,29 @@ export function createCoreAgent(input: CoreAgentInput): CoreAgent {
       });
     }
   }
+  const userHarness = stackOf([
+    ...(input.harness === undefined ? [] : [{ harness: input.harness, label: id }]),
+    { harness: defaultEveHarness, implicit: true, label: "eve" },
+  ]);
+
+  const harnessProvidedToolNames = new Set<string>();
+  for (const layer of [
+    ...userHarness.layers,
+    ...(input.preLayers ?? []),
+    ...(input.postLayers ?? []),
+  ]) {
+    if (layer.staticTools === undefined) continue;
+    for (const name of layer.staticTools.keys()) harnessProvidedToolNames.add(name);
+  }
+
   if (input.defaultTools !== false) {
     for (const [name, def] of [
       ["ask_question", DEFAULT_ASK_QUESTION],
       ["sleep", DEFAULT_SLEEP],
     ] as const) {
-      if (!toolMap.has(name)) toolMap.set(name, coreToolDefinition(name, def));
+      if (!toolMap.has(name) && !harnessProvidedToolNames.has(name)) {
+        toolMap.set(name, coreToolDefinition(name, def));
+      }
     }
   }
   const targets = Object.keys(input.subagents ?? {});
@@ -320,11 +337,6 @@ export function createCoreAgent(input: CoreAgentInput): CoreAgent {
       : typeof input.instructions === "string"
         ? [input.instructions]
         : [...input.instructions];
-
-  const userHarness = stackOf([
-    ...(input.harness === undefined ? [] : [{ harness: input.harness, label: id }]),
-    { harness: defaultEveHarness, implicit: true, label: "eve" },
-  ]);
 
   const staticEntries = new Map<string, ToolEntry>(
     [...toolMap.entries()].map(([name, definition]) => [name, { definition, source: "eve.tools" }]),

@@ -518,6 +518,35 @@ describe("runCoreStep", () => {
     ]);
     session.close();
   });
+
+  it("allows provideTools to supply a custom durable sleep tool without disabling defaultTools", async () => {
+    let clock = 5_000;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "sleep-custom-1", input: { ms: 200 }, name: "sleep" } },
+      "Custom sleep done.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          provideTools: { sleep: makePauseTool() },
+        }),
+        model: scripted.model,
+        name: "core-session-custom-sleep",
+      },
+      now: () => clock,
+    });
+
+    const parked = await session.send("run custom sleep");
+    expect(parked.status).toBe("parked");
+    expect(parked.wakeAt).toBe(5_200);
+
+    clock = 5_200;
+    const resumed = await session.wake();
+    expect(resumed?.status).toBe("idle");
+    expect(resumed?.settledTurn).toEqual({ output: "Custom sleep done." });
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('"waitedMs":200');
+    session.close();
+  });
 });
 
 describe("stripResponderSteerInput", () => {
