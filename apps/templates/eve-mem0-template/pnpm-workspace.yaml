@@ -1,6 +1,10 @@
-allowBuilds:
-  better-sqlite3: true
-  esbuild: true
+virtualStoreType: project
+
+permissions:
+  better-sqlite3:
+    build: true
+  esbuild:
+    build: true
 minimumReleaseAgeExclude:
   - "@ai-sdk/*"
   - "@vercel/*"

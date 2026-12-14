@@ -1,3 +1,5 @@
+virtualStoreType: project
+
 packages:
   - "."
 
@@ -10,12 +12,17 @@ minimumReleaseAgeExclude:
   - "@comark/vue@0.9.1"
   - comark@0.9.1
 
-allowBuilds:
-  "@parcel/watcher": false
-  better-sqlite3: true
-  esbuild: true
-  sharp: false
-  vue-demi: false
+permissions:
+  "@parcel/watcher":
+    build: false
+  better-sqlite3:
+    build: true
+  esbuild:
+    build: true
+  sharp:
+    build: false
+  vue-demi:
+    build: false
 
 # Keep transitive schema validation on the patched Zod 4 release.
 overrides:

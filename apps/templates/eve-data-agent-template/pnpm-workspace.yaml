@@ -1,8 +1,4 @@
-enableGlobalVirtualStore: false
-
-ignoredOptionalDependencies:
-  - "@mongodb-js/zstd"
-  - node-liblzma
+virtualStoreType: project
 
 minimumReleaseAgeExclude:
   - "@ai-sdk/*"
@@ -12,9 +8,12 @@ minimumReleaseAgeExclude:
   - eve
   - workflow
 
-allowBuilds:
-  esbuild: true
+permissions:
+  esbuild:
+    build: true
 
 # Keep transitive schema validation on the patched Zod 4 release.
 overrides:
   "zod@>=4.0.0 <4.6.6": "4.6.7"
+  "@mongodb-js/zstd:optional": "-"
+  "node-liblzma:optional": "-"

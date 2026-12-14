@@ -13,14 +13,21 @@ packages:
   - examples/*
   - packages/*
 
-allowBuilds:
-  braintrust: false # Installs an optional CLI binary; the SDK does not need it.
-  core-js-pure: false # Not needed at runtime; avoids unapproved lifecycle scripts.
-  esbuild: true # Verifies the installed platform binary.
-  phase: false # Would install its own Git hooks.
-  protobufjs: false # Only checks the package version.
-  sharp: false # Prebuilt platform packages need no install script.
-  unrs-resolver: false # Prebuilt platform packages need no repair script.
+permissions:
+  braintrust:
+    build: false # Installs an optional CLI binary; the SDK does not need it.
+  core-js-pure:
+    build: false # Not needed at runtime; avoids unapproved lifecycle scripts.
+  esbuild:
+    build: true # Verifies the installed platform binary.
+  phase:
+    build: false # Would install its own Git hooks.
+  protobufjs:
+    build: false # Only checks the package version.
+  sharp:
+    build: false # Prebuilt platform packages need no install script.
+  unrs-resolver:
+    build: false # Prebuilt platform packages need no repair script.
 
 catalog:
   "@ai-sdk/anthropic": "^4.0.104"
