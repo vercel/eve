@@ -59,21 +59,32 @@ export async function* listSubscriptionKeyTokens(): AsyncGenerator<string> {
   const world = await getWorld();
   let cursor: string | undefined;
   const g = globalThis as any;
-  const d = (g.__kld = { pages: 0, hooks: 0, repeatedCursors: 0, seen: new Set<string>(), tokAsc: 0, tokDesc: 0, timeAsc: 0, timeDesc: 0, t0: Date.now(), hasMore: true, keyPrefixSeen: 0, markerSeen: false, runScoped: null as unknown, byToken: null as unknown });
+  const specs: Record<string, number> = {};
+  const d = (g.__kld = { specs, pages: 0, hooks: 0, repeatedCursors: 0, seen: new Set<string>(), tokAsc: 0, tokDesc: 0, timeAsc: 0, timeDesc: 0, t0: Date.now(), hasMore: true, keyPrefixSeen: 0, markerSeen: false, runScoped: null as unknown, byToken: null as unknown });
   const marker = g.__probeMarker as string;
   const keyToken = `eve:subscription-key:connection:${marker}:key`;
   try {
     const found = await (world as any).hooks.getByToken(keyToken);
-    const scoped = await world.hooks.list({ runId: found.runId, pagination: { limit: 100 }, resolveData: "none" });
-    d.byToken = { found: true };
-    d.runScoped = { count: scoped.data.length, hasKey: scoped.data.some((h: any) => h.token === keyToken), hasMore: scoped.hasMore };
+    d.byToken = { found: true, specVersion: found.specVersion, environment: found.environment, hasRunId: Boolean(found.runId), createdAtAgeMs: Date.now() - new Date(found.createdAt).getTime() };
+    const runScoped: unknown[] = [];
+    for (const [label, params] of [
+      ["lazy", { runId: found.runId, pagination: { limit: 100 }, resolveData: "none" }],
+      ["all", { runId: found.runId, resolveData: "all" }],
+    ] as const) {
+      const scoped = await world.hooks.list(params as any);
+      runScoped.push({ label, count: scoped.data.length, hasKey: scoped.data.some((h: any) => h.token === keyToken) });
+    }
+    await new Promise((r) => setTimeout(r, 15000));
+    const later = await world.hooks.list({ runId: found.runId, pagination: { limit: 100 }, resolveData: "none" } as any);
+    runScoped.push({ label: "after15s", count: later.data.length, hasKey: later.data.some((h: any) => h.token === keyToken) });
+    d.runScoped = runScoped;
   } catch (e) {
     d.byToken = { found: false, error: String((e as Error)?.message).slice(0, 120) };
   }
   let prevTok: string | undefined;
   let prevTime: number | undefined;
   do {
-    if (Date.now() - d.t0 > 60000) return;
+    if (Date.now() - d.t0 > 45000) return;
     const page = await world.hooks.list({
       pagination: { cursor, limit: KEY_LIST_PAGE_SIZE },
       resolveData: "none",
@@ -86,6 +97,7 @@ export async function* listSubscriptionKeyTokens(): AsyncGenerator<string> {
       if (prevTime !== undefined) { if (t >= prevTime) d.timeAsc += 1; else d.timeDesc += 1; }
       prevTok = h.token; prevTime = t;
       if (h.token === keyToken) d.markerSeen = true;
+      specs[String(h.specVersion)] = (specs[String(h.specVersion)] ?? 0) + 1;
       if (h.token.startsWith(SUBSCRIPTION_KEY_HOOK_PREFIX)) d.keyPrefixSeen += 1;
     }
     for (const hook of page.data) {
