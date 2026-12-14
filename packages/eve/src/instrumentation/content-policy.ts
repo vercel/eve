@@ -14,6 +14,22 @@ import {
 } from "#shared/trace-policy.js";
 import type { OtelHarnessSettings } from "#instrumentation/tracing/eve/otel-declaration.js";
 
+const SAFE_MODEL_ERROR_TYPES: ReadonlySet<string> = new Set([
+  "AI_APICallError",
+  "AI_LoadAPIKeyError",
+  "AI_RetryError",
+  "ContentFilteredModelResponseError",
+  "EmptyModelResponseError",
+  "GatewayAuthenticationError",
+  "GatewayInternalServerError",
+  "GatewayInvalidRequestError",
+  "GatewayModelNotFoundError",
+  "GatewayRateLimitError",
+  "GatewayTimeoutError",
+  "ModelCredentialFailure",
+  "ModelStreamStalledError",
+]);
+
 export function resolveInstrumentationTraceDecision(
   settings: OtelHarnessSettings | undefined,
   agentName: string,
@@ -83,8 +99,12 @@ export function withInstrumentationDecision(
         ? event
         : Object.freeze({ ...event, error: undefined, output: undefined });
     case "model.call.settled":
-      if (event.outcome === "failed")
-        return decision.recordOutputs ? event : Object.freeze({ ...event, error: undefined });
+      if (event.outcome === "failed") {
+        if (decision.recordOutputs) return event;
+        const type = event.error instanceof Error ? event.error.name : event.errorType;
+        const errorType = type !== undefined && SAFE_MODEL_ERROR_TYPES.has(type) ? type : undefined;
+        return Object.freeze({ ...event, error: undefined, errorType });
+      }
       return decision.recordOutputs
         ? event
         : Object.freeze({
