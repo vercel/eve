@@ -1,29 +1,75 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
-import { z } from "#compiled/zod/index.js";
+export interface VercelProjectLink {
+  readonly projectId: string;
+  readonly orgId: string;
+  readonly projectName?: string;
+}
 
-const VercelProjectLinkSchema = z.object({
-  projectId: z.string().min(1),
-  orgId: z.string().min(1),
-  projectName: z.string().min(1).optional(),
-});
+interface VercelRepoProject {
+  readonly directory: string;
+  readonly id: string;
+  readonly name: string;
+  readonly orgId?: string;
+}
 
-export type VercelProjectLink = z.infer<typeof VercelProjectLinkSchema>;
+interface VercelRepoLink {
+  readonly orgId?: string;
+  readonly projects: readonly VercelRepoProject[];
+}
 
-const VercelRepoProjectSchema = z.object({
-  directory: z.string().min(1),
-  id: z.string().min(1),
-  name: z.string().min(1),
-  orgId: z.string().min(1).optional(),
-});
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
 
-const VercelRepoLinkSchema = z.object({
-  orgId: z.string().min(1).optional(),
-  projects: z.array(VercelRepoProjectSchema),
-});
+function parseVercelProjectLink(value: unknown): VercelProjectLink | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  if (!isNonEmptyString(record.projectId) || !isNonEmptyString(record.orgId)) return undefined;
+  if (record.projectName !== undefined && !isNonEmptyString(record.projectName)) return undefined;
+  return {
+    orgId: record.orgId,
+    projectId: record.projectId,
+    ...(record.projectName !== undefined && { projectName: record.projectName }),
+  };
+}
 
-type VercelRepoLink = z.infer<typeof VercelRepoLinkSchema>;
+function parseVercelRepoProject(value: unknown): VercelRepoProject | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    !isNonEmptyString(record.directory) ||
+    !isNonEmptyString(record.id) ||
+    !isNonEmptyString(record.name)
+  ) {
+    return undefined;
+  }
+  if (record.orgId !== undefined && !isNonEmptyString(record.orgId)) return undefined;
+  return {
+    directory: record.directory,
+    id: record.id,
+    name: record.name,
+    ...(record.orgId !== undefined && { orgId: record.orgId }),
+  };
+}
+
+function parseVercelRepoLink(value: unknown): VercelRepoLink | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.orgId !== undefined && !isNonEmptyString(record.orgId)) return undefined;
+  if (!Array.isArray(record.projects)) return undefined;
+  const projects: VercelRepoProject[] = [];
+  for (const item of record.projects) {
+    const parsed = parseVercelRepoProject(item);
+    if (parsed === undefined) return undefined;
+    projects.push(parsed);
+  }
+  return {
+    ...(record.orgId !== undefined && { orgId: record.orgId }),
+    projects,
+  };
+}
 
 function normalizeDirectory(directory: string): string {
   return directory === "." ? directory : directory.replaceAll("\\", "/").replace(/\/+$/, "");
@@ -58,8 +104,7 @@ function resolveRepoProject(
 async function readProjectFile(projectPath: string): Promise<VercelProjectLink | undefined> {
   try {
     const raw = await readFile(join(projectPath, ".vercel", "project.json"), "utf8");
-    const parsed = VercelProjectLinkSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : undefined;
+    return parseVercelProjectLink(JSON.parse(raw));
   } catch {
     return undefined;
   }
@@ -68,8 +113,7 @@ async function readProjectFile(projectPath: string): Promise<VercelProjectLink |
 async function readRepoFile(repoRoot: string): Promise<VercelRepoLink | undefined> {
   try {
     const raw = await readFile(join(repoRoot, ".vercel", "repo.json"), "utf8");
-    const parsed = VercelRepoLinkSchema.safeParse(JSON.parse(raw));
-    return parsed.success ? parsed.data : undefined;
+    return parseVercelRepoLink(JSON.parse(raw));
   } catch {
     return undefined;
   }

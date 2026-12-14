@@ -3,13 +3,12 @@ import { join } from "node:path";
 
 import { z } from "#compiled/zod/index.js";
 import { resolveDevelopmentStateDirectory } from "#internal/application/dev-environment.js";
-import { httpServerUrlSchema } from "#shared/network-address.js";
 
 const STATE_FILE_NAME = "dev-server-state.v1.json";
 
 const developmentServerStateSchema = z
   .object({
-    url: httpServerUrlSchema,
+    url: z.url({ protocol: /^https?$/ }),
     pid: z.number().int().positive(),
     id: z.string().min(1),
   })
