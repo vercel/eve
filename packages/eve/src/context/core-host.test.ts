@@ -1,7 +1,8 @@
-import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
+import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { createCoreAgent } from "#embed/core-agent.js";
+import { ContextContainer } from "#context/container.js";
 import {
   CoreHostNotRegisteredError,
   coreHost,
@@ -13,10 +14,11 @@ import { runCoreStep } from "#execution/core/core-step.js";
 import type { HarnessSession } from "#harness/types.js";
 
 function textModel(reply: string) {
-  return new MockLanguageModelV3({
+  return new MockLanguageModelV4({
     doStream: async () => ({
       stream: simulateReadableStream({
         chunks: [
+          { type: "stream-start", warnings: [] },
           { id: "t1", type: "text-start" },
           { delta: reply, id: "t1", type: "text-delta" },
           { id: "t1", type: "text-end" },
@@ -43,24 +45,13 @@ describe("resolveCoreHost fail-closed defaults", () => {
         provider: "openai",
       } as never),
     ).toThrow(CoreHostNotRegisteredError);
-    expect(() =>
-      host.backgroundTasks.dispatchCalls({} as never, {
-        calls: [{ input: {}, toolCallId: "call-1", toolName: "deploy" }],
-        clearances: {},
-        tools: { get: () => undefined },
-        turnId: "turn-1",
-      }),
-    ).toThrow(CoreHostNotRegisteredError);
   });
 
   it("provides safe no-op defaults for optional observability and attachment ports", async () => {
     const host = resolveCoreHost({});
     expect(host.telemetry.packageUserAgent()).toBe("eve/0.0.0");
     expect(() => host.telemetry.recordErrorOnActiveSpan("ok")).not.toThrow();
-    expect(await host.attachments.stageHistoryAttachments([])).toEqual([]);
-    expect(host.backgroundTasks.workingTaskIds({} as never)).toEqual([]);
-    const session = { sessionId: "s1" } as HarnessSession;
-    expect(host.backgroundTasks.clearTaskResults(session)).toBe(session);
+    expect(await host.attachments.stageHistoryAttachments([], new ContextContainer())).toEqual([]);
   });
 
   it("fills default packageUserAgent when partial telemetry host is provided", () => {
@@ -132,7 +123,6 @@ describe("scoped HostPorts isolation", () => {
               observedAgents[id] = resolvedCoreHost().telemetry.packageUserAgent();
               return [...messages];
             },
-            moveToolResultFilesToUserMessages: (messages) => [...messages],
             stageAttachmentsToSandbox: async (message) => message,
             stageHistoryAttachments: async (messages) => [...messages],
             stageToolResultMedia: async (messages) => [...messages],

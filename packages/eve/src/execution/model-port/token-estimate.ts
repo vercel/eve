@@ -14,12 +14,16 @@ import { base64ToBytes, utf8ByteLength } from "#shared/bytes.js";
 const HEADER_BASE64_CHARS = 96 * 1024;
 const REMOTE_URL = /^https?:\/\//i;
 
-export function estimateTokens(value: unknown): number {
-  const { bytes, mediaTokens } = isPlainArray(value)
+export function measureValueTokens(value: unknown): Measurement {
+  return isPlainArray(value)
     ? measureArray(value)
     : isPlainRecord(value)
       ? measureRecord(value)
       : measure(value);
+}
+
+export function estimateTokens(value: unknown): number {
+  const { bytes, mediaTokens } = measureValueTokens(value);
   return Math.ceil(bytes / 4) + mediaTokens;
 }
 

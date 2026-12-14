@@ -19,5 +19,8 @@
     "@solidjs/vite-plugin": "3.0.1",
     "@types/node": "catalog:",
     "vite": "^8.3.8"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

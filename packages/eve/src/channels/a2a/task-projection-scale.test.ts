@@ -43,6 +43,7 @@ describe("projecting a long context", () => {
     expect(contextBusy(view, "wrun_1")).toBe(false);
     const elapsed = performance.now() - started;
     expect(tasks).toHaveLength(3_000);
+    // @timing-ok: linear-time guard; a quadratic projection over 3k tasks takes minutes
     expect(elapsed).toBeLessThan(1_000);
   });
 

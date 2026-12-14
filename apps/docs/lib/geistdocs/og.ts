@@ -25,6 +25,11 @@ const docsOgImages: Record<string, Omit<OgImageMetadata, "alt">> = {
     width: 2400,
     height: 1260,
   },
+  "patterns/software-factory": {
+    url: "/og/docs-software-factory.png",
+    width: 2400,
+    height: 1260,
+  },
 };
 
 /** Returns the OG image URL for a docs page, falling back to the shared image. */

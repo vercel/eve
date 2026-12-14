@@ -32,6 +32,7 @@ export interface IntegrationEntry {
   tagline: string;
   surfaces: IntegrationSurfaces;
   connection?: ConnectionIdentity;
+  variants?: readonly string[];
 }
 
 export function connectionProtocols(connection: ConnectionIdentity): ConnectionProtocol[] {
@@ -48,6 +49,7 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     kind: "channel",
     tagline: "Embed a first-party web chat UI backed by your agent.",
     surfaces: { scaffoldable: true, registry: true, gallery: true },
+    variants: ["web-tanstack", "web-sign-in-with-vercel"],
   },
   {
     slug: "assistant-ui",
@@ -552,6 +554,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "attio",
+    name: "Attio",
+    kind: "connection",
+    tagline: "Search and update CRM records, lists, notes, and tasks through Attio's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Attio CRM: search and update people, companies, deals, lists, notes, tasks, meetings, and call recordings.",
+      mcp: { url: "https://mcp.attio.com/mcp" },
+    },
+  },
+  {
     slug: "bitly",
     name: "Bitly",
     kind: "connection",
@@ -574,6 +588,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "brightdata",
+    name: "Bright Data",
+    kind: "connection",
+    tagline: "Search the web and fetch page content through Bright Data's hosted MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Bright Data: search Google and Bing and fetch any public web page as Markdown, text, or HTML.",
+      mcp: { url: "https://mcp.brightdata.com/mcp?tools=search_engine,web_fetch" },
+    },
+  },
+  {
     slug: "candid",
     name: "Candid",
     kind: "connection",
@@ -593,6 +619,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     connection: {
       description: "ClickHouse Cloud: query and explore databases and tables.",
       mcp: { url: "https://mcp.clickhouse.cloud/mcp" },
+    },
+  },
+  {
+    slug: "cloudflare",
+    name: "Cloudflare",
+    kind: "connection",
+    tagline:
+      "Search and call the Cloudflare API and developer docs through Cloudflare's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Cloudflare: search and call the full Cloudflare API (DNS, Workers, R2, Zero Trust, and more) and search Cloudflare developer docs.",
+      mcp: { url: "https://mcp.cloudflare.com/mcp" },
     },
   },
   {
@@ -697,6 +736,32 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "fireflies",
+    name: "Fireflies",
+    kind: "connection",
+    tagline:
+      "Search meetings and read transcripts, summaries, and action items through Fireflies' MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Fireflies: search meetings and read transcripts, summaries, action items, soundbites, and meeting analytics.",
+      mcp: { url: "https://api.fireflies.ai/mcp" },
+    },
+  },
+  {
+    slug: "gitlab",
+    name: "GitLab",
+    kind: "connection",
+    tagline:
+      "Work with GitLab projects, issues, merge requests, and pipelines through GitLab's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "GitLab: search and manage projects, work items, merge requests, repositories, and CI/CD pipelines.",
+      mcp: { url: "https://gitlab.com/api/v4/mcp" },
+    },
+  },
+  {
     slug: "hugging-face",
     name: "Hugging Face",
     kind: "connection",
@@ -705,6 +770,19 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     connection: {
       description: "Hugging Face: models, datasets, Spaces, and Gradio apps on the Hub.",
       mcp: { url: "https://huggingface.co/mcp?login&gradio=none" },
+    },
+  },
+  {
+    slug: "incident-io",
+    name: "incident.io",
+    kind: "connection",
+    tagline:
+      "Query incidents, alerts, and on-call, and manage incident response through incident.io's MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "incident.io: query incidents, alerts, on-call schedules, escalations, and investigations, and manage incident response.",
+      mcp: { url: "https://mcp.incident.io/mcp" },
     },
   },
   {
@@ -844,6 +922,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "parallel",
+    name: "Parallel",
+    kind: "connection",
+    tagline: "Search the web and fetch page content through Parallel's hosted MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Parallel: search the web and fetch page content as LLM-ready excerpts or full Markdown.",
+      mcp: { url: "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch" },
+    },
+  },
+  {
     slug: "planetscale",
     name: "PlanetScale",
     kind: "connection",
@@ -910,6 +1000,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
       description:
         "Sanity: query content with GROQ, edit documents, inspect schemas, and manage releases.",
       mcp: { url: "https://mcp.sanity.io" },
+    },
+  },
+  {
+    slug: "search1api",
+    name: "Search1API",
+    kind: "connection",
+    tagline: "Search the live web and news, crawl pages, map sites, and track trending topics.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Search1API: search the live web and news, crawl pages, map sites, and track trending topics.",
+      mcp: { url: "https://mcp.search1api.com/mcp" },
     },
   },
   {

@@ -105,6 +105,7 @@
   "SlackThread",
   "SlackThreadMessage",
   "SlackTransportOptions",
+  "SlackUnfurlOptions",
   "SlackUploadFilesOptions",
   "SlackUploadFilesResult",
   "SlackUserInfo",

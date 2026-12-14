@@ -1,4 +1,5 @@
 import { isTurnSteered } from "#context/turn-authority.js";
+import type { ContextReader } from "#context/key.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ToolAuthOptions, ToolAuthProvider } from "#tools/definition.js";
 import type { AuthorizationDefinition, TokenResult } from "#shared/connection-types.js";
@@ -56,7 +57,10 @@ export function createAuthorizationContext(input: {
   };
 }
 
-export function createPrewarmTokenResolver(input: { readonly scope: string }) {
+export function createPrewarmTokenResolver(input: {
+  readonly ctx: ContextReader | undefined;
+  readonly scope: string;
+}) {
   const inlineAuthState: InlineAuthState = {};
   return async (provider?: ToolAuthProvider, options?: ToolAuthOptions): Promise<void> => {
     if (provider === undefined) return;
@@ -66,8 +70,8 @@ export function createPrewarmTokenResolver(input: { readonly scope: string }) {
       provider,
       scope: input.scope,
     });
-    if (hasPendingAuthorizationResult(scoped.scope, scoped.instanceId)) return;
-    if (scoped.authorization.principalType === "user" && isTurnSteered()) {
+    if (hasPendingAuthorizationResult(scoped.scope, scoped.instanceId, input.ctx)) return;
+    if (scoped.authorization.principalType === "user" && isTurnSteered(input.ctx)) {
       return;
     }
     await withModelCall(() => resolveScopedToken(scoped));

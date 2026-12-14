@@ -26,6 +26,15 @@ it("derives an event key from the event and its input regardless of key order", 
   );
 });
 
+it("keeps one served agent's event keys apart from another's and from the deployment's own", () => {
+  const input = { owner: "vercel" };
+  const own = channelEventKey("push", input);
+  expect(channelEventKey("push", input, undefined)).toBe(own);
+  expect(channelEventKey("push", input, "alpha")).not.toBe(own);
+  expect(channelEventKey("push", input, "alpha")).not.toBe(channelEventKey("push", input, "beta"));
+  expect(channelEventKey("push", input, "alpha")).toBe(channelEventKey("push", input, "alpha"));
+});
+
 it("gives a channel binding a different id for each session and principal", () => {
   const base = { channelName: "github", key: "k", sessionId: "s1", executionPrincipal: "p1" };
   expect(channelSubscriptionId(base)).toBe(channelSubscriptionId({ ...base }));

@@ -1,17 +1,23 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, relative } from "node:path";
-import { compareFrameworkWorkflowFilenames } from "#internal/workflow-build/workflow-file-identity.js";
+import { mkdir, readFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import {
+  compareFrameworkWorkflowFilenames,
+  workflowTransformFilename,
+} from "#internal/workflow-build/workflow-file-identity.js";
 
+import { resolvePackageRoot } from "#internal/application/package.js";
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import {
   parseExtensionMountId,
   resolveExtensionMountForId,
   type WorkflowExtensionMount,
 } from "#internal/bundler/extension-mount-plugin.js";
+import { mergeWorkflowManifest } from "#internal/workflow-build/builder-support.js";
 import {
   applyWorkflowTransform,
   type WorkflowManifest,
 } from "#internal/workflow-build/workflow-builders.js";
+import { atomicWriteFile } from "#shared/atomic-write-file.js";
 
 export interface NitroStepEntrypointDiscoveredEntries {
   readonly discoveredSerdeFiles: readonly string[];
@@ -25,7 +31,6 @@ export async function writeNitroStepEntrypoint(input: {
   readonly outfile: string;
   readonly projectRoot: string;
   readonly sideEffectFiles: readonly string[];
-  readonly workingDir: string;
 }): Promise<{ readonly manifest: WorkflowManifest; readonly stepTargets: readonly string[] }> {
   const stepFiles = [...input.discoveredEntries.discoveredSteps].sort(
     compareFrameworkWorkflowFilenames,
@@ -39,7 +44,6 @@ export async function writeNitroStepEntrypoint(input: {
     projectRoot: input.projectRoot,
     stepFiles,
     serdeOnlyFiles,
-    workingDir: input.workingDir,
   });
   const stepTargets = [
     input.builtinsPath,
@@ -55,7 +59,7 @@ export async function writeNitroStepEntrypoint(input: {
   ];
 
   await mkdir(dirname(input.outfile), { recursive: true });
-  await writeFile(input.outfile, lines.join("\n"));
+  await atomicWriteFile(input.outfile, lines.join("\n"));
 
   return { manifest, stepTargets };
 }
@@ -65,7 +69,6 @@ async function collectNitroStepManifest(input: {
   readonly projectRoot: string;
   readonly serdeOnlyFiles: readonly string[];
   readonly stepFiles: readonly string[];
-  readonly workingDir: string;
 }): Promise<WorkflowManifest> {
   const manifest: WorkflowManifest = {};
   const files = [...input.stepFiles, ...input.serdeOnlyFiles];
@@ -74,7 +77,11 @@ async function collectNitroStepManifest(input: {
     const { filePath } = parseExtensionMountId(entryId);
     const extensionMount = resolveExtensionMountForId(entryId, input.extensionMounts);
     const source = await readFile(filePath, "utf8");
-    const relativeFilepath = createManifestRelativeFilepath(input.workingDir, filePath);
+    const relativeFilepath = workflowTransformFilename(
+      input.projectRoot,
+      filePath,
+      resolvePackageRoot(),
+    );
     const transformed = await applyWorkflowTransform(
       relativeFilepath,
       source,
@@ -89,46 +96,4 @@ async function collectNitroStepManifest(input: {
   }
 
   return manifest;
-}
-
-function mergeWorkflowManifest(target: WorkflowManifest, source: WorkflowManifest): void {
-  target.steps = mergeWorkflowManifestSection(target.steps, source.steps);
-  target.workflows = mergeWorkflowManifestSection(target.workflows, source.workflows);
-  target.classes = mergeWorkflowManifestSection(target.classes, source.classes);
-}
-
-function mergeWorkflowManifestSection<
-  TSection extends Record<string, Record<string, object>> | undefined,
->(target: TSection, source: TSection): TSection {
-  if (source === undefined) {
-    return target;
-  }
-
-  const nextSection = {
-    ...target,
-  } as Record<string, Record<string, object>>;
-
-  for (const [relativeFileName, entries] of Object.entries(source)) {
-    nextSection[relativeFileName] = {
-      ...nextSection[relativeFileName],
-      ...entries,
-    };
-  }
-
-  return nextSection as TSection;
-}
-
-function createManifestRelativeFilepath(workingDir: string, absolutePath: string): string {
-  const normalizedFile = absolutePath.replaceAll("\\", "/");
-  const normalizedWorkingDir = workingDir.replaceAll("\\", "/");
-  let relativePath = relative(normalizedWorkingDir, normalizedFile).replaceAll("\\", "/");
-
-  if (relativePath.startsWith("../")) {
-    relativePath = relativePath
-      .split("/")
-      .filter((part) => part !== "..")
-      .join("/");
-  }
-
-  return relativePath;
 }

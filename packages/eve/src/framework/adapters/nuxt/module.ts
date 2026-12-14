@@ -14,11 +14,8 @@ import {
   resolveEveAgentDevServer,
   resolveEveAgents,
 } from "#framework/eve-integration.js";
-import {
-  resolveDevServerTimeout,
-  resolveHostProductionOrigin,
-  type EveFrameworkHost,
-} from "#framework/eve-server.js";
+import { resolveDevServerTimeout, type EveFrameworkHost } from "#framework/eve-server.js";
+import { resolveHostProductionOrigin } from "#framework/production-origin.js";
 
 const EVE_NUXT_HOST: EveFrameworkHost = { label: "Nuxt", slug: "nuxt" };
 const EVE_NUXT_PRODUCTION_ORIGIN_ENV = "EVE_NUXT_PRODUCTION_ORIGIN";

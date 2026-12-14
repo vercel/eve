@@ -14,6 +14,7 @@ import {
   openInteractions,
 } from "#protocol/session-projection/public-view.js";
 import { createTestRuntime } from "#testing/app-harness.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 import { askQuestion } from "#tools/provided/ask-question.js";
@@ -27,8 +28,6 @@ import {
   runOnFencedHost,
   runOnLocalHost,
   runOnRuntimeHost,
-  v4TextStreamResult,
-  v4ToolCallStreamResult,
   type TrajectoryCommand,
 } from "./differential-trajectory.js";
 import { inProcessHost, workflowHost, type SessionHostKind } from "./host-under-test.js";
@@ -40,8 +39,8 @@ async function runOnWorkflowHost(name: string, commands: readonly TrajectoryComm
       doStream: async (options: LanguageModelV4CallOptions) => {
         const action = decideScriptedAction(options.prompt);
         return action.kind === "text"
-          ? v4TextStreamResult(action.text, action.usage)
-          : v4ToolCallStreamResult(
+          ? textStreamResult(action.text, action.usage)
+          : toolCallStreamResult(
               {
                 input: JSON.stringify(action.input),
                 toolCallId: action.id,
@@ -123,14 +122,17 @@ async function waitForOpenInteraction(
   sessionId: string,
   settle: () => Promise<void>,
 ) {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
+  const deadline = Date.now() + 15_000;
+  for (;;) {
     const events = await readAllEvents(runtime, sessionId);
     const open = openInteractions(foldEvents(emptySessionView(), events));
     if (open.length > 0) return open[0]!;
+    if (Date.now() >= deadline) {
+      throw new Error(`Expected an open interaction on session ${sessionId}.`);
+    }
     await settle();
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  throw new Error(`Expected an open interaction on session ${sessionId}.`);
 }
 
 async function runHostFeatureTrajectory(
@@ -164,27 +166,27 @@ async function runHostFeatureTrajectory(
           promptText.includes("shipped-relayed-ok") &&
           !promptText.includes("relayed-hitl-done:")
         ) {
-          return v4TextStreamResult("relayed-hitl-done:shipped-relayed-ok");
+          return textStreamResult("relayed-hitl-done:shipped-relayed-ok");
         }
         if (promptText.includes("worker-bg-ok") && !promptText.includes("bg-sub-collected:")) {
-          return v4TextStreamResult("bg-sub-collected:worker-bg-ok");
+          return textStreamResult("bg-sub-collected:worker-bg-ok");
         }
         if (promptText.includes("worker-sync-ok") && !promptText.includes("sync-sub-done:")) {
-          return v4TextStreamResult("sync-sub-done:worker-sync-ok");
+          return textStreamResult("sync-sub-done:worker-sync-ok");
         }
         if (promptText.includes("worker-call-bg") && !promptText.includes("bg-sub-launched")) {
           releaseBgWorker();
-          return v4TextStreamResult("bg-sub-launched");
+          return textStreamResult("bg-sub-launched");
         }
         if (promptText.includes("worker-call-sync") && !promptText.includes("wait-sync-1")) {
-          return v4ToolCallStreamResult({
+          return toolCallStreamResult({
             input: JSON.stringify({}),
             toolCallId: "wait-sync-1",
             toolName: "eve__task_wait",
           });
         }
         if (promptText.includes("gated-call-1") && !promptText.includes("wait-gated-1")) {
-          return v4ToolCallStreamResult({
+          return toolCallStreamResult({
             input: JSON.stringify({}),
             toolCallId: "wait-gated-1",
             toolName: "eve__task_wait",
@@ -193,9 +195,9 @@ async function runHostFeatureTrajectory(
 
         if (latestUser.includes("feat:ask")) {
           if (tailText.includes("Staging")) {
-            return v4TextStreamResult("ask-done:Staging");
+            return textStreamResult("ask-done:Staging");
           }
-          return v4ToolCallStreamResult({
+          return toolCallStreamResult({
             input: JSON.stringify({
               options: [
                 { description: "Deploy to staging.", label: "Staging" },
@@ -209,7 +211,7 @@ async function runHostFeatureTrajectory(
         }
 
         if (latestUser.includes("feat:sync-sub")) {
-          return v4ToolCallStreamResult({
+          return toolCallStreamResult({
             input: JSON.stringify({ message: "run-sync" }),
             toolCallId: "worker-call-sync",
             toolName: "worker",
@@ -217,7 +219,7 @@ async function runHostFeatureTrajectory(
         }
 
         if (latestUser.includes("feat:bg-sub")) {
-          return v4ToolCallStreamResult({
+          return toolCallStreamResult({
             input: JSON.stringify({ message: "run-bg" }),
             toolCallId: "worker-call-bg",
             toolName: "worker",
@@ -225,14 +227,14 @@ async function runHostFeatureTrajectory(
         }
 
         if (latestUser.includes("feat:relayed-hitl")) {
-          return v4ToolCallStreamResult({
+          return toolCallStreamResult({
             input: JSON.stringify({ message: "ship-now" }),
             toolCallId: "gated-call-1",
             toolName: "gated_worker",
           });
         }
 
-        return v4TextStreamResult("parent-fallback");
+        return textStreamResult("parent-fallback");
       },
       modelId: `diff-feat-parent-${label}`,
       provider: "eve-test",
@@ -246,9 +248,9 @@ async function runHostFeatureTrajectory(
         const mode = text.includes("run-bg") ? "bg" : "sync";
         const callId = `report-${mode}`;
         if (text.includes(`"reported":"${mode}"`)) {
-          return v4TextStreamResult(`worker-${mode}-ok`);
+          return textStreamResult(`worker-${mode}-ok`);
         }
-        return v4ToolCallStreamResult({
+        return toolCallStreamResult({
           input: JSON.stringify({ tag: mode }),
           toolCallId: callId,
           toolName: "report",
@@ -264,9 +266,9 @@ async function runHostFeatureTrajectory(
       doStream: async (options: LanguageModelV4CallOptions) => {
         const text = JSON.stringify(options.prompt);
         if (text.includes('"shipped":true')) {
-          return v4TextStreamResult("shipped-relayed-ok");
+          return textStreamResult("shipped-relayed-ok");
         }
-        return v4ToolCallStreamResult({
+        return toolCallStreamResult({
           input: JSON.stringify({ release: "v1" }),
           toolCallId: "ship-1",
           toolName: "ship",

@@ -312,7 +312,7 @@ export function interruptStartedCalls(
         "policy" in row.clearedBy &&
         row.clearedBy.policy === "provider"
       ) &&
-      !inWorkPhase(work.get(row.callId), "running_driver", "running_task"),
+      !inWorkPhase(work.get(row.callId), "awaiting_sign_in", "running_driver", "running_task"),
   );
   if (calls.length === 0) return undefined;
   const attemptOf = (row: (typeof calls)[number]): InterruptedCall => ({
@@ -511,6 +511,16 @@ export function acceptAnswers(view: SessionView, answers: readonly ResponseRow[]
       interactionSettled(interactionId, "accepted", { cause: { responseId }, response: value }),
     ]),
   );
+}
+
+export function refuseAnswers(view: SessionView, answers: readonly ResponseRow[], reason: string) {
+  const deliveryIds = new Set(answers.map((answer) => answer.deliveryId));
+  return unchanged(view, [
+    ...answers.map(({ responseId }) => responseSettled(responseId, "refused", reason)),
+    ...[...deliveryIds].map((deliveryId) =>
+      fact("delivery.settled", { deliveryId, outcome: "refused", reason }),
+    ),
+  ]);
 }
 
 export function withdrawInteractions(

@@ -26,6 +26,7 @@ export class LocalJobBackend implements JobBackend {
       eve: request.eve,
       agentDir: request.agent,
       reasoning: request.reasoning,
+      compaction: request.compaction,
     });
     const datasetTaskDirs = request.selection.tasks.length
       ? await taskDirs(
@@ -45,6 +46,7 @@ export class LocalJobBackend implements JobBackend {
       : undefined;
     this.#registry.start({
       job: request.job,
+      harness: request.harness,
       tasks: loaded.map((task) => task.name),
       attempts: request.attempts,
       concurrency: request.concurrency,

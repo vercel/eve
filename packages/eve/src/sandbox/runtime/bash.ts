@@ -17,7 +17,7 @@ import {
 } from "#sandbox/runtime/truncate-output.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
-import { canPromoteToTask, promoteToTask } from "#tools/task-handoff.js";
+import { promoteToTask } from "#tools/task-handoff.js";
 
 export const BASH_YIELD_SECONDS = 120;
 export const BASH_MAX_YIELD_SECONDS = 120;
@@ -88,6 +88,7 @@ export interface BashInput {
 
 export interface BashExecutionOptions {
   readonly abortSignal?: AbortSignal;
+  readonly allowTaskPromotion?: boolean;
   readonly onTimeout?: "background" | "kill";
   readonly yieldSeconds?: number;
 }
@@ -146,7 +147,7 @@ export async function executeBashOnSandbox(
       ? `eve: sandbox command still running as pid ${result.pid}: ${command}`
       : `eve: sandbox command finished (exit ${result.exitCode}): ${command}`,
   );
-  if (result.status === "running" && canPromoteToTask()) {
+  if (result.status === "running" && options.allowTaskPromotion === true) {
     const handoff: BashJobHandoff = { directory: result.outputDirectory, pid: result.pid };
     return promoteToTask<BashResult>({
       handoff: { ...handoff },

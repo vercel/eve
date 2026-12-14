@@ -1,6 +1,6 @@
 import type { MessageContent } from "#shared/message-content.js";
 import type { Delivery } from "#shared/delivery.js";
-import { commandDelivery } from "#channel/delivery.js";
+import { commandDelivery, getAttachedCommandDelivery } from "#channel/delivery.js";
 
 import { type ChannelAdapter, seedChannelState } from "#channel/adapter.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
@@ -183,6 +183,8 @@ export function createChannelAddress<TState = undefined>(input: {
         throw new SessionNotActiveError();
       }
       const started = await input.runtime.createSession(runInput);
+      const attached = getAttachedCommandDelivery(started);
+      if (attached !== undefined) return attached;
       return commandDelivery(
         input.runtime,
         { status: "accepted", sessionId: started.sessionId },

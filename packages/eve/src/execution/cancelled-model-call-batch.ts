@@ -17,6 +17,34 @@ import { preserveSerializedAgentTraceState } from "#instrumentation/tracing/eve/
 import { markSandboxRunning } from "#sandbox/state.js";
 
 const log = createLogger("execution.cancelled-turn");
+const STATE_LAYOUT_KEY = "eve.stateLayout";
+
+function preserveSerializedUserState(
+  base: Record<string, unknown>,
+  interrupted: Record<string, unknown>,
+): Record<string, unknown> {
+  let next: Record<string, unknown> | undefined;
+  let copiedMountedState = false;
+  for (const [key, value] of Object.entries(interrupted)) {
+    if (key.startsWith("eve.")) continue;
+    next ??= { ...base };
+    if (value === undefined) {
+      delete next[key];
+    } else {
+      next[key] = value;
+      if (key.startsWith("eve:mount.")) copiedMountedState = true;
+    }
+  }
+  if (next === undefined) return base;
+  if (
+    copiedMountedState &&
+    next[STATE_LAYOUT_KEY] === undefined &&
+    interrupted[STATE_LAYOUT_KEY] !== undefined
+  ) {
+    next[STATE_LAYOUT_KEY] = interrupted[STATE_LAYOUT_KEY];
+  }
+  return next;
+}
 
 export interface CompletedModelCallCheckpoint {
   readonly result: StepResult;
@@ -69,7 +97,7 @@ export async function preserveStoppedTurnMessage(
     ctx,
     session,
     hasMessageFileParts(preserved?.message),
-    (current) => preserveCancelledTurnMessage(current, preserved),
+    (current) => preserveCancelledTurnMessage(current, preserved, ctx),
   );
 }
 
@@ -103,8 +131,11 @@ export async function createCancelledModelCallBatchResult(input: {
 
   return {
     action: "cancelled",
-    serializedContext: preserveSerializedInstrumentationState(
-      preserveSerializedAgentTraceState(checkpointContext, interruptedContext),
+    serializedContext: preserveSerializedUserState(
+      preserveSerializedInstrumentationState(
+        preserveSerializedAgentTraceState(checkpointContext, interruptedContext),
+        interruptedContext,
+      ),
       interruptedContext,
     ),
     ...createDurableSessionValues(

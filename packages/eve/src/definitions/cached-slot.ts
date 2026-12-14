@@ -7,22 +7,25 @@ import { HistoryStateKey, SessionIdKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import type { CatalogSkill } from "#execution/catalog/skills.js";
-import type { WrittenEvent } from "#execution/publish-session-events.js";
+import type { WrittenEvent } from "#protocol/session-event.js";
 import { type Announcement, announcementDigest } from "#harness/announcements.js";
 import { withUsageInEffect } from "#harness/usage-sink.js";
 import { createLogger } from "#context/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isNonEmptyString } from "#shared/guards.js";
+import { eveGlobal } from "#shared/eve-global.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
 import { REACTIONS_STATE_KEY, type Continuation, type SessionEndRequest } from "./continuation.js";
 import { sessionFrameOf } from "./frame.js";
 import {
   chooseModel,
   DefinitionFailedError,
+  deleteLiveSessionKeys,
   effectiveModelId,
   forgetHarnessLive,
   harnessStepDraft,
   invalidateHarnessCaches,
+  liveSessionKeyOf,
   recordBlockingFailure,
   sessionHarness,
   touchLiveSession,
@@ -98,11 +101,14 @@ type Reader = Pick<ContextReader, "get">;
 
 export const DefinitionsStateKey = new ContextKey<DefinitionsState>(REACTIONS_STATE_KEY);
 const EMPTY_STATE: DefinitionsState = { latest: {}, slots: {} };
-const liveSessions = new Map<
-  string,
-  Map<string, { readonly digest: string; readonly live: unknown }>
->();
-const stepSlotMemo = new WeakMap<StepWhere, Map<string, Promise<Kept | undefined>>>();
+const liveSessions = eveGlobal(
+  "eve.cached-slot.live-sessions",
+  () => new Map<string, Map<string, { readonly digest: string; readonly live: unknown }>>(),
+);
+const stepSlotMemo = eveGlobal(
+  "eve.cached-slot.step-slot-memo",
+  () => new WeakMap<StepWhere, Map<string, Promise<Kept | undefined>>>(),
+);
 
 export const readDefinitionsState = (ctx: Reader): DefinitionsState =>
   ctx.get(DefinitionsStateKey) ?? EMPTY_STATE;
@@ -161,32 +167,32 @@ export function sessionIdOf(ctx: Reader): string {
 }
 
 export function readLive(ctx: Reader, id: string, slot: Slot) {
-  const sessionId = sessionIdOf(ctx);
-  const entries = liveSessions.get(sessionId);
+  const key = liveSessionKeyOf(ctx, sessionIdOf(ctx));
+  const entries = liveSessions.get(key);
   const entry = entries?.get(id);
   if (entries === undefined || entry === undefined || entry.digest !== slot.digest)
     return undefined;
-  touchLiveSession(liveSessions, sessionId, entries);
+  touchLiveSession(liveSessions, key, entries);
   return { live: entry.live };
 }
 
 export function writeLive(ctx: Reader, id: string, slot: Slot, live: unknown): void {
-  const sessionId = sessionIdOf(ctx);
-  const entries = liveSessions.get(sessionId) ?? new Map();
-  touchLiveSession(liveSessions, sessionId, entries);
+  const key = liveSessionKeyOf(ctx, sessionIdOf(ctx));
+  const entries = liveSessions.get(key) ?? new Map();
+  touchLiveSession(liveSessions, key, entries);
   entries.set(id, { digest: slot.digest, live });
 }
 
 export function clearLive(ctx: Reader, id: string): void {
-  const sessionId = sessionIdOf(ctx);
-  const entries = liveSessions.get(sessionId);
+  const key = liveSessionKeyOf(ctx, sessionIdOf(ctx));
+  const entries = liveSessions.get(key);
   if (entries === undefined) return;
   entries.delete(id);
-  if (entries.size === 0) liveSessions.delete(sessionId);
+  if (entries.size === 0) liveSessions.delete(key);
 }
 
 export function forgetSessionLive(sessionId: string): void {
-  liveSessions.delete(sessionId);
+  deleteLiveSessionKeys(liveSessions, sessionId);
   forgetHarnessLive(sessionId);
 }
 
@@ -283,6 +289,7 @@ type LayerResolvers = {
     below: () => Promise<ModelChoice | undefined>,
     kept: Kept | undefined,
   ) => Promise<ModelChoice | undefined>;
+  readonly modelPurpose?: "turn" | "compaction";
   readonly system?: (lower: readonly Section[], kept: Kept | undefined) => readonly Section[];
   readonly tools?: (lower: ToolTable, kept: Kept | undefined, run: InternalLayerRun) => ToolTable;
 };
@@ -290,7 +297,7 @@ type LayerResolvers = {
 export function dynamicSlotLayer(
   spec: SlotSpec,
   evaluate: Evaluate,
-  { announcements, choosesModel, model, system, tools }: LayerResolvers,
+  { announcements, choosesModel, model, modelPurpose, system, tools }: LayerResolvers,
 ): HarnessLayer {
   const read = (run: InternalLayerRun) =>
     cachedSlot(run, spec, evaluate, choosesModel ? { choosesModel } : undefined);
@@ -299,7 +306,12 @@ export function dynamicSlotLayer(
     ...(announcements && {
       resolveAnnouncements: async (run, below) => announcements(await below(), await read(run)),
     }),
-    ...(model && { resolveModel: async (run, below) => model(below, await read(run)) }),
+    ...(model && {
+      resolveModel: async (run, below) =>
+        (run.where.model?.purpose ?? "turn") !== (modelPurpose ?? "turn")
+          ? await below()
+          : await model(below, await read(run)),
+    }),
     ...(system && { resolveSystem: async (run, below) => system(await below(), await read(run)) }),
     ...(tools && {
       resolveTools: async (run, below) => tools(await below(), await read(run), run),

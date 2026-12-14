@@ -3,7 +3,6 @@ import {
   DefinitionFailedError,
   evaluateValues,
   stepCatalog,
-  stepDraft,
   stepModel,
 } from "#definitions/harness/stack.js";
 import { createCoreAgent } from "#embed/core-agent.js";
@@ -236,6 +235,7 @@ describe("evaluateValues", () => {
     await contextStorage.run(ctx, () => restoreDefinitions(ctx));
     const rebuilt = (await dynamicTools(ctx))[0]!;
     const result = await runApprovedCalls({
+      ctx,
       abortSignal: undefined,
       approvals: [
         { call: { callId: "call-1", input: {}, toolName: "count", version: offered.version } },
@@ -356,7 +356,7 @@ describe("evaluateValues", () => {
   });
 
   it.each(["stack shape", "deployment revision"] as const)(
-    "only reuses held harness context and model under the same %s",
+    "only reuses held harness model under the same %s",
     async (change) => {
       const ctx = session(noTools);
       turnRunning(ctx);
@@ -366,9 +366,8 @@ describe("evaluateValues", () => {
         finalReplyOnly: false,
         session: { history: [], rootSessionId: ctx.require(SessionIdKey) },
       };
-      const deploy = (note: string, reasoning: "low" | "high", extraLayer = false) => {
+      const deploy = (reasoning: "low" | "high", extraLayer = false) => {
         const policy = defineHarness({
-          context: () => [{ content: note, role: "user" }],
           model: async (_ctx, below) => {
             const model = await below();
             return typeof model === "string" ? { model, reasoning } : model;
@@ -385,22 +384,21 @@ describe("evaluateValues", () => {
       const restore = (revision: string) =>
         restoreDefinitions(ctx, { restoreLive: false, revision });
       const held = async () => ({
-        context: (await (await stepDraft(step)).context()).map(({ message }) => message.content),
         reasoning: (await stepModel(step))?.reference.reasoning,
       });
 
-      deploy("original note", "low");
+      deploy("low");
       await restore("r1");
       await beforeCall(ctx);
-      deploy("original note", "low");
+      deploy("low");
       await restore("r1");
-      expect(await held()).toEqual({ context: ["original note"], reasoning: "low" });
+      expect(await held()).toEqual({ reasoning: "low" });
 
-      deploy("updated note", "high", change === "stack shape");
+      deploy("high", change === "stack shape");
       if (change === "deployment revision") await restore("r2");
-      expect(await held()).toEqual({ context: [], reasoning: undefined });
+      expect(await held()).toEqual({ reasoning: undefined });
       await beforeCall(ctx);
-      expect(await held()).toEqual({ context: ["updated note"], reasoning: "high" });
+      expect(await held()).toEqual({ reasoning: "high" });
     },
   );
 

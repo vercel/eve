@@ -2788,6 +2788,86 @@ The allowlist limits the connection to the reviewed Sent tools. eve requires use
     keywords: ["mcp", "bases", "tables", "records", "no-code", "oauth", "connect"],
     authModes: ["user"],
   },
+  attio: {
+    logo: "attio",
+    docsHref: "https://docs.attio.com/mcp/overview",
+    keywords: [
+      "mcp",
+      "crm",
+      "sales",
+      "contacts",
+      "companies",
+      "deals",
+      "pipeline",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { uid: "attio/attio", service: "attio", name: "attio" } },
+    quickStart: `Create \`agent/connections/attio.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/attio.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "get-call-recording",
+  "get-email-content",
+  "get-note-body",
+  "get-records-by-ids",
+  "get-view",
+  "list-activities",
+  "list-activity-attribute-definitions",
+  "list-activity-records",
+  "list-attribute-definitions",
+  "list-comment-replies",
+  "list-comments",
+  "list-list-attribute-definitions",
+  "list-lists",
+  "list-objects",
+  "list-records",
+  "list-records-in-list",
+  "list-tasks",
+  "list-views",
+  "list-workspace-members",
+  "list-workspace-teams",
+  "query-particle-sql",
+  "run-basic-report",
+  "search-call-recordings-by-metadata",
+  "search-emails-by-metadata",
+  "search-meetings",
+  "search-notes-by-metadata",
+  "search-records",
+  "semantic-search-call-recordings",
+  "semantic-search-emails",
+  "semantic-search-notes",
+  "whoami",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://mcp.attio.com/mcp",
+  description:
+    "Attio CRM: search and update people, companies, deals, lists, notes, tasks, meetings, and call recordings.",
+  auth: connect("attio"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Searches, reads, reports, and read-only SQL run without an approval prompt. Creating, updating, upserting, merging, or deleting records, list entries, views, comments, notes, and tasks requires user approval, and so does any tool Attio adds later.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create attio --name attio --connection-method mcp
+vercel env pull
+\`\`\`
+
+Each user signs in with their own Attio account, and every call runs with that user's workspace permissions. Users can revoke access from their Attio account settings. \`query-particle-sql\` is not available on every Attio plan. See the [Attio MCP docs](https://docs.attio.com/mcp/overview) for tool details and rate limits, and the [Connections docs](/docs/connections).`,
+  },
   bitly: {
     logo: "bitly",
     docsHref: "/docs/connections/mcp",
@@ -2800,6 +2880,41 @@ The allowlist limits the connection to the reviewed Sent tools. eve requires use
     keywords: ["mcp", "finance", "expenses", "cards", "spend", "oauth", "connect"],
     authModes: ["user"],
   },
+  brightdata: {
+    logo: "brightdata",
+    docsHref: "https://docs.brightdata.com/products/mcp-server/overview",
+    keywords: ["mcp", "web search", "serp", "web scraping", "fetch", "crawl", "oauth", "connect"],
+    authModes: ["user"],
+    connectors: {
+      user: { uid: "brightdata/brightdata", service: "brightdata", name: "brightdata" },
+    },
+    quickStart: `Create \`agent/connections/brightdata.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/brightdata.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.brightdata.com/mcp?tools=search_engine,web_fetch",
+  description:
+    "Bright Data: search Google and Bing and fetch any public web page as Markdown, text, or HTML.",
+  auth: connect("brightdata"),
+  tools: { allow: ["search_engine", "web_fetch"] },
+});
+\`\`\`
+
+The URL query and tool allowlist pin the connection to Bright Data's search and page fetch tools (\`search_engine\` and \`web_fetch\`). Pre-built scrapers, dataset queries, and browser automation stay out of the default surface.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create brightdata --name brightdata --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Bright Data account with OAuth. Each search or fetch costs one credit from the account's monthly free tier, and later requests bill at pay-as-you-go rates. Add \`approval: always()\` from \`eve/tools/approval\` if you want user confirmation before each billed request. To expose scrapers or browser automation, add their tool names to both the \`tools\` query and \`tools.allow\`, and gate them with an approval policy. See the [Bright Data MCP docs](https://docs.brightdata.com/products/mcp-server/overview) and [Connections docs](/docs/connections).`,
+  },
   candid: {
     logo: "candid",
     docsHref: "/docs/connections/mcp",
@@ -2811,6 +2926,57 @@ The allowlist limits the connection to the reviewed Sent tools. eve requires use
     docsHref: "/docs/connections/mcp",
     keywords: ["mcp", "sql", "analytics", "warehouse", "queries", "oauth", "connect"],
     authModes: ["user"],
+  },
+  cloudflare: {
+    logo: "cloudflare",
+    docsHref:
+      "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/",
+    keywords: [
+      "mcp",
+      "dns",
+      "workers",
+      "r2",
+      "zero trust",
+      "cdn",
+      "infrastructure",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { service: "mcp.cloudflare.com/mcp", name: "cloudflare" } },
+    quickStart: `Create \`agent/connections/cloudflare.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/cloudflare.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set(["docs", "search", "whoami"]);
+
+export default defineMcpClientConnection({
+  url: "https://mcp.cloudflare.com/mcp",
+  description:
+    "Cloudflare: search and call the full Cloudflare API (DNS, Workers, R2, Zero Trust, and more) and search Cloudflare developer docs.",
+  auth: connect("cloudflare"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Cloudflare's server uses Code Mode: \`search\` looks up endpoints in the API spec without calling the API, \`execute\` runs generated JavaScript that calls the Cloudflare API, \`docs\` searches developer documentation, and \`whoami\` identifies the connected account. \`search\`, \`docs\`, and \`whoami\` run without an approval prompt. Every \`execute\` call, which can read or change any resource the grant allows, requires user approval, and so does any tool Cloudflare adds later.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create mcp.cloudflare.com/mcp --name cloudflare
+vercel env pull
+\`\`\`
+
+Each user signs in to Cloudflare and selects the permissions to grant on the consent screen. OAuth grants start with \`user:read\` and \`account:read\`, so choose a broader access preset if the agent needs to change resources. For a single-account setup without Vercel Connect, replace \`auth: connect("cloudflare")\` with \`headers\` that send \`Authorization: Bearer <token>\` from a \`CLOUDFLARE_API_TOKEN\` environment variable, using a scoped [Cloudflare API token](https://dash.cloudflare.com/profile/api-tokens).
+
+Keep the approval gate on \`execute\` unless you have scoped the grant to read-only permissions. See the [Cloudflare API MCP server docs](https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/) and [Connections docs](/docs/connections).`,
   },
   cloudinary: {
     logo: "cloudinary",
@@ -2992,11 +3158,267 @@ Keep the API key in a server-side environment variable. eve sends it directly to
     configureNote:
       "An API key enables Firecrawl's full tool surface, subject to the plan and team policy. Keep approval enabled, or use tool filters and approval rules that prevent unattended cost-sensitive or persistent actions.",
   },
+  fireflies: {
+    logo: "fireflies",
+    docsHref: "https://docs.fireflies.ai/mcp-tools/overview",
+    keywords: [
+      "mcp",
+      "meetings",
+      "transcripts",
+      "notes",
+      "action items",
+      "calls",
+      "recordings",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { uid: "fireflies/fireflies", service: "fireflies", name: "fireflies" } },
+    quickStart: `Create \`agent/connections/fireflies.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/fireflies.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "fireflies_fetch",
+  "fireflies_get_active_meetings",
+  "fireflies_get_analytics",
+  "fireflies_get_channel",
+  "fireflies_get_rule_executions",
+  "fireflies_get_soundbites",
+  "fireflies_get_summary",
+  "fireflies_get_transcript",
+  "fireflies_get_transcript_parts",
+  "fireflies_get_transcripts",
+  "fireflies_get_user",
+  "fireflies_get_user_contacts",
+  "fireflies_get_usergroups",
+  "fireflies_list_channels",
+  "fireflies_open_app",
+  "fireflies_search",
+  "fireflies_show_meeting",
+  "fred_session_attachments",
+  "fred_session_events",
+  "fred_session_gather",
+  "fred_session_search",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://api.fireflies.ai/mcp",
+  description:
+    "Fireflies: search meetings and read transcripts, summaries, action items, soundbites, and meeting analytics.",
+  auth: connect("fireflies"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Meeting searches, transcripts, summaries, analytics, and Fred session reads run without an approval prompt. Sharing meetings, changing titles, privacy, or channels, creating soundbites, uploading or importing recordings, starting or messaging Fred sessions, and any tool Fireflies adds later require user approval.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create fireflies --name fireflies --connection-method mcp
+vercel env pull
+\`\`\`
+
+Each user signs in to their own Fireflies account, and write tools act as that user. The Fred session tools appear only when the user keeps the Fred permissions on the Fireflies consent screen, and Fred calls count against Fred usage limits. Available tools vary by Fireflies plan and feature rollout. See the [Fireflies MCP tools reference](https://docs.fireflies.ai/mcp-tools/overview) and [Connections docs](/docs/connections).`,
+  },
+  gitlab: {
+    logo: "gitlab",
+    docsHref: "https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_server/",
+    keywords: [
+      "mcp",
+      "git",
+      "merge requests",
+      "issues",
+      "ci/cd",
+      "pipelines",
+      "devops",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { service: "gitlab.com/api/v4/mcp", name: "gitlab" } },
+    quickStart: `Create \`agent/connections/gitlab.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/gitlab.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://gitlab.com/api/v4/mcp",
+  description:
+    "GitLab: search and manage projects, work items, merge requests, repositories, and CI/CD pipelines.",
+  auth: connect("gitlab"),
+  approval: ({ toolAnnotations }) =>
+    toolAnnotations?.readOnlyHint === true && toolAnnotations.destructiveHint !== true
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+The approval policy uses the \`readOnlyHint\` and \`destructiveHint\` annotations that GitLab declares on each tool, the same annotations GitLab's own read-only mode uses. Read-only tools run without an approval prompt. Every tool that creates, updates, or deletes GitLab data requires user approval, and so does any tool without annotations.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create gitlab.com/api/v4/mcp --name gitlab
+vercel env pull
+\`\`\`
+
+Connect registers itself through GitLab's OAuth dynamic client registration, and each user signs in with their own GitLab account. Tokens carry the \`mcp\` scope, and every tool call runs with that user's project and group permissions. On GitLab.com, a top-level group Owner must allow MCP client access for the group. For GitLab Self-Managed or GitLab Dedicated, replace \`gitlab.com\` in the URL and the Connect service with your instance host.
+
+To limit the toolsets the server returns, add an \`X-Gitlab-Enabled-Mcp-Server-Toolsets\` header such as \`core,work_items\` with \`headers\`. See the [GitLab MCP server docs](https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_server/) and [Connections docs](/docs/connections).`,
+  },
   "hugging-face": {
     logo: "hugging-face",
     docsHref: "/docs/connections/mcp",
     keywords: ["mcp", "models", "datasets", "spaces", "gradio", "ai", "oauth", "connect"],
     authModes: ["user"],
+  },
+  "incident-io": {
+    logo: "incident-io",
+    docsHref: "https://docs.incident.io/ai/remote-mcp",
+    keywords: [
+      "mcp",
+      "incidents",
+      "on-call",
+      "alerts",
+      "escalations",
+      "status pages",
+      "sre",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { service: "mcp.incident.io/mcp", name: "incident-io" } },
+    quickStart: `Create \`agent/connections/incident-io.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/incident-io.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const READ_ONLY_TOOLS = new Set([
+  "action_list",
+  "alert_list",
+  "alert_note_list",
+  "alert_show",
+  "alert_source_list",
+  "alert_stats",
+  "alert_tag_list",
+  "api_operation_list",
+  "api_operation_read",
+  "api_operation_show",
+  "catalog_entry_list",
+  "catalog_entry_show",
+  "catalog_type_list",
+  "change_event_list",
+  "change_event_show",
+  "chat_thread_list",
+  "chat_thread_show",
+  "cover_request_list",
+  "custom_field_values",
+  "dashboard_describe",
+  "dashboard_query",
+  "dashboard_search",
+  "dependent_resource_list",
+  "document_search",
+  "document_show",
+  "duration_metrics_stats",
+  "escalation_list",
+  "escalation_path_list",
+  "escalation_path_show",
+  "escalation_show",
+  "escalation_stats",
+  "external_service_list",
+  "external_service_status",
+  "follow_up_list",
+  "follow_up_stats",
+  "glossary_list",
+  "help_query",
+  "identity_show",
+  "incident_list",
+  "incident_show",
+  "incident_stats",
+  "incident_update_list",
+  "insights_chart_data_show",
+  "insights_chart_explore_url",
+  "insights_chart_options",
+  "insights_dashboard_list",
+  "insights_dashboard_show",
+  "investigation_sync",
+  "log_filter",
+  "log_query",
+  "maintenance_window_alerts",
+  "maintenance_window_list",
+  "memory_recall",
+  "metric_query",
+  "nexus_health_show",
+  "notification_pause_list",
+  "notification_rule_list",
+  "post_incident_task_list",
+  "postmortem_destination_list",
+  "postmortem_list",
+  "postmortem_show",
+  "postmortem_template_list",
+  "read_images",
+  "resource_list",
+  "resource_show",
+  "schedule_list",
+  "schedule_show",
+  "skill_list",
+  "skill_show",
+  "span_query",
+  "span_view",
+  "status_page_draft_show",
+  "suggestion_list",
+  "team_list",
+  "team_show",
+  "telemetry_guidance_show",
+  "telemetry_inspect",
+  "time_spent_stats",
+  "trace_get",
+  "user_list",
+  "workflow_list",
+  "workflow_run_list",
+  "workflow_show",
+  "workflow_step_list",
+  "workflow_step_show",
+  "workflow_trigger_list",
+  "workflow_trigger_show",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://mcp.incident.io/mcp",
+  description:
+    "incident.io: query incidents, alerts, on-call schedules, escalations, and investigations, and manage incident response.",
+  auth: connect("incident-io"),
+  approval: ({ toolName }) =>
+    READ_ONLY_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Reads, searches, stats, telemetry queries, and read-only public API calls run without an approval prompt. Creating or updating incidents, actions, and follow-ups, paging or acknowledging escalations, changing schedules and maintenance windows, drafting or publishing status page updates, running workflows, starting or steering investigations, \`api_operation_write\`, and any tool incident.io adds later require user approval.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create mcp.incident.io/mcp --name incident-io
+vercel env pull
+\`\`\`
+
+An incident.io admin must turn on the remote MCP server under **Settings → MCP**, and allow the Vercel Connect redirect domain under **Settings → MCP server → Allowed redirect domains**. The remote MCP server is available on Team, Pro, and Enterprise plans. Each user signs in with their own incident.io account and chooses read-only or read-and-write access on the consent screen. Connections last 28 days before the user must approve them again.
+
+For an automated agent without Vercel Connect, replace \`auth: connect("incident-io")\` with \`headers\` that send \`Authorization: Bearer <key>\` from an \`INCIDENT_IO_API_KEY\` environment variable, using a scoped incident.io API key. See the [incident.io remote MCP docs](https://docs.incident.io/ai/remote-mcp) and [Connections docs](/docs/connections).`,
   },
   inkbox: {
     logo: "inkbox",
@@ -3230,6 +3652,38 @@ Keep the fail-closed approval policy unless you have reviewed a tool's effects. 
     keywords: ["mcp", "books", "courses", "learning", "oauth", "connect"],
     authModes: ["user"],
   },
+  parallel: {
+    logo: "parallel",
+    docsHref: "https://docs.parallel.ai/integrations/mcp/quickstart",
+    keywords: ["mcp", "web search", "fetch", "extract", "research", "api key"],
+    authModes: ["apiKey"],
+    apiKey: {
+      env: "PARALLEL_API_KEY",
+      header: "authorization",
+    },
+    quickStart: `Create \`agent/connections/parallel.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/parallel.ts
+import { defineMcpClientConnection } from "eve/connections";
+
+const apiKey = process.env.PARALLEL_API_KEY;
+
+export default defineMcpClientConnection({
+  url: "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch",
+  description:
+    "Parallel: search the web and fetch page content as LLM-ready excerpts or full Markdown.",
+  auth: apiKey ? { getToken: async () => ({ token: apiKey }) } : undefined,
+  tools: { allow: ["web_search", "web_fetch"] },
+});
+\`\`\`
+
+The URL query and tool allowlist pin the connection to Parallel's search and page fetch tools, \`parallel__web_search\` and \`parallel__web_fetch\`. Research, decisions, image search, and vertical search stay out of the default surface.
+
+**Overlap with \`web_search\`:** Models running through Vercel AI Gateway already have Parallel-backed web search via \`tool/web_search\`. This connection is mainly useful for direct-provider agents and for page fetch; on a Gateway agent, adding both exposes two search tools.`,
+    configureNote:
+      "Create an API key on [Parallel Platform](https://platform.parallel.ai), or install the [Parallel integration](https://vercel.com/marketplace/parallel) from the Vercel Marketplace, which adds `PARALLEL_API_KEY` to your project. eve sends the key as an Authorization Bearer token, and calls are billed to your Parallel account at API rates. Without a key, the connection still works on Parallel's free tier at lower rate limits. Add `approval: always()` from `eve/tools/approval` if you want user confirmation before billed calls. Vercel Connect is not required.",
+  },
   planetscale: {
     logo: "planetscale",
     docsHref: "/docs/connections/mcp",
@@ -3408,6 +3862,58 @@ The MCP server can edit and publish content; use [tool filters and approval gate
         href: "/integrations/sanity-context",
       },
     ],
+  },
+  search1api: {
+    logo: "search1api",
+    docsHref: "https://s1.dev/mcp-server",
+    keywords: [
+      "mcp",
+      "web search",
+      "news",
+      "crawl",
+      "sitemap",
+      "trending",
+      "research",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: {
+      user: { uid: "search1api/search1api", service: "search1api", name: "search1api" },
+    },
+    quickStart: `Create \`agent/connections/search1api.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/search1api.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+import { always } from "eve/tools/approval";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.search1api.com/mcp",
+  description:
+    "Search1API: search the live web and news, crawl pages, map sites, and track trending topics.",
+  auth: connect("search1api"),
+
+  // For a single-account Search1API key, replace the auth line above with:
+  // headers: () => ({ Authorization: \`Bearer \${process.env.SEARCH1API_KEY!}\` }),
+
+  approval: always(),
+});
+\`\`\`
+
+eve requires user approval for every tool call by default because search and crawl calls consume Search1API credits.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create search1api --name search1api --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Search1API account and charges calls to their credits. For a single-account setup without Vercel Connect, replace \`auth: connect("search1api")\` with the commented \`headers\` function using a \`SEARCH1API_KEY\` bearer token from [app.s1.dev](https://app.s1.dev).
+
+See the [Search1API MCP docs](https://s1.dev/mcp-server) and [Connections docs](/docs/connections).`,
   },
   sentry: {
     logo: "sentry",

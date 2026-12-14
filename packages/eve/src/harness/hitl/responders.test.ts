@@ -109,9 +109,11 @@ describe("weighResponders standalone response auth", () => {
         name: "deploy",
       } as HarnessToolDefinition;
 
+      const ctx = sessionContext();
       const weighed = await withCoreHost({}, () =>
-        contextStorage.run(sessionContext(), () =>
+        contextStorage.run(ctx, () =>
           weighResponders(pendingApprovalView(), {
+            ctx,
             now: 100,
             tools: async () => new Map([["deploy", definition]]),
           }),

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import type { SandboxSession } from "eve/sandbox";
 
 import { commandFailureDetail } from "./command-failure.ts";
@@ -14,9 +16,18 @@ type ComputerUseSandbox = Pick<SandboxSession, "resolvePath" | "run" | "writeTex
 
 const DRIVER_VERSION = "0.12.5";
 const DESKTOP_INSTALL_VERSION = "2026-11-13.1";
+const DRIVER_SOURCE_HASH = createHash("sha256")
+  .update(
+    Object.entries(COMPUTER_USE_DRIVER_SOURCES)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([name, content]) => `${name}\0${content}`)
+      .join("\0"),
+  )
+  .digest("hex")
+  .slice(0, 12);
 
 /** Cache key that changes when the embedded computer-use driver or desktop install script changes. */
-export const COMPUTER_USE_REVALIDATION_KEY = `computer-use:${DRIVER_VERSION}:${DESKTOP_INSTALL_VERSION}`;
+export const COMPUTER_USE_REVALIDATION_KEY = `computer-use:${DRIVER_VERSION}:${DESKTOP_INSTALL_VERSION}:${DRIVER_SOURCE_HASH}`;
 
 /** Install the desktop packages and embedded driver required by computer use. */
 export async function installComputerUse(sandbox: ComputerUseSandbox): Promise<void> {

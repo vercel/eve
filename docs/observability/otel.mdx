@@ -87,7 +87,7 @@ export default localTraces({
 | `attribute` | `{ emit: false }`                                                | Remove the attribute.                  |
 | `attribute` | `{ replace: true, value }`                                       | Change the attribute's value.          |
 
-A redaction decision implies emission and needs at least one direction.
+A redaction decision implies emission and needs at least one direction. When a span starts inside a session, `span` also receives `session` with the session's `id` and caller `auth` (absent outside a session).
 
 ## Local traces
 

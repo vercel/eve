@@ -9,8 +9,10 @@ import { readLimitedBytes } from "#attachments/limited-read.js";
 import type { LinearFetch } from "#channels/linear/api.js";
 import { resolveLinearAccessToken, type LinearChannelCredentials } from "#channels/linear/auth.js";
 import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
+import { mapConcurrent } from "#shared/map-concurrent.js";
 
 const LINEAR_UPLOAD_ORIGIN = "https://uploads.linear.app";
+const LINEAR_UPLOAD_CONCURRENCY = 8;
 const WHITESPACE = /\s/y;
 
 interface LinearUploadReference {
@@ -68,8 +70,10 @@ export async function attachLinearInboundUploads(input: {
   }
 
   const fetchUpload = input.fetch ?? fetch;
-  const files = await Promise.all(
-    references.map((reference) => fetchLinearUpload(reference, token, fetchUpload)),
+  const files = await mapConcurrent(
+    references,
+    (reference) => fetchLinearUpload(reference, token, fetchUpload),
+    LINEAR_UPLOAD_CONCURRENCY,
   );
 
   return buildLinearUploadContent(input.content, references, files);

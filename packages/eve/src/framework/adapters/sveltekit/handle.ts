@@ -1,4 +1,4 @@
-import { resolveHostProductionOrigin } from "#framework/eve-server.js";
+import { resolveHostProductionOrigin } from "#framework/production-origin.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { joinEveRoutePath, normalizePublicEveRoutePath } from "#shared/eve-route-path.js";
 

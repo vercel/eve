@@ -16,12 +16,11 @@ import type {
 import { REASONING_LEVELS } from "../core/harness.ts";
 import type { McpServer } from "../core/task.ts";
 import { buildBundle, hashInputs } from "./bundle.ts";
-import { ensureNodeRuntime, type NodeRuntimeArch } from "./node-runtime.ts";
+import { ensureNodeRuntime, NODE_VERSION, type NodeRuntimeArch } from "./node-runtime.ts";
 import { agentBudgetEnv, SUPERVISE_MJS, withAgentTimeout } from "./agent-deadline.ts";
 
 const execFileAsync = promisify(execFile);
 const FX_VERSION = "0.0.18";
-const NODE_VERSION = "24.19.0";
 const ARCHES = ["x64", "arm64"] as const;
 /** fx's statically linked Linux release archives, pinned to the checksums releases.fx.sh publishes. */
 const FX_RELEASES: Readonly<
@@ -282,7 +281,7 @@ async function prepare(
     taskMcpServers: "$FX_HOME/mcp.json, plain HTTP through a 127.0.0.1 relay",
     sha256: Object.fromEntries(ARCHES.map((arch) => [arch, FX_RELEASES[arch].sha256])),
   };
-  const node = await ensureNodeRuntime(ctx.cacheDir, NODE_VERSION);
+  const node = await ensureNodeRuntime(ctx.cacheDir);
   const dir = await buildBundle(ctx.cacheDir, `fx-${key}`, async (building) => {
     await writeFile(join(building, "run.sh"), RUN_SH, { mode: 0o755 });
     await writeFile(join(building, "write-result.mjs"), RESULT_WRITER);

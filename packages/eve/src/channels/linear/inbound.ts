@@ -1,4 +1,5 @@
 import type { MessageContent } from "#shared/message-content.js";
+import { createContextTagNeutralizer } from "#channel/context-block.js";
 
 import { isObject, readNonEmptyString } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
@@ -159,23 +160,25 @@ export function messageFromLinearAgentSessionEvent(event: LinearAgentSessionEven
   return "Linear agent session started.";
 }
 
+const linearTag = createContextTagNeutralizer(["linear_context"]);
+
 export function formatLinearContextBlock(event: LinearAgentSessionEvent): string {
   const session = event.agentSession;
   const issue = session.issue;
   const appUserId = event.appUserId ?? session.appUserId;
   const lines = [
     "<linear_context>",
-    `action: ${event.action}`,
-    ...(appUserId ? [`app_user_id: ${appUserId}`] : []),
-    `agent_session_id: ${session.id}`,
-    `agent_session_url: ${session.url ?? ""}`,
-    `organization_id: ${event.organizationId ?? session.organizationId ?? ""}`,
-    `issue_id: ${session.issueId ?? issue?.id ?? ""}`,
-    `issue_identifier: ${issue?.identifier ?? ""}`,
-    `issue_title: ${issue?.title ?? ""}`,
-    `issue_url: ${issue?.url ?? ""}`,
-    `comment_id: ${session.commentId ?? ""}`,
-    `source_comment_id: ${session.sourceCommentId ?? ""}`,
+    `action: ${linearTag.field(event.action)}`,
+    ...(appUserId ? [`app_user_id: ${linearTag.field(appUserId)}`] : []),
+    `agent_session_id: ${linearTag.field(session.id)}`,
+    `agent_session_url: ${linearTag.field(session.url ?? "")}`,
+    `organization_id: ${linearTag.field(event.organizationId ?? session.organizationId ?? "")}`,
+    `issue_id: ${linearTag.field(session.issueId ?? issue?.id ?? "")}`,
+    `issue_identifier: ${linearTag.field(issue?.identifier ?? "")}`,
+    `issue_title: ${linearTag.field(issue?.title ?? "")}`,
+    `issue_url: ${linearTag.field(issue?.url ?? "")}`,
+    `comment_id: ${linearTag.field(session.commentId ?? "")}`,
+    `source_comment_id: ${linearTag.field(session.sourceCommentId ?? "")}`,
     "response_medium: linear_agent_activity",
     "</linear_context>",
   ];

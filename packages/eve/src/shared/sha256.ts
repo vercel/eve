@@ -1,4 +1,7 @@
 import { bytesToBase64 } from "#shared/bytes.js";
+import { nodeBuiltin } from "#shared/node-runtime.js";
+
+const nodeCrypto = nodeBuiltin("node:crypto");
 
 const words = (hex: string) =>
   Uint32Array.from({ length: hex.length / 8 }, (_, i) =>
@@ -61,16 +64,22 @@ function sha256(input: string): Uint8Array {
 const bytesToHex = (bytes: Uint8Array) =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
+const nodeDigest = (input: string, enc: "hex" | "base64url"): string | undefined =>
+  nodeCrypto?.createHash("sha256").update(input).digest(enc);
+
 export function sha256Hex(input: string): string {
-  return bytesToHex(sha256(input));
+  return nodeDigest(input, "hex") ?? bytesToHex(sha256(input));
 }
 
 export async function sha256HexAsync(input: string): Promise<string> {
-  if (input.length < 65_536) return sha256Hex(input);
+  if (nodeCrypto !== undefined || input.length < 65_536) return sha256Hex(input);
   const digest = await globalThis.crypto?.subtle?.digest("SHA-256", encoder.encode(input));
   return digest ? bytesToHex(new Uint8Array(digest)) : sha256Hex(input);
 }
 
 export function sha256Base64Url(input: string): string {
-  return bytesToBase64(sha256(input)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return (
+    nodeDigest(input, "base64url") ??
+    bytesToBase64(sha256(input)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+  );
 }

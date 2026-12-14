@@ -10,7 +10,7 @@ import { renderDefaultSlackTaskCard, withTaskCards } from "./task-card.js";
 const turnId = "turn_0";
 const scope = { runId: "run_0", turnId };
 
-function harness(audience: "private" | "public" = "private") {
+function harness(audience: "private" | "public" = "private", scheduled = false) {
   const requests: { method: string; body: Record<string, unknown> }[] = [];
   const channel = {
     slack: {
@@ -21,6 +21,7 @@ function harness(audience: "private" | "public" = "private") {
     },
     state: { audience, channelId: "C1", taskCards: {}, threadTs: "1.0" } as Record<string, unknown>,
   };
+  const session = { schedule: scheduled ? { definition: "tasks" } : undefined };
   const view = emptySessionView();
   let position = 0;
   const events = withTaskCards({}, renderDefaultSlackTaskCard);
@@ -28,7 +29,11 @@ function harness(audience: "private" | "public" = "private") {
     foldLine(view, { at: `2026-10-13T00:00:${String(10 + position)}.000Z`, facts }, position, {
       retention: "operational",
     });
-    await events.committed?.({ facts, position }, { channel, view: snapshotOf(view) } as never);
+    await events.committed?.({ facts, position }, {
+      channel,
+      session,
+      view: snapshotOf(view),
+    } as never);
     position += 1;
     return view;
   }
@@ -143,6 +148,21 @@ describe("Slack task cards", () => {
     const shared = await asked("public");
     expect(shared).toContain("Waiting for a response");
     expect(shared).not.toContain("Which region?");
+  });
+
+  it("writes no card for a scheduled turn", async () => {
+    const { channel, commit, requests } = harness("private", true);
+    await commit(
+      { data: {}, type: "session.started" },
+      { data: { deliveryId: "d_0" }, type: "delivery.admitted" },
+    );
+    await commit(
+      { data: { cause: { deliveryId: "d_0" }, follows: null, turnId }, type: "turn.started" },
+      { data: { owner: { turnId }, runId: "run_0" }, scope, type: "model.requested" },
+    );
+    await commit(requested("c_1"), ...started("c_1", "t_1"));
+    expect(requests).toEqual([]);
+    expect(channel.state.taskCards).toEqual({});
   });
 
   it("renders a superseded subagent task cancellation reason", async () => {

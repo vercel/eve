@@ -25,12 +25,19 @@ import {
 } from "#execution/core/step-session.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import type { StepResult } from "#harness/types.js";
-import type { ContinuationWait, ToolContinuation } from "#kernel/continuation.js";
+import type {
+  ContinuationSteerPolicy,
+  ContinuationWait,
+  ToolContinuation,
+} from "#kernel/continuation.js";
+import { SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
 import type { ToolSchemaSource } from "#tools/schema.js";
 import type { ToolDefinition } from "#tools/definition.js";
+
+const errMsg = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export const BUILTIN_DURABLE_CONTINUATION_KIND = "builtin-durable";
 
@@ -38,7 +45,11 @@ const DURABLE_CALL_CANCELLED = "The durable tool call was cancelled before it fi
 
 export interface BuiltinDurableQuestion {
   readonly prompt: string;
-  readonly options?: readonly { readonly id: string; readonly label: string }[];
+  readonly options?: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly description?: string;
+  }[];
   readonly allowFreeform?: boolean;
 }
 
@@ -92,12 +103,58 @@ export function createBuiltinDurableDriver(
 
   return {
     async cancel(runtime, store, callId) {
-      await withdrawAsks(store, asksAbout(store, callId), DURABLE_CALL_CANCELLED);
+      const current = findContinuation(store, callId, BUILTIN_DURABLE_CONTINUATION_KIND);
+      const state = current === undefined ? undefined : readState(current);
       const work = store
         .view()
         .turn.batches.map((batch) => batch.work[callId])
         .find((entry) => entry !== undefined);
-      await settleContinuationCall(runtime, store, callId, work?.call.toolName, {
+      const toolName = state?.toolName ?? work?.call.toolName;
+      const catalog =
+        toolName !== undefined && runtime.ctx !== undefined && typeof store.session === "function"
+          ? await stepCatalog(stepSourceOf(runtime, store))
+          : undefined;
+      const definition =
+        catalog === undefined || toolName === undefined
+          ? undefined
+          : catalog.resolve({
+              input: state?.input ?? work?.call.input ?? null,
+              toolName,
+            })?.definition;
+      const interruptible =
+        current?.onSteer === "cancel" ||
+        (definition !== undefined &&
+          Reflect.get(definition, BUILTIN_DURABLE_ON_STEER) === "cancel");
+      await withdrawAsks(
+        store,
+        asksAbout(store, callId),
+        interruptible ? SUPERSEDED_BY_MESSAGE : DURABLE_CALL_CANCELLED,
+      );
+      if (interruptible) {
+        const interrupted: JsonValue = { interrupted: true };
+        const projected: ToolResultPart["output"] =
+          definition !== undefined
+            ? await toolCallModelOutput(runtime.ctx, definition, interrupted, callId)
+            : { type: "json", value: interrupted };
+        await settleContinuationCall(
+          runtime,
+          store,
+          callId,
+          toolName,
+          projected,
+          undefined,
+          toolName === undefined
+            ? undefined
+            : {
+                callId,
+                kind: "tool-result",
+                output: interrupted,
+                toolName,
+              },
+        );
+        return;
+      }
+      await settleContinuationCall(runtime, store, callId, toolName, {
         type: "error-text",
         value: DURABLE_CALL_CANCELLED,
       });
@@ -308,13 +365,10 @@ export function createBuiltinDurableDriver(
           try {
             projected =
               definition !== undefined
-                ? await toolCallModelOutput(definition, outcome.value, callId)
+                ? await toolCallModelOutput(runtime.ctx, definition, outcome.value, callId)
                 : { type: "json", value: outcome.value };
           } catch (error) {
-            return await finish({
-              type: "error-text",
-              value: error instanceof Error ? error.message : String(error),
-            });
+            return await finish({ type: "error-text", value: errMsg(error) });
           }
           return await finish(projected, {
             callId,
@@ -323,10 +377,7 @@ export function createBuiltinDurableDriver(
             toolName: state.toolName,
           });
         }
-        return await finish({
-          type: "error-text",
-          value: outcome.error instanceof Error ? outcome.error.message : String(outcome.error),
-        });
+        return await finish({ type: "error-text", value: errMsg(outcome.error) });
       } finally {
         closed = true;
       }
@@ -338,6 +389,9 @@ export function createBuiltinDurableDriver(
       if (Reflect.get(input.definition, BUILTIN_DURABLE_TOOL) !== true) return undefined;
       const attachedBody = Reflect.get(input.definition, BUILTIN_DURABLE_BODY);
       if (attachedBody !== undefined && attachedBody !== bodies[input.toolName]) return undefined;
+      const rawOnSteer = Reflect.get(input.definition, BUILTIN_DURABLE_ON_STEER);
+      const onSteer: ContinuationSteerPolicy =
+        rawOnSteer === "cancel" || rawOnSteer === "keep" ? rawOnSteer : "keep";
       const state = {
         answers: {},
         completedSteps: {},
@@ -349,7 +403,7 @@ export function createBuiltinDurableDriver(
       return {
         callId: input.callId,
         kind: BUILTIN_DURABLE_CONTINUATION_KIND,
-        onSteer: "keep",
+        onSteer,
         state,
         version: 1,
       };
@@ -358,14 +412,16 @@ export function createBuiltinDurableDriver(
 }
 
 const BUILTIN_DURABLE_BODY = Symbol.for("eve:builtin-durable-body");
+const BUILTIN_DURABLE_ON_STEER = Symbol.for("eve:builtin-durable-on-steer");
 const BUILTIN_DURABLE_TOOL = Symbol.for("eve:builtin-durable-tool");
 
 export function extractBuiltinDurableBodies(
-  tools: Readonly<Record<string, unknown>> | undefined,
+  tools: Readonly<Record<string, unknown>> | ReadonlyMap<string, unknown> | undefined,
 ): Record<string, BuiltinDurableBody<any>> {
   const bodies: Record<string, BuiltinDurableBody<any>> = {};
   if (tools === undefined) return bodies;
-  for (const [name, tool] of Object.entries(tools)) {
+  const entries = tools instanceof Map ? tools.entries() : Object.entries(tools);
+  for (const [name, tool] of entries) {
     if (typeof tool !== "object" || tool === null) continue;
     const body = (tool as Record<symbol, unknown>)[BUILTIN_DURABLE_BODY];
     if (typeof body === "function") bodies[name] = body as BuiltinDurableBody<any>;
@@ -376,6 +432,7 @@ export function extractBuiltinDurableBodies(
 export function defineBuiltinDurableTool<Input = unknown>(config: {
   readonly description: string;
   readonly inputSchema: ToolSchemaSource;
+  readonly onSteer?: ContinuationSteerPolicy;
   readonly run?: BuiltinDurableBody<Input>;
   readonly toModelOutput?: ToolDefinition<Input, JsonValue>["toModelOutput"];
 }): ToolDefinition<Input, JsonValue> {
@@ -385,6 +442,7 @@ export function defineBuiltinDurableTool<Input = unknown>(config: {
     ...(config.toModelOutput !== undefined && { toModelOutput: config.toModelOutput }),
   } as ToolDefinition<Input, JsonValue> & Record<symbol, unknown>;
   tool[BUILTIN_DURABLE_TOOL] = true;
+  if (config.onSteer !== undefined) tool[BUILTIN_DURABLE_ON_STEER] = config.onSteer;
   if (config.run !== undefined) tool[BUILTIN_DURABLE_BODY] = config.run;
   return tool;
 }

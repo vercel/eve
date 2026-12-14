@@ -27,9 +27,11 @@ import {
   holdsSessionTask,
   holdsTask,
 } from "../extension/lib/tools.ts";
-import { withHints } from "../extension/lib/client.ts";
+import { tagBoardSettlement } from "../extension/lib/claims.ts";
+import { createBoardClient } from "../extension/lib/client.ts";
 import noReplyTool from "../extension/tools/no_reply.ts";
 import { EVE_PRINCIPAL, accepts, runTool, startBoard } from "./helpers.ts";
+import { setVercelBoardInterceptor } from "./setup.ts";
 
 const settings = () => ({ profile: "helper" });
 const files = new Map([["/workspace/after.png", new Uint8Array([137, 80, 78, 71])]]);
@@ -134,13 +136,16 @@ test("task tools create a task, and settle tools name the claim the session hold
   const held = { boardTask: { id: created.id, until } };
   assert.deepEqual(
     await run(defineBoardCompleteTaskTool(), { result: "Looks right." }, "c2", held),
-    { result: "Looks right.", settled: "completed", task: created.id },
+    tagBoardSettlement({ result: "Looks right.", settled: "completed", task: created.id }),
   );
-  assert.deepEqual(await run(defineBoardFailTaskTool(), { reason: "Too late." }, "c3", held), {
-    reason: "Too late.",
-    settled: "failed",
-    task: created.id,
-  });
+  assert.deepEqual(
+    await run(defineBoardFailTaskTool(), { reason: "Too late." }, "c3", held),
+    tagBoardSettlement({
+      reason: "Too late.",
+      settled: "failed",
+      task: created.id,
+    }),
+  );
   await assert.rejects(
     run(defineBoardFailTaskTool(), { reason: "Too late." }, "c4", {
       boardTask: { id: created.id, until: new Date(Date.now() - 1_000).toISOString() },
@@ -823,30 +828,57 @@ test("rare tools are deferred, and task tools are offered only while the session
 });
 
 test("board errors carry the board's hint in their message and keep their code", async () => {
-  const failure = () =>
-    Object.assign(new Error("The task is claimed."), {
+  const failure = (frozen = false) => {
+    const error = Object.assign(new Error("The task is claimed."), {
       code: "task_claimed",
       hint: "Claim another with `claim --ready`.",
     });
-  const handle = withHints({
-    async claim() {
-      throw failure();
-    },
-    tasks: {
-      held() {
-        return {
-          async renew() {
+    return frozen ? Object.freeze(error) : error;
+  };
+  const previousUrl = process.env.BOARD_URL;
+  delete process.env.BOARD_URL;
+  setVercelBoardInterceptor({
+    board() {
+      const fake = {
+        as() {
+          return fake;
+        },
+        tasks: {
+          async claim() {
             throw failure();
           },
-        };
-      },
+          held() {
+            return {
+              async renew() {
+                throw failure(true);
+              },
+            };
+          },
+        },
+      };
+      return fake as never;
+    },
+    async listBoards() {
+      return { boards: [], defaultBoardId: null };
     },
   });
-  for (const act of [() => handle.claim(), () => handle.tasks.held().renew()]) {
-    await assert.rejects(act(), {
-      code: "task_claimed",
-      message: "The task is claimed. Claim another with `claim --ready`.",
-    });
+  try {
+    const client = createBoardClient({ name: "hint-check-board", profile: "helper" });
+    for (const act of [
+      () => client.claim("t-1"),
+      () =>
+        client
+          .held({ epoch: 1, taskId: "t-1", token: "tok", until: "2099-01-01T00:00:00Z" })
+          .renew(),
+    ]) {
+      await assert.rejects(act(), {
+        code: "task_claimed",
+        message: "The task is claimed. Claim another with `claim --ready`.",
+      });
+    }
+  } finally {
+    setVercelBoardInterceptor(null);
+    if (previousUrl !== undefined) process.env.BOARD_URL = previousUrl;
   }
 });
 

@@ -17,6 +17,7 @@ export const SCENARIO_TARBALL_GLOBAL_SETUP = ["./test/setup/pack-scenario-tarbal
 export const SCENARIO_TEST_OPTIONS = {
   environment: "node",
   exclude: ["**/node_modules/**"],
+  hookTimeout: 120_000,
   server: {
     deps: {
       external: [/[\\/]\.output[\\/]/u, /[\\/]\.vercel[\\/]output[\\/]/u],

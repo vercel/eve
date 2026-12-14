@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rename, rm, stat } from "node:fs/promises";
+import { mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 
@@ -9,7 +9,6 @@ import { EVE_WORDMARK } from "#cli/banner.js";
 import { formatElapsed } from "#cli/format-elapsed.js";
 import { startCliLiveRow } from "#cli/ui/live-row.js";
 import { createLogger, isLogLevelEnabled } from "#context/logging.js";
-import { formatNodeEngineOverrideWarning } from "#setup/node-engine.js";
 import {
   detectDefaultPackageManager,
   detectInvokingPackageManager,
@@ -25,15 +24,24 @@ import {
 } from "#setup/primitives/index.js";
 import type { ProcessOutputLine } from "#setup/primitives/process-output.js";
 import { assertCanCreateInPlace } from "#setup/scaffold/create-in-place.js";
-import {
-  DEFAULT_EVE_PACKAGE_CONTRACT,
-  type EvePackageContract,
-} from "#setup/scaffold/create/project.js";
+import type { EvePackageContract } from "#setup/scaffold/create/project.js";
 import { scaffoldExtensionProject } from "#setup/scaffold/index.js";
 import type { WorkspaceRootMutation } from "#setup/scaffold/workspace-root.js";
 
 import { initExtensionHandoff, initExtensionInstructions } from "./agent-instructions.js";
 import { tryInitializeGit, type GitInitResult } from "./init-git.js";
+import { createInstallDiagnostics } from "./init-install.js";
+import {
+  CURRENT_DIRECTORY_PROJECT_NAME,
+  EVE_INIT_PACKAGE_SPEC_ENV,
+  formatWorkspaceRootMutationWarning,
+  moveDirectoryContents,
+  resolveInitEvePackageOverride,
+  resolveScaffoldPackageManager,
+  uniqueWorkspaceRootMutations,
+} from "./init-shared.js";
+
+export { EVE_INIT_PACKAGE_SPEC_ENV };
 
 export interface ExtensionInitCliLogger {
   error(message: string): void;
@@ -69,9 +77,6 @@ const defaultDependencies: ExtensionInitCommandDependencies = {
   tryInitializeGit,
 };
 
-const CURRENT_DIRECTORY_PROJECT_NAME = ".";
-export const EVE_INIT_PACKAGE_SPEC_ENV = "EVE_INIT_PACKAGE_SPEC";
-
 const initLog = createLogger("extension-init");
 
 function isCurrentDirectoryTarget(target: string): boolean {
@@ -85,51 +90,6 @@ async function resolveTargetDirectory(
   const targetPath = resolve(parentDirectory, target);
   const stats = await stat(targetPath).catch(() => undefined);
   return stats?.isDirectory() ? targetPath : undefined;
-}
-
-async function moveDirectoryContents(sourceRoot: string, targetRoot: string): Promise<void> {
-  for (const entry of await readdir(sourceRoot)) {
-    await rename(join(sourceRoot, entry), join(targetRoot, entry));
-  }
-}
-
-function uniqueWorkspaceRootMutations(
-  mutations: readonly WorkspaceRootMutation[],
-): WorkspaceRootMutation[] {
-  const byKey = new Map<string, WorkspaceRootMutation>();
-  for (const mutation of mutations) {
-    const key = `${mutation.kind}:${mutation.path}`;
-    const existing = byKey.get(key);
-    byKey.set(key, {
-      ...mutation,
-      nodeEngineOverride: mutation.nodeEngineOverride ?? existing?.nodeEngineOverride,
-    });
-  }
-  return [...byKey.values()];
-}
-
-function formatWorkspaceRootMutationWarning(mutation: WorkspaceRootMutation): string {
-  const target = mutation.kind === "package-json" ? "package.json" : "configuration";
-  const suffix =
-    mutation.nodeEngineOverride === undefined
-      ? ""
-      : ` (${formatNodeEngineOverrideWarning(mutation.nodeEngineOverride)})`;
-  return `Updated workspace root ${target} at ${mutation.path}${suffix}`;
-}
-
-async function resolveScaffoldPackageManager(
-  projectPath: string,
-  dependencies: ExtensionInitCommandDependencies,
-): Promise<PackageManagerKind> {
-  const detected = await dependencies.detectPackageManager(projectPath);
-  if (detected.source !== "default") {
-    return detected.kind;
-  }
-  return (
-    dependencies.detectInvokingPackageManager() ??
-    dependencies.detectDefaultPackageManager?.() ??
-    "pnpm"
-  );
 }
 
 async function scaffoldExtension(
@@ -194,21 +154,6 @@ function installProgressDetail(
 
   if (line.stream === "stdout" || /^npm (?:error|warn)\b/u.test(text)) return text;
   return undefined;
-}
-
-const NPM_NOISE_LINE = /^\s*npm (?:silly|verbose|http|timing)\b/u;
-const INSTALL_OUTPUT_FALLBACK_LINES = 20;
-
-function resolveInitEvePackageOverride(): EvePackageContract | undefined {
-  const spec = process.env[EVE_INIT_PACKAGE_SPEC_ENV]?.trim();
-  if (spec === undefined || spec.length === 0) {
-    return undefined;
-  }
-
-  return {
-    nodeEngine: DEFAULT_EVE_PACKAGE_CONTRACT.nodeEngine,
-    version: spec,
-  };
 }
 
 export async function runExtensionInitCommand(
@@ -280,20 +225,11 @@ export async function runExtensionInitCommand(
     progress.update("Installing dependencies", `${packageManager} install`);
     initLog.debug(`installing dependencies with ${packageManager}`);
     const installStartedAt = dependencies.now();
-    const installFailureOutput: string[] = [];
-    const recentInstallOutput: string[] = [];
+    const installDiagnostics = createInstallDiagnostics();
     const installResult = await dependencies.runPackageManagerInstall(packageManager, projectPath, {
       progressDetails: process.stdout.isTTY === true && !debug,
       onOutput: (line) => {
-        if (line.text.trim() !== "") {
-          recentInstallOutput.push(line.text);
-          if (recentInstallOutput.length > INSTALL_OUTPUT_FALLBACK_LINES) {
-            recentInstallOutput.shift();
-          }
-          if (!NPM_NOISE_LINE.test(line.text)) {
-            installFailureOutput.push(line.text);
-          }
-        }
+        installDiagnostics.append(line.text);
         if (debug) initLog.debug(line.text);
         const detail = installProgressDetail(packageManager, line);
         if (detail !== undefined) progress.update("Installing dependencies", detail);
@@ -303,8 +239,7 @@ export async function runExtensionInitCommand(
     if (!packageManagerInstallSucceeded(installResult)) {
       initLog.debug("dependency installation failed", { ms: installElapsedMs });
       progress.stop();
-      const failureOutput =
-        installFailureOutput.length > 0 ? installFailureOutput : recentInstallOutput;
+      const { lines: failureOutput } = installDiagnostics.result();
       for (const line of failureOutput) logger.error(line);
       if (failureOutput.length === 0) {
         const message = packageManagerInstallFailureMessage(installResult);

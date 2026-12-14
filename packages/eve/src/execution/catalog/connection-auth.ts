@@ -3,6 +3,7 @@ import {
   isConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
 import { getAuthorizationResults } from "#harness/authorization.js";
+import type { ContextReader } from "#context/key.js";
 import { createLogger } from "#context/logging.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import { passesToolFilter } from "#connections/runtime/tool-filter.js";
@@ -31,8 +32,9 @@ export interface ConnectionSession {
 export async function completeConnectionSignIn(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
+  ctx?: ContextReader,
 ): Promise<ConnectionSession> {
-  assertPendingSignInInstance(connection);
+  assertPendingSignInInstance(connection, ctx);
   const scoped = await interactiveAuthorization(connection);
   const auth = createAuthorizationExecution();
   if (scoped !== undefined) {
@@ -156,8 +158,11 @@ async function interactiveAuthorization(
   };
 }
 
-function assertPendingSignInInstance(connection: ResolvedConnectionDefinition): void {
-  for (const result of getAuthorizationResults()) {
+function assertPendingSignInInstance(
+  connection: ResolvedConnectionDefinition,
+  ctx: ContextReader | undefined,
+): void {
+  for (const result of getAuthorizationResults(ctx)) {
     if (result.name !== connection.connectionName || result.instanceId === undefined) continue;
     if (result.instanceId === connection.instanceId) continue;
     throw new Error(

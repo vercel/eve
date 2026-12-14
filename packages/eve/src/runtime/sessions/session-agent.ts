@@ -3,7 +3,7 @@ import type { DynamicSubagentSelections } from "#execution/agent-sessions/target
 import type { ContextReader } from "#context/key.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import type { HarnessStack } from "#definitions/harness/stack.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
@@ -23,6 +23,7 @@ export interface SessionAgentSettings {
     readonly model?: RuntimeModelReference;
     readonly thresholdPercent?: number;
   };
+  readonly eagerToolExecution?: boolean;
   readonly reasoning?: AgentReasoningDefinition;
   readonly limits?: {
     readonly sessionTimeoutMs?: number | false;

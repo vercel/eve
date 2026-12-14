@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { parseSessionCallback } from "#channel/session-callback.js";
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextContainer } from "#context/container.js";
 import { SessionCallbackKey, SessionIdKey } from "#context/keys.js";
 import {
   notifyTurnCallerStep,
@@ -330,7 +330,7 @@ describe("multi-agent callback routing", () => {
       ctx.set(CallbackBaseUrlKey, resolveWorkflowCallbackBaseUrl(deploymentOrigin));
 
       const attemptId = "attempt-linear";
-      const hookUrl = contextStorage.run(ctx, () => getHookUrl("linear", attemptId));
+      const hookUrl = getHookUrl("linear", attemptId, ctx);
 
       expect(hookUrl).toBe(
         `${deploymentOrigin}${joinEveRoutePath(

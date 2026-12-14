@@ -29,7 +29,7 @@ import { copyView, foldReceivedEvent } from "#protocol/session-projection/fold.j
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import type { Cause } from "#protocol/session-events/envelope.js";
 import { instrumentationPrincipal } from "#instrumentation/principal-summary.js";
-import type { HandleEventFn } from "#harness/types.js";
+import type { HandleEventFn, StepInstrumentationAttemptPlace } from "#harness/types.js";
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
 import type { ConversationEnvironment } from "#context/conversation-context.js";
@@ -56,12 +56,7 @@ export interface CreateInstrumentationHandleEventInput {
   readonly relayed?: boolean;
 }
 
-export interface AttemptPlace {
-  readonly runId: string;
-  readonly turnId?: string;
-  readonly stepIndex?: number;
-  readonly attempt: number;
-}
+export type AttemptPlace = StepInstrumentationAttemptPlace;
 
 export function attemptScopeOf(
   session: Pick<

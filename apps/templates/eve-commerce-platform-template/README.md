@@ -19,7 +19,7 @@ Text a public product link and ask for a USD price target or an in-stock alert. 
 
 ## Run locally
 
-Requires Node.js 24, pnpm, and Docker.
+Requires Node.js 26, pnpm, and Docker.
 
 ```sh
 cp .env.example .env.local  # set AI_GATEWAY_API_KEY

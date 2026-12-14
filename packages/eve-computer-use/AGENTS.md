@@ -8,7 +8,7 @@ Before writing code, read the installed eve package docs for extensions, tools, 
 
 - Keep this extension free of coding tools; those belong in `@eve/code`.
 - Keep shared implementation under `extension/lib/`; filesystem paths define contribution names.
-- Keep the sandbox exports in `extension/lib/sandbox.ts`; `@eve/code` re-exports them for compatibility.
+- Keep the sandbox exports in `extension/lib/sandbox.ts`.
 
 ## Build and publish
 

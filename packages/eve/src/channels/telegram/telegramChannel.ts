@@ -9,6 +9,7 @@ import {
   INACTIVE_REQUEST_NOTICE,
   respondOrRetireInactivePrompt,
 } from "#channel/inactive-prompt.js";
+import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
 import type { ChannelInboundResult } from "#channel/inbound-result.js";
 import type { DeliverPayload, SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import type { ChannelContinuationOps } from "#definitions/authoring/channel.js";
@@ -254,7 +255,13 @@ export function telegramChannel(config: TelegramChannelConfig = {}): TelegramCha
       POST<TelegramChannelState>(
         config.route ?? "/eve/v1/telegram",
         async (req, { from, resolveSession, waitUntil }) => {
-          const body = await verifyInbound(req, config.credentials);
+          let body: string | null;
+          try {
+            body = await verifyInbound(req, config.credentials);
+          } catch (error) {
+            if (!(error instanceof WebhookBodyTooLargeError)) throw error;
+            return new Response("payload too large", { status: 413 });
+          }
           if (body === null) return new Response("unauthorized", { status: 401 });
 
           let raw: JsonObject;
@@ -498,6 +505,7 @@ async function verifyInbound(
       webhookVerifier: credentials?.webhookVerifier,
     });
   } catch (error) {
+    if (error instanceof WebhookBodyTooLargeError) throw error;
     log.warn("telegram inbound verification failed", { error });
     return null;
   }

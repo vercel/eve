@@ -298,6 +298,24 @@ describe("createPromptCommandHandler", () => {
     }
   });
 
+  it("rejects invalid /model reasoning with provider-default in usage text", async () => {
+    const handler = createPromptCommandHandler({
+      target: LOCAL_TARGET,
+      modelChangeRefusal: async () => null,
+    });
+
+    await expect(
+      handler.handle(
+        { type: "extension", name: "model", argument: "openai/gpt-5 bogus" },
+        context(),
+      ),
+    ).resolves.toEqual({
+      message: "Use `/model provider/model [provider-default|none|minimal|low|medium|high|xhigh]`.",
+      summary: "Couldn't change the model",
+      failed: true,
+    });
+  });
+
   it("folds setup-module load failures at the command adapter boundary", async () => {
     vi.doMock("../setup/setup-commands.js", () => {
       throw new Error("Cannot find package 'oxc-parser'");

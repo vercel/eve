@@ -41,6 +41,7 @@ import type { SlackRenderChain } from "#channels/slack/renderers.js";
 import type { SlackUserResolver } from "#channels/slack/user-info.js";
 import type { UploadPolicy } from "#channel/upload-policy.js";
 import { verifySlackRequest } from "#channels/slack/verify.js";
+import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
 import { createLogger, logError } from "#context/logging.js";
 
 const log = createLogger("slack.webhook");
@@ -54,11 +55,6 @@ function markEventHandled(eventId: string, handledEvents: Set<string>): void {
       handledEvents.delete(handledEvents.values().next().value!);
     }
   }
-}
-
-export function shouldDropSlackHttpTimeoutRetry(headers: Headers): boolean {
-  const retryNum = Number(headers.get("x-slack-retry-num") ?? "0");
-  return retryNum >= 1 && headers.get("x-slack-retry-reason") === "http_timeout";
 }
 
 export async function handleEventPost(input: {
@@ -156,6 +152,7 @@ export async function handleEventPost(input: {
     botUserId,
     codeChannelOnly: undefined,
     detectCodeChannels: config.codeChannels === true,
+    eventId: envelope.event_id,
     receivingBotUserId,
     from: input.from,
     resolveSession: input.resolveSession,
@@ -315,6 +312,7 @@ export async function verifyInbound(
       webhookVerifier: credentials?.webhookVerifier,
     });
   } catch (error) {
+    if (error instanceof WebhookBodyTooLargeError) throw error;
     log.warn("slack inbound verification failed", { error });
     return null;
   }

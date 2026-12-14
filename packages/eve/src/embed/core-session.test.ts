@@ -7,7 +7,12 @@ import {
   defineBuiltinDurableTool,
   type BuiltinDurableContext,
 } from "#hosts/fenced/durable-tools.js";
-import { resolveCoreHost } from "#context/core-host.js";
+import { createTask, readTaskTable, writeTaskTable } from "#execution/core/background-tasks.js";
+import {
+  createInitialSessionRecord,
+  parseSessionRecord,
+  sessionStorageKey,
+} from "#hosts/fenced/session-record.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
@@ -257,7 +262,18 @@ const factsOf = (publication: unknown): readonly Fact[] =>
 
 describe("createCoreSession coherence", () => {
   it("passes the tasks reason when a hold following a harness call wakes", async () => {
-    let workingTaskIds = ["review"];
+    const store = memory();
+    const sessionId = "core-session-task-hold";
+    const created = createTask(readTaskTable(undefined), {
+      callId: "review-call",
+      kind: "tool",
+      name: "review",
+      resumable: false,
+      turnId: "turn_0",
+    });
+    const initial = writeTaskTable(createInitialSessionRecord(sessionId, 0), created.table);
+    await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
+
     const reasons: string[] = [];
     const session = createCoreSession({
       agent: {
@@ -279,22 +295,123 @@ describe("createCoreSession coherence", () => {
           }),
         },
       },
-      hostPorts: {
-        backgroundTasks: {
-          ...resolveCoreHost({}).backgroundTasks,
-          workingTaskIds: () => workingTaskIds,
-        },
-      },
-      storage: memory(),
+      sessionId,
+      storage: store,
     });
 
     expect((await session.send("Review Alice's order")).exit).toMatchObject({
       kind: "waiting",
-      hold: { kind: "tasks", taskIds: ["review"] },
+      hold: { kind: "tasks", taskIds: [created.taskId] },
     });
-    workingTaskIds = [];
+
+    const saved = await store.get(sessionStorageKey(sessionId));
+    const record = parseSessionRecord(saved!.value);
+    const settled = writeTaskTable(record, {
+      tasks: readTaskTable(record.state).tasks.map((task) => ({
+        ...task,
+        calls: [],
+        results: [{ output: "approved", status: "completed" }],
+      })),
+    });
+    await store.cas(sessionStorageKey(sessionId), saved!.version, JSON.stringify(settled));
+
     expect((await session.wake())?.settledTurn?.output).toBe("Review complete.");
     expect(reasons).toEqual(["input", "call", "tasks"]);
+  });
+
+  it("delivers background task results into model context on an embedded session without HostPorts.backgroundTasks", async () => {
+    const store = memory();
+    const sessionId = "core-session-task-result";
+    const created = createTask(readTaskTable(undefined), {
+      callId: "audit-call",
+      kind: "tool",
+      name: "audit",
+      resumable: false,
+      turnId: "turn_0",
+    });
+    const tableWithResult = {
+      tasks: created.table.tasks.map((task) => ({
+        ...task,
+        calls: [],
+        results: [{ output: { passed: true }, status: "completed" as const }],
+      })),
+    };
+    const initial = writeTaskTable(createInitialSessionRecord(sessionId, 0), tableWithResult);
+    await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
+
+    const scripted = createScriptedModel(["Audit passed."]);
+    const session = createCoreSession({
+      agent: {
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+      },
+      sessionId,
+      storage: store,
+    });
+
+    const res = await session.send("What did the audit find?");
+    expect(res.settledTurn?.output).toBe("Audit passed.");
+    const promptTexts = (scripted.calls[0]?.prompt ?? []).flatMap((msg) =>
+      Array.isArray(msg.content)
+        ? msg.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
+        : typeof msg.content === "string"
+          ? [msg.content]
+          : [],
+    );
+    expect(promptTexts).toContain(
+      `<task_result id="${created.taskId}" tool="audit" status="completed">{"passed":true}</task_result>`,
+    );
+
+    const after = parseSessionRecord((await store.get(sessionStorageKey(sessionId)))!.value);
+    expect(readTaskTable(after.state).tasks[0]?.results).toEqual([]);
+  });
+
+  it("rejects final reply while background tasks are working on an embedded session", async () => {
+    const store = memory();
+    const sessionId = "core-session-reject-final-while-working";
+    const created = createTask(readTaskTable(undefined), {
+      callId: "scan-call",
+      kind: "tool",
+      name: "scan",
+      resumable: false,
+      turnId: "turn_0",
+    });
+    const initial = writeTaskTable(
+      {
+        ...createInitialSessionRecord(sessionId, 0),
+        outputSchema: {
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+          type: "object",
+        },
+      },
+      created.table,
+    );
+    await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
+
+    const scripted = createScriptedModel([
+      { toolCall: { id: "reply-early", input: { ok: true }, name: "eve__reply" } },
+      "Waiting for scan.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+      },
+      sessionId,
+      storage: store,
+    });
+
+    const first = await session.send("Run the scan and report.");
+    expect(first.exit).toMatchObject({
+      kind: "waiting",
+      hold: { kind: "tasks", taskIds: [created.taskId] },
+    });
+    const secondPrompt = JSON.stringify(scripted.calls[1]?.prompt ?? []);
+    expect(secondPrompt).toContain(created.taskId);
+    expect(secondPrompt).toContain(
+      "can't give your final reply while tasks you started are working",
+    );
   });
 
   it("does not commit or publish from a cancelled ctx.step after the next delivery starts", async () => {
@@ -1091,7 +1208,6 @@ describe("createCoreSession observers and durable steps", () => {
             hydrated.push(messages.length);
             return [...messages];
           },
-          moveToolResultFilesToUserMessages: (messages) => [...messages],
           stageAttachmentsToSandbox: async (message) => message,
           stageHistoryAttachments: async (messages) => [...messages],
           stageToolResultMedia: async (messages) => [...messages],
@@ -1273,6 +1389,7 @@ describe("createCoreSession observers and durable steps", () => {
     const open = (durable: boolean) =>
       createCoreSession({
         agent: {
+          defaultTools: durable,
           model,
           modelContextWindowTokens: 128_000,
           tools: { sleep: durable ? sleep.tool : sleepWithoutBody },
@@ -1462,26 +1579,46 @@ describe("createCoreSession observers and durable steps", () => {
     expect(ran).toBe(false);
   });
 
-  it("persists defineState updates (including in-place object mutations) made by defineHarness({ on }) handlers across slices and turns", async () => {
+  it("keeps defineHarness({ on }) handlers strictly read-only: allows defineState.get(), rejects defineState.update() without failing the turn or issuing a second CAS write", async () => {
     const counter = defineState("lifecycle-handler-counter", () => ({ calls: 0, turns: 0 }));
+    const seenInOn: string[] = [];
+    const caughtErrors: string[] = [];
     const seenAtModelCall: string[] = [];
-    const storage = memory();
+    const inner = memory();
+    let inOn = false;
+    let casDuringOrAfterOn = 0;
+    const storage: typeof inner = {
+      ...inner,
+      cas: async (key, expectedVersion, value) => {
+        if (inOn && key.startsWith("session:")) casDuringOrAfterOn += 1;
+        return inner.cas(key, expectedVersion, value);
+      },
+    };
     const session = createCoreSession({
       agent: {
         harness: defineHarness({
           on: {
-            "call.settled": async () => {
-              await counter.update((value) => ({ ...value, calls: value.calls + 1 }));
+            "call.settled": () => {
+              inOn = true;
+              const snapshot = counter.get();
+              seenInOn.push(`call:${snapshot.calls}/${snapshot.turns}`);
+              snapshot.calls = 999;
+              try {
+                counter.update((value) => ({ ...value, calls: value.calls + 1 }));
+              } catch (error) {
+                caughtErrors.push(error instanceof Error ? error.message : String(error));
+                throw error;
+              }
             },
-            "turn.settled": async () => {
-              await counter.update((value) => {
-                value.turns += 1;
-                return value;
-              });
+            "turn.settled": () => {
+              inOn = true;
+              seenInOn.push(`turn:${counter.get().calls}/${counter.get().turns}`);
+              counter.update((value) => ({ ...value, turns: value.turns + 1 }));
             },
           },
           request: async (_ctx, below) => {
-            const current = await counter.get();
+            inOn = false;
+            const current = counter.get();
             seenAtModelCall.push(`${current.calls}/${current.turns}`);
             return await below();
           },
@@ -1495,7 +1632,10 @@ describe("createCoreSession observers and durable steps", () => {
         tools: {
           ping: defineTool({
             description: "Ping.",
-            execute: async () => ({ pong: true }),
+            execute: async () => {
+              counter.update((value) => ({ ...value, calls: value.calls + 1 }));
+              return { pong: true };
+            },
             inputSchema: z.object({}),
           }),
         },
@@ -1503,9 +1643,19 @@ describe("createCoreSession observers and durable steps", () => {
       storage,
     });
 
-    expect((await session.send("First")).settledTurn?.output).toBe("First done.");
-    expect((await session.send("Second")).settledTurn?.output).toBe("Second done.");
-    expect(seenAtModelCall).toEqual(["0/0", "1/0", "1/1"]);
+    const first = await session.send("First");
+    expect(first.settledTurn?.output).toBe("First done.");
+    expect(casDuringOrAfterOn).toBe(0);
+    inOn = false;
+    const second = await session.send("Second");
+    expect(second.settledTurn?.output).toBe("Second done.");
+
+    expect(seenAtModelCall).toEqual(["0/0", "1/0", "1/0"]);
+    expect(seenInOn).toEqual(["call:1/0", "turn:1/0", "turn:1/0"]);
+    expect(caughtErrors).toEqual([
+      "defineState() update() is unavailable inside defineHarness({ on }) event handlers. Event handlers are read-only observers; update state inside tools or harness hooks instead.",
+    ]);
+    expect(casDuringOrAfterOn).toBe(0);
   });
 
   it("applies toModelOutput redaction for defineBuiltinDurableTool across sleep/wake while preserving full output for observers", async () => {

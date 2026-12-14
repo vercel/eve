@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
-import { createCoreSubagentDriver } from "#embed/core-subagents.js";
+import {
+  CORE_SUBAGENT_CONTINUATION_KIND,
+  createCoreSubagentDriver,
+} from "#embed/core-subagents.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
@@ -1022,7 +1025,7 @@ describe("durable core subagents", () => {
     expect(await session.scanDueAlarms(1_000_000)).toEqual([]);
   });
 
-  it("throws when starting a core subagent without a parent sessionId", () => {
+  it("starts a core subagent continuation from the call input without an ambient session", () => {
     const driver = createCoreSubagentDriver(
       {
         worker: {
@@ -1034,7 +1037,7 @@ describe("durable core subagents", () => {
       { storage: memory() },
     );
 
-    expect(() =>
+    expect(
       driver.start!({
         callId: "call-no-parent",
         definition: undefined,
@@ -1042,7 +1045,13 @@ describe("durable core subagents", () => {
         input: { prompt: "hi", target: "worker" },
         toolName: "agent",
       }),
-    ).toThrow("without a parent sessionId");
+    ).toEqual({
+      callId: "call-no-parent",
+      kind: CORE_SUBAGENT_CONTINUATION_KIND,
+      onSteer: "cancel",
+      state: { prompt: "hi", target: "worker", turnId: "turn_0" },
+      version: 1,
+    });
   });
 
   it("hides availableInSubagents: false tools (direct and deferred) inside child subagents", async () => {
@@ -1803,5 +1812,65 @@ describe("durable core subagents", () => {
     expect(cancelled?.cancelled).toBe(true);
     expect(cancelled?.status).toBe("running");
     releaseChild();
+  });
+
+  it("stops a parked background task the moment its parent ends on limits.sessionUsage and never wakes it again", async () => {
+    let clock = 1_000;
+    const worker = createScriptedModel([
+      {
+        toolCall: { id: "nap-1", input: { ms: 60_000 }, name: "sleep" },
+        usage: { inputTokens: 80, outputTokens: 40 },
+      },
+      "Rested.",
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "bg-nap",
+          input: { background: true, prompt: "Nap for a minute", target: "napper" },
+          name: "agent",
+        },
+      },
+      "Napping in the background.",
+      "Should not run after the budget ended the session.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        limits: { sessionUsage: ({ total }) => total.inputTokens + total.outputTokens >= 100 },
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          napper: {
+            description: "Naps durably.",
+            model: worker.model,
+            modelContextWindowTokens: 128_000,
+            tools: { sleep: createDurableSleepTool().tool },
+          },
+        },
+      },
+      capabilities: { requestInput: false },
+      now: () => clock,
+      sessionId: "ended-parent",
+      storage: memory(),
+    });
+    const childId = "ended-parent::sub::bg-nap";
+    await session.send("Start the nap");
+    for (let i = 0; i < 40; i += 1) {
+      if ((await session.runtime.getRecord(childId))?.wakeAt !== undefined) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect((await session.runtime.getRecord(childId))?.wakeAt).toBe(61_000);
+
+    const blocked = await session.send("Keep going");
+    expect(blocked.exit?.kind).toBe("ended");
+    expect(parent.callCount()).toBe(2);
+    expect(await latestOutcome(session, childId)).toBe("cancelled");
+
+    clock = 61_000;
+    expect(await session.scanDueAlarms()).toEqual([]);
+    const woken = await session.wake();
+    expect(woken?.settledTurn).toBeUndefined();
+    expect(worker.callCount()).toBe(1);
+    expect(await latestOutcome(session, childId)).toBe("cancelled");
   });
 });

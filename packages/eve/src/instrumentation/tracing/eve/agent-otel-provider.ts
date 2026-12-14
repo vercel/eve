@@ -77,6 +77,21 @@ interface AgentOtelInstrumentation {
   readonly runInContext: InstrumentationContextRunner;
 }
 
+const MAX_TRACKED_STEPS = 1024;
+const MAX_MODEL_SPANS_PER_STEP = 64;
+
+interface TrackedStepEntry {
+  readonly sessionId: string;
+  readonly turnId: string | undefined;
+  readonly attempt: AttemptOperation;
+}
+
+interface TrackedModelSpansEntry {
+  readonly sessionId: string;
+  readonly turnId: string | undefined;
+  readonly spans: Map<string, ModelOperation>;
+}
+
 export function createAgentOtelInstrumentation(
   input: AgentOtelInstrumentationInput,
 ): AgentOtelInstrumentation {
@@ -90,13 +105,102 @@ export function createAgentOtelInstrumentation(
     recordInputs,
     recordOutputs,
   });
-  const steps = new Map<string, AttemptOperation>();
-  const modelSpans = new Map<string, Map<string, ModelOperation>>();
+  const steps = new Map<string, TrackedStepEntry>();
+  const modelSpans = new Map<string, TrackedModelSpansEntry>();
   const sessionTracing = createEveSessionTracing({ ...input, environment, tracing, capturePolicy });
   const { prepareSessionTrace, prepareTurnTrace } = sessionTracing;
 
+  async function completeOrphanedModelSpans(
+    spans: ReadonlyMap<string, ModelOperation>,
+  ): Promise<void> {
+    for (const operation of spans.values()) {
+      if (!operation.finished) {
+        await operation.complete({
+          outcome: "completed",
+          result: { finishReason: "unknown", usage: {} },
+        });
+      }
+    }
+  }
+
+  async function evictStepKey(key: string): Promise<void> {
+    const trackedModels = modelSpans.get(key);
+    if (trackedModels !== undefined) {
+      modelSpans.delete(key);
+      await completeOrphanedModelSpans(trackedModels.spans);
+    }
+    const trackedStep = steps.get(key);
+    if (trackedStep !== undefined) {
+      steps.delete(key);
+      if (!trackedStep.attempt.finished) {
+        await trackedStep.attempt.complete();
+      }
+    }
+  }
+
+  async function trackStep(scope: InstrumentationScope, attempt: AttemptOperation): Promise<void> {
+    const key = attemptIdempotencyKey(scope);
+    steps.delete(key);
+    while (steps.size >= MAX_TRACKED_STEPS) {
+      const oldest = steps.keys().next().value;
+      if (oldest === undefined) break;
+      await evictStepKey(oldest);
+    }
+    steps.set(key, { sessionId: scope.sessionId, turnId: scope.turnId, attempt });
+  }
+
+  async function trackModelSpan(
+    scope: InstrumentationScope,
+    idempotencyKey: string,
+    operation: ModelOperation,
+  ): Promise<void> {
+    const key = attemptIdempotencyKey(scope);
+    let entry = modelSpans.get(key);
+    if (entry === undefined) {
+      while (modelSpans.size >= MAX_TRACKED_STEPS) {
+        const oldest = modelSpans.keys().next().value;
+        if (oldest === undefined) break;
+        await evictStepKey(oldest);
+      }
+      entry = { sessionId: scope.sessionId, turnId: scope.turnId, spans: new Map() };
+      modelSpans.set(key, entry);
+    }
+    entry.spans.delete(idempotencyKey);
+    while (entry.spans.size >= MAX_MODEL_SPANS_PER_STEP) {
+      const oldestSpanKey = entry.spans.keys().next().value;
+      if (oldestSpanKey === undefined) break;
+      const oldestSpan = entry.spans.get(oldestSpanKey);
+      entry.spans.delete(oldestSpanKey);
+      if (oldestSpan !== undefined && !oldestSpan.finished) {
+        await oldestSpan.complete({
+          outcome: "completed",
+          result: { finishReason: "unknown", usage: {} },
+        });
+      }
+    }
+    entry.spans.set(idempotencyKey, operation);
+  }
+
+  async function sweepTracked(
+    predicate: (entry: {
+      readonly sessionId: string;
+      readonly turnId: string | undefined;
+    }) => boolean,
+  ): Promise<void> {
+    const keys = new Set<string>();
+    for (const [key, entry] of modelSpans) {
+      if (predicate(entry)) keys.add(key);
+    }
+    for (const [key, entry] of steps) {
+      if (predicate(entry)) keys.add(key);
+    }
+    for (const key of keys) {
+      await evictStepKey(key);
+    }
+  }
+
   async function attemptFor(scope: InstrumentationScope) {
-    const known = steps.get(attemptIdempotencyKey(scope));
+    const known = steps.get(attemptIdempotencyKey(scope))?.attempt;
     if (known !== undefined) return known;
     const stepIndex = traceStepIndex(scope);
     if (scope.turnId === undefined || stepIndex === undefined) return undefined;
@@ -112,7 +216,7 @@ export function createAgentOtelInstrumentation(
   const tools = createAgentToolInstrumentation({
     tracing,
     attemptFor,
-    stepFor: (scope) => steps.get(attemptIdempotencyKey(scope)),
+    stepFor: (scope) => steps.get(attemptIdempotencyKey(scope))?.attempt,
     recordInputs,
     recordOutputs,
     stateStore: input.stateStore,
@@ -165,7 +269,11 @@ export function createAgentOtelInstrumentation(
           ? undefined
           : [{ relationship: "execution.delivery", context: activeSpanContext }],
     });
-    steps.set(attemptIdempotencyKey(event.scope), attempt);
+    if (operation.finished) {
+      await attempt.complete();
+      return;
+    }
+    await trackStep(event.scope, attempt);
   };
 
   const onStepTerminal = async (event: InstrumentationModelTerminalEvent): Promise<void> => {
@@ -178,20 +286,21 @@ export function createAgentOtelInstrumentation(
             event.errorCode ?? (event.error instanceof Error ? event.error.name : undefined),
         }
       : undefined;
-    for (const operation of modelSpans.get(key)?.values() ?? []) {
+    for (const operation of modelSpans.get(key)?.spans.values() ?? []) {
       await operation.complete(
         failure ?? { outcome: "completed", result: { finishReason: "unknown", usage: {} } },
       );
     }
     modelSpans.delete(key);
     await tools.drain(key, failure);
-    const attempt = steps.get(key) ?? (await attemptFor(event.scope));
+    const attempt = steps.get(key)?.attempt ?? (await attemptFor(event.scope));
     steps.delete(key);
     await attempt?.complete(failure);
     if (failure !== undefined) await tools.forgetAttempt(event.scope);
   };
 
   const onSessionEnded = async (event: InstrumentationSessionEndedEvent): Promise<void> => {
+    await sweepTracked((entry) => entry.sessionId === event.sessionId);
     await sessionTracing.sessionEnded(event);
     await tools.deleteForSession(event.sessionId);
     await input.stateStore.delete("session", event.sessionId);
@@ -210,7 +319,8 @@ export function createAgentOtelInstrumentation(
   }
 
   const onModelCallStarted = async (event: InstrumentationModelCallStartedEvent): Promise<void> => {
-    const parent = steps.get(attemptIdempotencyKey(event.scope)) ?? (await openTurnOf(event.scope));
+    const parent =
+      steps.get(attemptIdempotencyKey(event.scope))?.attempt ?? (await openTurnOf(event.scope));
     if (parent === undefined) return;
     const operation = await parent.modelCall(
       {
@@ -229,19 +339,18 @@ export function createAgentOtelInstrumentation(
       },
       event.idempotencyKey,
     );
-    let models = modelSpans.get(attemptIdempotencyKey(event.scope));
-    if (models === undefined)
-      modelSpans.set(attemptIdempotencyKey(event.scope), (models = new Map()));
-    models.set(event.idempotencyKey, operation);
+    await trackModelSpan(event.scope, event.idempotencyKey, operation);
   };
 
   const onModelCallTerminal = async (
     event: InstrumentationModelCallTerminalEvent,
   ): Promise<void> => {
-    const models = modelSpans.get(attemptIdempotencyKey(event.scope));
+    const attemptKey = attemptIdempotencyKey(event.scope);
+    const models = modelSpans.get(attemptKey)?.spans;
     const operation = models?.get(event.idempotencyKey);
     models?.delete(event.idempotencyKey);
-    const target = steps.get(attemptIdempotencyKey(event.scope)) ?? operation;
+    if (models !== undefined && models.size === 0) modelSpans.delete(attemptKey);
+    const target = steps.get(attemptKey)?.attempt ?? operation;
     if (event.outcome === "completed" && target !== undefined) {
       const cost = readGatewayCostData(event.providerMetadata);
       if (cost !== undefined) target.attributes(gatewayCostAttributes(cost));
@@ -280,7 +389,12 @@ export function createAgentOtelInstrumentation(
         "session.ended": onSessionEnded,
         "session.started": onSessionStarted,
         ...tools.events,
-        "turn.settled": sessionTracing.turnSettled,
+        "turn.settled": async (event) => {
+          await sweepTracked(
+            (entry) => entry.sessionId === event.sessionId && entry.turnId === event.turnId,
+          );
+          await sessionTracing.turnSettled(event);
+        },
         "turn.started": onTurnStarted,
       },
       name: "eve.otel",
@@ -313,7 +427,7 @@ export function createAgentOtelInstrumentation(
         return tools.runInContext(operation, execute, ceiling, inTurn);
       const model = modelSpans
         .get(attemptIdempotencyKey(operation.scope))
-        ?.get(operation.idempotencyKey);
+        ?.spans.get(operation.idempotencyKey);
       return model !== undefined && !model.finished ? model.run(execute, ceiling) : inTurn();
     },
   };

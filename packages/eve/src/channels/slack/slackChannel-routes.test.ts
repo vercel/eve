@@ -1496,6 +1496,48 @@ describe("slackChannel message status and guidance", () => {
     expect(permalinks).toHaveLength(1);
   });
 
+  it.each([
+    { name: "off by default", unfurls: undefined, links: "false", media: "false" },
+    { name: "link opt-in", unfurls: { unfurlLinks: true }, links: "true", media: "false" },
+    { name: "media opt-in", unfurls: { unfurlMedia: true }, links: "false", media: "true" },
+  ])(
+    "sends Slack preview flags for a completed reply: $name",
+    async ({ unfurls, links, media }) => {
+      const harness = slackRenderingHarness(
+        slackChannel({ credentials: { botToken: "xoxb-test" }, ...(unfurls && { unfurls }) }),
+        { channelId: "C01", teamId: "T01", threadTs: "1700000000.000001" },
+      );
+      const reply = "See https://example.com/report";
+
+      await harness.event({
+        type: "content.completed",
+        data: { kind: "text", phase: "reply", value: reply, runId: "r1", partId: "p1" },
+        scope: { runId: "r1", turnId: "t1" },
+      });
+
+      expect(slackCalls("chat.postMessage")).toEqual([
+        expect.objectContaining({ markdown_text: reply, unfurl_links: links, unfurl_media: media }),
+      ]);
+    },
+  );
+
+  it("lets a thread post override the configured preview defaults", async () => {
+    const harness = slackRenderingHarness(
+      slackChannel({ credentials: { botToken: "xoxb-test" }, unfurls: { unfurlLinks: true } }),
+      { channelId: "C01", teamId: "T01", threadTs: "1700000000.000001" },
+    );
+
+    await harness.channel.thread.post({
+      markdown: "See https://example.com/image.png",
+      unfurlLinks: false,
+      unfurlMedia: true,
+    });
+
+    expect(slackCalls("chat.postMessage")).toEqual([
+      expect.objectContaining({ unfurl_links: "false", unfurl_media: "true" }),
+    ]);
+  });
+
   it("prefetches chat.getPermalink on the first text delta and reuses it for that run's final reply", async () => {
     const background: Promise<unknown>[] = [];
     const harness = slackRenderingHarness(
@@ -1975,6 +2017,100 @@ describe("slackChannel Slackbot system notices", () => {
     expect(onEvent).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ type: "message", user: "USLACK" }),
+    );
+  });
+
+  it("processes an unseen http_timeout retry, passes event_id as idempotencyKey, and drops duplicates", async () => {
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onAppMention: () => ({ auth: null }),
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const body = JSON.stringify({
+      authorizations: [{ user_id: "UBOT" }],
+      event: {
+        channel: "C01",
+        text: "<@UBOT> hello after cold start",
+        ts: "1700000000.000500",
+        type: "app_mention",
+        user: "U01",
+      },
+      event_id: "EvRetryColdStart",
+      team_id: "T01",
+      type: "event_callback",
+    });
+
+    const firstRetry = signed(body);
+    firstRetry.headers.set("x-slack-retry-num", "1");
+    firstRetry.headers.set("x-slack-retry-reason", "http_timeout");
+    const firstResponse = await firePost(channel, firstRetry, send);
+    expect(firstResponse.status).toBe(200);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(
+      "C01:1700000000.000500",
+      expect.objectContaining({ idempotencyKey: "EvRetryColdStart" }),
+    );
+
+    const duplicateRetry = signed(body);
+    duplicateRetry.headers.set("x-slack-retry-num", "2");
+    duplicateRetry.headers.set("x-slack-retry-reason", "http_timeout");
+    const duplicateResponse = await firePost(channel, duplicateRetry, send);
+    expect(duplicateResponse.status).toBe(200);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns 413 when an inbound Slack webhook exceeds 1 MiB", async () => {
+    const channel = slackChannel({ credentials: { botToken: "xoxb-test" } });
+    const send = vi.fn();
+    const oversized = new Request("https://example.com/eve/v1/slack", {
+      body: "{}",
+      headers: {
+        "content-length": String(1024 * 1024 + 1),
+        "content-type": "application/json",
+      },
+      method: "POST",
+    });
+    const response = await firePost(channel, oversized, send);
+    expect(response.status).toBe(413);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("assigns distinct deterministic idempotency keys when onEvent sends multiple times to one target", async () => {
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onEvent: async (ctx) => {
+        const target = { channelId: "C01", threadTs: "1700000000.000700" };
+        await ctx.send("first", { auth: null, target });
+        await ctx.send("second", { auth: null, target });
+      },
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const body = JSON.stringify({
+      authorizations: [{ user_id: "UBOT" }],
+      event: {
+        channel: "C01",
+        item: { channel: "C01", ts: "1700000000.000700", type: "message" },
+        reaction: "eyes",
+        type: "reaction_added",
+        user: "U01",
+      },
+      event_id: "EvMultiSend",
+      team_id: "T01",
+      type: "event_callback",
+    });
+
+    const response = await firePost(channel, signed(body), send);
+    expect(response.status).toBe(200);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenNthCalledWith(
+      1,
+      "C01:1700000000.000700",
+      expect.objectContaining({ idempotencyKey: "EvMultiSend" }),
+    );
+    expect(send).toHaveBeenNthCalledWith(
+      2,
+      "C01:1700000000.000700",
+      expect.objectContaining({ idempotencyKey: "EvMultiSend:1" }),
     );
   });
 });

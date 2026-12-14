@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { appendTaskContext, commitCallEntry } from "#execution/tasks/model-step.js";
 import { readTaskTable, writeTaskTable } from "#execution/tasks/table.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
+import { toolOutputContext } from "#testing/tool-output-context.js";
 import { emitStreamContent } from "#execution/model-port/stream/emission.js";
 import { eachEvent } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
@@ -123,7 +123,7 @@ describe("task results projected by toModelOutput", () => {
 
     await appendTaskContext({
       messages: [],
-      outputContext: toolModelOutputContext,
+      outputContext: toolOutputContext,
       session: table,
       tools: new Map([["lookup", definition]]),
     });
@@ -135,7 +135,7 @@ describe("task results projected by toModelOutput", () => {
     const loadTools = vi.fn(async () => new Map<string, HarnessToolDefinition>());
     await appendTaskContext({
       messages: [],
-      outputContext: toolModelOutputContext,
+      outputContext: toolOutputContext,
       session,
       tools: loadTools,
     });
@@ -155,7 +155,7 @@ describe("task results projected by toModelOutput", () => {
     });
     await appendTaskContext({
       messages: [],
-      outputContext: toolModelOutputContext,
+      outputContext: toolOutputContext,
       session: withResults,
       tools: loadTools,
     });
@@ -189,7 +189,7 @@ describe("task results projected by toModelOutput", () => {
 
     const delivered = await appendTaskContext({
       messages: [],
-      outputContext: toolModelOutputContext,
+      outputContext: toolOutputContext,
       session: withResults,
       tools: new Map([["lookup", definition]]),
     });

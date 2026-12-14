@@ -1,5 +1,5 @@
 import type { SessionAuthContext } from "#shared/session-types.js";
-import { type ContextContainer, contextStorage } from "#context/container.js";
+import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import { AuthKey, InitiatorAuthKey, SteeredByKey, TurnDeliveryIdsKey } from "#context/keys.js";
 
@@ -16,25 +16,21 @@ export interface SessionAuthSummary {
   readonly steeredBy?: readonly SessionAuthContext[];
 }
 
-export function readTurnAuthority(
-  ctx: Pick<ContextReader, "get"> | undefined = contextStorage.getStore(),
-): TurnAuthority {
+export function readTurnAuthority(ctx: Pick<ContextReader, "get">): TurnAuthority {
   return {
-    current: ctx?.get(AuthKey) ?? null,
-    deliveryIds: ctx?.get(TurnDeliveryIdsKey) ?? [],
-    initiator: ctx?.get(InitiatorAuthKey) ?? null,
-    steeredBy: ctx?.get(SteeredByKey) ?? [],
+    current: ctx.get(AuthKey) ?? null,
+    deliveryIds: ctx.get(TurnDeliveryIdsKey) ?? [],
+    initiator: ctx.get(InitiatorAuthKey) ?? null,
+    steeredBy: ctx.get(SteeredByKey) ?? [],
   };
 }
 
-export function isTurnSteered(
-  ctx: Pick<ContextReader, "get"> | undefined = contextStorage.getStore(),
-): boolean {
+export function isTurnSteered(ctx: Pick<ContextReader, "get"> | undefined): boolean {
   return (ctx?.get(SteeredByKey) ?? []).length > 0;
 }
 
 export function sessionAuthSummary(
-  ctx: Pick<ContextReader, "get"> | undefined,
+  ctx: Pick<ContextReader, "get">,
   options: { readonly fallbackInitiatorToCurrent?: boolean } = {},
 ): SessionAuthSummary {
   const authority = readTurnAuthority(ctx);

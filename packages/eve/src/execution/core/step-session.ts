@@ -14,10 +14,11 @@ import {
   isDynamicModelSelectionError,
   type StepSource,
 } from "#definitions/harness/stack.js";
-import { resolvedCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
+import { resolveCoreHost, resolvedCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
 import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { withClientContext, type Prompt } from "#execution/step/prompt.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import {
   applyTransition,
   dropClosedRecords,
@@ -137,7 +138,10 @@ export function createStepRuntimeAndStore(input: {
     endsTurn: !hasDelegatedCaller && input.session.outputSchema === undefined,
     finalReplyOnly: hasDelegatedCaller || ctx?.get(ScheduleIdKey) !== undefined,
     hasDelegatedCaller,
-    hostPorts: resolvedCoreHost(),
+    hostPorts:
+      input.config.hostPorts === undefined
+        ? resolvedCoreHost()
+        : resolveCoreHost(input.config.hostPorts),
     instrumentation: input.instrumentation,
     isFrameworkTool: input.isFrameworkTool,
     setFrameworkTools: input.setFrameworkTools,
@@ -241,14 +245,20 @@ export async function prepareModelCall(
   runtime: StepRuntime,
   store: SessionStore,
   preview: Prompt,
+  onTurnContext?: (messages: readonly EveModelMessage[]) => void,
 ): Promise<StepResult | undefined> {
   throwIfTurnAborted(runtime.config.abortSignal);
   const conversation = validateHarnessModelMessages(withClientContext(preview));
   try {
-    await evaluateStepValues(stepSourceOf(runtime, store), {
-      abortSignal: runtime.config.abortSignal,
-      conversation,
-    });
+    const turnContext = await evaluateStepValues(
+      stepSourceOf(runtime, store),
+      {
+        abortSignal: runtime.config.abortSignal,
+        conversation,
+      },
+      { evaluateTurnContext: onTurnContext !== undefined },
+    );
+    onTurnContext?.(turnContext);
   } catch (error) {
     if (!(error instanceof DefinitionFailedError)) throw error;
     return failTurn(runtime, store, error, "REACTION_FAILED");

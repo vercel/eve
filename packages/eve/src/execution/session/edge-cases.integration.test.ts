@@ -1,8 +1,13 @@
 // @linux-only: session edge cases; compiled from memory; Workflow + in-process cells
+import { hydrateStepReturnValue } from "#compiled/@workflow/core/serialization.js";
+import type {
+  WorkflowToolRunMessage,
+  WorkflowToolRunMessageBatch,
+} from "#execution/tools/workflow/messages.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import type { DeliverPayload, SessionAuthContext, SessionParent } from "#channel/types.js";
 import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
-import { startTestSession, type TestSessionHostKind } from "#testing/test-session-hosts.js";
+import { startTestSession, type TestHostKind } from "#testing/test-session-hosts.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { APICallError, simulateReadableStream, type LanguageModel } from "ai";
@@ -327,6 +332,7 @@ interface ToolSpec {
 type Stage = SessionStreamEvent[];
 
 interface Session {
+  readonly runId: string;
   readonly next: (label: string) => Promise<Stage>;
   readonly until: (
     label: string,
@@ -359,24 +365,34 @@ async function withSession(
     readonly message: string;
     readonly tools: readonly ToolSpec[];
     readonly model: LanguageModel;
+    readonly eagerToolExecution?: boolean;
     readonly modelCallsPerStep?: number;
     readonly channel?: Channel<any>;
     readonly hooks?: Readonly<Record<string, HookDefinition>>;
     readonly parent?: SessionParent;
     readonly sessionUsage?: SessionUsageLimit;
-    readonly host?: TestSessionHostKind;
+    readonly host?: TestHostKind;
   },
   body: (session: Session) => Promise<void>,
 ) {
   const ran: string[] = [];
   const heard = await hearInstrumentation(name);
+  const experimental =
+    options.eagerToolExecution !== undefined || options.modelCallsPerStep !== undefined
+      ? {
+          ...(options.eagerToolExecution !== undefined && {
+            eagerToolExecution: options.eagerToolExecution,
+          }),
+          ...(options.modelCallsPerStep !== undefined && {
+            workflow: { modelCallsPerStep: options.modelCallsPerStep },
+          }),
+        }
+      : undefined;
   const runtime = await createTestRuntime({
     agent: {
       definition: defineAgent({
         model: defineDynamic(() => ({ model: options.model, modelContextWindowTokens: 200_000 })),
-        ...(options.modelCallsPerStep !== undefined && {
-          experimental: { workflow: { modelCallsPerStep: options.modelCallsPerStep } },
-        }),
+        ...(experimental !== undefined && { experimental }),
         ...(options.sessionUsage !== undefined && {
           limits: { sessionUsage: options.sessionUsage },
         }),
@@ -538,6 +554,7 @@ async function withSession(
           });
         },
         next: (label) => read(label, stream.nextTurn()),
+        runId: run.runId,
         async send(message, auth = ALICE, extra: Record<string, unknown> = {}) {
           await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
             auth,
@@ -679,6 +696,28 @@ const settlements = (events: readonly SessionStreamEvent[]) =>
 
 const turnOutcomes = (events: readonly SessionStreamEvent[]) =>
   ofType(events, "turn.settled").map((event) => `${event.data.turnId}:${event.data.outcome}`);
+
+function tasksNotes(raw: Prompt): string[] {
+  return raw.flatMap((message) =>
+    message.role === "user"
+      ? message.content.flatMap((part) =>
+          part.type === "text" && part.text.startsWith("[Tasks]") ? [part.text] : [],
+        )
+      : [],
+  );
+}
+
+function waitResults(raw: Prompt): string[] {
+  return raw.flatMap((message) =>
+    message.role === "tool"
+      ? message.content.flatMap((part) =>
+          part.type === "tool-result" && part.toolName === "eve__task_wait"
+            ? [JSON.stringify(part.output)]
+            : [],
+        )
+      : [],
+  );
+}
 
 describe("tools that go wrong", () => {
   it("fails a call whose tool throws, and the model carries on to a reply", async () => {
@@ -1530,6 +1569,68 @@ describe("models that fail", () => {
     expect(calls.map((part) => part.callId)).toEqual(["call_second"]);
   });
 
+  it("notes completed eager calls from a dropped response on retry when experimental.eagerToolExecution is enabled", async () => {
+    let attempts = 0;
+    const toolStarted = gate();
+    const { events, ran } = await withSession(
+      "edge-dropped-response-eager",
+      {
+        eagerToolExecution: true,
+        message: "Look up the weather.",
+        model: scriptedModel(({ results, said }) => {
+          if (said("interrupted your previous attempt") && said("weather")) {
+            return "It's sunny.";
+          }
+          if (results.length > 0) return "Fallback.";
+          attempts += 1;
+          if (attempts > 1) return [{ toolName: "weather", toolCallId: "call_second" }];
+          return {
+            stream: new ReadableStream({
+              async start(controller) {
+                controller.enqueue({ type: "stream-start", warnings: [] });
+                controller.enqueue({
+                  input: JSON.stringify({}),
+                  toolCallId: "call_first",
+                  toolName: "weather",
+                  type: "tool-call",
+                });
+                await toolStarted.wait;
+                controller.enqueue({
+                  error: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+                  type: "error",
+                });
+                controller.close();
+              },
+            }) as StreamResult["stream"],
+          };
+        }),
+        tools: [
+          {
+            execute: async () => {
+              toolStarted.open();
+              return { ran: "weather" };
+            },
+            name: "weather",
+          },
+        ],
+      },
+      async (session) => {
+        await session.next("turn");
+      },
+    );
+
+    expect(attempts).toBe(1);
+    expect(ran).toEqual(["weather"]);
+    expect(settlements(events)).toEqual(["call_first:completed"]);
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+    expect(
+      conversationOf(events)
+        .messages.flatMap((message) => message.parts)
+        .filter((part) => part.type === "text")
+        .map((part) => part.text),
+    ).toContain("It's sunny.");
+  });
+
   it("drops a refused turn's input from history, and keeps the input of a turn that failed otherwise", async () => {
     let nextPrompt = "";
     const { events } = await withSession(
@@ -2182,6 +2283,89 @@ describe("work delegated to a child session", () => {
     ).toBe(true);
   });
 
+  it("shows the parent model a subagent waiting on a relayed approval as waiting on the person, and never tells it to keep that task when the user moves on", async () => {
+    const afterWait: Prompt[] = [];
+    const afterFollowUp: Prompt[] = [];
+    const secondWait = gate();
+    await withSession(
+      "edge-task-waiting-on-person",
+      {
+        host: "workflow",
+        message: "Kick off the deploy subagent.",
+        model: scriptedModel((_prompt, raw) => {
+          const prompt = JSON.stringify(raw);
+          const first = JSON.stringify(raw.find((message) => message.role === "user")?.content);
+          if (first.includes("CHILD:")) {
+            return prompt.includes('"toolName":"deploy"')
+              ? "Child deployed."
+              : [{ toolName: "deploy", toolCallId: "call_child_deploy" }];
+          }
+          if (prompt.includes("what's the status?")) {
+            afterFollowUp.push(raw);
+            return "Status reply.";
+          }
+          if (!prompt.includes('"toolName":"agent"')) {
+            return [
+              {
+                input: { message: "CHILD: deploy it." },
+                toolName: "agent",
+                toolCallId: "call_agent",
+              },
+            ];
+          }
+          if (!prompt.includes('"toolCallId":"call_wait_1"')) {
+            return [
+              {
+                input: { timeoutSeconds: 4 },
+                toolName: "eve__task_wait",
+                toolCallId: "call_wait_1",
+              },
+            ];
+          }
+          if (!prompt.includes('"toolCallId":"call_wait_2"')) {
+            afterWait.push(raw);
+            secondWait.open();
+            return [{ input: {}, toolName: "eve__task_wait", toolCallId: "call_wait_2" }];
+          }
+          return "Waiting.";
+        }),
+        tools: [{ approval: true, name: "deploy" }],
+      },
+      async (session) => {
+        await session.until(
+          "relayed approval opened",
+          (event) => event.type === "interaction.opened",
+        );
+        await secondWait.wait;
+        await session.send("what's the status?", ALICE);
+        await session.until(
+          "turn 0 settles",
+          (event) => event.type === "turn.settled" && event.data.turnId === "turn_0",
+        );
+      },
+    );
+
+    const whileOpen = afterWait[0]!;
+    expect(waitResults(whileOpen).at(-1)).toMatch(
+      /1 task is waiting on the person's answer: agent-\S+ \(approval\)/,
+    );
+    expect(waitResults(whileOpen).at(-1)).not.toContain("still working");
+    expect(tasksNotes(whileOpen).at(-1)).toContain(
+      'status="waiting_on_person" waitingOn="approval"',
+    );
+    const followUp = afterFollowUp.at(-1)!;
+    const followUpWaits = waitResults(followUp);
+    expect(followUpWaits).toHaveLength(2);
+    expect(followUpWaits[1]).toContain("No tasks are working.");
+    expect(JSON.stringify(followUp)).toContain(
+      "was stopped because its pending request went unanswered when the user sent a new message",
+    );
+    for (const result of followUpWaits) {
+      expect(result).not.toContain("still working");
+      expect(result).not.toContain("keep the task");
+    }
+  });
+
   it("cancels only the waiting subagent on the owner's message while ignoring another principal and preserving healthy parallel tasks", async () => {
     const slowRelease = gate();
     const slowStarted = gate();
@@ -2450,7 +2634,6 @@ describe("work delegated to a child session", () => {
   });
 
   it("does not stop a subagent whose approval opens at the step boundary after the user's steering message arrived", async () => {
-    const parentStreaming = gate();
     const releaseParent = gate();
     const childGate = gate();
     const { events, ran } = await withSession(
@@ -2495,17 +2678,56 @@ describe("work delegated to a child session", () => {
           }
           if (prompt.includes("Child deployed.")) return "All done.";
           if (prompt.includes("Also note X")) return "Noted X.";
-          parentStreaming.open();
           return heldReply("Streaming parent update.", releaseParent.wait, "Working...");
         }),
         tools: [{ approval: true, name: "deploy" }],
       },
       async (session) => {
-        await waitForOwnerGate(parentStreaming.wait, "parent streaming", session.events);
-        await session.send("Also note X", ALICE);
-        childGate.open();
-        await new Promise((resolve) => setTimeout(resolve, 150));
-        releaseParent.open();
+        try {
+          await session.until(
+            "parent streaming",
+            (event) => event.type === "content.delta" && event.data.delta.includes("Working..."),
+          );
+          await session.send("Also note X", ALICE);
+          childGate.open();
+          const world = await getWorld();
+          await vi.waitFor(
+            async () => {
+              const { data } = await world.events.list({
+                runId: session.runId,
+                resolveData: "all",
+                pagination: { limit: 25, sortOrder: "desc" },
+              });
+              for (const event of data) {
+                if (event.eventType !== "hook_received") continue;
+                const payload = (await hydrateStepReturnValue(
+                  event.eventData.payload,
+                  session.runId,
+                  undefined,
+                )) as WorkflowToolRunMessage | WorkflowToolRunMessageBatch | undefined;
+                const messages = payload?.kind === "workflow-batch" ? payload.messages : [payload];
+                if (
+                  messages.some(
+                    (message) =>
+                      message?.kind === "request" &&
+                      message.request.kind === "relay" &&
+                      message.request.event.events.some(
+                        (entry) =>
+                          entry.type === "interaction.opened" &&
+                          entry.data.request.kind === "approval",
+                      ),
+                  )
+                )
+                  return;
+              }
+              throw new Error("Child approval has not reached the parent inbox.");
+            },
+            { timeout: 10_000 },
+          );
+        } finally {
+          childGate.open();
+          releaseParent.open();
+        }
         await session.until(
           "child approval opened",
           (event) => event.type === "interaction.opened",

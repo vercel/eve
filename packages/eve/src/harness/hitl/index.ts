@@ -23,7 +23,11 @@ export {
   DEFAULT_SESSION_USAGE_LIMIT,
   type SessionUsageLimitCheck,
 } from "./budget.js";
-export { staleAnswersPolicy, textAnswersPolicy } from "./default-intake.js";
+export {
+  resolveHumanIntake,
+  type HumanIntakeInput,
+  type HumanIntakeResult,
+} from "./default-intake.js";
 export {
   compactInput,
   isEmptyInput,

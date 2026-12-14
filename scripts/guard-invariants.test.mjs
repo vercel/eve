@@ -30,7 +30,8 @@ import {
   checkRule71,
   checkRule73,
   checkRule90,
-  checkRule91,
+  checkRule94,
+  checkRule95,
   checkWorkflowBoundary,
   WORKFLOW_ENTRY_CALLERS,
 } from "./guard-syntax-rules.mjs";
@@ -488,12 +489,24 @@ test("rule 80 contains Workflow SDK imports and directives, leaving only exact e
     ["execution/tool.ts", 'const snippet = `"use step";`;', false],
     ["execution/tool.test.ts", 'import("#hosts/workflow/tools/run.js");', false],
     ["hosts/local/new.ts", 'import("#hosts/workflow/tools/run.js");', true],
-    ["hosts/local/runs.ts", 'import("../workflow/tools/run.js");', false],
-    ["hosts/workflow/runtime/start.ts", 'export * from "workflow/runtime";', false],
-    ["internal/nitro/host/host-routes.ts", 'import("#hosts/workflow/flow-route.js");', false],
+    ["execution/tasks/session.ts", 'import("../../hosts/workflow/tasks/steps.js");', false],
     [
-      "internal/nitro/host/host-routes.ts",
-      'import("#hosts/workflow/runtime/workflow-runtime.js");',
+      "execution/tasks/session.ts",
+      'import "#hosts/workflow/tasks/steps.js"; import("../../hosts/workflow/tasks/steps.js");',
+      true,
+    ],
+    ["execution/tasks/session.ts", "export {};", true],
+    ["backcompat/v26/example.ts", 'import "#hosts/workflow/runtime/start.js";', false],
+    ["testing/example.ts", 'import "#hosts/workflow/runtime/start.js";', false],
+    ["hosts/workflow/runtime/start.ts", 'export * from "workflow/runtime";', false],
+    [
+      "framework/host-inventory.ts",
+      'import("#hosts/workflow/flow-route.js"); import("#hosts/workflow/flow-route.js");',
+      false,
+    ],
+    [
+      "framework/host-inventory.ts",
+      'import("#hosts/workflow/flow-route.js"); import("#hosts/workflow/runtime/workflow-runtime.js");',
       true,
     ],
     ["internal/nitro/host/other.ts", 'import("#hosts/workflow/flow-route.js");', true],
@@ -715,7 +728,7 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
   }
 });
 
-test("rules 90–91 count internal inbound by domain, tui outbound, and deep workflow imports", () => {
+test("rule 90 counts internal inbound by domain and tui outbound", () => {
   const r90 = {
     internalInboundByDomain: new Map(),
     tuiOutboundByFile: new Map(),
@@ -738,29 +751,6 @@ test("rules 90–91 count internal inbound by domain, tui outbound, and deep wor
   assert.equal(r90.internalInboundByDomain.has("packages/eve/src/internal"), false);
   assert.equal(r90.internalInboundByDomain.has("packages/eve/src/testing"), false);
   assert.equal(r90.tuiOutboundByFile.get("packages/eve/src/cli/dev/tui/example.ts"), 2);
-
-  const r91 = { workflowDeepImportsByFile: new Map() };
-  checkRule91(
-    makeFile(
-      "packages/eve/src/execution/example.ts",
-      'import "#hosts/workflow/world.js";\nimport "#hosts/workflow/runtime/start.js";\nimport "#hosts/workflow/tools/run.js";',
-    ),
-    r91,
-  );
-  checkRule91(
-    makeFile("packages/eve/src/hosts/workflow/a.ts", 'import "#hosts/workflow/runtime/start.js";'),
-    r91,
-  );
-  checkRule91(
-    makeFile("packages/eve/src/backcompat/v26/a.ts", 'import "#hosts/workflow/runtime/start.js";'),
-    r91,
-  );
-  checkRule91(
-    makeFile("packages/eve/src/testing/a.ts", 'import "#hosts/workflow/runtime/start.js";'),
-    r91,
-  );
-  assert.equal(r91.workflowDeepImportsByFile.get("packages/eve/src/execution/example.ts"), 2);
-  assert.equal(r91.workflowDeepImportsByFile.size, 1);
 });
 
 test("rule 93 validates public exports, build excludes, and CI extension cache paths", async () => {
@@ -889,4 +879,128 @@ test("rule 93 validates public exports, build excludes, and CI extension cache p
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("rule 94 counts ambient ALS calls and ignores comments, strings, tests, and allowlisted boundary files", () => {
+  const state = { ambientContextByFile: new Map() };
+  checkRule94(
+    makeFile(
+      "packages/eve/src/execution/sample.ts",
+      `// loadContext() contextStorage.getStore()
+       const s = "withContextScopeValue(k, v, fn) contextScopeValue(k)";
+       const a = loadContext();
+       const b = contextStorage.getStore();
+       const c = withContextScopeValue(k, v, () => contextScopeValue(k));
+       other.getStore();`,
+    ),
+    state,
+  );
+  assert.equal(state.ambientContextByFile.get("packages/eve/src/execution/sample.ts"), 4);
+
+  checkRule94(
+    makeFile(
+      "packages/eve/src/execution/sample.test.ts",
+      `loadContext(); contextStorage.getStore();`,
+    ),
+    state,
+  );
+  checkRule94(
+    makeFile("packages/eve/src/context/container.ts", `loadContext(); contextStorage.getStore();`),
+    state,
+  );
+  checkRule94(makeFile("packages/eve/src/definitions/authoring/state.ts", `loadContext();`), state);
+  checkRule94(
+    makeFile("packages/eve/src/context/workflow-step.ts", `contextScopeValue(k);`),
+    state,
+  );
+  checkRule94(makeFile("packages/eve/src/testing/helper.ts", `contextStorage.getStore();`), state);
+  assert.equal(state.ambientContextByFile.size, 1);
+});
+
+test("rule 95 flags wall-clock upper bounds in tests and stays quiet everywhere else", () => {
+  const violations = [];
+  checkRule95(
+    makeFile(
+      "packages/eve/src/cli/commands/init.integration.test.ts",
+      `it("chat", async () => {
+        const startedAt = Date.now();
+        expect(performance.now() - started).toBeLessThan(200);
+        expect(elapsed).toBeLessThan(1_000);
+        expect(exit.durationMs).toBeLessThan(1_000);
+        expect(performance.now() - startedAt <= 500).toBe(true);
+        assert.ok(Date.now() - sentAt < 1_000);
+      });`,
+    ),
+    violations,
+  );
+  assert.deepEqual(
+    violations.map((violation) => violation.rule),
+    [95, 95, 95, 95, 95],
+  );
+  assert.equal(violations[0].file, "packages/eve/src/cli/commands/init.integration.test.ts");
+  assert.deepEqual(
+    violations.map((violation) => violation.line),
+    [3, 4, 5, 6, 7],
+  );
+});
+
+test("rule 95 ignores lower bounds, non-literal bounds, and bounded-wait guard loops", () => {
+  const violations = [];
+  checkRule95(
+    makeFile(
+      "packages/eve/src/cli/commands/wait.integration.test.ts",
+      `while (Date.now() < deadline) { await tick(); }
+       expect(elapsed).toBeGreaterThan(0);
+       expect(performance.now() - start).toBeGreaterThan(10);
+       expect(exit.durationMs).toBeLessThan(deadlineMs);
+       expect(bytes).toBeLessThan(1_000);
+       expect(view.count).toBeLessThan(1_000);
+       expect(tasks).toHaveLength(3_000);`,
+    ),
+    violations,
+  );
+  assert.deepEqual(violations, []);
+});
+
+test("rule 95 honors the @timing-ok directive on the assertion or the statement above it", () => {
+  const violations = [];
+  checkRule95(
+    makeFile(
+      "packages/eve/src/channel/context-block.test.ts",
+      `const start = performance.now();
+       neutralizer.block(adversarialWhitespace);
+       // @timing-ok: linear-time guard: quadratic scanning takes minutes on 50k openers
+       expect(performance.now() - start).toBeLessThan(200);
+       expect(performance.now() - start).toBeLessThan(200); // @timing-ok: deep ref chain expands exponentially
+       expect(performance.now() - start).toBeLessThan(200);`,
+    ),
+    violations,
+  );
+  assert.deepEqual(
+    violations.map((violation) => violation.rule),
+    [95],
+  );
+  assert.equal(violations[0].line, 6);
+});
+
+test("rule 95 never reads fixture strings, source files, or non-test scaffolding", () => {
+  const violations = [];
+  checkRule95(
+    makeFile(
+      "packages/eve/test/scenarios/packed-public-types.scenario.test.ts",
+      `const files = {
+         "agent/tool.ts": "const a = performance.now(); expect(performance.now() - a).toBeLessThan(100);",
+       };`,
+    ),
+    violations,
+  );
+  checkRule95(
+    makeFile(
+      "packages/eve/src/tools/signature.ts",
+      `const started = performance.now();
+       if (performance.now() - started > 1_000) throw new Error("too slow");`,
+    ),
+    violations,
+  );
+  assert.deepEqual(violations, []);
 });

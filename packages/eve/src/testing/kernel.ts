@@ -1,12 +1,14 @@
 import "#runtime/register-eve-host.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { ConnectionRegistryKey } from "#context/keys.js";
+import { ConnectionRegistryKey, SessionIdKey } from "#context/keys.js";
 import { catalogLayer } from "#compiler/stack/catalog.js";
 import { connectionsLayer } from "#compiler/stack/connections.js";
+import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import type { AgentSettings } from "#execution/core/effective-agent-config.js";
 import { compactHistory } from "#execution/compaction/control.js";
+import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
 import { createKernel } from "#execution/core/kernel-host.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { KernelConfig, StepFn } from "#harness/types.js";
@@ -17,8 +19,9 @@ import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import { defineHarness } from "#shared/harness-definition.js";
 
-export interface TestKernelConfig extends KernelConfig {
+export interface TestKernelConfig extends Omit<KernelConfig, "ctx"> {
   readonly compactOnly?: boolean;
+  readonly ctx?: KernelConfig["ctx"];
   readonly agent: {
     readonly compactionStrategy?: CompactionStrategy;
     readonly instructions?: string;
@@ -26,27 +29,29 @@ export interface TestKernelConfig extends KernelConfig {
   } & AgentSettings;
 }
 
-export function createTestKernel({ agent, compactOnly, ...config }: TestKernelConfig): StepFn {
-  const effectiveConfig: KernelConfig = {
+export function createTestKernel({ agent, compactOnly, ctx, ...config }: TestKernelConfig): StepFn {
+  const base: Omit<KernelConfig, "ctx"> = {
     continuations: defaultContinuationDrivers(),
     ...(compactOnly === true && { control: compactHistory }),
     ...config,
   };
-  const step = createKernel(effectiveConfig);
   const run: StepFn = async (session, input) => {
-    const ctx = contextStorage.getStore();
-    if (ctx !== undefined) {
-      if (!ctx.has(SessionAgentKey)) ctx.set(SessionAgentKey, testAgent(agent));
-      if (!ctx.has(ConnectionRegistryKey)) {
-        ctx.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
+    const ambient = ctx ?? contextStorage.getStore();
+    if (ambient !== undefined) {
+      if (!ambient.has(SessionIdKey)) ambient.set(SessionIdKey, session.sessionId);
+      if (!ambient.has(SessionAgentKey)) ambient.set(SessionAgentKey, testAgent(agent));
+      if (!ambient.has(ConnectionRegistryKey)) {
+        ambient.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
       }
-      return await step(session, input);
+      return await createKernel({ ...base, ctx: ambient })(session, input);
     }
     const own = new ContextContainer();
+    own.set(SessionIdKey, session.sessionId);
     own.set(SessionAgentKey, testAgent(agent));
     own.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
     const folding = createKernel({
-      ...effectiveConfig,
+      ...base,
+      ctx: own,
       handleEvent: async (publication, messages) => {
         foldPublication(own, publication);
         await config.handleEvent?.(publication, messages);
@@ -63,7 +68,7 @@ function testAgent(agent: TestKernelConfig["agent"]): SessionAgent {
       compaction: { threshold: agent.thresholdPercent },
     }),
     ...(agent.compactionStrategy !== undefined && {
-      harness: defineHarness({ compact: agent.compactionStrategy }),
+      harness: defineHarness({ compact: adaptCompactionStrategy(agent.compactionStrategy) }),
     }),
     instructions: agent.instructions,
     model: agent.model.id,
@@ -78,9 +83,17 @@ function testAgent(agent: TestKernelConfig["agent"]): SessionAgent {
         layers: [
           catalogLayer,
           connectionsLayer,
-          ...stack.layers.map((layer) =>
+          ...stack.layers.map((layer): HarnessLayer =>
             layer.id === "core.model"
-              ? { ...layer, resolveModel: () => ({ reference: agent.model }) }
+              ? {
+                  ...layer,
+                  resolveModel: (run, below) =>
+                    run.where.model?.purpose === "compaction"
+                      ? agent.compactionModel !== undefined
+                        ? { reference: agent.compactionModel }
+                        : below()
+                      : { reference: agent.model },
+                }
               : layer,
           ),
         ],

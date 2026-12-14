@@ -15,6 +15,7 @@ import {
 } from "./hosted-config.js";
 import {
   defaultWebChatHostingDeps,
+  normalizeLineEndings,
   peerServiceVercelConfig,
   prepareWebChatHosting,
   resolveWebChatProject,
@@ -45,10 +46,17 @@ const NEXT_PEER_SERVICE_VERCEL_CONFIG = peerServiceVercelConfig(
   "nextjs",
   "node ../../node_modules/next/dist/bin/next build",
 );
-const LEGACY_NEXT_PEER_SERVICE_VERCEL_CONFIG = NEXT_PEER_SERVICE_VERCEL_CONFIG.replace(
-  /    web: \{[^}]+\},/,
-  '    web: { framework: "nextjs", root: "apps/web" },',
-);
+const LEGACY_NEXT_PEER_SERVICE_VERCEL_CONFIG = `import { withEve } from "eve/vercel";
+
+export default await withEve({
+  services: {
+    web: { framework: "nextjs", root: "apps/web" },
+  },
+  routes: [
+    { src: "^(.*)$", destination: { type: "service", service: "web" } },
+  ],
+});
+`;
 
 const TANSTACK_REGISTRY_VITE_CONFIG = WEB_APP_TANSTACK_TEMPLATE_FILES["vite.config.ts"];
 const TANSTACK_PEER_SERVICE_VERCEL_CONFIG = peerServiceVercelConfig(
@@ -90,7 +98,10 @@ async function hostsAgentInApp(
 ): Promise<boolean> {
   const { file, source } = FRAMEWORK_HOSTED_CONFIGS[framework];
   const path = join(webRoot, file);
-  return (await deps.pathExists(path)) && (await deps.readTextFile(path)) === source;
+  return (
+    (await deps.pathExists(path)) &&
+    normalizeLineEndings(await deps.readTextFile(path)) === normalizeLineEndings(source)
+  );
 }
 
 export async function prepareWebSetup(

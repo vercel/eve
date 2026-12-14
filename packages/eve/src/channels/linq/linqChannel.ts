@@ -180,7 +180,7 @@ function normalizeCredentials(
 ): Partial<Pick<LinqAdapterConfig, "credentials" | "webhookVerifier">> {
   const { apiKey, signingSecret, webhookVerifier } = credentials ?? {};
   const config: Partial<Pick<LinqAdapterConfig, "credentials" | "webhookVerifier">> = {};
-  if (apiKey !== undefined) {
+  if (apiKey !== undefined || signingSecret !== undefined) {
     config.credentials = createCredentialProvider(apiKey, signingSecret);
   }
   const verifier =
@@ -195,11 +195,13 @@ function rejectFalsyResults(verifier: LinqWebhookVerifier): LinqWebhookVerifier 
 }
 
 function createCredentialProvider(
-  apiKey: LinqCredentialValue,
+  apiKey: LinqCredentialValue | undefined,
   signingSecret: LinqCredentialValue | undefined,
 ): LinqCredentialProvider {
   return async () => {
-    const credentials: LinqCredentials = { apiKey: await resolveCredentialValue(apiKey) };
+    const credentials: LinqCredentials = {
+      apiKey: apiKey !== undefined ? await resolveCredentialValue(apiKey) : "",
+    };
     if (signingSecret !== undefined) {
       credentials.signingSecret = await resolveCredentialValue(signingSecret);
     }

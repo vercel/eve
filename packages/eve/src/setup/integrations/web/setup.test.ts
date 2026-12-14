@@ -358,7 +358,11 @@ export default withEve(nextConfig, { eveRoot });
     );
   });
 
-  it.each([SERVICES_VERCEL_CONFIG, LEGACY_SERVICES_VERCEL_CONFIG])(
+  it.each([
+    SERVICES_VERCEL_CONFIG,
+    LEGACY_SERVICES_VERCEL_CONFIG,
+    SERVICES_VERCEL_CONFIG.replaceAll("\n", "\r\n"),
+  ])(
     "removes the installer's Vercel services config when switching to Next.js hosting",
     async (vercelConfig) => {
       const effects = withFiles(deps(), {

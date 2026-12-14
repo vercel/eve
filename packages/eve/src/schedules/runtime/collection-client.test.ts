@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
+import { ContextContainer } from "#context/container.js";
 import { defineDynamicSchedules } from "#schedules/subscription.js";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
 import {
@@ -12,6 +13,7 @@ const callContext: ScheduleBoundCallContext = {
   application: "fixture",
   collection: "requests",
   channel: { kind: "unknown", metadata: {} },
+  ctx: new ContextContainer(),
   session: {
     id: "session-alice",
     auth: {

@@ -94,7 +94,7 @@ export function subscriptionTools(
     label: { start: () => "Subscribe" },
     execute: (input: SubscribeInput, options) => {
       if (channelNames.has(input.source))
-        return subscribeToChannel(channels, input, options.abortSignal);
+        return subscribeToChannel(channels, input, options.abortSignal, options.ctx);
       if (connectionNames.has(input.source))
         return gate.run(
           input.source,

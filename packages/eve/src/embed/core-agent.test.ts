@@ -5,15 +5,20 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { createCoreAgent, defineTool as defineCoreTool } from "#embed/core-agent.js";
 import { createKernel } from "#execution/core/kernel-host.js";
+import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { eventsOf } from "#harness/publication.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { HarnessSession } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
-import { defineHarness, defineInternalHarness } from "#shared/harness-definition.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
-import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
+import {
+  isToolSchema,
+  serializeModelInputSchema,
+  UNSPECIFIED_INPUT_SCHEMA,
+} from "#tools/schema.js";
 
 async function runCoreTurn(core: ReturnType<typeof createCoreAgent>, message: string) {
   const sessionId = "core-session-1";
@@ -26,6 +31,7 @@ async function runCoreTurn(core: ReturnType<typeof createCoreAgent>, message: st
   } as never);
   ctx.set(SessionAgentKey, core.agent);
   const step = createKernel({
+    ctx,
     handleEvent: async (publication) => {
       events.push(...eventsOf(publication));
       foldPublication(ctx, publication);
@@ -57,7 +63,7 @@ describe("createCoreAgent", () => {
     const { model } = scripted;
 
     const core = createCoreAgent({
-      harness: defineInternalHarness({
+      harness: defineHarness({
         async call(ctx, below) {
           if (scripted.callCount() > 0) return await below();
           originalCallMessages = ctx.request.messages;
@@ -134,7 +140,7 @@ describe("createCoreAgent", () => {
     const scripted = createScriptedModel(["The answer is 42."]);
     const rejected: unknown[] = [];
     const core = createCoreAgent({
-      harness: defineInternalHarness({
+      harness: defineHarness({
         async call(_ctx, below) {
           const result = await below();
           try {
@@ -174,5 +180,168 @@ describe("createCoreAgent", () => {
     const keyOf = (tool: object) => Reflect.get(tool, sourceKey);
     expect(keyOf(first)).toContain("first");
     expect(keyOf(second)).toContain("second");
+  });
+
+  it("runs a 6-line model fallback chain in defineHarness({ call }) end-to-end", async () => {
+    const primary = createScriptedModel([
+      () => {
+        throw Object.assign(new Error("primary model down"), { isRetryable: false });
+      },
+    ]);
+    const backup = createScriptedModel(["Answered by fallback model."]);
+    const core = createCoreAgent({
+      harness: defineHarness({
+        async call(ctx, below) {
+          try {
+            return await below();
+          } catch (error) {
+            if (ctx.hasEmittedOutput) throw error;
+            return await below({ model: backup.model });
+          }
+        },
+      }),
+      model: primary.model,
+    });
+
+    const { result } = await runCoreTurn(core, "Check order status.");
+    expect(result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Answered by fallback model." },
+    });
+    expect(primary.callCount()).toBe(1);
+    expect(backup.callCount()).toBe(1);
+  });
+
+  it("advertises deferred tools directly when no catalog policy is active and gates optional catalogLayer on extends: false while keeping approval preLayers", async () => {
+    const ordinaryScripted = createScriptedModel([
+      { toolCall: { id: "c0", input: {}, name: "deferred_check" } },
+      "Checked directly without catalog.",
+    ]);
+    const ordinaryCore = createCoreAgent({
+      defaultTools: false,
+      model: ordinaryScripted.model,
+      tools: {
+        deferred_check: defineTool({
+          deferred: true,
+          description: "Run a direct check.",
+          execute: async () => "ok",
+          inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+        }),
+      },
+    });
+    const ordinaryTurn = await runCoreTurn(ordinaryCore, "Run check.");
+    expect(ordinaryTurn.result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Checked directly without catalog." },
+    });
+    expect((ordinaryScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([
+      "deferred_check",
+    ]);
+
+    const catalogLayer = { id: "eve.catalog", label: "catalog" };
+    const approvalLayer = { id: "inline-agent-approval", label: "approval" };
+    const defaultWithCatalog = createCoreAgent({
+      catalogLayer,
+      defaultTools: false,
+      model: createScriptedModel(["ok"]).model,
+      preLayers: [approvalLayer],
+    });
+    const defaultLayerIds = (await defaultWithCatalog.agent.harness()).layers.map(({ id }) => id);
+    expect(defaultLayerIds.slice(0, 2)).toEqual(["eve.catalog", "inline-agent-approval"]);
+
+    const standaloneScripted = createScriptedModel([
+      { toolCall: { id: "c1", input: {}, name: "deferred_check" } },
+      "Checked standalone.",
+    ]);
+    const standaloneCore = createCoreAgent({
+      catalogLayer,
+      defaultTools: false,
+      harness: defineHarness({ extends: false }),
+      model: standaloneScripted.model,
+      preLayers: [approvalLayer],
+      tools: {
+        deferred_check: defineTool({
+          deferred: true,
+          description: "Run a direct check.",
+          execute: async () => "ok",
+          inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+        }),
+      },
+    });
+    const standaloneLayerIds = (await standaloneCore.agent.harness()).layers.map(({ id }) => id);
+    expect(standaloneLayerIds).not.toContain("eve.catalog");
+    expect(standaloneLayerIds).toContain("inline-agent-approval");
+
+    const standaloneTurn = await runCoreTurn(standaloneCore, "Run check.");
+    expect(standaloneTurn.result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Checked standalone." },
+    });
+    expect((standaloneScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([
+      "deferred_check",
+    ]);
+  });
+
+  it("advertises closed built-in schemas, strips unknown keys, and fails closed on invalid inputs", async () => {
+    const core = createCoreAgent({
+      model: createScriptedModel(["ok"]).model,
+      subagents: { helper: { description: "Help" } },
+    });
+    const sleep = core.tools.get("sleep")!;
+    const ask = core.tools.get("ask_question")!;
+    const agent = core.tools.get("agent")!;
+
+    const toModel = (schema: unknown) => {
+      if (!isToolSchema(schema)) throw new Error("Expected ToolSchema.");
+      return serializeModelInputSchema(schema);
+    };
+    expect(toModel(sleep.inputSchema)).toMatchObject({ additionalProperties: false });
+    expect(toModel(ask.inputSchema)).toMatchObject({
+      additionalProperties: false,
+      properties: { options: { items: { additionalProperties: false } } },
+    });
+
+    for (const [tool, input, expected] of [
+      [sleep, { extra: "drop", seconds: 2 }, { seconds: 2 }],
+      [
+        ask,
+        {
+          extra: 1,
+          options: [
+            { extra: "drop", label: "A" },
+            { description: undefined, label: "B" },
+          ],
+          question: "Pick",
+        },
+        {
+          options: [{ label: "A" }, { description: undefined, label: "B" }],
+          question: "Pick",
+        },
+      ],
+      [agent, { extra: true, prompt: "Go", target: "helper" }, { prompt: "Go", target: "helper" }],
+    ] as const) {
+      expect(await checkToolCallInput(tool, input, "ok")).toEqual({
+        kind: "valid",
+        value: expected,
+      });
+    }
+
+    const sparseOptions = [{ label: "A" }, undefined, { label: "C" }];
+    delete sparseOptions[1];
+
+    for (const [tool, badInput] of [
+      [sleep, {}],
+      [sleep, { seconds: 0 }],
+      [sleep, { seconds: Number.NaN }],
+      [sleep, { seconds: Number.POSITIVE_INFINITY }],
+      [sleep, { seconds: 1n }],
+      [ask, {}],
+      [ask, { options: sparseOptions, question: "Pick" }],
+      [ask, { options: [{ label: "" }, { label: "B" }], question: "Pick" }],
+      [agent, { prompt: "Go", target: "unknown" }],
+      [agent, { prompt: () => "Go", target: "helper" }],
+    ] as const) {
+      expect((await checkToolCallInput(tool, badInput, "bad")).kind).toBe("invalid");
+    }
   });
 });

@@ -75,10 +75,39 @@ function isAbortError(error: NodeJS.ErrnoException, signal: AbortSignal | undefi
 interface VercelCliInvocation {
   command: string;
   commandArgs: string[];
-  shell?: boolean;
+  executable: string;
+  windowsVerbatimArguments?: boolean;
 }
 
 type Platform = NodeJS.Platform;
+
+const WINDOWS_CMD_META_CHARS = /[()%!^"<>&|;, ]/g;
+const WINDOWS_FORBIDDEN_ARG_CHARS = /[\r\n\0]/;
+
+function assertSafeWindowsArgument(value: string, label: string): void {
+  if (WINDOWS_FORBIDDEN_ARG_CHARS.test(value)) {
+    throw new Error(`Vercel CLI ${label} cannot contain newline or NUL characters.`);
+  }
+}
+
+function escapeWindowsCmdMetaChars(value: string): string {
+  return value.replace(WINDOWS_CMD_META_CHARS, "^$&");
+}
+
+function quoteWindowsCmdArgument(arg: string, doubleEscape: boolean): string {
+  assertSafeWindowsArgument(arg, "arguments");
+  const crtQuoted = `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
+  const escaped = escapeWindowsCmdMetaChars(crtQuoted);
+  return doubleEscape ? escapeWindowsCmdMetaChars(escaped) : escaped;
+}
+
+function formatWindowsCmdCommand(target: string, args: readonly string[]): string {
+  assertSafeWindowsArgument(target, "command");
+  const quotedTarget = escapeWindowsCmdMetaChars(target);
+  const quotedArgs = args.map((arg) => quoteWindowsCmdArgument(arg, true));
+  const inner = [quotedTarget, ...quotedArgs].join(" ");
+  return `"${inner}"`;
+}
 
 function ancestorDirectories(dir: string): string[] {
   const directories: string[] = [];
@@ -121,12 +150,20 @@ export function resolveVercelInvocation(
   platform: Platform = process.platform,
 ): VercelCliInvocation {
   const localBinary = findLocalVercel(cwd, platform);
+  const executable = localBinary ?? "vercel";
   if (platform === "win32") {
-    return { command: localBinary ?? "vercel", commandArgs: args, shell: true };
+    if (localBinary !== undefined && /\.exe$/iu.test(localBinary)) {
+      return { command: localBinary, commandArgs: args, executable };
+    }
+    const comSpec = process.env.ComSpec?.trim() || "cmd.exe";
+    return {
+      command: comSpec,
+      commandArgs: ["/d", "/s", "/c", formatWindowsCmdCommand(executable, args)],
+      executable,
+      windowsVerbatimArguments: true,
+    };
   }
-  return localBinary === undefined
-    ? { command: "vercel", commandArgs: args }
-    : { command: localBinary, commandArgs: args };
+  return { command: executable, commandArgs: args, executable };
 }
 
 function stdinMode(options: RunVercelOptions): "inherit" | "ignore" | "pipe" {
@@ -192,13 +229,26 @@ function runVercelProcess<T>(
   }
   return new Promise<T>((resolvePromise) => {
     const cwd = existingDir(options.cwd);
-    const invocation = resolveVercelInvocation(cwd, commandArgs(args, options.nonInteractive));
+    let invocation: VercelCliInvocation;
+    try {
+      invocation = resolveVercelInvocation(cwd, commandArgs(args, options.nonInteractive));
+    } catch (error) {
+      resolvePromise(
+        spec.result({
+          ok: false,
+          stdout: "",
+          stderr: "",
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return;
+    }
     const outputBuffer = options.onOutput && createProcessOutputBuffer(options.onOutput);
     const child = spawn(invocation.command, invocation.commandArgs, {
       cwd,
       stdio: spec.stdio,
       env: buildSpawnEnv(options.extraEnv ?? {}),
-      shell: invocation.shell,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
       signal: options.signal,
     });
     const disarmAbort = armProcessAbort(child, options.signal);

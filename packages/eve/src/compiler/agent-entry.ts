@@ -1,5 +1,6 @@
 import { posix, win32 } from "node:path";
 
+import { BUNDLE_FORMAT_VERSION } from "#shared/bundle-format.js";
 import {
   bindingMountId,
   type HostBuildMetadata,
@@ -7,9 +8,11 @@ import {
 } from "#shared/host-metadata.js";
 import type { CompiledModuleBinding } from "#compiler/source-graph.js";
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
+import { tagExtensionMountId } from "#internal/bundler/extension-mount-plugin.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
 import { bundledNodeDescriptorOf, type BundledNodeDescriptor } from "#runtime/resolve-resources.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
+import { relativizeAppRootPaths } from "#shared/portable-app-root.js";
 
 interface BoundModule {
   readonly binding: CompiledModuleBinding;
@@ -95,9 +98,13 @@ export function createAgentEntrySource(input: {
         const bindingName = bindingNames.get(sourceId)!;
         if (binding.backing.kind === "filesystem") {
           const mountId = bindingMountId(binding);
+          const baseSpecifier = createImportSpecifier(
+            fromDirectory,
+            style,
+            binding.backing.sourcePath,
+          );
           const specifier =
-            createImportSpecifier(fromDirectory, style, binding.backing.sourcePath) +
-            (mountId === undefined ? "" : `?eve-mount=${encodeURIComponent(mountId)}`);
+            mountId === undefined ? baseSpecifier : tagExtensionMountId(baseSpecifier, mountId);
           const contribution = mountId !== undefined && !mounts.has(sourceId);
           return {
             bindingName,
@@ -108,7 +115,7 @@ export function createAgentEntrySource(input: {
         }
         const mount = mounts.get(sourceId);
         if (mount?.programmaticImport !== undefined) {
-          const specifier = `${mount.programmaticImport.specifier}?eve-mount=${encodeURIComponent(mount.mountId)}`;
+          const specifier = tagExtensionMountId(mount.programmaticImport.specifier, mount.mountId);
           return {
             bindingName,
             initializer: `memoizeModuleNamespaceFactories({ default: (await import(${JSON.stringify(specifier)})).default(${JSON.stringify(mount.programmaticImport.config)}) })`,
@@ -172,9 +179,9 @@ export function createAgentEntrySource(input: {
     ...(input.data === "inline"
       ? [
           "",
-          `export const agentEntry = createAgentEntry(${JSON.stringify(createAgentEntryData(input))});`,
+          `export const bundleFormatVersion = ${BUNDLE_FORMAT_VERSION};`,
           "",
-          "export default agentEntry;",
+          `export const agentEntryData = ${JSON.stringify(relativizeAppRootPaths(createAgentEntryData(input), input.hostMetadata.appRoot))};`,
         ]
       : []),
     "",

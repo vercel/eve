@@ -1,5 +1,10 @@
 import { createLogger } from "#context/logging.js";
-import { contextScopeValue, withContextScopeValue } from "#context/container.js";
+import {
+  type AlsContext,
+  contextScopeValue,
+  contextStorage,
+  withContextScopeValue,
+} from "#context/container.js";
 import { usageOf } from "#harness/facts.js";
 import { recordUsage as recordUsageFact } from "#harness/session-machine/runs.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
@@ -10,41 +15,66 @@ interface UsageSink {
   readonly pending: Promise<unknown>[];
 }
 
-const SINK = Symbol.for("eve.usageSink");
-const USAGE_CALL_ID = Symbol.for("eve.usageCallId");
+interface UsageCallScope {
+  readonly callId: string;
+  readonly publish?: Publish;
+}
+
+const USAGE_CALL = Symbol.for("eve.usageCall");
 const USAGE_IN_EFFECT = Symbol.for("eve.usageInEffect");
+
+const sinks = new WeakMap<AlsContext, UsageSink>();
 
 const log = createLogger("harness.usage-sink");
 
-export async function withUsageSink<T>(publish: Publish, fn: () => Promise<T>): Promise<T> {
-  const pending: Promise<unknown>[] = [];
-  const result = await withContextScopeValue(SINK, { pending, publish } satisfies UsageSink, fn);
-  await Promise.all(pending);
+function activeSink(): UsageSink | undefined {
+  const ctx = contextStorage.getStore();
+  return ctx === undefined ? undefined : sinks.get(ctx);
+}
+
+export async function withUsageSink<T>(
+  ctx: AlsContext,
+  publish: Publish,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const sink: UsageSink = { pending: [], publish };
+  const previous = sinks.get(ctx);
+  sinks.set(ctx, sink);
+  let result: T;
+  try {
+    result = await fn();
+  } finally {
+    if (previous === undefined) sinks.delete(ctx);
+    else sinks.set(ctx, previous);
+  }
+  await Promise.all(sink.pending);
   return result;
 }
 
-export function withUsageCall<T>(callId: string, fn: () => T): T {
-  return contextScopeValue<UsageSink>(SINK) === undefined
-    ? fn()
-    : withContextScopeValue(USAGE_CALL_ID, callId, fn);
+export function withUsageCall<T>(callId: string, fn: () => T, publish?: Publish): T {
+  const sink = activeSink();
+  if (sink === undefined) return fn();
+  const scope: UsageCallScope =
+    publish === undefined || publish === sink.publish ? { callId } : { callId, publish };
+  return withContextScopeValue(USAGE_CALL, scope, fn);
 }
 
 export function withUsageInEffect<T>(fn: () => T): T {
-  return contextScopeValue<UsageSink>(SINK) === undefined
-    ? fn()
-    : withContextScopeValue(USAGE_IN_EFFECT, true, fn);
+  return activeSink() === undefined ? fn() : withContextScopeValue(USAGE_IN_EFFECT, true, fn);
 }
 
 export async function recordUsage(
   usage: Partial<Usage>,
   options: { readonly kind?: "auxiliary" | "decision" } = {},
 ): Promise<void> {
-  const sink = contextScopeValue<UsageSink>(SINK);
+  const sink = activeSink();
   if (sink === undefined) return;
   const inEffect = contextScopeValue<true>(USAGE_IN_EFFECT) === true;
-  const callId = inEffect ? undefined : contextScopeValue<string>(USAGE_CALL_ID);
+  const callScope = inEffect ? undefined : contextScopeValue<UsageCallScope>(USAGE_CALL);
+  const callId = callScope?.callId;
+  const publish = callScope?.publish ?? sink.publish;
   const counted = usageOf(usage);
-  const published = sink.publish(
+  const published = publish(
     recordUsageFact({ callId, kind: options.kind ?? "auxiliary", usage: counted }),
   );
   if (!inEffect) return await published;

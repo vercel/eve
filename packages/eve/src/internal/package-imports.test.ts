@@ -9,6 +9,26 @@ const parent = `${root}cli/run.js`;
 describe("resolveEveDistImport", () => {
   it("mirrors the default targets of eve's package imports", () => {
     expect(packageJson.imports).toEqual({
+      "#hosts/runtime/load-agent-modules.js": {
+        "eve-source": "./src/hosts/runtime/load-agent-modules.ts",
+        default: "./dist/src/hosts/runtime/load-agent-modules.dist.js",
+      },
+      "#hosts/runtime/inline-agent-layers-loader.js": {
+        "eve-source": "./src/hosts/runtime/inline-agent-layers-loader.ts",
+        default: "./dist/src/hosts/runtime/inline-agent-layers-loader.js",
+      },
+      "#hosts/workflow/default-world-modules.js": {
+        "eve-source": "./src/hosts/workflow/default-world-modules.ts",
+        default: "./dist/src/hosts/workflow/default-world-modules.dist.js",
+      },
+      "#framework/adapters/next/with-eve-loader.js": {
+        "eve-source": "./src/framework/adapters/next/with-eve-loader.ts",
+        default: "./dist/src/framework/adapters/next/with-eve-loader.dist.js",
+      },
+      "#sandbox/runtime/bindings/just-bash-loader.js": {
+        "eve-source": "./src/sandbox/runtime/bindings/just-bash-loader.ts",
+        default: "./dist/src/sandbox/runtime/bindings/just-bash-loader.dist.js",
+      },
       "#compiled/*": { "eve-source": "./.generated/compiled/*", default: "./dist/src/compiled/*" },
       "#*.js": { "eve-source": "./src/*.ts", default: "./dist/src/*.js" },
     });
@@ -17,6 +37,23 @@ describe("resolveEveDistImport", () => {
   it.each([
     ["#compiled/zod/index.js", `${root}compiled/zod/index.js`],
     ["#compiled/@vercel/oidc/index.js", `${root}compiled/@vercel/oidc/index.js`],
+    ["#hosts/runtime/load-agent-modules.js", `${root}hosts/runtime/load-agent-modules.dist.js`],
+    [
+      "#hosts/runtime/inline-agent-layers-loader.js",
+      `${root}hosts/runtime/inline-agent-layers-loader.js`,
+    ],
+    [
+      "#hosts/workflow/default-world-modules.js",
+      `${root}hosts/workflow/default-world-modules.dist.js`,
+    ],
+    [
+      "#framework/adapters/next/with-eve-loader.js",
+      `${root}framework/adapters/next/with-eve-loader.dist.js`,
+    ],
+    [
+      "#sandbox/runtime/bindings/just-bash-loader.js",
+      `${root}sandbox/runtime/bindings/just-bash-loader.dist.js`,
+    ],
     ["#context/logging.js", `${root}context/logging.js`],
     ["#cli/dev/tui/tui.js", `${root}cli/dev/tui/tui.js`],
     ["#internal/node_modulesx.js", `${root}internal/node_modulesx.js`],
