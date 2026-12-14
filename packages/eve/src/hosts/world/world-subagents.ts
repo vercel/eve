@@ -26,10 +26,6 @@ import {
   type SubagentTaskRef,
 } from "#embed/core-subagents.js";
 import type { TokenUsage } from "#shared/token-usage.js";
-import {
-  createBuiltinDurableDriver,
-  extractBuiltinDurableBodies,
-} from "#hosts/fenced/durable-tools.js";
 import type { SessionRecord } from "#hosts/fenced/session-record.js";
 import {
   CHILD_CUTOFF_MARGIN_MS,
@@ -161,10 +157,6 @@ export function createWorldAgentRuntime(
 ): WorldAgentRuntime {
   const core = createCoreAgent(agent);
   const continuations: ContinuationDriver[] = [...(options.continuations ?? [])];
-  const durable = extractBuiltinDurableBodies(core.tools);
-  if (Object.keys(durable).length > 0) {
-    continuations.push(createBuiltinDurableDriver(durable, { now: options.now }));
-  }
   const route = options.route ?? [];
   let base!: WorldActorRuntime;
   const { channelHost: _childChannelHost, ...subagentOptions } = options;

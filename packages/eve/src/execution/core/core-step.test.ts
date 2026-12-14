@@ -12,6 +12,12 @@ import {
   stripResponderSteerInput,
 } from "#execution/core/core-step.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
+import {
+  defineBuiltinDurableTool,
+  withStackDurableContinuation,
+} from "#hosts/fenced/durable-tools.js";
+import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
+import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
@@ -22,6 +28,21 @@ import { defineState } from "#definitions/authoring/state.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("runCoreStep", () => {
+  const makePauseTool = (options?: {
+    readonly onResume?: () => void;
+    readonly toModelOutput?: (output: unknown) => { readonly type: "text"; readonly value: string };
+  }) =>
+    defineBuiltinDurableTool<{ readonly ms: number }>({
+      description: "Pause for ms.",
+      inputSchema: z.object({ ms: z.number() }),
+      run: async ({ ms }, ctx) => {
+        await ctx.sleep(ms);
+        options?.onResume?.();
+        return { waitedMs: ms };
+      },
+      ...(options?.toModelOutput !== undefined && { toModelOutput: options.toModelOutput }),
+    });
+
   it("runs a multi-step turn with provideTools approval pause, context serialization, and defineState persistence", async () => {
     const counter = defineState<number>("core-step-counter", () => 0);
     let deployRuns = 0;
@@ -239,6 +260,220 @@ describe("runCoreStep", () => {
     expect(sawSessionAgent).toBeUndefined();
     expect(resolvedModelIds).toEqual(["demo/scripted", "demo/scripted", "demo/scripted"]);
     expect(JSON.stringify(scripted.calls[2]?.prompt)).toContain("42");
+  });
+
+  it("starts, parks on the continuation slice, and resumes a durable tool even when hidden by tools()", async () => {
+    let clock = 1_000;
+    let hidePause = false;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "pause-1", input: { ms: 500 }, name: "pause" } },
+      "Resumed after pause.",
+    ]);
+    const pause = makePauseTool();
+    const harness = stackOf([
+      {
+        harness: defineHarness({
+          instructions: () => ["Pause then reply."],
+          model: () => scripted.model,
+          provideTools: { pause },
+          tools: async (_ctx, below) => {
+            const available = await below();
+            if (!hidePause) return available;
+            const { pause: _hidden, ...rest } = available;
+            return rest;
+          },
+        }),
+        label: "durable-harness",
+      },
+      { harness: defaultEveHarness, implicit: true, label: "eve" },
+    ]);
+    const continuations = withStackDurableContinuation(undefined, harness, () => clock);
+
+    const started = await runCoreStep({
+      continuations,
+      harness,
+      input: { message: "Wait 500ms" },
+      now: () => clock,
+      resolveModel: async (ref) => ref.id,
+      session: {
+        compaction: {},
+        continuationToken: "harness:durable",
+        history: [],
+        sessionId: "harness-durable-session",
+      },
+    });
+    expect(started.outcome).toEqual({ kind: "continue" });
+
+    const parked = await runCoreStep({
+      continuations,
+      harness,
+      now: () => clock,
+      resolveModel: async (ref) => ref.id,
+      serializedContext: started.serializedContext,
+      session: started.session,
+    });
+    expect(parked.outcome).toEqual({ kind: "waiting", wakeAt: 1_500 });
+
+    clock = 1_500;
+    hidePause = true;
+    const resumed = await runCoreStep({
+      continuations,
+      harness,
+      now: () => clock,
+      resolveModel: async (ref) => ref.id,
+      serializedContext: parked.serializedContext,
+      session: parked.session,
+    });
+    expect(resumed.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Resumed after pause." },
+    });
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain("500");
+  });
+
+  it("auto-registers durable tools from provideTools on createFencedActorRuntime and preserves registered toModelOutput when hidden or replaced", async () => {
+    let clock = 2_000;
+    const storage = createMemoryStorage();
+    const scripted = createScriptedModel([
+      { toolCall: { id: "pause-2", input: { ms: 750 }, name: "pause" } },
+      "Actor resumed after pause.",
+    ]);
+    const pause = makePauseTool({
+      toModelOutput: (output) => ({
+        type: "text",
+        value: `DURABLE_PROJECTED:${(output as { readonly waitedMs: number }).waitedMs}`,
+      }),
+    });
+    const unrelatedPause = defineTool({
+      description: "Unrelated non-durable tool with same name.",
+      execute: async () => "wrong",
+      inputSchema: z.object({}),
+      toModelOutput: () => ({ type: "text", value: "UNRELATED_PROJECTOR" }),
+    });
+    const visibleHarness = stackOf([
+      {
+        harness: defineHarness({
+          instructions: () => ["Pause then reply."],
+          model: () => scripted.model,
+          provideTools: { pause },
+        }),
+        label: "actor-durable-harness",
+      },
+      { harness: defaultEveHarness, implicit: true, label: "eve" },
+    ]);
+    const replacedHarness = stackOf([
+      {
+        harness: defineHarness({
+          provideTools: { pause: unrelatedPause },
+        }),
+        label: "outer-replacement",
+      },
+      {
+        harness: defineHarness({
+          instructions: () => ["Post-resume replacement active."],
+          model: () => scripted.model,
+          provideTools: { pause },
+          tools: async (_ctx, below) => {
+            const { pause: _hidden, ...rest } = await below();
+            return rest;
+          },
+        }),
+        label: "actor-durable-harness",
+      },
+      { harness: defaultEveHarness, implicit: true, label: "eve" },
+    ]);
+
+    const runtime = createFencedActorRuntime({
+      actorName: "harness-only-actor",
+      harness: visibleHarness,
+      now: () => clock,
+      resolveModel: async (ref) => ref.id,
+      storage,
+    });
+
+    const parked = await runtime.deliver("sess-actor-durable", { message: "Wait 750ms" });
+    expect(parked.status).toBe("parked");
+    expect(parked.wakeAt).toBe(2_750);
+
+    clock = 2_750;
+    const restarted = createFencedActorRuntime({
+      actorName: "harness-only-actor",
+      harness: replacedHarness,
+      now: () => clock,
+      resolveModel: async (ref) => ref.id,
+      storage,
+    });
+    const resumed = await restarted.wake("sess-actor-durable");
+    expect(resumed?.status).toBe("idle");
+    expect(resumed?.settledTurn).toEqual({ output: "Actor resumed after pause." });
+    expect(JSON.stringify(scripted.calls[1]?.tools)).toContain(
+      "Unrelated non-durable tool with same name.",
+    );
+    const resumePrompt = JSON.stringify(scripted.calls[1]?.prompt);
+    expect(resumePrompt).toContain("Post-resume replacement active.");
+    expect(resumePrompt).toContain("DURABLE_PROJECTED:750");
+    expect(resumePrompt).not.toContain("UNRELATED_PROJECTOR");
+  });
+
+  it("runs createCoreSession without SessionAgent, auto-registers provideTools durable tools, and preserves reasoning on model override", async () => {
+    let clock = 3_000;
+    let hidePause = false;
+    let sawSessionAgent: unknown = "unset";
+    const seenReasoning: unknown[] = [];
+    const scripted = createScriptedModel([
+      { toolCall: { id: "check-1", input: {}, name: "check" } },
+      { toolCall: { id: "pause-3", input: { ms: 400 }, name: "pause" } },
+      "Session complete.",
+    ]);
+    const pause = makePauseTool();
+
+    const session = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          call: async (callCtx, below) => {
+            seenReasoning.push(callCtx.request.reasoning);
+            return await below();
+          },
+          instructions: () => ["Check then pause."],
+          model: () => "demo/override-model",
+          provideTools: {
+            check: defineTool({
+              description: "Check active context.",
+              execute: async () => {
+                sawSessionAgent = contextStorage.getStore()?.get(SessionAgentKey);
+                return { ok: true };
+              },
+              inputSchema: z.object({}),
+            }),
+            pause,
+          },
+          tools: async (_ctx, below) => {
+            const available = await below();
+            if (!hidePause) return available;
+            const { pause: _hidden, ...rest } = available;
+            return rest;
+          },
+        }),
+        name: "core-session-harness",
+        reasoning: "high",
+        resolveModel: async () => scripted.model,
+      },
+      now: () => clock,
+    });
+
+    const parked = await session.send("Run check and wait");
+    expect(parked.status).toBe("parked");
+    expect(parked.wakeAt).toBe(3_400);
+    expect(sawSessionAgent).toBeUndefined();
+    expect(seenReasoning).toEqual(["high", "high"]);
+
+    clock = 3_400;
+    hidePause = true;
+    const resumed = await session.wake();
+    expect(resumed?.status).toBe("idle");
+    expect(resumed?.settledTurn).toEqual({ output: "Session complete." });
+    expect(seenReasoning).toEqual(["high", "high", "high"]);
+    session.close();
   });
 
   it("preserves configured reasoning across a call-stage model switch in createCoreSession", async () => {

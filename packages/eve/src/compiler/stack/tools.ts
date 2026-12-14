@@ -76,6 +76,7 @@ export function withCompiledStaticTools(stack: HarnessStack, tools: HarnessToolM
               const lower = await below();
               return { ...lower, entries: mergeToolEntries(lower.entries, added) };
             },
+            staticTools: added,
           }
         : layer,
     ),

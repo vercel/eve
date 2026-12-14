@@ -29,10 +29,6 @@ import {
   withdrawAsks,
 } from "#hosts/fenced/asks.js";
 import {
-  createBuiltinDurableDriver,
-  extractBuiltinDurableBodies,
-} from "#hosts/fenced/durable-tools.js";
-import {
   createFencedActorRuntime,
   type ActorDeliverResult,
   type FencedActorConfig,
@@ -553,10 +549,6 @@ export function createCoreActorRuntime(
 ): CoreActorRuntime {
   const core = createCoreAgent(agent);
   const continuations = [...(options.continuations ?? [])];
-  const durable = extractBuiltinDurableBodies(core.tools);
-  if (Object.keys(durable).length > 0) {
-    continuations.push(createBuiltinDurableDriver(durable, { now: options.now }));
-  }
   const subagentOpts = driverOptionsOf(options);
   const baseRoute = childRouteOf.get(options) ?? [];
   childRouteOf.set(subagentOpts, baseRoute);

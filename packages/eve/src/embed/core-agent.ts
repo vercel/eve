@@ -342,6 +342,7 @@ export function createCoreAgent(input: CoreAgentInput): CoreAgent {
         }
         return { ...lower, entries };
       },
+      staticTools: staticEntries,
     },
     ...(instructionList.length > 0
       ? [
