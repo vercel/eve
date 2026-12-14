@@ -416,6 +416,7 @@ export async function decideHistory(
     await openChange();
     const checked = checkHistory(before, next, {
       limit: fitLimit(input),
+      scale: estimateScale(input.compaction),
     });
     await assertFixpoint(
       checked,
@@ -520,7 +521,7 @@ async function assertFixpoint(
   if (!checksSessionEvents()) return;
   const kept = await again(
     history,
-    estimateTokens(history) * estimateScale(input.compaction) + aroundHistory(input),
+    estimateTokens(history, estimateScale(input.compaction)) + aroundHistory(input),
   );
   if (kept !== undefined && !deepEqual(toAiSdkMessages(kept), history)) {
     throw new Error(

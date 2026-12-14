@@ -22,9 +22,10 @@ export function measureValueTokens(value: unknown): Measurement {
       : measure(value);
 }
 
-export function estimateTokens(value: unknown): number {
-  const { bytes, mediaTokens } = measureValueTokens(value);
-  return Math.ceil(bytes / 4) + mediaTokens;
+export function estimateTokens(value: unknown, scale = 1): number {
+  const { bytes, mediaTokens, densityTokens } = measureValueTokens(value);
+  const base = Math.ceil(bytes / 4) + mediaTokens;
+  return Math.max(base * scale, base + Math.ceil(densityTokens));
 }
 
 function isPlainArray(value: unknown): value is readonly unknown[] {
@@ -44,7 +45,9 @@ function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown
 function measureRecord(record: Readonly<Record<string, unknown>>): Measurement {
   const shell: Record<string, unknown> = Object.create(null);
   let bytes = 0;
+  if (record.role === "tool") return measure(record);
   let mediaTokens = 0;
+  let densityTokens = 0;
   for (const [key, item] of Object.entries(record)) {
     if (!isPlainArray(item)) {
       shell[key] = item;
@@ -54,29 +57,37 @@ function measureRecord(record: Readonly<Record<string, unknown>>): Measurement {
     const measured = measureArray(item);
     bytes += measured.bytes - 2;
     mediaTokens += measured.mediaTokens;
+    densityTokens += measured.densityTokens;
   }
   const measured = measure(shell);
-  return { bytes: bytes + measured.bytes, mediaTokens: mediaTokens + measured.mediaTokens };
+  return {
+    bytes: bytes + measured.bytes,
+    densityTokens: densityTokens + measured.densityTokens,
+    mediaTokens: mediaTokens + measured.mediaTokens,
+  };
 }
 
 interface Measurement {
   readonly bytes: number;
   readonly mediaTokens: number;
+  readonly densityTokens: number;
 }
 
-const NULL_ITEM: Measurement = { bytes: 4, mediaTokens: 0 };
+const NULL_ITEM: Measurement = { bytes: 4, densityTokens: 0, mediaTokens: 0 };
 
 const itemMeasurements = new WeakMap<object, Measurement>();
 
 function measureArray(items: readonly unknown[]): Measurement {
   let bytes = 2 + Math.max(0, items.length - 1);
   let mediaTokens = 0;
+  let densityTokens = 0;
   for (const item of items) {
     const measured = measureItem(item);
     bytes += measured.bytes;
     mediaTokens += measured.mediaTokens;
+    densityTokens += measured.densityTokens;
   }
-  return { bytes, mediaTokens };
+  return { bytes, densityTokens, mediaTokens };
 }
 
 function measureItem(item: unknown): Measurement {
@@ -106,7 +117,35 @@ function measure(value: unknown): Measurement {
     };
     return { mediaType, type };
   });
-  return { bytes: utf8ByteLength(serialized ?? ""), mediaTokens };
+  const densityTokens =
+    serialized !== undefined && serialized.length >= 1_024 && isToolMessage(value)
+      ? denseTextTokens(serialized)
+      : 0;
+  return { bytes: utf8ByteLength(serialized ?? ""), densityTokens, mediaTokens };
+}
+
+function isToolMessage(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
+  const message = value as { readonly role?: unknown; readonly content?: unknown };
+  return message.role === "tool" && Array.isArray(message.content);
+}
+
+function denseTextTokens(text: string): number {
+  const spans =
+    /[A-Za-z0-9+/_=-]{20,}|\d+|[{}[\],":]+|\\[nrt]|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+  let bonus = 0;
+  for (const [span] of text.matchAll(spans)) {
+    const bytes = utf8ByteLength(span);
+    let tokens: number;
+    if (/^\d+$/.test(span)) tokens = Math.ceil(span.length / 3);
+    else if (span.length >= 20 && /[0-9]/.test(span) && /[A-Za-z]/.test(span)) {
+      tokens = span.length / 1.35;
+    } else if (/^[{}[\],":\\]/.test(span)) tokens = Math.ceil(span.length / 2);
+    else if (bytes !== span.length) tokens = bytes / 2.7;
+    else continue;
+    bonus += Math.max(0, tokens - bytes / 4);
+  }
+  return bonus >= 32 ? bonus : 0;
 }
 
 interface OpaqueProviderPart {

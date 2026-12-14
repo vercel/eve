@@ -52,7 +52,8 @@ export async function estimateRequestEnvelope(input: {
     Math.ceil((shellM.bytes + messagesM.bytes + toolsBytes - 4) / 4) +
       shellM.mediaTokens +
       messagesM.mediaTokens +
+      Math.ceil(messagesM.densityTokens) +
       toolsMedia -
-      (Math.ceil(historyM.bytes / 4) + historyM.mediaTokens),
+      (Math.ceil(historyM.bytes / 4) + historyM.mediaTokens + Math.ceil(historyM.densityTokens)),
   );
 }

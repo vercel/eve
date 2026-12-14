@@ -13,6 +13,7 @@ export function checkHistory(
   after: readonly ModelMessage[],
   input: {
     readonly limit: number;
+    readonly scale?: number;
   },
 ): HarnessModelMessage[] {
   const subject = "The compaction strategy's history";
@@ -49,7 +50,8 @@ export function checkHistory(
       `${subject} has a checkpoint in the middle of the messages. A checkpoint goes first, right after the provider-opaque items that open the history, or last, followed by at most one user message.`,
     );
   }
-  const size = estimateTokens(messages);
+  const scale = input.scale ?? 1;
+  const size = estimateTokens(messages, scale) / scale;
   if (size > input.limit) {
     throw new CompactionResultOverLimitError(
       `${subject} is ~${Math.round(size)} tokens; the limit is ~${Math.round(input.limit)}.`,
