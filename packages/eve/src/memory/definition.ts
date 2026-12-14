@@ -307,6 +307,7 @@ async function captureBeforeCompaction(
             modelId:
               container.get(SessionAgentKey)?.settings.compaction?.model?.id ??
               effectiveModelId(container) ??
+              compiledBundleOf(container)?.turnAgent.model?.id ??
               "unknown",
             usageInputTokens: started.data.trigger?.inputTokens ?? null,
           },
