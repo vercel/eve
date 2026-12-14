@@ -753,21 +753,35 @@ describe("tools that go wrong", () => {
 
   it.each([
     {
-      call: { input: { town: 3 }, toolName: "weather" },
+      call: { input: '{"town":3}', toolName: "weather" },
       deferred: false,
       error: /city/,
       errorName: "AI_InvalidToolInputError",
       name: "input the tool's schema rejects",
     },
     {
-      call: { input: { town: 3 }, toolName: "weather" },
+      call: { input: '{"town":3}', toolName: "weather" },
       deferred: true,
       error: /city/,
       errorName: "AI_InvalidToolInputError",
       name: "input the deferred tool's schema rejects",
     },
     {
-      call: { toolName: "teleport" },
+      call: { input: "{", toolName: "weather" },
+      deferred: true,
+      error: /weather/,
+      errorName: "AI_NoSuchToolError",
+      name: "malformed deferred tool input",
+    },
+    {
+      call: { input: "[]", toolName: "weather" },
+      deferred: true,
+      error: /weather/,
+      errorName: "AI_NoSuchToolError",
+      name: "array deferred tool input",
+    },
+    {
+      call: { input: "{}", toolName: "teleport" },
       deferred: true,
       error: /teleport/,
       errorName: "AI_NoSuchToolError",
@@ -777,11 +791,13 @@ describe("tools that go wrong", () => {
     const { call, error, errorName } = testCase;
     const told: unknown[] = [];
     const { events, ran } = await withSession(
-      `edge-unrunnable-${call.toolName}-${testCase.deferred}`,
+      `edge-unrunnable-${testCase.name.replaceAll(" ", "-")}`,
       {
         message: "Look up the weather.",
         model: scriptedModel(({ results }) => {
-          if (results.length === 0) return [{ ...call, toolCallId: "call_bad" }];
+          if (results.length === 0) {
+            return toolCallsStreamResult([{ ...call, toolCallId: "call_bad" }]);
+          }
           told.push(...results.map((result) => result.output));
           return "I couldn't look that up.";
         }),
@@ -1250,17 +1266,23 @@ describe("approvals off the happy path", () => {
     });
   const deployTools: ToolSpec[] = [{ approval: true, name: "deploy" }];
 
-  it.each(["approve", "deny"] as const)(
-    "recovers a directly called deferred tool through normal approval (%s)",
-    async (decision) => {
+  it.each([
+    { decision: "approve", wireInput: '{"id":"note"}', input: { id: "note" } },
+    { decision: "deny", wireInput: '{"id":"note"}', input: { id: "note" } },
+    { decision: "approve", wireInput: " \t\n", input: {} },
+  ] as const)(
+    "recovers a directly called deferred tool through normal approval ($decision, $input)",
+    async ({ decision, wireInput, input }) => {
       const execute = vi.fn(() => ({ label: "local-note" }));
       const { events, ran } = await withSession(
-        `edge-deferred-tool-${decision}`,
+        `edge-deferred-tool-${decision}-${Object.keys(input).length}`,
         {
           message: "Label the note.",
           model: scriptedModel(({ results }) =>
             results.length === 0
-              ? [{ input: { id: "note" }, toolCallId: "call_note", toolName: "label_note" }]
+              ? toolCallsStreamResult([
+                  { input: wireInput, toolCallId: "call_note", toolName: "label_note" },
+                ])
               : "Finished.",
           ),
           tools: [
@@ -1269,7 +1291,7 @@ describe("approvals off the happy path", () => {
               deferred: true,
               execute,
               name: "label_note",
-              inputSchema: z.object({ id: z.string() }).strict(),
+              inputSchema: z.object({ id: z.string().optional() }).strict(),
             },
           ],
         },
@@ -1284,7 +1306,7 @@ describe("approvals off the happy path", () => {
       expect(ofType(events, "call.requested")[0]?.data).toMatchObject({
         callId: "call_note",
         capability: { kind: "tool", name: "label_note" },
-        input: { id: "note" },
+        input,
       });
       expect(ran).toEqual(decision === "approve" ? ["label_note"] : []);
       expect(settlements(events)).toEqual([

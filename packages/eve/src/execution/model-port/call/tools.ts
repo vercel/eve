@@ -72,7 +72,7 @@ export function repairDeferredToolCall(catalog: StepCatalog): ToolCallRepairFunc
     }
     let input: unknown;
     try {
-      input = JSON.parse(toolCall.input);
+      input = toolCall.input.trim() === "" ? {} : JSON.parse(toolCall.input);
     } catch {
       return null;
     }
