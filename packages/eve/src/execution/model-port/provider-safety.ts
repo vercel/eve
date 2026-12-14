@@ -31,6 +31,23 @@ export function mergeProviderSafetyIdentifier(
   return defaults === undefined ? providerOptions : mergeObjects(defaults, providerOptions);
 }
 
+export function mergeGatewayTranscriptSuppression(
+  providerOptions: Readonly<Record<string, unknown>> | undefined,
+  suppress: boolean | undefined,
+): Record<string, unknown> | undefined {
+  if (suppress !== true) return providerOptions;
+  const gateway = providerOptions?.gateway;
+  const gatewayOptions = isObject(gateway) ? gateway : undefined;
+  if (gatewayOptions?.transcripts === false) return providerOptions;
+  return {
+    ...providerOptions,
+    gateway: {
+      ...gatewayOptions,
+      transcripts: false,
+    },
+  };
+}
+
 export function resolveCallProviderOptions(input: {
   readonly agentTag?: string;
   readonly auth: SessionAuthContext | null;
@@ -40,6 +57,7 @@ export function resolveCallProviderOptions(input: {
   readonly promptCache?: "none";
   readonly providerOptions: Readonly<Record<string, unknown>> | undefined;
   readonly session: Pick<HarnessSession, "rootSessionId" | "sessionId">;
+  readonly suppressGatewayTranscripts?: boolean;
 }): Record<string, unknown> | undefined {
   const { agentTag, overrides, profile, session } = input;
   const noCache = input.promptCache === "none";
@@ -67,7 +85,9 @@ export function resolveCallProviderOptions(input: {
       ),
     };
   }
-  if (!profile.gateway || agentTag === undefined) return options;
+  if (!profile.gateway) return options;
+  options = mergeGatewayTranscriptSuppression(options, input.suppressGatewayTranscripts);
+  if (agentTag === undefined) return options;
 
   const gateway = options?.gateway as Record<string, unknown> | undefined;
   const tags: readonly unknown[] = Array.isArray(gateway?.tags) ? gateway.tags : [];

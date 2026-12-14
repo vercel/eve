@@ -35,6 +35,11 @@ The same capture decision sets the session's default [Workflow run-data retentio
 
 So under the default policy, completed private and unknown-audience transcripts are unreadable outside development. Set `experimental.workflow.retention: "default"` on the agent to keep completed sessions regardless of tracing. Destination `exportPolicy` filters don't change Workflow retention, and Workflow deletion doesn't delete exported traces.
 
+The same decision also controls AI Gateway transcripts on gateway-routed model calls (turns, compaction, and `decide()` / `auto()`):
+
+- Allowing both inputs and outputs leaves `providerOptions.gateway.transcripts` unset, so AI Gateway's own setting applies.
+- Dropping the trace or excluding inputs or outputs sends `providerOptions.gateway.transcripts: false` and disables matching AI SDK telemetry content capture. This ceiling overrides any authored `providerOptions.gateway.transcripts` value, applies even when OpenTelemetry is disabled (using the default audience policy), and propagates to local subagents and remote agents through `eve.audience` baggage. Direct provider model instances aren't modified.
+
 ## Add an OpenTelemetry destination
 
 To send traces to a third-party destination, install `@vercel/otel` for its exporters:
