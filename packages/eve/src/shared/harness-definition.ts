@@ -4,7 +4,7 @@ import type {
   PublicAgentDynamicModelResult,
   PublicAgentStaticModelDefinition,
 } from "#shared/agent-definition.js";
-import type { EveMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import type { HookEvent, HookEventType } from "#shared/hook-events.js";
 import type { JsonObject } from "#shared/json.js";
 import type { DynamicToolEntry } from "#tools/definition.js";
@@ -106,13 +106,13 @@ export interface HarnessModelOptions {
 
 export interface HarnessRequest extends HarnessModelOptions {
   readonly instructions: readonly InstructionBlock[];
-  readonly messages: readonly EveMessage[];
+  readonly messages: readonly EveModelMessage[];
   readonly tools: Readonly<Record<string, HarnessTool>>;
 }
 
 export interface HarnessObserverContext extends SessionFrame {
   readonly input: string;
-  readonly history: readonly EveMessage[];
+  readonly history: readonly EveModelMessage[];
 }
 
 export interface HarnessModelContext extends HarnessObserverContext {
@@ -133,14 +133,14 @@ export interface HarnessContext extends HarnessInstructionsContext {
 }
 
 export interface HarnessCompactionCallRequest extends HarnessModelOptions {
-  readonly messages: readonly EveMessage[];
+  readonly messages: readonly EveModelMessage[];
   readonly model?: PublicAgentStaticModelDefinition;
   readonly instructions?: InstructionsInput;
   readonly tools?: "turn";
 }
 
 export interface HarnessCompactionCallResult {
-  readonly messages: EveMessage[];
+  readonly messages: EveModelMessage[];
   readonly text: string;
   readonly finishReason: string;
 }
@@ -151,15 +151,15 @@ export interface HarnessCompactContext extends HarnessContext {
   readonly overflow: boolean;
   readonly tokens: number;
   readonly fixedTokens: number;
-  estimate(messages: readonly EveMessage[]): number;
+  estimate(messages: readonly EveModelMessage[]): number;
   call(request: HarnessCompactionCallRequest): Promise<HarnessCompactionCallResult>;
   readonly abortSignal: AbortSignal;
 }
 
 export type HarnessCompactionStrategy = (
   ctx: HarnessCompactContext,
-  below: Below<readonly EveMessage[] | undefined>,
-) => Maybe<readonly EveMessage[] | undefined>;
+  below: Below<readonly EveModelMessage[] | undefined>,
+) => Maybe<readonly EveModelMessage[] | undefined>;
 
 export interface HarnessNextCall {
   readonly callId: string;
@@ -181,7 +181,7 @@ export interface HarnessLastStep {
 }
 
 export type HarnessAction =
-  | { readonly model: true | { readonly message?: string | EveMessage } }
+  | { readonly model: true | { readonly message?: string | EveModelMessage } }
   | {
       readonly call: readonly {
         readonly tool: string;
@@ -222,7 +222,7 @@ export interface HarnessRequestContext extends HarnessContext {
 export interface HarnessCallOverrides extends HarnessModelOptions {
   readonly model?: PublicAgentStaticModelDefinition;
   readonly instructions?: InstructionsInput;
-  readonly messages?: readonly EveMessage[];
+  readonly messages?: readonly EveModelMessage[];
   readonly tools?: Readonly<Record<string, HarnessTool>>;
 }
 
@@ -239,7 +239,7 @@ interface HarnessCallContextBase {
 export interface HarnessTurnCallContext extends HarnessCallContextBase {
   readonly purpose: "turn";
   compact(options?: { readonly overflow?: boolean }): Promise<boolean>;
-  rewriteHistory(fn: (messages: readonly EveMessage[]) => readonly EveMessage[]): void;
+  rewriteHistory(fn: (messages: readonly EveModelMessage[]) => readonly EveModelMessage[]): void;
 }
 
 export interface HarnessCompactionCallContext extends HarnessCallContextBase {
@@ -268,8 +268,8 @@ export interface HarnessDefinition {
       ) => Maybe<InstructionsInput>);
   readonly turnContext?: (
     ctx: HarnessContext,
-    below: Below<readonly EveMessage[]>,
-  ) => Maybe<readonly EveMessage[]>;
+    below: Below<readonly EveModelMessage[]>,
+  ) => Maybe<readonly EveModelMessage[]>;
   readonly compact?: HarnessCompactionStrategy;
   readonly request?: (
     ctx: HarnessRequestContext,

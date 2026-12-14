@@ -35,7 +35,8 @@ import { runSlice } from "#execution/core/model-call-batching.js";
 import { waitOf } from "#execution/core/step-session.js";
 import { withToolStartCheckpoint } from "#execution/tool-port/call-executor.js";
 import { activeStepAdmission } from "#kernel/admission.js";
-import { readClientContext } from "#shared/client-context.js";
+import { omitClientContext, readClientContext } from "#shared/client-context.js";
+import { inputTextKey } from "#shared/input-text.js";
 import {
   createUserMessage,
   mergeUploadPolicies,
@@ -102,6 +103,33 @@ import type { SessionCapabilities } from "#shared/session-types.js";
 const log = createLogger("execution.core-step");
 
 const EMPTY_HOST_PORTS: HostPorts = {};
+
+const RESPONDER_STEER_DISALLOWED_FIELDS: ReadonlySet<string> = new Set([
+  "message",
+  "context",
+  "history",
+  "outputSchema",
+  "turnPolicy",
+  "uploadPolicy",
+  "frameworkMessageKind",
+]);
+
+export function stripResponderSteerInput(input: HarnessStepInput): HarnessStepInput {
+  const withoutClientContext = omitClientContext(input) as HarnessStepInput &
+    Record<string, unknown>;
+  const { [inputTextKey]: _inputText, ...withoutInputText } = withoutClientContext;
+  const { deliveries, ...rest } = withoutInputText as HarnessStepInput;
+  const stripped: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rest)) {
+    if (!RESPONDER_STEER_DISALLOWED_FIELDS.has(key)) stripped[key] = value;
+  }
+  return {
+    ...stripped,
+    ...(deliveries !== undefined && {
+      deliveries: deliveries.map(({ deliveryId }) => ({ deliveryId, parts: [] })),
+    }),
+  } as HarnessStepInput;
+}
 
 export type CoreStop = "cancel" | { readonly code: string; readonly message: string };
 
@@ -296,12 +324,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           activeStepAdmission(effectiveInput, prevAuth, open, readClientContext(effectiveInput)) !==
             "steer"
         ) {
-          const { answers, auth, deliveries } = effectiveInput;
-          effectiveInput = {
-            answers,
-            auth,
-            deliveries: deliveries?.map(({ deliveryId }) => ({ deliveryId, parts: [] })),
-          };
+          effectiveInput = stripResponderSteerInput(effectiveInput);
         }
         const explicitResponder = effectiveInput.auth;
         const matched = rawAnswers.filter((a) => openIds.has(a.interactionId));

@@ -405,6 +405,7 @@ interface ActorCommit {
   readonly now: number;
   readonly historyChunkIds: readonly string[];
   readonly facts?: readonly SessionEvent[];
+  readonly firstSeq?: number;
   readonly holdLeaseForChannel?: boolean;
 }
 
@@ -467,7 +468,7 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
       : activeTurn === latest.cancelRequested)
       ? latest.cancelRequested
       : undefined;
-  const channel = projectChannelBinding(latest.channel, taken, commit.facts ?? []);
+  const channel = projectChannelBinding(latest.channel, taken, commit.facts ?? [], commit.firstSeq);
   const hasRunnableWork = !ended && runnable ? true : undefined;
   const holdForChannel =
     commit.holdLeaseForChannel === true && channel !== undefined && channel.retired !== true;

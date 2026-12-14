@@ -24,13 +24,13 @@ import type {
   SessionUsageLimit,
 } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
+import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { Harness } from "#shared/harness-definition.js";
 import type { defineTool as DefineToolFn, ToolDefinition } from "#tools/definition.js";
 import { createCfworkerJsonSchemaValidator } from "#tools/json-schema-validator.js";
 import type { ToolSchema } from "#tools/schema.js";
 
-const TOOL_BRAND = Symbol.for("eve:tool-brand");
 const DEFINITION_KEY = Symbol.for("eve.definition-source-key");
 
 export const CORE_SUBAGENT_TOOL_NAME = "agent";

@@ -3,6 +3,8 @@ import type { Delivery } from "#shared/delivery.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { SessionSendOptions } from "#shared/session-types.js";
 
+export const CHANNEL_SENTINEL = "eve:channel" as const;
+
 declare const receiveTargetMarker: unique symbol;
 
 /**
@@ -26,7 +28,7 @@ export type InferReceiveTarget<TChannel> =
 export interface ChannelReference<
   TReceiveTarget = Record<string, unknown>,
 > extends TypedReceiveTarget<TReceiveTarget> {
-  readonly __kind: "eve:channel";
+  readonly __kind: typeof CHANNEL_SENTINEL;
 }
 
 /** Message delivery bound to one channel-specific proactive target. */

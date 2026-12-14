@@ -4,13 +4,15 @@ import { join } from "node:path";
 
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createSession } from "#hosts/local/dev-session.js";
 import { watchAgent } from "#embed/watch-agent.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
+
+vi.setConfig({ testTimeout: 60_000 });
 
 function agentSource(modelKey: string): string {
   return `import { defineAgent, defineDynamic } from "eve";

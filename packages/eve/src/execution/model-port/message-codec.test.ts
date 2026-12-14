@@ -7,7 +7,7 @@ import { encodeSandboxRef } from "#shared/attachments/sandbox-refs.js";
 import {
   filterConversationHistory,
   isInjectedMessage,
-  type EveMessage,
+  type EveModelMessage,
 } from "#shared/eve-message.js";
 import { isModelCallError } from "#shared/model-error.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
@@ -20,7 +20,7 @@ import {
   toAiSdkMessages,
 } from "./message-codec.js";
 
-describe("EveMessage <-> AI SDK ModelMessage codec", () => {
+describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
   it("round-trips all 4 roles, user kind/metadata, text, reasoning with signature, tool-call, and tool-result variants", () => {
     const messages: ModelMessage[] = [
       { content: "You are concise.", role: "system" },
@@ -99,7 +99,7 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
     ];
 
     const eve = fromAiSdkMessages(messages);
-    const jsonRoundTripped = JSON.parse(JSON.stringify(eve)) as EveMessage[];
+    const jsonRoundTripped = JSON.parse(JSON.stringify(eve)) as EveModelMessage[];
 
     expect(jsonRoundTripped[1]).toEqual({
       content: "Review the release brief.",
@@ -260,7 +260,7 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
       },
     ];
 
-    const eve = JSON.parse(JSON.stringify(fromAiSdkMessages(messages))) as EveMessage[];
+    const eve = JSON.parse(JSON.stringify(fromAiSdkMessages(messages))) as EveModelMessage[];
     expect(eve[0]).toEqual({
       content: [
         {
@@ -354,7 +354,7 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
       },
     ];
 
-    const eve = JSON.parse(JSON.stringify(fromAiSdkMessages(messages))) as EveMessage[];
+    const eve = JSON.parse(JSON.stringify(fromAiSdkMessages(messages))) as EveModelMessage[];
     expect(eve[0]?.role).toBe("system");
     expect(eve[1]?.role).toBe("assistant");
     const parts = eve[1]!.content;
@@ -385,7 +385,7 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
       },
     ];
 
-    const eve = JSON.parse(JSON.stringify(fromAiSdkMessages(messages))) as EveMessage[];
+    const eve = JSON.parse(JSON.stringify(fromAiSdkMessages(messages))) as EveModelMessage[];
     expect(eve).toEqual([
       {
         content: [
@@ -407,7 +407,7 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
   });
 
   it("round-trips provider file references as tagged references without base64 interpretation and preserves legacy string fileIds without guessing provider", () => {
-    const direct: EveMessage = {
+    const direct: EveModelMessage = {
       content: [
         {
           filename: "spec.pdf",
@@ -604,7 +604,7 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
 
     const polluted = JSON.parse(
       '{"role":"assistant","content":[{"type":"provider-opaque","provider":"custom","payload":{"type":"custom","kind":"custom.note","__proto__":{"polluted":true},"ok":1}}]}',
-    ) as EveMessage;
+    ) as EveModelMessage;
     const decoded = toAiSdkMessage(polluted);
     expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
     expect(decoded).toEqual({
@@ -614,7 +614,7 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
 
     const pollutedRef = JSON.parse(
       '{"role":"user","content":[{"type":"file","mediaType":"application/pdf","source":{"kind":"provider","references":{"__proto__":"bad","openai":"file-safe"}}}]}',
-    ) as EveMessage;
+    ) as EveModelMessage;
     expect(toAiSdkMessage(pollutedRef)).toEqual({
       content: [
         {
@@ -733,7 +733,7 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
       provider: "openai.responses",
     });
 
-    const eveMessages: EveMessage[] = [
+    const eveMessages: EveModelMessage[] = [
       {
         content: [
           {
@@ -847,7 +847,7 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
   });
 
   it("round-trips custom kind, runtime-owned injected origin, and summary across all 4 roles and filters injected messages from conversation history", () => {
-    const messages: EveMessage[] = [
+    const messages: EveModelMessage[] = [
       {
         content: "Workspace rule",
         kind: "policy",
@@ -997,5 +997,37 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
       ],
       role: "tool",
     });
+  });
+
+  it("round-trips an eve-blob:// file inside tool-result content as a blob-ref url, not base64 data", () => {
+    const blobUri =
+      "eve-blob://attachment/session-1/eve-blob-01j00000000000000000000000?bytes=4&sha256=deadbeef";
+    const eve: EveModelMessage = {
+      content: [
+        {
+          callId: "call_1",
+          output: [
+            {
+              filename: "chart.png",
+              mediaType: "image/png",
+              source: { kind: "blob", ref: blobUri },
+              type: "file",
+            },
+          ],
+          outputKind: "content",
+          toolName: "screenshot",
+          type: "tool-result",
+        },
+      ],
+      role: "tool",
+    };
+
+    const sdk = toAiSdkMessage(eve);
+    expect(
+      (sdk.content as { output: { type: "content"; value: { data: unknown }[] } }[])[0]?.output
+        ?.value?.[0]?.data,
+    ).toEqual({ type: "url", url: new URL(blobUri) });
+
+    expect(fromAiSdkMessage(sdk)).toEqual(eve);
   });
 });

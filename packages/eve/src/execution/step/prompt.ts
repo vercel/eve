@@ -13,7 +13,7 @@ import {
 } from "#harness/messages.js";
 import { hasUnansweredToolCall } from "#execution/model-port/call/response.js";
 import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
-import type { EveMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import { awaitedProviderToolCallIndex } from "#shared/provider-tool-history.js";
 import { repairToolHistory } from "#execution/model-port/tool-history-repair.js";
 import {
@@ -76,7 +76,7 @@ async function settleHistory(
 
 export function commitTurnInput(
   prepared: PreparedPrompt,
-  turnContext: readonly EveMessage[] = [],
+  turnContext: readonly EveModelMessage[] = [],
 ): {
   readonly prompt: Prompt;
   readonly session: HarnessSession;
@@ -109,7 +109,7 @@ export function commitTurnInput(
 }
 
 function normalizeInjectedTurnContext(
-  messages: readonly EveMessage[],
+  messages: readonly EveModelMessage[],
   turnId: string,
 ): HarnessModelMessage[] {
   if (messages.length === 0) return [];

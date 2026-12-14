@@ -5,7 +5,7 @@ import {
   isSandboxRefUrl,
   SANDBOX_URL_SCHEME,
 } from "#shared/attachments/sandbox-refs.js";
-import type { EveMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import { isObject } from "#shared/guards.js";
 
 interface ContentPart {
@@ -19,7 +19,7 @@ interface ContentPart {
   readonly output?: unknown;
 }
 
-export function stripInlineImages<Message extends ModelMessage | EveMessage>(
+export function stripInlineImages<Message extends ModelMessage | EveModelMessage>(
   messages: readonly Message[],
 ): Message[] {
   return messages.map((message) => {

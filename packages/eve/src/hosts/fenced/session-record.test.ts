@@ -517,4 +517,24 @@ describe("SessionRecord v1 schema & context split", () => {
     );
     expect(projected).toBe(bound.channel);
   });
+
+  it("initializes a brand-new channel binding's dispatchedSeq from the opening turn's firstSeq", () => {
+    const taken = {
+      channelMeta: { channelKey: "ch" },
+      deliveryId: "d-1",
+      message: [{ text: "hi", type: "text" as const }],
+    };
+    const facts = [
+      { data: { cause: { deliveryId: "d-1" }, turnId: "turn_1" }, type: "turn.started" },
+    ] as never;
+
+    const projected = projectChannelBinding(undefined, taken, facts, 5);
+    expect(projected).toMatchObject({
+      channelKey: "ch",
+      dispatchedSeq: 4,
+      turnId: "turn_1",
+    });
+    expect(projectChannelBinding(undefined, taken, facts, 0)?.dispatchedSeq).toBe(-1);
+    expect(projectChannelBinding(undefined, taken, facts)?.dispatchedSeq).toBe(-1);
+  });
 });

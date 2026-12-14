@@ -56,7 +56,7 @@ export type EvePart =
   | EveToolResultPart
   | EveProviderOpaquePart;
 
-export type EveMessageContent = string | readonly EvePart[];
+export type EveModelMessageContent = string | readonly EvePart[];
 
 export type EveMessageOrigin = "injected";
 
@@ -71,17 +71,17 @@ interface EveMessageEnvelope {
 
 export interface EveSystemMessage extends EveMessageEnvelope {
   readonly role: "system";
-  readonly content: EveMessageContent;
+  readonly content: EveModelMessageContent;
 }
 
 export interface EveUserMessage extends EveMessageEnvelope {
   readonly role: "user";
-  readonly content: EveMessageContent;
+  readonly content: EveModelMessageContent;
 }
 
 export interface EveAssistantMessage extends EveMessageEnvelope {
   readonly role: "assistant";
-  readonly content: EveMessageContent;
+  readonly content: EveModelMessageContent;
 }
 
 export interface EveToolMessage extends EveMessageEnvelope {
@@ -89,7 +89,11 @@ export interface EveToolMessage extends EveMessageEnvelope {
   readonly content: readonly (EveToolResultPart | EveProviderOpaquePart)[];
 }
 
-export type EveMessage = EveSystemMessage | EveUserMessage | EveAssistantMessage | EveToolMessage;
+export type EveModelMessage =
+  | EveSystemMessage
+  | EveUserMessage
+  | EveAssistantMessage
+  | EveToolMessage;
 
 const FRAMEWORK_MESSAGE_KINDS: ReadonlySet<string> = new Set([
   "context.instruction",
@@ -101,17 +105,17 @@ const FRAMEWORK_MESSAGE_KINDS: ReadonlySet<string> = new Set([
   "task.result",
 ]);
 
-export function isEveMessage(value: unknown): value is EveMessage {
+export function isEveModelMessage(value: unknown): value is EveModelMessage {
   if (typeof value !== "object" || value === null || !("role" in value)) return false;
   const role = (value as { readonly role?: unknown }).role;
   return role === "system" || role === "user" || role === "assistant" || role === "tool";
 }
 
-export function isInjectedMessage(message: EveMessage): boolean {
+export function isInjectedMessage(message: EveModelMessage): boolean {
   return message.origin === "injected";
 }
 
-export function filterConversationHistory(messages: readonly EveMessage[]): EveMessage[] {
+export function filterConversationHistory(messages: readonly EveModelMessage[]): EveModelMessage[] {
   return messages.filter(
     (message) =>
       message.origin !== "injected" &&
@@ -123,7 +127,7 @@ export function filterConversationHistory(messages: readonly EveMessage[]): EveM
   );
 }
 
-export function eveMessageText(message: EveMessage): string {
+export function eveModelMessageText(message: EveModelMessage): string {
   if (typeof message.content === "string") return message.content;
   return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 }

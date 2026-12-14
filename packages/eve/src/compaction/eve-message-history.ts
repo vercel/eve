@@ -4,8 +4,8 @@ import { groupMessageExchanges, splitMessages } from "ai";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import {
-  type EveMessage,
-  type EveMessageContent,
+  type EveModelMessage,
+  type EveModelMessageContent,
   type EvePart,
   type EveToolResultPart,
   type EveUserMessage,
@@ -13,21 +13,21 @@ import {
 } from "#shared/eve-message.js";
 
 export interface EveHistorySplit {
-  readonly system: readonly EveMessage[];
-  readonly opaque: readonly EveMessage[];
-  readonly older: readonly EveMessage[];
-  readonly recent: readonly EveMessage[];
+  readonly system: readonly EveModelMessage[];
+  readonly opaque: readonly EveModelMessage[];
+  readonly older: readonly EveModelMessage[];
+  readonly recent: readonly EveModelMessage[];
 }
 
 export interface SplitHistoryOptions {
   readonly keepRecentExchanges?: number;
   readonly maxRecentTokens?: number;
-  readonly estimate?: (messages: readonly EveMessage[]) => number;
+  readonly estimate?: (messages: readonly EveModelMessage[]) => number;
   readonly keepCurrentTurn?: boolean;
 }
 
 export function splitHistory(
-  messages: readonly EveMessage[],
+  messages: readonly EveModelMessage[],
   options: SplitHistoryOptions = {},
 ): EveHistorySplit {
   const model = toAiSdkMessages(messages);
@@ -79,9 +79,9 @@ export interface EveToolResultContext {
 }
 
 export function mapToolResults(
-  messages: readonly EveMessage[],
+  messages: readonly EveModelMessage[],
   transform: (context: EveToolResultContext) => EveToolResultPart | undefined,
-): EveMessage[] {
+): EveModelMessage[] {
   const exchanges = groupMessageExchanges(toAiSdkMessages(messages));
   const messageIndexToToolOrdinal = new Map<number, number>();
   let totalToolExchanges = 0;
@@ -135,32 +135,32 @@ export function mapToolResults(
       return next;
     });
     if (!changed) return message;
-    return { ...message, content: nextContent } as EveMessage;
+    return { ...message, content: nextContent } as EveModelMessage;
   });
 }
 
-export function markSummaryMessage<Message extends EveMessage>(message: Message): Message {
+export function markSummaryMessage<Message extends EveModelMessage>(message: Message): Message {
   return { ...message, summary: true };
 }
 
-export function isSummaryMessage(message: EveMessage): boolean {
+export function isSummaryMessage(message: EveModelMessage): boolean {
   return message.summary === true;
 }
 
-export function createSummaryMessage(content: EveMessageContent): EveUserMessage {
+export function createSummaryMessage(content: EveModelMessageContent): EveUserMessage {
   return markSummaryMessage({ content, kind: "context.compaction", role: "user" });
 }
 
 export interface ExtractedSummary {
-  readonly summary: EveMessage | undefined;
+  readonly summary: EveModelMessage | undefined;
   readonly summaryIndex: number;
-  readonly messages: readonly EveMessage[];
+  readonly messages: readonly EveModelMessage[];
 }
 
-export function extractSummary(messages: readonly EveMessage[]): ExtractedSummary {
-  let summary: EveMessage | undefined;
+export function extractSummary(messages: readonly EveModelMessage[]): ExtractedSummary {
+  let summary: EveModelMessage | undefined;
   let summaryIndex = -1;
-  const rest: EveMessage[] = [];
+  const rest: EveModelMessage[] = [];
   messages.forEach((message, index) => {
     if (!isSummaryMessage(message)) {
       rest.push(message);
@@ -172,7 +172,7 @@ export function extractSummary(messages: readonly EveMessage[]): ExtractedSummar
   return { messages: rest, summary, summaryIndex };
 }
 
-function isAnthropicCompactionMessage(message: EveMessage): boolean {
+function isAnthropicCompactionMessage(message: EveModelMessage): boolean {
   if (message.role !== "assistant" || typeof message.content === "string") return false;
   return (
     message.content.length > 0 &&
@@ -182,7 +182,7 @@ function isAnthropicCompactionMessage(message: EveMessage): boolean {
   );
 }
 
-function hasEveToolResultPart(message: EveMessage): boolean {
+function hasEveToolResultPart(message: EveModelMessage): boolean {
   return (
     (message.role === "tool" || message.role === "assistant") &&
     typeof message.content !== "string" &&
@@ -190,7 +190,7 @@ function hasEveToolResultPart(message: EveMessage): boolean {
   );
 }
 
-function isRealUserMessage(message: EveMessage): boolean {
+function isRealUserMessage(message: EveModelMessage): boolean {
   return (
     message.role === "user" &&
     !isSummaryMessage(message) &&
@@ -200,7 +200,7 @@ function isRealUserMessage(message: EveMessage): boolean {
 }
 
 function lastRealUserExchangeStart(
-  messages: readonly EveMessage[],
+  messages: readonly EveModelMessage[],
   model: readonly ModelMessage[],
   head: number,
 ): number {

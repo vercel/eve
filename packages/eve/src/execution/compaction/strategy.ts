@@ -11,7 +11,7 @@ import {
   type CompactionStrategy,
   withCompactionInternals,
 } from "#shared/compaction-strategy.js";
-import type { EveMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import type {
   HarnessCompactContext,
   HarnessCompactionCallRequest,
@@ -73,14 +73,14 @@ export async function compactionContext(
     baseNative === undefined || isNativeEnabled === undefined
       ? baseNative
       : { ...baseNative, isEnabled: isNativeEnabled };
-  let history: EveMessage[] | undefined;
+  let history: EveModelMessage[] | undefined;
   const call: StrategyRun["call"] = (request, options) => run.call(request, options);
   return withCompactionInternals<HarnessCompactContext>(
     {
       ...base,
       abortSignal: run.abortSignal,
       call,
-      estimate: (messages: readonly EveMessage[]) =>
+      estimate: (messages: readonly EveModelMessage[]) =>
         estimateTokens(toAiSdkMessages(messages) as HarnessModelMessage[]) * run.estimateRatio,
       fixedTokens: run.fixedTokens * run.estimateRatio,
       get history() {

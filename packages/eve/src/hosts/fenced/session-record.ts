@@ -577,6 +577,7 @@ export function projectChannelBinding(
   current: ChannelBindingRecord | undefined,
   taken: PendingDelivery | undefined,
   facts: readonly SessionEvent[],
+  firstSeq?: number,
 ): ChannelBindingRecord | undefined {
   const meta = taken?.channelMeta;
   if (!meta) return current;
@@ -594,7 +595,7 @@ export function projectChannelBinding(
     auth: taken.auth === undefined ? (current?.auth ?? null) : taken.auth,
     state: { ...current?.state, ...meta.statePatch },
     turnId: start.data.turnId,
-    dispatchedSeq: current?.dispatchedSeq ?? -1,
+    dispatchedSeq: current?.dispatchedSeq ?? (firstSeq !== undefined ? firstSeq - 1 : -1),
   };
 }
 

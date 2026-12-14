@@ -411,16 +411,18 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
 
       const abortController = new AbortController();
       const responsePromise = handle(
-        new Request(`https://eve.local/eve/v1/session/${created.session.id}`, {
-          body: JSON.stringify({ message: "Third" }),
-          headers: {
-            accept: "application/x-ndjson, application/json",
-            "content-type": "application/json",
-            "x-eve-stream-start-index": String(created.session.state.streamIndex),
+        new Request(
+          `https://eve.local/eve/v1/session/${created.session.id}?startIndex=${String(created.session.state.streamIndex)}`,
+          {
+            body: JSON.stringify({ message: "Third" }),
+            headers: {
+              accept: "application/x-ndjson, application/json",
+              "content-type": "application/json",
+            },
+            method: "POST",
+            signal: abortController.signal,
           },
-          method: "POST",
-          signal: abortController.signal,
-        }),
+        ),
         {
           waitUntil: (promise) => {
             pendingWork.push(promise);
@@ -443,6 +445,97 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
     } finally {
       await runtime.close();
     }
+  });
+
+  it("returns a 202 receipt, not an inline stream, when a send-only authorize rejects GET /stream", async () => {
+    const runtime = createRuntime({
+      agent: defineAgent({
+        instructions: "Echo.",
+        model: createScriptedModel(["Hi."]).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: memory(),
+    });
+    const handle = createFetchHandler(runtime, {
+      authorize: (req) => (req.method === "POST" ? { id: "alice" } : null),
+      canAccessSession: "any",
+    });
+
+    const created = await handle(
+      new Request("https://eve.local/eve/v1/session", {
+        body: JSON.stringify({ message: "hello" }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+    );
+    expect(created.status).toBe(202);
+    const { sessionId } = (await created.json()) as { sessionId: string };
+
+    const response = await handle(
+      new Request(`https://eve.local/eve/v1/session/${sessionId}`, {
+        body: JSON.stringify({ message: "next" }),
+        headers: { accept: "application/x-ndjson", "content-type": "application/json" },
+        method: "POST",
+      }),
+    );
+    expect(response.status).toBe(202);
+    expect(response.headers.get("content-type") ?? "").not.toContain("application/x-ndjson");
+    await runtime.close();
+  });
+
+  it("falls back to 202 when a POST negotiates ndjson without an explicit startIndex", async () => {
+    const runtime = createRuntime({
+      agent: defineAgent({
+        instructions: "Echo.",
+        model: createScriptedModel(["Hi."]).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: memory(),
+    });
+    const handle = createFetchHandler(runtime, { public: true });
+
+    const response = await handle(
+      new Request("https://eve.local/eve/v1/session", {
+        body: JSON.stringify({ message: "hello" }),
+        headers: { accept: "application/x-ndjson", "content-type": "application/json" },
+        method: "POST",
+      }),
+    );
+    expect(response.status).toBe(202);
+    expect(response.headers.get("content-type") ?? "").not.toContain("application/x-ndjson");
+    await runtime.close();
+  });
+
+  it("exposes x-eve-delivery-id via access-control-expose-headers on stream responses", async () => {
+    const runtime = createRuntime({
+      agent: defineAgent({
+        instructions: "Echo.",
+        model: createScriptedModel(["Hi."]).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      sessions: memory(),
+    });
+    const handle = createFetchHandler(runtime, { public: true });
+
+    const created = await handle(
+      new Request("https://eve.local/eve/v1/session", {
+        body: JSON.stringify({ message: "hello" }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+    );
+    const { sessionId } = (await created.json()) as { sessionId: string };
+
+    const stream = await handle(
+      new Request(`https://eve.local/eve/v1/session/${sessionId}/stream`),
+    );
+    expect(stream.status).toBe(200);
+    const exposed = (stream.headers.get("access-control-expose-headers") ?? "")
+      .split(",")
+      .map((header) => header.trim());
+    expect(exposed).toContain("x-eve-delivery-id");
+    await stream.body?.cancel().catch(() => undefined);
+    await runtime.close();
   });
 
   it("forwards agentKey in vercel() strategy across same-runtime isolation, cold queue wakes, and wakeDueSessions", async () => {

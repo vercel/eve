@@ -3,8 +3,12 @@ import { z } from "#compiled/zod/index.js";
 
 import { createCoreAgent } from "#embed/core-agent.js";
 import { attachClientContext } from "#shared/client-context.js";
-import { AnswerRespondersKey, runCoreStep } from "#execution/core/core-step.js";
-import type { HarnessSession } from "#harness/types.js";
+import {
+  AnswerRespondersKey,
+  runCoreStep,
+  stripResponderSteerInput,
+} from "#execution/core/core-step.js";
+import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { storedProjection } from "#harness/session-machine/view.js";
@@ -156,5 +160,47 @@ describe("runCoreStep", () => {
     const prompt = JSON.stringify(scripted.calls.at(-1)?.prompt);
     expect(prompt).toContain("note from alice");
     expect(prompt).not.toMatch(/note from bob|foreign (client )?context/);
+  });
+});
+
+describe("stripResponderSteerInput", () => {
+  const steeredBy = [
+    { attributes: {}, authenticator: "chat", principalId: "bob", principalType: "user" as const },
+  ];
+
+  it("keeps responder metadata while dropping user-input steering fields", () => {
+    const input: HarnessStepInput = {
+      answers: [{ deliveryId: "d", interactionId: "i", optionId: "approve", responseId: "r" }],
+      auth: null,
+      authorizationCallbacks: [{ attemptId: "a", callback: {} as never, connectionName: "c" }],
+      context: ["foreign context"],
+      delegatedUsage: { report: { inputTokens: 3, outputTokens: 4 } } as never,
+      deliveries: [{ deliveryId: "d", parts: [] }],
+      history: [{ role: "user", text: "stale" }] as never,
+      message: "responder note",
+      outputSchema: { type: "object" },
+      runtimeActionResults: [{ callId: "ra", result: { ok: true } }] as never,
+      steeredBy,
+      turnPolicy: "steer",
+      uploadPolicy: "disabled",
+    };
+
+    const stripped = stripResponderSteerInput(attachClientContext(input, ["client"]));
+
+    expect(stripped.message).toBeUndefined();
+    expect(stripped.context).toBeUndefined();
+    expect(stripped.history).toBeUndefined();
+    expect(stripped.outputSchema).toBeUndefined();
+    expect(stripped.turnPolicy).toBeUndefined();
+    expect(stripped.uploadPolicy).toBeUndefined();
+    expect(stripped).toEqual({
+      answers: input.answers,
+      auth: null,
+      authorizationCallbacks: input.authorizationCallbacks,
+      delegatedUsage: input.delegatedUsage,
+      deliveries: [{ deliveryId: "d", parts: [] }],
+      runtimeActionResults: input.runtimeActionResults,
+      steeredBy,
+    });
   });
 });

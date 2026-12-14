@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { EveMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
@@ -87,7 +87,7 @@ function instructionTexts(instructions: HarnessRequest["instructions"] | undefin
 
 describe("policy-as-harness default model-call layers", () => {
   it("degradeImages strips inline images and rewrites turn history, and omits history rewrite during compaction", async () => {
-    const imageMessages: EveMessage[] = [
+    const imageMessages: EveModelMessage[] = [
       {
         content: [
           { text: "Look at this", type: "text" },
@@ -96,7 +96,7 @@ describe("policy-as-harness default model-call layers", () => {
         role: "user",
       },
     ];
-    let rewritten: readonly EveMessage[] | undefined;
+    let rewritten: readonly EveModelMessage[] | undefined;
     let attempts = 0;
 
     const turnReq = await inContext(new ContextContainer(), () =>

@@ -1,6 +1,6 @@
 import type { ModelMessage, ToolModelMessage } from "ai";
 
-import type { EveMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 
 export function normalizeProviderToolHistory(input: {
   readonly messages: readonly ModelMessage[];
@@ -94,7 +94,7 @@ export function normalizeProviderToolHistory(input: {
   };
 }
 
-type AnyHistoryMessage = ModelMessage | EveMessage;
+type AnyHistoryMessage = ModelMessage | EveModelMessage;
 
 export function awaitsProviderToolResult(messages: readonly AnyHistoryMessage[]): boolean {
   return awaitedProviderToolCallIds(messages).size > 0;

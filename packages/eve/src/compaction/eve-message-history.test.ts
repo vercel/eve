@@ -8,12 +8,12 @@ import {
   markSummaryMessage,
   splitHistory,
 } from "#compaction/eve-message-history.js";
-import type { EveMessage, EveToolResultPart } from "#shared/eve-message.js";
+import type { EveModelMessage, EveToolResultPart } from "#shared/eve-message.js";
 
 describe("eve-message-history helpers", () => {
   it("splits system, leading Anthropic opaque records, older, and recent along tool boundaries", () => {
-    const system: EveMessage = { content: "System.", role: "system" };
-    const anthropicOpaque: EveMessage = {
+    const system: EveModelMessage = { content: "System.", role: "system" };
+    const anthropicOpaque: EveModelMessage = {
       content: [
         {
           kind: "anthropic.compaction",
@@ -28,17 +28,21 @@ describe("eve-message-history helpers", () => {
       ],
       role: "assistant",
     };
-    const oldUser: EveMessage = { content: "Old question.", kind: "user", role: "user" };
-    const oldCall: EveMessage = {
+    const oldUser: EveModelMessage = { content: "Old question.", kind: "user", role: "user" };
+    const oldCall: EveModelMessage = {
       content: [{ callId: "c1", input: {}, toolName: "lookup", type: "tool-call" }],
       role: "assistant",
     };
-    const oldResult: EveMessage = {
+    const oldResult: EveModelMessage = {
       content: [{ callId: "c1", output: "old output", toolName: "lookup", type: "tool-result" }],
       role: "tool",
     };
-    const currentUser: EveMessage = { content: "Current question.", kind: "user", role: "user" };
-    const continuation: EveMessage = {
+    const currentUser: EveModelMessage = {
+      content: "Current question.",
+      kind: "user",
+      role: "user",
+    };
+    const continuation: EveModelMessage = {
       content: "Continue.",
       kind: "execution.continuation",
       role: "user",
@@ -56,14 +60,17 @@ describe("eve-message-history helpers", () => {
   });
 
   it("does not anchor a marked summary or injected user message as the current turn", () => {
-    const summary = markSummaryMessage<EveMessage>({ content: "Prior summary.", role: "user" });
-    const injected: EveMessage = {
+    const summary = markSummaryMessage<EveModelMessage>({
+      content: "Prior summary.",
+      role: "user",
+    });
+    const injected: EveModelMessage = {
       content: "Workspace snapshot.",
       kind: "environment",
       origin: "injected",
       role: "user",
     };
-    const reply: EveMessage = { content: "Acknowledged.", role: "assistant" };
+    const reply: EveModelMessage = { content: "Acknowledged.", role: "assistant" };
 
     const split = splitHistory([summary, injected, reply], { keepRecentExchanges: 1 });
 
@@ -77,8 +84,8 @@ describe("eve-message-history helpers", () => {
       provider: "openai",
       type: "provider-opaque" as const,
     };
-    const untouchedUser: EveMessage = { content: "Run tools.", kind: "user", role: "user" };
-    const firstExchange: EveMessage[] = [
+    const untouchedUser: EveModelMessage = { content: "Run tools.", kind: "user", role: "user" };
+    const firstExchange: EveModelMessage[] = [
       {
         content: [
           opaqueMarker,
@@ -99,7 +106,7 @@ describe("eve-message-history helpers", () => {
         role: "assistant",
       },
     ];
-    const secondExchange: EveMessage[] = [
+    const secondExchange: EveModelMessage[] = [
       {
         content: [{ callId: "c2", input: {}, toolName: "read", type: "tool-call" }],
         role: "assistant",
@@ -112,7 +119,7 @@ describe("eve-message-history helpers", () => {
         role: "tool",
       },
     ];
-    const history: EveMessage[] = [untouchedUser, ...firstExchange, ...secondExchange];
+    const history: EveModelMessage[] = [untouchedUser, ...firstExchange, ...secondExchange];
     const seen: Array<{
       readonly exchangesFromEnd: number;
       readonly role: string;
@@ -158,11 +165,11 @@ describe("eve-message-history helpers", () => {
 
   it("creates, detects, and extracts summary messages", () => {
     const first = createSummaryMessage("First summary.");
-    const second = markSummaryMessage<EveMessage>({
+    const second = markSummaryMessage<EveModelMessage>({
       content: "Latest summary.",
       role: "assistant",
     });
-    const user: EveMessage = { content: "Next.", kind: "user", role: "user" };
+    const user: EveModelMessage = { content: "Next.", kind: "user", role: "user" };
 
     expect(isSummaryMessage(first)).toBe(true);
     expect(isSummaryMessage(second)).toBe(true);

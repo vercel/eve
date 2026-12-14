@@ -134,6 +134,33 @@ function parseStartIndex(raw: string | null): number | undefined {
   return Number.isSafeInteger(num) ? num : undefined;
 }
 
+function routePrefixOf(url: URL, basePath?: string): string {
+  if (basePath !== undefined && basePath.length > 0) {
+    return basePath.replace(/\/+$/, "");
+  }
+  const prefixIndex = url.pathname.indexOf(`${EVE_ROUTE_PREFIX}/`);
+  if (prefixIndex > 0) return url.pathname.slice(0, prefixIndex);
+  if (url.pathname.endsWith(EVE_ROUTE_PREFIX)) {
+    return url.pathname.slice(0, -EVE_ROUTE_PREFIX.length);
+  }
+  return "";
+}
+
+function mergeExposeHeaders(existing: string | undefined, ...exposed: readonly string[]): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [existing, ...exposed]) {
+    if (raw === undefined) continue;
+    for (const header of raw.split(",")) {
+      const name = header.trim().toLowerCase();
+      if (name.length === 0 || seen.has(name)) continue;
+      seen.add(name);
+      out.push(name);
+    }
+  }
+  return out.join(", ");
+}
+
 function acceptsNdjsonStream(request: Request): boolean {
   return (request.headers.get("accept") ?? "").toLowerCase().includes("application/x-ndjson");
 }
@@ -231,17 +258,7 @@ export function createFetchHandler(
       ? Math.ceil((attachmentLimits.maxTotalBytes * 4) / 3) + 64 * 1024
       : Math.max(MAX_BODY_BYTES, Math.ceil((attachmentLimits.maxTotalBytes * 4) / 3) + 64 * 1024);
 
-  const blobRoutePrefix = (url: URL): string => {
-    if (options.basePath !== undefined && options.basePath.length > 0) {
-      return options.basePath.replace(/\/+$/, "");
-    }
-    const prefixIndex = url.pathname.indexOf(`${EVE_ROUTE_PREFIX}/`);
-    if (prefixIndex > 0) return url.pathname.slice(0, prefixIndex);
-    if (url.pathname.endsWith(EVE_ROUTE_PREFIX)) {
-      return url.pathname.slice(0, -EVE_ROUTE_PREFIX.length);
-    }
-    return "";
-  };
+  const blobRoutePrefix = (url: URL): string => routePrefixOf(url, options.basePath);
 
   const formatUploadedBlobs = (
     url: URL,
@@ -339,6 +356,12 @@ export function createFetchHandler(
       [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
       ...extraHeaders,
     };
+    headers["access-control-expose-headers"] = mergeExposeHeaders(
+      extraHeaders["access-control-expose-headers"],
+      EVE_DELIVERY_ID_HEADER,
+      EVE_SESSION_ID_HEADER,
+      EVE_STREAM_TAIL_INDEX_HEADER,
+    );
 
     type TailLine = { readonly bytes: Uint8Array; readonly seq: number };
     let effectiveStartIndex = startIndex;
@@ -544,13 +567,7 @@ export function createFetchHandler(
       return true;
     }
     const streamUrl = new URL(url);
-    const prefixIndex = url.pathname.indexOf(EVE_ROUTE_PREFIX);
-    const prefix =
-      options.basePath !== undefined && options.basePath.length > 0
-        ? options.basePath.replace(/\/+$/, "")
-        : prefixIndex > 0
-          ? url.pathname.slice(0, prefixIndex)
-          : "";
+    const prefix = routePrefixOf(url, options.basePath);
     streamUrl.pathname = `${prefix}${EVE_ROUTE_PREFIX}/session/${encodeURIComponent(targetSessionId)}/stream`;
     const readRequest = new Request(streamUrl, {
       headers: request.headers,
@@ -571,18 +588,21 @@ export function createFetchHandler(
       acceptsNdjsonStream(request) &&
       blobs.length === 0 &&
       (await canReadSessionHistory(request, url, caller, responseSessionId));
-    const postStartIndex = wantsStream ? parsePostStartIndex(request, url) : 0;
-    if (postStartIndex === undefined) {
+    const hasExplicitStartIndex =
+      request.headers.has(EVE_STREAM_START_INDEX_HEADER) || url.searchParams.has("startIndex");
+    const streamStartIndex =
+      wantsStream && hasExplicitStartIndex ? parsePostStartIndex(request, url) : undefined;
+    if (wantsStream && hasExplicitStartIndex && streamStartIndex === undefined) {
       return jsonError(400, "Invalid startIndex parameter.");
     }
     const delivery = await dispatch();
-    if (wantsStream && delivery.sessionId === responseSessionId) {
+    if (wantsStream && hasExplicitStartIndex && delivery.sessionId === responseSessionId) {
       return await streamResponse(
         request,
         responseSessionId,
         url,
         { [EVE_DELIVERY_ID_HEADER]: delivery.deliveryId },
-        { follow: true, startIndex: postStartIndex, stopAfterDeliveryId: delivery.deliveryId },
+        { follow: true, startIndex: streamStartIndex, stopAfterDeliveryId: delivery.deliveryId },
       );
     }
     return acceptedTurn(url, responseSessionId, delivery.deliveryId, blobs);
@@ -591,19 +611,7 @@ export function createFetchHandler(
   const captureCallbackBaseUrl = (url: URL, sessionId: string): void => {
     if (backend.setCallbackBaseUrl === undefined) return;
     if (url.protocol !== "http:" && url.protocol !== "https:") return;
-    if (options.basePath !== undefined && options.basePath.length > 0) {
-      const normalized = options.basePath.replace(/\/+$/, "");
-      backend.setCallbackBaseUrl(`${url.origin}${normalized}`, sessionId);
-      return;
-    }
-    const prefixIndex = url.pathname.indexOf(`${EVE_ROUTE_PREFIX}/`);
-    const prefix =
-      prefixIndex > 0
-        ? url.pathname.slice(0, prefixIndex)
-        : url.pathname.endsWith(EVE_ROUTE_PREFIX)
-          ? url.pathname.slice(0, -EVE_ROUTE_PREFIX.length)
-          : "";
-    backend.setCallbackBaseUrl(`${url.origin}${prefix}`, sessionId);
+    backend.setCallbackBaseUrl(`${url.origin}${routePrefixOf(url, options.basePath)}`, sessionId);
   };
 
   return async (request: Request, ctx?: FetchHandlerContext): Promise<Response> => {

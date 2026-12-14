@@ -18,7 +18,7 @@ import { resolveCoreHost, resolvedCoreHost, type ResolvedCoreHost } from "#conte
 import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { withClientContext, type Prompt } from "#execution/step/prompt.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
-import type { EveMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import {
   applyTransition,
   dropClosedRecords,
@@ -245,7 +245,7 @@ export async function prepareModelCall(
   runtime: StepRuntime,
   store: SessionStore,
   preview: Prompt,
-  onTurnContext?: (messages: readonly EveMessage[]) => void,
+  onTurnContext?: (messages: readonly EveModelMessage[]) => void,
 ): Promise<StepResult | undefined> {
   throwIfTurnAborted(runtime.config.abortSignal);
   const conversation = validateHarnessModelMessages(withClientContext(preview));

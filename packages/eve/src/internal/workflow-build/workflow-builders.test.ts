@@ -27,6 +27,26 @@ describe("workflow transform filenames", () => {
   ])("keeps host paths out of fallback IDs for %s and %s", (root, file, filename) => {
     expect(workflowTransformFilename(root, file, "C:/node_modules/eve")).toBe(filename);
   });
+
+  it("matches the package root case-insensitively on case-insensitive POSIX paths", () => {
+    expect(
+      workflowTransformFilename(
+        "/repo/apps/app",
+        "/repo/Node_Modules/Eve/src/channel/compiled-channel.ts",
+        "/repo/node_modules/eve",
+      ),
+    ).toBe("src/channel/compiled-channel.ts");
+  });
+
+  it("normalizes packageRoot separators before computing relative paths", () => {
+    expect(
+      workflowTransformFilename(
+        "C:\\Projects\\App",
+        "C:\\node_modules\\eve\\src\\agent.ts",
+        "C:\\node_modules\\eve",
+      ),
+    ).toBe("src/agent.ts");
+  });
 });
 
 describe("applyWorkflowTransform", () => {

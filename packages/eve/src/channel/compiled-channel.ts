@@ -1,7 +1,7 @@
 import type { ChannelAdapter } from "#channel/adapter.js";
 import type { ChannelReceiveContext } from "#channel/channel-operations.js";
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
-import type { ChannelReference } from "#shared/channel-context.js";
+import { CHANNEL_SENTINEL, type ChannelReference } from "#shared/channel-context.js";
 import type { RouteDefinition } from "#channel/routes.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { TurnPolicy } from "#channel/types.js";
@@ -13,7 +13,7 @@ import type {
   ChannelOnSubscribe,
 } from "#shared/channel-subscriptions.js";
 
-export const CHANNEL_SENTINEL = "eve:channel" as const;
+export { CHANNEL_SENTINEL };
 const CHANNEL_BUILD_METADATA = Symbol.for("eve.channel.buildMetadata");
 const CHANNEL_INSTRUMENTATION_KIND = Symbol.for("eve.channel.instrumentationKind");
 const channelInstrumentationKinds = new Map<string, string>();
@@ -50,7 +50,7 @@ export function isCompiledChannel(value: unknown): value is CompiledChannel {
   return (
     typeof value === "object" &&
     value !== null &&
-    (value as { __kind?: unknown }).__kind === "eve:channel"
+    (value as { __kind?: unknown }).__kind === CHANNEL_SENTINEL
   );
 }
 

@@ -9,6 +9,7 @@ import {
   type CommittedLine,
 } from "#channel/adapter.js";
 import { buildAdapterContext } from "#channel/adapter-context.js";
+import { WAIT_UNTIL_TIMEOUT_MS } from "#channel/background-work.js";
 import { isCompiledChannel, type CompiledChannel } from "#channel/compiled-channel.js";
 import { attachCommandDelivery } from "#channel/delivery.js";
 import type {
@@ -39,6 +40,18 @@ import type { EveRuntime, RuntimeChannelInput } from "./types.js";
 
 export interface RuntimeChannelRegistry {
   require(key: string, sessionId?: string): CompiledChannel<any, any, any>;
+}
+
+export class ChannelNotRegisteredError extends Error {
+  readonly channelKey: string;
+  constructor(channelKey: string, sessionId?: string) {
+    const where = sessionId !== undefined ? ` for session "${sessionId}"` : "";
+    super(
+      `Channel "${channelKey}" is not registered on this EveRuntime${where}. Register it via createRuntime({ channels: { ${JSON.stringify(channelKey)}: channel } }).`,
+    );
+    this.name = "ChannelNotRegisteredError";
+    this.channelKey = channelKey;
+  }
 }
 
 export const MAX_CHANNEL_META_BYTES = 64 * 1024;
@@ -103,10 +116,7 @@ export function createRuntimeChannelRegistry(
     require(key, sessionId) {
       const channel = compiled.get(key);
       if (channel === undefined) {
-        const where = sessionId !== undefined ? ` for session "${sessionId}"` : "";
-        throw new Error(
-          `Channel "${key}" is not registered on this EveRuntime${where}. Register it via createRuntime({ channels: { ${JSON.stringify(key)}: channel } }).`,
-        );
+        throw new ChannelNotRegisteredError(key, sessionId);
       }
       return channel;
     },
@@ -302,8 +312,49 @@ interface LiveSliceState {
   state: Record<string, unknown>;
 }
 
+export async function capAdapterWait<T>(work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                `Channel adapter handler did not settle within ${WAIT_UNTIL_TIMEOUT_MS} ms.`,
+              ),
+            ),
+          WAIT_UNTIL_TIMEOUT_MS,
+        );
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorChannelHost {
   const liveSlices = new WeakMap<object, LiveSliceState>();
+
+  const requireAdapter = (
+    binding: ChannelBindingRecord,
+    sessionId: string,
+  ): ChannelAdapter | undefined => {
+    try {
+      return registry.require(binding.channelKey, sessionId).adapter;
+    } catch (error) {
+      if (error instanceof ChannelNotRegisteredError) {
+        log.warn("channel is no longer registered; retiring the session binding", {
+          channelKey: binding.channelKey,
+          sessionId,
+        });
+        return undefined;
+      }
+      throw error;
+    }
+  };
 
   const ensureLiveSlice = (
     drive: object,
@@ -354,6 +405,10 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
 
   return {
     async recover({ binding, drive, ended, nextLineSeq, readLines, sessionId, filteredSkips }) {
+      const adapter = requireAdapter(binding, sessionId);
+      if (adapter === undefined) {
+        return { ...binding, dispatchedSeq: nextLineSeq - 1, retired: true as const };
+      }
       const beforeView = emptySessionView();
       const reader = createEventReader();
       const items: ChannelBatchItem[] = [];
@@ -379,11 +434,14 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
       });
     },
     async dispatchProgress({ binding, drive, event, nextLineSeq, sessionId, view }) {
-      const adapter = registry.require(binding.channelKey, sessionId).adapter;
+      const adapter = requireAdapter(binding, sessionId);
+      if (adapter === undefined) return;
       const live = ensureLiveSlice(drive, adapter, binding, sessionId);
-      await live.dispatcher.deliver([
-        { event, position: { index: 0, line: nextLineSeq }, progress: true, view },
-      ]);
+      await capAdapterWait(
+        live.dispatcher.deliver([
+          { event, position: { index: 0, line: nextLineSeq }, progress: true, view },
+        ]),
+      );
     },
     async dispatchCommitted({
       beforeView,
@@ -395,7 +453,14 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
       sliceEnd,
       throughSeq,
     }) {
-      const adapter = registry.require(binding.channelKey, sessionId).adapter;
+      const adapter = requireAdapter(binding, sessionId);
+      if (adapter === undefined) {
+        return {
+          ...binding,
+          dispatchedSeq: Math.max(binding.dispatchedSeq, throughSeq),
+          retired: true as const,
+        };
+      }
       const live = ensureLiveSlice(drive, adapter, binding, sessionId);
       const view = structuredClone(beforeView);
       const reader = createEventReader();

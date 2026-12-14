@@ -17,7 +17,7 @@ import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import { stripInlineImages } from "#harness/strip-inline-images.js";
-import type { EveMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import {
   defineHarness,
   isModelCallError,
@@ -52,7 +52,7 @@ const disabledProviderToolsState = defineState<
 
 interface EmptyResponseNudge {
   readonly instruction?: string;
-  readonly messages?: readonly EveMessage[];
+  readonly messages?: readonly EveModelMessage[];
   readonly reasoning?: HarnessCallOverrides["reasoning"];
 }
 
@@ -288,7 +288,7 @@ function buildTurnRecoveryOverride(
 
 function createEmptyResponseNudge(
   info: EmptyResponseInfo,
-  messages: readonly EveMessage[],
+  messages: readonly EveModelMessage[],
 ): EmptyResponseNudge {
   const text = buildEmptyResponseNudge(info);
   const reasoning = info.finishReason === "length" ? ("low" as const) : undefined;

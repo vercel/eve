@@ -13,8 +13,8 @@ import type { JsonValue } from "#protocol/session-events/envelope.js";
 import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
 import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import type { EveMessage } from "#shared/eve-message.js";
-import { eveMessageText } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
+import { eveModelMessageText } from "#shared/eve-message.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import {
   isBrandedTool,
@@ -47,7 +47,7 @@ export function harnessObserverContext(
     ...(where.sessionId !== undefined && { sessionId: where.sessionId }),
     view: where.view ?? currentView(container),
   });
-  const history: readonly EveMessage[] = fromAiSdkMessages(where.history);
+  const history: readonly EveModelMessage[] = fromAiSdkMessages(where.history);
   const turnId = frame.turn?.status === "settled" ? undefined : frame.turn?.id;
   const userMsgs =
     turnId === undefined
@@ -59,7 +59,7 @@ export function harnessObserverContext(
     turnId === undefined
       ? ""
       : userMsgs.length > 0
-        ? userMsgs.map(eveMessageText).join("\n")
+        ? userMsgs.map(eveModelMessageText).join("\n")
         : (frame.turn?.input ?? [])
             .flatMap((p) => (p.kind === "text" ? [p.text ?? ""] : []))
             .join("\n");
