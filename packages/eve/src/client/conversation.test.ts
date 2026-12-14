@@ -427,16 +427,16 @@ describe("the conversation", () => {
       }),
     ]);
     expect(tool(conversation)?.interaction).toMatchObject({
-      call: { callId: "child_call_0", name: "save" },
-      interactionId: "child:approval_0",
+      call: { callId: "child_call_1", name: "save" },
+      interactionId: "child:approval_1",
       status: "open",
     });
     expect(
       assistantParts(conversation).filter((part) => part.type === "interaction"),
     ).toMatchObject([
       {
-        call: { callId: "child_call_1", name: "save" },
-        interactionId: "child:approval_1",
+        call: { callId: "child_call_0", name: "save" },
+        interactionId: "child:approval_0",
         status: "open",
       },
     ]);
