@@ -17,7 +17,3 @@ export const programAgentCallWorkflowReference = {
 };
 
 export const AGENT_MODELS_SERVE_WORKFLOW_NAME = "agentModelsServeWorkflow";
-
-export const agentModelsServeWorkflowReference = {
-  workflowId: `workflow//${EVE_PACKAGE_NAME}//${AGENT_MODELS_SERVE_WORKFLOW_NAME}`,
-};

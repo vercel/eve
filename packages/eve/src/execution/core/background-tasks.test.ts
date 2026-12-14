@@ -6,6 +6,7 @@ import {
   appendTaskContext,
   collectProgramWorkflowCalls,
   dispatchCalls,
+  isAgentModelsWorkflowId,
   writeTaskTable,
 } from "#execution/core/background-tasks.js";
 import { mintClearance } from "#harness/clearance.js";
@@ -22,6 +23,13 @@ const session: HarnessSession = {
 };
 
 describe("core background-tasks", () => {
+  it("recognizes the agent-models serve workflow by name across versioned specifiers", () => {
+    expect(isAgentModelsWorkflowId("workflow//eve@1.12.0//agentModelsServeWorkflow")).toBe(true);
+    expect(isAgentModelsWorkflowId("workflow//eve//agentModelsServeWorkflow")).toBe(true);
+    expect(isAgentModelsWorkflowId("workflow//eve//agentToolServeWorkflow")).toBe(false);
+    expect(isAgentModelsWorkflowId(undefined)).toBe(false);
+  });
+
   it("falls back to raw task output when toModelOutput throws an AggregateError", async () => {
     const withResults = writeTaskTable(session, {
       tasks: [
