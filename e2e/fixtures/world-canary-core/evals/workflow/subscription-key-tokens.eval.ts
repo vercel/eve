@@ -13,7 +13,7 @@ export default defineEval({
     turn.calledTool("list_key_tokens", {
       count: 1,
       output: new RegExp(
-        `"matching":\\["eve:subscription-key:connection:${marker}:key"\\],"total":\\d+`,
+        `"matching":\\["eve:subscription-key:connection:${marker}:key"\\],"total":\\d+,"complete":true`,
         "u",
       ),
     });

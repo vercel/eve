@@ -35,16 +35,28 @@ export async function revisePlanStep(request: string): Promise<string> {
   return `rev:${request}`;
 }
 
-export async function listKeyTokensStep(
-  marker: string,
-): Promise<{ readonly matching: readonly string[]; readonly total: number }> {
+export async function listKeyTokensStep(marker: string): Promise<{
+  readonly matching: readonly string[];
+  readonly total: number;
+  readonly complete: boolean;
+  readonly elapsedMs: number;
+}> {
   "use step";
 
+  const startedAt = Date.now();
+  const deadline = new Promise<"timeout">((resolve) =>
+    setTimeout(() => resolve("timeout"), 45_000),
+  );
   const matching: string[] = [];
   let total = 0;
-  for await (const token of listSubscriptionKeyTokens()) {
+  const tokens = listSubscriptionKeyTokens();
+  for (;;) {
+    const next = await Promise.race([tokens.next(), deadline]);
+    if (next === "timeout")
+      return { matching, total, complete: false, elapsedMs: Date.now() - startedAt };
+    if (next.done === true) break;
     total += 1;
-    if (token.includes(marker)) matching.push(token);
+    if (next.value.includes(marker)) matching.push(next.value);
   }
-  return { matching, total };
+  return { matching, total, complete: true, elapsedMs: Date.now() - startedAt };
 }
