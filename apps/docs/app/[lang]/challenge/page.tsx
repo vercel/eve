@@ -243,6 +243,7 @@ export default function ChallengePage() {
                 <div className="mt-auto flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-gray-400/60 pt-4">
                   {winner.links.map((link) => (
                     <a
+                      aria-label={`${link.label} for ${winner.title}`}
                       className="inline-flex items-center gap-1 text-label-14 font-medium text-gray-1000 underline-offset-4 hover:underline"
                       href={link.href}
                       key={link.href}
