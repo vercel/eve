@@ -6,7 +6,7 @@ import { gzipSync } from "node:zlib";
 
 import * as tar from "tar";
 
-const DEFAULT_PNPM_SPEC = "pnpm@12.28.0";
+const DEFAULT_PNPM_SPEC = "pnpm@12.29.0";
 
 async function findWorkspaceRoot(startDir: string): Promise<string | undefined> {
   let current = resolve(startDir);
