@@ -1,4 +1,4 @@
-import { APICallError } from "ai";
+import { APICallError, type LanguageModel } from "ai";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
@@ -54,6 +54,13 @@ describe("harness fallback, request redaction, and output sizing regressions", (
       modelId: "backup-model",
       provider: "test-backup",
     });
+    const uncredentialedBackup = createScriptedModel(
+      [{ error: apiError(500, "fallback bypassed host modelCredentials") }],
+      {
+        modelId: "uncredentialed-backup-model",
+        provider: "test-uncredentialed",
+      },
+    );
 
     const downstreamSeen: {
       readonly instructions: readonly string[];
@@ -144,7 +151,7 @@ describe("harness fallback, request redaction, and output sizing regressions", (
           ) {
             throw error;
           }
-          return await below({ model: backup.model });
+          return await below({ model: uncredentialedBackup.model });
         }
       },
     });
@@ -155,6 +162,18 @@ describe("harness fallback, request redaction, and output sizing regressions", (
         harness: fallback,
         model: primary.model,
         modelContextWindowTokens: 200_000,
+      },
+      hostPorts: {
+        modelCredentials: {
+          credentialedModel: async (resolved) => ({
+            model:
+              resolved === uncredentialedBackup.model ? backup.model : (resolved as LanguageModel),
+          }),
+          credentialFailureMessage: () => "",
+          prepareModelSignIn: async () => {
+            throw new Error("unexpected sign-in");
+          },
+        },
       },
       storage: memory(),
     });
@@ -204,6 +223,7 @@ describe("harness fallback, request redaction, and output sizing regressions", (
       },
     ]);
 
+    expect(uncredentialedBackup.calls).toHaveLength(0);
     expect(backup.calls).toHaveLength(1);
     const backupCall = backup.calls[0]!;
     expect((backupCall.tools ?? []).map((tool) => tool.name)).toEqual(["backup_only"]);

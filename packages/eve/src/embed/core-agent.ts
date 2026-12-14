@@ -15,7 +15,7 @@ import {
 import { createSessionAgent } from "#definitions/session-agent.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessToolMap, KernelConfig } from "#harness/types.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import type { SessionAgent, SessionAgentSettings } from "#runtime/sessions/session-agent.js";

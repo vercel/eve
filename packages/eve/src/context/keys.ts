@@ -35,8 +35,7 @@ import type {
 } from "#shared/dynamic-agent-config.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import type { SandboxAccess, SandboxSessionEndReason } from "#sandbox/state.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import type { RuntimeModel } from "#internal/runtime-model.js";
+import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
 import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";

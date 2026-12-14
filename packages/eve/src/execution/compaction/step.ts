@@ -46,10 +46,10 @@ import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/co
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import { compactionConfig } from "#execution/compaction/config.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
-import type { CredentialedModel } from "#execution/model-port/call/credential.js";
+import type { CredentialedModel } from "#context/core-host.js";
 import { createDirectModelCaller } from "#execution/model-port/call/direct-call.js";
 import { isDefinedModel } from "#models/definition.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import { estimateRatio, estimateScale, getInputTokenCount } from "#execution/compaction/engine.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextChangeId, nextRunId } from "#protocol/session-projection.js";

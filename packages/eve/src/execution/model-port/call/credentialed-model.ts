@@ -1,4 +1,4 @@
-import type { ModelCredentialsPort } from "#context/core-host.js";
+import type { CredentialedModel, ModelCredentialsPort } from "#context/core-host.js";
 import { stopForSignIn } from "#execution/hitl/intake.js";
 import {
   failModelSelection,
@@ -8,10 +8,9 @@ import {
   type StepRuntime,
 } from "#execution/core/step-session.js";
 import type { StepResult } from "#harness/types.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import type { ScopedAuthorizationRequiredError } from "#shared/authorization-errors.js";
 
-import type { CredentialedModel } from "./credential.js";
 import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";
 import { resolveEffectiveRuntimeModel } from "./model.js";
 

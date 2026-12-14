@@ -7,7 +7,8 @@ import type {
 import type { EveMessage } from "#shared/eve-message.js";
 import type { HookEvent, HookEventType } from "#shared/hook-events.js";
 import type { JsonObject } from "#shared/json.js";
-import type { DynamicToolEntry } from "#tools/dynamic.js";
+import type { DynamicToolEntry } from "#tools/definition.js";
+import { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
 
 export {
   isModelCallError,
@@ -16,15 +17,7 @@ export {
 } from "#shared/model-error.js";
 
 const HARNESS: unique symbol = Symbol.for("eve:harness");
-const TOOL_BRAND = Symbol.for("eve:tool-brand");
-
-export function isBrandedTool(value: unknown): boolean {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    (value as Record<symbol, unknown>)[TOOL_BRAND] === true
-  );
-}
+export { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
 
 export const HARNESS_STAGE = {
   call: 1 << 0,

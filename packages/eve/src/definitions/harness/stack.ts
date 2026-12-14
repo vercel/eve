@@ -20,7 +20,7 @@ import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
@@ -1279,7 +1279,6 @@ function buildCoreStepCatalog(entries: ReadonlyMap<string, HarnessToolDefinition
   const advertised = new Map(entries);
   const base = {
     agentApproval: undefined,
-    channels: [],
     connections: [],
     deferred,
     describe: (def: HarnessToolDefinition) => def.description,
