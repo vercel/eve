@@ -150,11 +150,12 @@
         "leaseExpiresAt": { "type": "number" },
         "wakeAt": { "type": "number" },
         "hasRunnableWork": { "const": true },
-        "cancelRequested": { "const": true },
+        "cancelRequested": { "anyOf": [{ "const": true }, { "type": "string", "minLength": 1 }] },
         "compaction": { "type": "object" },
         "outputSchema": { "type": "object" },
         "state": { "type": "object" },
         "auth": { "$ref": "#/$defs/SessionAuthRecordV1" },
+        "activeUploadPolicy": { "$ref": "#/$defs/UploadPolicyV1" },
         "reactions": { "$ref": "#/$defs/SessionReactionsRecordV1" },
         "harnessState": {
           "type": "object",

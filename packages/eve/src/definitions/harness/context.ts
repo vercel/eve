@@ -10,10 +10,8 @@ import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { currentView } from "#harness/session-machine/current.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
-import {
-  validateCustomDataPayload,
-  type EmitDataOptions,
-} from "#protocol/session-events/families/data.js";
+import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
+import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { EveMessage } from "#shared/eve-message.js";
 import { eveMessageText } from "#shared/eve-message.js";

@@ -9,7 +9,7 @@ import type {
   FencedActorRuntime,
 } from "#hosts/fenced/fenced-actor.js";
 import {
-  createStoredLineStore,
+  createActorLineStore,
   streamStoredEvents,
   type StoredEventStreamOptions,
 } from "#hosts/fenced/session-lines.js";
@@ -79,7 +79,7 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
   const storage = options.storage ?? createMemoryStorage();
   const sessionId = options.sessionId ?? `session_${crypto.randomUUID()}`;
   const now = options.now ?? (() => Date.now());
-  const lines = createStoredLineStore(storage);
+  const lines = createActorLineStore(storage);
 
   const runtime = createCoreActorRuntime(options.agent, {
     capabilities: options.capabilities ?? { requestInput: true },
