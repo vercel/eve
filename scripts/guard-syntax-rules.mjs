@@ -1338,10 +1338,6 @@ const EXTENDED_LEAF_EXEMPTIONS = [
 ];
 const CONTEXT_CORE_VALUE_PREFIXES =
   /^#(?:context|shared|protocol|approval|kernel|harness|definitions|execution\/core|compiled)\//;
-const CONTEXT_CORE_VALUE_FILES = new Set([
-  "#runtime/sessions/session-agent-key.js",
-  "#runtime/sessions/session-agent.js",
-]);
 const EXECUTION_CORE_FORBIDDEN_VALUE_RE =
   /^#(?:hosts\/workflow|internal|cli|setup|channels|sandbox|execution\/session)\//;
 const CLIENT_ALLOWED_HASH_RE = /^#(?:client|protocol|shared|compiled|backcompat)\//;
@@ -1420,8 +1416,7 @@ export function checkDomainImports(file, violations) {
       from.startsWith("context/") &&
       !imp.isTypeOnly &&
       target.startsWith("#") &&
-      !CONTEXT_CORE_VALUE_PREFIXES.test(target) &&
-      !CONTEXT_CORE_VALUE_FILES.has(target)
+      !CONTEXT_CORE_VALUE_PREFIXES.test(target)
     ) {
       rule = 86;
     }

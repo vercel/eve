@@ -30,6 +30,19 @@ import { createCfworkerJsonSchemaValidator } from "#tools/json-schema-validator.
 import type { ToolSchema } from "#tools/schema.js";
 
 const DEFINITION_KEY = Symbol.for("eve.definition-source-key");
+const stepLifecycles = new WeakMap<CoreAgentInput, StepLifecyclePort>();
+
+export function bindCoreAgentStepLifecycle<T extends CoreAgentInput>(
+  agent: T,
+  stepLifecycle: StepLifecyclePort | undefined,
+): T {
+  if (stepLifecycle !== undefined) stepLifecycles.set(agent, stepLifecycle);
+  return agent;
+}
+
+export function coreAgentStepLifecycleOf(agent: CoreAgentInput): StepLifecyclePort | undefined {
+  return stepLifecycles.get(agent);
+}
 
 export const CORE_SUBAGENT_TOOL_NAME = "agent";
 export const CORE_TASK_WAIT_TOOL_NAME = "task_wait";
@@ -79,7 +92,6 @@ export interface CoreAgentInput {
   readonly catalogLayer?: HarnessLayer;
   readonly preLayers?: readonly HarnessLayer[];
   readonly postLayers?: readonly HarnessLayer[];
-  readonly stepLifecycle?: StepLifecyclePort;
   readonly resolveModel?: KernelConfig["resolveModel"];
   readonly reasoning?: AgentReasoningDefinition;
   readonly compaction?: {
