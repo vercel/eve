@@ -919,6 +919,43 @@ describe("SlackThread.refresh", () => {
       }),
     );
   });
+
+  it("preserves previously loaded messages when a later page is rate-limited on a warm binding", async () => {
+    const logs = captureLogRecords();
+    const { thread } = buildSlackBinding({
+      botToken: "xoxb-test",
+      channelId: "C01",
+      threadTs: "1.0",
+      teamId: undefined,
+    });
+    await thread.refresh();
+    const loadedMessages = [...thread.recentMessages];
+
+    mock.fetch
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            messages: [{ text: "older page 1", ts: "1.0", user: "U01" }],
+            ok: true,
+            response_metadata: { next_cursor: "page-2" },
+          }),
+          { headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "ratelimited", ok: false }), {
+          headers: { "content-type": "application/json", "retry-after": "60" },
+          status: 429,
+        }),
+      );
+
+    await thread.refresh();
+
+    expect(thread.recentMessages).toEqual(loadedMessages);
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({ level: "error", message: "refresh threw — swallowed" }),
+    );
+  });
 });
 
 describe("SlackThread.listParticipants", () => {

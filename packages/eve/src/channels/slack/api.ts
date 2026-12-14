@@ -539,11 +539,7 @@ export function buildSlackBinding(input: {
           ts: currentThreadTs,
         });
       } catch (error) {
-        if (
-          options.allowPartial &&
-          window.length > 0 &&
-          (options.keepPartialOnError === true || isSlackRateLimitError(error))
-        ) {
+        if (options.allowPartial && window.length > 0 && options.keepPartialOnError === true) {
           logError(log, "refresh page threw — keeping partial window", error, {
             channelId: input.channelId,
             page,
@@ -795,15 +791,6 @@ function buildPostMessageOptions(
   }
   base.text = message.text;
   return base;
-}
-
-function isSlackRateLimitError(error: unknown): boolean {
-  if (!isObject(error)) return false;
-  const candidate = error as {
-    readonly status?: unknown;
-    readonly response?: { readonly error?: unknown };
-  };
-  return candidate.status === 429 || candidate.response?.error === "ratelimited";
 }
 
 function normalizeSlackApiBody(body: unknown): Record<string, unknown> {
