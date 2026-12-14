@@ -145,6 +145,13 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     surfaces: { scaffoldable: false, registry: true, gallery: true },
   },
   {
+    slug: "chat-sdk-xchat",
+    name: "XChat",
+    kind: "channel",
+    tagline: "Encrypted XChat DMs and group chats on X via the Chat SDK.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+  },
+  {
     slug: "chat-sdk-messenger",
     name: "Messenger",
     kind: "channel",

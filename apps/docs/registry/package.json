@@ -22,10 +22,13 @@
     "@novu/chat-sdk-adapter": "0.3.0",
     "@resend/chat-sdk-adapter": "0.6.1",
     "@veltdev/chat-sdk-adapter": "0.2.4",
+    "@xdevplatform/chat-xdk": "0.4.3",
+    "@xdevplatform/xdk": "0.6.6",
     "@zernio/chat-sdk-adapter": "0.5.1",
     "chat": "4.45.0",
     "chat-adapter-sendblue": "0.2.0",
     "eve": "workspace:*",
-    "eve-channel-blooio": "0.3.0"
+    "eve-channel-blooio": "0.3.0",
+    "juicebox-sdk": "0.3.7"
   }
 }

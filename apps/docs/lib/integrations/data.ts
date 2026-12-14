@@ -604,6 +604,58 @@ export default channel;
 For a DM-only agent, keep \`bot.onDirectMessage\` and remove the \`bot.onNewMention\` and \`bot.onSubscribedMessage\` handlers. Configure the app's credentials and webhook before deploying.`,
     configure: `Follow the [X adapter documentation](https://chat-sdk.dev/adapters/official/x) to configure authentication, webhook verification, and Activity API subscriptions. Register the deployed agent's \`/eve/v1/x\` route as the X webhook URL. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve route and state options.`,
   },
+  "chat-sdk-xchat": {
+    logo: "x",
+    docsHref: "/docs/channels/chat-sdk",
+    badge: "Chat SDK",
+    keywords: ["chat sdk", "x", "xchat", "twitter", "encrypted", "dms", "group chat"],
+    install: `Add this Chat SDK channel from eve's registry. This writes \`agent/channels/xchat.ts\` and installs Chat SDK, the XChat adapter, and its encryption packages:
+
+\`\`\`bash
+eve add channel/chat-sdk-xchat
+\`\`\``,
+    quickStart: `Create \`agent/channels/xchat.ts\`. Register Chat SDK handlers on \`bot\`, call \`send\` to hand each turn to eve, and export the channel:
+
+\`\`\`ts
+// agent/channels/xchat.ts
+import { createXchatAdapter } from "@chat-adapter/x/chat";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import type { Message, Thread } from "chat";
+import { chatSdkChannel, messageContentOf } from "eve/channels/chat-sdk";
+
+export const { bot, channel, send } = chatSdkChannel({
+  userName: "My Agent",
+  adapters: { xchat: createXchatAdapter() },
+  state: createMemoryState(),
+  // Hand every message to eve, even mid-reply, so eve can steer the running turn.
+  concurrency: "concurrent",
+  // XChat holds a new message's first edit for seconds, so post each reply once.
+  streaming: false,
+});
+
+bot.onDirectMessage(async (thread: Thread, message: Message) => {
+  await send(messageContentOf(message), { thread });
+});
+
+bot.onNewMention(async (thread: Thread, message: Message) => {
+  await thread.subscribe();
+  await send(messageContentOf(message), { thread });
+});
+
+bot.onSubscribedMessage(async (thread: Thread, message: Message) => {
+  await send(messageContentOf(message), { thread });
+});
+
+export default channel;
+\`\`\`
+
+The adapter decrypts and encrypts every message with \`@xdevplatform/chat-xdk\` and \`juicebox-sdk\`, which load WebAssembly files from their own package directories. Keep them unbundled in \`agent/agent.ts\`:
+
+\`\`\`ts
+build: { externalDependencies: ["@xdevplatform/chat-xdk", "juicebox-sdk"] },
+\`\`\``,
+    configure: `Follow the [XChat adapter documentation](https://chat-sdk.dev/adapters/official/xchat) to register the bot's encryption keys and Juicebox PIN, create the webhook, and subscribe to \`chat.received\` events. Set \`XCHAT_BOT_TOKEN\`, \`XCHAT_PIN\`, and \`X_CONSUMER_SECRET\`, then register the deployed agent's \`/eve/v1/xchat\` route as the webhook URL. Each new function instance unlocks the keys with the PIN before its first reply. See the [Chat SDK channel docs](/docs/channels/chat-sdk) for eve route and state options.`,
+  },
   "chat-sdk-messenger": {
     logo: "messenger",
     docsHref: "/docs/channels/chat-sdk",
