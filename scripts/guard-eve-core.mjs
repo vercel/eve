@@ -77,24 +77,17 @@ const ALLOWED_CORE_PREFIXES = [
 ];
 
 const ALLOWED_CORE_TYPE_FILES = new Set([
-  "channel/cross-channel-receive.ts",
-  "definitions/remote.ts",
   "dynamic/session-frame.ts",
   "execution/agent-sessions/roster.ts",
   "execution/agent-sessions/runtime-overrides.ts",
   "execution/agent-sessions/target.ts",
-  "execution/publish-session-events.ts",
-  "runtime/agent/bootstrap.ts",
   "runtime/channels/registry.ts",
   "runtime/compiled-artifacts-source.ts",
   "runtime/graph-types.ts",
   "runtime/sandbox/registry.ts",
-  "runtime/sessions/turn.ts",
-  "sandbox/state.ts",
   "tools/auth.ts",
   "tools/behavior.ts",
   "tools/definition.ts",
-  "tools/dynamic.ts",
   "tools/workflow-definition.ts",
 ]);
 
@@ -217,6 +210,7 @@ const EXCLUDED_CORE_FILES = new Set([
   "approval/agent.ts",
   "execution/compaction/strategies/reference.ts",
   "execution/model-port/builtin-provider-tools.ts",
+  "execution/model-port/call/credential.ts",
   "execution/model-port/provider-tool-schemas.ts",
   "execution/model-port/provider-tools.ts",
   "execution/model-port/semantic-errors/rules/gateway.ts",
@@ -235,7 +229,6 @@ const EXCLUDED_CORE_FILES = new Set([
   "shared/json-bounds.ts",
   "shared/json-schemas.ts",
   "shared/portable-app-root.ts",
-  "shared/session.ts",
   "shared/ulid.ts",
   "shared/workflow-function-id.ts",
 ]);
@@ -319,9 +312,10 @@ function isValueExportDeclaration(node) {
   return !node.isTypeOnly;
 }
 
-function collectBannedTypeEdges(fromRel, text) {
+function collectBannedTypeEdges(fromRel, text, checkNodeGlobals) {
   const sourceFile = ts.createSourceFile(fromRel, text, ts.ScriptTarget.Latest, true);
-  const targets = new Set();
+  const bannedTargets = new Set();
+  const coreTargets = new Set();
   const recordSpecifier = (spec, isValue) => {
     const resolved = resolveInternalSpecifier(fromRel, spec);
     if (
@@ -339,7 +333,8 @@ function collectBannedTypeEdges(fromRel, text) {
           `Core module "${fromRel}" has a value import from type-only allowlist file "${resolved}"; use \`import type\` or move shared runtime code into core`,
         );
       }
-      if (!isAllowedCoreTypePath(resolved)) targets.add(resolved);
+      if (!isAllowedCoreTypePath(resolved)) bannedTargets.add(resolved);
+      else if (isAllowedCoreRuntimePath(resolved)) coreTargets.add(resolved);
     }
   };
   const visit = (node) => {
@@ -368,7 +363,7 @@ function collectBannedTypeEdges(fromRel, text) {
       ts.isStringLiteral(node.argument.literal)
     ) {
       recordSpecifier(node.argument.literal.text, false);
-    } else if (fromRel !== NODE_RUNTIME && isNodeGlobalReference(node)) {
+    } else if (checkNodeGlobals && fromRel !== NODE_RUNTIME && isNodeGlobalReference(node)) {
       violations.push(
         `Core module "${fromRel}" references the Node global "${node.text}"; use Web APIs or ${NODE_RUNTIME}`,
       );
@@ -376,9 +371,13 @@ function collectBannedTypeEdges(fromRel, text) {
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  return [...targets].sort().map((target) => `${fromRel} -> ${target}`);
+  return {
+    bannedTargets: [...bannedTargets].sort(),
+    coreTargets: [...coreTargets].sort(),
+  };
 }
 
+const bundledTexts = new Map();
 const bannedTypeEdges = [];
 
 for (const chunk of unmin.chunks) {
@@ -404,6 +403,7 @@ for (const chunk of unmin.chunks) {
     }
 
     const text = fs.readFileSync(modId, "utf8");
+    bundledTexts.set(rel, text);
     totalLoc += text.split("\n").length;
 
     for (const match of text.matchAll(RUNTIME_LOAD_PATTERN)) {
@@ -412,14 +412,28 @@ for (const chunk of unmin.chunks) {
     for (const match of text.matchAll(OPTIONAL_LOAD_PATTERN)) {
       optionalBuiltinsFound.add(match[1]);
     }
-
-    bannedTypeEdges.push(...collectBannedTypeEdges(rel, text));
   }
 
   for (const spec of [...chunk.imports, ...chunk.dynamicImports]) {
     const importers = externalsBySpec.get(spec);
     const sourceLabel = importers ? [...importers].sort().join(", ") : chunk.fileName;
     checkSpecifier(spec, sourceLabel);
+  }
+}
+
+const typeParent = new Map([...bundledFiles].sort().map((rel) => [rel, null]));
+const formatProvenance = (node, target) => {
+  const chain = [target];
+  for (let cur = node; cur !== null; cur = typeParent.get(cur) ?? null) chain.push(cur);
+  return chain.reverse().join(" -> ");
+};
+for (const rel of typeParent.keys()) {
+  const isBundled = bundledFiles.has(rel);
+  const text = isBundled ? bundledTexts.get(rel) : fs.readFileSync(path.join(SRC, rel), "utf8");
+  const { bannedTargets, coreTargets } = collectBannedTypeEdges(rel, text, isBundled);
+  for (const target of bannedTargets) bannedTypeEdges.push(formatProvenance(rel, target));
+  for (const next of coreTargets) {
+    if (!typeParent.has(next)) typeParent.set(next, rel);
   }
 }
 
