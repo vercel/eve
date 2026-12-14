@@ -53,7 +53,7 @@ export async function listKeyTokensStep(marker: string): Promise<{
   for (;;) {
     const next = await Promise.race([tokens.next(), deadline]);
     if (next === "timeout")
-      return { matching, total, complete: false, elapsedMs: Date.now() - startedAt };
+      return { matching, total, complete: false, elapsedMs: Date.now() - startedAt, debug: (globalThis as any).__keyListDebug } as never;
     if (next.done === true) break;
     total += 1;
     if (next.value.includes(marker)) matching.push(next.value);
