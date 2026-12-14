@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { CHANNEL_SENTINEL, type CompiledChannel } from "#channel/compiled-channel.js";
+import {
+  CHANNEL_SENTINEL,
+  type ChannelReference,
+  type CompiledChannel,
+} from "#channel/compiled-channel.js";
 import {
   createCrossChannelToFn,
   type CrossChannelTarget,
@@ -72,6 +76,7 @@ describe("createCrossChannelToFn", () => {
       to: CrossChannelToFn,
       slack: SlackChannel,
       other: CompiledChannel,
+      reference: ChannelReference<unknown>,
       options: SessionSendOptions,
     ) => {
       const slackDelivery = await to(slack, { channelId: "C1" }).send("hello", options);
@@ -79,6 +84,9 @@ describe("createCrossChannelToFn", () => {
       const otherDelivery = await to(other, {}).send("hello", options);
       // @ts-expect-error channels without a delivery marker return a plain Delivery.
       void otherDelivery.channelId;
+      const referenceDelivery = await to(reference, {}).send("hello", options);
+      // @ts-expect-error plain ChannelReference values still return a plain Delivery.
+      void referenceDelivery.channelId;
       const neverDelivery = await to(other as never, {} as never).send("hello", options);
       const neverSessionId: string = neverDelivery.sessionId;
       return [channelId, neverSessionId];
