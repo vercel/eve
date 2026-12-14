@@ -63,6 +63,7 @@ export function assistantMessages(
     if (
       callId !== undefined &&
       view.calls[callId] !== undefined &&
+      !onCall.has(callId) &&
       (kind === "approval" || kind === "question")
     ) {
       onCall.set(callId, interaction);
