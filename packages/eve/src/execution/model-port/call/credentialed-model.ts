@@ -1,4 +1,4 @@
-import { coreHost, type ModelCredentialsPort } from "#context/core-host.js";
+import type { ModelCredentialsPort } from "#context/core-host.js";
 import { stopForSignIn } from "#execution/hitl/intake.js";
 import {
   failModelSelection,
@@ -15,8 +15,10 @@ import type { CredentialedModel } from "./credential.js";
 import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";
 import { resolveEffectiveRuntimeModel } from "./model.js";
 
-export async function credentialedModelOf(resolved: unknown): Promise<CredentialedModel> {
-  const creds = coreHost().modelCredentials;
+export async function credentialedModelOf(
+  resolved: unknown,
+  creds: ModelCredentialsPort | undefined,
+): Promise<CredentialedModel> {
   return creds !== undefined
     ? await creds.credentialedModel(resolved)
     : { model: resolved as CredentialedModel["model"] };
@@ -35,13 +37,13 @@ export async function resolveModel(
   } catch (error) {
     return { failed: await failModelSelection(runtime, store, error) };
   }
+  const creds = runtime.hostPorts.modelCredentials;
   try {
-    const loaded = await credentialedModelOf(resolved.model);
+    const loaded = await credentialedModelOf(resolved.model, creds);
     return { ...loaded, reference: resolved.choice.reference };
   } catch (error) {
     const credentialError = credentialErrorIn(error);
     if (credentialError === undefined) throw error;
-    const creds = coreHost().modelCredentials;
     if (creds === undefined) throw credentialError;
     return { failed: await handleModelCredentialError(runtime, store, creds, credentialError) };
   }
