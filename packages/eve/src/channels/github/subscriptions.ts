@@ -14,6 +14,7 @@ import {
 } from "#channels/github/inbound.js";
 import { z } from "zod";
 import { GITHUB_WEBHOOK_SCOPES, type GitHubWebhookScope } from "#channels/github/webhook-scopes.js";
+import { statusPullNumbers } from "#channels/github/status-pulls.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type {
@@ -60,7 +61,7 @@ function scopeOf(name: string): GitHubWebhookScope {
 function inputSchema(scope: GitHubWebhookScope) {
   const fields: Record<string, z.ZodType> = { owner: OWNER_SCHEMA };
   if (scope.repo) fields.repo = REPO_SCHEMA.optional();
-  if (scope.numbers.length === 0) return z.strictObject(fields);
+  if (!scope.commitHead && scope.numbers.length === 0) return z.strictObject(fields);
   fields.number = NUMBER_SCHEMA.optional();
   return z
     .strictObject(fields)
@@ -71,6 +72,8 @@ function inputSchema(scope: GitHubWebhookScope) {
 }
 
 function scopeDescription(scope: GitHubWebhookScope): string {
+  if (scope.commitHead)
+    return "Set `owner`, `repo` and `number` to watch statuses on one open pull request's current head. Omit `number` for all commits in the repository.";
   if (scope.numbers.length > 0)
     return "Scope it with `owner`, then `repo`, then `number` for one issue or pull request.";
   return scope.repo ? "Scope it with `owner`, then `repo`." : "Scope it with `owner`.";
@@ -231,6 +234,8 @@ function numbersAt(payload: JsonObject, path: string): number[] {
 }
 
 export async function emitGitHubWebhook(input: {
+  readonly api?: GitHubApiOptions;
+  readonly credentials?: GitHubChannelCredentials;
   readonly body: string;
   readonly contentType: string | undefined;
   readonly headers: Headers;
@@ -249,6 +254,25 @@ export async function emitGitHubWebhook(input: {
   const scopes = input.requireRepo
     ? occurrence.scopes.filter((scope) => scope.repo !== undefined)
     : occurrence.scopes;
+  const repo = scopes.find((scope) => scope.repo !== undefined);
+  if (repo && scopeOf(occurrence.name).commitHead) {
+    let numbers: number[];
+    try {
+      numbers = await statusPullNumbers(input, occurrence.data);
+    } catch (error) {
+      await input.emit(occurrence.name, scopes, { id: occurrence.id, data: occurrence.data });
+      throw error;
+    }
+    await input.emit(
+      occurrence.name,
+      [...scopes, ...numbers.map((number) => ({ ...repo, number }))],
+      {
+        id: occurrence.id,
+        data: { ...occurrence.data, numbers },
+      },
+    );
+    return;
+  }
   await input.emit(occurrence.name, scopes, { id: occurrence.id, data: occurrence.data });
 }
 

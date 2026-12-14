@@ -29,6 +29,13 @@ import type {
 } from "#shared/channel-subscriptions.js";
 
 const SECRET = "github-secret";
+const STATUS_SHA = "a".repeat(40);
+const statusPull = (number: number, state = "open", repo = "Vercel/Eve", sha = STATUS_SHA) => ({
+  number,
+  state,
+  base: { repo: { full_name: repo } },
+  head: { sha },
+});
 
 function jsonSchemaOf(event: ChannelEventDefinition): { properties: Record<string, unknown> } {
   return serializeInputSchema(event.inputSchema) as { properties: Record<string, unknown> };
@@ -51,6 +58,7 @@ function payload(extra: Record<string, unknown>): Record<string, unknown> {
 }
 
 async function post(input: {
+  readonly fetch?: typeof fetch;
   readonly event: string | null;
   readonly body: Record<string, unknown>;
   readonly onEvent?: ChannelOnEvent | null;
@@ -60,6 +68,7 @@ async function post(input: {
   readonly emitError?: Error;
 }): Promise<{ response: Response; emit: ReturnType<typeof vi.fn<EmitChannelEventFn>> }> {
   const channel = githubChannel({
+    api: input.fetch ? { fetch: input.fetch } : undefined,
     botName: input.botName,
     experimental:
       input.onEvent === null
@@ -158,7 +167,7 @@ describe("GitHub channel subscriptions", () => {
         expect(Object.keys(properties)).toEqual([
           "owner",
           ...(scope.repo ? ["repo"] : []),
-          ...(scope.numbers.length > 0 ? ["number"] : []),
+          ...("commitHead" in scope || scope.numbers.length > 0 ? ["number"] : []),
         ]);
         expect(jsonSchemaOf(event)).toMatchObject({
           additionalProperties: false,
@@ -224,8 +233,12 @@ describe("GitHub channel subscriptions", () => {
           for (const key of keys) holder = (holder[key] ??= {}) as Record<string, unknown>;
           holder[leaf] = leaf === "pull_requests" ? [{ number: 7 }] : { number: 7 };
         }
+        const commitHead = "commitHead" in scope && scope.commitHead;
+        if (commitHead) body.sha = STATUS_SHA;
         const emit = vi.fn<EmitChannelEventFn>().mockResolvedValue(true);
         await emitGitHubWebhook({
+          api: commitHead ? { fetch: async () => Response.json([statusPull(7)]) } : undefined,
+          credentials: commitHead ? { installationToken: "ghs_test" } : undefined,
           body: JSON.stringify(body),
           contentType: "application/json",
           headers: new Headers({ "x-github-delivery": "d1", "x-github-event": event }),
@@ -550,6 +563,62 @@ describe("GitHub channel subscriptions", () => {
       ["check_suite.completed", { owner: "vercel", repo: "eve" }],
       ["check_suite.completed", { owner: "vercel", repo: "eve", number: 7 }],
     ]);
+  });
+
+  it("fans out status across pages to open same-head PRs only, deduplicating numbers and preserving broad scopes", async () => {
+    const pages = [
+      [
+        statusPull(7, "open", "vercel/eve"),
+        statusPull(7),
+        statusPull(11, "open", "other/eve"),
+        statusPull(12, "closed"),
+        statusPull(13, "open", "Vercel/Eve", "b".repeat(40)),
+        ...Array.from({ length: 95 }, (_, i) => statusPull(100 + i, "closed")),
+      ],
+      [statusPull(9)],
+    ];
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json(pages.shift() ?? []));
+    const emit = await deliver({
+      fetch: fetchMock,
+      event: null,
+      delivery: null,
+      body: payload({ id: 314, context: "build", sha: STATUS_SHA, state: "failure" }),
+    });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `https://api.github.com/repos/Vercel/Eve/commits/${STATUS_SHA}/pulls?per_page=100&page=1`,
+      `https://api.github.com/repos/Vercel/Eve/commits/${STATUS_SHA}/pulls?per_page=100&page=2`,
+    ]);
+    expect(emit).toHaveBeenCalledOnce();
+    expect(scopesOf(emit)).toEqual([
+      ["status", { owner: "vercel" }],
+      ["status", { owner: "vercel", repo: "eve" }],
+      ["status", { owner: "vercel", repo: "eve", number: 7 }],
+      ["status", { owner: "vercel", repo: "eve", number: 9 }],
+    ]);
+    expect(emit.mock.calls[0]![2]).toMatchObject({
+      id: "inferred:status:314",
+      data: { numbers: [7, 9] },
+    });
+  });
+
+  it("delivers owner and repo scopes and answers 503 when the status PR lookup fails", async () => {
+    const logging = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { response, emit } = await post({
+        fetch: async () => Response.json({ message: "Server Error" }, { status: 500 }),
+        event: "status",
+        body: payload({ sha: STATUS_SHA, state: "failure" }),
+      });
+      expect(response.status).toBe(503);
+      expect(emit).toHaveBeenCalledOnce();
+      expect(scopesOf(emit)).toEqual([
+        ["status", { owner: "vercel" }],
+        ["status", { owner: "vercel", repo: "eve" }],
+      ]);
+      expect(emit.mock.calls[0]![2].data).toMatchObject({ numbers: [] });
+    } finally {
+      logging.mockRestore();
+    }
   });
 
   it("emits nothing for a ping", async () => {

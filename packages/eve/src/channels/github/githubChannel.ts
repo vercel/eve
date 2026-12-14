@@ -319,6 +319,8 @@ export function githubChannel(config: GitHubChannelConfig = {}): GitHubChannel {
           if (subscriptionEvents !== undefined) {
             try {
               await emitGitHubWebhook({
+                api: config.api,
+                credentials: config.credentials,
                 appSlug: async () => {
                   try {
                     return await appSlug();

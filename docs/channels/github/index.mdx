@@ -135,13 +135,15 @@ The model finds an event with `eve__search`, for example `{ "query": "github che
 }
 ```
 
+For PR-scoped commit statuses, subscribe to `status` with `owner`, `repo`, and `number`. See the [status subscription details](/docs/channels/github/reference#subscriptions) for how eve matches a status to an open pull request.
+
 `onEvent({ auth, sessionId, event, subscription })` runs once per matching subscription per webhook delivery:
 
 - Return `describeGitHubEvent(event)` to send eve's default message, which labels the payload as untrusted GitHub data and clips raw JSON at 8,000 characters. The payload contains the raw webhook body (for example, check suite ID, head SHA, and conclusion), not expanded API details such as individual failing check runs.
 - Return any other non-empty string to send your own formatted or enriched message.
 - Return `null` to drop the event.
 
-`event.data` contains `{ delivery, owner, repository, sender, numbers, payload }`. `repository` is the full repository name and is absent for an organization event, and `numbers` lists the issue or pull request numbers the payload mentions.
+`event.data` contains `{ delivery, owner, repository, sender, numbers, payload }`. `repository` is the full repository name and is absent for an organization event. `numbers` lists issue or pull request numbers in the payload, or matching pull requests for a `status` event.
 
 Important defaults and limits:
 
