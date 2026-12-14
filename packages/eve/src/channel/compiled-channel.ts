@@ -1,7 +1,7 @@
 import type { ChannelAdapter } from "#channel/adapter.js";
 import type { ChannelReceiveContext } from "#channel/channel-operations.js";
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
-import type { TypedReceiveTarget } from "#channel/receive-target.js";
+import type { ChannelReference } from "#shared/channel-context.js";
 import type { RouteDefinition } from "#channel/routes.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { TurnPolicy } from "#channel/types.js";
@@ -25,12 +25,7 @@ interface ChannelBuildMetadata {
 
 type ChannelBuildMetadataFactory = (channelName: string) => ChannelBuildMetadata;
 
-/** Structural identity shared by public authored channels and compiled channels. */
-export interface ChannelReference<
-  TReceiveTarget = Record<string, unknown>,
-> extends TypedReceiveTarget<TReceiveTarget> {
-  readonly __kind: typeof CHANNEL_SENTINEL;
-}
+export type { ChannelReference };
 
 export interface CompiledChannel<
   TState = undefined,

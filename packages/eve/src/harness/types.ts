@@ -12,7 +12,7 @@ import type { RuntimeIdentity, TraceContext } from "#protocol/session-events/fam
 import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
 import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
 import type { Answer } from "#shared/input.js";
-import type { SandboxState } from "#sandbox/state.js";
+import type { SandboxState } from "#shared/sandbox-session.js";
 import type { JsonObject } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { Principal } from "#protocol/session-events/envelope.js";

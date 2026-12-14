@@ -1,8 +1,10 @@
 import type {
   ConnectionAuthDefinition,
   HeadersDefinition,
+  OpenAPISpecSource,
   ToolFilterDefinition,
 } from "#shared/connection-types.js";
+export type { OpenAPISpecSource };
 import { normalizeAuthorizationSpec } from "#shared/validate-authorization.js";
 import { stampConnectionProtocol } from "#definitions/authoring/connections/protocol.js";
 import type { Approval } from "#definitions/authoring/approval.js";
@@ -11,13 +13,6 @@ import {
   stampDefinitionKey,
 } from "#internal/authored-definition/source-identity.js";
 import type { ConnectionToolCallDefinition } from "#definitions/authoring/connections/tool-call.js";
-
-/**
- * The OpenAPI document backing the connection: either an HTTPS URL the
- * runtime fetches on first use, or an already-parsed OpenAPI 3.x /
- * Swagger 2.0 object.
- */
-export type OpenAPISpecSource = string | Record<string, unknown>;
 
 /**
  * Public definition for an OpenAPI connection authored in

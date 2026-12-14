@@ -7,7 +7,7 @@ import type {
   GenericScheduleDefinitionFields,
 } from "#definitions/authoring/schedule-definition.js";
 
-export type { InferReceiveTarget, TypedReceiveTarget } from "#channel/receive-target.js";
+export type { InferReceiveTarget, TypedReceiveTarget } from "#shared/channel-context.js";
 
 /** Selects a proactive target channel from a schedule handler. */
 export type ScheduleToFn = CrossChannelToFn;

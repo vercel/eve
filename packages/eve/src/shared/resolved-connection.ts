@@ -1,13 +1,13 @@
 import type { Approval } from "#approval/definition.js";
-import type { ConnectionEvents } from "#definitions/authoring/connections/events.js";
-import type { OpenAPISpecSource } from "#definitions/authoring/connections/openapi.js";
-import type { ConnectionToolCallDefinition } from "#definitions/authoring/connections/tool-call.js";
+import type { ConnectionEvents } from "#shared/connection-event-types.js";
 import type { ConnectionEventsBackend } from "#shared/connection-events.js";
 import type {
   AuthorizationDefinition,
   ConnectionAuthResolver,
   ConnectionProtocol,
+  ConnectionToolCallDefinition,
   HeadersDefinition,
+  OpenAPISpecSource,
   ToolFilterDefinition,
 } from "#shared/connection-types.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";

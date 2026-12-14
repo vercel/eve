@@ -8,7 +8,7 @@ import type {
 } from "#compiled/@standard-schema/spec/index.js";
 
 import type { Approval } from "#approval/definition.js";
-import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
+import type { CrossChannelToFn } from "#shared/channel-context.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { AlsContext } from "#context/container.js";
