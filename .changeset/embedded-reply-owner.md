@@ -2,4 +2,4 @@
 "eve": patch
 ---
 
-Keep channel replies tied to the original sender across worker changes and isolate browser sessions during asynchronous model callbacks.
+Preserve channel reply ownership across worker handoffs and share adapter dispatch and CORS helpers across channel routes used by `eve/next`.
