@@ -1,6 +1,6 @@
 # eve Vercel Drives Starter
 
-This repository is a reusable Slack-based assistant built on eve that reads and saves a team's files on a Vercel Drive. Each session mounts a read-only snapshot of the Drive, and writes go through a short-lived sandbox that holds the Drive's read-write mount. Use Node.js 24 and pnpm.
+This repository is a reusable Slack-based assistant built on eve that reads and saves a team's files on a Vercel Drive. Each session mounts a read-only snapshot of the Drive, and writes go through a short-lived sandbox that holds the Drive's read-write mount. Use Node.js 26 and pnpm.
 
 These instructions are for agents maintaining the repository. The assistant's behavior is defined in [agent/instructions.md](agent/instructions.md).
 

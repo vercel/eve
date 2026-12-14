@@ -53,7 +53,7 @@
     "@electric-sql/pglite": "^0.5.8",
     "@next/env": "16.4.6",
     "@oxlint/plugins": "1.80.0",
-    "@types/node": "24.13.3",
+    "@types/node": "26.x",
     "@types/pg": "^8.23.1",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.5",
@@ -76,7 +76,7 @@
     "vitest": "4.1.12"
   },
   "engines": {
-    "node": "24.x"
+    "node": "26.x"
   },
   "exports": {
     "./browser-benchmark-dashboard": "./evals/browser/dashboard/index.ts"

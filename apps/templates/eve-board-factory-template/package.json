@@ -37,5 +37,8 @@
     "just-bash": "^3.6.1",
     "typescript": "^7.0.2"
   },
+  "engines": {
+    "node": "26.x"
+  },
   "packageManager": "pnpm@12.29.0"
 }

@@ -29,7 +29,7 @@ import type {
   ReasoningLevel,
 } from "../../core/harness.ts";
 import { buildBundle, hashFile, hashInputs, listFiles } from "../bundle.ts";
-import { ensureNodeRuntime } from "../node-runtime.ts";
+import { ensureNodeRuntime, NODE_VERSION } from "../node-runtime.ts";
 import { agentTimeoutVariable, runnerFiles } from "./runner-files.ts";
 import { RUNNER_PROTOCOL } from "./runner-protocol.ts";
 import { copySource, hashTree } from "./snapshot.ts";
@@ -37,7 +37,6 @@ import { copySource, hashTree } from "./snapshot.ts";
 const execFileAsync = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
 export { runnerFiles };
-const NODE_VERSION = "24.19.0";
 const EVE_BUNDLE_RECIPE_VERSION = "13";
 
 export type EveSource =
@@ -168,7 +167,7 @@ async function prepare(
     )
   ).slice(0, 16);
   const provenance = { key, model: ctx.model, eve: resolvedEve.provenance };
-  const arch = await ensureNodeRuntime(ctx.cacheDir, NODE_VERSION);
+  const arch = await ensureNodeRuntime(ctx.cacheDir);
   const bundleDir = await buildBundle(ctx.cacheDir, key, async (building) => {
     const app = join(building, "app");
     await cp(options.agentDir, app, { recursive: true });
@@ -285,7 +284,7 @@ async function prepareInstalled(
   const key = createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 32);
   const cache = resolve(ctx.cacheDir);
   const destination = join(cache, "eve", key);
-  const arch = await ensureNodeRuntime(cache, NODE_VERSION);
+  const arch = await ensureNodeRuntime(cache);
   const provenance = { key, ...identity };
   const bundle: HarnessBundle = {
     dir: destination,
@@ -549,7 +548,7 @@ async function preparePrebuilt(
     )
   ).slice(0, 16);
   const provenance = { key, model: ctx.model, eve: { kind: "prebuilt", outputSha256 } };
-  const arch = await ensureNodeRuntime(ctx.cacheDir, NODE_VERSION);
+  const arch = await ensureNodeRuntime(ctx.cacheDir);
   const dir = await buildBundle(ctx.cacheDir, key, async (building) => {
     await mkdir(join(building, "app"), { recursive: true });
     await cp(output, join(building, "app/.output"), { recursive: true, verbatimSymlinks: true });

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { assertInstalledEve, createEveHarness, eveSettings, runnerFiles } from "./eve/index.ts";
 import { RUNNER_PROTOCOL } from "./eve/runner-protocol.ts";
+import { NODE_VERSION } from "./node-runtime.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -15,12 +16,12 @@ test("eve settings record the runner protocol and reasoning level", () => {
   assert.deepEqual(eveSettings("installed@1.5.0", "high"), {
     eve: "installed@1.5.0",
     reasoning: "high",
-    nodeVersion: "24.19.0",
+    nodeVersion: NODE_VERSION,
     runnerProtocol: RUNNER_PROTOCOL,
   });
   assert.deepEqual(eveSettings("prebuilt"), {
     eve: "prebuilt",
-    nodeVersion: "24.19.0",
+    nodeVersion: NODE_VERSION,
     runnerProtocol: RUNNER_PROTOCOL,
   });
 });

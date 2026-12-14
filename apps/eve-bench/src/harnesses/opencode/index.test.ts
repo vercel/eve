@@ -7,6 +7,7 @@ import test from "node:test";
 
 import { hashInputs } from "../bundle.ts";
 import { agentTimeoutFailure } from "../agent-deadline.ts";
+import { NODE_VERSION } from "../node-runtime.ts";
 import { exited } from "../test-processes.ts";
 
 import {
@@ -369,7 +370,7 @@ test("generated OpenCode bundle runs the pinned CLI through AI Gateway and write
   });
   const cacheDir = join(root, "cache");
   for (const arch of ["x64", "arm64"]) {
-    const nodeDir = join(cacheDir, "node-v24.19.0", arch);
+    const nodeDir = join(cacheDir, `node-v${NODE_VERSION}`, arch);
     const cliDir = join(cacheDir, "opencode-v2.4.2", arch);
     await mkdir(nodeDir, { recursive: true });
     await mkdir(cliDir, { recursive: true });
@@ -501,11 +502,11 @@ if (process.env.OPENCODE_TEST_HELPER_PID) {
     assert.deepEqual(bundle.settings, {
       version: "2.4.2",
       reasoning,
-      nodeVersion: "24.19.0",
+      nodeVersion: NODE_VERSION,
       usageSemantics: 2,
       instruction: "stdin",
     });
-    assert.equal(bundle.provenance?.nodeVersion, "24.19.0");
+    assert.equal(bundle.provenance?.nodeVersion, NODE_VERSION);
     assert.match(
       String(bundle.provenance?.provider),
       /anthropic on AI Gateway's Anthropic Messages API/u,
@@ -528,7 +529,7 @@ if (process.env.OPENCODE_TEST_HELPER_PID) {
         await hashInputs(
           "opencode:2.4.2",
           `reasoning:${reasoning}`,
-          "node:24.19.0",
+          `node:${NODE_VERSION}`,
           JSON.stringify(releases),
           runSh,
           config,
