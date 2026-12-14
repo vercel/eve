@@ -6,7 +6,12 @@ import {
   createFrameworkUserMessage,
   TOOL_RESULT_BOUNDARY,
 } from "#harness/messages.js";
-import { modelInstructions, withToolResultBoundary, withTrailingUserNote } from "./request.js";
+import {
+  cacheWaitGuidance,
+  modelInstructions,
+  withToolResultBoundary,
+  withTrailingUserNote,
+} from "./request.js";
 
 const other = { anthropicCache: undefined, gateway: false, provider: "openai" } as const;
 const gatewayAuto = { anthropicCache: undefined, gateway: true, provider: "anthropic" } as const;
@@ -16,6 +21,36 @@ const direct = (ttl: "5m" | "1h") =>
 const marker = (ttl: "5m" | "1h") => ({
   anthropic: { cacheControl: { type: "ephemeral", ...(ttl === "1h" && { ttl }) } },
   bedrock: { cachePoint: { type: "default", ...(ttl === "1h" && { ttl }) } },
+});
+
+describe("cache-aware waits", () => {
+  it("does not advertise an unsupported, disabled or unknown cache, or a missing wait tool", () => {
+    expect(cacheWaitGuidance(other, true, undefined, true)).toBeUndefined();
+    expect(cacheWaitGuidance(gatewayAuto, undefined, undefined, true)).toBeUndefined();
+    expect(cacheWaitGuidance(gatewayAuto, false, undefined, true)).toBeUndefined();
+    expect(
+      cacheWaitGuidance(gatewayAuto, true, { gateway: { caching: "off" } }, true),
+    ).toBeUndefined();
+    expect(
+      cacheWaitGuidance({ ...gatewayAuto, provider: "vercel" }, true, undefined, true),
+    ).toBeUndefined();
+    expect(cacheWaitGuidance(gatewayAuto, true, undefined, false)).toBeUndefined();
+  });
+  it("keeps the cached instruction prefix and derives a stable wait budget from the model", () => {
+    for (const profile of [gatewayAuto, direct("5m"), direct("1h")]) {
+      const waitGuidance = cacheWaitGuidance(profile, true, undefined, true);
+      expect(waitGuidance).toContain(
+        profile.anthropicCache?.ttl === "1h" ? "timeoutSeconds=3000" : "timeoutSeconds=240",
+      );
+      const instructions = ["base", "own"];
+      const original = [modelInstructions({ instructions, profile })].flat();
+      const guided = [
+        modelInstructions({ instructions, profile, waitGuidance, extraSystemNote: "retry" }),
+      ].flat();
+      expect(guided.slice(0, original.length)).toEqual(original);
+      expect(JSON.stringify(guided.at(-1))).toContain(`${waitGuidance}\\n\\nretry`);
+    }
+  });
 });
 
 describe("modelInstructions", () => {

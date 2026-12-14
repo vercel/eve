@@ -223,7 +223,7 @@ export async function decideHistory(
     if (input.request !== undefined) return Promise.resolve(input.request);
     let cached = cachedPrefixes.get(model);
     if (cached === undefined) {
-      cached = requestPrefix(stepSourceOf(runtime, store), model);
+      cached = requestPrefix(stepSourceOf(runtime, store), model, input.turnReference);
       cachedPrefixes.set(model, cached);
     }
     return cached;

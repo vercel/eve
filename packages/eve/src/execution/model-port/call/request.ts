@@ -110,15 +110,35 @@ export function prepareStepRequest(input: {
   return result;
 }
 
+export function cacheWaitGuidance(
+  profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
+  enabled: boolean | undefined,
+  providerOptions: Record<string, JsonObject> | undefined,
+  offersTaskWait: boolean,
+): string | undefined {
+  if (!enabled || !offersTaskWait) return undefined;
+  const ttl =
+    profile.anthropicCache?.ttl ??
+    (profile.gateway &&
+    profile.provider === "anthropic" &&
+    (providerOptions?.gateway?.caching ?? "auto") === "auto"
+      ? "5m"
+      : undefined);
+  if (!ttl) return undefined;
+  const budget = ttl === "5m" ? 240 : 3000;
+  return `Prompt cache: unchanged prefixes normally expire ${ttl} after the last matching model request. Hits refresh them; tool activity and child requests do not reliably refresh your history. Allow for generation and tool time. For a large context and a bounded wait likely to cross expiry, consider eve__task_wait timeoutSeconds=${budget} or less, or a similar sleep interval if a check is needed. Each wake costs another model call. Prefer one event-driven wait for unknown or very long jobs. Never shorten a requested delay, poll rapidly, or send progress just to keep the cache warm.`;
+}
+
 export type InstructionEntry = string | InstructionBlock;
 
 export function modelInstructions(input: {
   readonly instructions: string | readonly InstructionEntry[];
   readonly profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">;
   readonly extraSystemNote?: string;
+  readonly waitGuidance?: string;
 }): SystemModelMessage | SystemModelMessage[] | string | undefined {
   const { anthropicCache } = input.profile;
-  const note = input.extraSystemNote ?? "";
+  const note = [input.waitGuidance, input.extraSystemNote].filter(Boolean).join("\n\n");
 
   if (anthropicCache === undefined && typeof input.instructions === "string" && note === "") {
     return input.instructions === "" ? undefined : input.instructions;

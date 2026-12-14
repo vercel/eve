@@ -11,15 +11,14 @@ import type { HarnessSession } from "#harness/types.js";
 export async function requestPrefix(
   step: StepSource & { readonly session: Pick<HarnessSession, "outputSchema" | "rootSessionId"> },
   model: LanguageModel,
-  reference: RuntimeModelReference,
+  reference?: RuntimeModelReference,
 ): Promise<RequestPrefix> {
-  const enabled = reference.promptCache?.experimentalCacheAwareWaits;
-  const profile = resolveModelProfile(model, enabled ? reference.promptCache : undefined);
+  const profile = resolveModelProfile(model);
   const catalog = await stepCatalog(step);
   const waitGuidance = cacheWaitGuidance(
     profile,
-    enabled,
-    reference.providerOptions,
+    reference?.promptCache?.experimentalCacheAwareWaits,
+    reference?.providerOptions,
     offersTaskWait(catalog),
   );
   return {
