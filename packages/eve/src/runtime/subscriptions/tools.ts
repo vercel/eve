@@ -191,9 +191,18 @@ export async function subscribeToChannel(
     if (grant !== undefined) subscriptionInput = await checked(grant.input);
   }
   const bundle = requireCompiledBundle(sessionCtx);
-  const key = channelEventKey(event, subscriptionInput, bundle.compiledArtifactsSource.agentId);
+  const { agentId } = bundle.compiledArtifactsSource;
+  const inputKey = channelEventKey(event, subscriptionInput, agentId);
+  const key =
+    definition.matchScope === undefined
+      ? inputKey
+      : channelEventKey(
+          event,
+          await checked(definition.matchScope(structuredClone(subscriptionInput))),
+          agentId,
+        );
   const binding: SubscriptionBinding = {
-    id: channelSubscriptionId({ channelName, key, sessionId, executionPrincipal }),
+    id: channelSubscriptionId({ channelName, key: inputKey, sessionId, executionPrincipal }),
     source: {
       kind: "channel",
       name: channelName,

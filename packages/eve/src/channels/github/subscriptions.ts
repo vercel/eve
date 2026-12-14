@@ -14,7 +14,7 @@ import {
 } from "#channels/github/inbound.js";
 import { z } from "zod";
 import { GITHUB_WEBHOOK_SCOPES, type GitHubWebhookScope } from "#channels/github/webhook-scopes.js";
-import { statusPullNumbers } from "#channels/github/status-pulls.js";
+import { withoutPullRequestNumber } from "#channels/github/status-pulls.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type {
@@ -102,6 +102,7 @@ export function githubEventDefinitions(
       name,
       description: `The GitHub \`${event}\` webhook${action === undefined ? "" : ` with action \`${action}\``}. ${scopeDescription(scope)}`,
       inputSchema: inputSchema(scope),
+      ...(scope.commitHead && { matchScope: withoutPullRequestNumber }),
     };
   });
 }
@@ -234,8 +235,6 @@ function numbersAt(payload: JsonObject, path: string): number[] {
 }
 
 export async function emitGitHubWebhook(input: {
-  readonly api?: GitHubApiOptions;
-  readonly credentials?: GitHubChannelCredentials;
   readonly body: string;
   readonly contentType: string | undefined;
   readonly headers: Headers;
@@ -254,20 +253,6 @@ export async function emitGitHubWebhook(input: {
   const scopes = input.requireRepo
     ? occurrence.scopes.filter((scope) => scope.repo !== undefined)
     : occurrence.scopes;
-  const repo = scopes.find((scope) => scope.repo !== undefined);
-  if (repo && scopeOf(occurrence.name).commitHead) {
-    const { numbers, error } = await statusPullNumbers(input, occurrence.data);
-    await input.emit(
-      occurrence.name,
-      [...scopes, ...numbers.map((number) => ({ ...repo, number }))],
-      {
-        id: occurrence.id,
-        data: { ...occurrence.data, numbers },
-      },
-    );
-    if (error !== undefined) throw error;
-    return;
-  }
   await input.emit(occurrence.name, scopes, { id: occurrence.id, data: occurrence.data });
 }
 

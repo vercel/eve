@@ -1,11 +1,13 @@
 import { callGitHubApi, GitHubApiError, type GitHubApiRequest } from "#channels/github/api.js";
+import { GITHUB_WEBHOOK_SCOPES } from "#channels/github/webhook-scopes.js";
 import { createLogger } from "#context/logging.js";
+import type { ChannelOnEvent } from "#shared/channel-subscriptions.js";
 import type { JsonObject } from "#shared/json.js";
 import { z } from "zod";
 
 const log = createLogger("github.subscriptions");
 
-const statusPullInputSchema = z.object({
+const statusSchema = z.object({
   repository: z
     .string()
     .regex(/^[A-Za-z0-9_-]+\/[A-Za-z0-9._-]+$/u)
@@ -13,87 +15,73 @@ const statusPullInputSchema = z.object({
   payload: z.object({
     sha: z.string().regex(/^[A-Fa-f0-9]{40}$/u),
     installation: z.object({ id: z.number().positive() }).optional(),
-    branches: z
-      .array(
-        z.object({ name: z.string().min(1), commit: z.object({ sha: z.string().nullable() }) }),
-      )
-      .max(10)
-      .catch([]),
-    repository: z.object({ default_branch: z.string().optional() }).optional(),
   }),
 });
 
-const statusPullSchema = z.object({
-  number: z.number().int().positive(),
+const pullSchema = z.object({
   state: z.string(),
   base: z.object({ repo: z.object({ full_name: z.string() }) }),
   head: z.object({ sha: z.string() }),
 });
 
-export interface StatusPullLookup {
-  readonly numbers: number[];
-  readonly error?: unknown;
+type GitHubRequestOptions = Pick<GitHubApiRequest, "api" | "credentials">;
+
+function isCommitHeadEvent(name: string): boolean {
+  return (
+    Object.hasOwn(GITHUB_WEBHOOK_SCOPES, name) &&
+    "commitHead" in GITHUB_WEBHOOK_SCOPES[name as keyof typeof GITHUB_WEBHOOK_SCOPES]
+  );
 }
 
-export async function statusPullNumbers(
-  input: Pick<GitHubApiRequest, "api" | "credentials">,
-  data: JsonObject,
-): Promise<StatusPullLookup> {
-  const parsedInput = statusPullInputSchema.safeParse(data);
-  if (!parsedInput.success) return { numbers: [] };
+export function withoutPullRequestNumber(input: JsonObject): JsonObject {
+  return Object.fromEntries(Object.entries(input).filter(([key]) => key !== "number"));
+}
 
-  const { repository, payload } = parsedInput.data;
-  const owner = repository.slice(0, repository.indexOf("/"));
-  const numbers = new Set<number>();
-  const list = async (path: string) => {
+async function statusHeadsPullRequest(
+  request: GitHubRequestOptions,
+  data: JsonObject,
+  number: number,
+): Promise<boolean> {
+  const parsed = statusSchema.safeParse(data);
+  if (!parsed.success) return false;
+  const { repository, payload } = parsed.data;
+  try {
     const response = await callGitHubApi<unknown>({
-      api: input.api,
-      credentials: input.credentials,
+      api: request.api,
+      credentials: request.credentials,
       installationId: payload.installation?.id,
       method: "GET",
-      path,
+      path: `/repos/${repository}/pulls/${number}`,
     });
-    const pulls = z.array(statusPullSchema).max(100).parse(response.body);
-    for (const pull of pulls) {
-      if (
-        pull.state === "open" &&
-        pull.base.repo.full_name.toLowerCase() === repository.toLowerCase() &&
-        pull.head.sha === payload.sha
-      ) {
-        numbers.add(pull.number);
-      }
-    }
-    return pulls.length;
-  };
-  const onDefaultBranch = payload.branches.some(
-    (branch) => branch.name === payload.repository?.default_branch,
-  );
-  const headBranches = onDefaultBranch
-    ? payload.branches.filter((branch) => branch.commit.sha === payload.sha)
-    : [];
-
-  try {
-    for (let page = 1; page <= 5; page += 1) {
-      const count = await list(
-        `/repos/${repository}/commits/${payload.sha}/pulls?per_page=100&page=${page}`,
-      );
-      if (count < 100) break;
-    }
-    for (const branch of headBranches) {
-      await list(
-        `/repos/${repository}/pulls?state=open&per_page=100&head=${encodeURIComponent(`${owner}:${branch.name}`)}`,
-      );
-    }
+    const pull = pullSchema.parse(response.body);
+    return (
+      pull.state === "open" &&
+      pull.base.repo.full_name.toLowerCase() === repository.toLowerCase() &&
+      pull.head.sha === payload.sha
+    );
   } catch (error) {
-    if (error instanceof GitHubApiError && (error.status === 403 || error.status === 404)) {
-      log.warn(
-        "GitHub status pull request lookup was denied; grant the App Pull requests: Read-only to scope statuses to pull requests",
-        { path: error.path, status: error.status },
-      );
-      return { numbers: [...numbers] };
-    }
-    return { numbers: [...numbers], error };
+    if (!(error instanceof GitHubApiError) || (error.status !== 403 && error.status !== 404))
+      throw error;
+    log.warn(
+      "GitHub pull request read failed for a PR-scoped status subscription; grant the App Pull requests: Read-only",
+      { path: error.path, status: error.status },
+    );
+    return false;
   }
+}
 
-  return { numbers: [...numbers] };
+export function filterStatusByPullRequest(
+  onEvent: ChannelOnEvent,
+  request: GitHubRequestOptions,
+): ChannelOnEvent {
+  return async (input) => {
+    const { number } = input.subscription.input;
+    if (typeof number !== "number" || !isCommitHeadEvent(input.subscription.event))
+      return onEvent(input);
+    if (!(await statusHeadsPullRequest(request, input.event.data, number))) return null;
+    return onEvent({
+      ...input,
+      event: { ...input.event, data: { ...input.event.data, numbers: [number] } },
+    });
+  };
 }

@@ -199,6 +199,40 @@ it("derives the key emit derives from the input, comparing strings exactly", asy
   expect(upper!.id).not.toBe(lower!.id);
 });
 
+it("keys a subscription by the event's match scope, keeping one subscription per input", async () => {
+  const statuses = channelsOf([
+    "github",
+    () => null,
+    [
+      {
+        name: "status",
+        description: "A commit status.",
+        inputSchema: defineJsonSchema({ type: "object" }),
+        matchScope: ({ number: _number, ...scope }: JsonObject) => scope,
+      },
+    ],
+  ]);
+  const subscribe = (number: number) =>
+    inSession("s1", authOf("rui"), (ctx) =>
+      subscribeToChannel(
+        offeredSubscriptions(statuses),
+        { source: "github", event: "status", input: { owner: "vercel", number }, ttlMs: null },
+        undefined,
+        ctx,
+      ),
+    );
+  await subscribe(7);
+  await subscribe(8);
+
+  const [first, second] = host.start.mock.calls.map(
+    ([binding]) => binding as SubscriptionBinding & { source: { key: string; input: unknown } },
+  );
+  expect(first!.source.key).toBe(channelEventKey("status", { owner: "vercel" }));
+  expect(second!.source.key).toBe(first!.source.key);
+  expect(first!.source.input).toEqual({ owner: "vercel", number: 7 });
+  expect(first!.id).not.toBe(second!.id);
+});
+
 it("refuses a channel that defines onEvent without catalog", () => {
   expect(() =>
     offeredSubscriptions([{ name: "github", definition: { onEvent: () => null } }] as never),

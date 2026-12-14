@@ -113,6 +113,12 @@ export interface ChannelEventDefinition {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: ToolSchema;
+  /**
+   * Maps a subscription's `input` to the scope it receives occurrences under, when the channel
+   * checks the rest of the input in `onEvent` because occurrences do not carry it. Defaults to the
+   * input itself. The scope must match `inputSchema`, and `onEvent` still sees the full input.
+   */
+  readonly matchScope?: (input: JsonObject) => JsonObject;
 }
 
 /**
