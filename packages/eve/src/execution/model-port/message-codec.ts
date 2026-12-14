@@ -20,10 +20,11 @@ const MESSAGE_OPTIONS_MARKER = "__eveMessageProviderOptions";
 const ENCODED_URL_MARKER = "__eveUrl";
 const ENCODED_BYTES_MARKER = "__eveBytes";
 const SANDBOX_SCHEME = "eve-sandbox:";
+const BLOB_SCHEME = "eve-blob:";
 const MAX_JSON_DEPTH = 64;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const ALLOWED_URL_PROTOCOLS = new Set(["http:", "https:", "data:"]);
-const ALLOWED_BLOB_PROTOCOLS = new Set([SANDBOX_SCHEME]);
+const ALLOWED_BLOB_PROTOCOLS = new Set([SANDBOX_SCHEME, BLOB_SCHEME]);
 const ALLOWED_ENCODED_URL_PROTOCOLS = new Set(["http:", "https:", "data:", SANDBOX_SCHEME]);
 const LEGACY_ONLY_PART_TYPES = new Set([
   "image",
@@ -441,7 +442,7 @@ function fromAiSdkToolContentPart(raw: unknown): EvePart {
                 : typeof raw.mediaType === "string"
                   ? raw.mediaType
                   : "application/octet-stream",
-            source: raw.url.startsWith(SANDBOX_SCHEME)
+            source: isBlobRefUrl(raw.url)
               ? { kind: "blob", ref: raw.url }
               : { kind: "url", url: raw.url },
             type: "file",
@@ -500,14 +501,18 @@ function binaryToBase64(value: unknown): string | undefined {
   return undefined;
 }
 
+function isBlobRefUrl(raw: string): boolean {
+  return raw.startsWith(SANDBOX_SCHEME) || raw.startsWith(BLOB_SCHEME);
+}
+
 function extractFileSource(raw: unknown): EveFileSource | undefined {
   if (raw instanceof URL) {
-    return raw.href.startsWith(SANDBOX_SCHEME)
+    return isBlobRefUrl(raw.href)
       ? { kind: "blob", ref: raw.href }
       : { kind: "url", url: raw.href };
   }
   if (typeof raw === "string") {
-    if (raw.startsWith(SANDBOX_SCHEME)) return { kind: "blob", ref: raw };
+    if (isBlobRefUrl(raw)) return { kind: "blob", ref: raw };
     if (/^(?:https?|data):/i.test(raw)) return { kind: "url", url: raw };
     return { data: raw, kind: "base64" };
   }
@@ -590,6 +595,9 @@ function toAiSdkFilePart(part: EveFilePart, tagged = false): Record<string, unkn
     }
     case "blob": {
       const url = parseAllowedUrl(source.ref, ALLOWED_BLOB_PROTOCOLS);
+      if (url.protocol === BLOB_SCHEME) {
+        return { ...base, data: tagged ? { data: source.ref, type: "data" } : source.ref };
+      }
       return { ...base, data: tagged ? { type: "url", url } : url };
     }
     case "provider": {

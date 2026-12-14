@@ -913,4 +913,89 @@ describe("EveMessage <-> AI SDK ModelMessage codec", () => {
       { content: "Real assistant reply", role: "assistant" },
     ]);
   });
+
+  it("preserves raw eve-blob:// strings as blob refs without widening url protocols", () => {
+    const blobUri =
+      "eve-blob://attachment/session-1/eve-blob-01j00000000000000000000000?bytes=4&sha256=deadbeef";
+    const spilledUser: ModelMessage = {
+      content: [
+        {
+          data: blobUri,
+          filename: "report.pdf",
+          mediaType: "application/pdf",
+          type: "file",
+        },
+      ],
+      role: "user",
+    };
+
+    const eve = fromAiSdkMessage(spilledUser);
+    expect(eve).toEqual({
+      content: [
+        {
+          filename: "report.pdf",
+          mediaType: "application/pdf",
+          source: { kind: "blob", ref: blobUri },
+          type: "file",
+        },
+      ],
+      role: "user",
+    });
+    expect(toAiSdkMessage(eve)).toEqual(spilledUser);
+
+    expect(() =>
+      toAiSdkMessage({
+        content: [
+          {
+            mediaType: "application/pdf",
+            source: { kind: "url", url: blobUri },
+            type: "file",
+          },
+        ],
+        role: "user",
+      }),
+    ).toThrow(/Unsupported file URL protocol "eve-blob:"/);
+  });
+
+  it("classifies eve-blob:// image-url and file-url tool content as blob refs", () => {
+    const blobUri =
+      "eve-blob://attachment/session-1/eve-blob-01j00000000000000000000000?bytes=4&sha256=deadbeef";
+    const toolResult = decodeStoredMessage({
+      content: [
+        {
+          output: {
+            type: "content",
+            value: [
+              { type: "image-url", url: blobUri },
+              { mediaType: "application/pdf", type: "file-url", url: blobUri },
+            ],
+          },
+          toolCallId: "call_1",
+          toolName: "inspect",
+          type: "tool-result",
+        },
+      ],
+      role: "tool",
+    });
+
+    expect(fromAiSdkMessage(toolResult)).toEqual({
+      content: [
+        {
+          output: [
+            { mediaType: "image/*", source: { kind: "blob", ref: blobUri }, type: "file" },
+            {
+              mediaType: "application/pdf",
+              source: { kind: "blob", ref: blobUri },
+              type: "file",
+            },
+          ],
+          callId: "call_1",
+          outputKind: "content",
+          toolName: "inspect",
+          type: "tool-result",
+        },
+      ],
+      role: "tool",
+    });
+  });
 });
