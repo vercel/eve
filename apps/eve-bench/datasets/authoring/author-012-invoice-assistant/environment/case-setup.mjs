@@ -22,7 +22,7 @@ const pkg = {
   dependencies: {
     ai: aiVersion,
     eve: process.env.EVE_PACKAGE_SPEC,
-    next: "16.3.8",
+    next: "16.5.1",
     react: "19.2.6",
     "react-dom": "19.2.6",
     zod: "4.6.7",

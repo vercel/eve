@@ -28,7 +28,7 @@
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "eslint": "10.14.0",
-    "eslint-config-next": "16.4.6",
+    "eslint-config-next": "16.5.1",
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3"
   },
