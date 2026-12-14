@@ -351,6 +351,25 @@ test("distinguishes a direct rule timeout from a conflict and stops recovery if 
   assert.equal(await tempBranches(), "");
 });
 
+for (const direction of ["forward", "reverse"]) {
+  test(`cleans up when GitHub creates the ${direction} ref but loses the response`, async () => {
+    await conflictOnShared();
+    await resolve({ "shared.txt": "resolved\n" });
+    const tree = await git(work, "write-tree");
+    const head = await git(work, "rev-parse", "HEAD");
+    await assert.rejects(
+      run(["--repo", "owner/repo", "--branch", "feature"], work, {
+        FAKE_MERGE_RULE: "timeout",
+        FAKE_LOST_CREATE: direction,
+      }),
+      stderrMatches(direction === "forward" ? /502/u : /Invalid GitHub response/u),
+    );
+    assert.equal(await tempBranches(), "");
+    assert.equal(await git(remote, "rev-parse", "feature"), head);
+    assert.equal(await git(work, "write-tree"), tree);
+  });
+}
+
 for (const result of ["timeout", "late", "deny"] as const) {
   test(`reconciles the final ref update after a rule timeout: ${result}`, async () => {
     await conflictOnShared();

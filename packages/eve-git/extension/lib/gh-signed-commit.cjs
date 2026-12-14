@@ -213,17 +213,34 @@ async function publishLocalMerge(mergeHead) {
   }
   stagedChanges(expectedTree);
 
-  const temp = "gh-signed-commit/" + mergeHead.slice(0, 12) + "-" + Date.now().toString(36);
+  const temp =
+    "gh-signed-commit/" + mergeHead.slice(0, 12) + "-" + require("node:crypto").randomUUID();
   const reverse = temp + "-reverse";
   let active = temp;
   const temporaryBranches = [];
+  async function createTemporaryBranch(branch, sha) {
+    try {
+      await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", {
+        ref: "refs/heads/" + branch,
+        sha,
+      });
+    } catch (error) {
+      if (error.status >= 400 && error.status < 500 && error.status !== 408) throw error;
+      const tip = await branchHead(branch).catch(() => undefined);
+      if (tip === sha) temporaryBranches.push(branch);
+      else if (tip !== null)
+        process.stderr.write(
+          "gh-signed-commit: could not confirm temporary branch ownership; check " +
+            branch +
+            " manually\n",
+        );
+      throw error;
+    }
+    temporaryBranches.push(branch);
+  }
   let oid = null;
   try {
-    await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", {
-      ref: "refs/heads/" + temp,
-      sha: head,
-    });
-    temporaryBranches.push(temp);
+    await createTemporaryBranch(temp, head);
     let tip = head;
     if (restore.length > 0) {
       const trailers = (options.body || "")
@@ -251,11 +268,7 @@ async function publishLocalMerge(mergeHead) {
       process.stderr.write(
         error.message + "; trying once with the incoming commit as first parent\n",
       );
-      await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", {
-        ref: "refs/heads/" + reverse,
-        sha: mergeHead,
-      });
-      temporaryBranches.push(reverse);
+      await createTemporaryBranch(reverse, mergeHead);
       active = reverse;
       mergeOid = await mergeBranchOnGitHub(reverse, tip, message);
     }
@@ -736,7 +749,7 @@ async function request(method, path, body) {
       ([408, 502, 504].includes(response.status) || isRuleTimeout(response.status, reason))
     )
       throw new RefUpdateTimeout(message);
-    throw new Error(message);
+    throw Object.assign(new Error(message), { status: response.status });
   }
   if (!payload) throw new Error("Invalid GitHub response for " + method + " " + path);
   return payload;

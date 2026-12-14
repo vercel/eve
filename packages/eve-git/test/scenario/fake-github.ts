@@ -55,6 +55,9 @@ globalThis.fetch = async (url, init = {}) => {
 
   if (pathname.endsWith("/git/refs") && method === "POST") {
     git(["update-ref", body.ref, body.sha, ""]);
+    const create = process.env.FAKE_LOST_CREATE;
+    if (create === "forward" && !body.ref.endsWith("-reverse")) return new Response("Bad Gateway", { status: 502 });
+    if (create === "reverse" && body.ref.endsWith("-reverse")) return new Response("{", { status: 201 });
     return Response.json({ object: { sha: body.sha } }, { status: 201 });
   }
 
