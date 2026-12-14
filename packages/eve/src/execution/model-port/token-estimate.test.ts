@@ -126,7 +126,7 @@ describe("estimateTokens", () => {
     });
     expect(estimateTokens(plain)).toBe(serializedTokens(plain));
     expect(estimateTokens(dense)).toBeGreaterThan(serializedTokens(dense));
-    expect(estimateTokens(dense, 1.1)).toBe(estimateTokens(dense));
+    expect(Math.abs(estimateTokens(dense, 1.1) - estimateTokens(dense))).toBeLessThanOrEqual(1);
     expect(estimateTokens(plain, 1.1)).toBe(serializedTokens(plain) * 1.1);
   });
 

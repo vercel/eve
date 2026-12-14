@@ -23,9 +23,17 @@ export function measureValueTokens(value: unknown): Measurement {
 }
 
 export function estimateTokens(value: unknown, scale = 1): number {
-  const { bytes, mediaTokens, densityTokens } = measureValueTokens(value);
-  const base = Math.ceil(bytes / 4) + mediaTokens;
-  return Math.max(base * scale, base + Math.ceil(densityTokens));
+  return estimateMeasuredTokens(measureValueTokens(value), scale);
+}
+
+export function estimateMeasuredTokens(measurement: Measurement, scale = 1): number {
+  const { bytes, mediaTokens, denseTools } = measurement;
+  const calibration = Math.max(1, scale);
+  let densityUplift = 0;
+  for (const { baseTokens, densityTokens } of denseTools ?? NO_DENSE_TOOLS) {
+    densityUplift += Math.max(0, densityTokens - baseTokens * (calibration - 1));
+  }
+  return (Math.ceil(bytes / 4) + mediaTokens) * calibration + Math.ceil(densityUplift);
 }
 
 function isPlainArray(value: unknown): value is readonly unknown[] {
@@ -47,7 +55,7 @@ function measureRecord(record: Readonly<Record<string, unknown>>): Measurement {
   let bytes = 0;
   if (record.role === "tool") return measure(record);
   let mediaTokens = 0;
-  let densityTokens = 0;
+  const denseTools: DenseToolMeasurement[] = [];
   for (const [key, item] of Object.entries(record)) {
     if (!isPlainArray(item)) {
       shell[key] = item;
@@ -57,37 +65,43 @@ function measureRecord(record: Readonly<Record<string, unknown>>): Measurement {
     const measured = measureArray(item);
     bytes += measured.bytes - 2;
     mediaTokens += measured.mediaTokens;
-    densityTokens += measured.densityTokens;
+    for (const tool of measured.denseTools ?? NO_DENSE_TOOLS) denseTools.push(tool);
   }
   const measured = measure(shell);
   return {
     bytes: bytes + measured.bytes,
-    densityTokens: densityTokens + measured.densityTokens,
     mediaTokens: mediaTokens + measured.mediaTokens,
+    ...(denseTools.length > 0 && { denseTools }),
   };
 }
 
 interface Measurement {
   readonly bytes: number;
   readonly mediaTokens: number;
+  readonly denseTools?: readonly DenseToolMeasurement[];
+}
+
+interface DenseToolMeasurement {
+  readonly baseTokens: number;
   readonly densityTokens: number;
 }
 
-const NULL_ITEM: Measurement = { bytes: 4, densityTokens: 0, mediaTokens: 0 };
+const NO_DENSE_TOOLS: readonly DenseToolMeasurement[] = [];
+const NULL_ITEM: Measurement = { bytes: 4, mediaTokens: 0 };
 
 const itemMeasurements = new WeakMap<object, Measurement>();
 
 function measureArray(items: readonly unknown[]): Measurement {
   let bytes = 2 + Math.max(0, items.length - 1);
   let mediaTokens = 0;
-  let densityTokens = 0;
+  const denseTools: DenseToolMeasurement[] = [];
   for (const item of items) {
     const measured = measureItem(item);
     bytes += measured.bytes;
     mediaTokens += measured.mediaTokens;
-    densityTokens += measured.densityTokens;
+    for (const tool of measured.denseTools ?? NO_DENSE_TOOLS) denseTools.push(tool);
   }
-  return { bytes, densityTokens, mediaTokens };
+  return { bytes, mediaTokens, ...(denseTools.length > 0 && { denseTools }) };
 }
 
 function measureItem(item: unknown): Measurement {
@@ -121,7 +135,14 @@ function measure(value: unknown): Measurement {
     serialized !== undefined && serialized.length >= 1_024 && isToolMessage(value)
       ? denseTextTokens(serialized)
       : 0;
-  return { bytes: utf8ByteLength(serialized ?? ""), densityTokens, mediaTokens };
+  const bytes = utf8ByteLength(serialized ?? "");
+  return {
+    bytes,
+    mediaTokens,
+    ...(densityTokens > 0 && {
+      denseTools: [{ baseTokens: bytes / 4 + mediaTokens, densityTokens }],
+    }),
+  };
 }
 
 function isToolMessage(value: unknown): boolean {

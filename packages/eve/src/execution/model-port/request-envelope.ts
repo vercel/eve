@@ -1,7 +1,10 @@
 import type { ModelMessage, ToolSet } from "ai";
 
 import { serializeInputSchema, type ToolSchemaSource } from "#tools/schema.js";
-import { measureValueTokens } from "#execution/model-port/token-estimate.js";
+import {
+  estimateMeasuredTokens,
+  measureValueTokens,
+} from "#execution/model-port/token-estimate.js";
 
 type Measurement = ReturnType<typeof measureValueTokens>;
 const toolCache = new WeakMap<object, readonly [string, unknown, unknown, unknown, Measurement]>();
@@ -49,11 +52,10 @@ export async function estimateRequestEnvelope(input: {
   const shellM = measureValueTokens({ instructions: input.instructions, messages: [], tools: [] });
   return Math.max(
     0,
-    Math.ceil((shellM.bytes + messagesM.bytes + toolsBytes - 4) / 4) +
-      shellM.mediaTokens +
-      messagesM.mediaTokens +
-      Math.ceil(messagesM.densityTokens) +
-      toolsMedia -
-      (Math.ceil(historyM.bytes / 4) + historyM.mediaTokens + Math.ceil(historyM.densityTokens)),
+    estimateMeasuredTokens({
+      ...messagesM,
+      bytes: shellM.bytes + messagesM.bytes + toolsBytes - 4,
+      mediaTokens: shellM.mediaTokens + messagesM.mediaTokens + toolsMedia,
+    }) - estimateMeasuredTokens(historyM),
   );
 }
