@@ -137,18 +137,22 @@ export async function decideWithTracing<
     context: host,
   });
   const captureContent = {
-    recordInputs: capture.emit && operation.capture.emit && operation.capture.recordInputs,
-    recordOutputs: capture.emit && operation.capture.emit && operation.capture.recordOutputs,
+    recordInputs:
+      capture.emit &&
+      capture.recordInputs &&
+      operation.capture.emit &&
+      operation.capture.recordInputs,
+    recordOutputs:
+      capture.emit &&
+      capture.recordOutputs &&
+      operation.capture.emit &&
+      operation.capture.recordOutputs,
   };
   const telemetry = {
     integrations: [...getRegisteredTelemetryIntegrations({ excludeEveOtelIntegration: true })],
     ...captureContent,
   };
-  const suppress =
-    !capture.emit ||
-    !operation.capture.emit ||
-    shouldSuppressGatewayTranscripts(capture) ||
-    shouldSuppressGatewayTranscripts(operation.capture);
+  const suppress = shouldSuppressGatewayTranscripts(captureContent);
   const requestOptions = applyDecisionGatewayTranscripts(options, model, suppress);
   try {
     const result = await operation.run(() => decideWithMetadata(requestOptions, { telemetry }));
