@@ -53,14 +53,16 @@ const KEY_LIST_PAGE_SIZE = 100;
 /**
  * The token of every subscription key hook alive in the Workflow backend, read page by page without
  * hook payloads. An index that starts empty, or lost its data, seeds itself from this before it
- * reports ready.
+ * reports ready. `sortOrder` is the order Workflow lists hooks in; it defaults to the service's own.
  */
-export async function* listSubscriptionKeyTokens(): AsyncGenerator<string> {
+export async function* listSubscriptionKeyTokens(
+  options: { readonly sortOrder?: "asc" | "desc" } = {},
+): AsyncGenerator<string> {
   const world = await getWorld();
   let cursor: string | undefined;
   do {
     const page = await world.hooks.list({
-      pagination: { cursor, limit: KEY_LIST_PAGE_SIZE },
+      pagination: { cursor, limit: KEY_LIST_PAGE_SIZE, sortOrder: options.sortOrder },
       resolveData: "none",
     });
     for (const hook of page.data) {

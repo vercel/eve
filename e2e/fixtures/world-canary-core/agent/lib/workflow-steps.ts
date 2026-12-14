@@ -35,23 +35,17 @@ export async function revisePlanStep(request: string): Promise<string> {
   return `rev:${request}`;
 }
 
-export async function listKeyTokensStep(): Promise<{
-  readonly complete: boolean;
-  readonly elapsedMs: number;
+export async function listKeyTokensStep(marker: string): Promise<{
+  readonly matching: readonly string[];
 }> {
   "use step";
 
-  // The shared preview project holds tens of thousands of hooks, so a full listing cannot finish
-  // inside an eval. Listing for a few seconds still fails on the first page if the service refuses
-  // the page size.
-  const startedAt = Date.now();
-  const deadline = new Promise<"timeout">((resolve) =>
-    setTimeout(() => resolve("timeout"), 10_000),
-  );
-  const tokens = listSubscriptionKeyTokens();
-  for (;;) {
-    const next = await Promise.race([tokens.next(), deadline]);
-    if (next === "timeout") return { complete: false, elapsedMs: Date.now() - startedAt };
-    if (next.done === true) return { complete: true, elapsedMs: Date.now() - startedAt };
+  // The shared preview project holds tens of thousands of old hooks, so list newest first and stop
+  // at the hook this run just opened.
+  const matching: string[] = [];
+  for await (const token of listSubscriptionKeyTokens({ sortOrder: "desc" })) {
+    if (token.includes(marker)) matching.push(token);
+    if (matching.length > 0) break;
   }
+  return { matching };
 }

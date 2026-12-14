@@ -2,16 +2,17 @@ import { defineEval } from "eve/evals";
 
 export default defineEval({
   description:
-    "listSubscriptionKeyTokens pages through the hosted Workflow backend at its page size without the service rejecting a request (hosted Workflow worlds only).",
+    "listSubscriptionKeyTokens finds the subscription key hook this run just opened in the hosted Workflow backend, newest first (hosted Workflow worlds only).",
   async test(t) {
     if (t.target.capabilities.devRoutes) {
       t.skip("Listing hooks from a steps context needs the hosted Vercel world.");
     }
-    const turn = await t.send("CANARY_WF_KEY_TOKENS");
+    const marker = `e2e-${crypto.randomUUID()}`;
+    const turn = await t.send(`CANARY_WF_KEY_TOKENS:${marker}`);
     turn.expectOk();
     turn.calledTool("list_key_tokens", {
       count: 1,
-      output: /"complete":(true|false),"elapsedMs":\d+/u,
+      output: new RegExp(`"matching":\\["eve:subscription-key:connection:${marker}:key"\\]`, "u"),
     });
     turn.noFailedCalls();
   },

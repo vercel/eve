@@ -1,15 +1,22 @@
 import { defineWorkflowTool } from "eve/tools";
+import { createHook } from "eve/workflow";
 import { z } from "zod";
 
 import { listKeyTokensStep } from "../lib/workflow-steps.js";
 
 export default defineWorkflowTool({
   description:
-    "List subscription key tokens from the hosted Workflow backend for a few seconds and report whether the service accepted the page size.",
-  async execute() {
+    "Open one subscription key hook and one unrelated hook, then list subscription key tokens from the hosted Workflow backend.",
+  async execute({ marker }) {
     "use workflow";
 
-    return await listKeyTokensStep();
+    const keyToken = `eve:subscription-key:connection:${marker}:key`;
+    using key = createHook({ token: keyToken });
+    using unrelated = createHook({ token: `canary-unrelated:${marker}` });
+    await key.getConflict();
+    await unrelated.getConflict();
+    const listed = await listKeyTokensStep(marker);
+    return { keyToken, matching: listed.matching };
   },
-  inputSchema: z.strictObject({}),
+  inputSchema: z.strictObject({ marker: z.string() }),
 });
