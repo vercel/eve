@@ -1,5 +1,5 @@
 import type { ApprovalStatus } from "#approval/definition.js";
-import type { ClearedBy } from "#protocol/session-events/families/call.js";
+import type { ClearedBy } from "#protocol/session-events/families/call-types.js";
 import type { RememberRequest } from "#approval/evaluation.js";
 
 export type NormalizedApprovalStatus = Exclude<ApprovalStatus, boolean>;

@@ -9,12 +9,10 @@ import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { promptQueue, type PromptQueueState } from "#channel/prompt-queue.js";
 import { settleSignIn, showSignIn, type SignInSurface } from "#channel/sign-in.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type {
-  ChannelEventContext,
-  ChannelEventOf,
-  CommittedLine,
-} from "#public/definitions/channel.js";
-import { failureNotice, replyTextOf } from "#public/channels/reply.js";
+import type { CommittedLine } from "#channel/adapter.js";
+import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
+import { failureNotice, replyTextOf } from "#channel/reply.js";
+import { startsReplyTurn } from "#channel/reply-turn.js";
 
 export interface ChannelSurface<TChannel> {
   typing?(channel: TChannel): Promise<void>;
@@ -73,7 +71,9 @@ export function surfaceEvents<TChannel extends { readonly state: object }>(
       "call.requested": async (event, ctx) => {
         if (!("callId" in event.data.owner)) await working(event, ctx);
       },
-      "turn.started": working,
+      "turn.started": async (event, ctx) => {
+        if (!startsReplyTurn(event, ctx.view)) await working(event, ctx);
+      },
     }),
     ...(queue !== undefined && { committed: queue }),
     async "interaction.opened"(event, ctx) {

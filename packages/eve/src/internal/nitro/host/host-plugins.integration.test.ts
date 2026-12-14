@@ -13,7 +13,7 @@ import { buildSingleRolldownChunk } from "#internal/bundler/rolldown.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostPlugins, type HostPluginsInput } from "#internal/nitro/host/host-plugins.js";
 import { createInstrumentationEntry } from "#internal/nitro/host/instrumentation-entry.js";
-import { bundleThroughPlugins } from "#internal/testing/rolldown-plugin-harness.js";
+import { bundleThroughPlugins } from "#testing/rolldown-plugin-harness.js";
 
 const APP_ROOT = "/tmp/weather-agent";
 const WORKFLOW_DIR = `${APP_ROOT}/.eve/workflow`;

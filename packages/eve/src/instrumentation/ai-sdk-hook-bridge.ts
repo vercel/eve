@@ -15,7 +15,7 @@ import {
   modelCallIdempotencyKey,
   toolCallIdempotencyKey,
 } from "#instrumentation/lifecycle.js";
-import { structuralProviderMetadata } from "#instrumentation/content.js";
+import { structuralProviderMetadata } from "#instrumentation/content-policy.js";
 import { modelContent, modelUsage } from "#compiled/@vercel/agent-runs/ai-sdk.js";
 
 type TelemetryEvent<TKey extends keyof Telemetry & `on${string}`> = Parameters<

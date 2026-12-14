@@ -1,10 +1,50 @@
-import type { RegistryCatalogItem } from "#cli/commands/registry.js";
+import type { SetupPrerequisite } from "#setup/integrations/shared/prerequisite.js";
 import { HumanActionRequiredError } from "#setup/human-action.js";
 import type { Prompter } from "#setup/prompter.js";
+import type { RegistrySetupCompletion } from "#setup/registry-setup-protocol.js";
 import { WizardCancelledError } from "#setup/step.js";
 import { withSpinner } from "#setup/with-spinner.js";
 
 import { createRegistrySession, type RegistrySessionResult } from "./registry-session.js";
+
+export interface RegistryCatalogItem {
+  address: string;
+  name: string;
+  title?: string;
+  type?: string;
+  description?: string;
+  source: string;
+}
+
+export interface RegistryCatalogResult {
+  items: RegistryCatalogItem[];
+  total: number;
+  errors: Array<{ message: string; registry: string }>;
+}
+
+export interface RegistrySetupIncomplete {
+  resumeCommand: string;
+  reason?: string;
+  prerequisite?: SetupPrerequisite;
+}
+
+export interface RegistryInstallOptions {
+  skipInstall?: boolean;
+  overwrite?: boolean;
+  skipSetup?: boolean;
+  yes?: boolean;
+  nonInteractive?: boolean;
+  answers?: Record<string, unknown>;
+  silent?: boolean;
+  prompter?: Prompter;
+  signal?: AbortSignal;
+}
+
+export interface RegistryInstallResult {
+  output: readonly string[];
+  setup?: RegistrySetupCompletion;
+  setupIncomplete?: RegistrySetupIncomplete;
+}
 
 type Item = RegistryCatalogItem;
 function label(item: Item): string {
@@ -12,8 +52,12 @@ function label(item: Item): string {
 }
 
 export interface RegistryFlowDeps {
-  browseRegistryCatalog: (typeof import("#cli/commands/registry.js"))["browseRegistryCatalog"];
-  installRegistryItem: (typeof import("#cli/commands/registry.js"))["installRegistryItem"];
+  browseRegistryCatalog: (appRoot: string) => Promise<RegistryCatalogResult>;
+  installRegistryItem: (
+    appRoot: string,
+    item: string,
+    options?: RegistryInstallOptions,
+  ) => Promise<RegistryInstallResult>;
   detectDeployment: (typeof import("#setup/project-resolution.js"))["detectDeployment"];
   runDeployFlow: (typeof import("./deploy.js"))["runDeployFlow"];
 }
@@ -34,6 +78,12 @@ function hasSettledOutcomes(
   return result !== undefined && result.outcomes.length > 0;
 }
 
+export type RegistryFlowRequiredDeps = Pick<
+  RegistryFlowDeps,
+  "browseRegistryCatalog" | "installRegistryItem"
+> &
+  Partial<Omit<RegistryFlowDeps, "browseRegistryCatalog" | "installRegistryItem">>;
+
 export async function runRegistryFlow(input: {
   appRoot: string;
   installRoot?: string;
@@ -44,7 +94,7 @@ export async function runRegistryFlow(input: {
   onScreen?: (input: { screen: "registry_install"; registrySelectedCount?: number }) => void;
   onItemStart?: (item: Item, index: number, total: number) => void;
   runItem?<T>(task: (signal?: AbortSignal) => Promise<T>): Promise<T>;
-  deps?: Partial<RegistryFlowDeps>;
+  deps: RegistryFlowRequiredDeps;
 }): Promise<{ kind: "done"; result: RegistrySessionResult } | { kind: "cancelled" }> {
   let session: ReturnType<typeof createRegistrySession> | undefined;
   try {
@@ -53,9 +103,7 @@ export async function runRegistryFlow(input: {
     if (initialAddress !== undefined && initialAddress !== "") {
       items = [{ address: initialAddress, name: initialAddress, source: "Registry" }];
     } else {
-      const browseRegistryCatalog =
-        input.deps?.browseRegistryCatalog ??
-        (await import("#cli/commands/registry.js")).browseRegistryCatalog;
+      const { browseRegistryCatalog } = input.deps;
       const catalogResult = await withSpinner(input.prompter, "Loading registry…", () =>
         browseRegistryCatalog(input.appRoot),
       );
@@ -80,9 +128,7 @@ export async function runRegistryFlow(input: {
       items = [item];
     }
 
-    const installRegistryItem =
-      input.deps?.installRegistryItem ??
-      (await import("#cli/commands/registry.js")).installRegistryItem;
+    const { installRegistryItem } = input.deps;
     const installRoot = input.installRoot ?? input.appRoot;
     const detectDeployment =
       input.deps?.detectDeployment ??

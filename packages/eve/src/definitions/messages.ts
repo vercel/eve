@@ -5,7 +5,7 @@ import {
   turnAnchorOf,
 } from "#harness/messages.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
-import type { AnchoredEntry, CallRecord } from "./definition.js";
+import type { AnchoredEntry, CallRecord } from "./harness/stack.js";
 
 export function announce(
   draft: CallRecord,
@@ -69,6 +69,9 @@ export function placeAnchored(
 
 function checkpointLength(messages: readonly HarnessModelMessage[]): number {
   const [marker, summary] = messages;
+  if ((marker as { readonly summary?: unknown } | undefined)?.summary === true) {
+    return 1;
+  }
   return marker?.role === "user" &&
     marker.kind === "context.compaction" &&
     summary?.role === "assistant"

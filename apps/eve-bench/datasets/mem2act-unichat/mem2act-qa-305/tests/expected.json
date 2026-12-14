@@ -1,0 +1,19 @@
+{
+  "tool": "getFlightData",
+  "arguments": {
+    "flight_number": "AA123"
+  },
+  "optionalArguments": {
+    "aircraft": "A320"
+  },
+  "caseInsensitive": [],
+  "acceptedValues": {
+    "aircraft": [
+      "Airbus A320"
+    ]
+  },
+  "schemaParameters": [
+    "aircraft",
+    "flight_number"
+  ]
+}

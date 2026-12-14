@@ -19,6 +19,7 @@ mock.module("eve/context", {
 mock.module("../../extension/extension.js", { exports: { default: { config: config() } } });
 mock.module("../../extension/lib/store.js", {
   exports: {
+    storageBackend: () => "blob",
     store: () => ({
       async active() {
         return structuredClone(active);
@@ -39,9 +40,9 @@ const authorize = (await import("../../extension/subagents/coordinator/hooks/aut
 function context(
   entries: { outcome?: string; output?: unknown; turn?: string; name?: string }[],
   auth: { authenticator: string; principalId: string; principalType: string } = {
-    authenticator: "app",
-    principalId: "eve:app",
-    principalType: "runtime",
+    authenticator: "basic",
+    principalId: "owner",
+    principalType: "user",
   },
 ) {
   const facts: { type: string; data: unknown }[] = [{ type: "session.started", data: {} }];

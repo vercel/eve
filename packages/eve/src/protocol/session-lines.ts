@@ -1,5 +1,10 @@
 import { isFactType, isProgressType } from "#protocol/session-events/catalog.js";
-import type { CommitLine, ProgressLine, StoredLine } from "#protocol/session-events/envelope.js";
+import {
+  isLiveProgress,
+  type CommitLine,
+  type ProgressLine,
+  type StoredLine,
+} from "#protocol/session-events/envelope.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 
 export function isKnownRecordType(type: unknown): boolean {
@@ -57,10 +62,23 @@ export function createEventReader(progressAt = new Date(0).toISOString()): {
   read(line: StoredLine, position: number): SessionStreamEvent[];
 } {
   let lastAt = progressAt;
+  let progressIndex = 1;
   return {
     read(line, position) {
       if ("facts" in line) lastAt = line.at;
-      return eventsOfLine(line, position, lastAt);
+      const events = eventsOfLine(line, position, lastAt);
+      if (isLiveProgress(line)) {
+        const event = events[0];
+        if (position < 0 || event === undefined || !isProgressType(event.type)) return [];
+        return [
+          {
+            ...event,
+            meta: { ...event.meta, position: { index: progressIndex++, line: position } },
+          },
+        ];
+      }
+      progressIndex = "facts" in line ? line.facts.length : 1;
+      return events;
     },
   };
 }

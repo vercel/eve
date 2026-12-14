@@ -41,6 +41,7 @@ describe("personal 1Password rollout", () => {
         throw new Error("Unexpected auth request");
       }),
       getSandbox: vi.fn(),
+      emitData: vi.fn(),
       to: vi.fn(),
       channel: { kind: "http", metadata: {} },
       getToken: vi.fn(),

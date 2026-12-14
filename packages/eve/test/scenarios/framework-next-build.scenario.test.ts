@@ -3,10 +3,10 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import type { ScenarioAppDescriptor } from "../../src/internal/testing/scenario-app.js";
-import { createNextEveProxyDescriptor } from "../../src/internal/testing/scenario-apps/next-eve-proxy.js";
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
-import { runPnpmCommand } from "../../src/internal/testing/run-pnpm-command.js";
+import type { ScenarioAppDescriptor } from "#testing/scenario-app.js";
+import { createNextEveProxyDescriptor } from "#testing/scenario-apps/next-eve-proxy.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
 
 const VERCEL_GENERATED_SERVICES_VERSION = "65.14.0";
 const VERCEL_PNPM_10_PROJECT_CREATED_AT = Date.UTC(2026, 6, 13);

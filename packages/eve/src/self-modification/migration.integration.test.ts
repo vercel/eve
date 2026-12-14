@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import type { SelfModificationSetupOperations } from "#self-modification/setup.js";
 import { headlessAsker, withAnswers } from "#setup/ask.js";
 import { integrationSetupEnvironment } from "#setup/integrations/shared/environment.js";

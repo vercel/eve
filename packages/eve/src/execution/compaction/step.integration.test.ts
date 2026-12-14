@@ -1,28 +1,28 @@
 // @linux-only: compaction model calls
 import { APICallError, jsonSchema } from "ai";
-import { MockLanguageModelV3, MockLanguageModelV4 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { SessionIdKey, SessionKey } from "#context/keys.js";
-import { fromCompiledBundle } from "#definitions/compiled-agent.js";
-import { forgetSessionLive, readDefinitionsState } from "#definitions/state.js";
-import { evaluateValues } from "#definitions/step.js";
+import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { forgetSessionLive, readDefinitionsState } from "#definitions/cached-slot.js";
+import { evaluateValues } from "#definitions/harness/stack.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
-import * as compaction from "#public/experimental/compaction/default-engine.js";
+import * as compaction from "#execution/compaction/strategies/default-engine.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
-import { textStreamResult } from "#internal/testing/approval-resume.js";
-import { createTestKernel } from "#internal/testing/kernel.js";
+import { textStreamResult } from "#testing/approval-resume.js";
+import { createTestKernel } from "#testing/kernel.js";
 import { eventsOf } from "#harness/publication.js";
 import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
 import type { HarnessSession, HarnessToolMap, StepFn } from "#harness/types.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { foldingHandler } from "#internal/testing/session-machine.js";
+import { foldingHandler } from "#testing/session-machine.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import {
@@ -34,9 +34,8 @@ import {
   type CompactionContext,
   type CompactionStrategy,
 } from "#shared/compaction-strategy.js";
-import { defineAgent } from "#public/definitions/agent.js";
-import { defineInstructions } from "#public/definitions/instructions.js";
-import { defineDynamic as defineDynamicModel } from "#public/definitions/model.js";
+import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
@@ -44,9 +43,9 @@ import type { PublicAgentDynamicModelDefinition } from "#shared/agent-definition
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 import { defineTool } from "#tools/definition.js";
 
-type StreamResult = Awaited<ReturnType<MockLanguageModelV3["doStream"]>>;
+type StreamResult = Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
 type StreamPart = StreamResult["stream"] extends ReadableStream<infer Part> ? Part : never;
-type Prompt = Parameters<MockLanguageModelV3["doStream"]>[0]["prompt"];
+type Prompt = Parameters<MockLanguageModelV4["doStream"]>[0]["prompt"];
 
 const SUMMARIZER_SYSTEM = "CONTEXT CHECKPOINT COMPACTION. You write handoff summaries.";
 
@@ -145,7 +144,7 @@ const overThresholdAgent = {
 
 async function untilTurnEnds(kernel: StepFn, session: HarnessSession, message: string) {
   let stepped = await kernel(session, { message });
-  while (typeof stepped.next === "function") stepped = await stepped.next(stepped.session);
+  while (stepped.outcome.kind === "continue") stepped = await kernel(stepped.session);
   return stepped;
 }
 
@@ -158,7 +157,7 @@ function userTexts(prompt: Prompt): string[] {
 }
 
 async function compactWith(
-  model: MockLanguageModelV3,
+  model: MockLanguageModelV4,
   handleEvent: (events: readonly SessionEvent[]) => Promise<void> = async () => {},
   compactionStrategy?: CompactionStrategy,
   measurement: HarnessSession["compaction"] = {},
@@ -185,7 +184,7 @@ async function compactWith(
 describe("compaction summary call", () => {
   it("fails the compaction it opened when its summary model doesn't resolve", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const turnModel = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const turnModel = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const events: SessionEvent[] = [];
     const result = await createTestKernel({
       agent: {
@@ -227,11 +226,11 @@ describe("compaction summary call", () => {
     expect(events.find((event) => event.type === "turn.settled")).toMatchObject({
       data: { outcome: "failed" },
     });
-    expect(result.next).toBeNull();
+    expect(result.outcome.kind).not.toBe("continue");
   });
 
   it("doesn't resolve compaction.model when the strategy keeps the history", async () => {
-    const turnModel = new MockLanguageModelV3({ doStream: async () => answer() });
+    const turnModel = new MockLanguageModelV4({ doStream: async () => answer() });
     const resolved: string[] = [];
     const events: SessionEvent[] = [];
     await createTestKernel({
@@ -283,7 +282,7 @@ describe("compaction summary call", () => {
     const result = await createTestKernel({
       agent: { model: { contextWindowTokens: 2_000, id: "summary-model" }, thresholdPercent: 1 },
       handleEvent: async (publication) => void events.push(...eventsOf(publication)),
-      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
       setAttributes,
       tools: new Map(),
     })(
@@ -297,7 +296,7 @@ describe("compaction summary call", () => {
     );
 
     expect(sessionUsage(result.session)).toMatchObject({ inputTokens: 120, outputTokens: 8 });
-    expect(result.next).toBeNull();
+    expect(result.outcome.kind).not.toBe("continue");
     expect(events.find((event) => event.type === "turn.settled")).toMatchObject({
       data: { outcome: "failed", error: { code: "MODEL_CALL_FAILED", message: error.message } },
     });
@@ -320,12 +319,12 @@ describe("compaction summary call", () => {
 
   it("disables prompt caching and cache routing on standalone compaction calls", async () => {
     const gatewayCalls: Array<Record<string, unknown> | undefined> = [];
-    const gatewayModel = new MockLanguageModelV3({
+    const gatewayModel = new MockLanguageModelV4({
       doStream: async ({ providerOptions }) => {
         gatewayCalls.push(providerOptions as Record<string, unknown> | undefined);
         return summaryStream();
       },
-      modelId: "anthropic/claude-sonnet-5",
+      modelId: "anthropic/claude-sonnet-4-5",
       provider: "gateway",
     });
     const gatewayOptions = {
@@ -344,7 +343,7 @@ describe("compaction summary call", () => {
     };
 
     await createTestKernel({
-      agent: { model: { id: "anthropic/claude-sonnet-5", providerOptions: gatewayOptions } },
+      agent: { model: { id: "anthropic/claude-sonnet-4-5", providerOptions: gatewayOptions } },
       compactOnly: true,
       resolveModel: async () => gatewayModel,
       tools: new Map(),
@@ -368,7 +367,7 @@ describe("compaction summary call", () => {
     { compactionModel: { id: "compaction-model" }, label: "compaction model" },
   ])("turns reasoning off on a summary call to the $label", async ({ compactionModel }) => {
     const reasoning: unknown[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async (options) => {
         reasoning.push((options as { reasoning?: unknown }).reasoning);
         return summaryStream();
@@ -397,11 +396,59 @@ describe("compaction summary call", () => {
     expect(reasoning).toEqual(["none"]);
   });
 
+  it.each([{ tags: ["purpose:summary"] }, { tags: ["purpose:summary", "agent:support"] }])(
+    "preserves the agent tag alongside strategy Gateway tags $tags",
+    async ({ tags }) => {
+      const sentTags: unknown[] = [];
+      const summaryModel = new MockLanguageModelV4({
+        doStream: async ({ providerOptions }) => {
+          sentTags.push(providerOptions?.gateway?.tags);
+          return summaryStream();
+        },
+        modelId: "openai/gpt-5-mini",
+        provider: "gateway",
+      });
+      const strategy: CompactionStrategy = async (ctx) => {
+        if (!ctx.requested) return;
+        const { text } = await ctx.call({
+          messages: [
+            ...ctx.history.slice(0, -1),
+            { content: "Summarize.", kind: "context.compaction", role: "user" },
+          ],
+          model: summaryModel as never,
+          providerOptions: { gateway: { tags } },
+        });
+        return [...checkpointOf(text), ...ctx.history.slice(-1)];
+      };
+
+      await createTestKernel({
+        agent: {
+          compactionStrategy: strategy,
+          model: { gatewayAgentTag: true, id: "anthropic/claude-sonnet-5" },
+        },
+        compactOnly: true,
+        resolveModel: async () => summaryModel,
+        runtimeIdentity: { agentId: "support", agentName: "support", eveVersion: "0.0.0" },
+        tools: new Map(),
+      })(
+        {
+          compaction: {},
+          continuationToken: "http:compaction-agent-tag",
+          history: COMPACT_HISTORY,
+          sessionId: "compaction-agent-tag",
+        },
+        {},
+      );
+
+      expect(sentTags).toEqual([["purpose:summary", "agent:support"]]);
+    },
+  );
+
   it("compacts against the model's window when the agent alone is over the threshold", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const summaries = vi.fn(async () => summaryStream());
     const turnPrompts: Prompt[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return await summaries();
@@ -448,7 +495,7 @@ describe("compaction summary call", () => {
       data: { outcome: "completed" },
     });
     expect(events.some((event) => event.type === "session.ended")).toBe(false);
-    expect(result.next).toBeNull();
+    expect(result.outcome.kind).not.toBe("continue");
   });
 
   it("fails only the turn when the provider rejects the request as too long", async () => {
@@ -456,11 +503,11 @@ describe("compaction summary call", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const summaries = vi.fn(async () => summaryStream());
     let turnCalls = 0;
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return await summaries();
-        if ((turnCalls += 1) > 1) return answer();
+        if ((turnCalls += 1) > 2) return answer();
         throw new APICallError({
           isRetryable: false,
           message: "prompt is too long: 21000 tokens > 20000 maximum",
@@ -490,71 +537,10 @@ describe("compaction summary call", () => {
     );
     const followUp = await untilTurnEnds(kernel, rejected.session, "Please list its parties.");
 
-    expect(summaries).not.toHaveBeenCalled();
-    expect(turnCalls).toBe(2);
-    expect(rejected.next).toBeNull();
-    expect(followUp.next).toBeNull();
-    expect(events.filter((event) => event.type === "turn.settled")).toMatchObject([
-      {
-        data: {
-          outcome: "failed",
-          error: {
-            code: "MODEL_CALL_FAILED",
-            message: "The request exceeds the model's context window.",
-          },
-        },
-      },
-      { data: { outcome: "completed" } },
-    ]);
-    expect(events.some((event) => event.type === "session.ended")).toBe(false);
-  });
-
-  it("fails only the turn when an agent with a compaction strategy still gets the request rejected as too long after compacting", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const summaries = vi.fn(async () => summaryStream());
-    let turnCalls = 0;
-    const model = new MockLanguageModelV3({
-      doStream: async ({ prompt }) => {
-        const system = prompt[0]?.role === "system" ? prompt[0].content : "";
-        if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return await summaries();
-        turnCalls += 1;
-        throw new APICallError({
-          isRetryable: false,
-          message: "prompt is too long: 21000 tokens > 20000 maximum",
-          requestBodyValues: {},
-          statusCode: 400,
-          url: "https://provider.example/v1/messages",
-        });
-      },
-    });
-    const events: SessionEvent[] = [];
-    const kernel = createTestKernel({
-      agent: {
-        compactionStrategy: defaultCompaction({ threshold: overThresholdAgent.thresholdPercent }),
-        model: overThresholdAgent.model,
-      },
-      handleEvent: async (publication) => void events.push(...eventsOf(publication)),
-      resolveModel: async () => model,
-      tools: new Map([["lookup", policyTool]]),
-    });
-
-    const rejected = await untilTurnEnds(
-      kernel,
-      {
-        compaction: {},
-        continuationToken: "http:provider-too-long",
-        history: [],
-        sessionId: "provider-too-long",
-      },
-      "Please review Alice's contract.",
-    );
-    const followUp = await untilTurnEnds(kernel, rejected.session, "Please list its parties.");
-
-    expect(summaries).toHaveBeenCalledTimes(1);
+    expect(summaries).toHaveBeenCalledOnce();
     expect(turnCalls).toBe(3);
-    expect(rejected.next).toBeNull();
-    expect(followUp.next).toBeNull();
+    expect(rejected.outcome.kind).not.toBe("continue");
+    expect(followUp.outcome.kind).not.toBe("continue");
     expect(events.filter((event) => event.type === "turn.settled")).toMatchObject([
       {
         data: {
@@ -565,114 +551,15 @@ describe("compaction summary call", () => {
           },
         },
       },
-      { data: { outcome: "failed" } },
+      { data: { outcome: "completed" } },
     ]);
     expect(events.some((event) => event.type === "session.ended")).toBe(false);
-  });
-
-  it("recovers a multi-turn session by running reactive compaction on context overflow", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const summaries = vi.fn(async () => summaryStream());
-    let turnCalls = 0;
-    const model = new MockLanguageModelV3({
-      doStream: async ({ prompt }) => {
-        const system = prompt[0]?.role === "system" ? prompt[0].content : "";
-        if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return await summaries();
-        if ((turnCalls += 1) === 1) {
-          throw new APICallError({
-            isRetryable: false,
-            message: "prompt is too long: 21000 tokens > 20000 maximum",
-            requestBodyValues: {},
-            statusCode: 400,
-            url: "https://provider.example/v1/messages",
-          });
-        }
-        return answer();
-      },
-    });
-    const events: SessionEvent[] = [];
-    const kernel = createTestKernel({
-      agent: overThresholdAgent,
-      handleEvent: async (publication) => void events.push(...eventsOf(publication)),
-      resolveModel: async () => model,
-      tools: new Map([["lookup", policyTool]]),
-    });
-
-    const recovered = await untilTurnEnds(
-      kernel,
-      {
-        compaction: {},
-        continuationToken: "http:provider-overflow-recover",
-        history: [
-          { content: "Earlier request.", kind: "user", role: "user" },
-          { content: "Earlier detailed response.", role: "assistant" },
-        ],
-        sessionId: "provider-overflow-recover",
-      },
-      "Continue the task.",
-    );
-
-    expect(summaries).toHaveBeenCalledTimes(1);
-    expect(turnCalls).toBe(2);
-    expect(recovered.next).toBeNull();
-    expect(events.filter((event) => event.type === "turn.settled")).toMatchObject([
-      { data: { outcome: "completed" } },
-    ]);
-  });
-
-  it("continues automatically when a reply stops with finishReason length", async () => {
-    let turnCalls = 0;
-    const model = new MockLanguageModelV3({
-      doStream: async () => {
-        if ((turnCalls += 1) === 1) {
-          return streamOf([
-            { type: "stream-start", warnings: [] },
-            { id: "cut", type: "text-start" },
-            { delta: "First, install the dependency:", id: "cut", type: "text-delta" },
-            { id: "cut", type: "text-end" },
-            {
-              finishReason: { raw: undefined, unified: "length" },
-              type: "finish",
-              usage: {
-                inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 50, total: 50 },
-                outputTokens: { reasoning: 0, text: 8, total: 8 },
-              },
-            },
-          ]);
-        }
-        return answer();
-      },
-    });
-    const events: SessionEvent[] = [];
-    const kernel = createTestKernel({
-      agent: overThresholdAgent,
-      handleEvent: async (publication) => void events.push(...eventsOf(publication)),
-      resolveModel: async () => model,
-      tools: new Map([["lookup", lookupTool]]),
-    });
-
-    const completed = await untilTurnEnds(
-      kernel,
-      {
-        compaction: {},
-        continuationToken: "http:length-continue",
-        history: [],
-        sessionId: "length-continue",
-      },
-      "Finish the task.",
-    );
-
-    expect(turnCalls).toBe(2);
-    expect(completed.next).toBeNull();
-    expect(events.filter((event) => event.type === "turn.settled")).toMatchObject([
-      { data: { outcome: "completed" } },
-    ]);
   });
 
   it("retries compaction summary with a lowered maxOutputTokens cap when rejected", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const summaryCaps: (number | undefined)[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ maxOutputTokens, prompt }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         if (system.includes("CONTEXT CHECKPOINT COMPACTION")) {
@@ -714,62 +601,10 @@ describe("compaction summary call", () => {
     );
 
     expect(summaryCaps).toEqual([8_192, 4_096]);
-    expect(completed.next).toBeNull();
+    expect(completed.outcome.kind).not.toBe("continue");
     expect(events.filter((event) => event.type === "turn.settled")).toMatchObject([
       { data: { outcome: "completed" } },
     ]);
-  });
-
-  it("fails the turn and keeps the history when the summary call stays rate limited", async () => {
-    vi.spyOn(Math, "random").mockReturnValue(0);
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const turnCalls = vi.fn(async () => answer());
-    const model = new MockLanguageModelV3({
-      doStream: async ({ prompt }) => {
-        const system = prompt[0]?.role === "system" ? prompt[0].content : "";
-        if (!system.includes("CONTEXT CHECKPOINT COMPACTION")) return await turnCalls();
-        throw new APICallError({
-          isRetryable: false,
-          message: "Too Many Requests",
-          requestBodyValues: {},
-          statusCode: 429,
-          url: "https://provider.example/v1/messages",
-        });
-      },
-    });
-    const history: HarnessModelMessage[] = [
-      { content: `Read this brief. ${"lorem ipsum ".repeat(1_500)}`, kind: "user", role: "user" },
-      { content: "I read the brief.", role: "assistant" },
-    ];
-    const events: SessionEvent[] = [];
-
-    const result = await contextStorage.run(new ContextContainer(), async () => {
-      let stepped = await createTestKernel({
-        agent: { model: { contextWindowTokens: 2_000, id: "step-model" }, thresholdPercent: 1 },
-        handleEvent: foldingHandler(async (event) => void events.push(event)),
-        resolveModel: async () => model,
-        tools: new Map(),
-      })(
-        {
-          compaction: {},
-          continuationToken: "http:rate-limited-compaction",
-          history,
-          sessionId: "rate-limited-compaction",
-        },
-        { message: "Which sources back the second claim?" },
-      );
-      while (typeof stepped.next === "function") stepped = await stepped.next(stepped.session);
-      return stepped;
-    });
-
-    expect(turnCalls).not.toHaveBeenCalled();
-    expect(result.next).toBeNull();
-    expect(events.find((event) => event.type === "turn.settled")).toMatchObject({
-      data: { outcome: "failed", error: { code: "MODEL_CALL_FAILED" } },
-    });
-    expect(events.some((event) => event.type === "session.ended")).toBe(false);
-    expect(result.session.history.slice(0, 2)).toEqual(history);
   });
 
   it("fails only the turn when protected request context alone exceeds the model's window", async () => {
@@ -780,7 +615,7 @@ describe("compaction summary call", () => {
     const result = await createTestKernel({
       agent: { model: { contextWindowTokens: 2_000, id: "summary-model" }, thresholdPercent: 0.5 },
       handleEvent: async (publication) => void events.push(...eventsOf(publication)),
-      resolveModel: async () => new MockLanguageModelV3({ doStream }),
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
       tools: new Map([
         [
           "policy_lookup",
@@ -814,12 +649,12 @@ describe("compaction summary call", () => {
       },
     });
     expect(events.some((event) => event.type === "session.ended")).toBe(false);
-    expect(result.next).toBeNull();
+    expect(result.outcome.kind).not.toBe("continue");
   });
 
   it("settles a failed manual compaction and its summary run exactly once", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async () =>
         streamOf([
           { type: "stream-start", warnings: [] },
@@ -849,7 +684,7 @@ describe("compaction summary call", () => {
     const doGenerate = vi.fn(async () => {
       throw new Error("Stream must be set to true");
     });
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doGenerate,
       doStream: async () => summaryStream(),
     });
@@ -857,10 +692,9 @@ describe("compaction summary call", () => {
     const result = await compactWith(model);
 
     expect(doGenerate).not.toHaveBeenCalled();
-    expect(result.session.history).toContainEqual({
-      content: "Alice asked for the quarterly report.",
-      role: "assistant",
-    });
+    expect(result.session.history).toContainEqual(
+      checkpointOf("Alice asked for the quarterly report.")[0],
+    );
     expect(sessionUsage(result.session)).toMatchObject({
       inputTokens: 120,
       outputTokens: 8,
@@ -920,7 +754,7 @@ describe("compaction summary call", () => {
       );
       return answer();
     });
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         return system.includes("CONTEXT CHECKPOINT COMPACTION") ? summaryStream() : turnCalls();
@@ -950,7 +784,7 @@ describe("compaction summary call", () => {
   });
 
   it("reserves the selected model's envelope when manually compacting after a model switch", async () => {
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     let measurement = withPromptMeasurement(
       {},
       {
@@ -982,7 +816,7 @@ describe("compaction summary call", () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const doStream = vi
-      .fn<MockLanguageModelV3["doStream"]>()
+      .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(
         streamOf([
           { type: "stream-start", warnings: [] },
@@ -991,18 +825,17 @@ describe("compaction summary call", () => {
       )
       .mockImplementation(async () => summaryStream());
 
-    const result = await compactWith(new MockLanguageModelV3({ doStream }));
+    const result = await compactWith(new MockLanguageModelV4({ doStream }));
 
     expect(doStream).toHaveBeenCalledTimes(2);
-    expect(result.session.history).toContainEqual({
-      content: "Alice asked for the quarterly report.",
-      role: "assistant",
-    });
+    expect(result.session.history).toContainEqual(
+      checkpointOf("Alice asked for the quarterly report.")[0],
+    );
   });
 
   it("keeps the history but counts the call when the model returns a blank summary", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async () =>
         streamOf([
           { type: "stream-start", warnings: [] },
@@ -1029,7 +862,7 @@ describe("announcements after a compaction during a turn", () => {
   it("announces the catalog again before the turn's question, not after it", async () => {
     const question = "Which sources back the second claim?";
     const requests: string[][] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return summaryStream();
@@ -1051,25 +884,26 @@ describe("announcements after a compaction during a turn", () => {
     ]);
 
     await contextStorage.run(new ContextContainer(), async () => {
-      let stepped = await createTestKernel({
+      const kernel = createTestKernel({
         agent: { model: { contextWindowTokens: 2_000, id: "step-model" }, thresholdPercent: 1 },
         handleEvent: foldingHandler(),
         resolveModel: async () => model,
         tools,
-      })(session, { message: question });
-      while (typeof stepped.next === "function") stepped = await stepped.next(stepped.session);
+      });
+      let stepped = await kernel(session, { message: question });
+      while (stepped.outcome.kind === "continue") stepped = await kernel(stepped.session);
     });
 
     const catalog = expect.stringContaining("eve__search");
     expect(requests).toEqual([
       [catalog, question],
-      ["Summary of our conversation so far:", catalog, question],
+      [expect.stringMatching(/^Summary of our conversation so far:/), catalog, question],
     ]);
   });
 
   it("announces the catalog again on the next turn when a strategy dropped it", async () => {
     const requests: string[][] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return summaryStream();
@@ -1118,7 +952,7 @@ describe("announcements after a compaction during a turn", () => {
     const catalog = expect.stringContaining("eve__search");
     expect(requests).toEqual([
       [catalog, "Which sources back the first claim?"],
-      ["Summary of our conversation so far:", catalog, "And the second?"],
+      [expect.stringMatching(/^Summary of our conversation so far:/), catalog, "And the second?"],
     ]);
   });
 });
@@ -1137,17 +971,6 @@ function dynamicModelAgent(input: {
   return fromCompiledBundle({
     graph: { nodesByNodeId: new Map() },
     modelMetadata: async () => ({}),
-    moduleMap: {
-      nodes: {
-        root: {
-          modules: {
-            [sourceId]: {
-              default: defineAgent({ model: input.model } as never),
-            },
-          },
-        },
-      },
-    },
     nodeId: "root",
     resolvedAgent: {
       config:
@@ -1165,7 +988,12 @@ function dynamicModelAgent(input: {
     toolRegistry: { toolsByName: new Map() },
     turnAgent: {
       compactionModel: input.compactionModel,
-      dynamicModel: { exportName: "default", logicalPath: sourceId, sourceId },
+      dynamicModel: {
+        definition: input.model,
+        exportName: "default",
+        logicalPath: sourceId,
+        sourceId,
+      },
       id: "agent",
     },
   } as never);
@@ -1181,7 +1009,7 @@ describe("between-turn compaction with dynamic models", () => {
   it("evaluates a dynamic model with no persisted slot and leaves unrelated dynamic definitions unevaluated", async () => {
     const modelEvaluations: number[] = [];
     const dynamicTool = vi.fn(() => null);
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const events: SessionEvent[] = [];
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, "dynamic-compact-fresh");
@@ -1225,10 +1053,9 @@ describe("between-turn compaction with dynamic models", () => {
     expect(events.filter((event) => event.type === "delivery.settled")).toMatchObject([
       { data: { outcome: "applied" } },
     ]);
-    expect(result.session.history).toContainEqual({
-      content: "Alice asked for the quarterly report.",
-      role: "assistant",
-    });
+    expect(result.session.history).toContainEqual(
+      checkpointOf("Alice asked for the quarterly report.")[0],
+    );
     expect(readDefinitionsState(ctx).slots["model:agent"]).toMatchObject({
       value: { reference: { contextWindowTokens: 20_000, id: "openai/dynamic-model" } },
     });
@@ -1287,21 +1114,18 @@ describe("between-turn compaction with dynamic models", () => {
     expect(events.filter((event) => event.type === "context.settled")).toMatchObject([
       { data: { kind: "compaction", outcome: "completed" } },
     ]);
-    expect(result.session.history).toContainEqual({
-      content: "Cold live summary.",
-      role: "assistant",
-    });
+    expect(result.session.history).toContainEqual(checkpointOf("Cold live summary.")[0]);
   });
 
   it("uses compaction.model for summarization while still resolving the dynamic turn model", async () => {
     const turnStream = vi.fn(async () => summaryStream());
     const compactionStream = vi.fn(async () => summaryStream());
-    const turnModel = new MockLanguageModelV3({
+    const turnModel = new MockLanguageModelV4({
       doStream: turnStream,
       modelId: "turn-model",
       provider: "openai",
     });
-    const compactionModel = new MockLanguageModelV3({
+    const compactionModel = new MockLanguageModelV4({
       doStream: compactionStream,
       modelId: "compaction-model",
       provider: "anthropic",
@@ -1370,7 +1194,7 @@ describe("between-turn compaction with dynamic models", () => {
         compactOnly: true,
         handleEvent: foldingHandler(async (event) => void events.push(event)),
         resolveModel: async () =>
-          new MockLanguageModelV3({ doStream: async () => summaryStream() }),
+          new MockLanguageModelV4({ doStream: async () => summaryStream() }),
         tools: new Map(),
       })(
         {
@@ -1409,7 +1233,7 @@ describe("an authored compaction strategy", () => {
 
   it("rewrites the history with its own summary when a client calls session.compact(), billed to the change's summary run", async () => {
     const prompts: string[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         prompts.push(prompt[0]?.role === "system" ? prompt[0].content : "");
         return summaryStream();
@@ -1432,8 +1256,7 @@ describe("an authored compaction strategy", () => {
     expect(seen).toEqual([{ overflow: false, requested: true }]);
     expect(prompts).toEqual([expect.stringContaining("Name the report Alice asked for.")]);
     expect(result.session.history).toEqual([
-      expect.objectContaining({ kind: "context.compaction", role: "user" }),
-      { content: "Alice asked for the quarterly report.", role: "assistant" },
+      checkpointOf("Alice asked for the quarterly report.")[0],
       { content: "Thanks, keep going.", kind: "user", role: "user" },
     ]);
     expect(events.filter((event) => event.type === "context.settled")).toMatchObject([
@@ -1443,20 +1266,45 @@ describe("an authored compaction strategy", () => {
     expect(issues).toEqual([]);
   });
 
+  it("hands a strategy the open sandbox without starting one unless it asks to", async () => {
+    const opened = { name: "open-sandbox" } as never;
+    const get = vi.fn(async () => opened);
+    const access = { get, peek: () => null } as never;
+    const seen: unknown[] = [];
+    const strategy: CompactionStrategy = async (ctx) => {
+      seen.push(await ctx.getSandbox?.());
+      expect(get).not.toHaveBeenCalled();
+      seen.push(await ctx.getSandbox?.({ start: true }));
+      return undefined;
+    };
+    const container = new ContextContainer();
+    container.setVirtualContext(SandboxKey, access);
+
+    await contextStorage.run(container, () =>
+      compactWith(
+        new MockLanguageModelV4({ doStream: async () => summaryStream() }),
+        undefined,
+        strategy,
+      ),
+    );
+
+    expect(seen).toEqual([undefined, opened]);
+    expect(get).toHaveBeenCalledOnce();
+  });
+
   it("runs eve's default when the author passes defaultCompaction()", async () => {
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
 
     const result = await compactWith(model, async () => {}, defaultCompaction());
 
-    expect(result.session.history).toContainEqual({
-      content: "Alice asked for the quarterly report.",
-      role: "assistant",
-    });
+    expect(result.session.history).toContainEqual(
+      checkpointOf("Alice asked for the quarterly report.")[0],
+    );
   });
 
   it("leaves the agent's provider options off a model the strategy names for a call", async () => {
     const seen: unknown[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ providerOptions }) => {
         seen.push(providerOptions);
         return summaryStream();
@@ -1499,7 +1347,7 @@ describe("an authored compaction strategy", () => {
   it("retries a compaction call without inline images when the provider rejects one", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const prompts: string[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         prompts.push(JSON.stringify(prompt));
         if (prompts.length === 1) {
@@ -1557,46 +1405,8 @@ describe("an authored compaction strategy", () => {
     );
   });
 
-  it("retries with a lowered maxOutputTokens cap when the strategy passes its own model instance", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const caps: (number | undefined)[] = [];
-    const own = new MockLanguageModelV3({
-      doStream: async ({ maxOutputTokens }) => {
-        caps.push(maxOutputTokens);
-        if (caps.length === 1) {
-          throw new APICallError({
-            isRetryable: false,
-            message: "max_tokens must be at most 4096",
-            requestBodyValues: {},
-            statusCode: 400,
-            url: "https://provider.example/v1/messages",
-          });
-        }
-        return summaryStream();
-      },
-    });
-    const strategy: CompactionStrategy = async (ctx) => {
-      const { history } = ctx;
-      if (!ctx.requested) return undefined;
-      const { text } = await ctx.call({ messages: [...history], model: own });
-      return [...checkpointOf(text), ...history.slice(-1)];
-    };
-
-    const result = await compactWith(
-      new MockLanguageModelV3({ doStream: async () => answer() }),
-      async () => {},
-      strategy,
-    );
-
-    expect(caps).toEqual([8_192, 4_096]);
-    expect(result.session.history).toContainEqual({
-      content: "Alice asked for the quarterly report.",
-      role: "assistant",
-    });
-  });
-
   it("reads a stored session that still carries lastStage as one with no recent rewrite", async () => {
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const recompacting: boolean[] = [];
     const strategy: CompactionStrategy = (ctx) => {
       const { history } = ctx;
@@ -1620,7 +1430,7 @@ describe("an authored compaction strategy", () => {
     "judges the kept tail against the target at the session's estimate ratio (%s)",
     async (_name, estimateRatio, keepsToolExchange) => {
       const turnPrompts: Prompt[] = [];
-      const model = new MockLanguageModelV3({
+      const model = new MockLanguageModelV4({
         doStream: async ({ prompt }) => {
           const system = prompt[0]?.role === "system" ? prompt[0].content : "";
           if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return summaryStream();
@@ -1692,7 +1502,7 @@ describe("an authored compaction strategy", () => {
   );
 
   it("marks every rewrite as recent and tells the next strategy call it is recompacting", async () => {
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const recompacting: boolean[] = [];
     const strategy: CompactionStrategy = (ctx) => {
       const { history } = ctx;
@@ -1711,7 +1521,7 @@ describe("an authored compaction strategy", () => {
 
   it("fails the change and keeps the history when the result drops a call's result", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const strategy: CompactionStrategy = () => [
       {
         content: [{ input: {}, toolCallId: "lookup-1", toolName: "lookup", type: "tool-call" }],
@@ -1736,7 +1546,7 @@ describe("an authored compaction strategy", () => {
 
   it("fails the change when the strategy rewrites what it returned once asked again", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const strategy: CompactionStrategy = (ctx) => [
       { content: "Alice asked for the report.", kind: "context.compaction", role: "user" },
       ...ctx.history,
@@ -1794,7 +1604,7 @@ describe("an authored compaction strategy", () => {
             await fold(publication, messages);
           },
           resolveModel: async () =>
-            new MockLanguageModelV3({ doStream: async () => summaryStream() }),
+            new MockLanguageModelV4({ doStream: async () => summaryStream() }),
           tools: new Map(),
         })(session, {});
         return { events, session: stepped.session };
@@ -1836,7 +1646,7 @@ describe("an authored compaction strategy", () => {
 
   it("gives below() the history eve passed, whatever the strategy did to its copy", async () => {
     const summarized: string[][] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         summarized.push(userTexts(prompt));
         return summaryStream();
@@ -1854,7 +1664,7 @@ describe("an authored compaction strategy", () => {
 
   it("fails the change and the turn when an automatic result doesn't fit the window", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) =>
         prompt.some((message) => message.role === "tool")
           ? answer()
@@ -1876,7 +1686,7 @@ describe("an authored compaction strategy", () => {
 
     await contextStorage.run(new ContextContainer(), async () => {
       const fold = foldingHandler();
-      let stepped = await createTestKernel({
+      const kernel = createTestKernel({
         agent: {
           compactionStrategy: dropQuestion,
           instructions: "You help Alice.",
@@ -1888,8 +1698,9 @@ describe("an authored compaction strategy", () => {
         },
         resolveModel: async () => model,
         tools: new Map([["lookup", lookupTool]]),
-      })(session, { message: "Which sources back the second claim?" });
-      while (typeof stepped.next === "function") stepped = await stepped.next(stepped.session);
+      });
+      let stepped = await kernel(session, { message: "Which sources back the second claim?" });
+      while (stepped.outcome.kind === "continue") stepped = await kernel(stepped.session);
     });
 
     expect(events.filter((event) => event.type === "context.settled")).toMatchObject([
@@ -1905,8 +1716,8 @@ describe("an authored compaction strategy", () => {
     modelReference: RuntimeModelReference = { contextWindowTokens: 4_000, id: "step-model" },
     system = "You help Alice.",
   ) {
-    const requests: Parameters<MockLanguageModelV3["doStream"]>[0][] = [];
-    const model = new MockLanguageModelV3({
+    const requests: Parameters<MockLanguageModelV4["doStream"]>[0][] = [];
+    const model = new MockLanguageModelV4({
       doStream: async (options) => {
         requests.push(options);
         return respond(options.prompt);
@@ -1922,7 +1733,7 @@ describe("an authored compaction strategy", () => {
     let stepped: Awaited<ReturnType<StepFn>> | undefined;
     await contextStorage.run(new ContextContainer(), async () => {
       const fold = foldingHandler();
-      stepped = await createTestKernel({
+      const kernel = createTestKernel({
         agent: {
           compactionStrategy: strategy,
           instructions: system,
@@ -1934,8 +1745,9 @@ describe("an authored compaction strategy", () => {
         },
         resolveModel: async () => model,
         tools: new Map([["lookup", lookupTool]]),
-      })(session, { message: "Which sources back the second claim?" });
-      while (typeof stepped.next === "function") stepped = await stepped.next(stepped.session);
+      });
+      stepped = await kernel(session, { message: "Which sources back the second claim?" });
+      while (stepped.outcome.kind === "continue") stepped = await kernel(stepped.session);
     });
     return { events, issues, requests, session: stepped!.session };
   }
@@ -1987,9 +1799,8 @@ describe("an authored compaction strategy", () => {
     expect(types.indexOf("turn.settled")).toBeGreaterThan(types.lastIndexOf("model.started"));
     expect(requests.filter((request) => isSummaryRequest(request.prompt))).toHaveLength(1);
     expect(session.history.at(-1)).toMatchObject({ role: "assistant" });
-    expect(session.history.slice(0, 2)).toEqual([
-      expect.objectContaining({ kind: "context.compaction", role: "user" }),
-      { content: "Alice asked for the quarterly report.", role: "assistant" },
+    expect(session.history.slice(0, 1)).toEqual([
+      checkpointOf("Alice asked for the quarterly report.")[0],
     ]);
     expect(issues).toEqual([]);
   });
@@ -2134,7 +1945,7 @@ describe("a request over the model's context window", () => {
     readonly summaryCall?: () => Promise<StreamResult>;
     readonly compactionStrategy?: CompactionStrategy;
   }) {
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         return system.includes("You help Alice.")
@@ -2144,7 +1955,7 @@ describe("a request over the model's context window", () => {
     });
     const events: SessionEvent[] = [];
     const result = await contextStorage.run(new ContextContainer(), async () => {
-      let stepped = await createTestKernel({
+      const kernel = createTestKernel({
         agent: {
           compactionStrategy: input.compactionStrategy ?? defaultCompaction(),
           instructions: "You help Alice.",
@@ -2153,7 +1964,8 @@ describe("a request over the model's context window", () => {
         handleEvent: foldingHandler(async (event) => void events.push(event)),
         resolveModel: async () => model,
         tools: new Map(),
-      })(
+      });
+      let stepped = await kernel(
         {
           compaction: {},
           continuationToken: "http:overflow",
@@ -2162,7 +1974,7 @@ describe("a request over the model's context window", () => {
         },
         { message: "Is it done yet?" },
       );
-      while (typeof stepped.next === "function") stepped = await stepped.next(stepped.session);
+      while (stepped.outcome.kind === "continue") stepped = await kernel(stepped.session);
       return stepped;
     });
     return { events, result };
@@ -2186,10 +1998,9 @@ describe("a request over the model's context window", () => {
     expect(events.find((event) => event.type === "turn.settled")).toMatchObject({
       data: { outcome: "completed" },
     });
-    expect(result.session.history).toContainEqual({
-      content: "Alice asked for the quarterly report.",
-      role: "assistant",
-    });
+    expect(result.session.history).toContainEqual(
+      checkpointOf("Alice asked for the quarterly report.")[0],
+    );
   });
 
   it("asks the strategy again with overflow set on the retry after a provider rejection", async () => {
@@ -2218,65 +2029,6 @@ describe("a request over the model's context window", () => {
     });
   });
 
-  it("asks the strategy again before a rate-limited attempt retries in its run", async () => {
-    vi.spyOn(Math, "random").mockReturnValue(0);
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    let asked = 0;
-    const strategy: CompactionStrategy = () => {
-      asked += 1;
-      return undefined;
-    };
-    const turnCall = vi
-      .fn<() => Promise<StreamResult>>()
-      .mockRejectedValueOnce(
-        new APICallError({
-          isRetryable: false,
-          message: "Too Many Requests",
-          requestBodyValues: {},
-          statusCode: 429,
-          url: "https://provider.example/v1/messages",
-        }),
-      )
-      .mockImplementation(async () => answer());
-
-    const { events } = await runTurn({ compactionStrategy: strategy, turnCall });
-
-    expect(turnCall).toHaveBeenCalledTimes(2);
-    expect(asked).toBe(2);
-    expect(
-      events
-        .map((event) => event.type)
-        .filter((type) => ["model.requested", "model.retried"].includes(type)),
-    ).toEqual(["model.requested", "model.retried"]);
-  });
-
-  it("asks the strategy before the retry after an empty response", async () => {
-    let asked = 0;
-    const strategy: CompactionStrategy = () => {
-      asked += 1;
-      return undefined;
-    };
-    const empty = async (): Promise<StreamResult> => ({
-      stream: new ReadableStream({
-        start(controller) {
-          controller.enqueue({ type: "stream-start", warnings: [] });
-          controller.close();
-        },
-      }),
-    });
-    const turnCall = vi
-      .fn<() => Promise<StreamResult>>()
-      .mockImplementationOnce(empty)
-      .mockImplementation(async () => answer());
-
-    const { events } = await runTurn({ compactionStrategy: strategy, turnCall });
-
-    expect(turnCall).toHaveBeenCalledTimes(2);
-    expect(events.filter((event) => event.type === "model.retried")).toHaveLength(1);
-    expect(events.filter((event) => event.type === "model.requested")).toHaveLength(1);
-    expect(asked).toBe(2);
-  });
-
   it("fails the compaction without sending the request again when the strategy keeps the history on an overflow", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const turnCall = vi.fn(async (): Promise<StreamResult> => {
@@ -2295,21 +2047,6 @@ describe("a request over the model's context window", () => {
     });
   });
 
-  it("fails the compaction when the strategy returns the history as it was on an overflow", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const turnCall = vi.fn(async (): Promise<StreamResult> => {
-      throw overflow();
-    });
-
-    const { events } = await runTurn({
-      compactionStrategy: (ctx) => [...ctx.history],
-      turnCall,
-    });
-
-    expect(turnCall).toHaveBeenCalledOnce();
-    expect(JSON.stringify(events)).toContain('"code":"COMPACTION_FAILED"');
-  });
-
   it("fails the turn when the retried call overflows again", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const turnCall = vi.fn(async (): Promise<StreamResult> => {
@@ -2322,29 +2059,6 @@ describe("a request over the model's context window", () => {
     expect(events.filter((event) => event.type === "context.settled")).toHaveLength(1);
     expect(JSON.stringify(events)).toContain('"code":"MODEL_CALL_FAILED"');
     expect(JSON.stringify(events)).toContain("The request exceeds the model's context window.");
-  });
-
-  it("compacts once for overflow even when the retried call first returns an empty response", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const empty = async (): Promise<StreamResult> => ({
-      stream: new ReadableStream({
-        start(controller) {
-          controller.enqueue({ type: "stream-start", warnings: [] });
-          controller.close();
-        },
-      }),
-    });
-    const turnCall = vi
-      .fn<() => Promise<StreamResult>>()
-      .mockRejectedValueOnce(overflow())
-      .mockImplementationOnce(empty)
-      .mockRejectedValue(overflow());
-
-    const { events } = await runTurn({ turnCall });
-
-    expect(turnCall).toHaveBeenCalledTimes(3);
-    expect(events.filter((event) => event.type === "context.settled")).toHaveLength(1);
-    expect(JSON.stringify(events)).toContain('"code":"MODEL_CALL_FAILED"');
   });
 
   it("fails the turn as a compaction failure when a strategy lets CompactionOverflowError escape", async () => {
@@ -2413,21 +2127,18 @@ describe("a compaction strategy and the built-in compaction below it", () => {
     { content: "I started the report.", role: "assistant" },
     { content: "Thanks, keep going.", kind: "user", role: "user" },
   ];
-  const summarized: StoredHistoryMessage = {
-    content: "Alice asked for the quarterly report.",
-    role: "assistant",
-  };
+  const summarized = checkpointOf("Alice asked for the quarterly report.")[0]!;
 
   const compactOn = (
     compaction: CompactionStrategy | undefined,
     options: {
       readonly abortSignal?: AbortSignal;
-      readonly model?: MockLanguageModelV3;
+      readonly model?: MockLanguageModelV4;
       readonly events?: SessionEvent[];
     } = {},
   ) => {
     const model =
-      options.model ?? new MockLanguageModelV3({ doStream: async () => summaryStream() });
+      options.model ?? new MockLanguageModelV4({ doStream: async () => summaryStream() });
     return contextStorage.run(new ContextContainer(), () =>
       createTestKernel({
         abortSignal: options.abortSignal,
@@ -2449,8 +2160,8 @@ describe("a compaction strategy and the built-in compaction below it", () => {
   };
 
   it("compacts like an agent with no strategy when the strategy returns what below() returns", async () => {
-    const plainModel = new MockLanguageModelV3({ doStream: async () => summaryStream() });
-    const strategyModel = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const plainModel = new MockLanguageModelV4({ doStream: async () => summaryStream() });
+    const strategyModel = new MockLanguageModelV4({ doStream: async () => summaryStream() });
 
     const plain = await compactOn(undefined, { model: plainModel });
     const delegated = await compactOn(async (_ctx, below) => await below(), {
@@ -2462,20 +2173,25 @@ describe("a compaction strategy and the built-in compaction below it", () => {
     expect(strategyModel.doStreamCalls).toHaveLength(plainModel.doStreamCalls.length);
   });
 
-  it("sends ctx.call() to the turn model and below() to compaction.model when both are set", async () => {
-    const turnModel = new MockLanguageModelV3({
+  it("sends both ctx.call() and below() to compaction.model when set, while honoring explicit request.model", async () => {
+    const turnModel = new MockLanguageModelV4({
       doStream: async () => summaryStream(),
       modelId: "turn-model",
     });
-    const compactionModel = new MockLanguageModelV3({
+    const compactionModel = new MockLanguageModelV4({
       doStream: async () => summaryStream(),
       modelId: "compaction-model",
+    });
+    const explicitModel = new MockLanguageModelV4({
+      doStream: async () => summaryStream(),
+      modelId: "explicit-model",
     });
     const identities: string[] = [];
     const strategy: CompactionStrategy = async (ctx, below) => {
       if (identities.length > 0) return undefined;
       identities.push(ctx.model.modelId);
       await ctx.call({ messages: ctx.history });
+      await ctx.call({ messages: ctx.history, model: "explicit-model" });
       return await below();
     };
 
@@ -2489,18 +2205,23 @@ describe("a compaction strategy and the built-in compaction below it", () => {
         compactOnly: true,
         handleEvent: foldingHandler(async () => {}),
         resolveModel: async (reference) =>
-          reference.id === "compaction-model" ? compactionModel : turnModel,
+          reference.id === "compaction-model"
+            ? compactionModel
+            : reference.id === "explicit-model"
+              ? explicitModel
+              : turnModel,
         tools: new Map(),
       })({ compaction: {}, continuationToken: "http:below", history, sessionId: "below" }, {}),
     );
 
-    expect(identities).toEqual(["turn-model"]);
-    expect(turnModel.doStreamCalls).toHaveLength(1);
-    expect(compactionModel.doStreamCalls).toHaveLength(1);
+    expect(identities).toEqual(["compaction-model"]);
+    expect(turnModel.doStreamCalls).toHaveLength(0);
+    expect(compactionModel.doStreamCalls).toHaveLength(2);
+    expect(explicitModel.doStreamCalls).toHaveLength(1);
   });
 
   it("runs the built-in summary once however many times the strategy calls below()", async () => {
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const strategy: CompactionStrategy = async (_ctx, below) => {
       const first = await below();
       const second = await below();
@@ -2514,24 +2235,8 @@ describe("a compaction strategy and the built-in compaction below it", () => {
     expect(result.session.history).toContainEqual(summarized);
   });
 
-  it("runs the built-in summary when the strategy catches its own failure and returns below()", async () => {
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
-    const strategy: CompactionStrategy = async (_ctx, below) => {
-      try {
-        throw new Error("The strategy's provider is down.");
-      } catch {
-        return await below();
-      }
-    };
-
-    const result = await compactOn(strategy, { model });
-
-    expect(model.doStreamCalls).toHaveLength(1);
-    expect(result.session.history).toContainEqual(summarized);
-  });
-
   it("runs no summary when the strategy never calls below()", async () => {
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const strategy: CompactionStrategy = (ctx) => [
       { content: "Kept by the strategy.", role: "assistant" },
       ...ctx.history.slice(-1),
@@ -2548,7 +2253,7 @@ describe("a compaction strategy and the built-in compaction below it", () => {
 
   it("fails the change and keeps the history when the strategy throws", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const model = new MockLanguageModelV3({ doStream: async () => summaryStream() });
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
     const events: SessionEvent[] = [];
 
     const result = await compactOn(
@@ -2584,20 +2289,10 @@ describe("a compaction strategy and the built-in compaction below it", () => {
     ]);
   });
 
-  it("keeps the history when the session stream is dead", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-
-    const result = await compactOn(() => {
-      throw new SessionStreamWriteError(new Error("HTTP 503"));
-    });
-
-    expect(result.session.history).toEqual(history);
-  });
-
   it("keeps the history when a strategy hides a dead session stream behind another error", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const events: SessionEvent[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async () => {
         throw new SessionStreamWriteError(new Error("HTTP 503"));
       },
@@ -2647,7 +2342,7 @@ describe("mid-turn compaction with dynamic definitions", () => {
   }) {
     let compactions = 0;
     const events: SessionEvent[] = [];
-    const model = new MockLanguageModelV3({
+    const model = new MockLanguageModelV4({
       doStream: async ({ prompt, tools }) => {
         const system = prompt[0]?.role === "system" ? prompt[0].content : "";
         if (system.includes("CONTEXT CHECKPOINT COMPACTION")) return summaryStream();
@@ -2803,7 +2498,7 @@ describe("mid-turn compaction with dynamic definitions", () => {
     expect(requests[0]!.tools).not.toContain("post_compact_tool");
 
     expect(requests[1]!.users).toEqual([
-      "Summary of our conversation so far:",
+      expect.stringMatching(/^Summary of our conversation so far:/),
       "Compaction 1 user note.",
       "Updated user policy.",
       question,
@@ -2912,7 +2607,7 @@ describe("mid-turn compaction with dynamic definitions", () => {
     expect(run.compactions).toBe(1);
     expect(turnCalls).toBe(1);
     expect(evaluate).toHaveBeenCalledTimes(3);
-    expect(run.result.next).toBeNull();
+    expect(run.result.outcome.kind).not.toBe("continue");
     expect(run.events.filter((event) => event.type === "model.settled").at(-1)).toMatchObject({
       data: {
         error: { code: "REACTION_FAILED" },

@@ -13,6 +13,7 @@ on:
 permissions:
   contents: read
   actions: read
+
 jobs:
   runner:
     if: >-
@@ -35,7 +36,7 @@ jobs:
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: "24"
+          node-version-file: .nvmrc
       - name: Install eve-bench dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts --filter @eve-internal/eve-bench...
       - name: Install latest eve (main) for compatibility checks
@@ -83,7 +84,7 @@ jobs:
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: "24"
+          node-version-file: .nvmrc
       - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
         with:
           version: "0.11.18"
@@ -99,3 +100,6 @@ jobs:
       - name: Test cancellation verifier readiness and rejection of broken implementations
         working-directory: apps/eve-bench
         run: uv run --no-project --python 3.13 python -m unittest release/verifier_test.py -v
+      - name: Test the LOCA market research grader against incomplete workbooks
+        working-directory: apps/eve-bench
+        run: uv run --no-project --python 3.13 --with numpy==2.2.6 --with pandas==3.1.2 --with openpyxl==3.1.5 python -m unittest release/loca_excel_market_research_test.py -v

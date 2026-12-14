@@ -33,7 +33,23 @@ it("hands a declared event to the subscriptions holding its scope", async () => 
 
   expect(host.emit).toHaveBeenCalledWith(
     "ci",
-    channelEventKey("build.failed", { project: "web" }),
+    [channelEventKey("build.failed", { project: "web" })],
+    occurrence,
+    artifacts,
+  );
+});
+
+it("hands a list of scopes to the subscriptions in one call, each as its own key", async () => {
+  const emit = createEmitChannelEventFn("ci", catalog, () => artifacts);
+
+  await emit("build.failed", [{ project: "web" }, { project: "api" }], occurrence);
+
+  expect(host.emit).toHaveBeenCalledExactlyOnceWith(
+    "ci",
+    [
+      channelEventKey("build.failed", { project: "web" }),
+      channelEventKey("build.failed", { project: "api" }),
+    ],
     occurrence,
     artifacts,
   );

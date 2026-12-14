@@ -2,23 +2,28 @@ import {
   estimateMediaTokens,
   readImageDimensions,
   type MediaMetadata,
-} from "#internal/attachments/media-metadata.js";
+} from "#shared/attachments/media-metadata.js";
 import {
   decodeSandboxRef,
   inlinesSandboxRefAsBytes,
   isSandboxRefUrl,
-} from "#internal/attachments/sandbox-refs.js";
+} from "#shared/attachments/sandbox-refs.js";
 import { isDeeplyFrozenData } from "#shared/value-delta.js";
+import { base64ToBytes, utf8ByteLength } from "#shared/bytes.js";
 
 const HEADER_BASE64_CHARS = 96 * 1024;
 const REMOTE_URL = /^https?:\/\//i;
 
-export function estimateTokens(value: unknown): number {
-  const { bytes, mediaTokens } = isPlainArray(value)
+export function measureValueTokens(value: unknown): Measurement {
+  return isPlainArray(value)
     ? measureArray(value)
     : isPlainRecord(value)
       ? measureRecord(value)
       : measure(value);
+}
+
+export function estimateTokens(value: unknown): number {
+  const { bytes, mediaTokens } = measureValueTokens(value);
   return Math.ceil(bytes / 4) + mediaTokens;
 }
 
@@ -101,7 +106,7 @@ function measure(value: unknown): Measurement {
     };
     return { mediaType, type };
   });
-  return { bytes: Buffer.byteLength(serialized ?? ""), mediaTokens };
+  return { bytes: utf8ByteLength(serialized ?? ""), mediaTokens };
 }
 
 interface OpaqueProviderPart {
@@ -211,7 +216,7 @@ function estimateInlineTokens(data: unknown, mediaType: string): number | undefi
 }
 
 function base64Header(base64: string): Uint8Array {
-  return Buffer.from(base64.slice(0, HEADER_BASE64_CHARS), "base64");
+  return base64ToBytes(base64.slice(0, HEADER_BASE64_CHARS));
 }
 
 function withHeaderMetadata(header: Uint8Array, mediaType: string, size: number): MediaMetadata {

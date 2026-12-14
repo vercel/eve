@@ -1,8 +1,11 @@
-import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
+import {
+  EXPLICIT_REASONING_LEVELS,
+  type ExplicitReasoningLevel,
+} from "#shared/agent-definition.js";
 
 import type { GatewayCatalogModel } from "./select-model.js";
 
-export type ReasoningLevel = Exclude<AgentReasoningDefinition, "provider-default">;
+export type ReasoningLevel = ExplicitReasoningLevel;
 
 export interface GatewayModelCapabilities {
   readonly reasoning: boolean;
@@ -10,14 +13,7 @@ export interface GatewayModelCapabilities {
   readonly fastMode: boolean;
 }
 
-export const ALL_REASONING_LEVELS: readonly ReasoningLevel[] = [
-  "none",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-];
+export const ALL_REASONING_LEVELS: readonly ReasoningLevel[] = EXPLICIT_REASONING_LEVELS;
 
 function reasoningLevels(model: GatewayCatalogModel): readonly ReasoningLevel[] {
   return model.reasoningEfforts.filter((value): value is ReasoningLevel =>

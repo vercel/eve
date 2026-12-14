@@ -1,4 +1,4 @@
-import type { AgentToolInput } from "#runtime/subagents/workflow.js";
+import type { AgentToolInput } from "#hosts/workflow/subagents/workflow.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
 export const AGENT_TOOL_NAME = "agent";

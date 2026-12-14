@@ -67,7 +67,12 @@ export interface ToolCallFacts {
   outcome: string;
   input?: unknown;
   output?: unknown;
-  error?: { name?: string; code: string };
+  error?: {
+    name?: string;
+    code: string;
+    /** The error message, so a host can derive a content-free category. It is never stored. */
+    message?: string;
+  };
   delegated: boolean;
 }
 /** Content-free attributes for one call, and whether its returned result reports a failure. */
@@ -130,9 +135,28 @@ export interface TraceInsights {
     costPerTurnUsd?: Spread;
   };
 }
+export interface FailureCoverage {
+  failures: number;
+  uncategorized: number;
+  withShape: number;
+  missingText: number;
+  unrecorded: number;
+  shapes: { shape: string; count: number }[];
+  groups: {
+    target: string;
+    signature?: string;
+    exitCode?: number;
+    status?: string;
+    shape?: string;
+    missingText?: boolean;
+    count: number;
+  }[];
+  remaining: number;
+}
 /** Window-wide tool, turn, feedback and run counts the analyst reads beside a finding. */
 export interface TelemetryOverview {
   window: Window;
+  failureCoverage?: FailureCoverage;
   tools: { target: string; calls: number; failures: number; delegated: number }[];
   turns: Record<string, number>;
   rejectedCalls: number;
@@ -163,6 +187,7 @@ export interface FindingEvidence {
   sessions: number;
   turns: number;
   principals: number;
+  failedPrincipals: number;
   delegated: { calls: number; failures: number };
   outcomes: Record<string, number>;
   errors: { key: string; count: number }[];
@@ -174,6 +199,14 @@ export interface FindingEvidence {
   latencyMs?: { p50: number; p95: number; max: number };
   feedback: { corrections: number; failures: number; successes: number };
   baseline?: { window: Window; samples: number; failures: number };
+  signatures: {
+    signature: string;
+    failures: number;
+    sessions: number;
+    principals: number;
+    unrecovered: number;
+    baselineFailures?: number;
+  }[];
   telemetryGaps: number;
 }
 export interface Evidence {
@@ -357,7 +390,16 @@ export interface Active {
 export interface Report {
   id: string;
   date: string;
-  status: string;
+  status:
+    | Experiment["status"]
+    | "already-running"
+    | "recovery-blocked"
+    | "insufficient-evidence"
+    | "no-findings"
+    | "setup-blocked"
+    | "revert-blocked"
+    | "no-change"
+    | "interrupted";
   checks: Check[];
   findings: Finding[];
   experiment?: Pick<
@@ -368,6 +410,7 @@ export interface Report {
   /** The evidence window this report analyzed, when the cycle read new evidence. */
   window?: Window;
 }
+export type ReportStatus = Report["status"];
 
 /** An independent analyst or maintainer model and its actual context and reasoning settings. */
 export type RoleModel =
@@ -407,18 +450,13 @@ export interface SelfImprovementOptions {
   /**
    * Host policy for who may start a cycle (`self-improvement__cycle`), read the ledger
    * (`status`), or inspect setup (`doctor`), in any conversation the host allows. Replaces the
-   * `owner` check. Decide from the verified `auth`, never from message text. The built-in app
-   * schedule is always allowed, and the work itself always runs with the configured service
-   * credentials, never the caller's. While other people's messages steer the caller's turn, these
+   * `owner` check. Decide from the verified `auth`, never from message text. The work itself
+   * always runs with the configured service credentials, never the caller's. While other people's messages steer the caller's turn, these
    * operations refuse without asking.
    */
   authorize?: (request: AccessRequest) => boolean | Promise<boolean>;
   models: { analyst: RoleModel; maintainer: RoleModel };
 
-  /** Standard five-field cron expression for the built-in schedule; defaults to "0 10 * * *". */
-  cron?: string;
-  /** Optional IANA timezone for the built-in schedule; defaults to UTC. */
-  timezone?: string;
   credentials?: { github?: () => Promise<string>; vercel?: () => Promise<string> };
 
   /** Private Blob by default; select Postgres explicitly with database or databaseUrl. */

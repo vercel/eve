@@ -3,20 +3,16 @@ import { describe, expect, it } from "vitest";
 
 import type { Approval } from "#approval/definition.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { ROOT_COMPILED_AGENT_NODE_ID } from "#compiler/manifest.js";
 import {
   ConnectionAuthorizationFailedError,
   ConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#execution/session-inbox/address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext, captureEvents } from "#internal/testing/entry-test-helpers.js";
-import { filterEventsByType } from "#internal/testing/events.js";
-import { startTestSession } from "#internal/testing/test-session-hosts.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";
+import { filterEventsByType } from "#testing/events.js";
+import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { ResolvedToolDefinition } from "#runtime/types.js";
@@ -468,15 +464,6 @@ async function createWeatherAuthRuntime(
   });
   const tools = [weatherTool("get_weather"), weatherTool("get_forecast")];
   const runtime = await createTestRuntime({ agent: { name: agentName }, tools });
-  for (const tool of tools) {
-    const manifestTool = runtime.manifest.tools.find((entry) => entry.name === tool.name);
-    if (manifestTool === undefined) {
-      throw new Error(`Expected ${tool.name} to be present in the test manifest.`);
-    }
-    runtime.moduleMap.nodes[ROOT_COMPILED_AGENT_NODE_ID]!.modules[manifestTool.sourceId] = {
-      default: { approval: tool.approval, execute: tool.execute },
-    };
-  }
   return {
     completeCalls: () => completeCalls,
     executions: () => executions,
@@ -499,7 +486,7 @@ async function startWeatherRun(
   message = "Use the get_weather tool to check the weather in Lisbon.",
   serializedContext: Record<string, unknown> = {},
 ) {
-  return await startTestSession("in-process", {
+  return await startInProcessTestSession({
     kind: "initial",
     ownerDeploymentId: "dpl_inline",
     input: { message },

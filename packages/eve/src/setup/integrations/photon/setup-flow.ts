@@ -4,7 +4,7 @@ import { select, text } from "../../ask.js";
 import { appendEnv } from "../../append-env.js";
 import type { VercelProjectReference } from "../../project-resolution.js";
 import { openUrl } from "../../primitives/open-url.js";
-import { deriveSlackConnectorSlug } from "../../scaffold/index.js";
+import { connectChannelTemplate, deriveSlackConnectorSlug } from "../../scaffold/index.js";
 import { writeTextFile } from "../../scaffold/files.js";
 import type { SetupApplyContext, SetupPrepareContext } from "../types.js";
 import { provisionPhotonConnector } from "./connect.js";
@@ -64,13 +64,12 @@ export default photonIMessageChannel({
 `;
 
 function connectTemplate(connectorUid: string): string {
-  return `import { connectPhotonCredentials } from "@vercel/connect/eve";
-import { photonIMessageChannel } from "eve/channels/photon";
-
-export default photonIMessageChannel({
-  credentials: connectPhotonCredentials(${JSON.stringify(connectorUid)}),
-});
-`;
+  return connectChannelTemplate({
+    channel: "photon",
+    channelExport: "photonIMessageChannel",
+    credentialsExport: "connectPhotonCredentials",
+    connectorUid,
+  });
 }
 
 export async function preparePhotonSetup(

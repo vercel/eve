@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createFakePrompter } from "#internal/testing/fake-prompter.js";
+import { createFakePrompter } from "#testing/fake-prompter.js";
 import type { Asker } from "#setup/ask.js";
 import { WizardCancelledError } from "../step.js";
 import { setupIntegration } from "./registry.js";

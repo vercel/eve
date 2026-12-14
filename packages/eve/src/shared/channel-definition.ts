@@ -1,4 +1,4 @@
-import { type ChannelCors } from "#channel/cors.js";
+import type { ChannelCors } from "#channel/cors.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { ChannelReceiveContext } from "#channel/channel-operations.js";
 import type { RouteDefinition } from "#channel/routes.js";
@@ -7,12 +7,12 @@ import type { ChannelContext } from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { TurnPolicy } from "#channel/types.js";
 import type { ChannelDelivery, ChannelDeliveryReplacement } from "#shared/channel-delivery.js";
-import type { UploadPolicyInput } from "#public/channels/upload-policy.js";
+import type { UploadPolicyInput } from "#shared/upload-policy.js";
 import type {
   AudienceContext,
   ConversationSpace,
   ConversationSpaceContext,
-} from "#shared/conversation-context.js";
+} from "#context/conversation-context.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { ChannelSubscriptionsDefinition } from "#shared/channel-subscriptions.js";
 

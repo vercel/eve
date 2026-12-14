@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { CallRecord } from "#definitions/definition.js";
+import type { CallRecord } from "#definitions/harness/stack.js";
 import { announce } from "#definitions/messages.js";
 import type { Announcement } from "#harness/announcements.js";
 import {

@@ -1,4 +1,4 @@
-import { shutdownActiveSandboxConnections } from "#execution/sandbox/active-connections.js";
+import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 
 const SANDBOX_SHUTDOWN_TIMEOUT_MS = 15_000;

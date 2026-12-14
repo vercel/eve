@@ -2,6 +2,7 @@
   "GitHubApiError",
   "GitHubApiMethod",
   "GitHubApiOptions",
+  "GitHubApiRequest",
   "GitHubApiResponse",
   "GitHubAppId",
   "GitHubAppRef",
@@ -42,6 +43,7 @@
   "GitHubWebhookSecret",
   "GitHubWebhookVerifier",
   "GitHubWorkflowRunEvent",
+  "callGitHubApi",
   "defaultGitHubAuth",
   "githubChannel",
   "githubContinuationToken"

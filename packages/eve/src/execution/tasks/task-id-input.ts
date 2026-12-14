@@ -6,12 +6,13 @@ import {
 import { isAgentTool } from "#execution/tasks/tool-entry-point.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
-import type { JsonObject } from "#shared/json.js";
 import { firstSentence } from "#shared/presentation-text.js";
 import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
-import { isToolSchema, type ToolSchema, withOptionalStringProperty } from "#tools/schema.js";
+import { TASK_ID_INPUT } from "#protocol/task-tools.js";
+import { withOptionalStringProperty } from "#tools/schema-combinators.js";
+import { isToolSchema, type ToolSchema } from "#tools/schema.js";
 
-export const TASK_ID_INPUT = "taskId";
+export { TASK_ID_INPUT };
 
 export function withTaskIdSchema(schema: ToolSchema): ToolSchema {
   return withOptionalStringProperty(schema, {
@@ -53,18 +54,7 @@ function agentCallLabel(name: string, input: unknown): string {
   return name === AGENT_TOOL_NAME ? brief : `${displayTitle(name)}: ${brief}`;
 }
 
-export interface ServeCallInput {
-  readonly input: JsonObject;
-  readonly taskId?: string;
-}
-
-const ABSENT_TASK_IDS: ReadonlySet<string> = new Set(["", "undefined", "null"]);
-
-export function splitTaskIdInput(modelInput: JsonObject): ServeCallInput {
-  const { [TASK_ID_INPUT]: taskId, ...input } = modelInput;
-  if (typeof taskId !== "string" || ABSENT_TASK_IDS.has(taskId)) return { input };
-  return { input, taskId };
-}
+export { splitTaskIdInput, type ServeCallInput } from "#execution/core/background-tasks.js";
 
 function appendSentence(description: string, sentence: string): string {
   const trimmed = description.trimEnd();

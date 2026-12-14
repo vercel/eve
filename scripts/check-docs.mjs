@@ -50,12 +50,35 @@ function parseFrontmatter(source) {
   const match = source.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!match) return null;
   const data = {};
+  let activeListKey = null;
   for (const line of match[1].split(/\r?\n/)) {
+    const listItem = line.match(/^\s+-\s+(.*)$/);
+    if (listItem && activeListKey) {
+      if (!Array.isArray(data[activeListKey])) data[activeListKey] = [];
+      data[activeListKey].push(listItem[1].trim().replace(/^["']|["']$/g, ""));
+      continue;
+    }
     const m = line.match(/^([\w-]+):\s*(.*)$/);
-    if (!m) continue;
+    if (!m) {
+      activeListKey = null;
+      continue;
+    }
     const [, key, rawValue] = m;
-    const value = rawValue.trim().replace(/^["']|["']$/g, "");
-    data[key] = value;
+    const trimmed = rawValue.trim();
+    if (trimmed === "") {
+      activeListKey = key;
+      data[key] = [];
+      continue;
+    }
+    activeListKey = null;
+    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+      const inner = trimmed.slice(1, -1).trim();
+      data[key] = inner
+        ? inner.split(",").map((item) => item.trim().replace(/^["']|["']$/g, ""))
+        : [];
+      continue;
+    }
+    data[key] = trimmed.replace(/^["']|["']$/g, "");
   }
   return data;
 }
@@ -274,6 +297,23 @@ export function validateDocs(rootDir = DEFAULT_DOCS_DIR, options = {}) {
         issue: "orphaned _parts/ file is not referenced by any `eve:include` directive",
       });
       continue;
+    }
+    if (!partial) {
+      const fm = parseFrontmatter(source);
+      for (const field of ["related", "prerequisites"]) {
+        const entries = fm?.[field];
+        if (!Array.isArray(entries)) continue;
+        for (const rawEntry of entries) {
+          const normalized = rawEntry.replace(/\/$/, "");
+          if (!normalized.startsWith("/docs/") || !urlToRelPath.has(normalized)) {
+            failures.push({
+              root: "docs",
+              file: rel,
+              issue: `frontmatter \`${field}\` entry \`${rawEntry}\` does not resolve to a rendered docs page`,
+            });
+          }
+        }
+      }
     }
     for (const rawTarget of extractInternalLinks(source)) {
       if (!rawTarget) continue;

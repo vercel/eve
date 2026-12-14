@@ -1,6 +1,11 @@
 ---
 title: "OpenAPI Connections"
 description: "Turn an OpenAPI 3.x or Swagger 2.0 document into eve connection tools, authorize calls, and control which operations the model can discover."
+related:
+  - /docs/connections
+  - /docs/connections/mcp
+  - /docs/guides/auth-and-route-protection
+  - /docs/concepts/security-model
 ---
 
 An OpenAPI connection turns an OpenAPI 3.x or Swagger 2.0 document into tools for your agent, one per operation. It lives in one file under `agent/connections/`. Use it when a service publishes an HTTP API contract.
@@ -199,10 +204,3 @@ Use `headers` instead for transport-wide headers that the spec doesn't declare a
 ## Schema annotations
 
 eve removes `default` and `example` annotations whose values don't match the declared schema type, so invalid examples don't mislead the model. A boolean property with `default: "false"` loses the annotation; `default: false` keeps it. eve doesn't coerce annotation values.
-
-## What to read next
-
-- [Connections](../connections): shared auth, headers, approval, and per-caller patterns.
-- [MCP connections](./mcp): use one when the service's MCP server should define the tools, or offers more than the raw HTTP API.
-- [Authentication](../guides/auth-and-route-protection): establish the caller identity required by user-scoped auth.
-- [Security model](../concepts/security-model): how connection credentials stay out of the model's reach.

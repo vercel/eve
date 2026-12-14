@@ -1,4 +1,7 @@
-import type { AgentReasoningDefinition, AgentStaticModelDefinition } from "#public/index.js";
+import type {
+  AgentReasoningDefinition,
+  AgentStaticModelDefinition,
+} from "#definitions/authoring/agent.js";
 
 export const DEPLOYED_OPTION_MOVED_MESSAGE =
   "The `deployed` option moved to the separate `eve/extensions/self-modification/remote` mount. Remove it from this local self-modification mount and mount `eve/extensions/self-modification/remote` instead.";

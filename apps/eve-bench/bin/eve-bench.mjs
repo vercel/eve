@@ -6,7 +6,10 @@ import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-/** Which script handles this invocation: the run wrapper or the capable CLI. */
+/**
+ * Which script handles this invocation: the run wrapper or the capable CLI.
+ * @param {readonly string[]} argv
+ */
 export function route(argv) {
   const [command, ...rest] = argv;
   if (command === "run") return { script: "./run.mjs", args: rest };

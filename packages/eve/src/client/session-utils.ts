@@ -8,7 +8,7 @@ import type { TurnOutcome } from "#protocol/session-events/families/turn.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import { openInteractions } from "#protocol/session-projection/selectors.js";
-import { interaction, type Interaction } from "#protocol/session-projection/reader.js";
+import { interaction, type Interaction } from "#protocol/session-projection/ui-selectors.js";
 
 interface TurnEventSummary {
   readonly boundary: SessionEvent | undefined;

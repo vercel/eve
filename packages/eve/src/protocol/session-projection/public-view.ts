@@ -1,18 +1,34 @@
+import { copyView, emptySessionView as emptyTables, type ReceivedEvent } from "./fold.js";
+import { foldEvents as foldTables } from "./fold-events.js";
 import {
-  copyView,
-  emptySessionView as emptyTables,
-  foldEvents as foldTables,
-  type ReceivedEvent,
-} from "./fold.js";
-import * as selectors from "./selectors.js";
+  activeTurn as selectActiveTurn,
+  callRun as selectCallRun,
+  callTurn as selectCallTurn,
+  openInteractions as selectOpenInteractions,
+  runTurn as selectRunTurn,
+} from "./selectors.js";
+import { promptQueueHead } from "#protocol/session-projection/reader.js";
 import {
+  activity as selectActivity,
+  callLabel as selectCallLabel,
+  callOutputSource as selectCallOutputSource,
+  callState as selectCallState,
+  callTask as selectCallTask,
+  conversation as selectConversation,
+  failure as selectFailure,
+  idle as selectIdle,
   interaction as showInteraction,
-  promptQueueHead,
+  partTurn as selectPartTurn,
+  queue as selectQueue,
+  reply as selectReply,
+  tasks as selectTasks,
+  waiting as selectWaiting,
+  type CallState,
   type Interaction,
-} from "#protocol/session-projection/reader.js";
+} from "./ui-selectors.js";
 import type { Capability } from "#protocol/session-events/families/call.js";
 import type { InteractionSubject } from "#protocol/session-events/families/interaction.js";
-import type { ErrorInfo } from "#protocol/session-events/envelope.js";
+import type { ErrorInfo, JsonValue } from "#protocol/session-events/envelope.js";
 import { sessionTables, snapshotOf, snapshotState, type SessionView } from "./session-view.js";
 import type {
   CallFilter,
@@ -28,14 +44,36 @@ import type {
   CallPreviewObservation,
   ContentPreviewObservation,
   Activity,
+  ObservationTiming,
   Waiting,
 } from "./observations.js";
 export type { SessionView } from "./session-view.js";
 export type * from "./observations.js";
 export type { ReceivedEvent } from "./fold.js";
-export type { CallState } from "./selectors.js";
-export { showsActivity } from "./selectors.js";
+export type { CallState } from "./ui-selectors.js";
+export { showsActivity } from "./ui-selectors.js";
 export type { RequestStatus } from "./request-status.js";
+
+const selectors = {
+  activeTurn: selectActiveTurn,
+  activity: selectActivity,
+  callLabel: selectCallLabel,
+  callOutputSource: selectCallOutputSource,
+  callRun: selectCallRun,
+  callState: selectCallState,
+  callTask: selectCallTask,
+  callTurn: selectCallTurn,
+  conversation: selectConversation,
+  failure: selectFailure,
+  idle: selectIdle,
+  openInteractions: selectOpenInteractions,
+  partTurn: selectPartTurn,
+  queue: selectQueue,
+  reply: selectReply,
+  runTurn: selectRunTurn,
+  tasks: selectTasks,
+  waiting: selectWaiting,
+};
 
 function frozen<T>(value: T): T {
   if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
@@ -161,7 +199,7 @@ export function calls(view: SessionView, filter: CallFilter = {}): readonly Call
 }
 
 /** Where a call stands, for a display; `undefined` when the view does not hold it. */
-export function callState(view: SessionView, callId: string): selectors.CallState | undefined {
+export function callState(view: SessionView, callId: string): CallState | undefined {
   return selectors.callState(sessionTables(view), callId);
 }
 
@@ -229,7 +267,8 @@ export function nextPrompt(view: SessionView): Interaction | undefined {
 export function delivery(view: SessionView, deliveryId: string): DeliveryObservation | undefined {
   const row = sessionTables(view).deliveries[deliveryId];
   if (row === undefined) return undefined;
-  const { status, turnId, outcome, reason, source, principal, parts, startedAt, endedAt } = row;
+  const { status, turnId, outcome, reason, source, principal, parts, reply, startedAt, endedAt } =
+    row;
   return frozen({
     deliveryId,
     status,
@@ -239,6 +278,7 @@ export function delivery(view: SessionView, deliveryId: string): DeliveryObserva
     source,
     principal,
     parts,
+    reply,
     startedAt,
     endedAt,
   });
@@ -452,4 +492,88 @@ export function contentPreviews(
       .filter((row) => filter.runId === undefined || row.runId === filter.runId)
       .map(({ partId, runId, kind, text }) => ({ partId, runId, kind, text })),
   );
+}
+
+/** Map of custom data kinds to their JSON-serializable payload types. */
+export type AppDataMap = Readonly<Record<string, JsonValue>>;
+
+/** One durable custom data entry projected from `data.emitted`. */
+export interface DataObservation<
+  TKind extends string = string,
+  TValue extends JsonValue = JsonValue,
+> {
+  readonly kind: TKind;
+  readonly id?: string;
+  readonly value: TValue;
+  readonly turnId?: string;
+  readonly taskId?: string;
+  readonly runId?: string;
+  readonly changeId?: string;
+  readonly timing: ObservationTiming;
+}
+
+function toDataObservation<TKind extends string, TValue extends JsonValue>(
+  row: import("./tables.js").DataRow,
+): DataObservation<TKind, TValue> {
+  return frozen({
+    ...(row.id !== undefined && { id: row.id }),
+    kind: row.kind as TKind,
+    ...(row.turnId !== undefined && { turnId: row.turnId }),
+    ...(row.taskId !== undefined && { taskId: row.taskId }),
+    ...(row.runId !== undefined && { runId: row.runId }),
+    ...(row.changeId !== undefined && { changeId: row.changeId }),
+    timing: {
+      startedAt: row.startedAt,
+      endedAt: row.updatedAtTime,
+    },
+    value: row.value as TValue,
+  });
+}
+
+/** Filter for selecting durable custom data with {@link data}. */
+export interface DataFilter<TKind extends string = string> {
+  readonly kind?: TKind;
+  readonly turnId?: string;
+}
+
+/** Durable custom data recorded on the session, optionally filtered by `kind` and/or `turnId`. */
+export function data<
+  TData extends AppDataMap = AppDataMap,
+  TKind extends keyof TData & string = keyof TData & string,
+>(
+  view: SessionView,
+  filter: DataFilter<TKind> = {},
+): readonly { [K in TKind]: DataObservation<K, TData[K]> }[TKind][] {
+  const rows = sessionTables(view).data ?? [];
+  return frozen(
+    rows
+      .filter(
+        (row) =>
+          (filter.kind === undefined || row.kind === filter.kind) &&
+          (filter.turnId === undefined || row.turnId === filter.turnId),
+      )
+      .map(
+        (row) => toDataObservation(row) as { [K in TKind]: DataObservation<K, TData[K]> }[TKind],
+      ),
+  );
+}
+
+/** Latest durable custom data value for `kind`, optionally filtered by `turnId` and/or `id`. */
+export function latestData<
+  TData extends AppDataMap = AppDataMap,
+  TKind extends keyof TData & string = keyof TData & string,
+>(
+  view: SessionView,
+  kind: TKind,
+  filter: { readonly turnId?: string; readonly id?: string } = {},
+): TData[TKind] | undefined {
+  const rows = sessionTables(view).data ?? [];
+  let latest: import("./tables.js").DataRow | undefined;
+  for (const row of rows) {
+    if (row.kind !== kind) continue;
+    if (filter.turnId !== undefined && row.turnId !== filter.turnId) continue;
+    if (filter.id !== undefined && row.id !== filter.id) continue;
+    if (latest === undefined || row.updatedAt >= latest.updatedAt) latest = row;
+  }
+  return latest === undefined ? undefined : frozen(latest.value as TData[TKind]);
 }

@@ -1,6 +1,6 @@
 import type { LanguageModel } from "ai";
 
-import { stepCatalog, stepSystem, type StepSource } from "#definitions/step.js";
+import { stepCatalog, stepSystem, type StepSource } from "#definitions/harness/stack.js";
 import type { RequestPrefix } from "#execution/compaction/strategy.js";
 import { modelInstructions } from "#execution/model-port/call/request.js";
 import { prepareModelTools } from "#execution/model-port/call/tools.js";

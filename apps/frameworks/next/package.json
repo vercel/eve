@@ -31,5 +31,8 @@
     "eslint-config-next": "16.4.6",
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3"
+  },
+  "engines": {
+    "node": "26.x"
   }
 }

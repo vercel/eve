@@ -9,6 +9,7 @@ function entry(overrides: Partial<GatewayCatalogModel> & { id: string }): Gatewa
     type: "language",
     owned_by: overrides.id.split("/")[0] ?? "",
     reasoningEfforts: [],
+    toggleReasoning: false,
     ...overrides,
   };
 }

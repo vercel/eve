@@ -19,7 +19,7 @@ const waitingTool: ContinuationSummary = {
   kind: "portable-tool",
   onSteer: "keep",
   version: 1,
-  waiting: { hookTokens: ["tok-1"], wakeAt: 2_000 },
+  waiting: { hookTokens: ["tok-1"] },
 };
 
 const earlierWait: ContinuationSummary = {
@@ -50,7 +50,8 @@ describe("ToolContinuation helpers", () => {
   });
 
   it("returns the earliest wakeAt across waiting continuations", () => {
+    const laterWait = { ...earlierWait, callId: "c-late", waiting: { wakeAt: 2_000 } };
     expect(earliestWakeAt([codeMode])).toBeUndefined();
-    expect(earliestWakeAt([waitingTool, earlierWait, codeMode])).toBe(1_000);
+    expect(earliestWakeAt([waitingTool, laterWait, earlierWait, codeMode])).toBe(1_000);
   });
 });

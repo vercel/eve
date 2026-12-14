@@ -2,9 +2,9 @@ import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import nodePath from "node:path";
 
-import type { CompiledWorkspaceResourceRoot } from "#compiler/manifest.js";
+import type { WorkspaceResourceRoot } from "#runtime/types.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/artifact-paths.js";
+import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/bundled-artifacts.js";
 import { getActiveRuntimeSession } from "#runtime/sessions/runtime-session.js";
 
 export const MAX_SKILL_FILE_BYTES = 512 * 1024;
@@ -80,7 +80,7 @@ export function installBundledSkillFiles(input: BundledSkillFiles): void {
 
 export function createCompiledSkillFileSource(input: {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
-  readonly workspaceResourceRoot: CompiledWorkspaceResourceRoot;
+  readonly workspaceResourceRoot: WorkspaceResourceRoot;
 }): SkillFileSource {
   if (
     input.compiledArtifactsSource.kind !== "disk" &&

@@ -2,6 +2,9 @@
 title: "Microsoft Teams Reference"
 description: "Teams channel options, credentials, dispatch, Connector security, delivery, Adaptive Card human-in-the-loop, sign-ins, and attachments."
 type: reference
+related:
+  - /docs/channels
+  - /docs/guides/auth-and-route-protection
 ---
 
 This page documents every part of `teamsChannel` from `eve/channels/teams`. For setup and common tasks, start with [Microsoft Teams](/docs/channels/teams).
@@ -179,8 +182,3 @@ export default teamsChannel({
 | `events`              | eve's default handlers                                                  | Per-event handler overrides.                                                                                                                                                                                        |
 
 The channel mounts `POST /eve/v1/teams`.
-
-## What to read next
-
-- [Channels overview](/docs/channels): what every channel shares, and every built-in channel
-- [Auth & route protection](/docs/guides/auth-and-route-protection): authenticating inbound traffic

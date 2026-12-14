@@ -80,8 +80,8 @@ const boardEntry = z.object({
 /**
  * Makes the agent a participant on one or more Vercel Boards. By default, every accessible board on
  * the team is discoverable and `General` is used when no board is specified; configure `boards` to
- * override per-board settings, use `"*"` for fallback defaults, or set `"*": false` to disable
- * discovery and allow only explicitly listed boards.
+ * override per-board settings. A `boards` map allows only its listed boards unless `"*"` opts in
+ * to discovery of every accessible board.
  */
 export default defineExtension({
   config: z
@@ -119,9 +119,9 @@ export default defineExtension({
         )
         .optional(),
       /**
-       * Per-board configuration overrides and static boards. Use `"*"` for fallback defaults on
-       * dynamically discovered team boards, or `"*": false` to disable discovery and allow only the
-       * listed boards. Cannot combine with top-level `id`, `name`, or `url`.
+       * Per-board configuration overrides and static boards. Omitting `"*"` (or setting
+       * `"*": false`) allows only the listed boards; use `"*"` to also discover team boards, with
+       * its fields as fallback defaults for them. Cannot combine with top-level `id`, `name`, or `url`.
        */
       boards: z
         .record(
@@ -163,10 +163,10 @@ export default defineExtension({
       }
       const seenTargets = new Map<string, string>();
       let namedCount = 0;
-      let discoveryDisabled = false;
+      let discoveryEnabled = false;
       for (const [key, entry] of Object.entries(value.boards)) {
         if (typeof entry === "boolean") {
-          if (key === "*") discoveryDisabled = !entry;
+          if (key === "*") discoveryEnabled = entry;
           else {
             fail(
               ["boards", key],
@@ -178,6 +178,7 @@ export default defineExtension({
         if (entry.configurers !== undefined)
           fail(["boards", key, "configurers"], CONFIGURERS_REMOVED);
         if (key === "*") {
+          discoveryEnabled = true;
           if (entry.id !== undefined || entry.name !== undefined || entry.url !== undefined) {
             fail(
               ["boards", "*"],
@@ -211,8 +212,11 @@ export default defineExtension({
           seenTargets.set(target, key);
         }
       }
-      if (discoveryDisabled && namedCount === 0) {
-        fail(["boards"], 'boards with `"*": false` must configure at least one board.');
+      if (!discoveryEnabled && namedCount === 0) {
+        fail(
+          ["boards"],
+          'boards without `"*"` (or with `"*": false`) must configure at least one board.',
+        );
       }
     }),
 });

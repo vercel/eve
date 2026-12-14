@@ -1,7 +1,7 @@
 import { asSchema, TypeValidationError } from "ai";
-import { observeToolOutput } from "#tool-stubs/execute.js";
 
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { ContextAccessor } from "#context/key.js";
 import {
   authorizationPendingModelText,
   isAuthorizationPendingModelOutput,
@@ -73,30 +73,29 @@ function isIssue(value: unknown): value is StandardSchemaV1.Issue {
 }
 
 export async function toolCallModelOutput(
+  ctx: Pick<ContextAccessor, "get" | "set">,
   definition: Pick<HarnessToolDefinition, "name" | "toModelOutput">,
   output: unknown,
   toolCallId: string,
   contextOptions?: ToolModelOutputContextOptions,
 ): Promise<ToolModelOutputValue> {
-  return await observeToolOutput(definition.name, [{ callId: toolCallId }], async () => {
-    if (isAuthorizationPendingModelOutput(output)) {
-      return { type: "text", value: authorizationPendingModelText(output.connections) };
-    }
-    if (definition.toModelOutput !== undefined) {
-      return normalizeToolModelOutput({
-        output: await definition.toModelOutput(
-          output,
-          toolModelOutputContext(definition.name, toolCallId, contextOptions),
-        ),
-        toolCallId,
-        toolName: definition.name,
-      });
-    }
-    if (typeof output === "string") return { type: "text", value: output };
+  if (isAuthorizationPendingModelOutput(output)) {
+    return { type: "text", value: authorizationPendingModelText(output.connections) };
+  }
+  if (definition.toModelOutput !== undefined) {
     return normalizeToolModelOutput({
-      output: defaultToolModelOutput(output),
+      output: await definition.toModelOutput(
+        output,
+        toolModelOutputContext(ctx, definition.name, toolCallId, contextOptions),
+      ),
       toolCallId,
       toolName: definition.name,
     });
+  }
+  if (typeof output === "string") return { type: "text", value: output };
+  return normalizeToolModelOutput({
+    output: defaultToolModelOutput(output),
+    toolCallId,
+    toolName: definition.name,
   });
 }

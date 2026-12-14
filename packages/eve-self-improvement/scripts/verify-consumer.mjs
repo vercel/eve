@@ -17,14 +17,30 @@ const [typescript, nodeTypes, schemaTypes] = await Promise.all([
   developmentVersion("@types/json-schema", createRequire(development.resolve("eve/package.json"))),
 ]);
 const directory = await mkdtemp(path.join(tmpdir(), "eve-self-improvement-consumer-"));
-const run = (command, args, cwd) =>
+const isolatedEnv = (() => {
+  const next = { ...process.env };
+  delete next.NODE_PATH;
+  if (typeof next.NODE_OPTIONS === "string") {
+    const filtered = next.NODE_OPTIONS.split(/\s+/u)
+      .filter(
+        (token) => token.length > 0 && !/^--import=data:text\/javascript,.*NODE_PATH/u.test(token),
+      )
+      .join(" ");
+    if (filtered.length === 0) delete next.NODE_OPTIONS;
+    else next.NODE_OPTIONS = filtered;
+  }
+  return next;
+})();
+const run = (command, args, cwd, env = process.env) =>
   execFileSync(command, args, {
     cwd,
     encoding: "utf8",
+    env,
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
-const npm = (args, cwd = directory) => run("npx", ["--yes", "npm@11.6.2", ...args], cwd);
+const npm = (args, cwd = directory) =>
+  run(process.platform === "win32" ? "npm.cmd" : "npm", args, cwd);
 let passed = false;
 try {
   const tarball = path.join(directory, "self-improvement.tgz");
@@ -90,7 +106,6 @@ export default selfImprovement({
   repository: { owner: "fixture", name: "agent" },
   owner: { authenticator: "fixture", principalId: "fixture" },
   models: { analyst: "openai/gpt-6.1-sol-fast", maintainer: "openai/gpt-6.1-sol" },
-  cron: "0 0 31 2 *",
 });\n`,
   );
   await writeFile(
@@ -119,15 +134,27 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
       include: ["agent/**/*.ts", "public-api.ts"],
     }),
   );
-  npm(["install", "--package-lock-only", "--ignore-scripts"]);
-  npm(["ci", "--ignore-scripts"]);
-  const consumer = createRequire(path.join(directory, "package.json"));
-  assert.throws(
-    () => consumer.resolve("pg"),
-    { code: "MODULE_NOT_FOUND" },
-    "Blob installation pulled in the optional Postgres driver",
+  npm(["install", "--package-lock-only", "--ignore-scripts", "--prefer-offline", "--no-fund"]);
+  npm(["ci", "--ignore-scripts", "--prefer-offline", "--no-fund"]);
+  run(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import path from "node:path";
+const consumer = createRequire(path.join(process.cwd(), "package.json"));
+assert.throws(() => consumer.resolve("pg"), { code: "MODULE_NOT_FOUND" }, "Blob installation pulled in the optional Postgres driver");`,
+    ],
+    directory,
+    isolatedEnv,
   );
-  npm(["exec", "--", "tsc", "--noEmit"]);
+  run(
+    path.join(directory, "node_modules", ".bin", process.platform === "win32" ? "tsc.cmd" : "tsc"),
+    ["--noEmit"],
+    directory,
+  );
   const audit = JSON.parse(npm(["audit", "--audit-level=high", "--omit=dev", "--json"]));
   assert.equal(
     audit.metadata.vulnerabilities.high + audit.metadata.vulnerabilities.critical,
@@ -142,6 +169,7 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
       ...(process.env.EVE_SELF_IMPROVEMENT_HOSTED_CONSUMER ? [] : ["--skip-sandbox-prewarm"]),
     ],
     directory,
+    isolatedEnv,
   );
   const manifest = JSON.parse(
     await readFile(path.join(directory, ".eve", "agent-summary.json"), "utf8"),
@@ -153,9 +181,9 @@ export const publisher: NonNullable<NonNullable<SelfImprovementOptions["verifica
     "self-improvement__doctor",
     "self-improvement__status",
     "self-improvement__coordinator",
-    "self-improvement__daily",
   ])
     assert.ok(text.includes(contribution), `Packed consumer omitted ${contribution}`);
+  assert.ok(!text.includes("self-improvement__daily"), "Packed consumer must not ship a schedule");
   assert.ok(
     text.includes("maintainer") && text.includes("analyst"),
     "Packed consumer omitted nested hosted agents",
@@ -178,6 +206,7 @@ await assert.rejects(store(config).get("fixture"), /Install pg@/);
 await closeStores();`,
     ],
     directory,
+    isolatedEnv,
   );
   console.log(
     JSON.stringify({
@@ -189,7 +218,7 @@ await closeStores();`,
         ? "hosted"
         : "unavailable: offline compilation only; output is not deployable",
       contributions:
-        "tools, schedule, coordinator, analyst, maintainer, instrumentation and callback types",
+        "tools, coordinator, analyst, maintainer, instrumentation and callback types; no schedule",
     }),
   );
   passed = true;

@@ -1,6 +1,7 @@
 import type { FlexibleSchema } from "ai";
 
 import type { Approval } from "#approval/definition.js";
+import type { AlsContext } from "#context/container.js";
 import type {
   InternalToolDefinition,
   InternalToolLabelDefinition,
@@ -9,7 +10,7 @@ import type {
 } from "#tools/definition.js";
 import type { JsonValue } from "#shared/json.js";
 import type { PreparedToolBehavior } from "#tools/behavior.js";
-import type { WorkflowProgramOptions } from "#tools/workflow-program-input.js";
+import type { WorkflowProgramOptions } from "#execution/core/workflow-entry-point.js";
 
 export interface HarnessToolDefinition {
   readonly agentApprovalIncluded?: boolean;
@@ -29,7 +30,10 @@ export interface HarnessToolDefinition {
   readonly name: string;
   readonly approval?: Approval;
   readonly outputSchema?: FlexibleSchema;
-  readonly prewarm?: (options: { readonly abortSignal: AbortSignal }) => void | Promise<void>;
+  readonly prewarm?: (options: {
+    readonly abortSignal: AbortSignal;
+    readonly ctx?: AlsContext;
+  }) => void | Promise<void>;
   readonly prewarmKey?: string;
   readonly rootOnly?: boolean;
   readonly toModelOutput?: (output: unknown, ctx: ToolModelOutputContext) => unknown;

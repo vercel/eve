@@ -17,7 +17,7 @@ export {
   type DynamicSubagentResult,
   defineAgent,
   defineDynamic,
-} from "#public/definitions/agent.js";
+} from "#definitions/authoring/agent.js";
 export type {
   DynamicContext,
   DynamicKey,
@@ -33,7 +33,7 @@ export {
   type RemoteAgentDefinitionInput,
   type RemoteAgentUrl,
   defineRemoteAgent,
-} from "#public/definitions/remote-agent.js";
+} from "#definitions/authoring/remote-agent.js";
 
 export type {
   AgentBuildDefinition,
@@ -47,4 +47,4 @@ export type {
   ApprovalPolicy,
   ApprovalStatus,
   ConnectionToolAnnotations,
-} from "#public/definitions/approval.js";
+} from "#definitions/authoring/approval.js";

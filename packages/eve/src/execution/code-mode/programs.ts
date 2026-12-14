@@ -4,17 +4,25 @@ import type { ModelMessage, ToolCallPart } from "ai";
 
 import { TOOL_EXECUTION_DENIED_MESSAGE } from "#harness/approval-outcome.js";
 import { toJsonValue } from "#harness/call-facts.js";
-import { MAX_NOTED_CALLS, truncateNotedInput } from "#harness/interrupted-attempt.js";
+import {
+  interruptedCallResult,
+  MAX_NOTED_CALLS,
+  truncateNotedInput,
+  type InterruptedCall,
+} from "#harness/interrupted-attempt.js";
 import type { ToolResultPart } from "#harness/session-machine/suspended-steps.js";
-import type { SessionView } from "#harness/session-machine/view.js";
+import {
+  batchContinuations,
+  type Batch,
+  type SessionView,
+  type StepCoordinates,
+} from "#harness/session-machine/view.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import type { JsonValue } from "#shared/json.js";
 
 export const CODE_MODE_CONTINUATION_KIND = "code-mode";
 
-type TurnWithContinuations = SessionView["turn"];
-type SuspendedTurnStep = TurnWithContinuations["suspended"][number];
-type StepCoords = SuspendedTurnStep["event"];
+type TurnWithBatches = Pick<SessionView["turn"], "batches">;
 
 export type ProgramCallResult =
   | { readonly status: "completed"; readonly output: JsonValue }
@@ -59,6 +67,7 @@ export type ProgramRun = {
   readonly agentCalls: number;
   readonly unfinished: readonly ProgramUnfinishedCall[];
   readonly recovered?: Readonly<Record<string, RecoveredProgramCall>>;
+  readonly excludedTools?: readonly string[];
 };
 
 export function programAsContinuation(program: ProgramRun): ToolContinuation {
@@ -85,8 +94,9 @@ export function newProgram(
   callId: string,
   toolName: string,
   input: unknown,
-  event: StepCoords,
+  event: StepCoordinates,
   maxSubagents: number,
+  excludedTools?: readonly string[],
 ): ProgramRun {
   const js = (input as { readonly js?: unknown } | null)?.js;
   return {
@@ -95,6 +105,7 @@ export function newProgram(
     code: typeof js === "string" ? js : "",
     counts: {},
     event,
+    ...(excludedTools !== undefined && excludedTools.length > 0 && { excludedTools }),
     maxSubagents,
     pending: [],
     resolutions: [],
@@ -107,55 +118,25 @@ export function newProgram(
   };
 }
 
-export function programsOf(
-  turn: Pick<TurnWithContinuations, "continuations">,
-): readonly ProgramRun[] {
-  return (turn.continuations ?? []).flatMap((continuation) =>
+export function programsOf(turn: TurnWithBatches): readonly ProgramRun[] {
+  return batchContinuations(turn.batches).flatMap((continuation) =>
     continuation.kind === CODE_MODE_CONTINUATION_KIND ? [continuation.state as ProgramRun] : [],
   );
 }
 
-export function programOf(
-  turn: Pick<TurnWithContinuations, "continuations">,
-  callId: string,
-): ProgramRun | undefined {
+export function programOf(turn: TurnWithBatches, callId: string): ProgramRun | undefined {
   return programsOf(turn).find((program) => program.callId === callId);
 }
 
-export function withProgram(
-  turn: TurnWithContinuations,
-  program: ProgramRun,
-): TurnWithContinuations {
-  const others = (turn.continuations ?? []).filter(({ callId }) => callId !== program.callId);
-  return { ...turn, continuations: [...others, programAsContinuation(program)] };
-}
-
-export function withoutPrograms(
-  turn: TurnWithContinuations,
-  callIds: ReadonlySet<string>,
-): TurnWithContinuations {
-  const continuations = turn.continuations ?? [];
-  if (callIds.size === 0 || continuations.every(({ callId }) => !callIds.has(callId))) return turn;
-  const kept = continuations.filter(({ callId }) => !callIds.has(callId));
-  const { continuations: _continuations, ...rest } = turn;
-  return {
-    ...rest,
-    ...(kept.length > 0 && { continuations: kept }),
-    suspended: turn.suspended.filter(
-      (step) => step.program === undefined || !callIds.has(step.program.callId),
-    ),
-  };
-}
-
 export function programBatch(
-  turn: Pick<TurnWithContinuations, "suspended">,
+  turn: TurnWithBatches,
   program: Pick<ProgramRun, "callId">,
-): SuspendedTurnStep | undefined {
-  return turn.suspended.find((step) => step.program?.callId === program.callId);
+): Batch | undefined {
+  return turn.batches.find((batch) => batch.owner === program.callId);
 }
 
 export function runnableProgram(
-  turn: Pick<TurnWithContinuations, "continuations" | "suspended">,
+  turn: TurnWithBatches,
   turnId: string | undefined,
 ): ProgramRun | undefined {
   if (turnId === undefined) return undefined;
@@ -219,42 +200,79 @@ export function withSettledCall(
   return { ...program, counts, unfinished: [...program.unfinished, unfinished] };
 }
 
-export function resumePrograms(
-  turn: TurnWithContinuations,
-  batches: readonly SuspendedTurnStep[],
-  stoppedResultOf: (callId: string) => ProgramCallResult = notRun,
-): TurnWithContinuations {
-  let next = turn;
-  for (const batch of batches) {
-    const program = batch.program === undefined ? undefined : programOf(next, batch.program.callId);
-    if (program === undefined) continue;
-    const results = new Map<string, ProgramCallResult>();
-    for (const message of batch.messages) {
-      if (message.role !== "tool") continue;
-      for (const part of message.content) {
-        if (part.type === "tool-result") results.set(part.toolCallId, programResultOf(part.output));
-      }
-    }
-    let resumed: ProgramRun = { ...program, pending: [] };
-    const resolutions = [...program.resolutions];
-    for (const call of batchCalls(batch)) {
-      const result = results.get(call.toolCallId) ?? stoppedResultOf(call.toolCallId);
-      resumed = withSettledCall(resumed, call, result);
-      const pending = program.pending.find(({ callId }) => callId === call.toolCallId);
-      if (pending !== undefined)
-        resolutions.push({ interruptionId: pending.interruptionId, result });
-    }
-    next = withProgram(next, { ...resumed, resolutions });
+export function interruptedProgramCall(
+  call: InterruptedCall | undefined,
+  options?: { readonly approved?: boolean },
+): ProgramCallResult {
+  switch (call?.outcome) {
+    case "completed":
+      return call.output === undefined
+        ? {
+            error: interruptedCallResult(call),
+            outcome: "abandoned",
+            status: "failed",
+          }
+        : { output: call.output, status: "completed" };
+    case "failed":
+      return { error: call.error ?? interruptedCallResult(call), status: "failed" };
+    case "rejected":
+      return {
+        error: call.error ?? interruptedCallResult(call),
+        outcome: "rejected",
+        status: "failed",
+      };
+    default:
+      return {
+        error: interruptedCallResult(call, options),
+        outcome: "abandoned",
+        status: "failed",
+      };
   }
-  return next;
 }
 
-function batchCalls(batch: SuspendedTurnStep): ToolCallPart[] {
-  return batch.messages.flatMap((message) =>
-    message.role !== "assistant" || typeof message.content === "string"
-      ? []
-      : message.content.filter((part): part is ToolCallPart => part.type === "tool-call"),
-  );
+export function resumeProgramBatch(
+  program: ProgramRun,
+  batch: Batch,
+  stoppedResultOf: (callId: string) => ProgramCallResult = notRun,
+): ProgramRun {
+  let resumed: ProgramRun = { ...program, pending: [] };
+  const resolutions = [...program.resolutions];
+  for (const [callId, work] of Object.entries(batch.work)) {
+    const result =
+      work.phase.kind === "settled" ? programResultOf(work.phase.result) : stoppedResultOf(callId);
+    resumed = withSettledCall(resumed, work.call, result);
+    const pending = program.pending.find((entry) => entry.callId === callId);
+    if (pending !== undefined) {
+      resolutions.push({ interruptionId: pending.interruptionId, result });
+    }
+  }
+  return { ...resumed, resolutions };
+}
+
+export function recoverProgramCalls(
+  program: ProgramRun,
+  calls: ReadonlyMap<string, InterruptedCall>,
+): ProgramRun {
+  const matched = [...calls].filter(([callId]) => isProgramCall(program.callId, callId));
+  if (matched.length === 0) return program;
+  return {
+    ...program,
+    recovered: {
+      ...program.recovered,
+      ...Object.fromEntries(
+        matched.map(([callId, { error, name, outcome, output, started }]) => [
+          callId,
+          {
+            name,
+            started,
+            ...(error !== undefined && { error }),
+            ...(outcome !== undefined && { outcome }),
+            ...(output !== undefined && { output }),
+          },
+        ]),
+      ),
+    },
+  };
 }
 
 function notRun(): ProgramCallResult {

@@ -9,7 +9,7 @@ import {
 import type { SessionSendOptions } from "#channel/session.js";
 import { StreamDelivery } from "#client/delivery.js";
 import type { Runtime } from "#channel/types.js";
-import type { SlackChannel, SlackReceiveTarget } from "#public/channels/slack/slackChannel.js";
+import type { SlackChannel, SlackReceiveTarget } from "#channels/slack/slackChannel.js";
 
 function makeRuntime(): Runtime {
   return {

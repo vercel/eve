@@ -4,7 +4,7 @@ import type { RunInput } from "#channel/types.js";
 import { SessionPredecessorKey } from "#context/keys.js";
 import { serializeContext } from "#context/serialize.js";
 import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
-import { agentLimits } from "#execution/effective-agent-config.js";
+import { agentLimits } from "#execution/core/effective-agent-config.js";
 import { buildRunContext } from "#execution/runtime-context.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { initializeSessionInstrumentation } from "#instrumentation/runtime.js";

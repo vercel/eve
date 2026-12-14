@@ -1,12 +1,13 @@
 import { z } from "#compiled/zod/index.js";
+import { assertBundleFormatVersion } from "#shared/bundle-format.js";
 import {
   COMPILE_METADATA_KIND,
   COMPILE_METADATA_VERSION,
   type CompileMetadata,
-} from "#compiler/artifact-contract.js";
+} from "#shared/compile-artifact.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { formatValidationError } from "#runtime/validation.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/artifact-paths.js";
+import { formatValidationError } from "#shared/validation.js";
+import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/bundled-artifacts.js";
 import { readBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
 
 const compileArtifactDigestSchema = z
@@ -18,10 +19,10 @@ const compileArtifactDigestSchema = z
 
 const compileMetadataSchema: z.ZodType<CompileMetadata> = z
   .object({
+    bundleFormatVersion: z.number().int().optional(),
     compile: z
       .object({
-        manifest: compileArtifactDigestSchema,
-        moduleMap: compileArtifactDigestSchema,
+        agentEntry: compileArtifactDigestSchema,
       })
       .strict(),
     discovery: z
@@ -53,6 +54,23 @@ const BUNDLED_COMPILE_METADATA_SOURCE = "bundled compile metadata";
 
 interface LoadCompileMetadataInput {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+}
+
+export class CompileMetadataVersionMismatchError extends Error {
+  readonly expectedVersion: number;
+  readonly foundVersion: number;
+  readonly metadataPath?: string;
+
+  constructor(foundVersion: number, expectedVersion: number, metadataPath?: string) {
+    const location = metadataPath === undefined ? "compile metadata" : `"${metadataPath}"`;
+    super(
+      `Stale eve compile metadata in ${location} (found version ${foundVersion}, expected version ${expectedVersion}). Rebuild the agent to regenerate ".eve/".`,
+    );
+    this.name = "CompileMetadataVersionMismatchError";
+    this.expectedVersion = expectedVersion;
+    this.foundVersion = foundVersion;
+    if (metadataPath !== undefined) this.metadataPath = metadataPath;
+  }
 }
 
 class LoadCompileMetadataError extends Error {
@@ -102,6 +120,25 @@ export async function loadCompileMetadata(
 }
 
 function parseCompileMetadata(value: unknown, metadataPath: string): CompileMetadata {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { readonly kind?: unknown }).kind === COMPILE_METADATA_KIND &&
+    typeof (value as { readonly version?: unknown }).version === "number" &&
+    (value as { readonly version: number }).version !== COMPILE_METADATA_VERSION
+  ) {
+    throw new CompileMetadataVersionMismatchError(
+      (value as { readonly version: number }).version,
+      COMPILE_METADATA_VERSION,
+      metadataPath,
+    );
+  }
+  assertBundleFormatVersion(
+    typeof value === "object" && value !== null
+      ? (value as { readonly bundleFormatVersion?: number }).bundleFormatVersion
+      : undefined,
+    metadataPath,
+  );
   const parsed = compileMetadataSchema.safeParse(value);
 
   if (!parsed.success) {

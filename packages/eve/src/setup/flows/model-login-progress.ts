@@ -1,6 +1,6 @@
 import type { Prompter } from "#setup/prompter.js";
 import { withSpinner } from "#setup/with-spinner.js";
-import { createLogger } from "#internal/logging.js";
+import { createLogger } from "#context/logging.js";
 
 const log = createLogger("setup.model-login");
 

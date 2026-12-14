@@ -18,7 +18,7 @@ The sections below follow that order and end by verifying a real turn. Configure
 
 ## Configure model access and route auth
 
-Set `AI_GATEWAY_API_KEY` to use a string model ID through the Vercel AI Gateway. To call a provider directly, install its [AI SDK provider package](https://ai-sdk.dev/docs/foundations/providers-and-models), pass its model object in `agent.ts`, and set its API key. See [Agent configuration](/docs/agent-config#set-the-model) for examples.
+Set `AI_GATEWAY_API_KEY` to use a string model ID through the Vercel AI Gateway. It takes precedence over a `VERCEL_OIDC_TOKEN` pulled into `.env.local`, which expires and can't refresh on a server without a Vercel CLI login. To call a provider directly, install its [AI SDK provider package](https://ai-sdk.dev/docs/foundations/providers-and-models), pass its model object in `agent.ts`, and set its API key. See [Agent configuration](/docs/agent-config#set-the-model) for examples.
 
 Outside Vercel, use an authenticator your host can validate as the production route policy, such as Basic auth, JSON Web Token (JWT) verification, generic OpenID Connect (OIDC), or a custom verifier, rather than `vercelOidc()` alone. See [Authentication](/docs/guides/auth-and-route-protection).
 

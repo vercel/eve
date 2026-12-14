@@ -8,7 +8,7 @@ import type { Telemetry } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const logWarn = vi.hoisted(() => vi.fn());
-vi.mock("#internal/logging.js", () => ({
+vi.mock("#context/logging.js", () => ({
   createLogger: () => ({ warn: logWarn }),
 }));
 

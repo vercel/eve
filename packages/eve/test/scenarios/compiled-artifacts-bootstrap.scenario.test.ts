@@ -5,9 +5,9 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { compileAgent } from "../../src/compiler/compile-agent.js";
-import { writeCompiledArtifactsFiles } from "../../src/internal/application/compiled-artifacts.js";
+import { writeCompiledArtifactsFiles } from "../../src/internal/nitro/host/compiled-artifacts.js";
 import { resolvePackageSourceFilePath } from "../../src/internal/application/package.js";
-import { useTemporaryAppRoots } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
 
@@ -306,7 +306,7 @@ describe("writeCompiledArtifactsFiles", () => {
       ),
     );
 
-    expect(compileResult.manifest.skills).toContainEqual(
+    expect(compileResult.graph.root.agent.skills).toContainEqual(
       expect.objectContaining({ name: "research", sourceKind: "skill-package" }),
     );
     for (const source of generatedSources) {

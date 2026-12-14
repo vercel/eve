@@ -6,29 +6,6 @@ export type {
   JsonValue,
 } from "#protocol/session-events/json.js";
 
-export function jsonValuesEqual(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return (
-      Array.isArray(left) &&
-      Array.isArray(right) &&
-      left.length === right.length &&
-      left.every((value, index) => jsonValuesEqual(value, right[index]))
-    );
-  }
-  if (left === null || right === null || typeof left !== "object" || typeof right !== "object") {
-    return false;
-  }
-  const leftEntries = Object.entries(left);
-  const rightRecord = right as Record<string, unknown>;
-  return (
-    leftEntries.length === Object.keys(rightRecord).length &&
-    leftEntries.every(
-      ([key, value]) => Object.hasOwn(rightRecord, key) && jsonValuesEqual(value, rightRecord[key]),
-    )
-  );
-}
-
 const INVALID_JSON_VALUE_CANDIDATE = Symbol("invalid-json-value-candidate");
 const JSON_VALUE_ERROR_MESSAGE = "Expected a JSON-serializable value.";
 const JSON_OBJECT_ERROR_MESSAGE = "Expected a JSON-serializable object.";
@@ -127,48 +104,6 @@ function normalizeJsonValueCandidate(
 
 export function isJsonObjectValue(value: JsonValue | undefined): value is JsonObject {
   return value !== null && !Array.isArray(value) && typeof value === "object";
-}
-
-export type JsonBoundsViolation = "complexity" | "prototype" | "size";
-
-export function checkJsonBounds(
-  value: unknown,
-  limits: {
-    readonly maxBytes?: number;
-    readonly maxDepth?: number;
-    readonly maxNodes?: number;
-  } = {},
-): JsonBoundsViolation | undefined {
-  const maxBytes = limits.maxBytes ?? Infinity;
-  const maxDepth = limits.maxDepth ?? Infinity;
-  const maxNodes = limits.maxNodes ?? Infinity;
-  const pending: Array<{ readonly depth: number; readonly value: unknown }> = [{ depth: 0, value }];
-  let nodes = 1;
-  let size = 0;
-  while (pending.length > 0) {
-    const entry = pending.pop()!;
-    if (entry.depth > maxDepth) return "complexity";
-    if (typeof entry.value === "string") {
-      if (maxBytes < Infinity && (size += Buffer.byteLength(entry.value, "utf8")) > maxBytes) {
-        return "size";
-      }
-    } else if (Array.isArray(entry.value)) {
-      if (nodes + entry.value.length > maxNodes) return "complexity";
-      nodes += entry.value.length;
-      for (const child of entry.value) pending.push({ depth: entry.depth + 1, value: child });
-    } else if (entry.value !== null && typeof entry.value === "object") {
-      const record = entry.value as Record<string, unknown>;
-      for (const key of Object.keys(record)) {
-        if (key === "__proto__") return "prototype";
-        if (++nodes > maxNodes) return "complexity";
-        if (maxBytes < Infinity && (size += Buffer.byteLength(key, "utf8")) > maxBytes) {
-          return "size";
-        }
-        pending.push({ depth: entry.depth + 1, value: record[key] });
-      }
-    }
-  }
-  return undefined;
 }
 
 function isPlainObject(value: object): value is Record<string, unknown> {

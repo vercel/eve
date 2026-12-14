@@ -3,7 +3,6 @@ import type { Telemetry, TelemetryOptions } from "ai";
 import { context as otelContext, trace } from "#compiled/@opentelemetry/api/index.js";
 
 import type {
-  InstrumentationScope,
   InstrumentationContextRunner,
   InstrumentationHooks,
   InstrumentationSessionStartedEvent,
@@ -14,7 +13,6 @@ import type {
 import {
   buildTelemetryRuntimeContext,
   snapshotInstrumentationRuntimeContext,
-  type BuildTelemetryRuntimeContextInput,
 } from "#instrumentation/runtime-context.js";
 import {
   aiSdkCapture,
@@ -25,17 +23,15 @@ import { createAiSdkHookBridge } from "#instrumentation/ai-sdk-hook-bridge.js";
 import {
   attemptScopeOf,
   createInstrumentationHandleEvent,
-  type AttemptPlace,
-  type CreateInstrumentationHandleEventInput,
 } from "#instrumentation/native-events.js";
-import type { HandleEventFn } from "#harness/types.js";
-import { recordErrorOnSpan } from "#internal/logging.js";
-import {
-  prepareTurnTraceContext,
-  type PrepareTurnTraceContextInput,
-} from "#instrumentation/prepare-trace-context.js";
-import type { TraceContext } from "#protocol/session-events/families/session.js";
-import type { OtelHarnessSettings, RuntimeContextResolver } from "#tracing/eve/otel-declaration.js";
+import type { HandleEventFn, SessionInstrumentation, StepInstrumentation } from "#harness/types.js";
+import { recordErrorOnSpan } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
+import "#runtime/register-eve-host.js";
+import { prepareTurnTraceContext } from "#instrumentation/prepare-trace-context.js";
+import type {
+  OtelHarnessSettings,
+  RuntimeContextResolver,
+} from "#instrumentation/tracing/eve/otel-declaration.js";
 import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
 import { contextStorage, type ContextContainer } from "#context/container.js";
 import {
@@ -45,79 +41,24 @@ import {
 import { ConversationIdKey, ParentSessionKey } from "#context/keys.js";
 import { withCapture } from "#compiled/@vercel/agent-runs/otel.js";
 import type { AgentRun } from "#compiled/@vercel/agent-runs/index.js";
-import type { SamplingOperation as AgentSamplingOperation } from "#tracing/eve/otel-registration.js";
+import type { SamplingOperation as AgentSamplingOperation } from "#instrumentation/tracing/eve/otel-registration.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
-import { readSessionTraceDecision } from "#tracing/eve/agent-trace-context-store.js";
-import { resolveInstrumentationTraceDecision } from "#instrumentation/trace-decision.js";
-import {
-  applyLiveDeliveryAudienceCeiling,
-  defaultContentCapture,
-} from "#shared/forwarded-trace-policy.js";
-import { readConversationId } from "#shared/conversation-identity.js";
-import { resolveTraceRootSessionId } from "#shared/trace-root.js";
+import { readSessionTraceDecision } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
+import { resolveInstrumentationTraceDecision } from "#instrumentation/content-policy.js";
+import { applyLiveDeliveryAudienceCeiling, defaultContentCapture } from "#shared/trace-policy.js";
+import { readConversationId } from "#context/conversation-identity.js";
+import { resolveTraceRootSessionId } from "#context/trace-root.js";
 import {
   getInstrumentationRuntime,
   registerInstrumentationRuntime,
 } from "#instrumentation/runtime-global.js";
 import { initializeSessionInstrumentation } from "#instrumentation/session-init.js";
 import { ensureAiSdkWarningLogger } from "#instrumentation/ai-sdk-warnings.js";
-import { createGatewayTraceContextHeaders } from "#tracing/eve/gateway.js";
+import { createGatewayTraceContextHeaders } from "#instrumentation/tracing/eve/gateway.js";
 
 export { getInstrumentationRuntime, registerInstrumentationRuntime };
 export { initializeSessionInstrumentation };
 const TURN_TRACE_STATE_KEY = "eve.harness.turnTrace";
-
-interface InstrumentedStepSession {
-  readonly sessionId: string;
-  readonly state?: Readonly<Record<string, unknown>>;
-}
-
-export interface InstrumentationStepScope<TSession> {
-  readonly gatewayTraceContextHeaders?: () => Record<string, string> | undefined;
-  readonly createHandleEvent: (
-    input: Omit<
-      CreateInstrumentationHandleEventInput,
-      | "agentName"
-      | "channelAudience"
-      | "channelKind"
-      | "hooks"
-      | "parentLineage"
-      | "parentTraceContext"
-      | "rootSessionId"
-      | "traceSessionId"
-      | "sessionId"
-    >,
-  ) => HandleEventFn | undefined;
-  readonly prepareAttempt: (
-    input: AttemptPlace & {
-      readonly isFrameworkTool?: (name: string) => boolean;
-      readonly runtimeContext?: Readonly<Record<string, unknown>>;
-    },
-  ) => PreparedInstrumentationAttempt;
-  readonly preparePreamble: (
-    input: Omit<PrepareTurnTraceContextInput, "instrumentation" | "principals" | "session">,
-  ) => Promise<TraceContext | undefined>;
-  readonly recordError: (error: unknown) => void;
-  readonly resolveRuntimeContext: (
-    input: Omit<
-      BuildTelemetryRuntimeContextInput,
-      "capturesContent" | "context" | "providerResolvers"
-    >,
-  ) => Record<string, unknown> | undefined;
-  readonly session: TSession;
-  readonly setTurnId: (turnId: string) => void;
-  readonly telemetry: () => TelemetryOptions | undefined;
-  readonly traceContext?: InstrumentationTraceContext;
-}
-
-export interface PreparedInstrumentationAttempt {
-  readonly onLanguageModelCallEnd: (event: {
-    readonly callId: string;
-    readonly providerMetadata?: Readonly<Record<string, unknown>>;
-  }) => void;
-  readonly scope: InstrumentationScope;
-  readonly telemetry: TelemetryOptions | undefined;
-}
 
 export interface BoundInstrumentationSession {
   readonly traceSessionId: string;
@@ -150,19 +91,6 @@ export interface InstrumentationRuntime {
   readonly shutdown: () => Promise<void>;
 }
 
-export interface SessionInstrumentation {
-  readonly installAiSdkWarningLogger: () => void;
-  readonly runStep: <TSession extends InstrumentedStepSession, TResult>(
-    input: {
-      readonly environment: string;
-      readonly eveVersion: string;
-      readonly hasInput: boolean;
-      readonly session: TSession;
-    },
-    execute: (scope: InstrumentationStepScope<TSession>) => Promise<TResult>,
-  ) => Promise<TResult>;
-}
-
 export interface ExecutionInstrumentation {
   readonly prepareDelivery: (delivery: DeliverHookPayload) => void;
   readonly createHandleEvent: (input: {
@@ -172,7 +100,7 @@ export interface ExecutionInstrumentation {
   readonly flush: () => Promise<void>;
   readonly memory?: MemoryInstrumentation;
   readonly prepareExecution: () => SessionInstrumentation;
-  readonly preparePreamble: InstrumentationStepScope<never>["preparePreamble"];
+  readonly preparePreamble: StepInstrumentation<never>["preparePreamble"];
 }
 
 export function bindInstrumentationRuntime(
@@ -438,7 +366,6 @@ export function bindInstrumentationRuntime(
                     providerMetadata.set(event.callId, event.providerMetadata);
                   }
                 },
-                scope,
                 telemetry: telemetry({
                   bridgeIntegration,
                   runtimeContext: attemptInput.runtimeContext,
@@ -459,7 +386,6 @@ export function bindInstrumentationRuntime(
             },
             session,
             setTurnId: (turnId) => turnSpan?.setAttribute("eve.turn.id", turnId),
-            telemetry: () => telemetry({}),
             traceContext:
               spanContext === undefined || !isValidSpanContext(spanContext)
                 ? undefined

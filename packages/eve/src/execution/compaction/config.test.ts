@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { compactionConfig } from "#execution/compaction/config.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
-import { shouldCompact } from "#internal/testing/compaction-trigger.js";
+import { shouldCompact } from "#testing/compaction-trigger.js";
 import type { CompactionState } from "#harness/types.js";
 
 const baseline: CompactionState = {

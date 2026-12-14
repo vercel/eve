@@ -2,13 +2,13 @@
 import { describe, expect, it } from "vitest";
 
 import { SandboxKey } from "#context/keys.js";
-import { withContextScope } from "#context/run-step.js";
+import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import { deserializeContext } from "#context/serialize.js";
 import { createDurableSessionState } from "#execution/durable-session-store.js";
-import { endSessionSandboxStep } from "#execution/session/end-sandbox-step.js";
+import { endSessionSandboxStep } from "#hosts/workflow/session/end-sandbox-step.js";
 import type { HarnessSession } from "#harness/types.js";
-import { createTestRuntime } from "#internal/testing/app-harness.js";
-import { buildSerializedContext } from "#internal/testing/entry-test-helpers.js";
+import { createTestRuntime } from "#testing/app-harness.js";
+import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 
 describe("sandbox terminal cleanup after a failed scope", () => {

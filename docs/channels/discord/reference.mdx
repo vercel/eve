@@ -2,6 +2,10 @@
 title: "Discord Reference"
 description: "Discord channel options, setup, the Gateway relay, session grouping, command hooks, delivery, human-in-the-loop, sign-ins, and proactive sessions."
 type: reference
+related:
+  - /docs/channels
+  - /docs/channels/chat-sdk
+  - /docs/guides/auth-and-route-protection
 ---
 
 This page documents every part of `discordChannel` from `eve/channels/discord`. For setup and common tasks, start with [Discord](/docs/channels/discord).
@@ -175,9 +179,3 @@ Files sent through a command's attachment options (type `11`) reach the agent as
 The channel mounts `POST /eve/v1/discord`, plus `POST /eve/v1/discord/gateway` when `gateway` is set.
 
 [Discord Gateway Relay for DMs and Mentions](./_parts/reference/gateway-relay.mdx "eve:include")
-
-## What to read next
-
-- [Channels overview](/docs/channels): what every channel shares, and every built-in channel
-- [Chat SDK](/docs/channels/chat-sdk): reach Discord through a Chat SDK adapter, with your own credentials and state store
-- [Auth & route protection](/docs/guides/auth-and-route-protection): authenticating inbound traffic

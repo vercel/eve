@@ -3,7 +3,7 @@ import { checkSessionUsageLimit, DEFAULT_SESSION_USAGE_LIMIT } from "#harness/hi
 import { NO_USAGE } from "#harness/session-usage.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { SessionUsageLimit } from "#shared/agent-definition.js";
-import { acceptSessionBudget, withSessionUsage } from "#internal/testing/session-usage.js";
+import { acceptSessionBudget, withSessionUsage } from "#testing/session-usage.js";
 
 const session = { sessionId: "alice", state: {} } as HarnessSession;
 

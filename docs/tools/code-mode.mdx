@@ -44,13 +44,13 @@ export default workflow({
 
 When the model calls `workflow({ js })`, eve runs `js` as the body of an `async` function. Supply statements and a `return` value directly without a surrounding function declaration.
 
-| Global                                                | Behavior                                                                                                                       |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `tools.<name>(input)`                                 | Calls a direct tool, deferred tool, connection tool, workflow tool, or subagent by its flat catalog name.                      |
-| `tools["name"](input)`                                | Calls a tool whose catalog name is not a JavaScript identifier, such as `"public-catalog__list_items"`.                        |
-| `search({ query, limit? })`                           | Finds deferred tools, MCP tools, OpenAPI tools, and deferred skills. Returns `{ results, remaining, searched, unavailable? }`. |
-| `ctx.agent(name, { message, outputSchema?, model? })` | Alias for `tools[name](input)`. Pass `outputSchema` for structured JSON and `model` when the target tool declares models.      |
-| `console.log` / `info` / `warn` / `error` / `debug`   | Captures up to 64 KiB of log lines and attaches them as `logs` on the program result.                                          |
+| Global                                                            | Behavior                                                                                                                                  |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `tools.<name>(input)`                                             | Calls a direct tool, deferred tool, connection tool, workflow tool, or subagent by its flat catalog name.                                 |
+| `tools["name"](input)`                                            | Calls a tool whose catalog name is not a JavaScript identifier, such as `"public-catalog__list_items"`.                                   |
+| `search({ query, limit? })`                                       | Finds deferred tools, MCP tools, OpenAPI tools, and deferred skills. Returns `{ results, remaining, searched, unavailable? }`.            |
+| `ctx.agent(name, { message, outputSchema?, model?, reasoning? })` | Alias for `tools[name](input)`. Pass `outputSchema` for structured JSON, plus `model` and `reasoning` when the target tool declares them. |
+| `console.log` / `info` / `warn` / `error` / `debug`               | Captures up to 64 KiB of log lines and attaches them as `logs` on the program result.                                                     |
 
 ```js
 // Find a deferred MCP tool on demand and read its catalog name

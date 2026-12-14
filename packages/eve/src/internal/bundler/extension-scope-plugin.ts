@@ -1,7 +1,8 @@
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
-
-import { isExtensionModule } from "#internal/bundler/extension-mount-plugin.js";
+import {
+  canonicalizePath,
+  isExtensionModule,
+  parseExtensionMountId,
+} from "#internal/bundler/extension-mount-plugin.js";
 import { exactRegex, prefixRegex } from "#internal/bundler/filters.js";
 
 interface ExtensionScope {
@@ -23,17 +24,9 @@ export interface ExtensionScopeBundlerPlugin {
   };
 }
 
-function canonicalize(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return resolve(path);
-  }
-}
-
 function importerPath(importer: string): string {
-  const queryIndex = importer.indexOf("?");
-  return canonicalize(queryIndex === -1 ? importer : importer.slice(0, queryIndex));
+  const queryOrHashIndex = importer.search(/[?#]/);
+  return canonicalizePath(queryOrHashIndex === -1 ? importer : importer.slice(0, queryOrHashIndex));
 }
 
 function shimSource(mountId: string): string {
@@ -86,16 +79,15 @@ export function createExtensionScopePlugin(
     return null;
   }
   const canonicalScopes = scopes.map((scope) => ({
-    root: canonicalize(scope.sourceRoot),
+    root: canonicalizePath(scope.sourceRoot),
     mountId: scope.mountId,
   }));
   return scopeHooks("eve-extension-scope", (importer) => {
-    const mountQuery = importer.indexOf("?eve-mount=");
-    if (mountQuery >= 0) {
-      const mountId = decodeURIComponent(importer.slice(mountQuery + "?eve-mount=".length));
+    const { filePath, mountId } = parseExtensionMountId(importer);
+    if (mountId !== undefined) {
       const owned = canonicalScopes.find((scope) => scope.mountId === mountId);
       if (owned === undefined) throw new Error(`Unknown extension mount "${mountId}".`);
-      return isExtensionModule(importerPath(importer), owned.root) ? owned.mountId : undefined;
+      return isExtensionModule(canonicalizePath(filePath), owned.root) ? owned.mountId : undefined;
     }
     const path = importerPath(importer);
     const matches = canonicalScopes.filter((scope) => isExtensionModule(path, scope.root));

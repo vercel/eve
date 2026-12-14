@@ -26,7 +26,7 @@ import {
   SessionTraceSeedKey,
 } from "#context/keys.js";
 import { CHANNEL_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import { ConversationContextKey } from "#shared/conversation-context.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
 import { resolveTracePolicy } from "#shared/trace-policy.js";
 
 const publicConversation = {

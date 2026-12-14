@@ -1,0 +1,11 @@
+{
+  "tool": "getGDPData",
+  "arguments": {
+    "country": "Japan",
+    "year": 2023
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["country", "year"]
+}

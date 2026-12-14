@@ -5,7 +5,7 @@ import {
   decisionToTraceContentCeiling,
   readForwardedTraceAssertion,
   resolveForwardedTraceSeed,
-} from "#shared/forwarded-trace-policy.js";
+} from "#shared/trace-policy.js";
 
 describe("readForwardedTraceAssertion", () => {
   it("distinguishes absence from malformed durable state", () => {

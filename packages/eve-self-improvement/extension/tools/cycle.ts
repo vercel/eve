@@ -2,10 +2,10 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { DEFAULT_WINDOW_HOURS, MAX_WINDOW_HOURS, prepare, finish } from "../lib/controller.js";
 
-/** Starts or resumes the cycle for its configured app schedule or a caller the host authorizes. */
+/** Starts or resumes the cycle for a caller the host authorizes. */
 export default defineTool({
   description:
-    "Start or resume the self-improvement cycle: analyze recent runs over a window (default 24 hours), report findings, and open a tested PR when the evidence justifies one. Runs from this extension's app schedule, or ad-hoc for a caller the host authorizes (by default only its configured owner in a private conversation or personal schedule). Follow its returned coordinator delegation when work is pending, then report that coordinator's final result.",
+    "Start or resume the self-improvement cycle: analyze recent runs over a window (default 24 hours), report findings, and open a tested PR when the evidence justifies one. Runs for a caller the host authorizes, ad-hoc or from their own personal schedule (by default only its configured owner in a private conversation or personal schedule); the extension has no built-in schedule. Follow its returned coordinator delegation when work is pending, then report that coordinator's final result.",
   availableInSubagents: false,
   inputSchema: z.object({
     hours: z
@@ -14,11 +14,11 @@ export default defineTool({
       .min(1)
       .max(MAX_WINDOW_HOURS)
       .default(DEFAULT_WINDOW_HOURS)
-      .describe("Evidence window to analyze, in hours before now; ignored by the app schedule."),
+      .describe("Evidence window to analyze, in hours before now."),
   }),
   async execute(input, ctx) {
     const next = await prepare(ctx, { hours: input.hours });
-    if (next.action === "done") return finish(next.lease, next.report, ctx.session.id);
+    if (next.action === "done") return finish(next.lease, next.report);
     return {
       status: "delegated",
       agent: `${next.prefix}coordinator`,

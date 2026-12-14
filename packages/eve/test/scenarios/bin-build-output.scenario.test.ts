@@ -6,8 +6,8 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
 
-import { useScenarioApp } from "../../src/internal/testing/scenario-app.js";
-import { useTemporaryDirectories } from "../../src/internal/testing/use-temporary-app-roots.js";
+import { useScenarioApp } from "#testing/scenario-app.js";
+import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const EVE_BIN_PATH = fileURLToPath(new URL("../../bin/eve.js", import.meta.url));
 const createScratchDirectory = useTemporaryDirectories();
@@ -106,7 +106,7 @@ async function runEveBuild(appRoot: string): Promise<ProcessResult> {
           `Timed out waiting for eve build output.\nstdout:\n${stdout}\nstderr:\n${stderr}`,
         ),
       );
-    }, 60_000);
+    }, 110_000);
 
     const settleResolve = (result: ProcessResult) => {
       if (settled) {

@@ -168,6 +168,12 @@ describe("normalizeAgentDefinition", () => {
         ),
       ).toThrow('"experimental.compaction" must be a compaction strategy');
     }
+    expect(() =>
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.4", experimental: { harness: {} } },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(/Unknown key "harness"/);
   });
 
   it("rejects a strategy set under the stable compaction key", () => {

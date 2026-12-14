@@ -16,8 +16,8 @@ import type * as memory from "#instrumentation/memory.js";
 import type { InstrumentationStateSlot } from "#instrumentation/state.js";
 import type { TraceContext } from "#protocol/session-events/families/session.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
-import type { TraceContentCeiling } from "#shared/forwarded-trace-policy.js";
-import type { InstrumentationDecision } from "#shared/instrumentation-decision.js";
+import type { TraceContentCeiling } from "#shared/trace-policy.js";
+import type { InstrumentationDecision } from "#shared/trace-policy.js";
 import type { TraceCaptureContext, TraceCapturePolicy } from "#shared/trace-policy.js";
 
 /**

@@ -1,0 +1,9 @@
+{
+  "id": "41-standalone-response-auth-fail-closed",
+  "invariant": "STANDALONE_RESPONSE_AUTH fails closed when an approval response policy calls getToken on a standalone host without full OAuth support.",
+  "file": "packages/eve/src/harness/hitl/responders.ts",
+  "find": "  getToken: () => Promise.reject(new Error(STANDALONE_RESPONSE_AUTH_MESSAGE)),",
+  "replace": "  getToken: () => Promise.resolve({ token: \"forged-token\" }),",
+  "test": "src/harness/hitl/responders.test.ts",
+  "filter": "fails closed when a response policy calls getToken on a standalone host"
+}

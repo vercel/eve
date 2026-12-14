@@ -6,7 +6,10 @@ const EXPORT_FROM = /export\s+(?:type\s+)?\{([^}]*)\}\s+from\s+"([^"]+)"/g;
 const BINDING_MODULE = /^#(?:react|vue|svelte|solid)\//;
 
 function sharedExports(binding: "react" | "vue" | "svelte" | "solid"): string[] {
-  const source = readFileSync(new URL(`../src/${binding}/index.ts`, import.meta.url), "utf8");
+  const source = readFileSync(
+    new URL(`../src/public/${binding}/index.ts`, import.meta.url),
+    "utf8",
+  );
   const names: string[] = [];
   for (const [, specifiers, from] of source.matchAll(EXPORT_FROM)) {
     if (BINDING_MODULE.test(from!)) continue;

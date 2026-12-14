@@ -3,8 +3,8 @@ import {
   connectionEventAttributes,
   connectionEventError,
   connectionEventTraceContext,
-} from "#tracing/eve/connection-events.js";
-import { createLogger, logError } from "#internal/logging.js";
+} from "#instrumentation/tracing/eve/connection-events.js";
+import { createLogger, logError } from "#context/logging.js";
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";

@@ -7,6 +7,7 @@
   "Session",
   "SessionNotActiveError",
   "SessionReader",
+  "SessionReplyOptions",
   "SessionRespondOptions",
   "SessionSendOptions",
   "SessionStreamOptions"

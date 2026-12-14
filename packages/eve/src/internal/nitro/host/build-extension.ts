@@ -6,7 +6,7 @@ import {
   EXTENSION_COMPATIBILITY_MANIFEST_KIND,
   EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
   writeExtensionCompatibilityManifest,
-} from "#compiler/extension-compatibility.js";
+} from "#shared/extension-compatibility.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { discoverFlatModuleSource, readSortedDirectoryEntries } from "#discover/grammar.js";
 import { createDiskProjectSource } from "#discover/project-source.js";

@@ -4,13 +4,13 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createSandboxEnvironmentHarness } from "#internal/testing/sandbox-provider-harness.js";
+import { createSandboxEnvironmentHarness } from "#testing/sandbox/sandbox-provider-harness.js";
 import { installLocalDevCapabilityEnvironment } from "#runtime/local-dev-capability.js";
 import {
   getBoundSandboxEnvironment,
   runWithSandboxConstructorRuntime,
   type SandboxSelectorContext,
-} from "#shared/sandbox-environment.js";
+} from "#context/sandbox-environment.js";
 
 import { defineSelfModificationSandbox } from "./sandbox.js";
 

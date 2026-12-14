@@ -20,7 +20,7 @@ import {
   attachRouteSessionCreator,
   attachSkillFileSource,
   type RemoteAgentStreamHeadersResolver,
-} from "#internal/nitro/routes/channel-route-context.js";
+} from "#channel/route-context.js";
 
 export interface ChannelRoutePorts {
   readonly runtime: Runtime;

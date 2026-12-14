@@ -4,7 +4,7 @@ import { basename, join, resolve } from "node:path";
 import { appendEnv } from "../../append-env.js";
 
 import type { PackageManagerKind } from "../../package-manager.js";
-import { pinnedNodeEngineMajor, type NodeEngineOverride } from "../../node-engine.js";
+import { pinnedNodeEngineMajor } from "../../node-engine.js";
 import { pathExists, writeTextFile } from "../files.js";
 import { resolveConnectPackageVersion, resolveVersionToken } from "../version-tokens.js";
 import {
@@ -38,18 +38,8 @@ const CONNECT_PACKAGE_NAME = "@vercel/connect";
 const NEXT_PACKAGE_NAME = "next";
 const PACKAGE_DEPENDENCY_FIELDS = ["dependencies", "devDependencies"] as const;
 const WEB_CHANNEL_PATH = "agent/channels/eve.ts";
-const WEB_NEXT_CONFIG_PATH = "next.config.ts";
 const WEB_VERCEL_JSON_PATH = "vercel.json";
 const WEB_VERCEL_JSON_SCHEMA = "https://openapi.vercel.sh/vercel.json";
-const SUPPORTED_NEXT_CONFIG_PATHS = [
-  "next.config.js",
-  "next.config.mjs",
-  WEB_NEXT_CONFIG_PATH,
-  "next.config.mts",
-] as const;
-const WEB_COMPETING_NEXT_CONFIG_PATHS = SUPPORTED_NEXT_CONFIG_PATHS.filter(
-  (path) => path !== WEB_NEXT_CONFIG_PATH,
-);
 
 declare const slackConnectorSlugBrand: unique symbol;
 
@@ -91,8 +81,6 @@ interface WebChannelWrittenResult {
   action: "created" | "overwritten";
   filesWritten: string[];
   filesOverwritten?: string[];
-  competingNextConfigFiles?: string[];
-  nodeEngineOverride?: NodeEngineOverride;
   filesSkipped: string[];
   packageJsonUpdated: PackageJsonMutation[];
 }
@@ -183,10 +171,6 @@ export async function resolveVercelHostFrameworkPreset(
   return undefined;
 }
 
-export async function hasVercelHostFramework(projectRoot: string): Promise<boolean> {
-  return (await resolveVercelHostFrameworkPreset(projectRoot)) !== undefined;
-}
-
 export async function isNextJsProject(projectRoot: string): Promise<boolean> {
   return hasPackageDependency(join(projectRoot, "package.json"), NEXT_PACKAGE_NAME);
 }
@@ -227,12 +211,9 @@ async function patchWebPackageJson(
   onWorkspaceRootMutation?: (mutation: WorkspaceRootMutation) => void | Promise<void>,
   includeDependencies = true,
   authentication?: WebAuthentication,
-): Promise<{
-  mutations: PackageJsonMutation[];
-  nodeEngineOverride?: NodeEngineOverride;
-}> {
+): Promise<PackageJsonMutation[]> {
   const packageJsonPath = join(projectRoot, "package.json");
-  if (!(await pathExists(packageJsonPath))) return { mutations: [] };
+  if (!(await pathExists(packageJsonPath))) return [];
 
   const evePackage = resolveEvePackageContract(options.evePackage);
   const nodeEngine = pinnedNodeEngineMajor(evePackage.nodeEngine);
@@ -277,29 +258,20 @@ async function patchWebPackageJson(
   if (!workspaceMember) {
     packageJsonPatch.nodeEngineRequirement = evePackage.nodeEngine;
   }
-  const patchResult = await patchPackageJson(packageJsonPath, packageJsonPatch);
-  const workspacePatchResult = await patchWorkspaceRootPackageJson(
-    packageManager,
-    workspaceProbeRoot,
-    {
-      nodeEngineRequirement: evePackage.nodeEngine,
-      onWorkspaceRootMutation,
-    },
-  );
-  const nodeEngineOverride =
-    workspacePatchResult.nodeEngineOverride ?? patchResult.nodeEngineOverride;
+  await patchPackageJson(packageJsonPath, packageJsonPatch);
+  await patchWorkspaceRootPackageJson(packageManager, workspaceProbeRoot, {
+    nodeEngineRequirement: evePackage.nodeEngine,
+    onWorkspaceRootMutation,
+  });
 
-  return {
-    mutations: [
-      {
-        path: packageJsonPath,
-        dependencies: includeDependencies ? Object.keys(dependencies) : [],
-        devDependencies: includeDependencies ? Object.keys(devDependencies) : [],
-        scripts: Object.keys(scripts),
-      },
-    ],
-    nodeEngineOverride,
-  };
+  return [
+    {
+      path: packageJsonPath,
+      dependencies: includeDependencies ? Object.keys(dependencies) : [],
+      devDependencies: includeDependencies ? Object.keys(devDependencies) : [],
+      scripts: Object.keys(scripts),
+    },
+  ];
 }
 
 export function normalizeSlackConnectorSlug(input: string): SlackConnectorSlug {
@@ -337,17 +309,42 @@ export async function deriveSlackConnectorSlug(
   return normalizeSlackConnectorSlug(dir || DEFAULT_SLACK_CONNECTOR_SLUG);
 }
 
+interface ConnectChannelTemplateOptions {
+  channel: string;
+  channelExport: string;
+  credentialsExport: string;
+  connectorUid: string;
+  extraChannelImports?: readonly string[];
+  leadingProperties?: readonly string[];
+  trailingProperties?: readonly string[];
+}
+
+export function connectChannelTemplate(options: ConnectChannelTemplateOptions): string {
+  const channelImports = [options.channelExport, ...(options.extraChannelImports ?? [])].join(", ");
+  const properties = [
+    ...(options.leadingProperties ?? []),
+    `  credentials: ${options.credentialsExport}(${JSON.stringify(options.connectorUid)}),`,
+    ...(options.trailingProperties ?? []),
+  ].join("\n");
+  return `import { ${options.credentialsExport} } from "@vercel/connect/eve";
+import { ${channelImports} } from "eve/channels/${options.channel}";
+
+export default ${options.channelExport}({
+${properties}
+});
+`;
+}
+
 function buildSlackConnectTemplate(connectorUid: string): string {
   if (!connectorUid.startsWith("slack/") || connectorUid.length === "slack/".length) {
     throw new Error(`Invalid Slack connector UID "${connectorUid}".`);
   }
-  return `import { connectSlackCredentials } from "@vercel/connect/eve";
-import { slackChannel } from "eve/channels/slack";
-
-export default slackChannel({
-  credentials: connectSlackCredentials(${JSON.stringify(connectorUid)}),
-});
-`;
+  return connectChannelTemplate({
+    channel: "slack",
+    channelExport: "slackChannel",
+    credentialsExport: "connectSlackCredentials",
+    connectorUid,
+  });
 }
 
 const SLACK_ENV_TEMPLATE = `import { slackChannel } from "eve/channels/slack";
@@ -379,16 +376,6 @@ async function ensureWebVercelJson(filePath: string): Promise<"skipped" | "writt
     },
   );
   return "written";
-}
-
-async function findCompetingNextConfigFiles(projectRoot: string): Promise<string[]> {
-  const filePaths: string[] = [];
-  for (const relativePath of WEB_COMPETING_NEXT_CONFIG_PATHS) {
-    const filePath = join(projectRoot, relativePath);
-    if (!(await pathExists(filePath))) continue;
-    filePaths.push(filePath);
-  }
-  return filePaths;
 }
 
 export interface EnsureChannelOptions {
@@ -445,7 +432,7 @@ async function ensureWebChannel(
   );
   const packageManager = options.packageManager ?? "pnpm";
   const workspaceProbeRoot = resolve(options.workspaceProbeDirectory ?? options.projectRoot);
-  const packageJsonPatch = await patchWebPackageJson(
+  const packageJsonMutations = await patchWebPackageJson(
     options.projectRoot,
     packageManager,
     workspaceProbeRoot,
@@ -456,7 +443,6 @@ async function ensureWebChannel(
   );
   const filesWritten: string[] = [];
   const filesOverwritten: string[] = [];
-  const competingNextConfigFiles: string[] = [];
   const filesSkipped: string[] = [];
   const appName = basename(resolve(options.projectRoot));
   const configureVercelServices = options.configureVercelServices ?? true;
@@ -507,7 +493,6 @@ async function ensureWebChannel(
     }
   }
 
-  competingNextConfigFiles.push(...(await findCompetingNextConfigFiles(options.projectRoot)));
   const uniqueFilesWritten = [...new Set(filesWritten)];
   const uniqueFilesSkipped = [...new Set(filesSkipped)].filter(
     (filePath) => !uniqueFilesWritten.includes(filePath),
@@ -518,16 +503,10 @@ async function ensureWebChannel(
     action: webEntryAlreadyExists ? "overwritten" : "created",
     filesWritten: uniqueFilesWritten,
     filesSkipped: uniqueFilesSkipped,
-    packageJsonUpdated: packageJsonPatch.mutations,
+    packageJsonUpdated: packageJsonMutations,
   };
   if (filesOverwritten.length > 0) {
     result.filesOverwritten = filesOverwritten;
-  }
-  if (competingNextConfigFiles.length > 0) {
-    result.competingNextConfigFiles = competingNextConfigFiles;
-  }
-  if (packageJsonPatch.nodeEngineOverride !== undefined) {
-    result.nodeEngineOverride = packageJsonPatch.nodeEngineOverride;
   }
   return result;
 }

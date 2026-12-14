@@ -1,6 +1,10 @@
 ---
 title: "Streaming"
 description: "Consume eve client stream events live, reconnect by line position, and aggregate turn results."
+related:
+  - /docs/guides/client/messages
+  - /docs/guides/client/continuations
+  - /docs/guides/client/output-schema
 ---
 
 A `Delivery` is the receipt `ClientSession.send()` returns once the server accepts a message. It carries a `sessionId` and `deliveryId` and doesn't wait for a reply. Call `result()` for its summary or `stream()` to watch it live. Each read is independent, and you can repeat either one. Import `Delivery` and its read types from `eve/sessions`.
@@ -292,9 +296,3 @@ clearTimeout(timeout);
 An interrupted read doesn't consume the `Delivery`, and other concurrent readers keep running.
 Call `response.stream()` or `response.result()` again without the aborted signal instead of
 sending the message again.
-
-## What to read next
-
-- [Messages](./messages): the send APIs that create streams
-- [Continuations](./continuations): how stream cursors are persisted
-- [Output schema](./output-schema): read a `content.completed` with `kind: "result"`

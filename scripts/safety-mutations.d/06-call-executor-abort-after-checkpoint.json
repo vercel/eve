@@ -1,0 +1,9 @@
+{
+  "id": "06-call-executor-abort-after-checkpoint",
+  "invariant": "A tool never executes when its turn was cancelled while the call's start was being checkpointed.",
+  "file": "packages/eve/src/execution/tool-port/call-executor.ts",
+  "find": "await input.beforeToolStart?.();\n    } catch (error) {\n      throw new SessionStreamWriteError(error);\n    }\n    throwIfTurnAborted(input.abortSignal);",
+  "replace": "await input.beforeToolStart?.();\n    } catch (error) {\n      throw new SessionStreamWriteError(error);\n    }",
+  "test": "src/embed/core-session.test.ts",
+  "filter": "does not run an inline tool when an observer cancels the turn at its start commit"
+}

@@ -3,7 +3,7 @@ import {
   type LimitAsk,
   toJsonUsage,
 } from "#harness/hitl/budget-request.js";
-import { usageSince } from "#shared/token-usage-math.js";
+import { isUsageReading, usageSince } from "#shared/token-usage-math.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { SessionProjection } from "#protocol/session-projection.js";
 import type { HarnessSession } from "#harness/types.js";
@@ -35,9 +35,13 @@ export function checkSessionUsageLimit(input: {
   const total = input.usage;
   const started = input.window ?? storedProjection(input.session.state).usageWindow;
   const window = usageSince(total, started?.start);
+  const readable = Object.values(window).every(
+    (count) => count === undefined || isUsageReading(count),
+  );
   if (
-    (window.inputTokens === 0 && window.outputTokens === 0 && !window.costUsd) ||
-    !input.limit({ total: { ...total }, window: { ...window } })
+    readable &&
+    ((window.inputTokens === 0 && window.outputTokens === 0 && !window.costUsd) ||
+      !input.limit({ total: { ...total }, window: { ...window } }))
   )
     return { kind: "within" };
   if (input.canAsk)

@@ -40,7 +40,7 @@ The agent remembers each user's writing preferences, such as tone or language, a
 
 ## Local development
 
-Use Node.js 24 with pnpm for local development. Install the [Vercel CLI](https://vercel.com/docs/cli), then clone your repository and run:
+Use Node.js 26 with pnpm for local development. Install the [Vercel CLI](https://vercel.com/docs/cli), then clone your repository and run:
 
 ```sh
 pnpm install

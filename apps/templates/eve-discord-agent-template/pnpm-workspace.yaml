@@ -1,4 +1,4 @@
-enableGlobalVirtualStore: false
+virtualStoreType: project
 
 minimumReleaseAgeExclude:
   - "@ai-sdk/*"
@@ -7,9 +7,6 @@ minimumReleaseAgeExclude:
   - ai
   - eve
   - workflow
-
-allowBuilds:
-  esbuild: true
 
 # Keep transitive schema validation on the patched Zod 4 release.
 overrides:
