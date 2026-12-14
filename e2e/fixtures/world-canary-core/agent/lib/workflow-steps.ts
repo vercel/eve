@@ -40,10 +40,10 @@ export async function listKeyTokensStep(marker: string): Promise<{
 }> {
   "use step";
 
-  // The shared preview project holds tens of thousands of old hooks, so list newest first and stop
-  // at the hook this run just opened.
+  // The shared preview project holds tens of thousands of old hooks and the listing is newest first,
+  // so stop at the hook this run just opened instead of scanning them all.
   const matching: string[] = [];
-  for await (const token of listSubscriptionKeyTokens({ sortOrder: "desc" })) {
+  for await (const token of listSubscriptionKeyTokens()) {
     if (token.includes(marker)) matching.push(token);
     if (matching.length > 0) break;
   }
