@@ -1,10 +1,12 @@
 import { createLogger } from "#context/logging.js";
 import {
   type CompactionContext,
+  DEFAULT_COMPACTION_THRESHOLD,
   nativeCompactionOf,
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
+import { belowThreshold, thresholdTokens } from "./budget.js";
 import { nativeCompaction } from "./native.js";
 import { textCompaction, type TextCompactionOptions } from "./text.js";
 
@@ -28,6 +30,7 @@ export type DefaultCompactionOptions = Omit<TextCompactionOptions, "placement">;
 export function defaultCompaction(
   options: DefaultCompactionOptions = {},
 ): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined> {
+  const fraction = options.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
   const text = textCompaction(options);
   const nativeRun = nativeCompaction(
     options.threshold === undefined ? {} : { threshold: options.threshold },
@@ -37,6 +40,12 @@ export function defaultCompaction(
   return async (ctx) => {
     const native = nativeCompactionOf(ctx);
     if (summarizesAsText || native === undefined) return await text(ctx);
+    if (native.isEnabled !== undefined) {
+      if (belowThreshold(ctx, thresholdTokens(ctx.model.contextWindowTokens, fraction))) {
+        return undefined;
+      }
+      if (!(await native.isEnabled())) return await text(ctx);
+    }
     let kept: readonly StoredHistoryMessage[] | undefined;
     try {
       kept = await nativeRun(ctx);

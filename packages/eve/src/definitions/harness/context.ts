@@ -6,8 +6,8 @@ import type { ContextReader } from "#context/key.js";
 import { PendingDataPublicationsKey } from "#context/keys.js";
 import { sessionFrameOf } from "#definitions/frame.js";
 import { declarationVersionFor, overrideDeclarationVersion } from "#definitions/memo-version.js";
+import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { type HarnessModelMessage, turnAnchorOf } from "#harness/messages.js";
 import { currentView } from "#harness/session-machine/current.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
 import {
@@ -15,55 +15,69 @@ import {
   type EmitDataOptions,
 } from "#protocol/session-events/families/data.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
+import type { EveMessage } from "#shared/eve-message.js";
+import { eveMessageText } from "#shared/eve-message.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
-import type { HarnessContext, HarnessTool, HarnessTools } from "#shared/harness-definition.js";
+import {
+  isBrandedTool,
+  normalizeInstructionsInput,
+  type HarnessContext,
+  type HarnessModelSnapshot,
+  type HarnessObserverContext,
+  type HarnessTool,
+  type InstructionBlock,
+  type InstructionsInput,
+} from "#shared/harness-definition.js";
 import type { ToolContext, ToolDefinition } from "#tools/definition.js";
 import { serializeInputSchema, toInputSchema, toOutputSchema } from "#tools/schema.js";
-import { orderedSections, section, type Section, type ToolEntry, type ToolTable } from "./stack.js";
-
-const TOOL_BRAND = Symbol.for("eve:tool-brand");
+import type { Section, ToolEntry, ToolTable } from "./stack.js";
 
 export type HarnessWhere = {
   readonly history: readonly ModelMessage[];
+  readonly instructions?: readonly InstructionBlock[];
+  readonly model?: HarnessModelSnapshot;
+  readonly sessionId?: string;
+  readonly tools?: Readonly<Record<string, HarnessTool>>;
   readonly view?: SessionView;
-  readonly tools: () => Promise<ToolTable>;
-  readonly system: () => Promise<readonly Section[]>;
 };
 
-export function harnessContext(container: ContextReader, where: HarnessWhere): HarnessContext {
-  const frame = sessionFrameOf(container, { view: where.view ?? currentView(container) });
+export function harnessObserverContext(
+  container: ContextReader,
+  where: Pick<HarnessWhere, "history" | "sessionId" | "view">,
+): HarnessObserverContext {
+  const frame = sessionFrameOf(container, {
+    ...(where.sessionId !== undefined && { sessionId: where.sessionId }),
+    view: where.view ?? currentView(container),
+  });
+  const history: readonly EveMessage[] = fromAiSdkMessages(where.history);
   const turnId = frame.turn?.status === "settled" ? undefined : frame.turn?.id;
   const userMsgs =
     turnId === undefined
       ? []
-      : where.history.filter(
-          (m) =>
-            m.role === "user" &&
-            (m as { readonly kind?: string }).kind === "user" &&
-            turnAnchorOf(m as HarnessModelMessage) === turnId,
+      : history.filter(
+          (m) => m.role === "user" && m.kind === "user" && m.metadata?.["eve.turn"] === turnId,
         );
   const input =
     turnId === undefined
       ? ""
       : userMsgs.length > 0
-        ? userMsgs
-            .map((m) =>
-              typeof m.content === "string"
-                ? m.content
-                : m.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join(""),
-            )
-            .join("\n")
+        ? userMsgs.map(eveMessageText).join("\n")
         : (frame.turn?.input ?? [])
             .flatMap((p) => (p.kind === "text" ? [p.text ?? ""] : []))
             .join("\n");
   return {
     ...frame,
-    harness: {
-      instructions: async () => partsOf(await where.system()),
-      tools: async () => toPublicTools(await where.tools()),
-    },
-    history: where.history,
+    history,
     input,
+  };
+}
+
+export function harnessContext(container: ContextReader, where: HarnessWhere): HarnessContext {
+  return {
+    ...harnessObserverContext(container, where),
+    instructions: where.instructions ?? [],
+    model: where.model,
+    tools: where.tools ?? {},
   };
 }
 
@@ -82,7 +96,29 @@ export function toPublicTools(table: ToolTable): Record<string, HarnessTool> {
   return tools;
 }
 
-export function fromPublicTools(table: ToolTable, tools: HarnessTools, label: string): ToolTable {
+export function mergeProvidedTools(
+  table: ToolTable,
+  provided: ReadonlyMap<string, ToolEntry>,
+  label: string,
+): ToolTable {
+  const entries = new Map(table.entries);
+  const connections = new Set(table.connections.map((c) => c.connectionName));
+  for (const [name, entry] of provided) {
+    if (entries.has(name) || connections.has(name)) {
+      throw new Error(
+        `"${label}" provided tool "${name}" that collides with a tool from the layers below.`,
+      );
+    }
+    entries.set(name, entry);
+  }
+  return { ...table, entries };
+}
+
+export function fromPublicTools(
+  table: ToolTable,
+  tools: Readonly<Record<string, HarnessTool>>,
+  label: string,
+): ToolTable {
   const entries = new Map<string, ToolEntry>();
   const connections: ResolvedConnectionDefinition[] = [];
   const byConn = new Map(table.connections.map((c) => [c.connectionName, c]));
@@ -90,20 +126,16 @@ export function fromPublicTools(table: ToolTable, tools: HarnessTools, label: st
     if (tool === undefined) continue;
     if (typeof tool !== "object" || tool === null) {
       throw new Error(
-        `"${label}" returned an invalid tool entry for "${name}". Pass a tool from below() or a defineTool() definition.`,
+        `"${label}" returned an invalid tool entry for "${name}". Pass a tool from below().`,
       );
     }
-    if ((tool as Record<symbol, unknown>)[TOOL_BRAND] === true) {
-      if (table.entries.has(name) || byConn.has(name)) {
-        throw new Error(
-          `"${label}" added a tool "${name}" that collides with a tool from the layers below. Rename the new tool or keep the existing entry from below().`,
-        );
-      }
-      entries.set(name, {
-        definition: coreToolDefinition(name, tool as ToolDefinition<any, any>),
-        source: label,
-      });
-      continue;
+    if (
+      isBrandedTool(tool) ||
+      typeof (tool as { readonly execute?: unknown }).execute === "function"
+    ) {
+      throw new Error(
+        `"${label}" returned a defineTool() entry for "${name}" from dynamic tools(). Declare executable tools statically in provideTools, and use tools() only to filter, reorder, defer, or re-describe existing tools.`,
+      );
     }
     const existing = tool as HarnessTool;
     const entry = table.entries.get(name);
@@ -140,34 +172,99 @@ export function fromPublicTools(table: ToolTable, tools: HarnessTools, label: st
       continue;
     }
     throw new Error(
-      `"${label}" offered a tool "${existing.name}" the layers below don't have. Pass a defineTool() definition to add a new tool.`,
+      `"${label}" offered a tool "${existing.name}" the layers below don't have. Declare new executable tools statically in provideTools.`,
     );
   }
   return { ...table, connections, entries };
 }
 
-export const partsOf = (sections: readonly Section[]): readonly string[] =>
-  orderedSections(sections)
-    .map((e) => e.text)
-    .filter((t) => t !== "");
+const isStaticPrefix = (entry: Section): boolean =>
+  entry.part === "base" && entry.cacheControl !== true && entry.staticPrefix === true;
+
+function sortSections(sections: readonly Section[]): readonly Section[] {
+  const sorted = sections
+    .map((entry, index) => ({ index, entry }))
+    .sort((a, b) => a.entry.order - b.entry.order || a.index - b.index)
+    .map(({ entry }) => entry);
+  return [...sorted.filter((e) => e.part === "base"), ...sorted.filter((e) => e.part === "own")];
+}
+
+function composeFrameworkSections(sections: readonly Section[]): readonly Section[] {
+  const ordered = sortSections(sections).filter((e) => e.text !== "");
+  const out: Section[] = [];
+  let i = 0;
+  while (i < ordered.length) {
+    const current = ordered[i]!;
+    if (!isStaticPrefix(current)) {
+      out.push(current);
+      i += 1;
+      continue;
+    }
+    let end = i + 1;
+    while (end < ordered.length && isStaticPrefix(ordered[end]!)) {
+      end += 1;
+    }
+    out.push(
+      end === i + 1
+        ? current
+        : {
+            key: current.key,
+            order: current.order,
+            part: "base",
+            staticPrefix: true,
+            text: ordered
+              .slice(i, end)
+              .map((e) => e.text)
+              .join("\n\n"),
+          },
+    );
+    i = end;
+  }
+  return out;
+}
+
+export const partsOf = (sections: readonly Section[]): readonly InstructionBlock[] =>
+  composeFrameworkSections(sections).map((e) =>
+    e.cacheControl === true ? { cacheControl: true as const, text: e.text } : { text: e.text },
+  );
 
 export function sectionsOf(
   below: readonly Section[],
-  parts: readonly string[],
+  parts: InstructionsInput,
   label: string,
 ): readonly Section[] {
-  const ordered = orderedSections(below);
+  const blocks = normalizeInstructionsInput(parts, label);
+  const ordered = composeFrameworkSections(below);
   const byText = new Map<string, Section[]>();
   for (const e of ordered)
     (byText.get(e.text) ?? (byText.set(e.text, []), byText.get(e.text)!)).push(e);
-  return parts.map((text, index) => {
+  return blocks.map(({ cacheControl, text }, index) => {
     const reused = byText.get(text)?.shift();
-    if (reused !== undefined) return { ...reused, order: index };
-    const slot = ordered[index];
-    if (slot !== undefined && slot.part === "own" && !parts.includes(slot.text)) {
-      return section(slot.key, text, { order: index, part: "own" });
+    if (reused !== undefined) {
+      const { cacheControl: _prev, staticPrefix: _static, ...rest } = reused;
+      return {
+        ...rest,
+        order: index,
+        ...(cacheControl === true && { cacheControl: true as const }),
+      };
     }
-    return section(label, text, { order: index, part: "base" });
+    const slot = ordered[index];
+    if (slot !== undefined && slot.part === "own" && !blocks.some((b) => b.text === slot.text)) {
+      return {
+        ...(cacheControl === true && { cacheControl: true as const }),
+        key: slot.key,
+        order: index,
+        part: "own" as const,
+        text,
+      };
+    }
+    return {
+      ...(cacheControl === true && { cacheControl: true as const }),
+      key: label,
+      order: index,
+      part: "base" as const,
+      text,
+    };
   });
 }
 

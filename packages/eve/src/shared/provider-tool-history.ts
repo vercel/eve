@@ -1,5 +1,7 @@
 import type { ModelMessage, ToolModelMessage } from "ai";
 
+import type { EveMessage } from "#shared/eve-message.js";
+
 export function normalizeProviderToolHistory(input: {
   readonly messages: readonly ModelMessage[];
   readonly providerExecutedOutcomeIds: ReadonlySet<string>;
@@ -92,12 +94,14 @@ export function normalizeProviderToolHistory(input: {
   };
 }
 
-export function awaitsProviderToolResult(messages: readonly ModelMessage[]): boolean {
+type AnyHistoryMessage = ModelMessage | EveMessage;
+
+export function awaitsProviderToolResult(messages: readonly AnyHistoryMessage[]): boolean {
   return awaitedProviderToolCallIds(messages).size > 0;
 }
 
 export function awaitedProviderToolCallIndex(
-  messages: readonly ModelMessage[],
+  messages: readonly AnyHistoryMessage[],
 ): number | undefined {
   if (awaitedProviderToolCallIds(messages).size === 0) return undefined;
   let index = messages.length;
@@ -105,7 +109,9 @@ export function awaitedProviderToolCallIndex(
   return index - 1;
 }
 
-export function awaitedProviderToolCallIds(messages: readonly ModelMessage[]): ReadonlySet<string> {
+export function awaitedProviderToolCallIds(
+  messages: readonly AnyHistoryMessage[],
+): ReadonlySet<string> {
   let index = messages.length;
   while (index > 0 && messages[index - 1]!.role === "tool") index -= 1;
   let assistantStart = index;
@@ -115,24 +121,53 @@ export function awaitedProviderToolCallIds(messages: readonly ModelMessage[]): R
   if (index === messages.length || assistantStart === index) {
     return new Set();
   }
-  const assistantParts = messages.slice(assistantStart, index).flatMap(contentParts);
+  const assistantParts = messages.slice(assistantStart, index).flatMap(anyContentParts);
   const answered = new Set<string>();
-  for (const part of messages.slice(assistantStart).flatMap(contentParts)) {
-    if (part.type === "tool-result") answered.add(part.toolCallId);
+  for (const part of messages.slice(assistantStart).flatMap(anyContentParts)) {
+    const id = partCallId(part);
+    if (part.type === "tool-result" && id !== undefined) answered.add(id);
   }
   return new Set(
-    assistantParts.flatMap((part) =>
-      part.type === "tool-call" && part.providerExecuted === true && !answered.has(part.toolCallId)
-        ? [part.toolCallId]
-        : [],
-    ),
+    assistantParts.flatMap((part) => {
+      const id = partCallId(part);
+      return part.type === "tool-call" &&
+        part.providerExecuted === true &&
+        id !== undefined &&
+        !answered.has(id)
+        ? [id]
+        : [];
+    }),
   );
 }
 
-function contentParts(
-  message: ModelMessage,
-): readonly Extract<ModelMessage["content"], readonly unknown[]>[number][] {
-  return Array.isArray(message.content) ? message.content : [];
+interface AnyContentPart {
+  readonly type: string;
+  readonly callId?: string;
+  readonly toolCallId?: string;
+  readonly providerExecuted?: boolean;
+  readonly payload?: unknown;
+}
+
+function unwrapOpaquePart(part: AnyContentPart): AnyContentPart {
+  if (
+    part.type === "provider-opaque" &&
+    typeof part.payload === "object" &&
+    part.payload !== null &&
+    typeof (part.payload as { readonly type?: unknown }).type === "string"
+  ) {
+    return part.payload as AnyContentPart;
+  }
+  return part;
+}
+
+function anyContentParts(message: AnyHistoryMessage): readonly AnyContentPart[] {
+  return Array.isArray(message.content)
+    ? (message.content as readonly AnyContentPart[]).map(unwrapOpaquePart)
+    : [];
+}
+
+function partCallId(part: AnyContentPart): string | undefined {
+  return part.callId ?? part.toolCallId;
 }
 
 function findProviderToolCallsToNormalize(input: {

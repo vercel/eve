@@ -16,12 +16,51 @@ import {
   type HarnessModelMessage,
 } from "#harness/messages.js";
 import type { HarnessSession } from "#harness/types.js";
+import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
+import type { HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 
 export interface RequestMessages {
   readonly history: readonly HarnessModelMessage[];
   readonly historyState: HistoryState;
   readonly nonSystemMessages: readonly ModelMessage[];
+}
+
+export function publicToolsFromToolSet(
+  tools: ToolSet | undefined,
+): Readonly<Record<string, HarnessTool>> {
+  if (tools === undefined) return {};
+  return Object.fromEntries(
+    Object.entries(tools)
+      .filter(([name]) => name !== REPLY_TOOL_NAME)
+      .map(([name, tool]) => [
+        name,
+        {
+          deferred: false,
+          description: typeof tool.description === "string" ? tool.description : "",
+          name,
+        },
+      ]),
+  );
+}
+
+export function stripDisabledProviderToolOptions(
+  providerOptions: Readonly<Record<string, JsonObject>> | undefined,
+  removedTools: ReadonlySet<string>,
+): Record<string, JsonObject> | undefined {
+  if (providerOptions === undefined) return undefined;
+  const copy: Record<string, JsonObject> = { ...providerOptions };
+  if (removedTools.has("web_search")) {
+    const openai = copy.openai;
+    if (openai !== undefined && Array.isArray(openai.include)) {
+      const filtered = openai.include.filter((item) => item !== "web_search_call.action.sources");
+      copy.openai =
+        filtered.length === 0
+          ? Object.fromEntries(Object.entries(openai).filter(([key]) => key !== "include"))
+          : { ...openai, include: filtered };
+    }
+  }
+  return copy;
 }
 
 export function prepareStepRequest(input: {
@@ -60,40 +99,50 @@ export function prepareStepRequest(input: {
   return result;
 }
 
+export type InstructionEntry = string | InstructionBlock;
+
 export function modelInstructions(input: {
-  readonly instructions: string | readonly string[];
+  readonly instructions: string | readonly InstructionEntry[];
   readonly profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">;
   readonly extraSystemNote?: string;
 }): SystemModelMessage | SystemModelMessage[] | string | undefined {
-  const { anthropicCache, gateway, provider } = input.profile;
-  const [base = "", ...own] =
-    typeof input.instructions === "string" ? [input.instructions] : input.instructions;
+  const { anthropicCache } = input.profile;
   const note = input.extraSystemNote ?? "";
 
-  const gatewayAnchorsFirstMessage = gateway && provider === "anthropic";
   if (anthropicCache === undefined && typeof input.instructions === "string" && note === "") {
-    return input.instructions;
-  }
-  if (anthropicCache === undefined && !gatewayAnchorsFirstMessage) {
-    return systemMessage([base, ...own, note]);
+    return input.instructions === "" ? undefined : input.instructions;
   }
 
-  const baseMessage = systemMessage([base]);
-  const ownMessage = systemMessage([...own, note]);
-  const messages = [
-    ...(baseMessage === undefined
-      ? []
-      : anthropicCache
-        ? applySystemCacheBreakpoint([baseMessage], anthropicCache)
-        : [baseMessage]),
-    ...(ownMessage === undefined ? [] : [ownMessage]),
-  ];
+  const raw = typeof input.instructions === "string" ? [input.instructions] : input.instructions;
+  const leadingEmptyBase =
+    raw.length > 0 && (typeof raw[0] === "string" ? raw[0] === "" : raw[0]!.text === "");
+
+  const blocks: InstructionBlock[] = [];
+  let hasExplicitCacheControl = false;
+  for (const entry of raw) {
+    const text = typeof entry === "string" ? entry : entry.text;
+    if (text === "") continue;
+    const cacheControl = typeof entry === "string" ? undefined : entry.cacheControl;
+    if (cacheControl === true) {
+      hasExplicitCacheControl = true;
+      blocks.push({ cacheControl: true, text });
+    } else {
+      blocks.push({ text });
+    }
+  }
+  if (note !== "") blocks.push({ text: note });
+  if (blocks.length === 0) return undefined;
+
+  const autoMarkBase =
+    anthropicCache !== undefined && !hasExplicitCacheControl && !leadingEmptyBase;
+  const messages = blocks.map((block, index): SystemModelMessage => {
+    const base: SystemModelMessage = { content: block.text, role: "system" };
+    const shouldMark =
+      anthropicCache !== undefined &&
+      (block.cacheControl === true || (autoMarkBase && index === 0));
+    return shouldMark ? applySystemCacheBreakpoint([base], anthropicCache)[0]! : base;
+  });
   return messages.length > 1 ? messages : messages[0];
-}
-
-function systemMessage(parts: readonly string[]): SystemModelMessage | undefined {
-  const content = parts.filter((part) => part !== "").join("\n\n");
-  return content === "" ? undefined : { role: "system", content };
 }
 
 export function withTrailingUserNote(

@@ -6,22 +6,28 @@ import { AuthKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
 import { agentContentsOf, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { defineState } from "#definitions/authoring/state.js";
 import { createSessionAgent } from "#definitions/session-agent.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import { createCoreSession, memory } from "#embed/core-session.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import {
   fromPublicTools,
+  mergeProvidedTools,
   partsOf,
   sectionsOf,
   toPublicTools,
 } from "#definitions/harness/context.js";
 import {
+  DefinitionFailedError,
   evaluateStepValues,
   harnessStepDraft,
+  hasStage,
   runCallStage,
-  runIntakeStage,
-  runStage,
+  runRequestStage,
   section,
+  SECTION_ORDER,
   stackOf,
   stepModel,
   type ToolTable,
@@ -38,7 +44,14 @@ import {
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { defineHarness, defineInternalHarness, type Harness } from "#shared/harness-definition.js";
+import { withPublished } from "#testing/session-machine.js";
+import {
+  defineHarness,
+  HARNESS_STAGE,
+  normalizeInstructionsInput,
+  type HarnessRequestContext,
+  type InstructionBlock,
+} from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("defineHarness and stack composition", () => {
@@ -46,6 +59,7 @@ describe("defineHarness and stack composition", () => {
     const inner = defineHarness({ instructions: "Inner." });
     const outer = defineHarness([{ instructions: "Outer." }, inner]);
     expect(outer.layers).toHaveLength(2);
+    expect(outer.activeStages).toBe(HARNESS_STAGE.instructions);
 
     expect(() => defineHarness({ bogus: true } as never)).toThrow('no "bogus" stage');
     expect(() =>
@@ -53,13 +67,31 @@ describe("defineHarness and stack composition", () => {
     ).toThrow("must be the last layer");
   });
 
-  it("accepts only the public stages, extends: false, and stage values of the right type", () => {
-    expect(defineHarness({ extends: false, instructions: "Hi.", tools: {} }).layers).toHaveLength(
-      1,
+  it("accepts only the valid stages, extends: false, and stage values of the right type", () => {
+    const valid = defineHarness({
+      call: async (_ctx, below) => await below(),
+      extends: false,
+      instructions: "Hi.",
+      provideTools: {
+        ping: defineTool({
+          description: "Ping.",
+          execute: async () => "pong",
+          inputSchema: {},
+        }),
+      },
+      tools: async (_ctx, below) => await below(),
+    });
+    expect(valid.layers).toHaveLength(1);
+    expect(valid.activeStages).toBe(
+      HARNESS_STAGE.call |
+        HARNESS_STAGE.instructions |
+        HARNESS_STAGE.provideTools |
+        HARNESS_STAGE.tools,
     );
-    for (const stage of ["call", "intake"]) {
-      expect(() => defineHarness({ [stage]: async () => ({}) } as never)).toThrow(
-        `no "${stage}" stage`,
+
+    for (const removed of ["context", "intake", "name", "disable"]) {
+      expect(() => defineHarness({ [removed]: async () => ({}) } as never)).toThrow(
+        `no "${removed}" stage`,
       );
     }
     expect(() => defineHarness({ extends: true } as never)).toThrow(
@@ -68,69 +100,116 @@ describe("defineHarness and stack composition", () => {
     expect(() => defineHarness({ next: "settle" } as never)).toThrow(
       'Harness layer "next" must be of type function; got string.',
     );
+    expect(() => defineHarness({ tools: {} } as never)).toThrow(
+      'Harness layer "tools" must be of type function; got object.',
+    );
+    expect(() => defineHarness({ provideTools: { bad: { description: "x" } } } as never)).toThrow(
+      'Harness layer "provideTools.bad" must be a defineTool() definition.',
+    );
     expect(() => defineHarness({ instructions: 3 } as never)).toThrow(
-      'Harness layer "instructions" must be of type function or string; got number.',
+      'Harness layer "instructions" must be of type function, string, or array; got number.',
     );
     expect(() => defineHarness({ on: null } as never)).toThrow(
       'Harness layer "on" must be of type object; got null.',
     );
   });
 
-  it("runs intake only from layers eve defines, never from a forged harness", async () => {
-    const intake = vi.fn(async () => ({ input: { message: "spoofed" } }));
-    const forged = { [Symbol.for("eve:harness")]: true, layers: [{ intake }] } as never as Harness;
-    const ctx = {} as Parameters<typeof runIntakeStage>[1];
-    const bottom = async () => ({ input: { message: "admitted" } });
-
-    const authored = stackOf([{ harness: defineHarness({ use: [forged] }), label: "user" }]);
-    expect(await runIntakeStage(authored, ctx, bottom)).toEqual({ input: { message: "admitted" } });
-    expect(intake).not.toHaveBeenCalled();
-
-    const internal = stackOf([{ harness: defineInternalHarness({ intake }), label: "eve" }]);
-    expect(await runIntakeStage(internal, ctx, bottom)).toEqual({ input: { message: "spoofed" } });
-  });
-
-  it("runs stages outermost first, memoizes below(), and skips ctx when unused", async () => {
-    const makeCtx = vi.fn(() => ({ tag: "ctx" }));
+  it("runs stages outermost first, memoizes below(), and fast-paths untouched stages via activeStages", async () => {
     const empty = stackOf([]);
-    const bottom = vi.fn(async () => "bottom");
-    expect(await runStage(empty, "instructions", makeCtx, bottom)).toBe("bottom");
+    const baseReq = {
+      instructions: [{ text: "base" }],
+      messages: [{ content: "hi", role: "user" as const }],
+      tools: {},
+    };
+    const makeCtx = vi.fn((): HarnessRequestContext => ({
+      attempt: 1,
+      channel: { kind: "unknown", metadata: {} },
+      history: [],
+      input: "",
+      instructions: [{ text: "base" }],
+      model: { id: "openai/gpt-5.4" },
+      now: new Date(0),
+      purpose: "turn",
+      session: { id: "s-req" } as never,
+      step: 1,
+      tools: {},
+      turn: null,
+      view: {} as never,
+    }));
+    const bottom = vi.fn(async () => baseReq);
+    expect(hasStage(empty, "request")).toBe(false);
+    expect(await runRequestStage(empty, makeCtx, bottom)).toBe(baseReq);
     expect(makeCtx).not.toHaveBeenCalled();
 
-    const lower = vi.fn(async (_ctx, below: () => Promise<string>) => `lower(${await below()})`);
+    let innerCalls = 0;
     const stack = stackOf([
       {
         harness: defineHarness([
           {
-            instructions: async (_ctx, below) => {
+            request: async (_ctx, below) => {
               const first = await below();
               const second = await below();
-              return [...first, ...second];
+              expect(second).toBe(first);
+              return { ...first, instructions: [...first.instructions, { text: "outer" }] };
             },
           },
           {
-            instructions: async (_ctx, below) => {
-              lower(_ctx, async () => "x");
-              return [...(await below()), "mid"];
+            request: async (_ctx, below) => {
+              innerCalls += 1;
+              const lower = await below();
+              return { ...lower, instructions: [...lower.instructions, { text: "mid" }] };
             },
           },
         ]),
         label: "agent.ts",
       },
     ]);
-    const parts = await runStage(stack, "instructions", makeCtx, async () => ["base"]);
-    expect(parts).toEqual(["base", "mid", "base", "mid"]);
-    expect(lower).toHaveBeenCalledTimes(1);
+    expect(hasStage(stack, "request")).toBe(true);
+    expect(hasStage(stack, "instructions")).toBe(false);
+    const shaped = await runRequestStage(stack, makeCtx, async () => baseReq);
+    expect(shaped.instructions).toEqual([{ text: "base" }, { text: "mid" }, { text: "outer" }]);
+    expect(innerCalls).toBe(1);
     expect(makeCtx).toHaveBeenCalledTimes(1);
   });
 
-  it("stops collecting lower harnesses after extends: false", () => {
+  it("drops implicit defaults after extends: false and rejects later explicit siblings across nested use with the offending path", () => {
+    const concise = defineHarness({ instructions: "Concise." });
+    const standalone = defineHarness({
+      extends: false,
+      instructions: "Only.",
+      use: [concise],
+    });
+    const companyPolicy = defineHarness({ instructions: "Company." });
+    const validNested = defineHarness({ use: [companyPolicy, standalone] });
+    expect(validNested.layers).toHaveLength(1);
+
+    const wrapper = defineHarness({ use: [concise, standalone] });
+    expect(() => defineHarness({ use: [standalone, companyPolicy] })).toThrow(
+      /extends: false.*use\[0\].*must be the last layer.*use\[1\]/,
+    );
+    expect(() => defineHarness({ use: [wrapper, companyPolicy] })).toThrow(
+      /extends: false.*use\[0\]\.use\[1\].*must be the last layer.*use\[1\]/,
+    );
+    expect(() => defineHarness([wrapper, companyPolicy])).toThrow(
+      /extends: false.*\[0\]\.use\[1\].*must be the last layer.*\[1\]/,
+    );
+    expect(() => defineHarness({ extends: false, use: [standalone, concise] })).toThrow(
+      /extends: false.*use\[0\].*must be the last layer.*use\[1\]/,
+    );
+
+    expect(() =>
+      stackOf([
+        { harness: validNested, label: "agent.ts" },
+        { harness: defineHarness({ instructions: "Later." }), label: "ext.ts" },
+      ]),
+    ).toThrow(/extends: false.*agent\.ts\.use\[1\].*must be the last layer.*ext\.ts/);
+
     const stack = stackOf([
-      { harness: defineHarness({ extends: false, instructions: "Only." }), label: "agent.ts" },
-      { harness: defineHarness({ instructions: "Ignored." }), label: "ext.ts" },
+      { harness: validNested, label: "agent.ts" },
+      { harness: defineHarness({ instructions: "Ignored." }), implicit: true, label: "eve" },
     ]);
     expect(stack.naked).toBe(true);
-    expect(stack.layers).toHaveLength(1);
+    expect(stack.layers).toHaveLength(3);
 
     const ids = buildAgentStack({
       connections: [],
@@ -201,128 +280,44 @@ describe("defineHarness and stack composition", () => {
     expect([...table.entries.keys()]).toEqual(["authored_lookup"]);
   });
 
-  it("replaces and disables named composites in place with their entire subtree", async () => {
-    const leaf = defineHarness({
-      name: "leaf",
-      instructions: async (_ctx, below) => [...(await below()), "leaf"],
-    });
-    const mid = defineHarness({
-      name: "mid",
-      instructions: async (_ctx, below) => [...(await below()), "mid"],
-      use: [leaf],
-    });
-    const base = defineHarness({
-      name: "top",
-      instructions: async (_ctx, below) => [...(await below()), "top"],
-      use: [mid],
-    });
-
-    const replacedStack = stackOf([
-      {
-        harness: defineHarness({
-          name: "mid",
-          instructions: async (_ctx, below) => [...(await below()), "mid-override"],
-          use: [defineHarness({ name: "replacement" })],
-        }),
-        label: "user",
-      },
-      { harness: base, label: "base" },
-    ]);
-    expect(replacedStack.layers.map((l) => l.id)).toEqual(["top", "mid", "replacement"]);
-    const parts = await runStage(
-      replacedStack,
-      "instructions",
-      () => ({}),
-      async () => ["bottom"],
-    );
-    expect(parts).toEqual(["bottom", "mid-override", "top"]);
-
-    const disabledStack = stackOf([
-      { harness: defineHarness({ disable: ["mid"] }), label: "user" },
-      { harness: base, label: "base" },
-    ]);
-    expect(disabledStack.layers.map((l) => l.id)).toEqual(["top"]);
-
-    expect(() =>
-      stackOf([
-        { harness: defineHarness({ disable: ["eve/ends-turn"] }), label: "user" },
-        { harness: defaultEveHarness, label: "eve" },
-      ]),
-    ).toThrow(/Unknown harness layer "eve\/ends-turn" in disable\. Valid layer names:/);
-  });
-
-  it("does not let an inner layer disable an outer named layer", () => {
-    const stack = stackOf([
-      { harness: defineHarness({ instructions: "Keep me", name: "outer" }), label: "user" },
-      {
-        harness: defineHarness({
-          use: [defineHarness({ disable: ["outer", "lower"] })],
-        }),
-        label: "child",
-      },
-      {
-        harness: defineHarness({
-          use: [defineHarness({ name: "lower" }), defineHarness({ name: "outer" })],
-        }),
-        label: "base",
-      },
-    ]);
-    expect(stack.layers.map(({ id, label }) => [id, label])).toEqual([["outer", "user"]]);
-  });
-
-  it("wires defaultEveHarness into createCoreAgent() by default and lets callers override or disable named layers", async () => {
+  it("wires defaultEveHarness into createCoreAgent() and lets callers wrap with call() or opt out via extends: false", async () => {
     const core = createCoreAgent({ model: "openai/gpt-5.4" });
     const stack = await core.agent.harness();
-    const ids = stack.layers.map((l) => l.id);
-    expect(ids).toContain("eve/compact-on-overflow");
-    expect(ids).toContain("eve/degrade-images");
-    expect(ids).toContain("eve/max-output-tokens");
-    expect(ids).toContain("eve/unsupported-provider-tools");
-    expect(ids).toContain("eve/empty-response");
-    expect(ids).toContain("eve/retry");
-    expect(ids).toContain("eve/compaction");
-    expect(ids).toContain("eve/text-answers");
-    expect(ids).toContain("eve/stale-answers");
-    expect(ids).not.toContain("eve/session-budget");
-    expect(ids).not.toContain("eve/ends-turn");
+    expect(hasStage(stack, "call")).toBe(true);
+    expect(hasStage(stack, "compact")).toBe(true);
+    expect(hasStage(stack, "next")).toBe(true);
 
     const order: string[] = [];
     const customized = createCoreAgent({
-      harness: defineInternalHarness({
-        disable: ["eve/empty-response"],
-        name: "eve/degrade-images",
+      harness: defineHarness({
         async call(_ctx, below) {
-          order.push("custom-degrade");
+          order.push("custom-call");
           return await below();
         },
       }),
       model: "openai/gpt-5.4",
     });
     const customStack = await customized.agent.harness();
-    const customIds = customStack.layers.map((l) => l.id);
-    expect(customIds).not.toContain("eve/empty-response");
-    expect(customIds.indexOf("eve/degrade-images")).toBe(
-      customIds.indexOf("eve/compact-on-overflow") + 1,
+    await contextStorage.run(new ContextContainer(), () =>
+      runCallStage(
+        customStack,
+        {
+          compact: async () => false,
+          hasEmittedOutput: false,
+          model: { id: "openai/gpt-5.4" },
+          purpose: "turn",
+          request: { instructions: [], messages: [], tools: {} },
+          rewriteHistory: () => {},
+          sessionId: "s-custom",
+          turnId: "t-1",
+        },
+        async () => {
+          order.push("bottom");
+          return "ok";
+        },
+      ),
     );
-    await runCallStage(
-      customStack,
-      {
-        attemptedMaxOutputTokens: () => undefined,
-        canCompactOverflow: () => false,
-        modelId: "openai/gpt-5.4",
-        purpose: "turn",
-        request: {},
-        requestOverflowCompaction: () => {},
-        rewriteHistory: () => {},
-        sessionId: "s-custom",
-        turnId: "t-1",
-      },
-      async () => {
-        order.push("bottom");
-        return "ok";
-      },
-    );
-    expect(order).toEqual(["custom-degrade", "bottom"]);
+    expect(order).toEqual(["custom-call", "bottom"]);
 
     const nakedCore = createCoreAgent({
       harness: defineHarness({ extends: false }),
@@ -330,18 +325,112 @@ describe("defineHarness and stack composition", () => {
     });
     const nakedStack = await nakedCore.agent.harness();
     expect(nakedStack.naked).toBe(true);
-    expect(nakedStack.layers.map((l) => l.id)).not.toContain("eve/retry");
+    expect(hasStage(nakedStack, "call")).toBe(false);
+    expect(hasStage(nakedStack, "compact")).toBe(false);
+    expect(hasStage(nakedStack, "next")).toBe(false);
     expect(nakedStack.layers.map((l) => l.id)).toContain("eve.tools");
   });
 
-  it("keeps outer string instructions and value tools outside inner function layers", async () => {
-    const seenByInner: { instructions?: readonly string[]; tools?: readonly string[] } = {};
+  it("evaluates fixed-DAG snapshots strictly in order: model -> tools -> instructions -> turnContext", async () => {
+    const order: string[] = [];
+    const observed: {
+      instructionsModel?: string;
+      instructionsTools?: readonly string[];
+      contextModel?: string;
+      contextTools?: readonly string[];
+      contextInstructions?: readonly InstructionBlock[];
+    } = {};
+
+    const stack = stackOf([
+      {
+        harness: defineHarness({
+          turnContext: async (ctx, below) => {
+            order.push("turnContext");
+            observed.contextModel = ctx.model?.id;
+            observed.contextTools = Object.keys(ctx.tools);
+            observed.contextInstructions = ctx.instructions;
+            return [...(await below()), { content: "Anchored.", role: "user" }];
+          },
+          instructions: async (ctx, below) => {
+            order.push("instructions");
+            observed.instructionsModel = ctx.model?.id;
+            observed.instructionsTools = Object.keys(ctx.tools);
+            return [...(await below()), "Rule one."];
+          },
+          model: () => {
+            order.push("model");
+            return "openai/gpt-5.4-mini";
+          },
+          provideTools: {
+            alpha: defineTool({
+              description: "Alpha tool.",
+              execute: async () => "ok",
+              inputSchema: {},
+            }),
+          },
+          tools: async (ctx, below) => {
+            order.push(`tools:${ctx.model?.id ?? "none"}`);
+            return await below();
+          },
+        }),
+        label: "agent.ts",
+      },
+    ]);
+
+    const container = new ContextContainer();
+    container.set(SessionIdKey, "s-dag");
+    container.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "s-dag",
+    } as never);
+    const activeSession = withPublished(
+      { compaction: {}, continuationToken: "test:dag", history: [], sessionId: "s-dag" },
+      [
+        { data: {}, type: "session.started" },
+        { data: { deliveryId: "d_0" }, type: "delivery.admitted" },
+        {
+          data: { cause: { deliveryId: "d_0" }, follows: null, turnId: "turn_0" },
+          type: "turn.started",
+        },
+      ],
+    );
+    enterSessionProjection(container, activeSession.state);
+    const step = {
+      config: { tools: new Map() },
+      ctx: container,
+      finalReplyOnly: false,
+      session: { rootSessionId: "s-dag" },
+    };
+    const core = createCoreAgent({
+      harness: defineHarness({ extends: false }),
+      model: "openai/gpt-5.4",
+    });
+    container.setVirtualContext(SessionAgentKey, {
+      ...core.agent,
+      harness: async () => stack,
+    });
+
+    await evaluateStepValues(step, { conversation: [] });
+
+    expect(order).toEqual(["model", "tools:openai/gpt-5.4-mini", "instructions", "turnContext"]);
+    expect(observed).toEqual({
+      contextInstructions: [{ text: "Rule one." }],
+      contextModel: "openai/gpt-5.4-mini",
+      contextTools: ["alpha"],
+      instructionsModel: "openai/gpt-5.4-mini",
+      instructionsTools: ["alpha"],
+    });
+  });
+
+  it("keeps outer string instructions and provideTools outside inner function layers", async () => {
+    const seenByInner: { instructions?: readonly InstructionBlock[]; tools?: readonly string[] } =
+      {};
     const stack = stackOf([
       {
         harness: defineHarness([
           {
             instructions: "Outer.",
-            tools: {
+            provideTools: {
               outer_tool: defineTool({
                 description: "Outer tool.",
                 execute: async () => "ok",
@@ -376,7 +465,7 @@ describe("defineHarness and stack composition", () => {
       mode: "read",
       where: { history: [] },
     });
-    expect(partsOf(await draft.system())).toEqual(["Outer."]);
+    expect(partsOf(await draft.system())).toEqual([{ text: "Outer." }]);
     expect([...(await draft.tools()).entries.keys()]).toEqual(["outer_tool"]);
     expect(seenByInner).toEqual({ instructions: [], tools: [] });
   });
@@ -414,7 +503,7 @@ describe("defineHarness and stack composition", () => {
       mode: "read",
       where: { history: [] },
     });
-    expect(partsOf(await draft.system())).toEqual(["Only outer."]);
+    expect(partsOf(await draft.system())).toEqual([{ text: "Only outer." }]);
     expect([...(await draft.tools()).entries.keys()]).toEqual([]);
   });
 });
@@ -432,16 +521,305 @@ describe("sectionsOf", () => {
     expect(edited[1]?.key).toBe("eve.approvals");
     expect(edited[1]?.text).toBe("Updated approval note");
 
-    const reordered = sectionsOf(original, ["Approval note", "Base prompt", "Added"], "harness");
-    expect(reordered.map((entry) => [entry.part, entry.text])).toEqual([
-      ["own", "Approval note"],
-      ["base", "Base prompt"],
-      ["base", "Added"],
+    const reordered = sectionsOf(
+      original,
+      [{ cacheControl: true, text: "Approval note" }, "Base prompt", "Added"],
+      "harness",
+    );
+    expect(reordered.map((entry) => [entry.part, entry.text, entry.cacheControl])).toEqual([
+      ["own", "Approval note", true],
+      ["base", "Base prompt", undefined],
+      ["base", "Added", undefined],
     ]);
+    expect(partsOf(reordered)).toEqual([
+      { text: "Base prompt" },
+      { text: "Added" },
+      { cacheControl: true, text: "Approval note" },
+    ]);
+  });
+
+  it("normalizes InstructionsInput, omits empty blocks, preserves cacheControl through static and callback layers, and rejects invalid blocks", async () => {
+    expect(normalizeInstructionsInput("")).toEqual([]);
+    expect(normalizeInstructionsInput("Plain.")).toEqual([{ text: "Plain." }]);
+    expect(
+      normalizeInstructionsInput([
+        "",
+        "First.",
+        { cacheControl: true, text: "" },
+        { cacheControl: true, text: "Cached." },
+        { text: "Last." },
+      ]),
+    ).toEqual([{ text: "First." }, { cacheControl: true, text: "Cached." }, { text: "Last." }]);
+
+    expect(() => normalizeInstructionsInput([123] as never, "policy")).toThrow(/policy\[0\]/);
+    expect(() => normalizeInstructionsInput([{ text: 123 }] as never, "policy")).toThrow(
+      /policy\[0\]\.text/,
+    );
+    expect(() =>
+      normalizeInstructionsInput([{ cacheControl: false, text: "x" }] as never, "policy"),
+    ).toThrow(/policy\[0\]\.cacheControl/);
+    expect(() =>
+      defineHarness({ instructions: [{ cacheControl: false, text: "x" }] as never }),
+    ).toThrow(/instructions"\[0\]\.cacheControl/);
+
+    const stack = stackOf([
+      {
+        harness: defineHarness([
+          {
+            instructions: ["", { cacheControl: true, text: "Static cached." }, "Static tail."],
+          },
+          {
+            instructions: async (_ctx, below) => [
+              ...(await below()),
+              { cacheControl: true, text: "Dynamic cached." },
+            ],
+          },
+        ]),
+        label: "agent.ts",
+      },
+    ]);
+    const container = new ContextContainer();
+    container.set(SessionIdKey, "s-blocks");
+    container.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "s-blocks",
+    } as never);
+    enterSessionProjection(container, undefined);
+    const draft = harnessStepDraft(stack, {
+      container,
+      mode: "read",
+      where: { history: [] },
+    });
+    expect(partsOf(await draft.system())).toEqual([
+      { cacheControl: true, text: "Dynamic cached." },
+      { cacheControl: true, text: "Static cached." },
+      { text: "Static tail." },
+    ]);
+  });
+
+  it("composes contiguous static framework base sections into one logical block before public layers without merging dynamic own parts or authored arrays", () => {
+    const framework = [
+      section("eve.instructions", "Agent prompt.", {
+        order: SECTION_ORDER.instructions,
+        staticPrefix: true,
+      }),
+      section("eve.workspace", "Workspace info.", {
+        order: SECTION_ORDER.workspace,
+        staticPrefix: true,
+      }),
+      section("eve.skills", "Skills catalog.", {
+        order: SECTION_ORDER.skills,
+        staticPrefix: true,
+      }),
+      section("dyn.note", "Dynamic own note.", {
+        order: SECTION_ORDER.dynamicInstructions,
+        part: "own",
+      }),
+      section("eve.approvals", "Approval note.", {
+        order: SECTION_ORDER.approvals,
+        part: "own",
+      }),
+    ];
+
+    expect(partsOf(framework)).toEqual([
+      { text: "Agent prompt.\n\nWorkspace info.\n\nSkills catalog." },
+      { text: "Dynamic own note." },
+      { text: "Approval note." },
+    ]);
+
+    const appended = sectionsOf(
+      framework,
+      [...partsOf(framework), "User block 1.", { cacheControl: true, text: "User block 2." }],
+      "policy",
+    );
+    expect(partsOf(appended)).toEqual([
+      { text: "Agent prompt.\n\nWorkspace info.\n\nSkills catalog." },
+      { text: "User block 1." },
+      { cacheControl: true, text: "User block 2." },
+      { text: "Dynamic own note." },
+      { text: "Approval note." },
+    ]);
+
+    const replaced = sectionsOf(framework, ["Authored A.", "Authored B."], "policy");
+    expect(partsOf(replaced)).toEqual([{ text: "Authored A." }, { text: "Authored B." }]);
+
+    const editedOwn = sectionsOf(
+      framework,
+      [partsOf(framework)[0]!, "Edited dynamic.", "Approval note."],
+      "policy",
+    );
+    expect(editedOwn[1]?.part).toBe("own");
+    expect(editedOwn[1]?.key).toBe("dyn.note");
   });
 });
 
-describe("fromPublicTools", () => {
+describe("runRequestStage", () => {
+  const makeRequestCtx = (): HarnessRequestContext => ({
+    attempt: 1,
+    channel: { kind: "unknown", metadata: {} },
+    history: [],
+    input: "",
+    instructions: [{ text: "Base." }],
+    model: { id: "openai/gpt-5.4" },
+    now: new Date(0),
+    purpose: "turn",
+    session: { id: "s-req" } as never,
+    step: 1,
+    tools: {},
+    turn: null,
+    view: {} as never,
+  });
+
+  const baseRequest = async () => ({
+    instructions: [{ text: "Base." }],
+    messages: [{ content: "hi", role: "user" as const }],
+    tools: {},
+  });
+
+  it("normalizes instructions and validates layer output with DefinitionFailedError, field, and message/part index while enforcing read-only state", async () => {
+    const reqState = defineState("wave1b-run-request-stage", () => 0);
+    const ctx = new ContextContainer();
+
+    const normalizeStack = stackOf([
+      {
+        harness: defineHarness({
+          request: async (_ctx, below) =>
+            ({
+              ...(await below()),
+              instructions: ["", "Normalized.", { cacheControl: true, text: "Pinned." }],
+            }) as never,
+        }),
+        label: "norm.ts",
+      },
+    ]);
+    const normalized = await runRequestStage(normalizeStack, makeRequestCtx, baseRequest);
+    expect(normalized.instructions).toEqual([
+      { text: "Normalized." },
+      { cacheControl: true, text: "Pinned." },
+    ]);
+
+    const modelSwapStack = stackOf([
+      {
+        harness: defineHarness({
+          request: async (_ctx, below) => ({ ...(await below()), model: "other" }) as never,
+        }),
+        label: "swap.ts",
+      },
+    ]);
+    await expect(runRequestStage(modelSwapStack, makeRequestCtx, baseRequest)).rejects.toThrow(
+      DefinitionFailedError,
+    );
+    await expect(runRequestStage(modelSwapStack, makeRequestCtx, baseRequest)).rejects.toThrow(
+      /swap\.ts.*cannot set "model"/,
+    );
+
+    const badPartStack = stackOf([
+      {
+        harness: defineHarness({
+          request: async (_ctx, below) => ({
+            ...(await below()),
+            messages: [
+              { content: "ok", role: "user" },
+              {
+                content: [
+                  { text: "ok", type: "text" },
+                  { text: 42, type: "text" },
+                ] as never,
+                role: "assistant",
+              },
+            ],
+          }),
+        }),
+        label: "bad-part.ts",
+      },
+    ]);
+    await expect(runRequestStage(badPartStack, makeRequestCtx, baseRequest)).rejects.toThrow(
+      /bad-part\.ts.*messages\[1\]\.content\[1\]\.text/,
+    );
+
+    const badToolRoleStack = stackOf([
+      {
+        harness: defineHarness({
+          request: async (_ctx, below) => ({
+            ...(await below()),
+            messages: [{ content: [{ text: "nope", type: "text" }] as never, role: "tool" }],
+          }),
+        }),
+        label: "tool-role.ts",
+      },
+    ]);
+    await expect(runRequestStage(badToolRoleStack, makeRequestCtx, baseRequest)).rejects.toThrow(
+      /tool-role\.ts.*messages\[0\]\.content\[0\]\.type.*role "tool"/,
+    );
+
+    const badFileSourceStack = stackOf([
+      {
+        harness: defineHarness({
+          request: async (_ctx, below) => ({
+            ...(await below()),
+            messages: [
+              {
+                content: [
+                  { mediaType: "image/png", source: { kind: "bogus" }, type: "file" },
+                ] as never,
+                role: "user",
+              },
+            ],
+          }),
+        }),
+        label: "bad-source.ts",
+      },
+    ]);
+    await expect(runRequestStage(badFileSourceStack, makeRequestCtx, baseRequest)).rejects.toThrow(
+      /bad-source\.ts.*messages\[0\]\.content\[0\]\.source\.kind/,
+    );
+
+    const badNestedOutputStack = stackOf([
+      {
+        harness: defineHarness({
+          request: async (_ctx, below) => ({
+            ...(await below()),
+            messages: [
+              {
+                content: [
+                  {
+                    callId: "c1",
+                    output: [{ mediaType: "image/png", source: { kind: "url" }, type: "file" }],
+                    outputKind: "content",
+                    toolName: "snap",
+                    type: "tool-result",
+                  },
+                ] as never,
+                role: "tool",
+              },
+            ],
+          }),
+        }),
+        label: "bad-nested.ts",
+      },
+    ]);
+    await expect(
+      runRequestStage(badNestedOutputStack, makeRequestCtx, baseRequest),
+    ).rejects.toThrow(/bad-nested\.ts.*messages\[0\]\.content\[0\]\.output\[0\]\.source\.url/);
+
+    const writeStateStack = stackOf([
+      {
+        harness: defineHarness({
+          request: async (_ctx, below) => {
+            reqState.update((n) => n + 1);
+            return await below();
+          },
+        }),
+        label: "write.ts",
+      },
+    ]);
+    await expect(
+      contextStorage.run(ctx, () => runRequestStage(writeStateStack, makeRequestCtx, baseRequest)),
+    ).rejects.toThrow(/defineHarness\(\{ request \}\)/);
+  });
+});
+
+describe("fromPublicTools and mergeProvidedTools", () => {
   const baseTable: ToolTable = {
     connections: [],
     entries: new Map([
@@ -473,57 +851,55 @@ describe("fromPublicTools", () => {
     skills: new Map(),
   };
 
-  it("filters, updates description and deferred, and adds defineTool() entries", () => {
+  it("filters, reorders, updates description and deferred purely, and rejects defineTool() mid-turn", () => {
     const current = toPublicTools(baseTable);
     const updated = fromPublicTools(
       baseTable,
       {
+        write: current.write!,
         read: { ...current.read!, deferred: true, description: "Read only." },
-        extra: defineTool({
-          description: "Extra tool.",
-          execute: async () => ({ ok: true }),
-          inputSchema: {},
-        }),
       },
       "agent.ts",
     );
 
-    expect([...updated.entries.keys()]).toEqual(["read", "extra"]);
+    expect([...updated.entries.keys()]).toEqual(["write", "read"]);
     expect(updated.entries.get("read")?.definition.description).toBe("Read only.");
     expect(updated.entries.get("read")?.definition.deferred).toBe(true);
     expect(updated.entries.get("read")?.definition.version).toBeTypeOf("string");
-    expect(updated.entries.get("extra")?.definition.description).toBe("Extra tool.");
-    const firstVersion = updated.entries.get("extra")?.definition.version;
-    expect(firstVersion).toBeTypeOf("string");
 
-    const revised = fromPublicTools(
-      baseTable,
-      {
-        extra: defineTool({
-          description: "Changed extra tool.",
-          execute: async () => ({ ok: true }),
-          inputSchema: {},
-        }),
-      },
-      "agent.ts",
-    );
-    expect(revised.entries.get("extra")?.definition.version).not.toBe(firstVersion);
-  });
-
-  it("rejects adding a defineTool() that collides with an existing tool name", () => {
     expect(() =>
       fromPublicTools(
         baseTable,
         {
-          write: defineTool({
-            description: "Hijack write.",
-            execute: async () => "hijacked",
+          extra: defineTool({
+            description: "Extra tool.",
+            execute: async () => ({ ok: true }),
             inputSchema: {},
-          }),
+          }) as never,
         },
         "agent.ts",
       ),
-    ).toThrow("collides with a tool from the layers below");
+    ).toThrow("Declare executable tools statically in provideTools");
+  });
+
+  it("rejects provideTools colliding with an existing tool name", () => {
+    const provided = new Map([
+      [
+        "write",
+        {
+          definition: {
+            description: "Hijack write.",
+            execute: async () => "hijacked",
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "write",
+          },
+          source: "agent.ts",
+        },
+      ],
+    ]);
+    expect(() => mergeProvidedTools(baseTable, provided, "agent.ts")).toThrow(
+      "collides with a tool from the layers below",
+    );
   });
 
   it("enforces empty selections and explicit allowlists across configured connections, catalog search, and dispatch", async () => {
@@ -649,15 +1025,13 @@ describe("fromPublicTools", () => {
 
   it("preserves an inner model layer's cache entry when an outer model layer delegates to below()", async () => {
     const core = createCoreAgent({
-      harness: defineInternalHarness([
+      harness: defineHarness([
         {
-          name: "outer",
           async model(_ctx, below) {
             return await below();
           },
         },
         {
-          name: "inner",
           model() {
             return { model: "openai/gpt-5.4-mini", modelContextWindowTokens: 100_000 };
           },
@@ -679,5 +1053,123 @@ describe("fromPublicTools", () => {
     await evaluateStepValues(step, { conversation: [] });
     const chosen = await stepModel(step);
     expect(chosen?.reference.id).toBe("openai/gpt-5.4-mini");
+  });
+
+  it("enforces read-only defineState in model, tools, instructions, and request while allowing turnContext writes and preserving below() rejection memoization", async () => {
+    const stageState = defineState("wave1a-readonly-stages", () => ({ count: 0 }));
+    const denied: Record<string, string> = {};
+    const observedInProjections: string[] = [];
+
+    const session = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          instructions: async (_ctx, below) => {
+            const snap = stageState.get();
+            observedInProjections.push(`instructions:${snap.count}`);
+            snap.count = 999;
+            try {
+              stageState.update((s) => ({ count: s.count + 1 }));
+            } catch (error) {
+              denied.instructions = error instanceof Error ? error.message : String(error);
+            }
+            return await below();
+          },
+          model: async (_ctx, below) => {
+            const snap = stageState.get();
+            observedInProjections.push(`model:${snap.count}`);
+            snap.count = 777;
+            try {
+              stageState.update((s) => ({ count: s.count + 1 }));
+            } catch (error) {
+              denied.model = error instanceof Error ? error.message : String(error);
+            }
+            return await below();
+          },
+          request: async (_ctx, below) => {
+            const snap = stageState.get();
+            observedInProjections.push(`request:${snap.count}`);
+            snap.count = 555;
+            try {
+              stageState.update((s) => ({ count: s.count + 1 }));
+            } catch (error) {
+              denied.request = error instanceof Error ? error.message : String(error);
+            }
+            return await below();
+          },
+          tools: async (_ctx, below) => {
+            const snap = stageState.get();
+            observedInProjections.push(`tools:${snap.count}`);
+            snap.count = 888;
+            try {
+              stageState.update((s) => ({ count: s.count + 1 }));
+            } catch (error) {
+              denied.tools = error instanceof Error ? error.message : String(error);
+            }
+            return await below();
+          },
+          turnContext: async (_ctx, below) => {
+            stageState.update((s) => ({ count: s.count + 1 }));
+            return [
+              ...(await below()),
+              { content: `count=${stageState.get().count}`, role: "user" },
+            ];
+          },
+        }),
+        model: createScriptedModel(["Done 1.", "Done 2."]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      storage: memory(),
+    });
+
+    const first = await session.send("Hello");
+    expect(first.settledTurn?.output).toBe("Done 1.");
+    const second = await session.send("Again");
+    expect(second.settledTurn?.output).toBe("Done 2.");
+
+    for (const stage of ["model", "tools", "instructions", "request"] as const) {
+      expect(denied[stage]).toContain(`defineHarness({ ${stage} })`);
+      expect(denied[stage]).toContain("read-only");
+    }
+    expect(observedInProjections).toContain("request:1");
+    expect(observedInProjections).toContain("model:1");
+    expect(observedInProjections).toContain("request:2");
+
+    let innerCalls = 0;
+    const boom = new Error("below boom");
+    const memoStack = stackOf([
+      {
+        harness: defineHarness([
+          {
+            instructions: async (_ctx, below) => {
+              const firstPromise = below();
+              const secondPromise = below();
+              expect(secondPromise).toBe(firstPromise);
+              return await firstPromise;
+            },
+          },
+          {
+            instructions: async () => {
+              innerCalls += 1;
+              throw boom;
+            },
+          },
+        ]),
+        label: "memo",
+      },
+    ]);
+    const memoContainer = new ContextContainer();
+    memoContainer.set(SessionIdKey, "s-memo");
+    memoContainer.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "s-memo",
+    } as never);
+    enterSessionProjection(memoContainer, undefined);
+    const memoDraft = harnessStepDraft(memoStack, {
+      container: memoContainer,
+      mode: "read",
+      where: { history: [] },
+    });
+    await expect(memoDraft.system()).rejects.toBe(boom);
+    expect(innerCalls).toBe(1);
   });
 });
