@@ -1781,6 +1781,93 @@ export function checkRule94(file, state) {
   }
 }
 
+// ---------- Rule 95: wall-clock upper bounds in tests ----------
+
+const CLOCK_OWNERS = new Set(["performance", "Date"]);
+const ELAPSED_NAME_RE = /^(?:ms|\w*[eE]lapsed\w*|\w*[dD]uration\w*|took\w*|[lL]atency\w*)$/u;
+const UPPER_BOUND_MATCHERS = new Set(["toBeLessThan", "toBeLessThanOrEqual"]);
+const TIMING_OK_RE = /@timing-ok:/u;
+const RULE95_MESSAGE =
+  "wall-clock upper bound on elapsed time in a test. The assertion measures the CI machine, not the product: it passes on an idle laptop and fails when the runner is oversubscribed. Assert the observable state change, await the event that proves completion, or compare two runs of the same code. If elapsed time genuinely is the subject (an algorithmic-complexity guard), state the reason: `// @timing-ok: <reason>`.";
+
+function isNumericBound(node) {
+  const target = unwrapParens(node);
+  return ts.isNumericLiteral(target) || ts.isPrefixUnaryExpression(target);
+}
+
+function isWallClockCall(node) {
+  const target = unwrapParens(node);
+  if (!ts.isCallExpression(target) || target.arguments.length !== 0) return false;
+  const callee = unwrapParens(target.expression);
+  return (
+    ts.isPropertyAccessExpression(callee) &&
+    callee.name.text === "now" &&
+    ts.isIdentifier(unwrapParens(callee.expression)) &&
+    CLOCK_OWNERS.has(unwrapParens(callee.expression).text)
+  );
+}
+
+function isElapsedExpression(node) {
+  const target = unwrapParens(node);
+  if (
+    ts.isBinaryExpression(target) &&
+    target.operatorToken.kind === ts.SyntaxKind.MinusToken &&
+    (isWallClockCall(target.left) || isWallClockCall(target.right))
+  )
+    return true;
+  if (ts.isIdentifier(target)) return ELAPSED_NAME_RE.test(target.text);
+  if (ts.isPropertyAccessExpression(target)) return ELAPSED_NAME_RE.test(target.name.text);
+  return false;
+}
+
+function enclosingStatement(node) {
+  let current = node;
+  while (current.parent !== undefined && !ts.isStatement(current)) current = current.parent;
+  return current;
+}
+
+function hasTimingJustification(file, node) {
+  const statement = enclosingStatement(node);
+  for (const candidate of [node, statement]) {
+    if (candidate === undefined) continue;
+    const ranges = ts.getLeadingCommentRanges(file.content, candidate.getFullStart());
+    if (ranges?.some((range) => TIMING_OK_RE.test(file.content.slice(range.pos, range.end))))
+      return true;
+  }
+  const lineStart = file.content.lastIndexOf("\n", node.getStart()) + 1;
+  const lineEnd = file.content.indexOf("\n", node.getEnd());
+  const line = file.content.slice(lineStart, lineEnd === -1 ? undefined : lineEnd);
+  return TIMING_OK_RE.test(line);
+}
+
+export function checkRule95(file, violations) {
+  if (!isTestFile(file.posix)) return;
+  if (!/performance\.now|Date\.now|[dD]uration|[eE]lapsed|\.took/u.test(file.content)) return;
+  const ast = file.getAst();
+  walkAst(ast, (node) => {
+    if (ts.isBinaryExpression(node)) {
+      const kind = node.operatorToken.kind;
+      if (kind !== ts.SyntaxKind.LessThanToken && kind !== ts.SyntaxKind.LessThanEqualsToken)
+        return;
+      if (!isNumericBound(node.right) || !isElapsedExpression(node.left)) return;
+      if (hasTimingJustification(file, node)) return;
+      push(violations, 95, file, ast, node, RULE95_MESSAGE);
+      return;
+    }
+    if (!ts.isCallExpression(node)) return;
+    const callee = unwrapParens(node.expression);
+    if (!ts.isPropertyAccessExpression(callee)) return;
+    if (!UPPER_BOUND_MATCHERS.has(callee.name.text)) return;
+    const receiver = unwrapParens(callee.expression);
+    if (!ts.isCallExpression(receiver) || receiver.arguments.length === 0) return;
+    const [bound] = node.arguments;
+    if (bound === undefined || !isNumericBound(bound)) return;
+    if (!isElapsedExpression(receiver.arguments[0])) return;
+    if (hasTimingJustification(file, node)) return;
+    push(violations, 95, file, ast, node, RULE95_MESSAGE);
+  });
+}
+
 // ---------- Combined per-file dispatcher ----------
 
 export function runSyntaxRules(file, state, inlineFactTypes) {
@@ -1824,4 +1911,5 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkRule90(file, state.rule90);
   checkRule91(file, state.rule91);
   checkRule94(file, state.rule94);
+  checkRule95(file, v);
 }

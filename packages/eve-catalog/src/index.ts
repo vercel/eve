@@ -922,6 +922,18 @@ export const INTEGRATIONS: readonly IntegrationEntry[] = [
     },
   },
   {
+    slug: "parallel",
+    name: "Parallel",
+    kind: "connection",
+    tagline: "Search the web and fetch page content through Parallel's hosted MCP server.",
+    surfaces: { scaffoldable: false, registry: true, gallery: true },
+    connection: {
+      description:
+        "Parallel: search the web and fetch page content as LLM-ready excerpts or full Markdown.",
+      mcp: { url: "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch" },
+    },
+  },
+  {
     slug: "planetscale",
     name: "PlanetScale",
     kind: "connection",

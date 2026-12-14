@@ -18,12 +18,17 @@ const routeModules = vi.hoisted(() => ({
   dispatchChannelRequest: vi.fn(
     async (_event: unknown, routeKey: string) => new Response(`channel ${routeKey}`),
   ),
+  dispatchChannelPreflightRequest: vi.fn(
+    async (_event: unknown, _urlPath: string) =>
+      new Response(null, { headers: { "access-control-allow-origin": "*" }, status: 204 }),
+  ),
   dispatchChannelWebSocketRequest: vi.fn(async (_event: unknown) => ({})),
   dispatchScheduleTask: vi.fn(async (name: string) => `ran ${name}`),
   handleConnectionEventRequest: vi.fn(async () => new Response("connection")),
 }));
 
 vi.mock("#internal/nitro/routes/channel-dispatch.js", () => ({
+  dispatchChannelPreflightRequest: routeModules.dispatchChannelPreflightRequest,
   dispatchChannelRequest: routeModules.dispatchChannelRequest,
   dispatchChannelWebSocketRequest: routeModules.dispatchChannelWebSocketRequest,
 }));
@@ -201,7 +206,7 @@ describe("rendered host routes", () => {
     expect(routeModules.dispatchChannelWebSocketRequest).not.toHaveBeenCalled();
   });
 
-  it("sends CORS headers with the 405 for a cross-origin HEAD", async () => {
+  it("answers a cross-origin HEAD on a route that has none with a 405 and its allowed methods", async () => {
     const host = await serve({ mode: "production" });
 
     const head = await host.fetch("/stream", {
@@ -211,7 +216,6 @@ describe("rendered host routes", () => {
 
     expect(head.status).toBe(405);
     expect(head.headers.get("allow")).toBe("GET, POST, OPTIONS");
-    expect(head.headers.get("access-control-allow-origin")).toBe("*");
     expect(routeModules.dispatchChannelRequest).not.toHaveBeenCalled();
   });
 
@@ -250,7 +254,7 @@ describe("rendered host routes", () => {
     expect(routeModules.dispatchChannelWebSocketRequest).toHaveBeenCalledTimes(1);
   });
 
-  it("answers CORS preflights without dispatching to the channel", async () => {
+  it("answers CORS preflights from the selected agent's channel, not the channel handler", async () => {
     const host = await serve({ mode: "production" });
 
     const preflight = await host.fetch("/stream", {
@@ -258,8 +262,13 @@ describe("rendered host routes", () => {
       method: "OPTIONS",
     });
 
-    expect(preflight.status).toBeLessThan(300);
-    expect(preflight.headers.get("access-control-allow-origin")).not.toBeNull();
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("*");
+    expect(routeModules.dispatchChannelPreflightRequest).toHaveBeenCalledWith(
+      expect.anything(),
+      "/stream",
+      artifactsConfig,
+    );
     expect(routeModules.dispatchChannelRequest).not.toHaveBeenCalled();
   });
 

@@ -1319,6 +1319,22 @@ importers:
         specifier: 'catalog:'
         version: 7.0.2
 
+  e2e/fixtures/agent-served-agents:
+    dependencies:
+      '@eve-e2e/config':
+        specifier: workspace:*
+        version: link:../e2e-config
+      eve:
+        specifier: workspace:*
+        version: link:../../../packages/eve
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
   e2e/fixtures/agent-session-limits:
     dependencies:
       '@eve-e2e/config':
@@ -1829,6 +1845,22 @@ importers:
       chat:
         specifier: 4.45.0
         version: 4.45.0(ai@7.0.177(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+
+  examples/portable-bundle:
+    dependencies:
+      eve:
+        specifier: workspace:*
+        version: link:../../packages/eve
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.6
+        version: 26.6.6
       typescript:
         specifier: 7.0.2
         version: 7.0.2

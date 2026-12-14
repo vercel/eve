@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { DatasetLock } from "./core/dataset.ts";
 import type { Task } from "./core/task.ts";
+import { parseRunArgs } from "../bin/run.mjs";
 import { lock, selectHarness, selectNativeBuild, selectTasks } from "./options.ts";
 
 function task(dir: string): Task {
@@ -147,4 +148,63 @@ test("only claude-code and hermes opt out of task MCP servers", () => {
     });
     assert.equal(harness.supportsMcpServers !== false, supported.includes(name), name);
   }
+});
+
+test("selectHarness gives the eve harness the compaction option and no other harness", () => {
+  const ctx = {
+    model: "openai/gpt-5.4",
+    installDir: "/i",
+    instructionPath: "/i/p",
+    taskWorkdir: "/app",
+    logsDir: "/l",
+    mcpServers: [],
+  };
+  const eve = selectHarness("eve", {
+    eve: "installed",
+    reasoning: "high",
+    agentDir: "/tmp/agent",
+    compaction: { strategy: "reference", threshold: 0.6 },
+  }).env(ctx);
+  assert.equal(eve.EVE_BENCH_COMPACTION_STRATEGY, "reference");
+  assert.equal(eve.EVE_BENCH_COMPACTION_THRESHOLD, "0.6");
+});
+
+test("run flags combine into one compaction option and reject bad values", () => {
+  const parse = (...flags: string[]) =>
+    parseRunArgs(["-a", "eve", "--model", "m", "--agent-dir", "a", ...flags]);
+  const ok = parse(
+    "--compaction",
+    "text",
+    "--context-window",
+    "128000",
+    "--compaction-threshold",
+    "0.8",
+  );
+  assert.deepEqual(ok.problems, []);
+  assert.deepEqual(ok.options.compaction, {
+    strategy: "text",
+    contextWindowTokens: 128_000,
+    threshold: 0.8,
+  });
+  assert.equal(parse().options.compaction, undefined);
+  assert.match(
+    parse("--compaction", "bogus").problems.join("\n"),
+    /--compaction must be one of default, text, text-bottom, reference, native/u,
+  );
+  assert.match(parse("--context-window", "1000").problems.join("\n"), /require --compaction/u);
+  assert.match(parse("--compaction-threshold", "0.5").problems.join("\n"), /require --compaction/u);
+  for (const bad of ["0", "1.5", "abc", "12.5"])
+    assert.match(
+      parse("--compaction", "text", "--context-window", bad).problems.join("\n"),
+      /--context-window must be a positive integer/u,
+    );
+  for (const bad of ["0", "1.1", "abc"])
+    assert.match(
+      parse("--compaction", "text", "--compaction-threshold", bad).problems.join("\n"),
+      /--compaction-threshold must be greater than 0/u,
+    );
+  assert.match(
+    parse("--compaction", "text", "--execution", "vercel-sandbox").problems.join("\n"),
+    /--compaction requires --execution local/u,
+  );
 });

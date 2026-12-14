@@ -23,6 +23,7 @@ import type {
   SlackHandle,
   SlackPostInput,
   SlackThread,
+  SlackUnfurlOptions,
   SlackWorkspaceHandle,
 } from "#channels/slack/api.js";
 import type { SlackTransportOptions } from "#channels/slack/transport.js";
@@ -799,6 +800,9 @@ export interface SlackChannelConfig {
   readonly api?: SlackTransportOptions;
   readonly credentials?: SlackChannelCredentials;
   readonly botName?: string;
+
+  /** Defaults for link and media previews in session thread posts, including agent replies. Both default to false. */
+  readonly unfurls?: SlackUnfurlOptions;
 
   /**
    * Chooses where each input request is delivered. Direct-message and ephemeral requests

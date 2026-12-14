@@ -1,5 +1,10 @@
 import { type ContextAccessor, type ContextKey, resolveKey } from "#context/key.js";
-import { LocalDevRequestKey, type LocalDevRequestProvenance } from "#context/keys.js";
+import {
+  AuthKey,
+  LocalDevRequestKey,
+  type LocalDevRequestProvenance,
+  type SessionAuthContext,
+} from "#context/keys.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { nodeBuiltin } from "#shared/node-runtime.js";
 
@@ -320,7 +325,11 @@ export function withContextScopeValue<T>(key: symbol, value: unknown, fn: () => 
 }
 
 export function withoutActiveContextScope<T>(fn: () => T, owner?: unknown): T {
-  return storage.suspend !== undefined ? storage.suspend(fn, owner) : fn();
+  if (storage.suspend !== undefined) return storage.suspend(fn, owner);
+  const current = storage.getStore();
+  if (current === undefined) return fn();
+  if (owner !== undefined && current.context !== owner) return fn();
+  return storage.run({ context: undefined }, fn);
 }
 
 export function runWithIsolatedAsyncContext<T>(
@@ -334,6 +343,14 @@ export function runWithIsolatedAsyncContext<T>(
     return fn();
   }
   return storage.runExclusive(fn, options);
+}
+
+/**
+ * The caller of the session code is running for, or `undefined` outside eve-run code. Unlike `loadContext`, it never throws,
+ * so a library that serves several callers from one process can read who the current one is without being handed the context.
+ */
+export function getCurrentAuth(): SessionAuthContext | null | undefined {
+  return contextStorage.getStore()?.get(AuthKey);
 }
 
 export function loadContext(): AlsContext {

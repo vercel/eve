@@ -40,10 +40,25 @@ describe("checkHistory", () => {
     expect(() => checkHistory(history, [], manual)).toThrow("is empty");
   });
 
-  it("rejects a checkpoint after other messages", () => {
+  it("accepts a checkpoint last, with or without the turn's input after it", () => {
+    const last = [earlier, ...checkpoint("Alice got her report.")];
+    expect(checkHistory(history, last, automatic)).toEqual(last);
+    const beforeInput = [earlier, ...checkpoint("Alice got her report."), latest];
+    expect(checkHistory(history, beforeInput, automatic)).toEqual(beforeInput);
+  });
+
+  it("rejects a checkpoint in the middle of the messages", () => {
+    const reply: HarnessModelMessage = { content: "Here is the report.", role: "assistant" };
     expect(() =>
-      checkHistory(history, [latest, ...checkpoint("Alice got her report.")], manual),
-    ).toThrow("checkpoint after other messages");
+      checkHistory(
+        history,
+        [earlier, ...checkpoint("Alice got her report."), reply, latest],
+        manual,
+      ),
+    ).toThrow("checkpoint in the middle of the messages");
+    expect(() =>
+      checkHistory(history, [...checkpoint("One."), earlier, ...checkpoint("Two.")], manual),
+    ).toThrow("checkpoint in the middle of the messages");
   });
 
   it("accepts a checkpoint right after the provider-opaque items that open the history, and nowhere later", () => {
@@ -53,9 +68,13 @@ describe("checkHistory", () => {
     } as HarnessModelMessage;
     const onRecord = [record, ...checkpoint("Alice got her report."), latest];
     expect(checkHistory(history, onRecord, automatic)).toEqual(onRecord);
-    expect(() => checkHistory(history, [record, latest, ...checkpoint("Late.")], manual)).toThrow(
-      "checkpoint after other messages",
-    );
+    expect(() =>
+      checkHistory(
+        history,
+        [record, latest, ...checkpoint("Late."), { content: "Done.", role: "assistant" }, latest],
+        manual,
+      ),
+    ).toThrow("checkpoint in the middle of the messages");
   });
 
   it("rejects a call kept without its result, and a result kept without its call", () => {

@@ -6,6 +6,7 @@ import {
   type PlatformCall,
   type Surface,
   numberedOptions,
+  patchGlobalFetch,
   recordingFetch,
   type SentFile,
   serveFile,
@@ -88,7 +89,6 @@ export function linqDriver(surface: Exclude<Surface, "public"> = "shared"): Chan
     capabilities: ["attachments", "text-replies"],
     surface,
     createChannel(record) {
-      const previousFetch = globalThis.fetch;
       const fakeFetch = recordingFetch(record, async (request) => {
         const url = new URL(request.url);
         if (url.hostname === CDN_HOST) {
@@ -115,17 +115,13 @@ export function linqDriver(surface: Exclude<Surface, "public"> = "shared"): Chan
           response: { chat_id: chatId, id, message: { id } },
         };
       });
-      globalThis.fetch = async (input, init) => {
+      restoreFetch = patchGlobalFetch((forward) => async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : input.toString());
         if (url.hostname === new URL(BASE_URL).hostname || url.hostname === CDN_HOST) {
           return fakeFetch(input, init);
         }
-        return previousFetch(input, init);
-      };
-      restoreFetch = () => {
-        globalThis.fetch = previousFetch;
-        restoreFetch = undefined;
-      };
+        return forward(input, init);
+      });
       return linqChannel({
         baseURL: BASE_URL,
         credentials: { apiKey: API_KEY, signingSecret: SIGNING_SECRET },
@@ -133,6 +129,7 @@ export function linqDriver(surface: Exclude<Surface, "public"> = "shared"): Chan
     },
     dispose() {
       restoreFetch?.();
+      restoreFetch = undefined;
     },
     message: (text, _person, files) => signedMessage(text, files),
     findOptions(call, prompt) {

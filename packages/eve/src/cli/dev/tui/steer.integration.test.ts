@@ -183,7 +183,10 @@ describe("EveTUIRunner steer and Esc cancellation", () => {
       tidesGate.resolve();
       lighthousesGate.resolve();
       await stop();
-      await session.end().catch(() => {});
+      await session
+        .end()
+        .then((delivery) => delivery.result())
+        .catch(() => {});
     }
   });
 });

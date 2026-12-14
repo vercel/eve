@@ -1,0 +1,17 @@
+{
+  "name": "portable-bundle-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bundle": "node scripts/compile-bundle.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "eve": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.6",
+    "typescript": "7.0.2"
+  }
+}

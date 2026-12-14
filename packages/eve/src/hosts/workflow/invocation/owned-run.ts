@@ -11,12 +11,20 @@ import {
   INVOCATION_TOKEN_ATTRIBUTE,
   invocationOwnerKey,
 } from "#execution/invocation/metadata.js";
+import { SESSION_AGENT_ATTRIBUTE, requestMayReachSessionAgent } from "#execution/request-agent.js";
 import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 
-export async function readOwnedInvocationRun(sessionId: string, auth: SessionAuthContext | null) {
+export async function readOwnedInvocationRun(
+  sessionId: string,
+  auth: SessionAuthContext | null,
+  request: Request,
+) {
   const run = readInProcessRun(sessionId) ?? (await readWorldRun(sessionId));
   if (run === undefined || run.attributes[INVOCATION_TOKEN_ATTRIBUTE] === undefined)
     return undefined;
+  if (!requestMayReachSessionAgent(request, run.attributes[SESSION_AGENT_ATTRIBUTE])) {
+    return undefined;
+  }
   return run.attributes[INVOCATION_OWNER_ATTRIBUTE] === invocationOwnerKey(auth) ? run : undefined;
 }
 

@@ -147,12 +147,14 @@ export async function createDirectModelCaller(
             runtime.ctx,
           );
           const system = compactionInstructions(rest.system, extraSystemNote);
-          const maxOutputTokens = (lastMaxOutputTokens = resolveMaxOutputTokens(
-            reference?.contextWindowTokens,
-            estimateTokens(system ?? "") + estimateTokens(messages),
-            override.maxOutputTokens,
-            COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
-          ));
+          const maxOutputTokens = (lastMaxOutputTokens = isNative
+            ? undefined
+            : resolveMaxOutputTokens(
+                reference?.contextWindowTokens,
+                estimateTokens(system ?? "") + estimateTokens(messages),
+                override.maxOutputTokens,
+                COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
+              ));
           const runtimeContext = {
             "eve.compaction.request": isNative ? "native" : "summary",
             ...(override.retryReason !== undefined && { "eve.retry.reason": override.retryReason }),

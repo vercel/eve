@@ -42,6 +42,7 @@ The `eve` harness builds whatever `eve` app you point `--agent` / `agent-paths` 
 Inside each task container, `runner.mjs` boots `.output/server/index.mjs` in production mode and exposes:
 
 - `EVE_BENCH_MODEL` and `EVE_BENCH_REASONING` (passed at both build time and runtime)
+- `EVE_BENCH_COMPACTION_STRATEGY`, `EVE_BENCH_CONTEXT_WINDOW_TOKENS`, and `EVE_BENCH_COMPACTION_THRESHOLD`, set at build time and runtime only when `--compaction`, `--context-window`, and `--compaction-threshold` are passed (local execution); the agent reads them to choose its compaction strategy (`default`, `text`, `text-bottom`, `reference`, `native`), context window, and trigger fraction. Without `--compaction` the agent's authored compaction applies. Different strategies are different contenders in baseline comparisons
 - `EVE_BENCH_TASK_WORKDIR` (the task container's working directory, for stock `HostSandbox` from `eve/sandbox/host`)
 - `EVE_BENCH_MCP_SERVERS` (JSON array of task-declared MCP servers)
 - `EVE_BENCH_O11Y_PATH` (`/logs/agent/observability.ndjson`)

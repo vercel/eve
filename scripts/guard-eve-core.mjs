@@ -213,6 +213,7 @@ const SRC_PREFIX = `${SRC}${path.sep}`;
 
 const EXCLUDED_CORE_FILES = new Set([
   "approval/agent.ts",
+  "execution/compaction/strategies/reference.ts",
   "execution/model-port/builtin-provider-tools.ts",
   "execution/model-port/provider-tool-schemas.ts",
   "execution/model-port/provider-tools.ts",
@@ -228,8 +229,10 @@ const EXCLUDED_CORE_FILES = new Set([
   "protocol/session-projection/ui-selectors.ts",
   "shared/action-types.ts",
   "shared/authorization-callback-url.ts",
+  "shared/bundle-format.ts",
   "shared/json-bounds.ts",
   "shared/json-schemas.ts",
+  "shared/portable-app-root.ts",
   "shared/session.ts",
   "shared/ulid.ts",
   "shared/workflow-function-id.ts",

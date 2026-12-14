@@ -104,7 +104,10 @@ describe("EveTUIRunner subagent delegation", () => {
       await runPromise;
     } finally {
       await stop();
-      await session.end().catch(() => {});
+      await session
+        .end()
+        .then((delivery) => delivery.result())
+        .catch(() => {});
     }
   });
 
@@ -201,7 +204,10 @@ describe("EveTUIRunner subagent delegation", () => {
       await runPromise;
     } finally {
       await stop();
-      await session.end().catch(() => {});
+      await session
+        .end()
+        .then((delivery) => delivery.result())
+        .catch(() => {});
     }
   });
 });
