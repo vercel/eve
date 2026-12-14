@@ -33,6 +33,14 @@ const headers = {
 };
 
 class RuleTimeout extends Error {}
+class RefUpdateTimeout extends Error {}
+
+function isRuleTimeout(status, reason) {
+  return (
+    [409, 422].includes(status) &&
+    /^Repository rule violations found\s+Timed out validating the rule\.$/iu.test(reason.trim())
+  );
+}
 
 main().catch((error) => fail(error instanceof Error ? error.message : String(error)));
 
@@ -282,6 +290,10 @@ async function publishLocalMerge(mergeHead) {
   } catch (error) {
     const now = await branchHead(options.branch).catch(() => null);
     if (oid === null || now !== oid) {
+      const recovery =
+        oid !== null && now === head && active === reverse && error instanceof RefUpdateTimeout
+          ? await publishRecovery(oid)
+          : "";
       const state =
         now === head
           ? options.branch + " was not changed"
@@ -291,6 +303,7 @@ async function publishLocalMerge(mergeHead) {
           "; " +
           state +
           ", and the staged resolution is preserved" +
+          recovery +
           (error instanceof RuleTimeout && active === reverse
             ? "; both merge directions timed out. Inspect the rule evaluations and git diff --cached MERGE_HEAD before proposing a new branch from the incoming commit"
             : ""),
@@ -365,10 +378,7 @@ async function mergeBranchOnGitHub(base, head, commitMessage) {
       (requestId ? ", request " + requestId : "") +
       "): " +
       reason;
-    if (
-      [409, 422].includes(response.status) &&
-      /^Repository rule violations found\s+Timed out validating the rule\.$/iu.test(reason)
-    ) {
+    if (isRuleTimeout(response.status, reason)) {
       throw new RuleTimeout(
         detail +
           (base === options.branch
@@ -677,23 +687,58 @@ async function branchHead(branch) {
   return payload.object.sha;
 }
 
+async function publishRecovery(oid) {
+  const branch = "eve-recovery/" + oid;
+  let failure;
+  try {
+    await request("POST", "/repos/" + owner + "/" + repo + "/git/refs", {
+      ref: "refs/heads/" + branch,
+      sha: oid,
+    });
+  } catch (error) {
+    failure = error;
+  }
+  if ((await branchHead(branch).catch(() => null)) !== oid) {
+    return (
+      "; could not confirm recovery branch " +
+      branch +
+      (failure instanceof Error ? ": " + failure.message : "")
+    );
+  }
+  return (
+    "; verified signed merge on recovery branch " +
+    branch +
+    ". Recheck the original branch for a delayed update. If still unchanged, offer a replacement PR from the recovery branch; do not force-push or close the original PR."
+  );
+}
+
 async function request(method, path, body) {
   const response = await fetch(api + path, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const payload = await response.json();
-  if (!response.ok)
-    throw new Error(
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    const reason = String(payload?.message || "");
+    const id = response.headers.get("x-github-request-id");
+    const message =
       "GitHub " +
-        method +
-        " " +
-        path +
-        " failed: " +
-        response.status +
-        (payload.message ? ": " + payload.message : ""),
-    );
+      method +
+      " " +
+      path +
+      " failed: " +
+      response.status +
+      (id ? " (request " + id + ")" : "") +
+      (reason ? ": " + reason : "");
+    if (
+      method === "PATCH" &&
+      ([408, 502, 504].includes(response.status) || isRuleTimeout(response.status, reason))
+    )
+      throw new RefUpdateTimeout(message);
+    throw new Error(message);
+  }
+  if (!payload) throw new Error("Invalid GitHub response for " + method + " " + path);
   return payload;
 }
 

@@ -66,10 +66,13 @@ globalThis.fetch = async (url, init = {}) => {
       git(["update-ref", "-d", ref]);
       return new Response(null, { status: 204 });
     }
+    if (process.env.FAKE_PATCH === "timeout") return new Response("Bad Gateway", { status: 502 });
+    if (process.env.FAKE_PATCH === "deny") return Response.json({ message: "Denied" }, { status: 403 });
     if (!body.force && git(["merge-base", current, body.sha]) !== current) {
       return Response.json({ message: "Update is not a fast forward" }, { status: 422 });
     }
     git(["update-ref", ref, body.sha, current]);
+    if (process.env.FAKE_PATCH === "late") return new Response("Gateway Timeout", { status: 504 });
     return Response.json({ object: { sha: body.sha } });
   }
 

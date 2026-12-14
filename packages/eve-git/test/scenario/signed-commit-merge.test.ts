@@ -351,6 +351,45 @@ test("distinguishes a direct rule timeout from a conflict and stops recovery if 
   assert.equal(await tempBranches(), "");
 });
 
+for (const result of ["timeout", "late", "deny"] as const) {
+  test(`reconciles the final ref update after a rule timeout: ${result}`, async () => {
+    await conflictOnShared();
+    await resolve({ "shared.txt": "resolved\n" });
+    const tree = await git(work, "write-tree");
+    const original = await git(work, "rev-parse", "HEAD");
+    const main = await git(work, "rev-parse", "MERGE_HEAD");
+    const publish = run(["--repo", "owner/repo", "--branch", "feature", "--merge", main], work, {
+      FAKE_MERGE_RULE: main,
+      FAKE_PATCH: result,
+    });
+    const recoveries = () =>
+      git(remote, "for-each-ref", "--format=%(refname:short)", "refs/heads/eve-recovery/");
+    if (result === "late") {
+      const { stdout } = await publish;
+      assert.equal(await git(remote, "rev-parse", "feature"), stdout.trim());
+      assert.equal(await git(work, "rev-parse", "HEAD^{tree}"), tree);
+      assert.equal(await recoveries(), "");
+    } else {
+      await assert.rejects(
+        publish,
+        stderrMatches(result === "timeout" ? /502.*eve-recovery\/[a-f0-9]+/su : /403.*Denied/u),
+      );
+      assert.equal(await git(remote, "rev-parse", "feature"), original);
+      assert.equal(await git(work, "rev-parse", "HEAD"), original);
+      assert.equal(await git(work, "rev-parse", "MERGE_HEAD"), main);
+      assert.equal(await git(work, "write-tree"), tree);
+      const branch = await recoveries();
+      if (result === "timeout") {
+        assert.match(branch, /^eve-recovery\/[a-f0-9]+$/u);
+        assert.equal(await git(remote, "rev-parse", branch + "^{tree}"), tree);
+        for (const parent of [original, main])
+          await git(remote, "merge-base", "--is-ancestor", parent, branch);
+      } else assert.equal(branch, "");
+    }
+    assert.equal(await tempBranches(), "");
+  });
+}
+
 test("recovers when GitHub times out validating incoming history without losing either parent", async () => {
   await conflictOnShared();
   await resolve({ "shared.txt": "resolved\n" });
