@@ -14,7 +14,7 @@
 
 ## Run locally
 
-Requires Node.js 26, pnpm 12.28.0, and OpenAI and Browserbase API keys.
+Requires Node.js 26, pnpm 12.29.0, and OpenAI and Browserbase API keys.
 
 ```sh
 git clone https://github.com/browserbase/bell-stack.git
