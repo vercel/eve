@@ -1,6 +1,5 @@
 import type { LanguageModel } from "ai";
 
-import { z } from "#compiled/zod/index.js";
 import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
@@ -25,9 +24,11 @@ import type {
   SessionUsageLimit,
 } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
-import type { JsonValue } from "#shared/json.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { Harness } from "#shared/harness-definition.js";
 import type { defineTool as DefineToolFn, ToolDefinition } from "#tools/definition.js";
+import { createCfworkerJsonSchemaValidator } from "#tools/json-schema-validator.js";
+import type { ToolSchema } from "#tools/schema.js";
 
 const TOOL_BRAND = Symbol.for("eve:tool-brand");
 const DEFINITION_KEY = Symbol.for("eve.definition-source-key");
@@ -114,19 +115,91 @@ function toInterruptibleModelOutput(output: JsonValue) {
     : { type: "json" as const, value: output };
 }
 
+function objectSchema(properties: JsonObject, required: readonly string[]): JsonObject {
+  return { properties, required: [...required], type: "object" };
+}
+
+function projectKnown(schema: unknown, value: unknown): unknown {
+  if (Array.isArray(value) && isObject(schema) && isObject(schema.items)) {
+    if (typeof schema.maxItems === "number" && value.length > schema.maxItems) return value;
+    return value.map((item) => projectKnown(schema.items, item));
+  }
+  if (!isObject(value) || !isObject(schema) || !isObject(schema.properties)) return value;
+  const projected: Record<string, unknown> = {};
+  for (const [key, prop] of Object.entries(schema.properties)) {
+    if (Object.hasOwn(value, key) && value[key] !== undefined) {
+      projected[key] = projectKnown(prop, value[key]);
+    }
+  }
+  return projected;
+}
+
+function restoreUndefined(schema: unknown, source: unknown, target: unknown): unknown {
+  if (
+    Array.isArray(source) &&
+    Array.isArray(target) &&
+    isObject(schema) &&
+    isObject(schema.items)
+  ) {
+    return target.map((item, index) => restoreUndefined(schema.items, source[index], item));
+  }
+  if (!isObject(source) || !isObject(target) || !isObject(schema) || !isObject(schema.properties)) {
+    return target;
+  }
+  const restored: Record<string, unknown> = { ...target };
+  for (const [key, prop] of Object.entries(schema.properties)) {
+    if (Object.hasOwn(restored, key)) {
+      restored[key] = restoreUndefined(prop, source[key], restored[key]);
+    } else if (Object.hasOwn(source, key) && source[key] === undefined) {
+      restored[key] = undefined;
+    }
+  }
+  return restored;
+}
+
+function builtinJsonSchema(
+  schema: JsonObject,
+  check?: (value: unknown) => string | undefined,
+): ToolSchema {
+  const emit = (): Record<string, unknown> => ({ ...structuredClone(schema) });
+  const validate = createCfworkerJsonSchemaValidator(schema, check, { failClosed: true });
+  return {
+    "~standard": {
+      jsonSchema: { input: emit, output: emit },
+      validate: (value) => {
+        const result = validate(projectKnown(schema, value));
+        return result.issues === undefined
+          ? { value: restoreUndefined(schema, value, result.value) }
+          : result;
+      },
+      vendor: "eve",
+      version: 1,
+    },
+  };
+}
+
 const DEFAULT_ASK_QUESTION = defineBuiltinDurableTool<{
   readonly question: string;
   readonly options?: readonly { readonly label: string; readonly description?: string }[];
 }>({
   description: ASK_QUESTION_DESCRIPTION,
-  inputSchema: z.object({
-    options: z
-      .array(z.object({ description: z.string().optional(), label: z.string().min(1) }))
-      .min(2)
-      .max(3)
-      .optional(),
-    question: z.string().min(1),
-  }),
+  inputSchema: builtinJsonSchema(
+    objectSchema(
+      {
+        options: {
+          items: objectSchema(
+            { description: { type: "string" }, label: { minLength: 1, type: "string" } },
+            ["label"],
+          ),
+          maxItems: 3,
+          minItems: 2,
+          type: "array",
+        },
+        question: { minLength: 1, type: "string" },
+      },
+      ["question"],
+    ),
+  ),
   onSteer: "cancel",
   run: async ({ options, question }, ctx): Promise<JsonValue> => {
     try {
@@ -153,7 +226,13 @@ const DEFAULT_ASK_QUESTION = defineBuiltinDurableTool<{
 
 const DEFAULT_SLEEP = defineBuiltinDurableTool<{ readonly seconds: number }>({
   description: "Wait for a number of seconds before continuing.",
-  inputSchema: z.object({ seconds: z.number().positive() }),
+  inputSchema: builtinJsonSchema(
+    objectSchema({ seconds: { exclusiveMinimum: 0, type: "number" } }, ["seconds"]),
+    (value) =>
+      isObject(value) && typeof value.seconds === "number" && Number.isFinite(value.seconds)
+        ? undefined
+        : "Expected finite number",
+  ),
   onSteer: "cancel",
   run: async ({ seconds }, ctx) => {
     await ctx.sleep(Math.round(seconds * 1000));
@@ -230,16 +309,21 @@ export function createCoreAgent(input: CoreAgentInput): {
     const catalog = targets
       .map((name) => `- ${name}: ${input.subagents![name]!.description}`)
       .join("\n");
-    const taskInput = z.object({ taskId: z.string() });
+    const taskInput = builtinJsonSchema(objectSchema({ taskId: { type: "string" } }, ["taskId"]));
     for (const [name, description, inputSchema] of [
       [
         CORE_SUBAGENT_TOOL_NAME,
         `Delegate to a subagent. Set background to start it as a task and keep working.\n${catalog}`,
-        z.object({
-          background: z.boolean().optional(),
-          prompt: z.string(),
-          target: z.enum(targets as [string, ...string[]]),
-        }),
+        builtinJsonSchema(
+          objectSchema(
+            {
+              background: { type: "boolean" },
+              prompt: { type: "string" },
+              target: { enum: [...targets], type: "string" },
+            },
+            ["prompt", "target"],
+          ),
+        ),
       ],
       [CORE_TASK_WAIT_TOOL_NAME, "Wait for a background task and return its result.", taskInput],
       [CORE_TASK_CANCEL_TOOL_NAME, "Cancel a background task.", taskInput],

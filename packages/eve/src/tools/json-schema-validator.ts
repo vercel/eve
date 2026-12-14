@@ -44,8 +44,11 @@ interface Failure {
 export function createCfworkerJsonSchemaValidator(
   schema: JsonObject,
   check?: (value: unknown) => string | undefined,
+  options?: { readonly failClosed?: boolean },
 ): (value: unknown) => StandardSchemaV1.Result<unknown> {
+  const failClosed = options?.failClosed === true;
   let validator: Validator | null | undefined;
+  let buildError: string | undefined;
   let warned = false;
   const passThrough = (value: unknown, reason: string) => {
     if (!warned) {
@@ -62,18 +65,22 @@ export function createCfworkerJsonSchemaValidator(
       const built = buildValidator(schema);
       if (typeof built === "string") {
         validator = null;
-        return passThrough(value, built);
+        buildError = built;
+        return failClosed ? { issues: [{ message: built }] } : passThrough(value, built);
       }
       validator = built;
     }
-    if (validator === null) return { value };
+    if (validator === null) {
+      return failClosed ? { issues: [{ message: buildError ?? "Invalid schema." }] } : { value };
+    }
 
     let result;
     try {
       result = validator.validate(value);
     } catch (error) {
       if (value === undefined) return { issues: [{ message: "Expected a JSON value." }] };
-      return passThrough(value, toErrorMessage(error));
+      const message = toErrorMessage(error);
+      return failClosed ? { issues: [{ message }] } : passThrough(value, message);
     }
     if (!result.valid) return { issues: toIssues(result.errors) };
 

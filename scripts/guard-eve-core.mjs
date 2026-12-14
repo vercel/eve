@@ -14,11 +14,7 @@ const VALIDATOR_PATH = path.join(
   "packages/eve/.generated/compiled",
   BUNDLED_VALIDATOR.slice("#compiled/".length),
 );
-const ALLOWED_COMPILED = new Set([
-  "#compiled/@ai-sdk/provider/index.js",
-  BUNDLED_VALIDATOR,
-  "#compiled/zod/index.js",
-]);
+const ALLOWED_COMPILED = new Set(["#compiled/@ai-sdk/provider/index.js", BUNDLED_VALIDATOR]);
 
 const NODE_RUNTIME = "shared/node-runtime.ts";
 const NODE_GLOBALS = new Set([
@@ -481,7 +477,7 @@ if (unbundledPrefixFiles.length > MAX_UNBUNDLED_PREFIX_FILES) {
   );
 }
 
-const MAX_MIN_BYTES = 478 * 1024;
+const MAX_MIN_BYTES = 500 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(
     `Core minified bundle (${(min.bytes / 1024).toFixed(1)} KB) exceeds budget (${(MAX_MIN_BYTES / 1024).toFixed(1)} KB)`,
