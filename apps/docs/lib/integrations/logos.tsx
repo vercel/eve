@@ -10,6 +10,7 @@ import {
   SiContentful,
   SiDatadog,
   SiEgnyte,
+  SiFlydotio,
   SiGitlab,
   SiGooglechat,
   SiResend,
@@ -1385,6 +1386,8 @@ const shopifyLogo = (props: LogoProps) => (
   </svg>
 );
 
+const flyLogo = (props: LogoProps) => <SiFlydotio {...props} />;
+
 const incidentIoLogo = (props: LogoProps) => (
   <svg fill="none" viewBox="-60 0 248 248" xmlns="http://www.w3.org/2000/svg" {...props}>
     <path
@@ -1556,6 +1559,7 @@ export const logos = {
   exa: exaLogo,
   firecrawl: firecrawlLogo,
   fireflies: firefliesLogo,
+  fly: flyLogo,
   gitlab: gitlabLogo,
   "hugging-face": huggingFaceLogo,
   "incident-io": incidentIoLogo,
