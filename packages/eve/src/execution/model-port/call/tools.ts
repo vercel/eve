@@ -9,10 +9,13 @@ import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import { applyLastToolCacheBreakpoint } from "#execution/model-port/prompt-cache.js";
 import { buildToolSetWithProviderTools } from "#harness/tools.js";
 import type { JsonObject } from "#shared/json.js";
+import { cacheAwareTaskWaitTool } from "#tools/provided/task-wait.js";
+import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { toModelSchema } from "#tools/schema.js";
 
 export async function prepareModelTools(input: {
   readonly applyCacheBreakpoint?: boolean;
+  readonly cacheAwareWaits?: boolean;
   readonly catalog: StepCatalog;
   readonly disabledProviderTools?: ReadonlySet<string>;
   readonly outputSchema?: JsonObject;
@@ -25,6 +28,14 @@ export async function prepareModelTools(input: {
     profile,
     tools: catalog.advertised,
   });
+  const wait = modelTools[TASK_WAIT_TOOL_NAME];
+  if (
+    input.cacheAwareWaits &&
+    wait &&
+    catalog.advertised.get(TASK_WAIT_TOOL_NAME)?.frameworkAction === "task-wait"
+  ) {
+    wait.inputSchema = toModelSchema(cacheAwareTaskWaitTool.inputSchema, "input");
+  }
   if (input.outputSchema !== undefined) {
     modelTools[REPLY_TOOL_NAME] = buildFinalOutputTool(input.outputSchema);
   }

@@ -57,6 +57,14 @@ because Gateway ignores a 1-hour TTL under it, and places its own breakpoints, a
 called model. eve rejects `promptCache` on other
 Gateway models; use `providerOptions.gateway.caching` instead.
 
+Set `modelOptions.promptCache.experimentalCacheAwareWaits: true` to tell an
+Anthropic model when its cache normally expires. This experiment suggests a
+wait budget of 240 seconds for `5m` or 3000 seconds for `1h`, leaving time for
+generation and tools. The model can choose a shorter task wait or sleep when a
+large prompt would otherwise expire. Each wake costs a model call. Compare total
+cost and latency through completion, not just the cache hit rate. This option
+does not change timers, force a refresh, or guarantee a hit. Omit it to opt out.
+
 ## Compaction
 
 Compaction summarizes older turns as the conversation approaches the context window, and is on by default. The token count includes the fixed checkpoint prompt, so compaction starts before the conversation alone reaches the threshold. Lower `compaction.threshold`, a fraction from `0` to `1`, to compact sooner:

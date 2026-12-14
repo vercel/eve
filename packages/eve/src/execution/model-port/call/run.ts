@@ -135,6 +135,7 @@ import {
 } from "./model.js";
 import { resolveMaxOutputTokens } from "./recovery.js";
 import {
+  cacheWaitGuidance,
   modelInstructions,
   prepareStepRequest,
   type RequestMessages,
@@ -358,8 +359,13 @@ export async function runModelStep(
       await store.apply(retryRun({ attempt, error: modelCallErrorInfo(error), runId, usage }));
     }
   };
+  const waitGuidance = cacheWaitGuidance(
+    profile,
+    reference.promptCache?.experimentalCacheAwareWaits,
+    reference.providerOptions,
+  );
   const turnInstructions = (extraSystemNote: string | undefined, instructions = system) =>
-    modelInstructions({ extraSystemNote, instructions, profile });
+    modelInstructions({ extraSystemNote, instructions, profile, waitGuidance });
   const shapeRequest = hasStage(stack, "request");
 
   const prepareMessages = async () => {
@@ -389,6 +395,7 @@ export async function runModelStep(
     runtime.setFrameworkTools(frameworkToolNames(catalog));
     const tools = await prepareModelTools({
       applyCacheBreakpoint: !shapeRequest,
+      cacheAwareWaits: waitGuidance !== undefined,
       catalog,
       disabledProviderTools: override.disabledProviderTools,
       outputSchema: store.session().outputSchema,
