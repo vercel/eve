@@ -6,7 +6,13 @@ import {
   isConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { AuthKey, SessionKey, SteeredByKey, type Session } from "#context/keys.js";
+import { AuthKey, SessionIdKey, SessionKey, SteeredByKey, type Session } from "#context/keys.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import {
+  createRuntimeStepLifecycle,
+  toServerCoreAgentInput,
+} from "#hosts/runtime/inline-agent-layers.js";
 import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { DefinitionsStateKey } from "#definitions/cached-slot.js";
@@ -803,5 +809,86 @@ describe("McpToolCatalogCache", () => {
     expect(await runIn(unscopedCtx, () => cache.read(publicNoAuth))).toBeUndefined();
 
     await Promise.all([adminClient.close(), publicClient1.close(), publicClient2.close()]);
+  });
+
+  it("caches inline server agents without SessionAgentKey while isolating nested subagents by nodeId and runtime instance", async () => {
+    const sharedMcp = defineMcpClientConnection({
+      description: "CRM MCP",
+      url: "https://crm.example/mcp",
+    });
+    const leafWorker = {
+      connections: { crm: sharedMcp },
+      description: "Nested worker",
+      model: "openai/gpt-5.4",
+    };
+    const rootAgent = {
+      model: "openai/gpt-5.4",
+      subagents: {
+        a: { description: "Branch A", model: "openai/gpt-5.4", subagents: { worker: leafWorker } },
+        b: { description: "Branch B", model: "openai/gpt-5.4", subagents: { worker: leafWorker } },
+      },
+    };
+
+    const lifecycle1 = createRuntimeStepLifecycle();
+    const lifecycle2 = createRuntimeStepLifecycle();
+    const runtime1 = toServerCoreAgentInput(rootAgent, "root", lifecycle1);
+    const runtime2 = toServerCoreAgentInput(rootAgent, "root", lifecycle2);
+    const workerA = runtime1.subagents!.a!.subagents!.worker!;
+    const workerB = runtime1.subagents!.b!.subagents!.worker!;
+    const workerAOtherRuntime = runtime2.subagents!.a!.subagents!.worker!;
+
+    expect(workerA.id).toBe(workerB.id);
+    expect(workerA.nodeId).not.toBe(workerB.nodeId);
+    expect(workerA.nodeId).toBe(workerAOtherRuntime.nodeId);
+    expect(workerA.id).not.toBe(workerAOtherRuntime.id);
+
+    const openInlineCtx = async (node: typeof workerA, sessionId: string) => {
+      const ctx = new ContextContainer();
+      ctx.set(SessionIdKey, sessionId);
+      ctx.set(AuthKey, makeSession({ sessionId }).auth.current);
+      const scope = await node.stepLifecycle!.openStep!({
+        agent: createCoreAgent(node).agent,
+        ctx,
+        session: {
+          compaction: {},
+          continuationToken: `tok:${sessionId}`,
+          history: [],
+          sessionId,
+        },
+      });
+      return { ctx, scope };
+    };
+
+    const conn = makeConnection({
+      connectionName: "crm",
+      instanceId: "inline:worker:crm",
+      sourceId: "inline:worker:connection:crm",
+      url: "https://crm.example/mcp",
+    });
+    const cache = new McpToolCatalogCache();
+
+    const stepA1 = await openInlineCtx(workerA, "s-inline-a1");
+    const stepA2 = await openInlineCtx(workerA, "s-inline-a2");
+    const stepB = await openInlineCtx(workerB, "s-inline-b");
+    const stepAOther = await openInlineCtx(workerAOtherRuntime, "s-inline-a-other");
+    try {
+      expect(stepA1.ctx.get(SessionAgentKey)).toBeUndefined();
+      expect(stepB.ctx.get(SessionAgentKey)).toBeUndefined();
+
+      await runIn(stepA1.ctx, () => cache.write(conn, SAMPLE_TOOLS));
+      expect(await runIn(stepA2.ctx, () => cache.read(conn))).toEqual(SAMPLE_TOOLS);
+      expect(await runIn(stepB.ctx, () => cache.read(conn))).toBeUndefined();
+      expect(await runIn(stepAOther.ctx, () => cache.read(conn))).toBeUndefined();
+      expect(serializeContext(stepA1.ctx)["eve.mcpToolCatalogAgentScope"]).toBeUndefined();
+    } finally {
+      await Promise.all([
+        stepA1.scope.dispose(),
+        stepA2.scope.dispose(),
+        stepB.scope.dispose(),
+        stepAOther.scope.dispose(),
+        lifecycle1.close(),
+        lifecycle2.close(),
+      ]);
+    }
   });
 });
