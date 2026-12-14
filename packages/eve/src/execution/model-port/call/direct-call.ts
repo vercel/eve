@@ -52,6 +52,7 @@ import {
   extractGatewayCostUsd,
   extractTokenUsageDelta,
   gatewayModelId,
+  readResponseModelId,
   type TokenUsageDelta,
 } from "./usage.js";
 
@@ -71,6 +72,7 @@ export interface DirectModelResult {
   readonly messages: ModelMessage[];
   readonly text: string;
   readonly usage: TokenUsageDelta | undefined;
+  readonly responseModelId?: string;
 }
 
 export async function createDirectModelCaller(
@@ -243,6 +245,7 @@ export async function createDirectModelCaller(
           promptCache: promptCache === "turn" ? undefined : "none",
           providerOptions: active.reference.providerOptions,
           session,
+          suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
         }) as Record<string, JsonObject> | undefined;
         const cleanedProviderOptions =
           removedTools !== undefined
@@ -310,6 +313,7 @@ export async function createDirectModelCaller(
         return {
           finishReason,
           messages: response.messages,
+          responseModelId: readResponseModelId({ providerMetadata, response }),
           text,
           usage: extractTokenUsageDelta({
             costUsd: extractGatewayCostUsd(providerMetadata),

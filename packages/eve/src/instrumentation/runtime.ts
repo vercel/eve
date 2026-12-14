@@ -44,8 +44,15 @@ import type { AgentRun } from "#compiled/@vercel/agent-runs/index.js";
 import type { SamplingOperation as AgentSamplingOperation } from "#instrumentation/tracing/eve/otel-registration.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import { readSessionTraceDecision } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
-import { resolveInstrumentationTraceDecision } from "#instrumentation/content-policy.js";
-import { applyLiveDeliveryAudienceCeiling, defaultContentCapture } from "#shared/trace-policy.js";
+import {
+  fallbackTelemetryForContentCapture,
+  resolveDefaultContentCapture,
+  resolveInstrumentationTraceDecision,
+} from "#instrumentation/content-policy.js";
+import {
+  applyLiveDeliveryAudienceCeiling,
+  shouldSuppressGatewayTranscripts,
+} from "#shared/trace-policy.js";
 import { readConversationId } from "#context/conversation-identity.js";
 import { resolveTraceRootSessionId } from "#context/trace-root.js";
 import {
@@ -253,10 +260,7 @@ export function bindInstrumentationRuntime(
         );
         const conversation = sessionContext.conversation;
         const audience = conversation.audience;
-        const defaultContent = defaultContentCapture(
-          conversation,
-          sessionContext.forwardedTracePolicy?.ceiling,
-        );
+        const defaultContent = resolveDefaultContentCapture(sessionContext);
         const effectiveDecision =
           decision === undefined
             ? decision
@@ -283,6 +287,7 @@ export function bindInstrumentationRuntime(
               ? effectiveDecision.recordOutputs
               : defaultContent.recordOutputs),
         };
+        const suppressGatewayTranscripts = shouldSuppressGatewayTranscripts(content);
         const aiSdkContent =
           settings !== undefined && !executionRuntime.ownsAgentSpans
             ? content
@@ -292,7 +297,7 @@ export function bindInstrumentationRuntime(
           readonly runtimeContext?: Readonly<Record<string, unknown>>;
         }): TelemetryOptions | undefined => {
           if (settings === undefined && telemetryInput.bridgeIntegration === undefined) {
-            return undefined;
+            return fallbackTelemetryForContentCapture(content);
           }
           const includeRuntimeContext: Record<string, true> = {};
           for (const key of Object.keys(telemetryInput.runtimeContext ?? {})) {
@@ -331,6 +336,7 @@ export function bindInstrumentationRuntime(
         const run = () =>
           execute({
             gatewayTraceContextHeaders: createGatewayTraceContextHeaders,
+            suppressGatewayTranscripts,
             createHandleEvent: (eventInput) =>
               createInstrumentationHandleEvent({
                 ...eventInput,
@@ -443,6 +449,31 @@ export function bindInstrumentationRuntime(
   };
 }
 
+function createDefaultContentSessionInstrumentation(ctx: ContextContainer): SessionInstrumentation {
+  return {
+    installAiSdkWarningLogger: () => {},
+    runStep: async (input, execute) => {
+      const sessionContext = readInstrumentationSessionContext(ctx);
+      const defaultContent = resolveDefaultContentCapture(sessionContext);
+      const suppressGatewayTranscripts = shouldSuppressGatewayTranscripts(defaultContent);
+      const telemetry = fallbackTelemetryForContentCapture(defaultContent);
+      return execute({
+        suppressGatewayTranscripts,
+        createHandleEvent: ({ handleEvent }) => handleEvent,
+        prepareAttempt: () => ({
+          onLanguageModelCallEnd: () => {},
+          telemetry,
+        }),
+        preparePreamble: () => Promise.resolve(undefined),
+        recordError: () => {},
+        resolveRuntimeContext: () => undefined,
+        session: input.session,
+        setTurnId: () => {},
+      });
+    },
+  };
+}
+
 export function bindSessionInstrumentation(input: {
   readonly agentName: string;
   readonly ctx: ContextContainer;
@@ -455,7 +486,16 @@ export function bindSessionInstrumentation(input: {
     traceSessionId: resolveTraceRootSessionId(input.ctx, input.sessionId),
     sessionId: input.sessionId,
   };
-  return bindInstrumentationRuntime(getInstrumentationRuntime(), input.ctx, session);
+  const bound = bindInstrumentationRuntime(getInstrumentationRuntime(), input.ctx, session);
+  if (bound !== undefined) return bound;
+  return {
+    createHandleEvent: ({ handleEvent }) => handleEvent,
+    flush: () => Promise.resolve(),
+    memory: undefined,
+    prepareDelivery: () => {},
+    prepareExecution: () => createDefaultContentSessionInstrumentation(input.ctx),
+    preparePreamble: () => Promise.resolve(undefined),
+  };
 }
 
 function isValidSpanContext(spanContext: {

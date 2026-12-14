@@ -9,6 +9,9 @@ const header = (key: string, value?: string) => {
 
 // The agent in agent/ is mounted at /eve/v1, beside the board at /api/board.
 const config: NextConfig = {
+  experimental: {
+    turbopackDetectGlobalVirtualStore: true,
+  },
   // The launcher links to lines of channels.ts and factory.ts, which it finds in the files as deployed,
   // and reads the README to tell whether it's still the template's (lib/setup.ts).
   outputFileTracingIncludes: {

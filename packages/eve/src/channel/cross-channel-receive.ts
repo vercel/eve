@@ -4,7 +4,11 @@ import { isCompiledChannel, type CompiledChannel } from "#channel/compiled-chann
 import type { ChannelDeliverySource } from "#channel/delivery-metadata.js";
 import { toSessionSendOptions } from "#channel/session.js";
 import type { GenericReceiveInput } from "#shared/channel-definition.js";
-import type { CrossChannelTargetHandle, CrossChannelToFn } from "#shared/channel-context.js";
+import type {
+  CrossChannelTargetHandle,
+  CrossChannelToFn,
+  InferReceiveDelivery,
+} from "#shared/channel-context.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { Runtime, TurnPolicy } from "#channel/types.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
@@ -48,7 +52,7 @@ export function createCrossChannelToFn(
     const targetChannel = resolveTargetByReference(channel, channels);
     return {
       async send(message, sendOptions) {
-        return await invokeChannelReceive({
+        const delivery = await invokeChannelReceive({
           runtime,
           source,
           target: targetChannel,
@@ -59,6 +63,7 @@ export function createCrossChannelToFn(
           },
           turnPolicy: sendOptions.turnPolicy,
         });
+        return delivery as InferReceiveDelivery<typeof channel>;
       },
     };
   };

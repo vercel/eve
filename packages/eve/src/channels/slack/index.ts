@@ -17,6 +17,7 @@ export type {
   SlackChannelState,
   SlackCodeChannelTarget,
   SlackContext,
+  SlackDelivery,
   SlackEventContext,
   SlackEventRespondFn,
   SlackEventRespondOptions,

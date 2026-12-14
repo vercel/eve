@@ -74,7 +74,7 @@ catalog:
   ai: "^7.1.4"
   better-auth: "1.7.21"
   marked: "18.2.0"
-  next: "16.4.6"
+  next: "16.5.1"
   phase: "0.0.1"
   picocolors: "1.1.1"
   react: "19.3.1"
