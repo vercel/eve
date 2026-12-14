@@ -58,17 +58,11 @@ const KEY_LIST_PAGE_SIZE = 100;
 export async function* listSubscriptionKeyTokens(): AsyncGenerator<string> {
   const world = await getWorld();
   let cursor: string | undefined;
-  const dbg = ((globalThis as any).__keyListDebug = { pages: 0, scanned: 0, hasMore: false, lastMs: 0 });
   do {
-    const t0 = Date.now();
     const page = await world.hooks.list({
       pagination: { cursor, limit: KEY_LIST_PAGE_SIZE },
       resolveData: "none",
     });
-    dbg.pages += 1;
-    dbg.scanned += page.data.length;
-    dbg.hasMore = page.hasMore;
-    dbg.lastMs = Date.now() - t0;
     for (const hook of page.data) {
       if (hook.token.startsWith(SUBSCRIPTION_KEY_HOOK_PREFIX)) yield hook.token;
     }
