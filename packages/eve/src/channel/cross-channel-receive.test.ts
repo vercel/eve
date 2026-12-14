@@ -79,7 +79,9 @@ describe("createCrossChannelToFn", () => {
       const otherDelivery = await to(other, {}).send("hello", options);
       // @ts-expect-error channels without a delivery marker return a plain Delivery.
       void otherDelivery.channelId;
-      return channelId;
+      const neverDelivery = await to(other as never, {} as never).send("hello", options);
+      const neverSessionId: string = neverDelivery.sessionId;
+      return [channelId, neverSessionId];
     };
 
     expect(typeOnlyCalls).toBeTypeOf("function");
