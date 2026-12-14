@@ -2,7 +2,7 @@ import { instrumentationScope } from "#instrumentation/scope.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { deserializeContext, serializeContext } from "#context/serialize.js";
+import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import {
   actionIdempotencyKey,
   attemptIdempotencyKey,

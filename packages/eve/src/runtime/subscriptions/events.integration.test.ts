@@ -14,7 +14,7 @@ import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
 import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#shared/principal-identity.js";
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
-import { deserializeContext, serializeContext } from "#context/serialize.js";
+import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { requireCompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";

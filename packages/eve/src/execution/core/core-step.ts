@@ -24,7 +24,12 @@ export const AnswerRespondersKey = new ContextKey<
   Readonly<Record<string, SessionAuthContext | null>>
 >("eve.answerResponders");
 import { runInReadOnlyState } from "#context/read-only-state.js";
-import { deserializeContext, serializeContext } from "#context/serialize.js";
+import {
+  assertCompatibleStateLayout,
+  deserializeValidatedCoreEntries,
+  serializeCoreEntries,
+  STATE_LAYOUT_KEY,
+} from "#context/serialize.js";
 import { harnessObserverContext } from "#definitions/harness/context.js";
 import { hasStage } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
@@ -752,14 +757,15 @@ async function reactTo(
   }
 }
 
-const STATE_LAYOUT_CONTEXT_KEY = "eve.stateLayout";
+const CORE_SKIP_CONTEXT_KEYS: ReadonlySet<string> = new Set([
+  SESSION_AGENT_CONTEXT_KEY_NAME,
+  BUNDLE_CONTEXT_KEY_NAME,
+  UploadPolicyKey.name,
+]);
 
 function serializeCoreContext(ctx: ContextContainer): Record<string, unknown> {
-  const serialized = serializeContext(ctx);
-  delete serialized[SESSION_AGENT_CONTEXT_KEY_NAME];
-  delete serialized[BUNDLE_CONTEXT_KEY_NAME];
-  delete serialized[STATE_LAYOUT_CONTEXT_KEY];
-  delete serialized[UploadPolicyKey.name];
+  const serialized = serializeCoreEntries(ctx, CORE_SKIP_CONTEXT_KEYS);
+  delete serialized[STATE_LAYOUT_KEY];
   return serialized;
 }
 
@@ -767,15 +773,10 @@ async function hydrateCoreContext(
   serializedContext: Record<string, unknown> | undefined,
 ): Promise<ContextContainer> {
   if (serializedContext === undefined) return new ContextContainer();
-  const rest = { ...serializedContext };
-  delete rest[SESSION_AGENT_CONTEXT_KEY_NAME];
-  delete rest[BUNDLE_CONTEXT_KEY_NAME];
-  delete rest[UploadPolicyKey.name];
-  if (
-    rest[STATE_LAYOUT_CONTEXT_KEY] === undefined &&
-    Object.keys(rest).some((name) => rest[name] !== undefined && name.startsWith("eve:mount."))
-  ) {
-    rest[STATE_LAYOUT_CONTEXT_KEY] = 1;
-  }
-  return await deserializeContext(rest);
+  assertCompatibleStateLayout(serializedContext, { allowUnstampedMounts: true });
+  return await deserializeValidatedCoreEntries(
+    serializedContext,
+    new ContextContainer(),
+    CORE_SKIP_CONTEXT_KEYS,
+  );
 }

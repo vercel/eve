@@ -31,7 +31,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("#channel/session.js", () => ({ createAttachSessionFn: mocks.attachFactory }));
-vi.mock("#context/serialize.js", () => ({
+vi.mock("#runtime/sessions/serialize-context.js", () => ({
   deserializeContext: async (data: { bundle: unknown; auth: SessionAuthContext | null }) => {
     const ctx = new ContextContainer();
     ctx.setVirtualContext(SessionAgentKey, { compiled: data.bundle } as never);

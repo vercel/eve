@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getWorkflowMetadata, getWritable } from "#compiled/@workflow/core/index.js";
 import { contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
-import { deserializeContext } from "#context/serialize.js";
+import { deserializeContext } from "#runtime/sessions/serialize-context.js";
 import {
   subscriptionDeliveryWorkflowReference,
   subscriptionKeyWorkflowReference,

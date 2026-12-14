@@ -4,7 +4,7 @@ import {
   withTurnInterruptions,
 } from "#kernel/session-state.js";
 import type { ContextContainer } from "#context/container.js";
-import { serializeContext } from "#context/serialize.js";
+import { serializeContext } from "#runtime/sessions/serialize-context.js";
 import {
   hasMessageFileParts,
   preserveStoppedTurnMessage,

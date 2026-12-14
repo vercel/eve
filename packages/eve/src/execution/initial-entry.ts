@@ -2,7 +2,7 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { validateDeliveryIdempotencyKey } from "#channel/delivery-idempotency.js";
 import type { RunInput } from "#channel/types.js";
 import { SessionPredecessorKey } from "#context/keys.js";
-import { serializeContext } from "#context/serialize.js";
+import { serializeContext } from "#runtime/sessions/serialize-context.js";
 import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
 import { agentLimits } from "#execution/core/effective-agent-config.js";
 import { buildRunContext } from "#execution/runtime-context.js";
