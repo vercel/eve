@@ -8,6 +8,9 @@ on:
 permissions:
   contents: read
 
+env:
+  PNPM_CONFIG_VIRTUAL_STORE_TYPE: project
+
 jobs:
   gate:
     if: github.event_name == 'pull_request'

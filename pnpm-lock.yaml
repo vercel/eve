@@ -283,6 +283,10 @@ overrides:
   ws@>=8.0.0 <8.23.0: 8.23.1
   '@vercel/cli-config>zod': 4.6.7
   eve: workspace:*
+  '@braintrust/bt-*:optional': '-'
+  '@mongodb-js/zstd:optional': '-'
+  cbor-extract:optional: '-'
+  node-liblzma:optional: '-'
 
 patchedDependencies:
   '@vercel/geistdocs@3.1.7': 21f7c81dc97e5938be34e16c33ee14f8e461ac3e22a0f4b5f7fd3e0685c85ad4
@@ -15581,12 +15585,6 @@ packages:
 
   zwitch@2.0.4:
     resolution: {integrity: sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A==}
-
-ignoredOptionalDependencies:
-  - '@braintrust/bt-*'
-  - '@mongodb-js/zstd'
-  - cbor-extract
-  - node-liblzma
 
 snapshots:
 

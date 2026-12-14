@@ -49,6 +49,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  PNPM_CONFIG_VIRTUAL_STORE_TYPE: project
+
 jobs:
   plan:
     name: plan
