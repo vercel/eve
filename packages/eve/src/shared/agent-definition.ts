@@ -26,11 +26,10 @@ export interface AgentModelOptionsDefinition {
 }
 
 /**
- * Prompt caching for direct models and Anthropic models on AI Gateway.
+ * Prompt-cache breakpoints eve places for a model it calls directly. AI Gateway models cache
+ * through `providerOptions.gateway.caching` instead and reject this option.
  */
 export interface AgentPromptCacheDefinition {
-  /** Experimental: tell the model how to budget waits against its Anthropic cache lifetime. Off by default. */
-  readonly experimentalCacheAwareWaits?: boolean;
   /**
    * Places Anthropic cache breakpoints on every call. eve already does this for Anthropic models
    * it recognizes by provider or model id; set it for one it can't, such as a Bedrock application

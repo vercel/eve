@@ -170,11 +170,7 @@ export async function decideHistory(
   const requestOf = once(
     async (): Promise<RequestPrefix> =>
       input.request ??
-      (await requestPrefix(
-        stepSourceOf(runtime, store),
-        (await turnModel()).model,
-        input.turnReference,
-      )),
+      (await requestPrefix(stepSourceOf(runtime, store), (await turnModel()).model)),
   );
   const callFailures: unknown[] = [];
   const settings = agentSettings(runtime);
