@@ -48,7 +48,7 @@ export async function indexedActiveKeys(
   }
 }
 
-const KEY_LIST_PAGE_SIZE = 1000;
+const KEY_LIST_PAGE_SIZE = 100;
 
 /**
  * The token of every subscription key hook alive in the Workflow backend, read page by page without
