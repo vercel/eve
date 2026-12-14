@@ -8,7 +8,7 @@ import { type BuildMockup, type BuildPage, buildPages, getBuildPage } from "@/li
 import { mockupAlt, mockupSrc, renderMockup } from "@/lib/build/mockups";
 import { templateImages } from "@/lib/build/template-images";
 import { loadHighlightExcerpts } from "@/lib/build/template-source";
-import { buildPath, canonicalAlternates, integrationPath } from "@/lib/geistdocs/canonical";
+import { canonicalAlternates, integrationPath, useCasePath } from "@/lib/geistdocs/canonical";
 import { pageTitleMetadata } from "@/lib/geistdocs/metadata-title";
 import { getRootLang } from "@/lib/geistdocs/root-params";
 import { docsArticleStructuredData } from "@/lib/geistdocs/structured-data";
@@ -24,14 +24,14 @@ export const generateStaticParams = () =>
 
 export const generateMetadata = async ({
   params,
-}: PageProps<"/[lang]/build/[slug]">): Promise<Metadata> => {
+}: PageProps<"/[lang]/use-cases/[slug]">): Promise<Metadata> => {
   const { slug } = await params;
   const page = getBuildPage(slug);
   if (!page) {
     return {};
   }
   const titleMetadata = pageTitleMetadata(page.title);
-  const canonicalPath = buildPath(page.slug);
+  const canonicalPath = useCasePath(page.slug);
   return {
     ...titleMetadata,
     description: page.description,
@@ -145,7 +145,7 @@ const DeployWithVercelButton = ({ href }: { href: string }) => (
   </a>
 );
 
-const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
+const BuildPage = async ({ params }: PageProps<"/[lang]/use-cases/[slug]">) => {
   const { slug } = await params;
   const page = getBuildPage(slug);
 
@@ -155,7 +155,7 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
 
   const lang = await getRootLang();
   const excerpts = await loadHighlightExcerpts(page.template.path, page.highlights);
-  const pathname = buildPath(page.slug);
+  const pathname = useCasePath(page.slug);
   const mockups = await renderMockups(page);
 
   return (
@@ -402,7 +402,7 @@ const BuildPage = async ({ params }: PageProps<"/[lang]/build/[slug]">) => {
               <li key={sibling.slug}>
                 <Link
                   className="inline-flex items-center gap-1 text-gray-900 transition-colors hover:text-gray-1000"
-                  href={buildPath(sibling.slug)}
+                  href={useCasePath(sibling.slug)}
                   prefetch={true}
                 >
                   {sibling.title}

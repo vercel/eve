@@ -6,9 +6,9 @@ import useCasesJson from "./use-cases.json";
 /**
  * Programmatic "Build X with eve" landing pages. `use-cases.json` declares each
  * use case once, with the template it showcases and the channels it can run on;
- * every use case × channel pair becomes one page at `/build/<use-case>-<channel>`,
+ * every use case × channel pair becomes one page at `/use-cases/<use-case>-<channel>`,
  * and each declared combination of channels becomes one page at
- * `/build/<use-case>-<channel>-and-<channel>`.
+ * `/use-cases/<use-case>-<channel>-and-<channel>`.
  * Channel setup is read from the integration gallery and code highlights are
  * read from the template's source, so a page never drifts from either.
  *
@@ -132,7 +132,7 @@ type UseCaseData = z.infer<typeof useCasesSchema>["useCases"][number];
 
 /**
  * One conversation drawn in the page's channel UI, prerendered to a static SVG
- * at `/build/<slug>/mockups/<file>` by `lib/build/mockups.tsx`. The path has
+ * at `/use-cases/<slug>/mockups/<file>` by `lib/build/mockups.tsx`. The path has
  * no extension so the docs proxy rewrites it to the locale route like a page.
  */
 export interface BuildMockup {

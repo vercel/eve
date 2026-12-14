@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import satori from "satori";
 import { ChatMockup, type ChatPlatform, DEVICE } from "@/components/chat-mockups";
-import { buildPath } from "@/lib/geistdocs/canonical";
+import { useCasePath } from "@/lib/geistdocs/canonical";
 import { brandLogos } from "./brand-logos";
 import type { BuildMockup, BuildPage } from "./data";
 import { getBuildPage } from "./data";
@@ -37,7 +37,7 @@ export interface RenderedMockup {
 
 /** The mockup's public path; the proxy rewrites it to the locale route. */
 export const mockupSrc = (page: BuildPage, file: string) =>
-  `${buildPath(page.slug)}/mockups/${file}`;
+  `${useCasePath(page.slug)}/mockups/${file}`;
 
 /** How the alt text names each app. */
 const platformLabel: Record<ChatPlatform, string> = {

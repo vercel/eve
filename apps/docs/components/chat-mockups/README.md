@@ -31,7 +31,7 @@ const conversation: ChatConversation = {
 
 ## Static rendering
 
-Build pages don't render these components in the browser. `lib/build/mockups.tsx` draws each one with [satori](https://github.com/vercel/satori) at build time, and `app/[lang]/build/[slug]/mockups/[file]` serves the SVG. Satori turns text into paths using the bundled Inter (`lib/build/fonts`), so mockups look identical in every browser. SF Pro's license doesn't allow shipping it, and Inter is the closest open match.
+Build pages don't render these components in the browser. `lib/build/mockups.tsx` draws each one with [satori](https://github.com/vercel/satori) at build time, and `app/[lang]/use-cases/[slug]/mockups/[file]` serves the SVG. Satori turns text into paths using the bundled Inter (`lib/build/fonts`), so mockups look identical in every browser. SF Pro's license doesn't allow shipping it, and Inter is the closest open match.
 
 Keep components within what satori supports:
 
