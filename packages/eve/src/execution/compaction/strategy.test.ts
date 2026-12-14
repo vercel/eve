@@ -9,11 +9,11 @@ import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { emptySessionView } from "#protocol/session-projection/public-view.js";
 import { isRecompacting } from "#shared/compaction-strategy.js";
-import type { EveMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import type { HarnessContext } from "#shared/harness-definition.js";
 
 const history: HarnessModelMessage[] = [{ content: "hello", kind: "user", role: "user" }];
-const eveHistory: EveMessage[] = [{ content: "hello", kind: "user", role: "user" }];
+const eveHistory: EveModelMessage[] = [{ content: "hello", kind: "user", role: "user" }];
 
 function baseContext(overrides: Partial<HarnessContext> = {}): HarnessContext {
   return {

@@ -2,11 +2,7 @@ import type { SessionHandle } from "#shared/session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { throwIfAborted } from "#client/abort-signal.js";
 import { deliveryEvents } from "#client/delivery-events.js";
-import {
-  EVE_DELIVERY_ID_HEADER,
-  EVE_SESSION_ID_HEADER,
-  EVE_STREAM_START_INDEX_HEADER,
-} from "#protocol/session-http.js";
+import { EVE_DELIVERY_ID_HEADER, EVE_SESSION_ID_HEADER } from "#protocol/session-http.js";
 import { cancelUnlockedStream } from "#client/ndjson.js";
 import {
   EVE_SESSION_ROUTE_PATH,
@@ -520,19 +516,23 @@ async function postTurn(
 
   const headers = await context.resolveHeaders(input.headers);
   headers.set("content-type", "application/json");
-  if (streamStartIndex !== undefined) {
-    if (!headers.has("accept")) {
-      headers.set("accept", "application/x-ndjson, application/json");
-    }
-    headers.set(EVE_STREAM_START_INDEX_HEADER, String(streamStartIndex));
+  if (streamStartIndex !== undefined && !headers.has("accept")) {
+    headers.set("accept", "application/x-ndjson, application/json");
   }
-  const sent = fetch(createClientUrl(context.baseUrl, path), {
-    body: JSON.stringify(body),
-    headers,
-    method: "POST",
-    redirect: context.redirect,
-    signal: input.signal ?? null,
-  });
+  const sent = fetch(
+    createClientUrl(
+      context.baseUrl,
+      path,
+      streamStartIndex === undefined ? undefined : { startIndex: String(streamStartIndex) },
+    ),
+    {
+      body: JSON.stringify(body),
+      headers,
+      method: "POST",
+      redirect: context.redirect,
+      signal: input.signal ?? null,
+    },
+  );
   onSent?.();
   const response = await sent;
   if (!response.ok) {

@@ -35,7 +35,7 @@ import type {
 } from "#shared/agent-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
-import { isEveMessage, type EveMessage } from "#shared/eve-message.js";
+import { isEveModelMessage, type EveModelMessage } from "#shared/eve-message.js";
 import {
   HARNESS_STAGE,
   isBrandedTool,
@@ -194,7 +194,7 @@ export type HarnessStepDraft = {
   readonly system: () => Promise<readonly Section[]>;
   readonly tools: () => Promise<ToolTable>;
   readonly context: () => Promise<readonly AnchoredEntry[]>;
-  readonly turnContext: () => Promise<readonly EveMessage[]>;
+  readonly turnContext: () => Promise<readonly EveModelMessage[]>;
   readonly announcements: () => Promise<Readonly<Record<string, Announcement>>>;
 };
 
@@ -241,7 +241,7 @@ export type HarnessLayer = {
   readonly resolveTools?: Resolver<ToolTable>;
   readonly resolveSystem?: Resolver<readonly Section[]>;
   readonly resolveContext?: Resolver<readonly AnchoredEntry[]>;
-  readonly resolveTurnContext?: Resolver<readonly EveMessage[]>;
+  readonly resolveTurnContext?: Resolver<readonly EveModelMessage[]>;
   readonly resolveAnnouncements?: Resolver<Readonly<Record<string, Announcement>>>;
   readonly resolveEffects?: (
     ctx: ContextContainer,
@@ -725,7 +725,7 @@ function validateHarnessRequest(value: unknown, label: string): HarnessRequest {
   }
   for (let i = 0; i < value.messages.length; i += 1) {
     const msg = value.messages[i];
-    if (!isEveMessage(msg)) {
+    if (!isEveModelMessage(msg)) {
       failRequest(
         label,
         `field "messages[${i}]" must be a valid message with role system, user, assistant, or tool.`,
@@ -1145,7 +1145,7 @@ export function harnessStepDraft(
   const loadContext = runStageLayers<readonly AnchoredEntry[]>([], "resolveContext", async () =>
     baseRun(await loadTools(), await loadSystem()),
   );
-  const loadTurnContext = runStageLayers<readonly EveMessage[]>(
+  const loadTurnContext = runStageLayers<readonly EveModelMessage[]>(
     [],
     "resolveTurnContext",
     async () => baseRun(await loadTools(), await loadSystem()),
@@ -1212,7 +1212,7 @@ export async function evaluateStepValues(
   step: StepSource,
   run: ValueRun,
   options?: { readonly keepModel?: boolean; readonly evaluateTurnContext?: boolean },
-): Promise<readonly EveMessage[]> {
+): Promise<readonly EveModelMessage[]> {
   const container = step.ctx as ContextContainer;
   const stack = await sessionHarness(container);
   const input: RunInput = { container, mode: "evaluate", where: makeWhere(step, { run }) };
@@ -1327,8 +1327,8 @@ async function layerTurnContext(
   label: string,
   run: InternalLayerRun,
   turnContext: NonNullable<HarnessDefinition["turnContext"]>,
-  below: () => Promise<readonly EveMessage[]>,
-): Promise<readonly EveMessage[]> {
+  below: () => Promise<readonly EveModelMessage[]>,
+): Promise<readonly EveModelMessage[]> {
   const ctx = ctxFor(run);
   try {
     return await turnContext(ctx, once(below));

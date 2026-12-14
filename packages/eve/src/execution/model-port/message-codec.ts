@@ -5,7 +5,7 @@ import { base64ToBytes, bytesToBase64 } from "#shared/bytes.js";
 import type {
   EveFilePart,
   EveFileSource,
-  EveMessage,
+  EveModelMessage,
   EveMessageKind,
   EveMessageOrigin,
   EvePart,
@@ -42,11 +42,11 @@ type RawMessageEnvelope = ModelMessage & {
   readonly summary?: true;
 };
 
-export function fromAiSdkMessages(messages: readonly ModelMessage[]): EveMessage[] {
+export function fromAiSdkMessages(messages: readonly ModelMessage[]): EveModelMessage[] {
   return messages.map(fromAiSdkMessage);
 }
 
-export function toAiSdkMessages(messages: readonly EveMessage[]): ModelMessage[] {
+export function toAiSdkMessages(messages: readonly EveModelMessage[]): ModelMessage[] {
   return messages.map(toAiSdkMessage);
 }
 
@@ -72,7 +72,7 @@ export function isLegacyAiSdkMessage(value: unknown): value is ModelMessage {
 
 export function decodeStoredMessage(value: unknown): ModelMessage {
   if (isLegacyAiSdkMessage(value)) return value;
-  return toAiSdkMessage(value as EveMessage);
+  return toAiSdkMessage(value as EveModelMessage);
 }
 
 function readEnvelopeFields(message: ModelMessage): {
@@ -108,7 +108,7 @@ function readEnvelopeFields(message: ModelMessage): {
 }
 
 function buildSdkMetadata(
-  message: EveMessage,
+  message: EveModelMessage,
   customKind: string | undefined,
 ): Record<string, unknown> | undefined {
   let out: Record<string, unknown> | undefined;
@@ -130,7 +130,7 @@ function buildSdkMetadata(
   return out;
 }
 
-export function fromAiSdkMessage(message: ModelMessage): EveMessage {
+export function fromAiSdkMessage(message: ModelMessage): EveModelMessage {
   const providerOptions = message.providerOptions;
   const envelope = readEnvelopeFields(message);
   if (message.role === "tool") {
@@ -157,7 +157,7 @@ export function fromAiSdkMessage(message: ModelMessage): EveMessage {
   return { ...envelope, content: normalizedContent, role: message.role };
 }
 
-function buildSdkEnvelope(message: EveMessage): Record<string, unknown> {
+function buildSdkEnvelope(message: EveModelMessage): Record<string, unknown> {
   const isUser = message.role === "user";
   const builtinKind =
     isUser && message.kind !== undefined && isUserMessageKind(message.kind)
@@ -179,7 +179,7 @@ function buildSdkEnvelope(message: EveMessage): Record<string, unknown> {
   };
 }
 
-export function toAiSdkMessage(message: EveMessage): ModelMessage {
+export function toAiSdkMessage(message: EveModelMessage): ModelMessage {
   const extra = buildSdkEnvelope(message);
   if (typeof message.content === "string") {
     return { ...extra, content: message.content, role: message.role } as ModelMessage;
@@ -596,7 +596,7 @@ function toAiSdkFilePart(part: EveFilePart, tagged = false): Record<string, unkn
     case "blob": {
       const url = parseAllowedUrl(source.ref, ALLOWED_BLOB_PROTOCOLS);
       if (url.protocol === BLOB_SCHEME) {
-        return { ...base, data: tagged ? { data: source.ref, type: "data" } : source.ref };
+        return { ...base, data: tagged ? { type: "url", url } : source.ref };
       }
       return { ...base, data: tagged ? { type: "url", url } : url };
     }

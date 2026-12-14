@@ -74,6 +74,18 @@ describe("anthropic native compaction", () => {
       supportsAnthropicCompaction({ modelId: "anthropic/claude-sonnet-4-6", provider: "gateway" }),
     ).toBe(true);
     expect(
+      supportsAnthropicCompaction({ modelId: "anthropic/claude-opus-4.6", provider: "gateway" }),
+    ).toBe(true);
+    expect(
+      supportsAnthropicCompaction({ modelId: "anthropic/claude-opus-4.7", provider: "gateway" }),
+    ).toBe(true);
+    expect(
+      supportsAnthropicCompaction({ modelId: "anthropic/claude-opus-4.8", provider: "gateway" }),
+    ).toBe(true);
+    expect(
+      supportsAnthropicCompaction({ modelId: "anthropic/claude-sonnet-4.6", provider: "gateway" }),
+    ).toBe(true);
+    expect(
       supportsAnthropicCompaction({ modelId: "claude-opus-4-6-20260501", provider: "anthropic" }),
     ).toBe(true);
     expect(

@@ -13,7 +13,7 @@ import { checkHistory } from "#execution/compaction/check.js";
 import { requestPrefix } from "#execution/compaction/request-prefix.js";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { CompactionOverflowError } from "#shared/compaction-strategy.js";
-import type { EveMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
   chooseModel,
@@ -389,13 +389,13 @@ export async function decideHistory(
     run: DecideRun,
     history: readonly HarnessModelMessage[],
     tokens: number,
-  ): Promise<readonly EveMessage[] | undefined> =>
+  ): Promise<readonly EveModelMessage[] | undefined> =>
     runOnion(
       compactLayers,
       undefined,
       async (compact, _, below) =>
         compact(await compactionContext(runAt(run, history), { history, tokens }), () => below()),
-      (): readonly EveMessage[] | undefined => undefined,
+      (): readonly EveModelMessage[] | undefined => undefined,
     );
   const attempt = async (): Promise<HarnessModelMessage[] | undefined> => {
     const kept = await decide(
@@ -506,7 +506,7 @@ async function assertFixpoint(
   again: (
     history: readonly HarnessModelMessage[],
     tokens: number,
-  ) => Promise<readonly EveMessage[] | undefined>,
+  ) => Promise<readonly EveModelMessage[] | undefined>,
   input: {
     readonly compaction: CompactionConfig;
     readonly messages: readonly HarnessModelMessage[];

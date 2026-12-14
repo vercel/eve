@@ -36,6 +36,7 @@
     "guard:fixtures": "node ./scripts/guard-test-fixtures.mjs",
     "guard:invariants": "node ./scripts/guard-invariants.mjs",
     "guard:eve-core": "node ./scripts/guard-eve-core.mjs",
+    "graph:eve-core": "node scripts/eve-core-ts-graph.mjs",
     "guard:safety-mutations": "node ./scripts/guard-safety-mutations.mjs",
     "guard:docs-budget": "node ./scripts/check-docs-budget.mjs",
     "lint": "oxlint --fix",

@@ -1037,6 +1037,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           const checkpoint = projectActorCheckpoint(latest, {
             ...entry,
             facts,
+            firstSeq: first,
             hasControls: local.controls.length > 0,
             historyChunkIds,
             holdLeaseForChannel: dispatch,

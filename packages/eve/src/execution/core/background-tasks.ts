@@ -1,6 +1,7 @@
 import type { ModelMessage } from "ai";
 
 import {
+  AGENT_MODELS_SERVE_WORKFLOW_NAME,
   programAgentCallWorkflowReference,
   type ProgramAgentCallInput,
 } from "#execution/code-mode/agent-call-reference.js";
@@ -225,7 +226,7 @@ export interface ProgramWorkflowCall {
 }
 
 export function isAgentModelsWorkflowId(workflowId: string | undefined): boolean {
-  return workflowId !== undefined && workflowId.endsWith("//agentModelsServeWorkflow");
+  return workflowId !== undefined && workflowId.endsWith(`//${AGENT_MODELS_SERVE_WORKFLOW_NAME}`);
 }
 
 export function collectProgramWorkflowCalls(

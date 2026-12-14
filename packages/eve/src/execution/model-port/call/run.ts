@@ -119,7 +119,7 @@ import { nextRunId } from "#protocol/session-projection.js";
 import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import { CompactionOverflowError } from "#shared/compaction-strategy.js";
-import type { EveMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import type { HarnessRequest, HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import { readEnv } from "#shared/node-runtime.js";
@@ -335,7 +335,7 @@ export async function runModelStep(
     store.position().stepIndex === 0 &&
     !hasInjectedTurnContext &&
     (input.turn.messages.length > 0 || (hasTurnAnchor && (store.view().turn.next?.steps ?? 0) > 0));
-  let turnContext: readonly EveMessage[] = [];
+  let turnContext: readonly EveModelMessage[] = [];
   const failed = await prepareModelCall(
     runtime,
     store,
@@ -389,7 +389,7 @@ export async function runModelStep(
   let draft: HarnessStepDraft | undefined;
   let initialInstructions: readonly InstructionBlock[] = [];
   let draftTools: Readonly<Record<string, HarnessTool>> = {};
-  let initialMessages: readonly EveMessage[] | undefined;
+  let initialMessages: readonly EveModelMessage[] | undefined;
   let entryEstimatedInputTokens: number | undefined;
   let unkeptUsage: Usage | undefined;
   let compactionFailure: { readonly error: unknown } | undefined;

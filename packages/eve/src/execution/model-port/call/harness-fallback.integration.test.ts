@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { defineTool } from "#embed/core-agent.js";
-import type { EveMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import { defineHarness, isModelCallError } from "#shared/harness-definition.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 
@@ -19,8 +19,8 @@ function apiError(statusCode: number, message: string): APICallError {
   });
 }
 
-function redactSecret(messages: readonly EveMessage[], secret: string): EveMessage[] {
-  return messages.map((message): EveMessage => {
+function redactSecret(messages: readonly EveModelMessage[], secret: string): EveModelMessage[] {
+  return messages.map((message): EveModelMessage => {
     if (message.role === "tool") return message;
     if (typeof message.content === "string") {
       return { ...message, content: message.content.replaceAll(secret, "[REDACTED]") };

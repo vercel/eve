@@ -60,7 +60,7 @@ describe("a send's stream", () => {
 
     const delivery = await session().send("report");
     expect(calls).toEqual([
-      "POST /eve/v1/session/session_1",
+      "POST /eve/v1/session/session_1?startIndex=3",
       "GET /eve/v1/session/session_1/stream?startIndex=3",
     ]);
     expect((await delivery.result()).reply).toBe("REPORT");
@@ -222,13 +222,13 @@ describe("a send's stream", () => {
     const context = { baseUrl: "https://eve.test", resolveHeaders: async () => new Headers() };
     const created = await ClientSession.create(context, { message: "first" });
     expect((await created.delivery.result()).reply).toBe("FIRST");
-    expect(calls).toEqual(["POST /eve/v1/session"]);
+    expect(calls).toEqual(["POST /eve/v1/session?startIndex=0"]);
 
     const second = await created.session.send("second");
     expect((await second.result()).reply).toBe("SECOND");
     expect(calls).toEqual([
-      "POST /eve/v1/session",
-      "POST /eve/v1/session/session_inline",
+      "POST /eve/v1/session?startIndex=0",
+      `POST /eve/v1/session/session_inline?startIndex=${postTurn1.length}`,
       `GET /eve/v1/session/session_inline/stream?startIndex=${postTurn1.length + 1}`,
     ]);
   });

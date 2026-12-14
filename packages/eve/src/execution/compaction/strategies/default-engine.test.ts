@@ -10,6 +10,7 @@ import {
   compactMessages as compactWith,
   type CompactionStage,
   type CompactionSummarizer,
+  extractPreviousCheckpoint,
 } from "./default-engine.js";
 import type { SkillLoadResultPart } from "#execution/catalog/skills.js";
 import { createFrameworkUserMessage } from "#harness/messages.js";
@@ -232,6 +233,18 @@ async function compactWithToolInTail(exchange: readonly ModelMessage[]) {
   expect(summarizer).toHaveBeenCalledOnce();
   return { result, tool: result.find((message) => message.role === "tool") };
 }
+
+describe("extractPreviousCheckpoint", () => {
+  it("strips a leading checkpoint marker from a summary:true message on re-compaction", () => {
+    const summaryText = "Alice asked for the report.";
+    const { conversation, previousCheckpoint } = extractPreviousCheckpoint([
+      ...checkpointHead(summaryText),
+      user("Continue."),
+    ]);
+    expect(previousCheckpoint).toBe(summaryText);
+    expect(conversation).toEqual([user("Continue.")]);
+  });
+});
 
 describe("compactMessages: summarizing a history over the trigger", () => {
   it("summarizes the older region, large tool results included, in one call", async () => {

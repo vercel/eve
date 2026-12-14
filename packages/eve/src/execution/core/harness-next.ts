@@ -40,7 +40,7 @@ import type { StepResult } from "#harness/types.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { CallRow } from "#protocol/session-projection/tables.js";
 import { nextTaskHold } from "#kernel/session-state.js";
-import type { EveMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import {
   type HarnessAction,
   type HarnessContext,
@@ -292,7 +292,9 @@ function commitNextInput(store: SessionStore, input: RunNextInput): void {
   }
 }
 
-function harnessMessage(message: string | EveMessage | undefined): HarnessModelMessage | undefined {
+function harnessMessage(
+  message: string | EveModelMessage | undefined,
+): HarnessModelMessage | undefined {
   if (message === undefined) return undefined;
   return typeof message === "string"
     ? createFrameworkUserMessage("execution.retry", message)

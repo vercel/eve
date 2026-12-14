@@ -22,7 +22,7 @@ import {
 } from "#testing/openai-responses.js";
 import { withoutInjected } from "#execution/compaction/strategies/injected.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
-import type { EveMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
 const INJECTED_KINDS = new Set([
@@ -33,7 +33,7 @@ const INJECTED_KINDS = new Set([
   "execution.retry",
 ]);
 
-function withoutInjectedEve(history: readonly EveMessage[]): EveMessage[] {
+function withoutInjectedEve(history: readonly EveModelMessage[]): EveModelMessage[] {
   return history.filter((message, index) => {
     if (message.summary === true) return false;
     if (message.role === "user") {
@@ -76,7 +76,7 @@ const SUMMARIZE: HarnessCompactionStrategy = async (ctx) => {
     { content: "Summary:", kind: "context.compaction", role: "user" },
     { content: text, role: "assistant" },
     ...history.slice(-1),
-  ] satisfies EveMessage[];
+  ] satisfies EveModelMessage[];
 };
 
 function withHarness(

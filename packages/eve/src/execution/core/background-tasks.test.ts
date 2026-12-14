@@ -6,12 +6,14 @@ import {
   appendTaskContext,
   collectProgramWorkflowCalls,
   dispatchCalls,
+  isAgentModelsWorkflowId,
   writeTaskTable,
 } from "#execution/core/background-tasks.js";
 import { mintClearance } from "#harness/clearance.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessSession } from "#harness/types.js";
 import { toolOutputContext } from "#testing/tool-output-context.js";
+import type { PromotedTaskCall } from "#tools/task-handoff.js";
 
 const session: HarnessSession = {
   compaction: {},
@@ -21,6 +23,13 @@ const session: HarnessSession = {
 };
 
 describe("core background-tasks", () => {
+  it("recognizes the agent-models serve workflow by name across versioned specifiers", () => {
+    expect(isAgentModelsWorkflowId("workflow//eve@1.12.0//agentModelsServeWorkflow")).toBe(true);
+    expect(isAgentModelsWorkflowId("workflow//eve//agentModelsServeWorkflow")).toBe(true);
+    expect(isAgentModelsWorkflowId("workflow//eve//agentToolServeWorkflow")).toBe(false);
+    expect(isAgentModelsWorkflowId(undefined)).toBe(false);
+  });
+
   it("falls back to raw task output when toModelOutput throws an AggregateError", async () => {
     const withResults = writeTaskTable(session, {
       tasks: [
@@ -132,5 +141,37 @@ describe("core background-tasks", () => {
       reasoning: "high",
       target: "agent",
     });
+  });
+
+  it("admits promoted tasks through the non-owner dispatch path with their workflow id", () => {
+    const clearance = mintClearance("call-promoted");
+    const promoted: PromotedTaskCall = {
+      callId: "call-promoted",
+      clearance,
+      handoff: { job: "deploy" },
+      input: { target: "prod" },
+      preview: "Deploying…",
+      toolName: "deploy",
+      workflowId: "workflow//eve//deployJob",
+    };
+
+    const result = dispatchCalls(session, {
+      calls: [],
+      clearances: {},
+      promoted: [promoted],
+      tools: new Map(),
+      turnId: "turn_1",
+    });
+
+    expect(result.requests).toHaveLength(1);
+    expect(result.requests[0]).toMatchObject({
+      callId: "call-promoted",
+      executeInput: { job: "deploy" },
+      kind: "workflow-task",
+      preview: "Deploying…",
+      toolName: "deploy",
+      workflowId: "workflow//eve//deployJob",
+    });
+    expect(result.requests[0]?.entry.entryPoint).toBe("task");
   });
 });

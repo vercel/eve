@@ -8,7 +8,7 @@ import {
 import { isObject } from "#shared/guards.js";
 
 const COMPACTING_MODEL =
-  /claude-(?:(?:opus|sonnet|haiku)-5(?:[.-]|$)|fable-|(?:opus-4-[678]|sonnet-4-6)(?:[.-]|$))/;
+  /claude-(?:(?:opus|sonnet|haiku)-5(?:[.-]|$)|fable-|(?:opus-4[.-][678]|sonnet-4[.-]6)(?:[.-]|$))/;
 
 export function supportsAnthropicCompaction(model: {
   readonly provider: string;

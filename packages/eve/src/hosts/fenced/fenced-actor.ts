@@ -591,8 +591,10 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           let pendingLines = undrainedOf(latest.pendingLines);
           stagedProgress = [];
           channelItems = [];
+          let firstSeq: number | undefined;
           if (config.lines !== undefined || nextLineSeq !== undefined || hasChannelWork) {
             const first = nextLineSeq ?? baseLineSeq;
+            firstSeq = first;
             const at = new Date(ts).toISOString();
             const staged: { readonly seq: number; readonly encoded: string }[] = [];
             for (const item of flushed) {
@@ -624,6 +626,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           const checkpoint = projectActorCheckpoint(latest, {
             ...entry,
             facts,
+            firstSeq,
             hasControls: local.controls.length > 0,
             historyChunkIds,
             holdLeaseForChannel: hasChannelWork && (channelItems.length > 0 || sliceEnd),
