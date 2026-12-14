@@ -7,7 +7,7 @@ import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { KNOWN_INPUTS } from "../release/action-runner.mjs";
-import { REASONING_LEVELS } from "../src/core/harness.ts";
+import { COMPACTION_STRATEGIES, REASONING_LEVELS } from "../src/core/harness.ts";
 import { HARNESSES, isEveFamily } from "../src/core/harness-names.ts";
 
 export { HARNESSES };
@@ -45,6 +45,9 @@ export const USAGE = `Usage: eve-bench run -a <harness[,harness]> --model <provi
   --execution <mode>         local (Docker on this machine, default; one harness only) or vercel-sandbox
   --task <name>              one swe-lean task instead of the whole dataset
   --reasoning <level>        ${REASONING_LEVELS.join(", ")} (default high); applies to eve, opencode, pi, codex, and fx
+  --compaction <strategy>    ${COMPACTION_STRATEGIES.join(", ")} (default the agent's own); applies to eve; local execution only
+  --context-window <tokens>  context window the compaction budgets against (needs --compaction)
+  --compaction-threshold <fraction> fraction of the window that triggers compaction, above 0 and at most 1 (needs --compaction)
   --vcpus <n>                vCPUs per sandbox, 1-8 (default 4; vercel-sandbox only)
   --concurrency <n>          sandboxes running at once per harness, 1-16 (default 4; vercel-sandbox only)
   --gateway-key <key>        AI Gateway key; omitted: minted with \`vercel ai-gateway api-keys create\`
@@ -119,6 +122,14 @@ export function parseRunArgs(argv) {
       args.splice(keepTemplateIndex, 2);
     }
   }
+  const compaction = compactionOption(
+    {
+      compactionStrategy: option("--compaction"),
+      contextWindow: option("--context-window"),
+      compactionThreshold: option("--compaction-threshold"),
+    },
+    problems,
+  );
   const options = {
     harnesses,
     model: option("--model"),
@@ -136,6 +147,7 @@ export function parseRunArgs(argv) {
     template: option("--template"),
     contenders: option("--contenders"),
     reasoning: option("--reasoning") ?? "high",
+    compaction,
     keepTemplate,
     usesAgent: harnesses.some(isEveFamily),
   };
@@ -157,12 +169,45 @@ export function parseRunArgs(argv) {
   const reasoningLevels = REASONING_LEVELS;
   if (!reasoningLevels.includes(options.reasoning))
     problems.push(`--reasoning must be one of ${REASONING_LEVELS.join(", ")}.`);
+  if (compaction && options.execution !== "local")
+    problems.push("--compaction requires --execution local.");
+  if (compaction && !options.usesAgent) problems.push("--compaction only applies to eve.");
   problems.push(...leftoverProblems(args, options.execution));
   if (options.agentDir && !options.usesAgent)
     problems.push(
       `--agent-dir only applies to eve; ${harnesses.join(", ")} need no agent checkout.`,
     );
   return { options, rest: args, problems };
+}
+
+/**
+ * @param {{ compactionStrategy: string | undefined; contextWindow: string | undefined; compactionThreshold: string | undefined }} flags
+ * @param {string[]} problems
+ * @returns {{ strategy: string; contextWindowTokens?: number; threshold?: number } | undefined}
+ */
+function compactionOption({ compactionStrategy, contextWindow, compactionThreshold }, problems) {
+  if (compactionStrategy === undefined) {
+    if (contextWindow !== undefined || compactionThreshold !== undefined)
+      problems.push("--context-window and --compaction-threshold require --compaction.");
+    return undefined;
+  }
+  /** @type {{ strategy: string; contextWindowTokens?: number; threshold?: number }} */
+  const compaction = { strategy: compactionStrategy };
+  /** @type {readonly string[]} */
+  const strategies = COMPACTION_STRATEGIES;
+  if (!strategies.includes(compactionStrategy))
+    problems.push(`--compaction must be one of ${COMPACTION_STRATEGIES.join(", ")}.`);
+  if (contextWindow !== undefined) {
+    if (/^[1-9]\d*$/u.test(contextWindow)) compaction.contextWindowTokens = Number(contextWindow);
+    else problems.push("--context-window must be a positive integer.");
+  }
+  if (compactionThreshold !== undefined) {
+    const threshold = Number(compactionThreshold);
+    if (compactionThreshold.trim() !== "" && threshold > 0 && threshold <= 1)
+      compaction.threshold = threshold;
+    else problems.push("--compaction-threshold must be greater than 0 and at most 1.");
+  }
+  return compaction;
 }
 
 /**
@@ -230,6 +275,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     contenders,
     keepTemplate,
     reasoning,
+    compaction,
     usesAgent,
   } = options;
   let { gatewayKey, vercelTeam, vercelProject, vercelToken, sourceToken } = options;
@@ -392,6 +438,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       ...(task ? ["--task", task] : []),
       "--reasoning",
       reasoning,
+      ...(compaction ? ["--compaction", JSON.stringify(compaction)] : []),
       ...(passthrough.has("--dataset") ||
       passthrough.has("--cohort") ||
       passthrough.has("--task-dir")
