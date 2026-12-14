@@ -49,5 +49,6 @@ export async function listKeyTokensStep(marker: string): Promise<{
       break;
     }
   }
-  return { matching };
+  const dd = (globalThis as any).__kld;
+  return { matching, debug: JSON.stringify({ ...dd, cursors: dd.cursors.size, elapsed: Date.now() - dd.t0 }) } as never;
 }
