@@ -40,21 +40,14 @@ export async function listKeyTokensStep(marker: string): Promise<{
 }> {
   "use step";
 
-  // The shared preview project holds tens of thousands of old hooks and Workflow lists them by token,
-  // not by age, so scan until the hook this run just opened shows up.
+  // The shared preview project holds tens of thousands of old hooks, so scan until the hook this run
+  // just opened shows up. The eval's own timeout bounds a scan that never finds it.
   const matching: string[] = [];
-  const tokens = listSubscriptionKeyTokens();
-  const deadline = new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 150000));
-  for (;;) {
-    const next = await Promise.race([tokens.next(), deadline]);
-    if (next === "timeout")
-      return {
-        matching,
-        debug: JSON.stringify((globalThis as any).__keyListDebug ?? null),
-      } as never;
-    if (next.done === true) break;
-    if (next.value.includes(marker)) matching.push(next.value);
-    if (matching.length > 0) break;
+  for await (const token of listSubscriptionKeyTokens()) {
+    if (token.includes(marker)) {
+      matching.push(token);
+      break;
+    }
   }
-  return { matching, debug: JSON.stringify((globalThis as any).__keyListDebug ?? null) } as never;
+  return { matching };
 }

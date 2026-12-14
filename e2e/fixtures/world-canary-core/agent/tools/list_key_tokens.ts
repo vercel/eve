@@ -16,7 +16,7 @@ export default defineWorkflowTool({
     await key.getConflict();
     await unrelated.getConflict();
     const listed = await listKeyTokensStep(marker);
-    return { keyToken, ...listed };
+    return { keyToken, matching: listed.matching };
   },
   inputSchema: z.strictObject({ marker: z.string() }),
 });
