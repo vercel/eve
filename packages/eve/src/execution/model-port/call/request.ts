@@ -80,6 +80,7 @@ export function prepareStepRequest(input: {
   readonly profile: ModelProfile;
   readonly providerOptions?: Record<string, JsonObject>;
   readonly session: HarnessSession;
+  readonly suppressGatewayTranscripts?: boolean;
 }): NonNullable<Awaited<ReturnType<PrepareStepFunction<ToolSet>>>> {
   const { profile } = input;
   const result: NonNullable<Awaited<ReturnType<PrepareStepFunction<ToolSet>>>> = {
@@ -95,6 +96,7 @@ export function prepareStepRequest(input: {
     profile,
     providerOptions: input.providerOptions,
     session: input.session,
+    suppressGatewayTranscripts: input.suppressGatewayTranscripts,
   });
   if (profile.gateway && profile.anthropicCache === undefined) {
     result.providerOptions = mergeGatewayAutoCaching(

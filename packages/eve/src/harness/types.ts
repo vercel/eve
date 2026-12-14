@@ -202,6 +202,7 @@ export interface StepInstrumentationRuntimeContextInput {
 
 export interface StepInstrumentation<TSession = HarnessSession> {
   readonly gatewayTraceContextHeaders?: () => Record<string, string> | undefined;
+  readonly suppressGatewayTranscripts?: boolean;
   readonly createHandleEvent: (input: {
     readonly handleEvent?: HandleEventFn;
     readonly isFrameworkTool?: (name: string) => boolean;
