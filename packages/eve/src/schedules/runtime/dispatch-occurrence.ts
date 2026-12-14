@@ -8,7 +8,7 @@ import type {
   ScheduleScopeValue,
 } from "#schedules/subscription.js";
 import type { ScheduleCollectionPayload } from "#schedules/runtime/payload.js";
-import type { ScheduleProviderContext } from "#schedules/provider-types.js";
+import type { ScheduleDelivery, ScheduleProviderContext } from "#schedules/provider-types.js";
 import type { AgentNodeBundle } from "#runtime/graph.js";
 
 type ScheduleDispatchBundle = Pick<AgentNodeBundle, "compiledArtifactsSource" | "graph">;
@@ -74,7 +74,7 @@ export async function dispatchScheduledOccurrence(input: {
 export function createScheduleProviderContext(input: {
   readonly abortSignal: AbortSignal;
   readonly application: string;
-  readonly bundle: () => ScheduleDispatchBundle;
+  readonly bundle?: () => ScheduleDispatchBundle;
   readonly collection: string;
   readonly definition: DynamicSchedulesDefinition<any, any, any>;
   readonly runtime: () => Runtime;
@@ -82,6 +82,7 @@ export function createScheduleProviderContext(input: {
   readonly operationId: string;
   readonly scope: ScheduleScopeValue;
 }): ScheduleProviderContext {
+  const { bundle } = input;
   return {
     abortSignal: input.abortSignal,
     collection: input.collection,
@@ -91,16 +92,18 @@ export function createScheduleProviderContext(input: {
     scope: input.scope,
     target: {
       key: input.application,
-      deliver: async ({ payload, occurrence }) => {
-        await dispatchScheduledOccurrence({
-          bundle: input.bundle(),
-          collection: input.collection,
-          runtime: input.runtime(),
-          definition: input.definition,
-          occurrence: { ...occurrence, collection: input.collection },
-          payload: payload as ScheduleCollectionPayload<unknown>,
-        });
-      },
+      ...(bundle !== undefined && {
+        deliver: async ({ payload, occurrence }: ScheduleDelivery<any>) => {
+          await dispatchScheduledOccurrence({
+            bundle: bundle(),
+            collection: input.collection,
+            runtime: input.runtime(),
+            definition: input.definition,
+            occurrence: { ...occurrence, collection: input.collection },
+            payload: payload as ScheduleCollectionPayload<unknown>,
+          });
+        },
+      }),
     },
   };
 }

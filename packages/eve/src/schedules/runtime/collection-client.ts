@@ -44,6 +44,7 @@ export interface ScheduleBoundCallContext extends ScheduleScopeContext {
   readonly collection: string;
   readonly ctx: AlsContext;
   readonly operationId?: () => string;
+  readonly outOfTurn?: true;
 }
 
 export interface PreparedScheduleCreate<TPrepared = unknown> {
@@ -126,7 +127,8 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
     const provider = createScheduleProviderContext({
       abortSignal: callContext.abortSignal,
       application: callContext.application,
-      bundle: () => requireCompiledBundle(callContext.ctx),
+      bundle:
+        callContext.outOfTurn === true ? undefined : () => requireCompiledBundle(callContext.ctx),
       collection: callContext.collection,
       runtime: () => {
         const inProcess = installedInProcessRuntime();

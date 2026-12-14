@@ -76,6 +76,7 @@ export async function bindScheduleCollection<TPayload, TPrepared = TPayload>(
       ctx: active ?? new ContextContainer(),
       session: { id: "", auth: { current: auth, initiator: auth } },
       channel: { kind: "http", metadata: {} },
+      outOfTurn: true,
       ...bound,
     });
     return {

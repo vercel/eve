@@ -72,6 +72,19 @@ describe("dynamic schedules client", () => {
     });
   });
 
+  it("withholds target.deliver from providers for a client bound outside a turn", async () => {
+    const { client, create, definition } = setup();
+    await client.create(input);
+    expect(create.mock.calls[0]![0].target.deliver).toBeTypeOf("function");
+    const outOfTurn = createScheduleCollectionClient(definition, {
+      ...callContext,
+      outOfTurn: true,
+    });
+    await outOfTurn.create(input);
+    expect(create.mock.calls[1]![0].target.deliver).toBeUndefined();
+    expect(create.mock.calls[1]![0].target.key).toBe("fixture");
+  });
+
   it("asks the provider to validate timing before it prepares a create or a timing update", async () => {
     const { definition, provider, create } = setup();
     const prepare = vi.fn(

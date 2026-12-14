@@ -10,7 +10,9 @@ export interface ScheduleDelivery<TPayload = unknown> {
 
 /**
  * Where a schedule's occurrences go: a stable `key` identifying the application, and a
- * `deliver` function a provider can call to run an occurrence in process.
+ * `deliver` function a provider can call to run an occurrence in process. `deliver` is absent when
+ * no compiled agent is available to run occurrences in this process, as when a schedule is created
+ * outside a turn with `schedules(collection, { auth })`; deliver those through the subscription route.
  */
 export interface ScheduleDeliveryTarget {
   readonly key: string;
