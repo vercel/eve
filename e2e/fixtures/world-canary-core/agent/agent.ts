@@ -98,6 +98,10 @@ function respond(request: MockModelRequest): MockModelResponse | string {
   if (message.includes("CANARY_WF_WEBHOOK")) {
     return callOnce("webhook_deploy", { service: "api" }, "CANARY_WF_WEBHOOK_RESULT");
   }
+  if (message.includes("CANARY_WF_KEY_TOKENS")) {
+    const marker = /CANARY_WF_KEY_TOKENS:(\S+)/u.exec(message)?.[1] ?? "missing-marker";
+    return callOnce("list_key_tokens", { marker }, "CANARY_WF_KEY_TOKENS_RESULT");
+  }
   if (message.includes("CANARY_WF_CONFIRM")) {
     return callOnce("confirm_deploy", { service: "ledger" }, "CANARY_WF_CONFIRM_RESULT");
   }

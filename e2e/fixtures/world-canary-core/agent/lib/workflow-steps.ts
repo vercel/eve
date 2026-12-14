@@ -1,3 +1,5 @@
+import { listSubscriptionKeyTokens } from "eve/experimental/workflow";
+
 export async function computeDigestStep(service: string): Promise<string> {
   "use step";
 
@@ -31,4 +33,18 @@ export async function revisePlanStep(request: string): Promise<string> {
   "use step";
 
   return `rev:${request}`;
+}
+
+export async function listKeyTokensStep(
+  marker: string,
+): Promise<{ readonly matching: readonly string[]; readonly total: number }> {
+  "use step";
+
+  const matching: string[] = [];
+  let total = 0;
+  for await (const token of listSubscriptionKeyTokens()) {
+    total += 1;
+    if (token.includes(marker)) matching.push(token);
+  }
+  return { matching, total };
 }
