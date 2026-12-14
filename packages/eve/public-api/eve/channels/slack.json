@@ -59,7 +59,6 @@
   "SlackCodeChannelTarget",
   "SlackCompletedReply",
   "SlackContext",
-  "SlackDelivery",
   "SlackEvent",
   "SlackEventContext",
   "SlackEventEnvelope",

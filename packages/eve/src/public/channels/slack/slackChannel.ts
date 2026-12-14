@@ -141,7 +141,6 @@ import {
   withUndeliveredReplyNote,
 } from "#public/channels/undelivered-reply.js";
 import { defineChannel, POST, type Channel } from "#public/definitions/channel.js";
-import type { TypedReceiveDelivery } from "#channel/receive-target.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
 import type {
   ConversationSpaceType,
@@ -504,19 +503,7 @@ export interface SlackEventRespondOptions {
 export type SlackEventSendFn = (
   message: MessageContent,
   options: SlackEventSendOptions,
-) => Promise<SlackDelivery>;
-
-/**
- * What a send to the Slack channel returns: the accepted {@link Delivery} and
- * the Slack channel its session lives in.
- */
-export interface SlackDelivery extends Delivery {
-  /**
-   * Slack channel id of the session's conversation: the target's `channelId`,
-   * or the new code channel's id for a `codeChannel` target.
-   */
-  readonly channelId: string;
-}
+) => Promise<Delivery>;
 
 /** Answers pending input requests on one Slack thread. */
 export type SlackEventRespondFn = <const TResponses extends readonly Answer[]>(
@@ -1210,10 +1197,11 @@ function rebuildSlackContext(
  * default-export a `slackChannel(...)` call under `declaration: true`
  * without TypeScript emitting an internal path for `Channel`.
  */
-export interface SlackChannel
-  extends
-    Channel<SlackChannelState, SlackReceiveTarget, SlackInstrumentationMetadata>,
-    TypedReceiveDelivery<SlackDelivery> {}
+export interface SlackChannel extends Channel<
+  SlackChannelState,
+  SlackReceiveTarget,
+  SlackInstrumentationMetadata
+> {}
 
 /**
  * Slack channel factory. Wires up the webhook route, message dispatch,
@@ -1413,7 +1401,7 @@ async function receiveOnSlack(
     readonly teamId?: string;
     readonly triggeringUserId?: string;
   },
-): Promise<SlackDelivery> {
+): Promise<Delivery> {
   const { message, target, ...send } = input;
   const receiveTarget = target as Partial<SlackReceiveTarget>;
   const channelId = receiveTarget.channelId;
@@ -1499,14 +1487,9 @@ async function receiveOnSlack(
     state.audience = audience;
   }
 
-  const delivery = await deps
+  return deps
     .from(slackContinuationToken({ channelId: channelId, threadTs: continuationThreadTs }))
     .send(message, { ...send, state });
-  return withSlackChannelId(delivery, channelId);
-}
-
-function withSlackChannelId(delivery: Delivery, channelId: string): SlackDelivery {
-  return Object.assign(delivery, { channelId });
 }
 
 function threadlessIdentityFromKey(idempotencyKey: string): string {
@@ -1521,7 +1504,7 @@ async function receiveInNewCodeChannel(
     readonly installationTeamId: string | undefined;
     readonly originChannelId: string;
   },
-): Promise<SlackDelivery> {
+): Promise<Delivery> {
   const { codeChannel, installationTeamId, originChannelId } = target;
   const { request } = buildSlackWorkspaceHandle({
     api: deps.api,
@@ -1540,10 +1523,9 @@ async function receiveInNewCodeChannel(
     triggeringUserId: deps.triggeringUserId ?? slackUserIdFromAuthContext(input.auth),
   });
   const { message, target: _target, ...send } = input;
-  const delivery = await deps
+  return await deps
     .from(opened.address)
     .send(message, { ...send, auth: opened.auth, state: opened.state });
-  return withSlackChannelId(delivery, opened.channelId);
 }
 
 async function openSlackCodeChannel(input: {

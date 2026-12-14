@@ -264,9 +264,7 @@ describe("ctx.to() in tools", () => {
       ]);
       const sourceTurns = captureTurnEvents(source);
       try {
-        const opened = forkResult(await sourceTurns.nextTurn());
-        expect(opened).toMatchObject({ channelId: "C_CODE", status: "opened" });
-        const codeSession = opened.sessionId;
+        const codeSession = forkedSessionId(await sourceTurns.nextTurn());
         await waitForCompletedTurns(codeSession, 1);
         expect(lastModelInput(modelInputs, codeSession)).toContain("Run open_code_channel");
         expect(lastModelInput(modelInputs, codeSession)).toContain("Start by reproducing it.");
@@ -509,16 +507,8 @@ async function sendToSession(sessionId: string, message: string): Promise<void> 
 }
 
 function forkedSessionId(turn: readonly SessionStreamEvent[]): string {
-  return forkResult(turn).sessionId;
-}
-
-function forkResult(turn: readonly SessionStreamEvent[]): {
-  readonly channelId?: string;
-  readonly sessionId: string;
-  readonly status?: string;
-} {
   const reply = String(summarizeTurnEvents(turn).message);
-  return JSON.parse(reply.slice(reply.indexOf("{"))) as { sessionId: string };
+  return (JSON.parse(reply.slice(reply.indexOf("{"))) as { sessionId: string }).sessionId;
 }
 
 async function waitForCompletedTurns(sessionId: string, count: number): Promise<void> {
