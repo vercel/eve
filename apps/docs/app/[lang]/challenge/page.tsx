@@ -18,6 +18,7 @@ import {
 } from "./challenge-details";
 import { GlyphField } from "./glyph-field";
 import { HarnessLoop } from "./harness-loop-view";
+import { WinnerArtwork } from "./winner-artwork";
 import { challengeWinners } from "./winners";
 
 const credits = "$100 in Vercel AI Gateway credits";
@@ -230,9 +231,10 @@ export default function ChallengePage() {
                 : `${winner.author} on X`;
               return (
                 <article
-                  className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-gray-400 bg-background-100 transition-colors hover:border-gray-500"
+                  className="group flex min-w-0 flex-col overflow-hidden rounded-xl border border-gray-400 bg-background-100 transition-colors hover:border-gray-500"
                   key={winner.title}
                 >
+                  <WinnerArtwork id={winner.id} />
                   <div className="flex-1 p-5 lg:p-6">
                     <h3 className="text-heading-20 text-gray-1000">{winner.title}</h3>
                     <p className="mt-2 text-pretty text-copy-14 text-gray-900">

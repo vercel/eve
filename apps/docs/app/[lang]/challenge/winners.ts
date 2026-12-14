@@ -1,4 +1,7 @@
+import type { WinnerArtworkId } from "./winner-artwork";
+
 export interface ChallengeWinner {
+  readonly id: WinnerArtworkId;
   readonly title: string;
   readonly author: string;
   readonly authorUrl: string;
@@ -11,6 +14,7 @@ export interface ChallengeWinner {
 
 export const challengeWinners: readonly ChallengeWinner[] = [
   {
+    id: "eve-bot",
     title: "eve-bot on a Charm",
     author: "@shaivpidadi",
     authorUrl: "https://x.com/shaivpidadi",
@@ -21,6 +25,7 @@ export const challengeWinners: readonly ChallengeWinner[] = [
     xPostUrl: "https://x.com/shaivpidadi/status/2131498106378170566",
   },
   {
+    id: "diffcast",
     title: "Diffcast",
     author: "@IsaacTheHarper",
     authorUrl: "https://x.com/IsaacTheHarper",
@@ -30,6 +35,7 @@ export const challengeWinners: readonly ChallengeWinner[] = [
     youtubeUrl: "https://youtu.be/vORFqKngqj4",
   },
   {
+    id: "forging-spoons",
     title: "Forging Spoons",
     author: "@rblalock",
     authorUrl: "https://x.com/rblalock",
@@ -39,6 +45,7 @@ export const challengeWinners: readonly ChallengeWinner[] = [
     youtubeUrl: "https://youtu.be/ChCwkKa9s1k",
   },
   {
+    id: "8090-interview",
     title: "8090 Agentic Interview Platform",
     author: "@melbourneandrew",
     authorUrl: "https://x.com/melbourneandrew",
@@ -48,6 +55,7 @@ export const challengeWinners: readonly ChallengeWinner[] = [
     xPostUrl: "https://x.com/melbourneandrew/status/2131550115475358141",
   },
   {
+    id: "reels-editor",
     title: "Instagram Reels Video Editor",
     author: "@romanf_cc",
     authorUrl: "https://x.com/romanf_cc",
@@ -57,6 +65,7 @@ export const challengeWinners: readonly ChallengeWinner[] = [
     xPostUrl: "https://x.com/romanf_cc/status/2130360166109630777",
   },
   {
+    id: "eve-tui",
     title: "eve-tui",
     author: "@dylayed",
     authorUrl: "https://x.com/dylayed",
@@ -66,6 +75,7 @@ export const challengeWinners: readonly ChallengeWinner[] = [
     githubUrl: "https://github.com/taeold/eve-tui",
   },
   {
+    id: "vatson-office",
     title: "Vatson Office",
     author: "@zoltanfodor_",
     authorUrl: "https://x.com/zoltanfodor_",
@@ -73,6 +83,7 @@ export const challengeWinners: readonly ChallengeWinner[] = [
       "An open-source eve extension, MCP server, and AI SDK toolset letting agents create Word, Excel, PowerPoint, and CSV files with live formulas and charts, then read them back as text.",
   },
   {
+    id: "sales-research",
     title: "Sales Research Agent",
     author: "@vishalanton_",
     authorUrl: "https://x.com/vishalanton_",
@@ -82,6 +93,7 @@ export const challengeWinners: readonly ChallengeWinner[] = [
     xPostUrl: "https://x.com/vishalanton_/status/2128576058274537926",
   },
   {
+    id: "belongs-to",
     title: "belongs-to",
     author: "@MatSilverstein",
     authorUrl: "https://x.com/MatSilverstein",
@@ -90,6 +102,7 @@ export const challengeWinners: readonly ChallengeWinner[] = [
       "A family document mapper running in your own Vercel project that maps who owns what, cites every page, repairs failed checks, and highlights gaps in red before drawing conclusions.",
   },
   {
+    id: "breachwatch",
     title: "BreachWatch",
     author: "@sn0wcrashh",
     authorUrl: "https://x.com/sn0wcrashh",
