@@ -6,5 +6,7 @@
   "optionalArguments": {},
   "caseInsensitive": [],
   "acceptedValues": {},
-  "schemaParameters": ["systemId"]
+  "schemaParameters": [
+    "systemId"
+  ]
 }

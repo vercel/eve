@@ -5,15 +5,7 @@ name = "loca-compaction/loca-woocommerce-stock-alert"
 version = "1.0.0"
 description = "LOCA-bench WooCommerce stock alert task at the 64K setting: find the 72 low-stock products among 272 in a WooCommerce store, record each in a Google Sheet and email an individual alert for each to the purchasing manager."
 authors = []
-keywords = [
-  "loca-bench",
-  "mcp",
-  "compaction",
-  "long-context",
-  "woocommerce",
-  "google-sheets",
-  "email",
-]
+keywords = ["loca-bench", "mcp", "compaction", "long-context", "woocommerce", "google-sheets", "email"]
 
 [metadata]
 suite = "loca-compaction"
