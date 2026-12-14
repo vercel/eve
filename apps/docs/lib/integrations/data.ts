@@ -3691,6 +3691,38 @@ See the [Keenable MCP docs](https://docs.keenable.ai/mcp-server) and [Connection
     keywords: ["mcp", "books", "courses", "learning", "oauth", "connect"],
     authModes: ["user"],
   },
+  parallel: {
+    logo: "parallel",
+    docsHref: "https://docs.parallel.ai/integrations/mcp/quickstart",
+    keywords: ["mcp", "web search", "fetch", "extract", "research", "api key"],
+    authModes: ["apiKey"],
+    apiKey: {
+      env: "PARALLEL_API_KEY",
+      header: "authorization",
+    },
+    quickStart: `Create \`agent/connections/parallel.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/parallel.ts
+import { defineMcpClientConnection } from "eve/connections";
+
+const apiKey = process.env.PARALLEL_API_KEY;
+
+export default defineMcpClientConnection({
+  url: "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch",
+  description:
+    "Parallel: search the web and fetch page content as LLM-ready excerpts or full Markdown.",
+  auth: apiKey ? { getToken: async () => ({ token: apiKey }) } : undefined,
+  tools: { allow: ["web_search", "web_fetch"] },
+});
+\`\`\`
+
+The URL query and tool allowlist pin the connection to Parallel's search and page fetch tools, \`parallel__web_search\` and \`parallel__web_fetch\`. Research, decisions, image search, and vertical search stay out of the default surface.
+
+**Overlap with \`web_search\`:** Models running through Vercel AI Gateway already have Parallel-backed web search via \`tool/web_search\`. This connection is mainly useful for direct-provider agents and for page fetch; on a Gateway agent, adding both exposes two search tools.`,
+    configureNote:
+      "Create an API key on [Parallel Platform](https://platform.parallel.ai), or install the [Parallel integration](https://vercel.com/marketplace/parallel) from the Vercel Marketplace, which adds `PARALLEL_API_KEY` to your project. eve sends the key as an Authorization Bearer token, and calls are billed to your Parallel account at API rates. Without a key, the connection still works on Parallel's free tier at lower rate limits. Add `approval: always()` from `eve/tools/approval` if you want user confirmation before billed calls. Vercel Connect is not required.",
+  },
   planetscale: {
     logo: "planetscale",
     docsHref: "/docs/connections/mcp",
@@ -3869,6 +3901,58 @@ The MCP server can edit and publish content; use [tool filters and approval gate
         href: "/integrations/sanity-context",
       },
     ],
+  },
+  search1api: {
+    logo: "search1api",
+    docsHref: "https://s1.dev/mcp-server",
+    keywords: [
+      "mcp",
+      "web search",
+      "news",
+      "crawl",
+      "sitemap",
+      "trending",
+      "research",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: {
+      user: { uid: "search1api/search1api", service: "search1api", name: "search1api" },
+    },
+    quickStart: `Create \`agent/connections/search1api.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/search1api.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+import { always } from "eve/tools/approval";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.search1api.com/mcp",
+  description:
+    "Search1API: search the live web and news, crawl pages, map sites, and track trending topics.",
+  auth: connect("search1api"),
+
+  // For a single-account Search1API key, replace the auth line above with:
+  // headers: () => ({ Authorization: \`Bearer \${process.env.SEARCH1API_KEY!}\` }),
+
+  approval: always(),
+});
+\`\`\`
+
+eve requires user approval for every tool call by default because search and crawl calls consume Search1API credits.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create search1api --name search1api --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Search1API account and charges calls to their credits. For a single-account setup without Vercel Connect, replace \`auth: connect("search1api")\` with the commented \`headers\` function using a \`SEARCH1API_KEY\` bearer token from [app.s1.dev](https://app.s1.dev).
+
+See the [Search1API MCP docs](https://s1.dev/mcp-server) and [Connections docs](/docs/connections).`,
   },
   sentry: {
     logo: "sentry",

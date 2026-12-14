@@ -13,7 +13,7 @@ const packagesDir = join(root, "packages");
 const SOURCE_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 
 const COMMENT_MESSAGE =
-  "Comment outside the public API. Comments may only be JSDoc on declarations a published package entry exports, tool directives (@ts-expect-error, oxlint-disable, /// <reference>, @__PURE__, @linux-only:), or license notices (/*! ... */, @license, SPDX-License-Identifier). Delete it. If it states an invariant, enforce it in code instead: a named assert that throws, a type, or a guard rule.";
+  "Comment outside the public API. Comments may only be JSDoc on declarations a published package entry exports, tool directives (@ts-expect-error, oxlint-disable, /// <reference>, @__PURE__, @linux-only:, @timing-ok:), or license notices (/*! ... */, @license, SPDX-License-Identifier). Delete it. If it states an invariant, enforce it in code instead: a named assert that throws, a type, or a guard rule.";
 
 const INTERNAL_MESSAGE =
   "Comment outside the public API that carries `@internal`. Replace it with a bare `/** @internal */`: the declaration build uses that tag (stripInternal) to keep this declaration out of the published types.";
@@ -28,6 +28,7 @@ const DIRECTIVE_RES = [
   /^(?:v8|c8|istanbul) ignore\b/,
   /^@internal$/,
   /^@(?:license|preserve)\b/,
+  /^@timing-ok:\s*\S+/,
   /^\s*SPDX-License-Identifier:/m,
 ];
 

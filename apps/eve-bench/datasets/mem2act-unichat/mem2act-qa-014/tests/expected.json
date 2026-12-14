@@ -1,0 +1,10 @@
+{
+  "tool": "Get Requesting User Teams",
+  "arguments": {
+    "user_id": "12345"
+  },
+  "optionalArguments": {},
+  "caseInsensitive": [],
+  "acceptedValues": {},
+  "schemaParameters": ["user_id"]
+}

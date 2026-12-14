@@ -274,7 +274,7 @@ describe("model attempts", () => {
     const steering = new AbortController();
     const doStream = vi
       .fn<MockLanguageModelV4["doStream"]>()
-      .mockResolvedValueOnce(
+      .mockImplementationOnce(async () =>
         terminated([
           { id: "call_0", toolName: "lookup", type: "tool-input-start" },
           { delta: '{"query":', id: "call_0", type: "tool-input-delta" },
@@ -288,6 +288,8 @@ describe("model attempts", () => {
       },
       steeringSignal: steering.signal,
     });
+
+    expect(steering.signal.aborted).toBe(true);
 
     expect(result.outcome).toEqual({ kind: "continue", checkpoint: true });
     expect(doStream).toHaveBeenCalledTimes(1);

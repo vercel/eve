@@ -140,6 +140,48 @@ test("reasoning defaults to high, accepts the shared levels, and reaches every h
   );
 });
 
+test("compaction inputs combine into one eve option and reach the harness request", () => {
+  assert.equal(validateConfig(base).compaction, undefined);
+  assert.equal(
+    harnessRequest(validateConfig(base), "eve", { tasks: [] }, "job").compaction,
+    undefined,
+  );
+  const config = validateConfig({
+    ...base,
+    compaction: "text",
+    contextWindow: "64000",
+    compactionThreshold: "0.8",
+  });
+  assert.deepEqual(config.compaction, {
+    strategy: "text",
+    contextWindowTokens: 64_000,
+    threshold: 0.8,
+  });
+  assert.equal("contextWindow" in config, false);
+  assert.deepEqual(
+    harnessRequest(config, "eve", { tasks: [] }, "job").compaction,
+    config.compaction,
+  );
+  assert.deepEqual(validateConfig({ ...base, compaction: "reference" }).compaction, {
+    strategy: "reference",
+  });
+  for (const [input, message] of [
+    [
+      { compaction: "bogus" },
+      /compaction must be one of default, text, text-bottom, reference, native/u,
+    ],
+    [{ contextWindow: "1000" }, /require compaction/u],
+    [{ compactionThreshold: "0.5" }, /require compaction/u],
+    [{ compaction: "text", contextWindow: "12.5" }, /context-window must be a positive integer/u],
+    [
+      { compaction: "text", compactionThreshold: "1.1" },
+      /compaction-threshold must be greater than 0/u,
+    ],
+    [{ compaction: "text", harness: "pi", agentPaths: "" }, /compaction only applies to eve/u],
+  ])
+    assert.throws(() => validateConfig({ ...base, ...input }), message, JSON.stringify(input));
+});
+
 test("agent-paths is eve-only while repository and ref are optional store metadata for peer harnesses", () => {
   assert.equal(usesAgentSource(["pi", "opencode"]), false);
   assert.equal(usesAgentSource(["pi", "eve"]), true);

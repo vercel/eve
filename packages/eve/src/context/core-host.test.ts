@@ -45,14 +45,6 @@ describe("resolveCoreHost fail-closed defaults", () => {
         provider: "openai",
       } as never),
     ).toThrow(CoreHostNotRegisteredError);
-    expect(() =>
-      host.backgroundTasks.dispatchCalls({} as never, {
-        calls: [{ input: {}, toolCallId: "call-1", toolName: "deploy" }],
-        clearances: {},
-        tools: { get: () => undefined },
-        turnId: "turn-1",
-      }),
-    ).toThrow(CoreHostNotRegisteredError);
   });
 
   it("provides safe no-op defaults for optional observability and attachment ports", async () => {
@@ -60,9 +52,6 @@ describe("resolveCoreHost fail-closed defaults", () => {
     expect(host.telemetry.packageUserAgent()).toBe("eve/0.0.0");
     expect(() => host.telemetry.recordErrorOnActiveSpan("ok")).not.toThrow();
     expect(await host.attachments.stageHistoryAttachments([], new ContextContainer())).toEqual([]);
-    expect(host.backgroundTasks.workingTaskIds({} as never)).toEqual([]);
-    const session = { sessionId: "s1" } as HarnessSession;
-    expect(host.backgroundTasks.clearTaskResults(session)).toBe(session);
   });
 
   it("fills default packageUserAgent when partial telemetry host is provided", () => {
@@ -134,7 +123,6 @@ describe("scoped HostPorts isolation", () => {
               observedAgents[id] = resolvedCoreHost().telemetry.packageUserAgent();
               return [...messages];
             },
-            moveToolResultFilesToUserMessages: (messages) => [...messages],
             stageAttachmentsToSandbox: async (message) => message,
             stageHistoryAttachments: async (messages) => [...messages],
             stageToolResultMedia: async (messages) => [...messages],

@@ -1,4 +1,4 @@
-enableGlobalVirtualStore: false
+virtualStoreType: project
 
 minimumReleaseAgeExclude:
   - "@ai-sdk/*"
@@ -7,6 +7,3 @@ minimumReleaseAgeExclude:
   - ai
   - eve
   - workflow
-
-allowBuilds:
-  esbuild: true

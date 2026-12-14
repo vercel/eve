@@ -191,22 +191,22 @@ jobs:
             & node .github/scripts/run-with-tree-cleanup.mjs $pnpm exec turbo run @args
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          Invoke-Turbo build:js --filter=eve
           if ($env:SHARD -eq "packages-1") {
-            Invoke-Turbo build:js --filter=eve
             Invoke-Turbo test:integration --only `
               '--filter=!eve' '--filter=!@eve/video' '--filter=!@eve/agent-browser' `
               '--filter=!@eve/agent-desktop' '--filter=!@eve/self-improvement' --concurrency=6
           } elseif ($env:SHARD -eq "packages-2") {
-            Invoke-Turbo build:js --filter=eve
             Invoke-Turbo build --only `
               '--filter=@eve/video' '--filter=@eve/agent-browser' '--filter=@eve/agent-desktop' --concurrency=4
             Invoke-Turbo test:integration --only `
               '--filter=@eve/video' '--filter=@eve/agent-browser' `
               '--filter=@eve/agent-desktop' '--filter=@eve/self-improvement' --concurrency=4
           } elseif ($env:SHARD -eq "wf") {
-            Invoke-Turbo test:integration --filter=eve '--' --project integration-workflow-shared --project integration-workflow-isolated
+            Invoke-Turbo test:integration --only --filter=eve '--' --project integration-workflow-shared --project integration-workflow-isolated
           } else {
-            Invoke-Turbo test:integration --filter=eve '--' --project integration-fast-shared --project integration-fast-isolated "--shard=$env:SHARD"
+            $env:EVE_INTEGRATION_SHARD = $env:SHARD
+            Invoke-Turbo test:integration --only --filter=eve '--' --project integration-fast-shared --project integration-fast-isolated
           }
 
       - name: Save compiled eve assets

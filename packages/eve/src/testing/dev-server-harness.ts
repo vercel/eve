@@ -8,6 +8,9 @@ import type { Readable } from "node:stream";
 import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
 
 export const DEV_SERVER_SCENARIO_TIMEOUT_MS = 360_000;
+export const DEV_SERVER_STARTUP_DEADLINE_MS = 30_000;
+export const DEV_SERVER_SHUTDOWN_DEADLINE_MS = 15_000;
+const DEV_SERVER_STARTUP_MARKER = "☰";
 
 export interface RunningEveDev {
   crash(): Promise<void>;
@@ -47,20 +50,19 @@ export async function signalEveDevDuringStartup(
   child.stderr.on("data", (chunk: string) => {
     output += chunk;
   });
-  const deadline = Date.now() + 30_000;
-  while (!output.includes("eve")) {
+  const deadline = Date.now() + DEV_SERVER_STARTUP_DEADLINE_MS;
+  while (!output.includes(DEV_SERVER_STARTUP_MARKER)) {
     if (Date.now() >= deadline)
       throw new Error(`Timed out waiting for eve dev startup.\n${output}`);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await wait(10);
   }
-  await new Promise((resolve) => setTimeout(resolve, 100));
   const startedAt = Date.now();
   let forcedKill = false;
   await new Promise<void>((resolve) => {
     const timer = setTimeout(() => {
       forcedKill = true;
       child.kill("SIGKILL");
-    }, 1_000);
+    }, DEV_SERVER_SHUTDOWN_DEADLINE_MS);
     child.once("exit", () => {
       clearTimeout(timer);
       resolve();
@@ -114,7 +116,7 @@ export async function startEveDev(
     },
     stderr: () => stderr,
     stdout: () => stdout,
-    async signalAndAwaitExit(signal, deadlineMs = 1_000) {
+    async signalAndAwaitExit(signal, deadlineMs = DEV_SERVER_SHUTDOWN_DEADLINE_MS) {
       if (child.exitCode !== null || child.signalCode !== null) {
         return { code: child.exitCode, durationMs: 0, forcedKill: false, signal: child.signalCode };
       }
@@ -165,6 +167,21 @@ export async function stopChildProcess(child: ChildProcess): Promise<void> {
   });
 }
 
+function stripInheritedNodePathEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const next = { ...env };
+  delete next.NODE_PATH;
+  if (typeof next.NODE_OPTIONS === "string") {
+    const filtered = next.NODE_OPTIONS.split(/\s+/u)
+      .filter(
+        (token) => token.length > 0 && !/^--import=data:text\/javascript,.*NODE_PATH/u.test(token),
+      )
+      .join(" ");
+    if (filtered.length === 0) delete next.NODE_OPTIONS;
+    else next.NODE_OPTIONS = filtered;
+  }
+  return next;
+}
+
 function spawnEveDev(
   appRoot: string,
   options: StartEveDevOptions,
@@ -186,7 +203,7 @@ function spawnEveDev(
   return spawn(command, args, {
     cwd: appRoot,
     env: {
-      ...process.env,
+      ...stripInheritedNodePathEnv(process.env),
       NODE_ENV: "test",
       ...options.env,
     },

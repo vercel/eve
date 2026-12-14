@@ -5,7 +5,6 @@ import {
   type ProgrammaticModuleNamespace,
 } from "#shared/agent-source.js";
 import { DEFAULT_TOOL_MODULES, DEFAULT_TOOLS } from "#framework/sources/default-tools.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 
 interface FrameworkModuleEntry {
   readonly loadNamespace: () => Promise<ProgrammaticModuleNamespace>;
@@ -13,7 +12,7 @@ interface FrameworkModuleEntry {
   readonly semanticRevision?: string;
 }
 
-const REVISION = `eve@${resolveInstalledPackageInfo().version}:compiled-manifest-v54`;
+const REVISION = "eve:compiled-manifest-v54";
 
 const LOCAL_DEFAULT_MODULES: readonly FrameworkModuleEntry[] = [
   { logicalPath: "agent.ts", loadNamespace: () => import("#framework/sources/modules/agent.js") },

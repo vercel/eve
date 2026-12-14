@@ -1,3 +1,4 @@
+export { getCurrentAuth } from "#context/container.js";
 export type {
   SessionAuth,
   SessionAuthContext,

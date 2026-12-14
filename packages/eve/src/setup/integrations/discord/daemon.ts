@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 
 import { isErrnoCode, isObject } from "#shared/guards.js";
+import { pinnedNodeEngineMajor } from "#setup/node-engine.js";
 import { resolveConnectPackageVersion } from "#setup/scaffold/version-tokens.js";
 import {
   formatEveDependencySpecifier,
@@ -21,17 +22,26 @@ export function discordDaemonFiles(
   connectorUid: string,
   options: { readonly messageContent: boolean } = { messageContent: false },
 ): Readonly<Record<string, string>> {
+  const evePackage = resolveEvePackageContract();
+  const nodeEngine = pinnedNodeEngineMajor(evePackage.nodeEngine);
+  const nodeMajor = /^(\d+)\.x$/.exec(nodeEngine)?.[1];
+  if (!nodeMajor) {
+    throw new Error(`Expected a pinned Node.js major range, received "${nodeEngine}".`);
+  }
   const packageJson = {
     private: true,
     type: "module",
     dependencies: {
       "@vercel/connect": resolveConnectPackageVersion(),
-      eve: formatEveDependencySpecifier(resolveEvePackageContract().version),
+      eve: formatEveDependencySpecifier(evePackage.version),
+    },
+    engines: {
+      node: nodeEngine,
     },
   };
   return {
     ".dockerignore": "node_modules\n",
-    Dockerfile: `FROM node:26-slim
+    Dockerfile: `FROM node:${nodeMajor}-slim
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package*.json ./

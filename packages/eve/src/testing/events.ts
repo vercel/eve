@@ -10,9 +10,14 @@ export interface WorkflowRunHandle {
 
 export interface CapturedTurnStream {
   nextTurn(): Promise<SessionStreamEvent[]>;
-  nextUntil(matches: (event: SessionStreamEvent) => boolean): Promise<SessionStreamEvent[]>;
+  nextUntil(
+    matches: (event: SessionStreamEvent) => boolean,
+    options?: { readonly timeoutMs?: number },
+  ): Promise<SessionStreamEvent[]>;
   dispose(): void;
 }
+
+const DEFAULT_NEXT_UNTIL_TIMEOUT_MS = 25_000;
 
 export function captureTurnEvents(
   run: WorkflowRunHandle,
@@ -27,12 +32,12 @@ export function captureTurnEvents(
   };
   const decoder = options.decoder ?? new TextDecoder();
   let disposed = false;
-  const readUntil = async (matches: (event: SessionStreamEvent) => boolean) => {
+  const readUntil = async (matches: (event: SessionStreamEvent) => boolean, timeoutMs?: number) => {
     if (disposed) {
       throw new Error("CapturedTurnStream: stream already disposed.");
     }
 
-    return await readUntilMatch(reader, state, decoder, matches);
+    return await readUntilMatch(reader, state, decoder, matches, timeoutMs);
   };
 
   return {
@@ -40,8 +45,8 @@ export function captureTurnEvents(
       const segment = new ResponseSegment();
       return await readUntil((event) => segment.observe(event));
     },
-    async nextUntil(matches) {
-      return await readUntil(matches);
+    async nextUntil(matches, nextOptions = {}) {
+      return await readUntil(matches, nextOptions.timeoutMs ?? DEFAULT_NEXT_UNTIL_TIMEOUT_MS);
     },
     dispose() {
       if (disposed) {
@@ -49,7 +54,9 @@ export function captureTurnEvents(
       }
 
       disposed = true;
-      reader.releaseLock();
+      try {
+        reader.releaseLock();
+      } catch {}
     },
   };
 }
@@ -88,13 +95,22 @@ async function readUntilMatch(
   state: StreamState,
   decoder: InstanceType<typeof TextDecoder>,
   matches: (event: SessionStreamEvent) => boolean,
+  timeoutMs?: number,
 ): Promise<SessionStreamEvent[]> {
   const events: SessionStreamEvent[] = [];
+  const seen = new Set<string>();
+  const deadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
+  const timedOut = () =>
+    new Error(
+      `Timed out after ${String(timeoutMs)}ms waiting for the workflow stream to reach the expected event. ` +
+        `Event types seen so far: ${[...seen].join(", ") || "(none)"}.`,
+    );
 
   while (true) {
     while (state.pending.length > 0) {
       const event = state.pending.shift() as SessionStreamEvent;
       events.push(event);
+      seen.add(event.type);
       if (matches(event)) return events;
     }
     const newlineIndex = state.buffer.indexOf("\n");
@@ -109,11 +125,33 @@ async function readUntilMatch(
       continue;
     }
 
-    const { done, value } = await reader.read();
+    const { done, value } = await readChunk(reader, deadline, timedOut);
     if (done) {
       throw new Error("Workflow stream closed before reaching a turn boundary.");
     }
     state.buffer += decoder.decode(value, { stream: true });
+  }
+}
+
+async function readChunk(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  deadline: number | undefined,
+  timedOut: () => Error,
+): ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> {
+  if (deadline === undefined) return await reader.read();
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw timedOut();
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(timedOut()), remaining);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

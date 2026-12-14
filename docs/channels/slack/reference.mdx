@@ -98,6 +98,8 @@ Public channels are `public`; DMs, group DMs, and private channels are `private`
 | `onShortcut`      | None                                                        | `(shortcut, ctx)` hook for message and global shortcuts.                                                                                         |
 | `onSlashCommand`  | None                                                        | `(command, ctx)` hook for slash commands.                                                                                                        |
 
+Slack link and media previews are off by default. To enable either for session replies, set `unfurls: { unfurlLinks: true, unfurlMedia: true }` in `slackChannel(config)` and omit any preview you want to keep off. A `thread.post` object can override either setting.
+
 The channel mounts `POST /eve/v1/slack`. It reads `SLACK_BOT_TOKEN` when `credentials` has no bot token, and `SLACK_SIGNING_SECRET` when it has neither a signing secret nor a `webhookVerifier`.
 
 ## Advanced use
