@@ -420,9 +420,8 @@ export interface InstrumentationModelCallCompletedEvent {
 export interface InstrumentationModelCallFailedEvent {
   readonly type: "model.call.settled";
   readonly outcome: "failed";
+  /** Content. Absent unless this provider's trace policy records this direction. */
   readonly error?: unknown;
-  /** Recognized type when the trace policy withholds the raw error. */
-  readonly errorType?: string;
   readonly idempotencyKey: string;
   readonly scope: InstrumentationScope;
 }
