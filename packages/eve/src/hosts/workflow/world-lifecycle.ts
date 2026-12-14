@@ -5,6 +5,7 @@ let workflowWorldCloser: (() => Promise<void>) | undefined;
 export function registerWorkflowWorldLoader(loader: () => Promise<unknown>): void {
   workflowWorldLoader = loader;
   workflowWorldLoadPromise = undefined;
+  workflowWorldCloser = undefined;
 }
 
 export async function ensureWorkflowWorldInstalled(): Promise<void> {
@@ -25,15 +26,13 @@ export function registerWorkflowWorldCloser(closer: () => Promise<void>): void {
 }
 
 export async function closeInstalledWorkflowWorld(): Promise<void> {
+  if (workflowWorldLoadPromise !== undefined) {
+    await workflowWorldLoadPromise.catch(() => undefined);
+    workflowWorldLoadPromise = undefined;
+  }
   const closer = workflowWorldCloser;
   workflowWorldCloser = undefined;
   if (closer !== undefined) {
     await closer();
   }
-}
-
-export function resetWorkflowWorldLifecycleForTesting(): void {
-  workflowWorldLoader = undefined;
-  workflowWorldLoadPromise = undefined;
-  workflowWorldCloser = undefined;
 }

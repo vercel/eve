@@ -27,7 +27,7 @@ import { extractVercelConnectMetadata } from "#shared/vercel-connect-metadata.js
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import { workflowCallbackErrorMessage } from "#shared/workflow-tool-context.js";
 
-function sourceRefOf(ref: {
+export function sourceRefOf(ref: {
   readonly exportName?: string;
   readonly logicalPath: string;
   readonly sourceId: string;

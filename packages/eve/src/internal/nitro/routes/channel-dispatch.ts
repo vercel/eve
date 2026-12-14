@@ -326,8 +326,8 @@ async function buildRouteArgs(input: {
       }>
     | undefined;
   const loadAgentDescription = () =>
-    (agentDescriptionPromise ??= import("#channel/agent-description.js").then(
-      ({ createAgentDescriptionRouteArgs, createResolvedAgentDescriptionRouteArgs }) =>
+    (agentDescriptionPromise ??= import("#channel/agent-description.js")
+      .then(({ createAgentDescriptionRouteArgs, createResolvedAgentDescriptionRouteArgs }) =>
         hasPureMemorySkills
           ? createResolvedAgentDescriptionRouteArgs(() => {
               const current = inProcessGraph!.getAgent();
@@ -342,7 +342,11 @@ async function buildRouteArgs(input: {
               };
             })
           : createAgentDescriptionRouteArgs(() => bundle.compiledArtifactsSource),
-    ));
+      )
+      .catch((error) => {
+        agentDescriptionPromise = undefined;
+        throw error;
+      }));
   const lazySkillFiles: SkillFileSource = {
     listDirectories: async (skill) =>
       await (await loadAgentDescription()).skillFiles.listDirectories(skill),
@@ -350,7 +354,22 @@ async function buildRouteArgs(input: {
     readFile: async (skill, path) =>
       await (await loadAgentDescription()).skillFiles.readFile(skill, path),
   };
-  let invokeToolFn: InvokeToolFn | undefined;
+  let invokeToolPromise: Promise<InvokeToolFn> | undefined;
+  const loadInvokeTool = () =>
+    (invokeToolPromise ??= import("#internal/nitro/routes/route-invoke-tool.js")
+      .then(({ createRouteInvokeTool }) =>
+        createRouteInvokeTool({
+          agentName: bundle.agentName,
+          compiledArtifactsSource: bundle.compiledArtifactsSource,
+          config,
+          origin: { adapter, agentName: bundle.agentName, channelName },
+          requestUrl: event.req.url,
+        }),
+      )
+      .catch((error) => {
+        invokeToolPromise = undefined;
+        throw error;
+      }));
   return createChannelRouteArgs({
     adapter,
     compiledArtifactsSource: () => bundle.compiledArtifactsSource,
@@ -360,20 +379,10 @@ async function buildRouteArgs(input: {
         await (await loadAgentDescription()).args.listSkillFiles(skill),
       readSkill: async (skill, path) =>
         await (await loadAgentDescription()).args.readSkill(skill, path),
-      invokeTool: async (name, toolInput, options) => {
-        if (invokeToolFn === undefined) {
-          const { createRouteInvokeTool } =
-            await import("#internal/nitro/routes/route-invoke-tool.js");
-          invokeToolFn = createRouteInvokeTool({
-            agentName: bundle.agentName,
-            compiledArtifactsSource: bundle.compiledArtifactsSource,
-            config,
-            origin: { adapter, agentName: bundle.agentName, channelName },
-            requestUrl: event.req.url,
-          });
-        }
-        return await invokeToolFn(name, toolInput, options);
-      },
+      invokeTool: async (name, toolInput, options) =>
+        await (
+          await loadInvokeTool()
+        )(name, toolInput, options),
     },
     agentInfo: async () => {
       const { handleAgentInfoRequest } = await import("#internal/nitro/routes/info.js");

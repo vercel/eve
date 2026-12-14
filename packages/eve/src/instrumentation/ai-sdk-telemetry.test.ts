@@ -48,10 +48,10 @@ describe("getRegisteredTelemetryIntegrations", () => {
     expect(logWarn).toHaveBeenCalledOnce();
   });
 
-  it("replaces only eve's OTel integration in error-safe mode", () => {
+  it("replaces only eve's OTel integration in error-safe mode", async () => {
     const authored: Telemetry = { onStart() {} };
     globalThis.AI_SDK_TELEMETRY_INTEGRATIONS = [];
-    ensureOtelIntegration();
+    await ensureOtelIntegration();
     globalThis.AI_SDK_TELEMETRY_INTEGRATIONS.push(authored);
 
     const registered = getRegisteredTelemetryIntegrations();

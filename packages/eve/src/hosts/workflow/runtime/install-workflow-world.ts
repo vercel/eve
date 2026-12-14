@@ -17,9 +17,9 @@ export async function installWorkflowWorld(input: ValidateWorkflowWorldInput): P
   );
   setWorld(world);
   await getWorld();
+  await world.start?.();
   installedWorld = world;
   registerWorkflowWorldCloser(closeWorkflowWorld);
-  await world.start?.();
 }
 
 let installedWorld: World | undefined;

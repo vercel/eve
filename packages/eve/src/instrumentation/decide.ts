@@ -12,7 +12,7 @@ import { context } from "#compiled/@opentelemetry/api/index.js";
 import { currentCapture } from "#compiled/@vercel/agent-runs/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
-import { getRegisteredTelemetryIntegrations } from "#instrumentation/ai-sdk-telemetry-registry.js";
+import { getRegisteredTelemetryIntegrations } from "#instrumentation/ai-sdk-telemetry.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import {

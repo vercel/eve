@@ -1,20 +1,17 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  closeInstalledWorkflowWorld,
-  ensureWorkflowWorldInstalled,
-  registerWorkflowWorldCloser,
-  registerWorkflowWorldLoader,
-  resetWorkflowWorldLifecycleForTesting,
-} from "#hosts/workflow/world-lifecycle.js";
+type WorldLifecycleModule = typeof import("#hosts/workflow/world-lifecycle.js");
 
 describe("world-lifecycle", () => {
-  afterEach(() => {
-    resetWorkflowWorldLifecycleForTesting();
+  let lifecycle: WorldLifecycleModule;
+
+  beforeEach(async () => {
+    vi.resetModules();
+    lifecycle = await import("#hosts/workflow/world-lifecycle.js");
   });
 
   it("is a no-op when no lazy loader is registered", async () => {
-    await expect(ensureWorkflowWorldInstalled()).resolves.toBeUndefined();
+    await expect(lifecycle.ensureWorkflowWorldInstalled()).resolves.toBeUndefined();
   });
 
   it("invokes the registered loader once across concurrent and subsequent calls", async () => {
@@ -25,15 +22,15 @@ describe("world-lifecycle", () => {
           resolveLoad = resolve;
         }),
     );
-    registerWorkflowWorldLoader(loader);
+    lifecycle.registerWorkflowWorldLoader(loader);
 
-    const first = ensureWorkflowWorldInstalled();
-    const second = ensureWorkflowWorldInstalled();
+    const first = lifecycle.ensureWorkflowWorldInstalled();
+    const second = lifecycle.ensureWorkflowWorldInstalled();
     expect(loader).toHaveBeenCalledTimes(1);
 
     resolveLoad();
     await Promise.all([first, second]);
-    await ensureWorkflowWorldInstalled();
+    await lifecycle.ensureWorkflowWorldInstalled();
     expect(loader).toHaveBeenCalledTimes(1);
   });
 
@@ -42,21 +39,37 @@ describe("world-lifecycle", () => {
       .fn<() => Promise<void>>()
       .mockRejectedValueOnce(new Error("transient init failure"))
       .mockResolvedValueOnce(undefined);
-    registerWorkflowWorldLoader(loader);
+    lifecycle.registerWorkflowWorldLoader(loader);
 
-    await expect(ensureWorkflowWorldInstalled()).rejects.toThrow("transient init failure");
-    await expect(ensureWorkflowWorldInstalled()).resolves.toBeUndefined();
+    await expect(lifecycle.ensureWorkflowWorldInstalled()).rejects.toThrow(
+      "transient init failure",
+    );
+    await expect(lifecycle.ensureWorkflowWorldInstalled()).resolves.toBeUndefined();
     expect(loader).toHaveBeenCalledTimes(2);
   });
 
-  it("invokes the registered closer at most once and skips closing when never installed", async () => {
-    await expect(closeInstalledWorkflowWorld()).resolves.toBeUndefined();
+  it("waits for an in-flight load before closing and closes at most once", async () => {
+    await expect(lifecycle.closeInstalledWorkflowWorld()).resolves.toBeUndefined();
 
+    let resolveLoad!: () => void;
     const closer = vi.fn(async () => {});
-    registerWorkflowWorldCloser(closer);
+    lifecycle.registerWorkflowWorldLoader(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveLoad = () => {
+            lifecycle.registerWorkflowWorldCloser(closer);
+            resolve();
+          };
+        }),
+    );
 
-    await closeInstalledWorkflowWorld();
-    await closeInstalledWorkflowWorld();
+    const loading = lifecycle.ensureWorkflowWorldInstalled();
+    const closing = lifecycle.closeInstalledWorkflowWorld();
+    expect(closer).not.toHaveBeenCalled();
+
+    resolveLoad();
+    await Promise.all([loading, closing]);
+    await lifecycle.closeInstalledWorkflowWorld();
     expect(closer).toHaveBeenCalledTimes(1);
   });
 });

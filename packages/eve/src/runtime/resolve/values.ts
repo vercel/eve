@@ -1,5 +1,5 @@
-import { resolveChannelValue } from "#internal/authored-definition/resolve-channel.js";
-export { resolveChannelValue };
+import { resolveChannelValue, sourceRefOf } from "#internal/authored-definition/resolve-channel.js";
+export { resolveChannelValue, sourceRefOf };
 import { type HeadersValue } from "#client/types.js";
 import { type AgentSourceOwner, type ProgrammaticModuleNamespace } from "#shared/agent-source.js";
 import { stripLogicalPathExtension } from "#discover/filesystem.js";
@@ -58,7 +58,6 @@ import {
   type ResolvedHookDefinition,
   type ResolvedInstructionsDefinition,
   type ResolvedMemoryDefinition,
-  type ResolvedModuleSourceRef,
   type ResolvedRuntimeRemoteAgentNode,
   type ResolvedSandboxDefinition,
   type ResolvedScheduleCollection,
@@ -186,17 +185,6 @@ export type StaticNodeResource =
   | StaticOrModuleResource<"instructions", InstructionsSourceRef, ResolvedInstructionsDefinition>
   | StaticOrModuleResource<"schedule", ScheduleSourceRef, ResolvedScheduleDefinition>
   | StaticOrModuleResource<"skill", SkillSourceRef, ResolvedSkillDefinition>;
-
-export const sourceRefOf = (ref: {
-  readonly exportName?: string;
-  readonly logicalPath: string;
-  readonly sourceId: string;
-}): ResolvedModuleSourceRef => ({
-  ...(ref.exportName !== undefined && { exportName: ref.exportName }),
-  logicalPath: ref.logicalPath,
-  sourceId: ref.sourceId,
-  sourceKind: "module",
-});
 
 export const toRuntimeNodeId = (id: string): string =>
   id === ROOT_COMPILED_AGENT_NODE_ID ? ROOT_RUNTIME_AGENT_NODE_ID : id;

@@ -151,7 +151,7 @@ describe("state a turn.started hook writes", () => {
         },
       }),
     });
-    finalizeInstrumentationProviders({ serviceName: "hook-state" });
+    await finalizeInstrumentationProviders({ serviceName: "hook-state" });
 
     const served = await runTwoTurns();
 

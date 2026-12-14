@@ -3,6 +3,7 @@ import {
   bundleAuthoredAgentEntryForGeneration,
   bundleAuthoredModuleForGeneration,
   bundleAuthoredRuntimeEntriesForGeneration,
+  COMPILED_AGENT_ENTRY_FILE_NAME,
 } from "#internal/authored-module-loader.js";
 import { collectHostTracedDependencies } from "#internal/host-traced-dependencies.js";
 import { resolveInstrumentationLayout } from "#internal/instrumentation-layout.js";
@@ -17,9 +18,7 @@ interface PreparedAuthoredRuntimeInstrumentation {
 
 export interface PreparedAuthoredRuntimeModules {
   readonly agentEntryCode: string;
-  readonly agentEntryFileName: string;
   readonly authoredWorkflowModules: AuthoredWorkflowModules;
-  readonly channelsEntryFileName?: string;
   readonly entryChunks: Readonly<Record<string, string>>;
   readonly hostBundledPackageRoots: readonly string[];
   readonly instrumentation: PreparedAuthoredRuntimeInstrumentation;
@@ -48,10 +47,8 @@ export async function prepareAuthoredRuntimeModules(input: {
           portable: true,
         }).then(({ authoredWorkflowModules, code }) => ({
           agentEntryCode: code,
-          agentEntryFileName: "compiled-artifacts-agent-entry.mjs",
           authoredWorkflowModules,
-          channelsEntryFileName: undefined,
-          entryChunks: { "compiled-artifacts-agent-entry.mjs": code },
+          entryChunks: { [COMPILED_AGENT_ENTRY_FILE_NAME]: code },
         }))
       : await bundleAuthoredRuntimeEntriesForGeneration({
           agentEntryPath: input.agentEntryPath,
@@ -59,20 +56,11 @@ export async function prepareAuthoredRuntimeModules(input: {
           graph: input.graph,
           hostBundle,
           hostMetadata: input.hostMetadata,
-        }).then(
-          ({
-            agentEntryFileName,
-            authoredWorkflowModules,
-            channelsEntryFileName,
-            chunks: entryChunks,
-          }) => ({
-            agentEntryCode: entryChunks[agentEntryFileName]!,
-            agentEntryFileName,
-            authoredWorkflowModules,
-            channelsEntryFileName,
-            entryChunks,
-          }),
-        );
+        }).then(({ authoredWorkflowModules, chunks: entryChunks }) => ({
+          agentEntryCode: entryChunks[COMPILED_AGENT_ENTRY_FILE_NAME]!,
+          authoredWorkflowModules,
+          entryChunks,
+        }));
   const layout = resolveInstrumentationLayout({ agentRoot: input.hostMetadata.agentRoot });
   const externalDependencies = input.hostMetadata.externalDependencies;
   const bundleInstrumentationModule = async (sourcePath: string): Promise<string> =>

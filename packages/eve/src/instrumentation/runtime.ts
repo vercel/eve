@@ -15,11 +15,10 @@ import {
   snapshotInstrumentationRuntimeContext,
 } from "#instrumentation/runtime-context.js";
 import {
+  ensureOtelIntegration,
   getRegisteredTelemetryIntegrations,
-  hasRegisteredEveOtelIntegration,
-} from "#instrumentation/ai-sdk-telemetry-registry.js";
+} from "#instrumentation/ai-sdk-telemetry.js";
 import type {
-  createAiSdkHookBridge as CreateAiSdkHookBridge,
   UnfilteredModelCallEnd,
   UnfilteredModelCallStart,
 } from "#instrumentation/ai-sdk-hook-bridge.js";
@@ -68,15 +67,6 @@ import { createGatewayTraceContextHeaders } from "#instrumentation/tracing/eve/g
 export { getInstrumentationRuntime, registerInstrumentationRuntime };
 export { initializeSessionInstrumentation };
 const TURN_TRACE_STATE_KEY = "eve.harness.turnTrace";
-
-let cachedCreateAiSdkHookBridge: typeof CreateAiSdkHookBridge | undefined;
-
-async function loadCreateAiSdkHookBridge(): Promise<typeof CreateAiSdkHookBridge> {
-  if (cachedCreateAiSdkHookBridge !== undefined) return cachedCreateAiSdkHookBridge;
-  const mod = await import("#instrumentation/ai-sdk-hook-bridge.js");
-  cachedCreateAiSdkHookBridge = mod.createAiSdkHookBridge;
-  return cachedCreateAiSdkHookBridge;
-}
 
 export interface BoundInstrumentationSession {
   readonly traceSessionId: string;
@@ -213,15 +203,10 @@ export function bindInstrumentationRuntime(
         const policyContext = readSessionContext();
         const hooks = bindHooks(policyContext);
         const settings = executionRuntime.otelSettings;
-        if (
-          settings !== undefined &&
-          !executionRuntime.ownsAgentSpans &&
-          !hasRegisteredEveOtelIntegration()
-        ) {
-          const { ensureOtelIntegration } = await import("#instrumentation/ai-sdk-telemetry.js");
-          ensureOtelIntegration();
+        if (settings !== undefined && !executionRuntime.ownsAgentSpans) {
+          await ensureOtelIntegration();
         }
-        const createAiSdkHookBridge = await loadCreateAiSdkHookBridge();
+        const { createAiSdkHookBridge } = await import("#instrumentation/ai-sdk-hook-bridge.js");
         const decision = resolveInstrumentationTraceDecision(
           settings,
           boundSession.agentName,

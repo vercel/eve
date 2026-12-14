@@ -135,7 +135,8 @@ export interface OtelIntegrationOptions extends ManagedTraceOptions {
   readonly runtimeContext?: (input: InstrumentationModelStartedInput) => JsonObject | undefined;
 }
 
-import { OTEL_DECLARATION, OTEL_INTEGRATION } from "#instrumentation/tracing/eve/otel-symbols.js";
+const OTEL_DECLARATION = Symbol.for("eve.instrumentation.otel");
+const OTEL_INTEGRATION = Symbol.for("eve.instrumentation.otel-integration");
 
 /**
  * The declared OpenTelemetry pipeline settings. eve collects this before

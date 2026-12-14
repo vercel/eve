@@ -150,7 +150,7 @@ afterEach(async () => {
 
 describe("decide tracing", () => {
   it("emits one decision span under the active tool and parents provider work to it", async () => {
-    ensureOtelIntegration();
+    await ensureOtelIntegration();
     const model = new Experimental_DecisionMockModelV4({
       doDecide: async () => {
         trace.getTracer("test.provider").startSpan("decision request").end();

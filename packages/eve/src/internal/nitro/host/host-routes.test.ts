@@ -8,7 +8,7 @@ import {
 } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
-import { renderChannelHandler } from "#internal/nitro/host/route-handlers.js";
+import { markBuiltInHealthHandler } from "#eve-channel/support.js";
 import { EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH } from "#schedules/internal/consumer-route.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-build/flow-route.js";
 
@@ -28,6 +28,7 @@ function channel(method: ChannelRouteMethod, urlPath: string): ChannelRouteDescr
 
 function makeTarget(
   input: {
+    readonly channels?: readonly unknown[];
     readonly connections?: readonly { connectionName: string; experimental_events?: true }[];
     readonly effective?: readonly ChannelRouteDescriptor[];
     readonly preflight?: readonly string[];
@@ -65,6 +66,7 @@ function makeTarget(
               ? [{ definition: { provider: { kind: "vercel" } }, kind: "schedules" }]
               : [],
         },
+        ...(input.channels !== undefined && { channels: input.channels }),
       },
     } as never,
   };
@@ -275,31 +277,45 @@ describe("createHostRouteTable", () => {
     },
   );
 
-  it("renders built-in health routes on the fast path unless an artifacts override is active", () => {
-    const healthSource = renderChannelHandler({
-      builtInHealth: true,
-      channelName: "eve",
-      routeKey: "GET /eve/v1/health",
+  it("marks only CORS-free built-in GET/HEAD health routes for the fast path and preserves their channel name", () => {
+    const builtInHandler = markBuiltInHealthHandler(async () => new Response("ok"));
+    const customHandler = async () => new Response("custom");
+    const target = makeTarget({
+      channels: [
+        { handler: builtInHandler, method: "GET", urlPath: "/eve/v1/health" },
+        { handler: builtInHandler, method: "HEAD", urlPath: "/eve/v1/health" },
+        { handler: builtInHandler, method: "GET", urlPath: "/cors/health" },
+        { handler: customHandler, method: "GET", urlPath: "/custom/health" },
+      ],
+      effective: [
+        { ...channel("GET", "/eve/v1/health"), name: "ops-api" },
+        { ...channel("HEAD", "/eve/v1/health"), name: "ops-api" },
+        { ...channel("GET", "/cors/health"), cors: {}, name: "cors-eve" },
+        { ...channel("GET", "/custom/health"), name: "custom" },
+      ],
     });
-    expect(healthSource).toContain("traceChannelRequest");
-    expect(healthSource).toContain('channelName: "eve", channelKind: "channel:eve"');
-    expect(healthSource).toContain("workflowEntryReference");
-    expect(healthSource).toContain("if (readCompiledArtifactsOverride() !== undefined) return");
-    expect(healthSource).not.toMatch(/import\s+\{[^}]*\}\s+from\s+.*channel-dispatch/);
 
-    const customNameHealthSource = renderChannelHandler({
-      builtInHealth: true,
-      channelName: "ops-api",
-      routeKey: "GET /eve/v1/health",
+    const table = createHostRouteTable({
+      ...target,
+      mode: "production",
+      scheduleRegistrations: [],
+      vercel: true,
     });
-    expect(customNameHealthSource).toContain(
-      'channelName: "ops-api", channelKind: "channel:ops-api"',
+    const byRoute = new Map(
+      table.routes
+        .filter((route) => route.kind === "channel")
+        .map((route) => [`${route.method} ${route.path}`, route]),
     );
 
-    const channelSource = renderChannelHandler({
-      routeKey: "POST /eve/v1/slack",
+    expect(byRoute.get("GET /eve/v1/health")).toMatchObject({
+      builtInHealth: true,
+      channelName: "ops-api",
     });
-    expect(channelSource).toContain("ensureWorkflowWorldInstalled");
-    expect(channelSource).toContain("channel-dispatch");
+    expect(byRoute.get("HEAD /eve/v1/health")).toMatchObject({
+      builtInHealth: true,
+      channelName: "ops-api",
+    });
+    expect(byRoute.get("GET /cors/health")).not.toHaveProperty("builtInHealth");
+    expect(byRoute.get("GET /custom/health")).not.toHaveProperty("builtInHealth");
   });
 });
