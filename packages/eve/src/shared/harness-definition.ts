@@ -233,8 +233,6 @@ export interface HarnessCallOverrides extends HarnessModelOptions {
   readonly tools?: Readonly<Record<string, HarnessTool>>;
 }
 
-export type HarnessCallRequest = HarnessCallOverrides;
-
 interface HarnessCallContextBase {
   readonly abortSignal?: AbortSignal;
   readonly estimatedInputTokens?: number;

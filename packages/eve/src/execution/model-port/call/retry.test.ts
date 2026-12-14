@@ -6,7 +6,7 @@ import { SessionStreamWriteError } from "#harness/session-stream-write-error.js"
 
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
-import type { HarnessCallContext, HarnessCallRequest } from "#shared/harness-definition.js";
+import type { HarnessCallContext, HarnessCallOverrides } from "#shared/harness-definition.js";
 import { sleep } from "#shared/wait-with-signal.js";
 import { EmptyModelResponseError } from "./errors.js";
 
@@ -72,7 +72,7 @@ describe("default retry call layer", () => {
   });
 
   it("keeps an empty-response nudge when the nudged attempt gets a transient 503", async () => {
-    const requests: HarnessCallRequest[] = [];
+    const requests: HarnessCallOverrides[] = [];
     await inContext(() =>
       runCallStage(stack, session, async (request) => {
         requests.push(request);

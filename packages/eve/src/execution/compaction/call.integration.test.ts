@@ -35,11 +35,17 @@ const INJECTED_KINDS = new Set([
 
 function withoutInjectedEve(history: readonly EveMessage[]): EveMessage[] {
   return history.filter((message, index) => {
+    if (message.summary === true) return false;
     if (message.role === "user") {
       return message.kind === undefined || !INJECTED_KINDS.has(message.kind);
     }
+    if (message.role !== "assistant") return true;
     const before = history[index - 1];
-    return !(before?.role === "user" && before.kind === "context.compaction");
+    return !(
+      before?.role === "user" &&
+      before.kind === "context.compaction" &&
+      before.summary !== true
+    );
   });
 }
 
@@ -555,5 +561,111 @@ describe("unified model stage with purpose: compaction", () => {
     expect(turnBodies).toHaveLength(2);
     expect(turnBodies[0]).toMatchObject({ user: "compaction-tag" });
     expect(JSON.stringify(session.history)).toContain("Summary from live turn model.");
+  });
+
+  it("applies reasoning selected by a compaction-purpose model hook unless ctx.call overrides it", async () => {
+    const turnBodies: ResponsesBody[] = [];
+    const compactionBodies: ResponsesBody[] = [];
+    const turnModel = openaiWithFetch(turnBodies, () => textReply("Turn answer."));
+    const compactionModel = openaiWithFetch(compactionBodies, () =>
+      textReply("Compaction summary with reasoning."),
+    );
+    const { agent, tools, modelReference } = createCoreAgent({
+      defaultTools: false,
+      harness: defineHarness({
+        compact: SUMMARIZE,
+        model: async (ctx, below) => {
+          if (ctx.purpose === "compaction") {
+            return { model: compactionModel, reasoning: "high" };
+          }
+          return below();
+        },
+      }),
+      instructions: "You help Alice.",
+      model: turnModel,
+    });
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "compaction-model-reasoning");
+    ctx.set(SessionAgentKey, agent);
+    const kernel = createTestKernel({
+      agent: { model: modelReference },
+      handleEvent: foldingHandler(),
+      resolveModel: async () => turnModel,
+      tools,
+    });
+
+    await contextStorage.run(ctx, () => turn(kernel, fresh(), "Summarize this."));
+
+    expect(compactionBodies).toHaveLength(1);
+    expect(compactionBodies[0]?.reasoning).toMatchObject({ effort: "high" });
+  });
+
+  it('keeps eve__reply in tools: "turn" compaction calls when outputSchema is set', async () => {
+    const turnBodies: ResponsesBody[] = [];
+    const turnModel = openaiWithFetch(turnBodies, () =>
+      turnBodies.length === 1
+        ? textReply("Compacted with reply tool.")
+        : textReply("Final answer."),
+    );
+    const { agent, tools, modelReference } = createCoreAgent({
+      defaultTools: false,
+      harness: defineHarness({
+        compact: async (ctx) => {
+          if (ctx.history.some((m) => m.kind === "context.compaction")) return undefined;
+          const result = await ctx.call({
+            instructions: "turn",
+            messages: ctx.history,
+            tools: "turn",
+          });
+          return [
+            { content: result.text, kind: "context.compaction", role: "user" },
+            ...ctx.history.slice(-1),
+          ];
+        },
+        provideTools: {
+          lookup: defineTool({
+            description: "Look up a record.",
+            execute: async () => "found",
+            inputSchema: {},
+          }),
+        },
+      }),
+      instructions: "You help Alice.",
+      model: turnModel,
+    });
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "compaction-turn-tools-reply");
+    ctx.set(SessionAgentKey, agent);
+    const kernel = createTestKernel({
+      agent: { model: modelReference },
+      handleEvent: foldingHandler(),
+      resolveModel: async () => turnModel,
+      tools,
+    });
+
+    await contextStorage.run(ctx, () =>
+      turn(
+        kernel,
+        {
+          ...fresh(),
+          outputSchema: {
+            properties: { answer: { type: "string" } },
+            required: ["answer"],
+            type: "object",
+          },
+        },
+        "Answer in JSON.",
+      ),
+    );
+
+    expect(turnBodies.length).toBeGreaterThanOrEqual(2);
+    const compactionToolNames = (
+      (turnBodies[0]?.tools as { name?: string }[] | undefined) ?? []
+    ).map((t) => t.name);
+    const turnToolNames = ((turnBodies[1]?.tools as { name?: string }[] | undefined) ?? []).map(
+      (t) => t.name,
+    );
+    expect(turnToolNames).toEqual(["lookup", "eve__reply"]);
+    expect(compactionToolNames).toEqual(["lookup", "eve__reply"]);
   });
 });

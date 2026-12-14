@@ -19,13 +19,13 @@ import {
 import { resolveCallProviderOptions } from "#execution/model-port/provider-safety.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
+import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type {
   AgentReasoningDefinition,
   PublicAgentStaticModelDefinition,
 } from "#shared/agent-definition.js";
 import type { HarnessRequest, HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
-import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { JsonObject } from "#shared/json.js";
 
 import type { CredentialedModel } from "./credential.js";
@@ -132,9 +132,11 @@ export async function createDirectModelCaller(
       promptCache,
       providerOptions,
       publicTools,
-      reasoning: initialReasoning,
+      reasoning: promptReasoning,
       tools,
     } = prompt;
+    const defaultReasoning = reference !== turnReference ? reference?.reasoning : undefined;
+    const initialReasoning = promptReasoning ?? defaultReasoning;
     const isNative = profile.nativeCompaction?.isTrigger(providerOptions) === true;
     let attemptIndex = 0;
     let activeRenew: CredentialedModel["renew"] = renew;
@@ -344,19 +346,20 @@ export async function createDirectModelCaller(
         }) => {
           const active = await resolveAttemptModel(nextModel, baseTarget, config.resolveModel);
           const activeSnapshot = modelSnapshotOf(active.reference, modelIdentity(active.model))!;
-          const isBase = active.model === baseTarget.model;
-          const activeProviderOptions = mergeProviderOptionsShallow(
+          const destProviderOptions = mergeProviderOptionsShallow(
             providerOptions,
             explicitProviderOptions,
           );
+          const destReasoning =
+            (active.reference !== turnReference ? active.reference.reasoning : undefined) ??
+            initialReasoning;
           const refreshed: HarnessRequest = {
-            instructions:
-              isBase && !explicit.has("instructions") ? initialInstructions : current.instructions,
+            instructions: current.instructions,
             messages: current.messages,
-            tools: isBase && !explicit.has("tools") ? initialTools : current.tools,
+            tools: current.tools,
             ...(explicit.has("reasoning")
               ? current.reasoning !== undefined && { reasoning: current.reasoning }
-              : initialReasoning !== undefined && { reasoning: initialReasoning }),
+              : destReasoning !== undefined && { reasoning: destReasoning }),
             ...(explicit.has("maxOutputTokens")
               ? current.maxOutputTokens !== undefined && {
                   maxOutputTokens: current.maxOutputTokens,
@@ -364,9 +367,7 @@ export async function createDirectModelCaller(
               : initialMaxOutputTokens !== undefined && {
                   maxOutputTokens: initialMaxOutputTokens,
                 }),
-            ...(activeProviderOptions !== undefined && {
-              providerOptions: activeProviderOptions,
-            }),
+            ...(destProviderOptions !== undefined && { providerOptions: destProviderOptions }),
           };
           return {
             model: activeSnapshot,

@@ -11,7 +11,6 @@ import {
 import { createTask, readTaskTable, workingTasks, writeTaskTable } from "#execution/tasks/table.js";
 import { askApprovals } from "#harness/hitl/approvals.js";
 import { typedResponseId } from "#harness/hitl/index.js";
-import { TOOL_RESULT_BOUNDARY } from "#harness/messages.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { storedProjection } from "#harness/session-machine/view.js";
@@ -159,8 +158,8 @@ it.each([
   },
   {
     assistantParts: [{ name: "launch_date", output: "Friday", type: "tool" as const }],
-    expectedBetween: { content: TOOL_RESULT_BOUNDARY, role: "assistant" },
-    label: "tool-only history needing a boundary",
+    expectedBetween: undefined,
+    label: "tool-only history without synthetic boundary",
     message: "Any update?",
     replyText: "Still Friday.",
   },
@@ -217,7 +216,7 @@ it.each([
         ],
         role: "tool",
       },
-      expectedBetween,
+      ...(expectedBetween !== undefined ? [expectedBetween] : []),
       expect.objectContaining({ content: message, role: "user" }),
       { content: replyText, role: "assistant" },
     ]);
