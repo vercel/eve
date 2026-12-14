@@ -8,33 +8,23 @@
  * through to the build. This compiles each `.md` / `.mdx` file the same way the
  * site does (markdown vs MDX by extension) and fails on the first parse error.
  *
- * `@mdx-js/mdx` is a transitive dependency (via fumadocs-mdx) and is not
- * importable by bare specifier from the repo root. pnpm links a package's
- * dependencies beside it in either virtual store layout, so resolve it next to
- * the real path of the docs app's fumadocs-mdx.
+ * `@mdx-js/mdx` is a devDependency of `apps/docs` and is not importable by bare
+ * specifier from the repo root, so resolve it from `apps/docs/package.json`.
  */
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const docsDir = `${repoRoot}/docs`;
 
-function findMdxPackage() {
-  let fumadocsMdx;
-  try {
-    fumadocsMdx = realpathSync(`${repoRoot}/apps/docs/node_modules/fumadocs-mdx`);
-  } catch {
-    return null;
-  }
-  const mdxPath = join(dirname(fumadocsMdx), "@mdx-js/mdx/index.js");
-  return existsSync(mdxPath) ? mdxPath : null;
-}
-
-const mdxPath = findMdxPackage();
-if (!mdxPath) {
+let mdxPath;
+try {
+  mdxPath = createRequire(resolve(repoRoot, "apps/docs/package.json")).resolve("@mdx-js/mdx");
+} catch {
   process.stderr.write(
-    "[docs:mdx] could not resolve @mdx-js/mdx via apps/docs fumadocs-mdx; run `pnpm install`.\n",
+    "[docs:mdx] could not resolve @mdx-js/mdx from apps/docs; run `pnpm install`.\n",
   );
   process.exit(1);
 }

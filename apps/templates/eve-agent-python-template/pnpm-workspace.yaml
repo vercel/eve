@@ -13,8 +13,6 @@ minimumReleaseAgeExclude:
   - "@ai-sdk/*"
 
 permissions:
-  esbuild:
-    build: true
   sharp:
     build: true
   # Optional native compression add-ons pulled in by just-bash (local sandbox); not needed.

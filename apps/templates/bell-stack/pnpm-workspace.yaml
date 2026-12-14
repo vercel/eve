@@ -14,7 +14,5 @@ minimumReleaseAgeExclude:
   - "@stripe/link-integrations-eve@0.5.0"
   - "@stripe/link-sdk@3.1.0"
 permissions:
-  esbuild:
-    build: true
   unrs-resolver:
     build: true

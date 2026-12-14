@@ -1,4 +1,6 @@
 autoDedupe: true
+addMissingPeerTypes: true
+extendNodePath: false
 virtualStoreType: global
 
 lockfile:
@@ -28,6 +30,29 @@ permissions:
     build: false # Prebuilt platform packages need no install script.
   unrs-resolver:
     build: false # Prebuilt platform packages need no repair script.
+
+packageExtensions:
+  "@ai-sdk/provider":
+    dependencies:
+      "@types/json-schema": "^7.0.15" # Published index.d.ts imports json-schema types.
+  "@mdx-js/mdx":
+    dependencies:
+      "@types/mdast": "^4.0.0" # Published core.d.ts imports mdast without declaring it.
+  "@vue/compiler-core":
+    dependencies:
+      "@babel/types": "^7.29.0" # Published compiler-core.d.ts imports @babel/types.
+  chat:
+    dependencies:
+      "@types/mdast": "^4.0.0" # Published declarations import mdast without declaring it.
+  nitro:
+    peerDependencies:
+      rolldown: "*" # Published Nitro types import rolldown without declaring it.
+    peerDependenciesMeta:
+      rolldown:
+        optional: true
+  remark-stringify:
+    dependencies:
+      vfile: "^6.0.0" # Published index.d.ts imports vfile without declaring it.
 
 catalog:
   "@ai-sdk/anthropic": "^4.0.104"

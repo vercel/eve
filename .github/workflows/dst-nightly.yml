@@ -13,9 +13,6 @@ on:
 permissions:
   contents: read
 
-env:
-  PNPM_CONFIG_VIRTUAL_STORE_TYPE: project
-
 jobs:
   dst:
     name: Deep DST (${{ inputs.seeds || '2000' }} seeds)

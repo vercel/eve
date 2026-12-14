@@ -13,14 +13,8 @@ minimumReleaseAgeExclude:
   - comark@0.9.1
 
 permissions:
-  "@parcel/watcher":
-    build: false
-  better-sqlite3:
-    build: true
   esbuild:
     build: true
-  sharp:
-    build: false
   vue-demi:
     build: false
 

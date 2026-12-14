@@ -21,8 +21,6 @@ minimumReleaseAgeExclude:
 permissions:
   "@google/genai":
     build: false
-  cbor-extract:
-    build: false
   esbuild:
     build: true
   protobufjs:

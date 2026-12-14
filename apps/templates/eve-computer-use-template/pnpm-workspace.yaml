@@ -3,8 +3,6 @@ virtualStoreType: project
 permissions:
   sharp:
     build: true
-  esbuild:
-    build: true
 minimumReleaseAgeExclude:
   - "@ai-sdk/*"
   - "@ui-sdk/*"

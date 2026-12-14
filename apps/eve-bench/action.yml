@@ -159,6 +159,7 @@ runs:
       shell: bash
       env:
         BENCHMARK_ACTION: ${{ github.action_path }}
+        PNPM_CONFIG_VIRTUAL_STORE_TYPE: project
       run: |
         repo_root="$(cd "$BENCHMARK_ACTION/../.." && pwd)"
         if [ -f "$repo_root/pnpm-workspace.yaml" ]; then

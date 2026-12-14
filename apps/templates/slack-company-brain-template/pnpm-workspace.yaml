@@ -7,7 +7,3 @@ minimumReleaseAgeExclude:
   - ai
   - eve
   - workflow
-
-permissions:
-  esbuild:
-    build: true

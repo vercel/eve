@@ -1,12 +1,8 @@
 virtualStoreType: project
 
 permissions:
-  "@google/genai":
-    build: false
   esbuild:
     build: true
-  protobufjs:
-    build: false
   sharp:
     build: true
 minimumReleaseAgeExclude:
