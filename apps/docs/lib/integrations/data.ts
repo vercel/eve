@@ -1782,7 +1782,8 @@ The directory name supplies the \`nimble\` namespace. The extension adds \`nimbl
   },
   "sanity-context": {
     logo: "sanity",
-    docsHref: "https://www.sanity.io/docs/context/connect-vercel-eve",
+    docsHref:
+      "https://www.sanity.io/docs/context/connect-vercel-eve?utm_source=partner&utm_medium=referral&utm_campaign=vercel-sanity-context",
     keywords: ["sanity", "context", "knowledge base", "dataset", "groq", "cms", "content", "mcp"],
     install: `Install the Sanity Context extension for eve:
 
@@ -1815,11 +1816,11 @@ export default sanityContext({
 Replace \`description\` with what the endpoint's content covers. The model reads it to decide when to use the connection. The filename supplies the \`sanity-context\` namespace, so tools are named \`sanity-context__sanity__initial_context\`, \`sanity-context__sanity__groq_query\`, and so on. The extension's instructions tell the agent to load the endpoint's initial context before its first lookup.`,
     configure: `The tools depend on the endpoint's sources. The agent gets the endpoint's current tools on every run, so source changes in the Context app reach it without a redeploy:
 
-- Knowledge Base sources: \`knowledge_base_search\` and \`knowledge_base_read\`
+- Knowledge Base sources: \`kb_search\`, \`kb_read\`, and \`kb_read_source\` (endpoint URLs from API version \`v2026-12-10\` onward; earlier versions serve \`knowledge_base_search\` and \`knowledge_base_read\`)
 - Dataset sources: \`groq_query\`, \`schema_explorer\`, and \`array_field_reader\`
 - Every endpoint: \`initial_context\`, which returns the Knowledge Base outline or dataset schema
 
-All tools are read-only. If Sanity Context rejects the token, the connection's tools fail to load and the run continues without Sanity content. A missing or invalid token returns \`401\`, which eve reports as a connection that requires authorization. A project token, or an organization token without the Context grant, returns \`403\`, which eve reports with the server's error. Keep the token server-side, out of prompts and source control. Tool results contain your content, so anyone who can edit that content can influence what the agent does. See the [Sanity Context guide for eve](https://www.sanity.io/docs/context/connect-vercel-eve) for creating an endpoint and token, inlining the initial context into instructions, and troubleshooting.`,
+All tools are read-only. If Sanity Context rejects the token, the connection's tools fail to load and the run continues without Sanity content. A missing or invalid token returns \`401\`, which eve reports as a connection that requires authorization. A project token, or an organization token without the Context grant, returns \`403\`, which eve reports with the server's error. Keep the token server-side, out of prompts and source control. Tool results contain your content, so anyone who can edit that content can influence what the agent does. See the [Sanity Context guide for eve](https://www.sanity.io/docs/context/connect-vercel-eve?utm_source=partner&utm_medium=referral&utm_campaign=vercel-sanity-context) for creating an endpoint and token, inlining the initial context into instructions, and troubleshooting.`,
     relatedResources: [
       {
         title: "Sanity connection",
