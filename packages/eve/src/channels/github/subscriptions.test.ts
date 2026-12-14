@@ -601,11 +601,17 @@ describe("GitHub channel subscriptions", () => {
     });
   });
 
-  it("delivers owner and repo scopes and answers 503 when the status PR lookup fails", async () => {
+  it("delivers the pull requests found before a status lookup fails, then answers 503", async () => {
     const logging = vi.spyOn(console, "error").mockImplementation(() => {});
+    const pages = [
+      [statusPull(7), ...Array.from({ length: 99 }, (_, i) => statusPull(100 + i, "closed"))],
+    ];
     try {
       const { response, emit } = await post({
-        fetch: async () => Response.json({ message: "Server Error" }, { status: 500 }),
+        fetch: async () =>
+          pages.length > 0
+            ? Response.json(pages.shift())
+            : Response.json({ message: "Server Error" }, { status: 500 }),
         event: "status",
         body: payload({ sha: STATUS_SHA, state: "failure" }),
       });
@@ -614,11 +620,70 @@ describe("GitHub channel subscriptions", () => {
       expect(scopesOf(emit)).toEqual([
         ["status", { owner: "vercel" }],
         ["status", { owner: "vercel", repo: "eve" }],
+        ["status", { owner: "vercel", repo: "eve", number: 7 }],
+      ]);
+      expect(emit.mock.calls[0]![2].data).toMatchObject({ numbers: [7] });
+    } finally {
+      logging.mockRestore();
+    }
+  });
+
+  it("delivers owner and repo scopes without a 503 when the App cannot read pull requests", async () => {
+    const logging = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const emit = await deliver({
+        fetch: async () =>
+          Response.json({ message: "Resource not accessible by integration" }, { status: 403 }),
+        event: "status",
+        body: payload({ sha: STATUS_SHA, state: "success" }),
+      });
+      expect(scopesOf(emit)).toEqual([
+        ["status", { owner: "vercel" }],
+        ["status", { owner: "vercel", repo: "eve" }],
       ]);
       expect(emit.mock.calls[0]![2].data).toMatchObject({ numbers: [] });
     } finally {
       logging.mockRestore();
     }
+  });
+
+  it("finds open pull requests headed by a default-branch commit through the head branch", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async (url) =>
+      Response.json(
+        String(url).includes("/commits/") ? [statusPull(3, "closed")] : [statusPull(21)],
+      ),
+    );
+    const body = payload({ sha: STATUS_SHA, state: "success" });
+    const emit = await deliver({
+      fetch: fetchMock,
+      event: "status",
+      body: {
+        ...body,
+        repository: { ...(body.repository as object), default_branch: "main" },
+        branches: [
+          { name: "main", commit: { sha: STATUS_SHA } },
+          { name: "older", commit: { sha: "b".repeat(40) } },
+        ],
+      },
+    });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `https://api.github.com/repos/Vercel/Eve/commits/${STATUS_SHA}/pulls?per_page=100&page=1`,
+      "https://api.github.com/repos/Vercel/Eve/pulls?state=open&per_page=100&head=Vercel%3Amain",
+    ]);
+    expect(scopesOf(emit)).toContainEqual(["status", { owner: "vercel", repo: "eve", number: 21 }]);
+  });
+
+  it("scopes statuses to pull requests in a repository whose owner has an underscore", async () => {
+    const body = payload({ sha: STATUS_SHA, state: "success" });
+    const emit = await deliver({
+      fetch: async () => Response.json([statusPull(5, "open", "mona_octo/web")]),
+      event: "status",
+      body: { ...body, repository: { ...(body.repository as object), full_name: "mona_octo/web" } },
+    });
+    expect(scopesOf(emit)).toContainEqual([
+      "status",
+      { owner: "mona_octo", repo: "web", number: 5 },
+    ]);
   });
 
   it("emits nothing for a ping", async () => {

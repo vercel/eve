@@ -256,13 +256,7 @@ export async function emitGitHubWebhook(input: {
     : occurrence.scopes;
   const repo = scopes.find((scope) => scope.repo !== undefined);
   if (repo && scopeOf(occurrence.name).commitHead) {
-    let numbers: number[];
-    try {
-      numbers = await statusPullNumbers(input, occurrence.data);
-    } catch (error) {
-      await input.emit(occurrence.name, scopes, { id: occurrence.id, data: occurrence.data });
-      throw error;
-    }
+    const { numbers, error } = await statusPullNumbers(input, occurrence.data);
     await input.emit(
       occurrence.name,
       [...scopes, ...numbers.map((number) => ({ ...repo, number }))],
@@ -271,6 +265,7 @@ export async function emitGitHubWebhook(input: {
         data: { ...occurrence.data, numbers },
       },
     );
+    if (error !== undefined) throw error;
     return;
   }
   await input.emit(occurrence.name, scopes, { id: occurrence.id, data: occurrence.data });
