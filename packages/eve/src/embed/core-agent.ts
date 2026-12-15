@@ -93,8 +93,10 @@ export interface CoreAgentInput {
   readonly preLayers?: readonly HarnessLayer[];
   readonly postLayers?: readonly HarnessLayer[];
   readonly resolveModel?: KernelConfig["resolveModel"];
+  readonly eagerToolExecution?: boolean;
   readonly reasoning?: AgentReasoningDefinition;
   readonly compaction?: {
+    readonly model?: RuntimeModelReference;
     readonly threshold?: number;
   };
   readonly limits?: {
@@ -255,6 +257,7 @@ export interface CoreAgent {
   readonly agentIdentity: AgentIdentity;
   readonly cacheScope: string;
   readonly defaultSettings?: KernelConfig["defaultSettings"];
+  readonly eagerToolExecution?: boolean;
   readonly harness: HarnessStack;
   readonly modelReference: RuntimeModelReference;
   readonly resolveModel: KernelConfig["resolveModel"];
@@ -415,8 +418,11 @@ export function createCoreAgent(input: CoreAgentInput): CoreAgent {
 
   const limit = input.limits?.sessionUsage;
   const defaultSettings: KernelConfig["defaultSettings"] =
-    input.reasoning !== undefined || input.compaction?.threshold !== undefined
+    input.reasoning !== undefined ||
+    input.compaction?.threshold !== undefined ||
+    input.compaction?.model !== undefined
       ? {
+          ...(input.compaction?.model !== undefined && { compactionModel: input.compaction.model }),
           ...(input.reasoning !== undefined && { reasoning: input.reasoning }),
           ...(input.compaction?.threshold !== undefined && {
             thresholdPercent: input.compaction.threshold,
@@ -433,6 +439,7 @@ export function createCoreAgent(input: CoreAgentInput): CoreAgent {
     },
     cacheScope: id,
     ...(defaultSettings !== undefined && { defaultSettings }),
+    ...(input.eagerToolExecution === true && { eagerToolExecution: true }),
     harness: stack,
     modelReference,
     resolveModel: input.resolveModel ?? (async (reference) => reference.id),

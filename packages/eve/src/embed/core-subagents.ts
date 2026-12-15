@@ -571,6 +571,7 @@ export function createCoreActorRuntime(
     cacheScope: core.cacheScope,
     continuations,
     ...(core.defaultSettings !== undefined && { defaultSettings: core.defaultSettings }),
+    ...(core.eagerToolExecution === true && { eagerToolExecution: true }),
     ...(subagents !== undefined && {
       externalUsage: (sid) => unchargedTaskUsage(options.storage, sid),
     }),
