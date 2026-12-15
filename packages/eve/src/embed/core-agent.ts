@@ -1,7 +1,7 @@
 import type { LanguageModel } from "ai";
 
 import type { StepLifecyclePort } from "#context/core-host.js";
-import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
+import { DynamicSubagentAgentConfigKey, type AgentIdentity } from "#context/keys.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
@@ -252,6 +252,7 @@ const DEFAULT_SLEEP = defineBuiltinDurableTool<{ readonly seconds: number }>({
 
 export interface CoreAgent {
   readonly actorName?: string;
+  readonly agentIdentity: AgentIdentity;
   readonly cacheScope: string;
   readonly defaultSettings?: KernelConfig["defaultSettings"];
   readonly harness: HarnessStack;
@@ -424,6 +425,12 @@ export function createCoreAgent(input: CoreAgentInput): CoreAgent {
       : undefined;
   return {
     ...(input.name !== undefined && { actorName: input.name }),
+    agentIdentity: {
+      ...(input.model !== undefined && { defaultModelId: modelId }),
+      id,
+      ...(input.name !== undefined && { name: input.name }),
+      ...(input.nodeId !== undefined && { nodeId: input.nodeId }),
+    },
     cacheScope: id,
     ...(defaultSettings !== undefined && { defaultSettings }),
     harness: stack,

@@ -10,6 +10,7 @@ import type { StepLifecyclePort, StepLifecycleScope } from "#context/core-host.j
 import { ContextKey } from "#context/key.js";
 import { createLogger } from "#context/logging.js";
 import {
+  AgentIdentityKey,
   ChannelInstrumentationKey,
   ConnectionRegistryKey,
   SandboxKey,
@@ -229,6 +230,7 @@ export interface RuntimeStepLifecycleOptions {
 
 export interface InlineNodeResources {
   readonly agentId?: string;
+  readonly agentName?: string;
   readonly connections?: () => readonly ResolvedConnectionDefinition[] | undefined;
   readonly nodeId?: string;
   readonly sandbox?: () => Promise<AgentSandbox | undefined>;
@@ -373,6 +375,13 @@ export function createRuntimeStepLifecycle(
     );
     if (connectionRegistry !== undefined) {
       ctx.setVirtualContext(ConnectionRegistryKey, connectionRegistry);
+    }
+    if (resources?.agentId !== undefined && !ctx.has(AgentIdentityKey)) {
+      ctx.setVirtualContext(AgentIdentityKey, {
+        id: resources.agentId,
+        ...(resources.agentName !== undefined && { name: resources.agentName }),
+        ...(resources.nodeId !== undefined && { nodeId: resources.nodeId }),
+      });
     }
 
     const sandboxCreated = await createStepSandboxAccess(
@@ -1415,6 +1424,7 @@ export function toServerCoreAgentInput(
     lifecycle !== undefined && (connectionInfo.hasConnections || sandboxInfo !== undefined)
       ? lifecycle.bindNode({
           agentId,
+          agentName: name,
           ...(connectionInfo.hasConnections && {
             connections: () => connectionInfo.staticConnections,
           }),

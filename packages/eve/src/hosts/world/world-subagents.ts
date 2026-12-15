@@ -216,6 +216,7 @@ export function createWorldAgentRuntime(
   base = createWorldActorRuntime({
     ...options,
     ...(core.actorName !== undefined && { actorName: core.actorName }),
+    agentIdentity: core.agentIdentity,
     cacheScope: core.cacheScope,
     continuations,
     ...(core.defaultSettings !== undefined && { defaultSettings: core.defaultSettings }),
