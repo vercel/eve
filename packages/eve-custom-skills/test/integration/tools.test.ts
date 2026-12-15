@@ -694,37 +694,41 @@ test("when another person steers the turn, personal skills are withheld from pro
   const withAuth = <T extends { session: { id: string; auth: object } }>(
     ctx: T,
     steeredBy?: readonly (typeof bob)[],
-  ) => ({
-    ...ctx,
-    conversation: inChannel,
-    session: {
-      ...ctx.session,
-      auth: { current: alice, initiator: alice, ...(steeredBy ? { steeredBy } : {}) },
-    },
-  });
+  ) => {
+    const auth: {
+      current: typeof alice;
+      initiator: typeof alice;
+      steeredBy?: readonly (typeof bob)[];
+    } = { current: alice, initiator: alice };
+    if (steeredBy) auth.steeredBy = steeredBy;
+    return {
+      ...ctx,
+      conversation: inChannel,
+      session: {
+        ...ctx.session,
+        auth,
+      },
+    };
+  };
 
-  // Step 1: unsteered turn sees both personal and channel skills.
   const step1Custom = await resolveCustom(withAuth(base));
   const step1Always = await resolveAlwaysOn(withAuth(alwaysBase));
   assert.deepEqual(Object.keys(step1Custom ?? {}).sort(), ["channel_deploy", "deploy"]);
   assert.match(String(step1Always?.content), /Be terse\./);
   assert.match(String(step1Always?.content), /Always use bullets\./);
 
-  // Step 2 (same turn): another person steers — personal skills disappear, channel skills remain.
   const step2Custom = await resolveCustom(withAuth(base, [bob]));
   const step2Always = await resolveAlwaysOn(withAuth(alwaysBase, [bob]));
   assert.deepEqual(Object.keys(step2Custom ?? {}), ["channel_deploy"]);
   assert.doesNotMatch(String(step2Always?.content), /Be terse\./);
   assert.match(String(step2Always?.content), /Always use bullets\./);
 
-  // Step 3 (same turn, even across a cold worker): steering clears — personal skills return from memo without re-reading storage.
   mount({ storage: inMemory() });
   const step3Custom = await resolveCustom(withAuth(base));
   const step3Always = await resolveAlwaysOn(withAuth(alwaysBase));
   assert.deepEqual(Object.keys(step3Custom ?? {}).sort(), ["channel_deploy", "deploy"]);
   assert.match(String(step3Always?.content), /Be terse\./);
 
-  // Personal-only conversation (no shared scope) projects null while steered.
   const dmSteered = {
     ...dynamicContext({ id: "turn-dm" }, memoFor("custom-dm")),
     conversation: undefined,
@@ -809,7 +813,6 @@ test("scope.filter applies per-caller and mid-turn consent on the memoized snaps
     memo,
   });
 
-  // Alice (author) sees both channel skills.
   assert.deepEqual(Object.keys((await resolveCustom(forCaller(alice, memoFor("alice-c")))) ?? {}), [
     "channel_deploy",
   ]);
@@ -818,14 +821,12 @@ test("scope.filter applies per-caller and mid-turn consent on the memoized snaps
     /Keep replies under 3 bullets\./,
   );
 
-  // Step 1 (turn-1): Bob hasn't accepted Alice's channel skills, yet `list` still sees the full catalog.
   const bobCustomMemo = memoFor("bob-custom");
   const bobAlwaysMemo = memoFor("bob-always");
   assert.equal(await resolveCustom(forCaller(bob, bobCustomMemo)), null);
   assert.equal(await resolveAlwaysOn(forCaller(bob, bobAlwaysMemo)), null);
   assert.equal((await run(list, { scope: "channel" }, context({ caller: bob }))).count, 2);
 
-  // Mid-turn: Bob accepts Alice's existing skills AND creates new personal + channel skills in the same turn.
   accepted.add(`${String(aliceOnDemand.id)}:${String(aliceOnDemand.version)}`);
   accepted.add(`${String(aliceAlways.id)}:${String(aliceAlways.version)}`);
   await run(
@@ -850,7 +851,6 @@ test("scope.filter applies per-caller and mid-turn consent on the memoized snaps
     context({ caller: bob, approvedBy: bob }),
   );
 
-  // Step 2 (same turn-1, even across a cold worker): 0 storage reads; Alice's accepted skills activate while neither newly saved skill leaks into turn-1.
   configure();
   reads = 0;
   const step2Custom = await resolveCustom(forCaller(bob, bobCustomMemo));
@@ -861,7 +861,6 @@ test("scope.filter applies per-caller and mid-turn consent on the memoized snaps
   assert.doesNotMatch(String(step2Always?.content), /Arr, matey\./);
   assert.doesNotMatch(String(step2Always?.content), /Add a rocket emoji\./);
 
-  // Turn 2 picks up both newly saved skills as promised ("takes effect from the next message").
   const turn2Always = await resolveAlwaysOn(forCaller(bob, bobAlwaysMemo, "turn-2"));
   assert.match(String(turn2Always?.content), /Keep replies under 3 bullets\./);
   assert.match(String(turn2Always?.content), /Arr, matey\./);
@@ -933,7 +932,6 @@ test("oversized snapshots pin skill IDs and versions so cold workers stay consis
   const step1 = await resolveCustom(dynamicContext({ id: "turn-1" }, memo));
   assert.equal(Object.keys(step1 ?? {}).length, 39);
 
-  // Save a 40th skill mid-turn and simulate a cold worker on step 2 of the same turn.
   await run(
     create,
     {
@@ -949,7 +947,6 @@ test("oversized snapshots pin skill IDs and versions so cold workers stay consis
   assert.equal(Object.keys(step2 ?? {}).length, 39);
   assert.equal(step2?.["skill-39"], undefined);
 
-  // Next turn sees all 40 skills.
   const turn2 = await resolveCustom(dynamicContext({ id: "turn-2" }, memo));
   assert.equal(Object.keys(turn2 ?? {}).length, 40);
   assert.ok(turn2?.["skill-39"]);

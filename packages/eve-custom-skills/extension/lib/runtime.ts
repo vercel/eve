@@ -169,9 +169,6 @@ function applyTurnView(
   const visible: ScopeSkills[] = [];
   for (let index = 0; index < scopes.length; index += 1) {
     const scope = scopes[index]!;
-    // Dynamic instructions and native skills run before each model call without
-    // an approval step, so withhold non-shared scopes while another person's
-    // message steers the turn — matching `steeredPersonalScopeApproval` on reads.
     if (steered && !scope.shared) continue;
     const entry = snapshot[index];
     if (!entry || entry.unavailable === true) {
@@ -246,8 +243,6 @@ export async function loadMemoizedTurnSkills<T>(
     if (value.some((scope) => scope.unavailable === true)) return null;
     const inline: MemoizedTurnSnapshot = { kind: "inline", scopes: value };
     if (Buffer.byteLength(JSON.stringify(inline)) <= MAX_MEMO_BYTES) return inline;
-    // Pin the exact IDs and versions on overflow so cold workers stay consistent
-    // with the turn's original snapshot without exceeding the memo budget.
     const pinned: MemoizedTurnSnapshot = {
       kind: "refs",
       scopes: value.map(({ skills }) =>
