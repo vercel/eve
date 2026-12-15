@@ -125,14 +125,23 @@ needs a product or design decision only the user can make, ask the user.
 
 1. Combine the correctness fixes, accepted simplifications, and comment fixes
    from steps 2 and 3. Rerun the fast checks and the narrowest tests that cover
-   the changed paths. If an accepted simplification substantially reshaped
-   implementation logic (beyond dead-code removal or minor deduplication),
-   run one fresh-context correctness review against the local working-tree
-   diff before committing and pushing—tell the subagent to read
-   `git diff "$(git merge-base origin/<base> HEAD)"` (typically `origin/main`)
-   plus any untracked files from `git status --short` (and `gh pr view <n>`
-   for context), not `gh pr diff <n>`, since both the remote PR head and
-   `roboeve[bot]` only saw the pre-simplification code.
+   the changed paths.
+   - **Post-simplification correctness check:** If an accepted simplification
+     substantially reshaped implementation logic (beyond dead-code removal or
+     minor deduplication), run one fresh-context correctness review against the
+     local working-tree diff before committing and pushing—tell the subagent to
+     read `git diff "$(git merge-base origin/<base> HEAD)"` (typically
+     `origin/main`) plus any untracked files from `git status --short` (and
+     `gh pr view <n>` for context), not `gh pr diff <n>`, since both the remote
+     PR head and `roboeve[bot]` only saw the pre-simplification code.
+   - **Post-fix simplification gate:** Before committing, measure the diff
+     against the commit the last simplifier pass saw (`git diff --numstat`) and
+     against `$(git merge-base origin/<base> HEAD)`. If correctness, security,
+     or comment fixes (including fixes added after a post-simplification
+     correctness check) added more than ~100 production LOC, more than ~150 test
+     LOC, a new test file, or duplicated test harnesses, run one fresh-context
+     `pr-simplify` pass in report-only mode against the local working-tree diff
+     and apply accepted reductions before pushing.
 2. Commit with `git commit -s` and push. Add new commits instead of amending or
    force-pushing, so reply SHAs stay valid. PRs are squash-merged and `main`
    does not require branches to be up to date, so do not rebase only to catch
@@ -222,16 +231,19 @@ failing file and test name.
 ## 6. Loop until done
 
 After each push, return to step 3. Teammates may comment at any time, and
-Vercel Agent Review reviews each new commit. Do not re-run the simplifier on
-routine CI or comment follow-up pushes; only re-run it if later rounds bolted on
-substantial new complexity. Stop when all of these are true for the latest head
-commit:
+Vercel Agent Review reviews each new commit. Skip re-running the simplifier on
+small targeted CI or comment fixes below the step 4.1 thresholds; re-run it
+against the local working-tree diff whenever follow-up rounds cross them. Stop
+when all of these are true for the latest head commit:
 
 - All checks are green, including the Vercel Agent Review check, or the only
   failures are documented as unrelated and the user knows about them.
 - There are no unresolved review threads, except ones that wait on a human
   decision.
 - No new comments arrived since your last pass.
+- A final `git diff --numstat "$(git merge-base origin/<base> HEAD)"..HEAD`
+  check confirms no post-simplification round left unreviewed bloat or
+  duplicated test harnesses.
 
 ## 7. Merge
 
@@ -274,8 +286,11 @@ Give the user the PR URL and a short account of the work:
 
 - Correctness findings you fixed, and notable ones you skipped and why.
 - Simplifications you applied (design simplifications, unified paths, removed
-  dead code, and pruned low-value tests, with net production vs test LOC), and
-  notable ones you skipped or deferred and why.
+  dead code, and pruned low-value tests or consolidated test harnesses), with
+  both the simplification pass's net production vs test LOC delta and the total
+  `origin/<base>...HEAD` production, test, and docs LOC breakdown (never report
+  only a single pass's delta without whole-PR size), plus notable skipped or
+  deferred items and why.
 - Comments you addressed, declined, or deferred, plus threads still open.
 - CI status on the head SHA, flaky reruns with job names, and real failures
   you fixed.
