@@ -139,14 +139,15 @@ describe("ConnectionRegistryImpl", () => {
     expect(pool.size).toBe(1);
 
     const second = new ConnectionRegistryImpl([], { pool, scope: "turn-1" });
+    const hoisted = makeConnection("linear");
     await second.replaceDynamicConnections(
-      new Map([["resolver", [makeConnection("linear")]]]),
+      new Map([["resolver", [hoisted]]]),
       new Map([["linear", "v1"]]),
     );
     expect(second.getClient("linear")).toBe(client);
 
     await second.replaceDynamicConnections(
-      new Map([["resolver", [makeConnection("linear")]]]),
+      new Map([["resolver", [hoisted]]]),
       new Map([["linear", "v2"]]),
     );
     expect(close).toHaveBeenCalledOnce();

@@ -47,9 +47,9 @@ export class ConnectionRegistryImpl implements ConnectionRegistry {
 
     for (const [name, client] of this.#clients) {
       const nextConnection = nextByName.get(name);
-      if (previousByName.get(name) === nextConnection) continue;
       const previousKey = this.#dynamicPoolKeys.get(name);
       const nextKey = nextDynamicPoolKeys.get(name);
+      if (previousByName.get(name) === nextConnection && previousKey === nextKey) continue;
       if (
         previousKey !== undefined &&
         previousKey === nextKey &&

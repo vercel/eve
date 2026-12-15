@@ -358,6 +358,13 @@ export function createRuntimeStepLifecycle(
     const sessionCreated = sessionProvider.create(ctx, hydratedSession);
     ctx.setVirtualContext(SessionKey, sessionCreated.value);
 
+    if (resources?.agentId !== undefined && resources.nodeId !== undefined) {
+      ctx.setVirtualContext(McpToolCatalogAgentScopeKey, {
+        agentId: resources.agentId,
+        nodeId: resources.nodeId,
+      });
+    }
+
     const connectionRegistry = createStepConnectionRegistry(
       ctx,
       resources?.connections !== undefined
@@ -366,12 +373,6 @@ export function createRuntimeStepLifecycle(
     );
     if (connectionRegistry !== undefined) {
       ctx.setVirtualContext(ConnectionRegistryKey, connectionRegistry);
-    }
-    if (resources?.agentId !== undefined && resources.nodeId !== undefined) {
-      ctx.setVirtualContext(McpToolCatalogAgentScopeKey, {
-        agentId: resources.agentId,
-        nodeId: resources.nodeId,
-      });
     }
 
     const sandboxCreated = await createStepSandboxAccess(
