@@ -1,5 +1,4 @@
 import { stepCatalog, type StepSource } from "#definitions/harness/stack.js";
-import { appendTaskContext } from "#execution/core/background-tasks.js";
 import { TaskOutputObserverKey } from "#context/keys.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
@@ -55,9 +54,9 @@ async function settleHistory(
     turn = { ...turn, storedClientContext };
     session = setTurnClientContextState(session, storedClientContext);
   }
-  if (!hasUnansweredToolCall(messages)) {
+  if (!hasUnansweredToolCall(messages) && step.config.backgroundTasks !== undefined) {
     const observeOutput = step.ctx.get(TaskOutputObserverKey);
-    const taskContext = await appendTaskContext({
+    const taskContext = await step.config.backgroundTasks.appendContext({
       messages,
       observeOutput,
       outputContext: (toolName, callId) => toolModelOutputContext(step.ctx, toolName, callId),

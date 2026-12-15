@@ -1,6 +1,6 @@
 import type { LanguageModel } from "ai";
 
-import type { StepLifecyclePort } from "#context/core-host.js";
+import type { HostPorts, StepLifecyclePort } from "#context/core-host.js";
 import { DynamicSubagentAgentConfigKey, type AgentIdentity } from "#context/keys.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
 import {
@@ -11,8 +11,18 @@ import {
   type HarnessStack,
   type ToolEntry,
 } from "#definitions/harness/stack.js";
+import {
+  withAttachedStackContinuations,
+  type ContinuationDriver,
+} from "#execution/core/continuation-driver.js";
+import {
+  runBareCoreStep,
+  type CoreStepInput,
+  type CoreStepResult,
+} from "#execution/core/model-call-batching.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import type { HarnessToolMap, KernelConfig } from "#harness/types.js";
+import type { HarnessModelMessage } from "#harness/messages.js";
+import type { HarnessSession, HarnessToolMap, KernelConfig } from "#harness/types.js";
 import type {
   AgentReasoningDefinition,
   EveLanguageModel,
@@ -21,6 +31,7 @@ import type {
 } from "#shared/agent-definition.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import type { Harness } from "#shared/harness-definition.js";
+import type { SessionCapabilities } from "#shared/session-types.js";
 import type { defineTool as DefineToolFn, ToolDefinition } from "#tools/definition.js";
 
 const DEFINITION_KEY = Symbol.for("eve.definition-source-key");
@@ -115,11 +126,16 @@ export interface CoreAgent {
 }
 
 export interface CoreAgentAssemblyDefaults {
-  readonly applyDefaults?: (context: {
+  readonly extraTools?: (context: {
     readonly harnessProvidedToolNames: ReadonlySet<string>;
     readonly id: string;
-    readonly toolMap: Map<string, HarnessToolDefinition>;
-  }) => void;
+    readonly toolMap: ReadonlyMap<string, HarnessToolDefinition>;
+  }) => readonly (readonly [
+    string,
+    Omit<ToolDefinition<any, any>, "execute"> & {
+      readonly execute?: ToolDefinition<any, any>["execute"];
+    },
+  ])[];
   readonly implicitHarness?: Harness;
 }
 
@@ -160,7 +176,7 @@ export function assembleCoreAgent(
       : [{ harness: defaults.implicitHarness, implicit: true as const, label: "eve" }]),
   ]);
 
-  if (defaults?.applyDefaults !== undefined) {
+  if (defaults?.extraTools !== undefined) {
     const harnessProvidedToolNames = new Set<string>();
     for (const layer of [
       ...userHarness.layers,
@@ -170,7 +186,9 @@ export function assembleCoreAgent(
       if (layer.staticTools === undefined) continue;
       for (const name of layer.staticTools.keys()) harnessProvidedToolNames.add(name);
     }
-    defaults.applyDefaults({ harnessProvidedToolNames, id, toolMap });
+    for (const [name, def] of defaults.extraTools({ harnessProvidedToolNames, id, toolMap })) {
+      toolMap.set(name, coreToolDefinition(name, def));
+    }
   }
 
   const instructionList =
@@ -243,29 +261,28 @@ export function assembleCoreAgent(
   };
 
   const limit = input.limits?.sessionUsage;
+  const compaction = input.compaction;
   const defaultSettings: KernelConfig["defaultSettings"] =
     input.reasoning !== undefined ||
-    input.compaction?.threshold !== undefined ||
-    input.compaction?.model !== undefined
+    compaction?.threshold !== undefined ||
+    compaction?.model !== undefined
       ? {
-          ...(input.compaction?.model !== undefined && { compactionModel: input.compaction.model }),
-          ...(input.reasoning !== undefined && { reasoning: input.reasoning }),
-          ...(input.compaction?.threshold !== undefined && {
-            thresholdPercent: input.compaction.threshold,
-          }),
+          compactionModel: compaction?.model,
+          reasoning: input.reasoning,
+          thresholdPercent: compaction?.threshold,
         }
       : undefined;
   return {
-    ...(input.name !== undefined && { actorName: input.name }),
+    actorName: input.name,
     agentIdentity: {
-      ...(input.model !== undefined && { defaultModelId: modelId }),
+      defaultModelId: input.model === undefined ? undefined : modelId,
       id,
-      ...(input.name !== undefined && { name: input.name }),
-      ...(input.nodeId !== undefined && { nodeId: input.nodeId }),
+      name: input.name,
+      nodeId: input.nodeId,
     },
     cacheScope: id,
-    ...(defaultSettings !== undefined && { defaultSettings }),
-    ...(input.eagerToolExecution === true && { eagerToolExecution: true }),
+    defaultSettings,
+    eagerToolExecution: input.eagerToolExecution === true ? true : undefined,
     harness: stack,
     modelReference,
     resolveModel: input.resolveModel ?? (async (reference) => reference.id),
@@ -276,4 +293,63 @@ export function assembleCoreAgent(
 
 export function createBareCoreAgent(input: BareCoreAgentInput): CoreAgent {
   return assembleCoreAgent(input);
+}
+
+export interface BareCoreSessionOptions {
+  readonly agent: BareCoreAgentInput | CoreAgent;
+  readonly sessionId?: string;
+  readonly capabilities?: SessionCapabilities;
+  readonly continuations?: readonly ContinuationDriver[];
+  readonly hostPorts?: HostPorts;
+  readonly maxSteps?: number;
+  readonly now?: () => number;
+  readonly onEvent?: CoreStepInput["onEvent"];
+}
+
+export interface BareCoreSessionHandle {
+  readonly sessionId: string;
+  send(message: string, options?: { readonly abortSignal?: AbortSignal }): Promise<CoreStepResult>;
+  wake(options?: { readonly abortSignal?: AbortSignal }): Promise<CoreStepResult>;
+  clear(): Promise<CoreStepResult>;
+  end(reason?: string): Promise<CoreStepResult>;
+  history(): readonly HarnessModelMessage[];
+  session(): HarnessSession;
+}
+
+export function createBareCoreSession(options: BareCoreSessionOptions): BareCoreSessionHandle {
+  const { agent, sessionId: explicitId, ...stepOptions } = options;
+  const core = "modelReference" in agent ? agent : createBareCoreAgent(agent);
+  const sessionId = explicitId ?? `session_${crypto.randomUUID()}`;
+  const now = options.now ?? Date.now;
+  const continuations = withAttachedStackContinuations(options.continuations, core.harness, now);
+  let current: HarnessSession = {
+    compaction: {},
+    continuationToken: `bare:${sessionId}`,
+    history: [],
+    sessionId,
+  };
+  let serializedContext: Record<string, unknown> | undefined;
+  const step = async (extra?: Pick<CoreStepInput, "abortSignal" | "control" | "input">) => {
+    const result = await runBareCoreStep({
+      ...stepOptions,
+      ...core,
+      ...extra,
+      continuations,
+      now,
+      serializedContext,
+      session: current,
+    });
+    current = result.session;
+    serializedContext = result.serializedContext;
+    return result;
+  };
+  return {
+    clear: () => step({ control: "clear" }),
+    end: (reason) => step({ control: { kind: "end", reason } }),
+    history: () => [...current.history],
+    send: (message, opts) => step({ abortSignal: opts?.abortSignal, input: { message } }),
+    session: () => current,
+    sessionId,
+    wake: (opts) => step({ abortSignal: opts?.abortSignal }),
+  };
 }

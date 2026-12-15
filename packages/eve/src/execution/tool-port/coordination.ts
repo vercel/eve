@@ -7,7 +7,7 @@ import type {
 } from "#shared/runtime-action-types.js";
 import { SKILL_ENTRY_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { skillTarget } from "#shared/action-request-name.js";
-import { readHitlState } from "#harness/hitl/index.js";
+import { readHitlState } from "#harness/hitl/view.js";
 import {
   findBlockingWorkflowToolRun,
   removeBlockingWorkflowToolRuns,

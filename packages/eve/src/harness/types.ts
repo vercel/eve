@@ -249,13 +249,161 @@ export interface SessionInstrumentation {
   ) => Promise<TResult>;
 }
 
+export interface BackgroundTasksPort {
+  readonly appendContext: (input: {
+    readonly messages: readonly HarnessModelMessage[];
+    readonly observeOutput?: import("#execution/core/background-tasks.js").TaskOutputObserver;
+    readonly outputContext: import("#execution/core/background-tasks.js").ToolModelOutputContextFactory;
+    readonly session: HarnessSession;
+    readonly tools: HarnessToolLookup | (() => Promise<HarnessToolLookup>);
+  }) => Promise<{
+    readonly messages: readonly HarnessModelMessage[];
+    readonly session: HarnessSession;
+  }>;
+  readonly workingError: (workingTasks: readonly string[]) => string;
+}
+
+export interface CompactionPort {
+  readonly compact: (
+    runtime: import("#execution/core/step-session.js").StepRuntime,
+    store: import("#execution/core/step-session.js").SessionStore,
+  ) => Promise<StepResult>;
+  readonly turnInput: (messages: readonly HarnessModelMessage[]) => HarnessModelMessage | undefined;
+  readonly tokenCount: (
+    messages: readonly ModelMessage[],
+    config: CompactionState,
+    requestEnvelopeTokens?: number,
+    previousEnvelopeTokens?: number,
+  ) => number;
+  readonly beforeCall: (
+    runtime: import("#execution/core/step-session.js").StepRuntime,
+    store: import("#execution/core/step-session.js").SessionStore,
+    input: {
+      readonly messages: readonly HarnessModelMessage[];
+      readonly promptMessages: readonly HarnessModelMessage[];
+      readonly model: import("ai").LanguageModel;
+      readonly reference: RuntimeModelReference;
+      readonly renew?: (rejection: unknown) => Promise<void>;
+      readonly requestEnvelopeTokens: number;
+      readonly request: {
+        readonly instructions: string | SystemModelMessage | SystemModelMessage[] | undefined;
+        readonly tools?: import("ai").ToolSet;
+      };
+      readonly snapshot?: {
+        readonly instructions: readonly import("#shared/harness-definition.js").InstructionBlock[];
+        readonly tools: Readonly<
+          Record<string, import("#shared/harness-definition.js").HarnessTool>
+        >;
+      };
+      readonly overflow?: true;
+    },
+  ) => Promise<HarnessModelMessage[] | undefined>;
+  readonly nativeFor: (model: {
+    readonly provider: string;
+    readonly modelId: string;
+  }) => import("#execution/model-port/model-profile.js").NativeCompactionProfile | undefined;
+  readonly prepareNative: (
+    profile: import("#execution/model-port/model-profile.js").ModelProfile,
+    request: {
+      readonly messages: readonly ModelMessage[];
+      readonly providerOptions: Record<string, JsonObject> | undefined;
+    },
+  ) => {
+    readonly messages: ModelMessage[];
+    readonly providerOptions: Record<string, JsonObject> | undefined;
+  };
+  readonly warnUnreadable: (
+    profile: import("#execution/model-port/model-profile.js").ModelProfile,
+    messages: readonly ModelMessage[],
+    model: { readonly provider: string; readonly modelId: string },
+  ) => string | undefined;
+  readonly measure: (
+    config: CompactionState,
+    measured: {
+      readonly promptMessages?: readonly ModelMessage[];
+      readonly inputTokens?: number;
+      readonly modelId: string;
+      readonly promptMessageCount?: number;
+      readonly requestEnvelopeTokens?: number;
+    },
+  ) => CompactionState;
+}
+
+export interface HitlPort {
+  readonly admit: (
+    runtime: import("#execution/core/step-session.js").StepRuntime,
+    store: import("#execution/core/step-session.js").SessionStore,
+    input: HarnessStepInput | undefined,
+    options: { readonly takeQueued: boolean },
+  ) => Promise<import("#execution/hitl/intake.js").HumanInputIntake>;
+  readonly apply: (
+    runtime: import("#execution/core/step-session.js").StepRuntime,
+    store: import("#execution/core/step-session.js").SessionStore,
+    decided: import("#execution/hitl/intake.js").HumanDecisions,
+  ) => Promise<StepResult | undefined>;
+  readonly memory: (
+    store: Pick<import("#execution/core/step-session.js").SessionStore, "view">,
+  ) => import("#approval/evaluation.js").ApprovalMemory;
+  readonly defer: (
+    store: import("#execution/core/step-session.js").SessionStore,
+    input: HarnessStepInput | undefined,
+  ) => Promise<HarnessStepInput>;
+  readonly budget: (
+    runtime: import("#execution/core/step-session.js").StepRuntime,
+    store: import("#execution/core/step-session.js").SessionStore,
+    messages: readonly ModelMessage[],
+  ) => Promise<StepResult | undefined>;
+  readonly queue: (
+    store: import("#execution/core/step-session.js").SessionStore,
+    input: HarnessStepInput | undefined,
+    turnOnly?: boolean,
+  ) => Promise<void>;
+  readonly park: (
+    runtime: import("#execution/core/step-session.js").StepRuntime,
+    store: import("#execution/core/step-session.js").SessionStore,
+    step: {
+      readonly event: StepCoordinates;
+      readonly messages: readonly ModelMessage[];
+      readonly tools: HarnessToolLookup;
+      readonly endsTurn?: true;
+      readonly excludedTools?: readonly string[];
+      readonly extendHistory?: readonly ModelMessage[];
+      readonly program?: { readonly callId: string };
+    },
+    batch: {
+      readonly asks?: readonly import("#harness/session-machine/view.js").ApprovalAsk[];
+      readonly clearances?: Readonly<Record<string, import("#harness/clearance.js").Clearance>>;
+      readonly continuations?: readonly import("#kernel/continuation.js").ToolContinuation[];
+      readonly promoted?: readonly import("#tools/task-handoff.js").PromotedTaskCall[];
+      readonly signIns?: readonly import("#execution/tool-port/call-executor.js").ToolSignIn[];
+      readonly workflowCalls?: readonly import("#execution/tool-port/coordination.js").CoordinationToolCall[];
+    },
+  ) => Promise<StepResult>;
+  readonly settle: (
+    runtime: import("#execution/core/step-session.js").StepRuntime,
+    store: import("#execution/core/step-session.js").SessionStore,
+    intake: Extract<import("#execution/hitl/intake.js").HumanInputIntake, { readonly kind: "run" }>,
+  ) => Promise<import("#execution/hitl/intake.js").HumanDecisions>;
+  readonly signIn: (
+    runtime: import("#execution/core/step-session.js").StepRuntime,
+    store: import("#execution/core/step-session.js").SessionStore,
+    signIn: {
+      readonly challenges: readonly AuthorizationChallenge[];
+      readonly calls?: readonly import("#harness/inline-tool-authorization.js").StoppedCall[];
+    },
+  ) => Promise<StepResult>;
+}
+
 export interface KernelConfig {
   readonly steeringSignal?: AbortSignal;
   readonly abortSignal?: AbortSignal;
+  readonly backgroundTasks?: BackgroundTasksPort;
   readonly capabilities?: SessionCapabilities;
   readonly checkpoint?: (session: HarnessSession) => Promise<void>;
+  readonly compaction?: CompactionPort;
   readonly continuations?: readonly import("#execution/core/continuation-driver.js").ContinuationDriver[];
   readonly ctx: import("#context/container.js").AlsContext;
+  readonly hitl?: HitlPort;
   readonly now?: () => number;
   readonly environment?: string;
   readonly eveVersion?: string;

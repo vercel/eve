@@ -58,11 +58,12 @@ import type {
 } from "#protocol/session-projection/tables.js";
 import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
-import type { Commit } from "#harness/types.js";
+import type { Commit, HarnessStepInput } from "#harness/types.js";
+import { coalesceTurnInputs } from "#harness/messages.js";
 import { commitOf, transition, type Transition } from "./commit.js";
 import type { HistoryChange } from "./history.js";
 import { SIGN_IN_DECLINED, signInAttemptKey } from "#harness/hitl/sign-ins.js";
-import { omitClientContext } from "#shared/client-context.js";
+import { hasWakingTurnInput, omitClientContext } from "#shared/client-context.js";
 import type { StoppedCall } from "#harness/inline-tool-authorization.js";
 import type { SkillLoadProvenance } from "#shared/step-catalog.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
@@ -824,4 +825,27 @@ function clearedInteractions(view: SessionView): SessionEvent[] {
     .map((row) =>
       withdrawInteraction(row.interactionId, "The context was cleared.", "interrupted"),
     );
+}
+
+export function clearQueuedTurnInput(view: SessionView): Transition {
+  return transition({ events: [], turn: { ...view.turn, queued: undefined } });
+}
+
+export function queueTurnInput(
+  view: SessionView,
+  queued: HarnessStepInput | undefined,
+): Transition {
+  return transition({
+    events: [],
+    turn:
+      queued === undefined || (!hasWakingTurnInput(queued) && !queued.deliveries?.length)
+        ? view.turn
+        : {
+            ...view.turn,
+            queued:
+              view.turn.queued === undefined
+                ? queued
+                : coalesceTurnInputs(view.turn.queued, queued),
+          },
+  });
 }

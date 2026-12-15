@@ -35,7 +35,7 @@ import { requireClearance, type Clearance } from "#harness/clearance.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import { storedProjection, type RuntimeWait } from "#harness/session-machine/view.js";
-import type { HarnessSession, HarnessToolLookup } from "#harness/types.js";
+import type { BackgroundTasksPort, HarnessSession, HarnessToolLookup } from "#harness/types.js";
 import { TASK_ID_INPUT } from "#protocol/task-tools.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
@@ -56,6 +56,11 @@ export {
   renderFinalOutputWhileWorkingError,
   workingTaskIds,
   writeTaskTable,
+};
+
+export const defaultBackgroundTasksPort: BackgroundTasksPort = {
+  appendContext: appendTaskContext,
+  workingError: renderFinalOutputWhileWorkingError,
 };
 
 const ABSENT_TASK_IDS: ReadonlySet<string> = new Set(["", "undefined", "null"]);

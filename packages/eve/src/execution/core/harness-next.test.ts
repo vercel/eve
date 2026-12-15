@@ -11,6 +11,7 @@ import { resolveCoreHost } from "#context/core-host.js";
 import { createTask, readTaskTable, writeTaskTable } from "#execution/core/background-tasks.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
+import { defaultHitlPort } from "#execution/hitl/intake.js";
 import { anchorToTurn, createUserMessage } from "#harness/messages.js";
 import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
 import { eventsOf } from "#harness/publication.js";
@@ -70,6 +71,7 @@ function setupHarnessTurn(
     config: {
       ctx,
       harness: core?.harness ?? EMPTY_STACK,
+      hitl: defaultHitlPort,
       resolveModel: async () => {
         throw new Error("unused");
       },

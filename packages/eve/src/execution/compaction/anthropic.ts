@@ -64,25 +64,26 @@ export function anthropicUnreadableWarning(
   return `The history holds an Anthropic compaction block that ${model.provider} ${model.modelId} cannot read, so eve leaves it out of the request and the model loses what it held. Switch back to Anthropic, or compact again with a text strategy.`;
 }
 
-export const anthropicNativeCompaction: NativeCompactionProfile = createNativeCompactionProfile({
-  assertReply: (ctx, { finishReason, messages }) => {
-    const last = messages.at(-1);
-    const block = last === undefined ? undefined : compactionOf(last);
-    if (block === undefined) {
-      throw new Error(
-        `${ctx.model.provider} ${ctx.model.modelId} answered the compaction request without a compaction block (finish reason: ${finishReason}).`,
-      );
-    }
-    if (!block.signed) {
-      throw new Error(
-        `${ctx.model.provider} ${ctx.model.modelId} answered the compaction request with an unsigned compaction block, which cannot be replayed.`,
-      );
-    }
-  },
-  gatewayOnlyError: (configured) =>
-    `Anthropic compaction, a compaction request or a stored compaction block, only works on Anthropic, and this agent's gateway.only (${configured.join(", ")}) excludes anthropic, so eve did not send the history.`,
-  gatewayVendor: "anthropic",
-  isTrigger: (providerOptions) => providerOptions?.anthropic?.compaction !== undefined,
-  recordAt: lastCompactionIndex,
-  triggerOptions: () => ({ anthropic: { compaction: { type: "summarize" } } }),
-});
+export const anthropicNativeCompaction: NativeCompactionProfile =
+  /*#__PURE__*/ createNativeCompactionProfile({
+    assertReply: (ctx, { finishReason, messages }) => {
+      const last = messages.at(-1);
+      const block = last === undefined ? undefined : compactionOf(last);
+      if (block === undefined) {
+        throw new Error(
+          `${ctx.model.provider} ${ctx.model.modelId} answered the compaction request without a compaction block (finish reason: ${finishReason}).`,
+        );
+      }
+      if (!block.signed) {
+        throw new Error(
+          `${ctx.model.provider} ${ctx.model.modelId} answered the compaction request with an unsigned compaction block, which cannot be replayed.`,
+        );
+      }
+    },
+    gatewayOnlyError: (configured) =>
+      `Anthropic compaction, a compaction request or a stored compaction block, only works on Anthropic, and this agent's gateway.only (${configured.join(", ")}) excludes anthropic, so eve did not send the history.`,
+    gatewayVendor: "anthropic",
+    isTrigger: (providerOptions) => providerOptions?.anthropic?.compaction !== undefined,
+    recordAt: lastCompactionIndex,
+    triggerOptions: () => ({ anthropic: { compaction: { type: "summarize" } } }),
+  });

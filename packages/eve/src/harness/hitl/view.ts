@@ -1,1 +1,1 @@
-export { holdsHitlRequests } from "./requests.js";
+export { holdsHitlRequests, readHitlState } from "./requests.js";

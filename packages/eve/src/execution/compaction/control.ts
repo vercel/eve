@@ -1,15 +1,25 @@
 import { compactionConfig } from "#execution/compaction/config.js";
-import { getInputTokenCount } from "#execution/compaction/engine.js";
-import { decideHistory, lazyChange } from "#execution/compaction/step.js";
+import { getInputTokenCount, withPromptMeasurement } from "#execution/compaction/engine.js";
+import {
+  compactedTurnInput,
+  decideHistory,
+  historyBeforeCall,
+  lazyChange,
+} from "#execution/compaction/step.js";
 import { effectiveSessionUsage } from "#execution/hitl/intake.js";
 import { resolveEffectiveRuntimeModel } from "#execution/model-port/call/model.js";
 import { credentialedModelOf } from "#execution/model-port/call/credentialed-model.js";
+import {
+  nativeCompactionFor,
+  prepareNativeCompactionRequest,
+  unreadableCompactionWarning,
+} from "#execution/model-port/model-profile.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import { checkSessionUsageLimit, DEFAULT_SESSION_USAGE_LIMIT } from "#harness/hitl/index.js";
 import { validateHarnessModelMessages } from "#harness/messages.js";
 import { admitControl, settleDelivery } from "#harness/session-machine/deliveries.js";
 import { controlDeliveryFor } from "#harness/session-machine/transitions.js";
-import type { StepResult } from "#harness/types.js";
+import type { CompactionPort, StepResult } from "#harness/types.js";
 import { createLogger, logError } from "#context/logging.js";
 import { nextChangeId, nextRunId } from "#protocol/session-projection.js";
 
@@ -81,3 +91,14 @@ export async function compactHistory(
   await store.apply(settleDelivery(deliveryId, outcome, reason));
   return { outcome: { kind: "idle" }, session: store.session() };
 }
+
+export const defaultCompactionPort: CompactionPort = {
+  beforeCall: historyBeforeCall,
+  compact: compactHistory,
+  measure: withPromptMeasurement,
+  nativeFor: nativeCompactionFor,
+  prepareNative: prepareNativeCompactionRequest,
+  tokenCount: getInputTokenCount,
+  turnInput: compactedTurnInput,
+  warnUnreadable: unreadableCompactionWarning,
+};

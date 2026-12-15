@@ -45,3 +45,27 @@ export function writeRunningWork(
   if (tasks.length > 0) record.tasks = tasks;
   return { ...state, [RUNNING_WORK_STATE_KEY]: record };
 }
+
+export const workingTaskIds = (session: { readonly state?: SessionStateMap }): readonly string[] =>
+  readRunningWork(session.state).tasks.flatMap((entry) =>
+    isObject(entry) &&
+    typeof entry.id === "string" &&
+    entry.id.length > 0 &&
+    Array.isArray(entry.calls) &&
+    entry.calls.length > 0
+      ? [entry.id]
+      : [],
+  );
+
+export function clearTaskResults<T extends { readonly state?: SessionStateMap }>(session: T): T {
+  const stored = readRunningWork(session.state).tasks;
+  let changed = false;
+  const cleared = stored.map((entry) =>
+    isObject(entry) && Array.isArray(entry.results) && entry.results.length > 0
+      ? ((changed = true), { ...entry, results: [] })
+      : entry,
+  );
+  return changed
+    ? { ...session, state: writeRunningWork(session.state, { tasks: cleared }) }
+    : session;
+}

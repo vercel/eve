@@ -18,7 +18,7 @@ import type { Announcement } from "#harness/announcements.js";
 import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SessionView } from "#harness/session-machine/view.js";
-import type { HarnessSession } from "#harness/types.js";
+import type { BackgroundTasksPort, HarnessSession } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
 import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
@@ -143,6 +143,7 @@ export type StepInfo = {
 export type StepSource = {
   readonly config: {
     readonly abortSignal?: AbortSignal;
+    readonly backgroundTasks?: BackgroundTasksPort;
     readonly harness: HarnessStack;
   };
   readonly ctx: ContextAccessor;

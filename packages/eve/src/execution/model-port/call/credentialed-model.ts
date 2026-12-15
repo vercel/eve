@@ -1,5 +1,4 @@
 import type { CredentialedModel, ModelCredentialsPort } from "#context/core-host.js";
-import { stopForSignIn } from "#execution/hitl/intake.js";
 import {
   failModelSelection,
   failTurn,
@@ -73,5 +72,8 @@ export async function handleModelCredentialError(
     return await fail(cause);
   }
   await beforePark?.();
-  return await stopForSignIn(runtime, store, signIn);
+  if (runtime.config.hitl === undefined) {
+    throw new Error("Model sign-in is unavailable in bare mode.");
+  }
+  return await runtime.config.hitl.signIn(runtime, store, signIn);
 }

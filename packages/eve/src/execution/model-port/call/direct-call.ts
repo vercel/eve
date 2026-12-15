@@ -12,6 +12,7 @@ import {
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import {
   modelIdentity,
+  nativeCompactionFor,
   prepareNativeCompactionRequest,
   resolveModelProfile,
 } from "#execution/model-port/model-profile.js";
@@ -358,6 +359,7 @@ export async function createDirectModelCaller(
             baseTarget,
             config.resolveModel,
             runtime.hostPorts.modelCredentials,
+            nativeCompactionFor,
           );
           const activeSnapshot = modelSnapshotOf(active.reference, modelIdentity(active.model))!;
           const destProviderOptions = mergeProviderOptionsShallow(

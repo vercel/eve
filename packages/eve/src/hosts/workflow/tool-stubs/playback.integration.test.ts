@@ -9,6 +9,7 @@ import { previewPrompt } from "#execution/step/prompt.js";
 import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
 import { toolStubPlayback } from "#execution/tool-stub-host.js";
 import { workflowToolStubs } from "#hosts/workflow/host/tool-stubs.js";
+import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
 import { appendTaskContext } from "#execution/tasks/model-step.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { toolCallContext } from "#testing/tool-output-context.js";
@@ -277,7 +278,7 @@ describe("durable tool stub playback", () => {
           context.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
           const prepared = await previewPrompt(
             {
-              config: { harness: stack },
+              config: { backgroundTasks: defaultBackgroundTasksPort, harness: stack },
               ctx: context,
               finalReplyOnly: false,
               session: snapshot,

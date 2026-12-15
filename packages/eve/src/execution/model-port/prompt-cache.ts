@@ -1,7 +1,62 @@
-import type { ModelMessage, SystemModelMessage, ToolSet } from "ai";
+import type { LanguageModel, ModelMessage, SystemModelMessage, ToolSet } from "ai";
 
-import type { ModelProfile } from "#execution/model-port/model-profile.js";
+import type { ModelProfile, NativeCompactionProfile } from "#execution/model-port/model-profile.js";
+import type { AgentPromptCacheDefinition } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
+
+const PRE_GEMINI_3_MODEL =
+  /(^|\/)gemini-(?:[12](?:[.-]|$)|pro(?:-vision)?$|robotics-er-1\.5(?:[.-]|$))/i;
+
+const lowerCaseOrEmpty = (value: unknown): string =>
+  typeof value === "string" ? value.toLowerCase() : "";
+
+export function modelIdentity(model: LanguageModel): {
+  readonly provider: string;
+  readonly modelId: string;
+} {
+  return typeof model === "string"
+    ? { provider: "gateway", modelId: model }
+    : {
+        provider: typeof model.provider === "string" ? model.provider : "",
+        modelId: typeof model.modelId === "string" ? model.modelId : "",
+      };
+}
+
+export function resolveBaseModelProfile(
+  model: LanguageModel,
+  promptCache?: AgentPromptCacheDefinition,
+  nativeCompaction?: NativeCompactionProfile,
+): ModelProfile {
+  const provider = typeof model === "string" ? "gateway" : lowerCaseOrEmpty(model.provider);
+  const modelId = typeof model === "string" ? model : lowerCaseOrEmpty(model.modelId);
+  const topLevelProvider = provider.split(".")[0]!;
+  if (topLevelProvider === "gateway") {
+    const vendor = modelId.split("/")[0]!;
+    return {
+      anthropicCache:
+        vendor === "anthropic" && promptCache?.anthropic?.ttl === "1h" ? { ttl: "1h" } : undefined,
+      filesOutsideToolResults: false,
+      gateway: true,
+      googleSearchDropsTools: PRE_GEMINI_3_MODEL.test(modelId),
+      nativeCompaction,
+      provider: vendor,
+      rejectsAssistantFinalPrompt: vendor === "anthropic",
+    };
+  }
+  const anthropic =
+    promptCache?.anthropic !== undefined ||
+    provider.includes("anthropic") ||
+    (provider.includes("bedrock") && modelId.includes("anthropic"));
+  return {
+    anthropicCache: anthropic ? { ttl: promptCache?.anthropic?.ttl ?? "5m" } : undefined,
+    filesOutsideToolResults: provider.endsWith(".chat") || provider.includes("openai-compatible"),
+    gateway: false,
+    googleSearchDropsTools: PRE_GEMINI_3_MODEL.test(modelId),
+    nativeCompaction,
+    provider: topLevelProvider,
+    rejectsAssistantFinalPrompt: anthropic,
+  };
+}
 
 const ANTHROPIC_CACHE_MARKERS = Object.freeze({
   "5m": Object.freeze({

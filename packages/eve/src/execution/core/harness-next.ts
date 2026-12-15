@@ -10,14 +10,16 @@ import {
   stepCatalog,
   stepDraft,
 } from "#definitions/harness/stack.js";
-import { workingTaskIds } from "#execution/core/background-tasks.js";
-import { enforceBudget, humanInputContext, parkBatch } from "#execution/hitl/intake.js";
+import { workingTaskIds } from "#execution/core/running-work.js";
 import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { callsEndTurn } from "#execution/step/after-model.js";
 import {
+  EMPTY_APPROVAL_MEMORY,
+  enforceStepBudget,
   failTurn,
+  parkStepBatch,
   prepareModelCall,
   stepSourceOf,
   type SessionStore,
@@ -331,7 +333,7 @@ async function executeHarnessCalls(
     );
   }
 
-  const overBudget = await enforceBudget(runtime, store, store.session().history);
+  const overBudget = await enforceStepBudget(runtime, store, store.session().history);
   if (overBudget !== undefined) return overBudget;
 
   const failed = await prepareModelCall(runtime, store, {
@@ -397,7 +399,7 @@ async function executeHarnessCalls(
     toolCalls.map(({ input, toolCallId, toolName }) => ({ callId: toolCallId, input, toolName })),
     {
       abortSignal: options.abortSignal,
-      approvalMemory: humanInputContext(store).approvalMemory,
+      approvalMemory: runtime.config.hitl?.memory(store) ?? EMPTY_APPROVAL_MEMORY,
       beforeToolStart: async () => {
         await runtime.config.checkpoint?.(store.session());
       },
@@ -437,7 +439,7 @@ async function executeHarnessCalls(
     batch.promoted.length > 0 ||
     batch.signIns.length > 0
   ) {
-    return await parkBatch(
+    return await parkStepBatch(
       runtime,
       store,
       {

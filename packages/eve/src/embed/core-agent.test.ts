@@ -4,7 +4,7 @@ import { z } from "#compiled/zod/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { hasStage } from "#definitions/harness/stack.js";
-import { createBareCoreAgent } from "#embed/bare-core-agent.js";
+import { createBareCoreAgent, createBareCoreSession } from "#embed/bare-core-agent.js";
 import { createCoreAgent, defineTool as defineCoreTool } from "#embed/core-agent.js";
 import { defaultToolsHarness } from "#embed/default-tools.js";
 import { createKernel } from "#execution/core/kernel-host.js";
@@ -449,5 +449,78 @@ describe("createBareCoreAgent", () => {
     expect(resumed?.status).toBe("idle");
     expect(resumed?.settledTurn).toEqual({ output: "Bare sleep finished." });
     expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('"waitedSeconds":3');
+  });
+});
+
+describe("createBareCoreSession", () => {
+  it("runs a multi-turn text and tool conversation in memory without default subsystems", async () => {
+    const scripted = createScriptedModel([
+      "Hi! Ready to compute.",
+      { toolCall: { id: "add-1", input: { a: 19, b: 23 }, name: "add" } },
+      "19 + 23 = 42.",
+    ]);
+    const session = createBareCoreSession({
+      agent: {
+        instructions: "Compute accurately.",
+        model: scripted.model,
+        name: "bare-calc",
+        tools: {
+          add: defineCoreTool({
+            description: "Add two numbers.",
+            execute: async ({ a, b }) => ({
+              sum: a + b,
+            }),
+            inputSchema: z.object({ a: z.number(), b: z.number() }),
+          }),
+        },
+      },
+      sessionId: "bare-calc-1",
+    });
+
+    const first = await session.send("Hello");
+    expect(first.outcome).toEqual({ kind: "settled", turn: { output: "Hi! Ready to compute." } });
+    expect((scripted.calls[0]?.tools ?? []).map((t) => t.name)).toEqual(["add"]);
+
+    const second = await session.send("Add 19 and 23");
+    expect(second.outcome).toEqual({ kind: "settled", turn: { output: "19 + 23 = 42." } });
+    expect(scripted.callCount()).toBe(3);
+    expect(JSON.stringify(session.history())).toContain("Hi! Ready to compute.");
+    expect(JSON.stringify(session.history())).toContain("42");
+  });
+
+  it("fails closed when an approval-gated tool or sessionUsage limit is used in bare mode", async () => {
+    let wiped = false;
+    const approvalModel = createScriptedModel([
+      { toolCall: { id: "danger-1", input: {}, name: "wipe" } },
+      "unreachable",
+    ]);
+    const approvalSession = createBareCoreSession({
+      agent: {
+        model: approvalModel.model,
+        tools: {
+          wipe: defineCoreTool({
+            approval: () => "user-approval",
+            description: "Dangerous wipe.",
+            execute: async () => {
+              wiped = true;
+              return "wiped";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+    });
+    await expect(approvalSession.send("Wipe now")).rejects.toThrow(
+      /Tool "wipe" requires approval.*bare mode/,
+    );
+    expect(wiped).toBe(false);
+
+    const budgetSession = createBareCoreSession({
+      agent: {
+        limits: { sessionUsage: ({ window }) => window.inputTokens >= 100 },
+        model: createScriptedModel(["unreachable"]).model,
+      },
+    });
+    await expect(budgetSession.send("Hello")).rejects.toThrow(/Session usage limits require HITL/);
   });
 });

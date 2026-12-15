@@ -21,7 +21,6 @@ import {
   runnableCalls,
   saveContinuations,
   settle,
-  suspendStep,
 } from "#harness/session-machine/transitions.js";
 import {
   type ApprovalAsk,
@@ -36,11 +35,12 @@ import { signInInteractionId } from "#harness/interaction-facts.js";
 import {
   parkSession,
   stepSourceOf,
+  suspendAndPark,
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
 import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-cancellation.js";
-import type { HarnessToolLookup, HarnessStepInput, StepResult } from "#harness/types.js";
+import type { HarnessToolLookup, HarnessStepInput, HitlPort, StepResult } from "#harness/types.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
 import {
@@ -60,6 +60,7 @@ import {
   compactInput,
   dispatch,
   isEmptyInput,
+  openDeferredApprovals,
   openLimit,
   queueInput,
   requestLimit,
@@ -68,10 +69,12 @@ import {
   responsePolicyRequestIds,
   settleApprovals,
   settleLimit,
+  turnInputOnly,
   weighResponders,
   withdrawSignIns,
   withdrawUnavailable,
   withoutResponses,
+  withoutTurnInput,
   type ResolvedStepInput,
   type RunnableCall,
 } from "#harness/hitl/index.js";
@@ -123,29 +126,31 @@ export async function admitHumanInput(
   input: HarnessStepInput | undefined,
   options: { readonly takeQueued: boolean },
 ): Promise<HumanInputIntake> {
-  const { config } = runtime;
+  const { config, ctx } = runtime;
+  const getView = () => store.view();
+  await store.apply(openDeferredApprovals(getView()));
   const completions = config.signInCompletions;
   if (completions !== undefined && completions.challenges.length > 0) {
     await store.apply(
-      completeSignIn(store.view(), {
+      completeSignIn(getView(), {
         completions: completions.challenges,
         declined: completions.declined,
       }),
     );
   }
-  const weighed = await weighResponders(store.view(), {
-    ctx: runtime.ctx,
+  const weighed = await weighResponders(getView(), {
+    ctx: ctx,
     now: Date.now(),
     tools: () => toolsOf(runtime, store),
   });
   await store.apply(weighed);
   if (weighed.clientContext !== undefined) {
-    await store.apply(queueInput(store.view(), attachClientContext({}, weighed.clientContext)));
+    await store.apply(queueInput(getView(), attachClientContext({}, weighed.clientContext)));
   }
   if (weighed.unavailable.length > 0) {
     const searchable = (await toolsOf(runtime, store)).get(SEARCH_TOOL_NAME) !== undefined;
     await store.apply(
-      withdrawUnavailable(store.view(), {
+      withdrawUnavailable(getView(), {
         interactionIds: weighed.unavailable,
         searchable,
       }),
@@ -153,28 +158,28 @@ export async function admitHumanInput(
   }
   if (weighed.challenges.length > 0) {
     await applyEndingSignIns(
-      runtime.ctx,
+      ctx,
       store,
-      requireSignIn(store.view(), {
+      requireSignIn(getView(), {
         challenges: weighed.challenges,
-        waitOn: stepSignInWaiter(runtime.ctx, store.session().sessionId),
+        waitOn: stepSignInWaiter(ctx, store.session().sessionId),
         queued: input,
       }),
     );
     return { kind: "stop", result: await parkSession(runtime, store) };
   }
   const typedAnswers = config.typedAnswers !== false;
-  const priorQueued = options.takeQueued ? store.view().turn.queued : undefined;
-  const limit = openLimit(store.view());
+  const priorQueued = options.takeQueued ? getView().turn.queued : undefined;
+  const limit = openLimit(getView());
   const intakeResult = resolveHumanIntake({
     hasOpenLimit: limit !== undefined,
     input,
     queued: priorQueued,
     typedAnswersAllowed: typedAnswers,
-    view: store.view(),
+    view: getView(),
   });
-  if (options.takeQueued && store.view().turn.queued !== undefined) {
-    await store.apply(clearQueuedInput(store.view()));
+  if (options.takeQueued && getView().turn.queued !== undefined) {
+    await store.apply(clearQueuedInput(getView()));
   }
   const deliveredInput = intakeResult.rawInput ?? intakeResult.input;
   const typedMessage =
@@ -186,7 +191,7 @@ export async function admitHumanInput(
   const answered: ResolvedStepInput | undefined = steer
     ? await withdrawSteeredSignIns(runtime, store, intakeResult.input)
     : intakeResult.input;
-  const check = checkResponders(store.view(), answered, Date.now(), runtime.ctx);
+  const check = checkResponders(getView(), answered, Date.now(), ctx);
   const consumedMessage = answered?.messageConsumed === true;
   const answerOnly =
     input !== undefined &&
@@ -209,7 +214,7 @@ export async function admitHumanInput(
       }
     : check;
   await store.apply(
-    admitAnswers(store.view(), {
+    admitAnswers(getView(), {
       check: checked,
       delivery: answered,
       ignoredDeliveryIds: intakeResult.ignoredDeliveryIds,
@@ -220,7 +225,7 @@ export async function admitHumanInput(
     const queued = deferContextToWeigh
       ? preserveClientContext(compactInput(withoutResponses(answered)), priorQueued)
       : compactInput(withoutResponses(answered));
-    await store.apply(queueInput(store.view(), queued));
+    await store.apply(queueInput(getView(), queued));
     return { kind: "stop", result: { outcome: { kind: "continue" }, session: store.session() } };
   }
   if (runtime.consumeDeferCallerSteeredClear()) {
@@ -289,6 +294,9 @@ async function runApproved(
   approved: readonly RunnableCall[],
 ): Promise<StepResult | undefined> {
   if (approved.length === 0) return undefined;
+  const { config, ctx } = runtime;
+  const getView = () => store.view();
+  const getSession = () => store.session();
   const byBatch = new Map<Batch, ApprovedCall[]>();
   for (const { approval, batch } of approved) {
     byBatch.set(batch, [...(byBatch.get(batch) ?? []), approval]);
@@ -298,7 +306,7 @@ async function runApproved(
   for (const [parked, approvals] of byBatch) {
     const tools = await toolsOf(runtime, store);
     groups.push({
-      approvals: approvals.map((approval) => reportingOnce(store.view(), approval, claimed)),
+      approvals: approvals.map((approval) => reportingOnce(getView(), approval, claimed)),
       parked,
       tools: parked.owner === undefined ? tools : withOwnOutputs(tools),
     });
@@ -313,11 +321,11 @@ async function runApproved(
       ),
     ),
   );
-  const signIns = signInReports({ publish: store.publish, view: () => store.view() });
-  runtime.ctx.setVirtualContext(SignInCompletedKey, signIns.completed(calls));
+  const signIns = signInReports({ publish: store.publish, view: () => getView() });
+  ctx.setVirtualContext(SignInCompletedKey, signIns.completed(calls));
   const ran = await Promise.allSettled(
     groups.map(async ({ approvals, parked, tools }) => {
-      const view = store.view().projection.view;
+      const view = getView().projection.view;
       const call = view.calls[approvals[0]!.call.callId];
       const runId = call === undefined ? undefined : callRun(view, call);
       const run = runId === undefined ? undefined : view.runs[runId];
@@ -332,29 +340,29 @@ async function runApproved(
               isFrameworkTool: runtime.isFrameworkTool,
             });
       const result = await runApprovedCalls({
-        abortSignal: runtime.config.abortSignal,
+        abortSignal: config.abortSignal,
         allowTaskPromotion: parked.owner === undefined,
-        approvalMemory: approvalMemory(store.view()),
+        approvalMemory: approvalMemory(getView()),
         approvals,
         beforeToolStart: async () => {
-          await runtime.config.checkpoint?.(store.session());
+          await config.checkpoint?.(getSession());
         },
-        continuations: runtime.config.continuations,
-        ctx: runtime.ctx,
+        continuations: config.continuations,
+        ctx: ctx,
         event: parked.key,
         ...(parked.excludedTools !== undefined && { excludedTools: parked.excludedTools }),
-        messages: store.session().history,
+        messages: getSession().history,
         publish: store.publish,
         responderOf: (approval) => approval.responder,
         telemetry: attempt?.telemetry,
         signIns,
         tools,
-        view: () => store.view(),
+        view: () => getView(),
       });
       return { ...result, parked, tools };
     }),
   );
-  runtime.ctx.delete(SignInCompletedKey);
+  ctx.delete(SignInCompletedKey);
   const fulfilled = ran.flatMap((group) => (group.status === "fulfilled" ? [group.value] : []));
   const allPromoted = fulfilled.flatMap((run) => run.promotedTasks);
   const rejectedGroup = ran.find((group) => group.status === "rejected");
@@ -362,7 +370,7 @@ async function runApproved(
     await cancelPromotedTasks(allPromoted);
     throw rejectedGroup.reason;
   }
-  const aborted = runtime.config.abortSignal?.aborted === true;
+  const aborted = config.abortSignal?.aborted === true;
   if (aborted) await cancelPromotedTasks(allPromoted);
   const tasks: RuntimeWorkflowTaskRequest[] = [];
   try {
@@ -386,20 +394,16 @@ async function runApproved(
     if (!aborted) await cancelPromotedTasks(allPromoted);
     throw error;
   }
-  if (tasks.length > 0) await store.apply(dispatch(store.view(), { tasks }));
+  if (tasks.length > 0) await store.apply(dispatch(getView(), { tasks }));
   const continuations = fulfilled.flatMap((run) => run.continuations);
-  if (continuations.length > 0) await store.apply(saveContinuations(store.view(), continuations));
+  if (continuations.length > 0) await store.apply(saveContinuations(getView(), continuations));
   await store.apply(
-    settle(
-      store.view(),
-      { results: fulfilled.flatMap((run) => run.settled) },
-      runtime.config.continuations,
-    ),
+    settle(getView(), { results: fulfilled.flatMap((run) => run.settled) }, config.continuations),
   );
   const asks = fulfilled.flatMap((run) => run.approvals);
   if (asks.length > 0) {
     await store.apply(
-      askRecheckedApprovals(store.view(), {
+      askRecheckedApprovals(getView(), {
         requests: asks,
         responseAuthRequiredRequestIds: fulfilled.flatMap((run) =>
           responsePolicyRequestIds(run.tools, run.approvals),
@@ -407,24 +411,24 @@ async function runApproved(
       }),
     );
   }
-  throwIfTurnAborted(runtime.config.abortSignal);
+  throwIfTurnAborted(config.abortSignal);
   const signIn = resolveInlineAuthorizationInterrupt({
     signIns: fulfilled.flatMap((run) => run.signIns),
   });
   if (signIn === undefined) return undefined;
   const byCallId = new Map(calls.map((approval) => [approval.call.callId, approval]));
   await applyEndingSignIns(
-    runtime.ctx,
+    ctx,
     store,
-    requireSignIn(store.view(), {
+    requireSignIn(getView(), {
       calls: signIn.calls.map((stopped) => {
         const approval = byCallId.get(stopped.call.callId);
         return approval === undefined ? stopped : { ...stopped, approval };
       }),
       challenges: signIn.challenges,
-      waitOn: stepSignInWaiter(runtime.ctx, store.session().sessionId),
+      waitOn: stepSignInWaiter(ctx, getSession().sessionId),
     }),
-    store.session().history,
+    getSession().history,
   );
   return parkSession(runtime, store);
 }
@@ -623,7 +627,6 @@ export async function parkBatch(
   },
 ): Promise<StepResult> {
   const asks = batch.asks ?? [];
-  const continuations = batch.continuations ?? [];
   const tasks = dispatchCalls(store, {
     calls: batch.workflowCalls ?? [],
     clearances: batch.clearances ?? {},
@@ -631,28 +634,18 @@ export async function parkBatch(
     tools: step.tools,
     turnId: step.event.turnId,
   });
-  if (step.extendHistory !== undefined) {
-    store.setSession(changeHistory(store.session(), { extend: step.extendHistory }));
-  }
-  const parked = {
-    ...(step.endsTurn === true && { endsTurn: true as const }),
-    ...(step.excludedTools !== undefined && { excludedTools: step.excludedTools }),
-    ...(step.program !== undefined && { program: step.program }),
-    event: step.event,
-    messages: step.messages,
-    tasks,
-  };
-  if (asks.length > 0) {
-    await askStepApprovals(runtime, store, { ...parked, requests: asks, tools: step.tools });
-  } else {
-    await store.apply(suspendStep(store.view(), parked));
-  }
-  if (continuations.length > 0) {
-    await store.apply(saveContinuations(store.view(), continuations));
-  }
   const signIn = resolveInlineAuthorizationInterrupt({ signIns: batch.signIns ?? [] });
-  if (signIn !== undefined) return stopForSignIn(runtime, store, signIn);
-  return parkSession(runtime, store);
+  const parked = await suspendAndPark(
+    runtime,
+    store,
+    step,
+    batch.continuations ?? [],
+    tasks,
+    asks.length > 0
+      ? (entry) => askStepApprovals(runtime, store, { ...entry, requests: asks, tools: step.tools })
+      : undefined,
+  );
+  return signIn !== undefined ? stopForSignIn(runtime, store, signIn) : parked;
 }
 
 type SignInInterrupt = NonNullable<ReturnType<typeof resolveInlineAuthorizationInterrupt>>;
@@ -732,3 +725,22 @@ export function humanInputContext(store: Pick<SessionStore, "view">): {
 } {
   return { approvalMemory: approvalMemory(store.view()) };
 }
+
+export const defaultHitlPort: HitlPort = {
+  admit: admitHumanInput,
+  apply: applyHumanDecisions,
+  budget: enforceBudget,
+  defer: async (store, input) => {
+    await store.apply(queueInput(store.view(), turnInputOnly(input)));
+    return withoutTurnInput(input);
+  },
+  memory: (store) => approvalMemory(store.view()),
+  park: parkBatch,
+  queue: async (store, input, turnOnly) => {
+    await store.apply(
+      queueInput(store.view(), turnOnly ? turnInputOnly(input) : compactInput(input)),
+    );
+  },
+  settle: settleHumanInput,
+  signIn: stopForSignIn,
+};

@@ -1,6 +1,12 @@
-import { readRunningWork, writeRunningWork } from "#execution/core/running-work.js";
+import {
+  clearTaskResults,
+  readRunningWork,
+  workingTaskIds,
+  writeRunningWork,
+} from "#execution/core/running-work.js";
+export { clearTaskResults, workingTaskIds };
 import { UNREADABLE_TASK_ERROR } from "#execution/tasks/render.js";
-import type { HarnessSession, SessionStateMap } from "#harness/types.js";
+import type { SessionStateMap } from "#harness/types.js";
 import { interactionOwner, openInteractions } from "#protocol/session-projection/selectors.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
@@ -101,9 +107,6 @@ export const workingTasks = <TRecord extends CoreTaskRecord>(
   table: CoreTaskTable<TRecord>,
 ): readonly TRecord[] => table.tasks.filter(isTaskWorking);
 
-export const workingTaskIds = (session: HarnessSession): readonly string[] =>
-  workingTasks(readTaskTable(session.state)).map((r) => r.id);
-
 export const isResumableTaskIdle = <TRecord extends CoreTaskRecord>(
   r: TRecord,
 ): r is TRecord & { readonly run: TaskRun } =>
@@ -128,13 +131,6 @@ export function takeTaskResults<TRecord extends CoreTaskRecord>(
     },
     taken,
   };
-}
-
-export function clearTaskResults<T extends { readonly state?: SessionStateMap }>(session: T): T {
-  const table = readTaskTable(session.state);
-  return tasksWithResults(table).length === 0
-    ? session
-    : writeTaskTable(session, takeTaskResults(table).table);
 }
 
 export function createTask<TRecord extends CoreTaskRecord = CoreTaskRecord>(

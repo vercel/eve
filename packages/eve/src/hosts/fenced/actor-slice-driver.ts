@@ -43,10 +43,8 @@ export function createActorSliceDriver(
       local.steering = new AbortController();
       try {
         return await runCoreStep({
+          ...config,
           abortSignal: collectSliceAbortSignal(drive, plan, leaseLost, claimSignal),
-          ...(config.agentIdentity !== undefined && { agentIdentity: config.agentIdentity }),
-          ...(config.cacheScope !== undefined && { cacheScope: config.cacheScope }),
-          capabilities: config.capabilities,
           checkpoint: async (snapshot) => {
             if (!open) return;
             await stream.commit({
@@ -56,17 +54,7 @@ export function createActorSliceDriver(
               turnSteps: drive.record.turnSteps,
             });
           },
-          continuations: config.continuations,
           control: plan.control,
-          ...(config.defaultSettings !== undefined && {
-            defaultSettings: config.defaultSettings,
-          }),
-          ...(config.eagerToolExecution !== undefined && {
-            eagerToolExecution: config.eagerToolExecution,
-          }),
-          externalUsage: config.externalUsage,
-          harness: config.harness,
-          hostPorts: config.hostPorts,
           input: fromPendingDelivery(drive.taken),
           maxSteps: config.maxStepsPerSlice ?? DEFAULT_MAX_STEPS_PER_SLICE,
           now,
@@ -82,12 +70,8 @@ export function createActorSliceDriver(
             }
           },
           priority,
-          resolveModel: config.resolveModel,
           serializedContext: joinSessionContext(drive.record),
           session,
-          ...(config.sessionUsageLimit !== undefined && {
-            sessionUsageLimit: config.sessionUsageLimit,
-          }),
           steeringSignal: local.steering.signal,
           stop: plan.stop,
           uploadPolicy: drive.record.activeUploadPolicy,

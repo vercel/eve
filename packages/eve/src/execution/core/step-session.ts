@@ -1,5 +1,6 @@
 import type { ModelMessage } from "ai";
 
+import type { ApprovalMemory } from "#approval/evaluation.js";
 import type { AlsContext } from "#context/container.js";
 import { resolveKey, type ContextKey } from "#context/key.js";
 import {
@@ -28,7 +29,13 @@ import {
   unchangedBy,
 } from "#harness/session-machine/commit.js";
 import { recordAppliedSession, type StepProjection } from "#harness/session-machine/current.js";
-import { fail, receive } from "#harness/session-machine/transitions.js";
+import { changeHistory } from "#harness/session-machine/history.js";
+import {
+  fail,
+  receive,
+  saveContinuations,
+  suspendStep,
+} from "#harness/session-machine/transitions.js";
 import {
   activeTurnId,
   ownOpenRequestIds,
@@ -43,6 +50,7 @@ import type {
   HarnessEmitFn,
   HarnessSession,
   HarnessStepInput,
+  HitlPort,
   KernelConfig,
   SessionPublication,
   StepInstrumentation,
@@ -55,6 +63,71 @@ import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toErrorMessage } from "#shared/errors.js";
 
 const log = createLogger("harness.step");
+
+export const EMPTY_APPROVAL_MEMORY: ApprovalMemory = { pending: [], remembered: {} };
+
+export function bareUnsupported(feature: string): never {
+  throw new Error(`${feature} unavailable in bare mode.`);
+}
+
+export function assertBareBudgetAllowed(
+  config: Pick<KernelConfig, "hitl" | "sessionUsageLimit">,
+): void {
+  if (config.hitl === undefined && config.sessionUsageLimit !== undefined) {
+    bareUnsupported("Session usage limits require HITL and are");
+  }
+}
+
+export function enforceStepBudget(
+  runtime: StepRuntime,
+  store: SessionStore,
+  messages: readonly ModelMessage[],
+): Promise<StepResult | undefined> {
+  assertBareBudgetAllowed(runtime.config);
+  return runtime.config.hitl?.budget(runtime, store, messages) ?? Promise.resolve(undefined);
+}
+
+export async function suspendAndPark(
+  runtime: StepRuntime,
+  store: SessionStore,
+  step: {
+    readonly endsTurn?: true;
+    readonly event: Parameters<typeof suspendStep>[1]["event"];
+    readonly excludedTools?: readonly string[];
+    readonly extendHistory?: readonly ModelMessage[];
+    readonly messages: readonly ModelMessage[];
+    readonly program?: { readonly callId: string };
+  },
+  continuations: readonly Parameters<typeof saveContinuations>[1][number][],
+  tasks: Parameters<typeof suspendStep>[1]["tasks"] = [],
+  onPark?: (parked: Parameters<typeof suspendStep>[1]) => Promise<void>,
+): Promise<StepResult> {
+  if (step.extendHistory !== undefined) {
+    store.setSession(changeHistory(store.session(), { extend: step.extendHistory }));
+  }
+  const { extendHistory: _, ...rest } = step;
+  const parked = { ...rest, tasks };
+  await (onPark ? onPark(parked) : store.apply(suspendStep(store.view(), parked)));
+  if (continuations.length > 0) await store.apply(saveContinuations(store.view(), continuations));
+  return parkSession(runtime, store);
+}
+
+export async function parkStepBatch(
+  runtime: StepRuntime,
+  store: SessionStore,
+  step: Parameters<HitlPort["park"]>[2],
+  batch: Parameters<HitlPort["park"]>[3],
+): Promise<StepResult> {
+  const hitl = runtime.config.hitl;
+  if (hitl !== undefined) return hitl.park(runtime, store, step, batch);
+  const ask = batch.asks?.[0];
+  if (ask !== undefined) bareUnsupported(`Tool "${ask.call.toolName}" requires approval, which is`);
+  if (batch.signIns?.length) bareUnsupported("Sign-in is");
+  if (batch.workflowCalls?.length || batch.promoted?.length) {
+    bareUnsupported("Background tasks are");
+  }
+  return suspendAndPark(runtime, store, step, batch.continuations ?? []);
+}
 
 export interface SessionStore {
   readonly session: () => HarnessSession;

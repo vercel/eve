@@ -1,7 +1,10 @@
 export {
   createBareCoreAgent,
+  createBareCoreSession,
   defineTool,
   type BareCoreAgentInput,
+  type BareCoreSessionHandle,
+  type BareCoreSessionOptions,
   type CoreAgent,
   type CoreAgentInput,
   type CoreSubagentDefinition,
@@ -48,6 +51,7 @@ export {
   type CoreStepInput,
   type CoreStepResult,
 } from "#execution/core/core-step.js";
+export { runBareCoreStep } from "#execution/core/model-call-batching.js";
 export {
   type ContinuationDriver,
   type ContinuationStartInput,

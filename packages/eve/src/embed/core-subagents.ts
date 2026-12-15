@@ -396,22 +396,16 @@ async function childOutputOf(
   return text(resolveAssistantStepText(record ? [...(await history(record))] : [], "") ?? "");
 }
 
-const driverOptionsOf = (options: CoreSubagentDriverOptions): CoreSubagentDriverOptions => ({
-  capabilities: options.capabilities,
-  handoverReserveMs: options.handoverReserveMs,
-  hostPorts: options.hostPorts,
-  isOwnerAlive: options.isOwnerAlive,
-  leaseMs: options.leaseMs,
-  lines: options.lines,
-  maxDurationMs: options.maxDurationMs,
-  now: options.now,
-  onEvent: options.onEvent,
-  onHandover: options.onHandover,
-  ownerId: options.ownerId,
-  resolveModel: options.resolveModel,
-  shutdownSignal: options.shutdownSignal,
-  storage: options.storage,
-});
+const driverOptionsOf = ({
+  channelHost: _c,
+  continuations: _k,
+  subagentRuntime: _s,
+  ...rest
+}: CoreSubagentDriverOptions & {
+  readonly channelHost?: unknown;
+  readonly continuations?: unknown;
+  readonly subagentRuntime?: unknown;
+}): CoreSubagentDriverOptions => rest;
 
 export function withSubagentTasks<R extends FencedActorRuntime>(
   base: R,
@@ -566,20 +560,14 @@ export function createCoreActorRuntime(
       : { ...options.hostPorts, stepLifecycle: boundStepLifecycle };
   const fenced = createFencedActorRuntime({
     ...options,
-    ...(core.actorName !== undefined && { actorName: core.actorName }),
-    agentIdentity: core.agentIdentity,
-    cacheScope: core.cacheScope,
+    ...core,
     continuations,
-    ...(core.defaultSettings !== undefined && { defaultSettings: core.defaultSettings }),
-    ...(core.eagerToolExecution === true && { eagerToolExecution: true }),
     ...(subagents !== undefined && {
       externalUsage: (sid) => unchargedTaskUsage(options.storage, sid),
     }),
-    harness: core.harness,
-    ...(hostPorts !== undefined && { hostPorts }),
+    hostPorts,
     resolveModel: composeModelResolver(core.resolveModel, options.resolveModel),
     rootSessionIdOf,
-    ...(core.sessionUsageLimit !== undefined && { sessionUsageLimit: core.sessionUsageLimit }),
   });
   const resolveByRoute = (route: readonly string[]): CoreActorRuntime | undefined => {
     let cur: CoreActorRuntime | undefined = self;

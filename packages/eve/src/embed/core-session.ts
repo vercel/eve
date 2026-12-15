@@ -82,18 +82,15 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
   const lines = createActorLineStore(storage);
 
   const runtime = createCoreActorRuntime(options.agent, {
+    ...options,
     capabilities: options.capabilities ?? { requestInput: true },
-    continuations: options.continuations,
-    hostPorts: options.hostPorts,
-    leaseMs: options.leaseMs,
     lines,
     now,
     onEvent:
       options.onEvent === undefined
         ? undefined
-        : (sid, publication, messages, context) => {
-            if (sid === sessionId) return options.onEvent?.(publication, messages, context);
-          },
+        : (sid, publication, messages, context) =>
+            sid === sessionId ? options.onEvent?.(publication, messages, context) : undefined,
     storage,
   });
 

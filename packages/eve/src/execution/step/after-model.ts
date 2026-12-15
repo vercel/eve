@@ -14,13 +14,11 @@ import {
 import type { ModelResponse } from "#execution/model-port/call/run.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import type { JsonValue } from "#shared/json.js";
-import {
-  renderFinalOutputWhileWorkingError,
-  workingTaskIds,
-} from "#execution/core/background-tasks.js";
+import { workingTaskIds } from "#execution/core/running-work.js";
 import {
   failTurnForEffect,
   hasQueuedTurnInput,
+  parkStepBatch,
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
@@ -32,14 +30,12 @@ import {
   isToolResultError,
   type ToolCallError,
 } from "#harness/action-result-helpers.js";
-import { parkBatch } from "#execution/hitl/intake.js";
 import {
   getInvalidToolCallInputError,
   isInvalidToolCall,
 } from "#execution/tool-port/tool-call-input-errors.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
-import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import { createLogger } from "#context/logging.js";
 
 const log = createLogger("harness.tool-loop");
@@ -100,16 +96,18 @@ export async function handleStepResult(
     runtime.ctx,
   );
 
-  store.setSession({
-    ...store.session(),
-    compaction: withPromptMeasurement(store.session().compaction, {
-      promptMessages,
-      inputTokens: result.usage?.inputTokens,
-      modelId: input.modelId,
-      promptMessageCount: input.durableModelPromptMessageCount,
-      requestEnvelopeTokens: input.requestEnvelopeTokens,
-    }),
-  });
+  if (runtime.config.compaction !== undefined) {
+    store.setSession({
+      ...store.session(),
+      compaction: runtime.config.compaction.measure(store.session().compaction, {
+        promptMessages,
+        inputTokens: result.usage?.inputTokens,
+        modelId: input.modelId,
+        promptMessageCount: input.durableModelPromptMessageCount,
+        requestEnvelopeTokens: input.requestEnvelopeTokens,
+      }),
+    });
+  }
 
   const approvalRequests = result.approvalRequests ?? [];
   const promotedTasks = result.promotedTasks ?? [];
@@ -127,7 +125,7 @@ export async function handleStepResult(
     const endsTurn =
       !normalizedProviderHistory.outcomeEndsResponse &&
       (await stepEndsTurn(result, responseMessages, input.endsTurnTools));
-    return await parkBatch(
+    return await parkStepBatch(
       runtime,
       store,
       {
@@ -160,7 +158,7 @@ export async function handleStepResult(
   const endsTurn = await stepEndsTurn(result, responseMessages, input.endsTurnTools);
   const rejectOutput = calledFinalOutput && workingTasks.length > 0;
   const responseTail: readonly ModelMessage[] = rejectOutput
-    ? rejectFinalOutput(responseMessages, result, workingTasks)
+    ? rejectFinalOutput(runtime, responseMessages, result, workingTasks)
     : responseMessages;
   const hasOutputSchema = store.session().outputSchema !== undefined;
   const decision = decideAfterModel({
@@ -292,6 +290,7 @@ async function callEndsTurn(
 }
 
 function rejectFinalOutput(
+  runtime: StepRuntime,
   responseMessages: readonly ModelMessage[],
   result: HarnessStepResult,
   workingTasks: readonly string[],
@@ -301,7 +300,9 @@ function rejectFinalOutput(
   const rejection: ToolResultPart = {
     output: {
       type: "error-text",
-      value: renderFinalOutputWhileWorkingError(workingTasks),
+      value:
+        runtime.config.backgroundTasks?.workingError(workingTasks) ??
+        `Tasks still running: ${workingTasks.join(", ")}.`,
     },
     toolCallId: call.toolCallId,
     toolName: REPLY_TOOL_NAME,
