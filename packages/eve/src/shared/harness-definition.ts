@@ -137,14 +137,12 @@ export interface HarnessCompactionCallRequest extends HarnessModelOptions {
   readonly model?: PublicAgentStaticModelDefinition;
   readonly instructions?: InstructionsInput;
   readonly tools?: "turn";
-  /** The most text tokens the answer may take; see `CompactionCallRequest.maxTextTokens`. */
   readonly maxTextTokens?: number;
 }
 
 export interface HarnessCompactionCallResult {
   readonly messages: EveModelMessage[];
   readonly text: string;
-  /** Why the model stopped; `"text-limit"` when eve stopped it at `maxTextTokens`. */
   readonly finishReason: string;
 }
 
@@ -247,7 +245,6 @@ export interface HarnessTurnCallContext extends HarnessCallContextBase {
 
 export interface HarnessCompactionCallContext extends HarnessCallContextBase {
   readonly purpose: "compaction";
-  /** The text limit of the summary call. Its default output cap leaves room for reasoning beyond it. */
   readonly maxTextTokens?: number;
 }
 

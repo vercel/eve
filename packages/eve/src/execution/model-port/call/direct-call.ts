@@ -20,6 +20,7 @@ import { resolveCallProviderOptions } from "#execution/model-port/provider-safet
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
+import { utf8ByteLength } from "#shared/bytes.js";
 import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import type {
   AgentReasoningDefinition,
@@ -316,7 +317,7 @@ export async function createDirectModelCaller(
           if (part.type === "error") throw normalizeModelStreamError(part.error);
           if (part.type !== "text-delta" || textLimit === undefined) continue;
           streamed += part.text;
-          textBytes += Buffer.byteLength(part.text);
+          textBytes += utf8ByteLength(part.text);
           const textTokens = Math.ceil(textBytes / 4);
           if (textTokens > textLimit) {
             overBudget.abort();
