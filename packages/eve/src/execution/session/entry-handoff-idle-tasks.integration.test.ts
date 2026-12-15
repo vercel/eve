@@ -20,6 +20,7 @@ import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
 import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
 import { startSessionOwner, waitForHookOwner } from "#testing/workflow-test-helpers.js";
+import { currentTestWorld } from "#testing/workflow-test-world.js";
 import { echoServeWorkflow } from "#testing/workflow-tool-fixtures.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 
@@ -137,7 +138,9 @@ async function runHandoffSession(
       });
     } finally {
       stream.dispose();
+      await currentTestWorld().idle();
       await anchor.cancel().catch(() => {});
+      await currentTestWorld().idle();
     }
   });
   expect(output.unexpected(workflowSdkNotice.unpinnedDelivery)).toEqual([]);
