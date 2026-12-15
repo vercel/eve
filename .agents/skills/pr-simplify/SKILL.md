@@ -101,8 +101,9 @@ Audit every new or modified test in the PR against the
 - Duplicated test harnesses, fetch/request stubs, or over-engineered custom
   mocks/streams repeated across tests instead of one shared helper or existing
   repo utilities (`#testing/*`). Scrutinize any new or heavily edited test file
-  over ~300 lines, or any PR where tests exceed 60% of added lines, for setup
-  duplication and cases that belong in one table-driven test.
+  over ~300 lines, or any non-test-only PR where tests add more than ~150 lines
+  and exceed 60% of added lines, for setup duplication and cases that belong in
+  one table-driven test.
 
 Keep every test that independently protects an observable behavior, public API
 or protocol contract, security invariant, or credible regression—and delete or
@@ -113,13 +114,18 @@ consolidate the rest.
 1. Inspect the target diff and measure where the lines live first:
    - For a pushed PR with no local unpushed edits: `gh pr view <n>`,
      `gh pr diff <n>`, and
-     `gh pr view <n> --json files --jq '.files[] | [.additions, .deletions, .path] | @tsv'`.
+     `gh api --paginate repos/{owner}/{repo}/pulls/<n>/files --jq '.[] | [.additions, .deletions, .filename] | @tsv'`.
    - For a local branch, unpushed commits, or uncommitted working-tree edits:
-     `git diff --numstat "$(git merge-base origin/<base> HEAD)"` and
-     `git diff "$(git merge-base origin/<base> HEAD)"` (typically `origin/main`)
-     plus any untracked files from `git status --short` (and `gh pr view <n>`
-     if a PR already exists).
-   - Separate production, test, and docs LOC and sort by largest files first so
+     resolve `<base>` (`gh pr view <n> --json baseRefName --jq .baseRefName`,
+     default `main`), run `git fetch origin <base>`, then inspect
+     `git diff --numstat "$(git merge-base origin/<base> HEAD)"`,
+     `git diff "$(git merge-base origin/<base> HEAD)"`, and untracked files
+     from `git status --short -uall` (plus `gh pr view <n>` for context if a PR
+     already exists).
+   - Separate LOC into production, test (including test helpers and harnesses
+     under `src/testing/**` / `#testing/*`, matching `test-audit`), and docs
+     buckets; exclude lockfiles, snapshots, generated artifacts, and binary
+     (`-`) entries from LOC gates, and sort by largest files first so
      simplification effort focuses on the biggest line contributors rather than
      tiny helpers.
 2. Read `AGENTS.md`, the full surrounding files touched by the diff, and
@@ -190,17 +196,19 @@ through `pr-shepherd`:
 1. **Get fresh eyes.** If you authored or iterated on the branch in the current
    conversation, spawn one read-only subagent with no conversation history to
    run [Report-only mode](#report-only-mode) on the PR or branch. Give it only
-   the PR number or branch name (and tell it to diff the working tree against
-   the merge base via `git diff "$(git merge-base origin/<base> HEAD)"` plus
-   untracked files when there are unpushed commits or uncommitted edits), not
-   your reasoning. If you already have fresh context on the branch, run
-   report-only discovery yourself first.
+   the PR number or branch name (and tell it to run `git fetch origin <base>`
+   and diff the working tree against the merge base via
+   `git diff "$(git merge-base origin/<base> HEAD)"` plus untracked files from
+   `git status --short -uall` when there are unpushed commits or uncommitted
+   edits), not your reasoning. If you already have fresh context on the branch,
+   run report-only discovery yourself first.
 2. **Triage** the report against the code using [Triage](#triage).
 3. **Apply** accepted simplifications in a coherent pass. Keep the diff focused
-   and preserve every observable outcome and public API contract. Confirm with
-   `git diff --numstat` that production changes are net-negative in production
-   LOC (separate production LOC from test LOC), and check total branch size with
-   `git diff --numstat "$(git merge-base origin/<base> HEAD)"`.
+   and preserve every observable outcome and public API contract. Confirm the
+   pass reduced production LOC by comparing the post-edit working-tree total
+   (`git diff --numstat "$(git merge-base origin/<base> HEAD)"` plus untracked
+   files from `git status --short -uall`, using the report-only LOC buckets)
+   against step 1's pre-edit **Diff profile**.
 4. **Verify**:
    - Run the fast checks from `AGENTS.md`: `pnpm fmt`, `pnpm lint`,
      `pnpm typecheck`, `pnpm guard:invariants` (when exports, comments, or
@@ -209,21 +217,21 @@ through `pr-shepherd`:
    - If a structural simplification substantially reshaped implementation logic
      (beyond dead-code removal or minor deduplication), spawn one fresh-context
      read-only correctness reviewer on the local working-tree diff—explicitly
-     tell it to read `git diff "$(git merge-base origin/<base> HEAD)"`
-     (typically `origin/main`) plus any untracked files from
-     `git status --short` instead of `gh pr diff <n>` or `origin/main...HEAD`,
-     since step 5 does not commit—to confirm no bugs, races, or regressions
-     were introduced.
+     tell it to read `git diff "$(git merge-base origin/<base> HEAD)"` plus any
+     untracked files from `git status --short -uall` instead of `gh pr diff <n>`
+     or `origin/<base>...HEAD`, since step 5 does not commit—to confirm no bugs,
+     races, or regressions were introduced.
 5. **Do not commit, push, or merge** unless the user asked. If a PR already
    exists and simplifications changed architecture or behavior described in the
    PR body, note that the body should be updated with
    [`gh-pr-description`](../gh-pr-description/SKILL.md).
 6. **Report** to the user:
    - Simplifications applied, grouped by design simplification, unified paths,
-     dead code removed, and low-value tests or test harnesses consolidated,
-     with both the pass's net production vs test LOC delta and the resulting
-     working-tree total against `$(git merge-base origin/<base> HEAD)` (plus
-     untracked files), split by production, test, and docs LOC.
+     dead code removed, and pruned low-value tests or consolidated test
+     harnesses, with both the pass's net production vs test LOC delta and the
+     resulting working-tree total against `$(git merge-base origin/<base> HEAD)`
+     (plus untracked files from `git status --short -uall`), split by
+     production, test, and docs LOC.
    - Notable findings skipped or deferred to follow-up, and why.
    - Exact verification commands and outcomes (including any post-simplification
      correctness check).
