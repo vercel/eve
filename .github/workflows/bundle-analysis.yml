@@ -478,7 +478,7 @@ jobs:
       pull-requests: write
     runs-on: ubuntu-latest
     outputs:
-      review_evidence_eligible: ${{ steps.review_evidence.outcome == 'success' && steps.review_evidence.outputs.eligible == 'true' && 'true' || 'false' }}
+      review_evidence_eligible: ${{ steps.review_evidence.outcome == 'success' && steps.review_evidence.outputs.eligible == 'true' }}
     env:
       BUNDLE_WARNING_ACK_LABEL: acknowledge-bundle-warning
 
@@ -712,7 +712,7 @@ jobs:
 
       - name: Evaluate review evidence
         id: review_evidence
-        if: ${{ steps.mode.outputs.acknowledge_only != 'true' && github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' }}
+        if: ${{ steps.mode.outputs.acknowledged == 'false' && github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' }}
         continue-on-error: true
         env:
           BASELINE_BUILD_PROFILE: ${{ runner.temp }}/bundle-analysis-base/sandbox-build-profile-base.json
@@ -791,7 +791,14 @@ jobs:
   review-evidence:
     name: eve-review-evidence-v1-${{ github.event.pull_request.number }}-${{ github.event.pull_request.base.sha }}
     needs: [gate, analyze]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' && github.event.pull_request.head.repo.fork == false && github.event.pull_request.head.repo.full_name == github.repository && (github.event.action == 'opened' || github.event.action == 'reopened' || github.event.action == 'synchronize') && needs.gate.result == 'success' && needs.gate.outputs.duplicate == 'false' && needs.analyze.result == 'success' && needs.analyze.outputs.review_evidence_eligible == 'true' }}
+    if: >-
+      ${{ !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.repo.fork == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action == 'opened' || github.event.action == 'reopened' || github.event.action == 'synchronize') &&
+      needs.gate.result == 'success' && needs.gate.outputs.duplicate == 'false' &&
+      needs.analyze.result == 'success' && needs.analyze.outputs.review_evidence_eligible == 'true' }}
     permissions: {}
     runs-on: ubuntu-latest
     steps:

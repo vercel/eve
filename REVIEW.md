@@ -77,12 +77,12 @@ compares raw reports against the PR base. Only a successful
 `eve-review-evidence-v1-<pr>-<base_sha>` check on the reviewed commit counts.
 This screen is stricter than the [shared CI budget](./scripts/nitro-bundle-report-compare.mjs):
 
-- **Size:** hand off if the packed tarball grows by 512 B or more, or if
-  unpacked size, installed footprint or the weather agent's total function
-  bytes grow by 2,048 B or more each. Savings in one never offset another.
-- **Dependencies and budget:** zero new `eve` runtime dependencies and
-  `sizeBudget.failed === false` (label acknowledgements and acknowledge-only
-  reruns never grant positive evidence).
+- **Size:** hand off if the packed tarball grows by 512 B or more. Also hand
+  off if **any one** of unpacked size, installed footprint, or the weather
+  agent's total function bytes grows by 2,048 B or more. Never net the deltas.
+- **Dependencies and budget:** no new `eve` runtime dependencies and no
+  budget failures. Acknowledging a warning is a human decision, not evidence
+  for automated approval.
 - **Build time:** hand off if the build takes at least 10% and at least 1,000 ms
   longer. Require `sandbox.prewarm` in both profiles.
 - **Comparability:** missing, malformed, non-positive, or mismatched baselines
