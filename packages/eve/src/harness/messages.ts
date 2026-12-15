@@ -7,6 +7,7 @@ import type { HistoryMessageKind } from "#shared/history-message.js";
 import type { HarnessStepInput } from "#harness/types.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
+import { mediaTypeEssence } from "#shared/attachments/media-metadata.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type {
   SessionHistoryAssistantPart,
@@ -262,18 +263,18 @@ function intersectAllowedMediaTypes(
 ): readonly string[] | "*" {
   if (a === "*") return b;
   if (b === "*") return a;
+  const left = a.map(mediaTypeEssence);
+  const right = b.map(mediaTypeEssence);
   const matches = (pattern: string, candidate: string): boolean => {
-    const p = pattern.toLowerCase();
-    const c = candidate.toLowerCase();
-    if (p === "*/*" || p === c) return true;
-    return p.endsWith("/*") && c.startsWith(p.slice(0, -1));
+    if (pattern === "*/*" || pattern === candidate) return true;
+    return pattern.endsWith("/*") && candidate.startsWith(pattern.slice(0, -1));
   };
   const out = new Set<string>();
-  for (const item of a) {
-    if (b.some((other) => matches(other, item))) out.add(item);
+  for (const item of left) {
+    if (right.some((other) => matches(other, item))) out.add(item);
   }
-  for (const item of b) {
-    if (a.some((other) => matches(other, item))) out.add(item);
+  for (const item of right) {
+    if (left.some((other) => matches(other, item))) out.add(item);
   }
   return [...out];
 }

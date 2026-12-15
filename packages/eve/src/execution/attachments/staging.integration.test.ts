@@ -427,7 +427,12 @@ describe("stageAttachmentsToSandbox (integration)", () => {
         mediaType: "text/plain",
         type: "file",
       },
-      { data: pngBytes(1, 1), filename: "scan.pdf", mediaType: "application/pdf", type: "file" },
+      {
+        data: pngBytes(1, 1),
+        filename: "scan.pdf",
+        mediaType: "application/pdf; version=1.7",
+        type: "file",
+      },
       { data: Buffer.alloc(65, 0x41), filename: "big.txt", mediaType: "text/plain", type: "file" },
     ];
 
