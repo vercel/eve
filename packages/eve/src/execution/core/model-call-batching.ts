@@ -935,7 +935,7 @@ export async function runCoreStepWithSubsystems(
             await createBareKernel({
               ...activeKernelConfig,
               control: async (runtime, store) => {
-                for (const { callId, kind } of pending) {
+                for (const { callId, kind } of [...pending].reverse()) {
                   await input
                     .continuations!.find((d) => d.kind === kind)
                     ?.cancel(runtime, store, callId);

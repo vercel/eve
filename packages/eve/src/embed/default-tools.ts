@@ -174,6 +174,8 @@ export function defaultToolsExcluding(
   return Object.entries(DEFAULT_CORE_TOOLS).filter(([name]) => !excluded.has(name));
 }
 
+const CORE_SUBAGENT_TOOL = Symbol.for("eve:core-subagent-tool");
+
 export function resolveSubagentTools(
   id: string,
   subagents: Readonly<Record<string, CoreSubagentDefinition>> | undefined,
@@ -186,23 +188,22 @@ export function resolveSubagentTools(
   if (targets.length === 0) return [];
   const catalog = targets.map((name) => `- ${name}: ${subagents![name]!.description}`).join("\n");
   const taskInput = builtinJsonSchema(objectSchema({ taskId: { type: "string" } }, ["taskId"]));
+  const subagentEntry = {
+    [CORE_SUBAGENT_TOOL]: true,
+    description: `Delegate to a subagent. Set background to start it as a task and keep working.\n${catalog}`,
+    inputSchema: builtinJsonSchema(
+      objectSchema(
+        {
+          background: { type: "boolean" },
+          prompt: { type: "string" },
+          target: { enum: [...targets], type: "string" },
+        },
+        ["prompt", "target"],
+      ),
+    ),
+  };
   const entries = [
-    [
-      CORE_SUBAGENT_TOOL_NAME,
-      {
-        description: `Delegate to a subagent. Set background to start it as a task and keep working.\n${catalog}`,
-        inputSchema: builtinJsonSchema(
-          objectSchema(
-            {
-              background: { type: "boolean" },
-              prompt: { type: "string" },
-              target: { enum: [...targets], type: "string" },
-            },
-            ["prompt", "target"],
-          ),
-        ),
-      },
-    ],
+    [CORE_SUBAGENT_TOOL_NAME, subagentEntry],
     [
       CORE_TASK_WAIT_TOOL_NAME,
       { description: "Wait for a background task and return its result.", inputSchema: taskInput },

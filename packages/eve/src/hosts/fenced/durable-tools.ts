@@ -464,6 +464,7 @@ export function withStackDurableContinuation(
 }
 
 export function defineBuiltinDurableTool<Input = unknown>(config: {
+  readonly approval?: ToolDefinition<Input, JsonValue>["approval"];
   readonly description: string;
   readonly inputSchema: ToolSchemaSource;
   readonly onSteer?: ContinuationSteerPolicy;
@@ -471,6 +472,7 @@ export function defineBuiltinDurableTool<Input = unknown>(config: {
   readonly toModelOutput?: ToolDefinition<Input, JsonValue>["toModelOutput"];
 }): ToolDefinition<Input, JsonValue> {
   const tool = {
+    ...(config.approval !== undefined && { approval: config.approval }),
     description: config.description,
     inputSchema: config.inputSchema,
     ...(config.toModelOutput !== undefined && { toModelOutput: config.toModelOutput }),

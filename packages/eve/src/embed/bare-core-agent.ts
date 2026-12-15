@@ -132,7 +132,14 @@ export interface CoreAgentInput {
   readonly modelContextWindowTokens?: number;
   readonly defaultTools?: boolean;
   readonly instructions?: string | readonly string[];
-  readonly tools?: Readonly<Record<string, ToolDefinition<any, any>>>;
+  readonly tools?: Readonly<
+    Record<
+      string,
+      Omit<ToolDefinition<any, any>, "execute"> & {
+        readonly execute?: (...args: any[]) => unknown;
+      }
+    >
+  >;
   readonly subagents?: Readonly<Record<string, CoreSubagentDefinition>>;
   readonly harness?: Harness;
   readonly catalogLayer?: HarnessLayer;

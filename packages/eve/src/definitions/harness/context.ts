@@ -271,20 +271,29 @@ export function sectionsOf(
 const BUILTIN_DURABLE_BODY = Symbol.for("eve:builtin-durable-body");
 const BUILTIN_DURABLE_ON_STEER = Symbol.for("eve:builtin-durable-on-steer");
 const BUILTIN_DURABLE_TOOL = Symbol.for("eve:builtin-durable-tool");
+const CORE_SUBAGENT_TOOL = Symbol.for("eve:core-subagent-tool");
+const WORKFLOW_PROGRAM_OPTIONS = Symbol.for("eve.workflow-program-options");
 
 export function coreToolDefinition(
   name: string,
   def: Omit<ToolDefinition<any, any>, "execute"> & {
-    readonly execute?: ToolDefinition<any, any>["execute"];
+    readonly execute?: (...args: any[]) => unknown;
   },
 ): HarnessToolDefinition {
   const inputSchema = serializeInputSchema(def.inputSchema) ?? null;
   const resolvedInputSchema = toInputSchema(def.inputSchema);
   const outputSchema = toOutputSchema(def.outputSchema);
-  const execute = def.execute;
+  const workflowProgram =
+    (Reflect.get(def, WORKFLOW_PROGRAM_OPTIONS) as HarnessToolDefinition["workflowProgram"]) ??
+    ("workflowProgram" in def
+      ? (def as { readonly workflowProgram?: HarnessToolDefinition["workflowProgram"] })
+          .workflowProgram
+      : undefined);
+  const execute = workflowProgram?.tools === true ? undefined : def.execute;
   const durableTool = Reflect.get(def, BUILTIN_DURABLE_TOOL);
   const durableBody = Reflect.get(def, BUILTIN_DURABLE_BODY);
   const durableOnSteer = Reflect.get(def, BUILTIN_DURABLE_ON_STEER);
+  const coreSubagentTool = Reflect.get(def, CORE_SUBAGENT_TOOL);
   const continuationBuilder = Reflect.get(def, STACK_CONTINUATION_BUILDER);
   const deny = (what: string) => () => {
     throw new Error(`Tool "${name}" requested ${what} without a host.`);
@@ -375,9 +384,11 @@ export function coreToolDefinition(
     ...(durableTool === true && { [BUILTIN_DURABLE_TOOL]: true }),
     ...(typeof durableBody === "function" && { [BUILTIN_DURABLE_BODY]: durableBody }),
     ...(typeof durableOnSteer === "string" && { [BUILTIN_DURABLE_ON_STEER]: durableOnSteer }),
+    ...(coreSubagentTool === true && { [CORE_SUBAGENT_TOOL]: true }),
     ...(typeof continuationBuilder === "function" && {
       [STACK_CONTINUATION_BUILDER]: continuationBuilder,
     }),
+    ...(workflowProgram !== undefined && { workflowProgram }),
     version: declarationVersionFor({ description: def.description, inputSchema, name }),
   };
 }
