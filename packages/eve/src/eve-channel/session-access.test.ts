@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   RunExpiredError,
@@ -147,6 +147,10 @@ function servedBy(agent: string | undefined) {
 
 beforeEach(() => {
   world.get.mockReset();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("session access", () => {
@@ -351,11 +355,80 @@ describe("session access", () => {
     expect(sessionAccess).not.toHaveBeenCalled();
   });
 
+  it("recovers from a transient 503 run lookup on POST /eve/v1/session/:id", async () => {
+    vi.useFakeTimers();
+    world.get
+      .mockRejectedValueOnce(
+        new WorkflowWorldError("GET /v2/runs/session -> HTTP 503: Service Unavailable", {
+          status: 503,
+        }),
+      )
+      .mockResolvedValueOnce({
+        attributes: {
+          [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute({ auth: alice }),
+        },
+      });
+
+    const pending = send(alice);
+    await vi.runAllTimersAsync();
+    const { response, dispatched } = await pending;
+
+    expect(response.status).toBe(202);
+    expect(dispatched).toEqual(["send"]);
+    expect(world.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails closed with a retryable 503 when transient lookup errors persist", async () => {
+    vi.useFakeTimers();
+    world.get.mockRejectedValue(
+      new WorkflowWorldError("GET /v2/runs/session -> HTTP 503: Service Unavailable", {
+        status: 503,
+      }),
+    );
+
+    const pending = send(alice);
+    await vi.runAllTimersAsync();
+    const { response, dispatched } = await pending;
+
+    expect(response.status).toBe(503);
+    expect(dispatched).toEqual([]);
+    expect(world.get).toHaveBeenCalledTimes(3);
+  });
+
+  it("stops retrying session access checks when the incoming request aborts", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    world.get.mockRejectedValue(
+      new WorkflowWorldError("GET /v2/runs/session -> HTTP 503: Service Unavailable", {
+        status: 503,
+      }),
+    );
+
+    const pending = request(
+      { auth: () => alice },
+      "POST",
+      EVE_SESSION_ROUTE_PATTERN,
+      MESSAGE,
+      undefined,
+      controller.signal,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    controller.abort(new Error("request aborted"));
+    const { response, dispatched } = await pending;
+
+    expect(response.status).toBe(503);
+    expect(dispatched).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(world.get).toHaveBeenCalledTimes(1);
+  });
+
   it("fails closed with a retryable 503 when access can't be checked", async () => {
     world.get.mockRejectedValue(new Error("backend down"));
     const { response, attached } = await read(alice);
     expect(response.status).toBe(503);
     expect(attached).toEqual([]);
+    expect(world.get).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -579,6 +652,7 @@ async function request(
   path: string,
   body?: Record<string, unknown>,
   prepare?: (request: Request) => void,
+  signal?: AbortSignal,
 ): Promise<{
   readonly attached: string[];
   readonly dispatched: string[];
@@ -630,10 +704,15 @@ async function request(
   if (path === DESCENDANTS) {
     url.searchParams.set("children", JSON.stringify([{ position: 0, sessionId: "child" }]));
   }
-  const init =
+  const init: RequestInit =
     body === undefined
-      ? { method }
-      : { body: JSON.stringify(body), headers: { "content-type": "application/json" }, method };
+      ? { method, ...(signal !== undefined && { signal }) }
+      : {
+          body: JSON.stringify(body),
+          headers: { "content-type": "application/json" },
+          method,
+          ...(signal !== undefined && { signal }),
+        };
   const incoming = new Request(url, init);
   prepare?.(incoming);
   const response = (await route.handler(incoming, args)) as Response;

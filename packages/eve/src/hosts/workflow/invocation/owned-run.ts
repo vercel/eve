@@ -13,13 +13,33 @@ import {
 } from "#execution/invocation/metadata.js";
 import { SESSION_AGENT_ATTRIBUTE, requestMayReachSessionAgent } from "#execution/request-agent.js";
 import { getWorld } from "#hosts/workflow/runtime/runtime.js";
+import { readHttpStatus } from "#shared/error-status.js";
+import { walkCauseChain } from "#shared/errors.js";
+import { isObject } from "#shared/guards.js";
+import { sleep } from "#shared/wait-with-signal.js";
+
+const WORLD_RUN_READ_RETRY_DELAYS_MS = [150, 400] as const;
+const TRANSIENT_NETWORK_CODES = new Set([
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ENOTFOUND",
+  "EPIPE",
+  "ETIMEDOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
 
 export async function readOwnedInvocationRun(
   sessionId: string,
   auth: SessionAuthContext | null,
   request: Request,
 ) {
-  const run = readInProcessRun(sessionId) ?? (await readWorldRun(sessionId));
+  const run =
+    readInProcessRun(sessionId) ??
+    (await readWorldRun(sessionId, undefined, { signal: request.signal }));
   if (run === undefined || run.attributes[INVOCATION_TOKEN_ATTRIBUTE] === undefined)
     return undefined;
   if (!requestMayReachSessionAgent(request, run.attributes[SESSION_AGENT_ATTRIBUTE])) {
@@ -28,7 +48,11 @@ export async function readOwnedInvocationRun(
   return run.attributes[INVOCATION_OWNER_ATTRIBUTE] === invocationOwnerKey(auth) ? run : undefined;
 }
 
-export async function readWorldRun(sessionId: string, params?: { readonly resolveData: "none" }) {
+export async function readWorldRun(
+  sessionId: string,
+  params?: { readonly resolveData: "none" },
+  options?: { readonly signal?: AbortSignal },
+) {
   let world: Awaited<ReturnType<typeof getWorld>>;
   try {
     world = await getWorld();
@@ -38,11 +62,21 @@ export async function readWorldRun(sessionId: string, params?: { readonly resolv
     }
     throw error;
   }
-  try {
-    return await world.runs.get(sessionId, params);
-  } catch (error) {
-    if (isMissingRun(error)) return undefined;
-    throw error;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await world.runs.get(sessionId, params);
+    } catch (error) {
+      if (isMissingRun(error)) return undefined;
+      const delayMs = WORLD_RUN_READ_RETRY_DELAYS_MS[attempt];
+      if (
+        delayMs === undefined ||
+        options?.signal?.aborted === true ||
+        !isTransientWorldReadError(error)
+      ) {
+        throw error;
+      }
+      await sleep(delayMs, options?.signal);
+    }
   }
 }
 
@@ -53,6 +87,25 @@ function isMissingRun(error: unknown): boolean {
     isUnsafeEntityIdError(error) ||
     (WorkflowWorldError.is(error) && error.status === 400)
   );
+}
+
+function isTransientWorldReadError(error: unknown): boolean {
+  const status = readHttpStatus(error);
+  if (status !== undefined) {
+    return status === 408 || status === 429 || status >= 500;
+  }
+  for (const candidate of walkCauseChain(error)) {
+    if (candidate instanceof TypeError) return true;
+    if (isObject(candidate) && candidate.name === "TimeoutError") return true;
+    if (
+      isObject(candidate) &&
+      typeof candidate.code === "string" &&
+      TRANSIENT_NETWORK_CODES.has(candidate.code)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isUnsafeEntityIdError(error: unknown): boolean {
