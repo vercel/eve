@@ -91,7 +91,7 @@ try {
   );
   await writeFile(
     path.join(directory, "agent", "agent.ts"),
-    'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-6.1-sol-fast" });\n',
+    'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-6.1-sol-fast", modelContextWindowTokens: 200_000 });\n',
   );
   await writeFile(
     path.join(directory, "agent", "instructions.md"),

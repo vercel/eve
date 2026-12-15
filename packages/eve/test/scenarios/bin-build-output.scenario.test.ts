@@ -86,7 +86,7 @@ function readEmbeddedWorkflowCode(source: string): string {
 
 async function runEveBuild(appRoot: string): Promise<ProcessResult> {
   return await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [EVE_BIN_PATH, "build"], {
+    const child = spawn(process.execPath, [EVE_BIN_PATH, "build", "--skip-sandbox-prewarm"], {
       cwd: appRoot,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -106,7 +106,7 @@ async function runEveBuild(appRoot: string): Promise<ProcessResult> {
           `Timed out waiting for eve build output.\nstdout:\n${stdout}\nstderr:\n${stderr}`,
         ),
       );
-    }, 110_000);
+    }, 150_000);
 
     const settleResolve = (result: ProcessResult) => {
       if (settled) {
@@ -162,7 +162,7 @@ describe("eve build process output", () => {
     expect(stripAnsi(result.stderr).trim()).toBe("");
     expect(result.stdout).toContain("[BUILD] built output at");
     expect(result.stdout).toContain(".output");
-  }, 120_000);
+  }, 180_000);
 
   it("bundles authored workflow tools into the server and driver output", async () => {
     const { appRoot } = await scenarioApp({

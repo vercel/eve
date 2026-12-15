@@ -87,13 +87,18 @@ describe("editable input geometry", () => {
   });
 
   it("wraps a long unbreakable payload in linear time", () => {
-    const line = JSON.stringify({ excerpts: "x".repeat(64 * 1024) });
-    const start = performance.now();
-    const lines = wrapVisibleLine(line, 120);
-    // @timing-ok: linear-time guard; a quadratic wrap over a 64 KiB payload takes minutes
-    expect(performance.now() - start).toBeLessThan(500);
+    const small = JSON.stringify({ excerpts: "x".repeat(4 * 1024) });
+    const large = JSON.stringify({ excerpts: "x".repeat(64 * 1024) });
+    const smallStart = performance.now();
+    wrapVisibleLine(small, 120);
+    const smallElapsed = performance.now() - smallStart;
+    const largeStart = performance.now();
+    const lines = wrapVisibleLine(large, 120);
+    const largeElapsed = performance.now() - largeStart;
+    // @timing-ok: linear-time guard; 16x input is ~256x slower if quadratic
+    expect(largeElapsed).toBeLessThan(Math.max(smallElapsed * 64, 5_000));
     expect(lines.length).toBeGreaterThan(500);
-    expect(lines.join("")).toBe(line);
+    expect(lines.join("")).toBe(large);
   });
 
   it("maps terminal columns to grapheme boundaries", () => {

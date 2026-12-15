@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { context, propagation, trace } from "@opentelemetry/api";
 import { MockLanguageModelV4 } from "ai/test";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createInProcessDevelopmentServer, startInProcessDev } from "#cli/dev/in-process-dev.js";
 import {
@@ -17,6 +17,7 @@ import {
 import { installedInProcessRuntime, installedSubscriptionOwners } from "#execution/hosts.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#testing/approval-resume.js";
+import { resetTestRealm } from "#testing/reset-test-realm.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 
@@ -35,6 +36,12 @@ export default defineAgent({
 
 describe("in-process eve dev + SessionHandle TUI", () => {
   const createAppRoot = useTemporaryAppRoots();
+  const cleanups: Array<() => Promise<void> | void> = [];
+  let initialPort: string | undefined;
+
+  const onTestCleanup = (cleanup: () => Promise<void> | void): void => {
+    cleanups.push(cleanup);
+  };
 
   const resetOtel = () => {
     trace.disable();
@@ -42,7 +49,22 @@ describe("in-process eve dev + SessionHandle TUI", () => {
     context.disable();
   };
 
-  afterEach(resetOtel);
+  beforeEach(() => {
+    initialPort = process.env.PORT;
+  });
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      const cleanup = cleanups.pop()!;
+      await Promise.resolve(cleanup()).catch(() => undefined);
+    }
+    delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
+    vi.unstubAllEnvs();
+    if (initialPort === undefined) delete process.env.PORT;
+    else process.env.PORT = initialPort;
+    resetOtel();
+    resetTestRealm();
+  });
 
   it("drives EveTUIRunner over an in-process SessionHandle and hot-reloads edits without Nitro", async () => {
     const app = await createAppRoot("eve-in-process-dev-", {
@@ -88,12 +110,19 @@ export default defineSandbox(() => environment.open());
         }
       },
     });
+    onTestCleanup(() => dev.close());
     const renderedSnapshots: string[] = [];
     const replyV1 = Promise.withResolvers<void>();
     const replyV2 = Promise.withResolvers<void>();
     const errors: string[] = [];
     let turnIndex = 0;
     let exit = false;
+    onTestCleanup(() => {
+      exit = true;
+      replyV1.resolve();
+      replyV2.resolve();
+      reloaded.resolve({});
+    });
     const renderer: AgentTUIRenderer = {
       exitRequested: () => exit,
       readInput: async () => {
@@ -238,7 +267,11 @@ export default defineTool({
     const dev = await startInProcessDev({
       appRoot: app.appRoot,
     });
+    onTestCleanup(() => dev.close());
     const session = await dev.createSession();
+    onTestCleanup(async () => {
+      await (await session.end().catch(() => undefined))?.result().catch(() => undefined);
+    });
     try {
       const turn1 = await (await session.send("Add a weather tool.")).result();
       expect(turn1.reply).toBe("Added weather tool.");
@@ -277,6 +310,7 @@ export default defineTool({
       interactiveClient: true,
       port: 0,
     });
+    onTestCleanup(() => server.close());
     const handle = await server.start();
     expect(handle.kind).toBe("started");
     expect(server.ready).toBeDefined();
@@ -287,6 +321,10 @@ export default defineTool({
     const renderedSnapshots: string[] = [];
     let readCount = 0;
     let exit = false;
+    onTestCleanup(() => {
+      exit = true;
+      replyReceived.resolve();
+    });
 
     const renderer: AgentTUIRenderer = {
       exitRequested: () => exit,
@@ -341,6 +379,7 @@ export default defineTool({
       interactiveClient: true,
       port: 0,
     });
+    onTestCleanup(() => server.close());
     try {
       const handle = await server.start();
       expect(handle.kind).toBe("started");
@@ -370,6 +409,7 @@ export default defineTool({
       const invalidServer = createInProcessDevelopmentServer(app.appRoot, {
         interactiveClient: true,
       });
+      onTestCleanup(() => invalidServer.close());
       await expect(invalidServer.start()).rejects.toThrow(
         'Invalid PORT environment variable "not-a-port"',
       );
@@ -383,6 +423,7 @@ export default defineTool({
       existing: "attach-if-unconfigured",
       interactiveClient: true,
     });
+    onTestCleanup(() => envServer.close());
     try {
       const envHandle = await envServer.start();
       expect(envHandle.kind).toBe("started");
@@ -393,6 +434,7 @@ export default defineTool({
         existing: "attach-if-unconfigured",
         interactiveClient: true,
       });
+      onTestCleanup(() => secondWithEnvPort.close());
       await expect(secondWithEnvPort.start()).rejects.toThrow(
         /A dev server is already running for this app/,
       );
@@ -408,10 +450,23 @@ export default defineTool({
       holder.once("error", () => resolve(false));
       holder.listen(2000, "127.0.0.1", () => resolve(true));
     });
+    if (heldPort2000) {
+      onTestCleanup(
+        () =>
+          new Promise<void>((resolve) => {
+            if (!holder.listening) {
+              resolve();
+              return;
+            }
+            holder.close(() => resolve());
+          }),
+      );
+    }
     vi.stubEnv("PORT", "");
     const defaultServer = createInProcessDevelopmentServer(app.appRoot, {
       interactiveClient: true,
     });
+    onTestCleanup(() => defaultServer.close());
     try {
       const defaultHandle = await defaultServer.start();
       const boundPort = Number(new URL(defaultHandle.url).port);
@@ -446,6 +501,7 @@ export default defineTool({
       existing: "attach-if-unconfigured",
       interactiveClient: true,
     });
+    onTestCleanup(() => dotenvServer.close());
     try {
       const dotenvHandle = await dotenvServer.start();
       expect(dotenvHandle.kind).toBe("started");
@@ -456,6 +512,7 @@ export default defineTool({
         existing: "attach-if-unconfigured",
         interactiveClient: true,
       });
+      onTestCleanup(() => secondDotenvServer.close());
       const activePatchedPort = process.env.PORT;
       delete process.env.PORT;
       try {
@@ -471,7 +528,7 @@ export default defineTool({
       if (previousPort === undefined) delete process.env.PORT;
       else process.env.PORT = previousPort;
     }
-  });
+  }, 60_000);
 
   it("registers lazy runtime and subscription owners and serves early health checks before the first session", async () => {
     const app = await createAppRoot("eve-in-process-dev-server-", {
@@ -485,6 +542,7 @@ export default defineTool({
       interactiveClient: true,
       port: 0,
     });
+    onTestCleanup(() => server.close());
     try {
       const started = await server.start();
       const health = await fetch(`${started.url}/eve/v1/health`);

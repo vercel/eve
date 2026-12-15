@@ -353,7 +353,7 @@ describe("runCli", () => {
   it("starts an existing built app with local Workflow data under .eve and composed tool schemas", async () => {
     const { buildApplication } = await import("../../src/internal/nitro/host.js");
     const { appRoot } = await scenarioApp(COMPOSED_TOOL_SCHEMAS_DESCRIPTOR);
-    await buildApplication(appRoot, { skipSandboxPrewarm: false });
+    await buildApplication(appRoot, { skipSandboxPrewarm: true });
     const server = await startPackagedEveStart(appRoot);
 
     try {

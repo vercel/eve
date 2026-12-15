@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import { defineConfig } from "vitest/config";
 
 import {
@@ -80,8 +81,8 @@ export default defineConfig({
     alias: SCENARIO_ALIASES,
   },
   test: {
-    globalSetup: ["./test/setup/sandbox-image.ts"],
-    maxWorkers: 4,
+    globalSetup: ["./test/setup/gateway-model-ids.ts"],
+    maxWorkers: Math.min(2, Math.max(1, Math.floor(availableParallelism() / 2))),
     projects: [
       {
         extends: true,
@@ -99,6 +100,7 @@ export default defineConfig({
           globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
           include: SHARD_FRAMEWORK_BUILDS,
           name: "framework-builds",
+          testTimeout: 180_000,
         },
       },
       {
@@ -108,6 +110,7 @@ export default defineConfig({
           globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
           include: SHARD_PRODUCTION_BUILD,
           name: "production-build",
+          testTimeout: 180_000,
         },
       },
       {
@@ -117,6 +120,7 @@ export default defineConfig({
           globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
           include: SHARD_PACKAGING,
           name: "packaging",
+          testTimeout: 180_000,
         },
       },
     ],

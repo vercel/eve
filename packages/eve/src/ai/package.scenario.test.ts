@@ -51,7 +51,7 @@ export default defineAgent({ description: "Review evidence", model: auto({ model
   });
 
   const built = await runPnpmCommand({
-    args: ["exec", "eve", "build"],
+    args: ["exec", "eve", "build", "--skip-sandbox-prewarm"],
     cwd: app.appRoot,
     env: {
       ...process.env,
