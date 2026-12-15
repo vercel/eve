@@ -11,9 +11,11 @@ import {
   CapabilitiesKey,
   InitiatorAuthKey,
   LiveCacheScopeKey,
+  ParentSessionKey,
   PendingDataPublicationsKey,
   SessionIdKey,
   SessionKey,
+  SessionPredecessorKey,
   SteeredByKey,
   UploadPolicyKey,
 } from "#context/keys.js";
@@ -69,7 +71,7 @@ import {
   fail,
   interruptStartedCalls,
 } from "#harness/session-machine/transitions.js";
-import { isBetweenTurns, turnPosition } from "#harness/session-machine/view.js";
+import { activeTurnId, isBetweenTurns, turnPosition } from "#harness/session-machine/view.js";
 import { announceWaiting } from "#harness/session-machine/waiting.js";
 import {
   isTurnCancellation,
@@ -368,6 +370,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         hasConvertedStaleAnswers ||
         effectiveInput?.message !== undefined ||
         (effectiveInput?.context !== undefined && effectiveInput.context.length > 0);
+      const position = turnPosition(proj);
       const base = {
         deliveryAuth: effectiveInput?.auth,
         deliverySteeredBy: effectiveInput?.steeredBy,
@@ -377,7 +380,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         principalPolicy: effectiveInput?.principalPolicy ?? ("match" as const),
         previousAuth: prevAuth,
         previousSteeredBy: prevSteered,
-        sessionStarted: turnPosition(proj).sessionStarted,
+        sessionStarted: position.sessionStarted,
         startedBetweenTurns: between,
       };
       const pre = resolvePreDeliverPrincipal({
@@ -409,6 +412,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         else ctx.set(SteeredByKey, steered);
       }
       const currentSteeredBy = ctx.get(SteeredByKey);
+      const parent = ctx.get(ParentSessionKey);
+      const predecessor = ctx.get(SessionPredecessorKey);
       ctx.setVirtualContext(SessionKey, {
         auth: {
           current: auth,
@@ -416,8 +421,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           ...(currentSteeredBy !== undefined &&
             currentSteeredBy.length > 0 && { steeredBy: currentSteeredBy }),
         },
+        ...(parent !== undefined && { parent }),
+        ...(predecessor !== undefined && { predecessor }),
         sessionId: input.session.sessionId,
-      } as never);
+        turn: { id: activeTurnId(position), sequence: position.sequence },
+      });
       const effectiveUploadPolicy = between
         ? effectiveInput?.uploadPolicy
         : mergeUploadPolicies(input.uploadPolicy, effectiveInput?.uploadPolicy);
