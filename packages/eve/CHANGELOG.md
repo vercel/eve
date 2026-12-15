@@ -1,5 +1,41 @@
 # eve
 
+## 1.16.0
+
+Released 2026-12-15 · [Compare with 1.15.0](https://github.com/vercel/eve/compare/eve%401.15.0...eve%401.16.0)
+
+### Features
+
+- Teach the `eve/extensions/git` pull request skill to share commit-specific review evidence automatically when GitHub supports pull request artifacts. ([#7895](https://github.com/vercel/eve/pull/7895))
+- Add `modelOptions.promptCache.experimentalCacheAwareWaits` to announce Anthropic prompt-cache wait semantics in user-role context messages coupled to model state changes. ([#7809](https://github.com/vercel/eve/pull/7809))
+- Support Slack's native Stop button (`agent_session_stopped`) and Agent Session lifecycle status (`agents.sessions.setStatus`) across threads and DMs in `slackChannel()`, with a new `onStop` hook to authorize or reject stop clicks.
+  By default, when `onStop` and `onEvent` are omitted, only the person who started the active turn can stop it; author `onStop` to allow teammates or custom roles to stop any turn.
+  Thanks @mrud and @geoff-ux for reporting and testing this in #2885. ([#7883](https://github.com/vercel/eve/pull/7883))
+- Add the Klaviyo MCP integration to the registry, so `eve add connection/klaviyo` connects Klaviyo profiles, lists, segments, campaigns, flows, templates, catalogs, and reporting through per-user Vercel Connect OAuth. ([#6085](https://github.com/vercel/eve/pull/6085))
+- Evaluate dynamic tools, connections, subagents, skills, instructions, and memory recalls concurrently, pool dynamic MCP clients and cache hoisted schemas and definitions across steps, and avoid rebuilding live dynamic definitions during `next`-stage checks. ([#7904](https://github.com/vercel/eve/pull/7904))
+- Eliminate redundant recursive trace snapshot serialization and cache sanitized scope records to reduce multi-step tool turn overhead on built servers. ([#7705](https://github.com/vercel/eve/pull/7705))
+
+### Bug Fixes
+
+- Keep sessions open after Anthropic reports that its credit balance is too low, so users can retry after restoring credits.
+  Thanks @ycarmel for reporting this in #2320. ([#7871](https://github.com/vercel/eve/pull/7871))
+- Let evals stub a dynamic tool in an extension subagent using the tool's runtime name.
+  Thanks @Syed-Ahmed02 for the report and suggested fix in [#7284](https://github.com/vercel/eve/issues/7284). ([#7845](https://github.com/vercel/eve/pull/7845))
+- Fix `eve build` for flat layouts so it uses the app's own package instead of searching above it.
+  Thanks @yurevichcv for reporting and diagnosing this in #7499. ([#7873](https://github.com/vercel/eve/pull/7873))
+- Inline `ctx.getToken()` and `ctx.requireAuth()` calls no longer reuse a token or sign-in across providers or across `options.connection.url` values, so a token issued for one resource server is never sent to another. ([#7639](https://github.com/vercel/eve/pull/7639))
+- Fix `eve build` failures on optional and transitive CommonJS dependencies when pnpm places its virtual store inside the app package.
+  Thanks @cfleissner-evisions for reporting this in #7812. ([#7863](https://github.com/vercel/eve/pull/7863))
+- Keep the existing conversation history when the provider filters a text compaction summary, even if partial text was streamed.
+  Thanks @darlinton-augment for reporting [#7583](https://github.com/vercel/eve/issues/7583). ([#7859](https://github.com/vercel/eve/pull/7859))
+- Keep recognized model error types on failed OpenTelemetry model-call spans when output capture is disabled, without exporting error details.
+  Thanks @Syed-Ahmed02 for reporting [#7584](https://github.com/vercel/eve/issues/7584). ([#7849](https://github.com/vercel/eve/pull/7849))
+- Paginate `SlackThread.refresh()` across up to 12 `conversations.replies` pages so `recentMessages`, `loadThreadContextMessages()`, and `threadContext` retain the newest 50 messages while preserving the thread starter in `listParticipants()` and caching the window-start cursor for single-call subsequent refreshes. ([#7855](https://github.com/vercel/eve/pull/7855))
+- Evals now accept `agent/list_tasks` when `agent({ models })`, `agentRouter()`, or a custom workflow opens a copy of the root agent.
+  Use the delegation target as the prefix, even when the model can’t call a tool with that name. ([#7901](https://github.com/vercel/eve/pull/7901))
+- Match uploaded files by media type without parameters, so a charset on a text or CSV upload no longer causes an exact allowlist to reject it.
+  Thanks @dretanacr for the report and proposed fix in #7244. ([#7872](https://github.com/vercel/eve/pull/7872))
+
 ## 1.15.0
 
 Released 2026-12-15 · [Compare with 1.14.0](https://github.com/vercel/eve/compare/eve%401.14.0...eve%401.15.0)
