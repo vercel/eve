@@ -433,24 +433,36 @@ export interface Delivery {
   readonly address: string;
   readonly message: unknown;
   readonly options: ChannelSendOptions<BoardChannelState>;
+  /** `respond` for an answer to a pending request, `send` for a message. */
+  readonly via: "respond" | "send";
 }
 
 export function fakeFrom(
-  send: (address: string, message: unknown, options: Delivery["options"]) => void,
+  send: (
+    address: string,
+    message: unknown,
+    options: Delivery["options"],
+    via: Delivery["via"],
+  ) => void,
 ): ChannelFrom<BoardChannelState> {
   return ((address: string) => ({
     async end() {},
+    async respond(answers: unknown, options: Delivery["options"]) {
+      send(address, answers, options, "respond");
+      return { id: "delivery" };
+    },
     async send(message: unknown, options: Delivery["options"]) {
-      send(address, message, options);
+      send(address, message, options, "send");
       return { id: "delivery" };
     },
   })) as never;
 }
 
-export function recorder() {
+export function recorder(failRespondWith?: unknown) {
   const deliveries: Delivery[] = [];
-  const from = fakeFrom((address, message, options) => {
-    deliveries.push({ address, message, options });
+  const from = fakeFrom((address, message, options, via) => {
+    deliveries.push({ address, message, options, via });
+    if (via === "respond" && failRespondWith !== undefined) throw failRespondWith;
   });
   return { deliveries, from };
 }
