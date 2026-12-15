@@ -1,6 +1,6 @@
 ### Serve Slack code channels
 
-A [Slack code channel](https://docs.slack.dev/ai/slack-code) is a Slack channel dedicated to one agent task. With `codeChannels: true`, people work with the agent in the channel without mentioning it. Every message reaches the agent, the whole channel shares one conversation, Slack shows whether the agent is working or waiting on someone, and anyone can stop it from Slack:
+A [Slack code channel](https://docs.slack.dev/ai/slack-code) is a Slack channel dedicated to one agent task. With `codeChannels: true`, people work with the agent in the channel without mentioning it. Every message reaches the agent, the whole channel shares one conversation, Slack shows whether the agent is working or waiting on someone, and the person whose turn is running can stop it from Slack (customize who can stop with [`onStop`](#restrict-who-can-invoke-the-agent)):
 
 ```ts title="agent/channels/slack.ts"
 import { connectSlackCredentials } from "@vercel/connect/eve";
