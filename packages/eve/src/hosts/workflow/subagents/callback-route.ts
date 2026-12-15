@@ -1,6 +1,7 @@
 import { isRemoteReplyHookToken } from "#execution/callback-hook-tokens.js";
 import { deliverToHostedHook } from "#execution/hosts.js";
 import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
+import { PayloadTooLargeError, readLimitedText } from "#hosts/runtime/http-security.js";
 import { z } from "#compiled/zod/index.js";
 import type { RouteContext } from "#definitions/authoring/channel.js";
 import type { RuntimeSubagentChildResult } from "#shared/action-types.js";
@@ -21,6 +22,9 @@ import {
   REMOTE_CALLBACK_NOT_PENDING_MESSAGE,
   V26_INPUT_REMOTE_AGENT_PROTOCOL,
 } from "#protocol/remote-agent-protocol.js";
+
+const MAX_CALLBACK_BODY_BYTES = 64 * 1024;
+const MAX_CALLBACK_EVENTS = 256;
 
 const sessionInteractionCallbackSchema = z.object({
   callId: z.string().min(1),
@@ -97,8 +101,14 @@ export async function handleSessionCallbackRequest(
 
   let body: unknown;
   try {
-    body = await request.json();
-  } catch {
+    body = JSON.parse(await readLimitedText(request, MAX_CALLBACK_BODY_BYTES));
+  } catch (error) {
+    if (error instanceof PayloadTooLargeError) {
+      return Response.json(
+        { error: "Callback request body exceeds size limit.", ok: false },
+        { headers: { "cache-control": "no-store" }, status: 413 },
+      );
+    }
     return Response.json({ error: "Invalid JSON body.", ok: false }, { status: 400 });
   }
 
@@ -135,6 +145,9 @@ function readInteractionCallback(
 ): SubagentInteractionHookPayload | object | null | undefined {
   const kind = callbackKind(body);
   if (kind === "subagent-interaction") {
+    // Reject before Zod walks the elements and allocates an issue for each invalid event.
+    const events: unknown = Reflect.get(body as object, "events");
+    if (Array.isArray(events) && events.length > MAX_CALLBACK_EVENTS) return null;
     const parsed = sessionInteractionCallbackSchema.safeParse(body);
     return parsed.success ? (parsed.data as SubagentInteractionHookPayload) : null;
   }
