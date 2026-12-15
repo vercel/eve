@@ -16,6 +16,13 @@ const statusSchema = z.object({
   payload: z.object({
     sha: z.string().regex(/^[a-f0-9]{40}$/i),
     installation: z.object({ id: z.number().int().positive() }).optional(),
+    repository: z.object({ default_branch: z.string().optional() }).optional(),
+    branches: z
+      .array(
+        z.object({ name: z.string().min(1), commit: z.object({ sha: z.string().nullable() }) }),
+      )
+      .max(10)
+      .catch([]),
   }),
 });
 
@@ -51,6 +58,12 @@ export async function resolveStatusPulls(
   const fullName = repository.toLowerCase();
   const [owner, repo] = fullName.split("/");
   if (!owner || !repo) return [];
+  const defaultTip = payload.branches.find(
+    ({ name, commit }) => name === payload.repository?.default_branch && commit.sha === payload.sha,
+  );
+  const lookup = defaultTip
+    ? `pulls?state=open&head=${encodeURIComponent(`${owner}:${defaultTip.name}`)}&per_page=100`
+    : `commits/${payload.sha}/pulls?per_page=100`;
   const numbers = new Set<number>();
   try {
     for (let page = 1; page <= 5; page++) {
@@ -59,7 +72,7 @@ export async function resolveStatusPulls(
         credentials: request.credentials,
         installationId: payload.installation?.id,
         method: "GET",
-        path: `/repos/${repository}/commits/${payload.sha}/pulls?per_page=100&page=${page}`,
+        path: `/repos/${repository}/${lookup}&page=${page}`,
       });
       const pulls = pullsSchema.parse(response.body);
       for (const pull of pulls) {

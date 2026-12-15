@@ -16,8 +16,11 @@ const pull = (o: { number?: number; state?: string; repo?: string; sha?: string 
 const closed = (n: number, start: number) =>
   Array.from({ length: n }, (_, i) => pull({ number: start + i, state: "closed" }));
 
-function run(respond: () => Response = () => Response.json([pull()]), data?: JsonObject) {
-  const fetchMock = vi.fn<typeof fetch>(async () => respond());
+function run(
+  respond: (url: string) => Response = () => Response.json([pull()]),
+  data?: JsonObject,
+) {
+  const fetchMock = vi.fn<typeof fetch>(async (url) => respond(String(url)));
   const result = resolveStatusPulls(
     { api: { fetch: fetchMock }, credentials: { installationToken: "ghs_test" } },
     data ?? {
@@ -51,6 +54,33 @@ describe("resolveStatusPulls", () => {
     await expect(result).resolves.toEqual([scope(42), scope(43), scope(47)]);
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([pageUrl(1), pageUrl(2)]);
   });
+
+  const headUrl =
+    "https://api.github.com/repos/Vercel/Eve/pulls?state=open&head=vercel%3Atrunk%2Fnext&per_page=100&page=1";
+  it.each([
+    ["is", SHA, headUrl, [scope(42)]],
+    ["is not", "b".repeat(40), pageUrl(1), []],
+  ] as const)(
+    "uses a single lookup when the status %s at the default branch tip",
+    async (_, tip, url, expected) => {
+      const { result, fetchMock } = run(
+        (request) => Response.json(request === headUrl ? [pull()] : closed(1, 3)),
+        {
+          repository: "Vercel/Eve",
+          payload: {
+            sha: SHA,
+            repository: { default_branch: "trunk/next" },
+            branches: [
+              { name: "feature", commit: { sha: SHA } },
+              { name: "trunk/next", commit: { sha: tip } },
+            ],
+          },
+        },
+      );
+      await expect(result).resolves.toEqual(expected);
+      expect(fetchMock.mock.calls.map(([request]) => request)).toEqual([url]);
+    },
+  );
 
   it("caps pagination at 5 full pages", async () => {
     let page = 0;
