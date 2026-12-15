@@ -28,6 +28,7 @@ function hasToolPath(graph: ResolvedAgentGraphBundle, path: readonly string[]): 
       return (
         declared(node.agent, "tool").some(
           (resolver) =>
+            resolver.slug === name ||
             resolver.extensionNamespace === undefined ||
             name.startsWith(`${resolver.extensionNamespace}__`),
         ) ||
