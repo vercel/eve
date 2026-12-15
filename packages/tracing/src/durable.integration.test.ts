@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { context, createContextKey } from "@opentelemetry/api";
+import { setImmediate } from "node:timers/promises";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { context, createContextKey, SpanStatusCode } from "@opentelemetry/api";
 import { createAgentDelegationTransport } from "@vercel/agent-runs/delegation";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
@@ -11,8 +12,10 @@ import {
   AgentSpanIdGenerator,
   createAgentRun,
   otelTelemetry,
+  type AgentRunOptions,
   type TraceCheckpointer,
 } from "@vercel/agent-runs";
+import { aiSdkContentSerializer } from "./adapters/serialization.js";
 
 const identity = { conversationId: "conversation", runId: "run", turnId: "turn" };
 
@@ -29,7 +32,11 @@ function memoryCheckpointer() {
   return { checkpointer, entries };
 }
 
-function worker(checkpointer: TraceCheckpointer, exporter: InMemorySpanExporter) {
+function worker(
+  checkpointer: TraceCheckpointer,
+  exporter: InMemorySpanExporter,
+  options: Pick<AgentRunOptions, "serializer" | "onError"> = {},
+) {
   const idGenerator = new AgentSpanIdGenerator();
   const provider = new BasicTracerProvider({
     idGenerator,
@@ -38,6 +45,7 @@ function worker(checkpointer: TraceCheckpointer, exporter: InMemorySpanExporter)
   return createAgentRun({
     telemetry: otelTelemetry({ provider, idGenerator }),
     checkpointer,
+    ...options,
   });
 }
 
@@ -156,6 +164,54 @@ describe("durable agent tracing", () => {
     expect(approval!.attributes["agent.step.index"]).toBeUndefined();
     expect(entries.size).toBe(0);
   });
+
+  it("resumes a failure recorded by onError during checkpoint serialization", async () => {
+    const { checkpointer } = memoryCheckpointer();
+    const exporter = new InMemorySpanExporter();
+    const json = vi.fn(aiSdkContentSerializer.json);
+    const first = worker(checkpointer, exporter, {
+      serializer: { ...aiSdkContentSerializer, json },
+      onError(error, { phase }) {
+        if (phase === "serialize") turn.recordError(error);
+      },
+    });
+    const turn = await first.turn({ identity, sequence: 0 });
+    json.mockImplementationOnce(() => {
+      throw new Error("serialization failed");
+    });
+    turn.attributes({ phase: "active" });
+    await setImmediate();
+
+    const resumed = (await worker(checkpointer, exporter).resume({ identity }))!;
+    await resumed.complete();
+    expect(exporter.getFinishedSpans()[0]!.status.code).toBe(SpanStatusCode.ERROR);
+  });
+
+  it.each(["live", "resumed"])(
+    "captures array attributes at assignment for a %s turn",
+    async (state) => {
+      const { checkpointer } = memoryCheckpointer();
+      const exporter = new InMemorySpanExporter();
+      const tags = ["first"];
+      const turn = await worker(checkpointer, exporter).turn({
+        identity,
+        sequence: 0,
+        attributes: { initial: tags },
+      });
+      tags.push("second");
+      turn.attributes({ updated: tags });
+      tags.push("late");
+      await setImmediate();
+
+      const target =
+        state === "live" ? turn : (await worker(checkpointer, exporter).resume({ identity }))!;
+      await target.complete();
+      expect(exporter.getFinishedSpans()[0]!.attributes).toMatchObject({
+        initial: ["first"],
+        updated: ["first", "second"],
+      });
+    },
+  );
 
   it("keeps one tree when a resume reads a checkpoint this process wrote earlier", async () => {
     const { checkpointer, entries } = memoryCheckpointer();

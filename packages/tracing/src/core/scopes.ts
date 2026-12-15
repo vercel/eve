@@ -95,6 +95,18 @@ function semanticKey(data: ScopeData): string | undefined {
   }
 }
 
+function copyAttributeArrays(attributes: Attributes): Attributes {
+  let copy: Record<string, Attributes[string]> | undefined;
+  for (const key of Object.keys(attributes)) {
+    const value = attributes[key];
+    if (Array.isArray(value)) {
+      copy ??= { ...attributes };
+      copy[key] = value.slice();
+    }
+  }
+  return copy ?? attributes;
+}
+
 function terminalOf(result: ScopeTerminal & { errorType?: string; result?: unknown }) {
   const failed = result.failed || result.outcome === "failed";
   return {
@@ -235,7 +247,10 @@ export function createScopes(input: {
       },
       serializer,
     );
-    prepared = { ...prepared, attributes: { ...prepared.attributes, ...binding.attributes } };
+    prepared = {
+      ...prepared,
+      attributes: copyAttributeArrays({ ...prepared.attributes, ...binding.attributes }),
+    };
     actualData = snapshotRecord(
       {
         key,
@@ -291,11 +306,11 @@ export function createScopes(input: {
     const enrichment: Record<string, Attributes[string]> = {};
     const callId = actualData.type === "tool" ? actualData.options.callId : undefined;
     let cachedSelf: ScopeRecord | undefined;
-    let cachedSelfCapture: CaptureDecision | undefined;
+    let recordGeneration = 0;
 
     function invalidateRecord(): void {
       cachedSelf = undefined;
-      cachedSelfCapture = undefined;
+      recordGeneration++;
     }
 
     function changed(): void {
@@ -306,8 +321,13 @@ export function createScopes(input: {
       return intersectCapture(actualCapture, telemetry.active()?.capture);
     }
 
-    function enrich(attributes: Attributes): void {
+    function retainedAttributes(attributes: Attributes = {}): Attributes {
       const permitted = (withoutDeclinedContent(attributes, current()) ?? attributes) as Attributes;
+      return copyAttributeArrays(permitted);
+    }
+
+    function enrich(attributes: Attributes): void {
+      const permitted = retainedAttributes(attributes);
       Object.assign(enrichment, permitted);
       invalidateRecord();
       if (operation !== undefined) applyAttributes(operation, permitted);
@@ -439,8 +459,7 @@ export function createScopes(input: {
       },
       update(update) {
         if (finished) return;
-        const attributes = (withoutDeclinedContent(update.attributes ?? {}, current()) ??
-          update.attributes) as Attributes;
+        const attributes = retainedAttributes(update.attributes);
         prepared = {
           ...prepared,
           attributes: { ...prepared.attributes, ...attributes },
@@ -538,14 +557,15 @@ export function createScopes(input: {
                 recordInputs: actualCapture.recordInputs && ceiling.recordInputs,
                 recordOutputs: actualCapture.recordOutputs && ceiling.recordOutputs,
               };
+        let self = cachedSelf;
         if (
-          cachedSelf === undefined ||
-          cachedSelfCapture === undefined ||
-          cachedSelfCapture.emit !== effectiveCapture.emit ||
-          cachedSelfCapture.recordInputs !== effectiveCapture.recordInputs ||
-          cachedSelfCapture.recordOutputs !== effectiveCapture.recordOutputs
+          self === undefined ||
+          self.capture.emit !== effectiveCapture.emit ||
+          self.capture.recordInputs !== effectiveCapture.recordInputs ||
+          self.capture.recordOutputs !== effectiveCapture.recordOutputs
         ) {
-          cachedSelf = snapshotOwnRecord(
+          const generation = recordGeneration;
+          self = snapshotOwnRecord(
             {
               version: 1,
               finished,
@@ -566,13 +586,13 @@ export function createScopes(input: {
             },
             serializer,
           );
-          cachedSelfCapture = effectiveCapture;
+          if (generation === recordGeneration) cachedSelf = self;
         }
         const childRecords: ScopeRecord[] = [];
         for (const child of children.values()) {
           if (!child.settled) childRecords.push(child.record(effectiveCapture));
         }
-        return { ...cachedSelf, children: childRecords };
+        return { ...self, children: childRecords };
       },
       get data() {
         return actualData;
