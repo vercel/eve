@@ -81,7 +81,7 @@ export default defineConfig({
     alias: SCENARIO_ALIASES,
   },
   test: {
-    globalSetup: ["./test/setup/gateway-model-ids.ts"],
+    globalSetup: ["./test/setup/sandbox-image.ts"],
     maxWorkers: Math.min(2, Math.max(1, Math.floor(availableParallelism() / 2))),
     projects: [
       {
@@ -98,6 +98,7 @@ export default defineConfig({
         test: {
           ...SCENARIO_TEST_OPTIONS,
           globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
+          hookTimeout: 180_000,
           include: SHARD_FRAMEWORK_BUILDS,
           name: "framework-builds",
           testTimeout: 180_000,
@@ -108,6 +109,7 @@ export default defineConfig({
         test: {
           ...SCENARIO_TEST_OPTIONS,
           globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
+          hookTimeout: 180_000,
           include: SHARD_PRODUCTION_BUILD,
           name: "production-build",
           testTimeout: 180_000,
@@ -118,6 +120,7 @@ export default defineConfig({
         test: {
           ...SCENARIO_TEST_OPTIONS,
           globalSetup: SCENARIO_TARBALL_GLOBAL_SETUP,
+          hookTimeout: 180_000,
           include: SHARD_PACKAGING,
           name: "packaging",
           testTimeout: 180_000,

@@ -383,7 +383,7 @@ describe("runCli", () => {
     } finally {
       await server.stop();
     }
-  }, 120_000);
+  });
 
   it("surfaces discovery diagnostics in build failures", async () => {
     const workspaceRoot = await createScratchDirectory("eve-cli-build-diagnostics-");
