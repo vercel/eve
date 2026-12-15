@@ -73,7 +73,7 @@ Each upgrade to a new tag replaces the release's pods and leaves the previous ta
 ### Plan for these
 
 - **Schedules:** every `service` replica runs each authored schedule, and eve doesn't deduplicate a schedule's runs across processes. If your agent has [schedules](../../schedules), keep `replicas: 1`; the per-tag workers scale its queued work. A tick during a rollout can still run on both the old and the new pod.
-- **Backlog exposure:** the backlog endpoints report run counts without authentication. Route only `/eve/` and `/.well-known/workflow/` through your Ingress, never `/internal/`.
+- **Ingress routes:** the backlog endpoints report run counts without authentication, and `/.well-known/workflow/v1/flow` accepts deliveries without authentication on this world. Route only `/eve/` through your Ingress, plus `/.well-known/workflow/v1/webhook/` if your agent calls `createWebhook()`. Never route `/internal/` or the flow route.
 - **Open sessions:** a tag's workers stay until its last run finishes, and an open session's first run stays open until the session ends, by default after 30 idle days under [`sessionTimeoutMs`](../../agent-config#runtime-limits). Workers scale to zero in between.
 - **Shutdown:** `eve start` waits `WORKFLOW_POSTGRES_SHUTDOWN_GRACE_MS` longer for running deliveries before it stops the server. Set it in `env` a little below `terminationGracePeriodSeconds` if your chart version doesn't set it, and keep that period above your longest step.
 
