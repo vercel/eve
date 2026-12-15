@@ -68,6 +68,7 @@ const CONNECT_SERVICES: Readonly<Record<string, string>> = {
   flora: "agents.flora.ai/mcp",
   fly: "mcp.fly.io",
   natural: "mcp.natural.com",
+  klaviyo: "mcp.klaviyo.com",
   upstash: "upstash-redis",
 };
 const CONNECT_CREATION_TYPES: Readonly<Record<string, string>> = {
