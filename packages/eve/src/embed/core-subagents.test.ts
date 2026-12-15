@@ -11,6 +11,7 @@ import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
+import { always, once } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("durable core subagents", () => {
@@ -1872,5 +1873,411 @@ describe("durable core subagents", () => {
     expect(woken?.settledTurn).toBeUndefined();
     expect(worker.callCount()).toBe(1);
     expect(await latestOutcome(session, childId)).toBe("cancelled");
+  });
+
+  it("settles a child's proxied approval and relayed ask_question via plain-text replies at the parent", async () => {
+    let quoteRuns = 0;
+    const stockChild = createScriptedModel([
+      { toolCall: { id: "stock-1", input: { ticker: "GOOG" }, name: "get_stock_price" } },
+      "GOOG is 178.92",
+    ]);
+    const questionChild = createScriptedModel([
+      {
+        toolCall: {
+          id: "q-1",
+          input: {
+            options: [
+              { description: "Stage first", label: "Staging" },
+              { description: "Ship live", label: "Production" },
+            ],
+            question: "Where should the release go?",
+          },
+          name: "ask_question",
+        },
+      },
+      ({ prompt }) =>
+        JSON.stringify(prompt).includes("Production") ? "Child got: Production" : "Missing answer",
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "sub-stock",
+          input: { prompt: "Quote GOOG.", target: "stock_price" },
+          name: "agent",
+        },
+      },
+      ({ prompt }) =>
+        JSON.stringify(prompt).includes("178.92") ? "Stock quote: 178.92" : "Child did not finish",
+      {
+        toolCall: {
+          id: "sub-question",
+          input: { prompt: "Ask release target.", target: "question_child" },
+          name: "agent",
+        },
+      },
+      ({ prompt }) =>
+        JSON.stringify(prompt).includes("Child got: Production")
+          ? "Relayed answer: Production"
+          : "Child did not receive answer",
+    ]);
+
+    const session = createCoreSession({
+      agent: {
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          question_child: {
+            description: "Asks release target.",
+            model: questionChild.model,
+            modelContextWindowTokens: 128_000,
+          },
+          stock_price: {
+            description: "Quotes stock behind once() approval.",
+            model: stockChild.model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              get_stock_price: defineTool({
+                approval: once(),
+                description: "Fetch quote.",
+                execute: ({ ticker }) => {
+                  quoteRuns += 1;
+                  return { price: "178.92", ticker };
+                },
+                inputSchema: z.object({ ticker: z.string() }),
+              }),
+            },
+          },
+        },
+      },
+      sessionId: "typed-relay-answers",
+      storage: memory(),
+    });
+
+    const parkedApproval = await session.send("Quote GOOG.");
+    expect(parkedApproval.status).toBe("parked");
+    expect((await session.pending())[0]?.origin?.call?.name).toBe("get_stock_price");
+
+    const approved = await session.send("approve");
+    expect(approved.status).toBe("idle");
+    expect(approved.settledTurn?.output).toBe("Stock quote: 178.92");
+    expect(quoteRuns).toBe(1);
+
+    const parkedQuestion = await session.send("Ask release target.");
+    expect(parkedQuestion.status).toBe("parked");
+    expect((await session.pending())[0]?.request.kind).toBe("question");
+
+    const answered = await session.send("Production");
+    expect(answered.status).toBe("idle");
+    expect(answered.settledTurn?.output).toBe("Relayed answer: Production");
+    expect(questionChild.callCount()).toBe(2);
+    session.close();
+  });
+
+  it("answers a child's two relayed approvals one at a time via typed replies at the parent", async () => {
+    let deployRuns = 0;
+    let publishRuns = 0;
+    const releasePair = createScriptedModel([
+      {
+        toolCalls: [
+          { id: "rp-deploy", input: {}, name: "deploy_release" },
+          { id: "rp-notes", input: {}, name: "publish_notes" },
+        ],
+      },
+      ({ prompt }) => {
+        const results = prompt.flatMap((message) =>
+          message.role === "tool"
+            ? message.content.filter((part) => part.type === "tool-result")
+            : [],
+        );
+        const deploy = results.find((part) => part.toolName === "deploy_release");
+        const notes = results.find((part) => part.toolName === "publish_notes");
+        const deployOk =
+          deploy !== undefined && JSON.stringify(deploy.output).includes('"deployed":true');
+        const notesDenied = notes?.output.type === "execution-denied";
+        return `RELEASE-PAIR:${deployOk ? "ok" : "err"}:${notesDenied ? "denied" : "ok"}`;
+      },
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "sub-rp",
+          input: { prompt: "Ship release pair.", target: "release_pair" },
+          name: "agent",
+        },
+      },
+      ({ prompt }) =>
+        JSON.stringify(prompt).includes("RELEASE-PAIR:ok:denied")
+          ? "RELEASE-PAIR:ok:denied"
+          : "bad",
+    ]);
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          release_pair: {
+            defaultTools: false,
+            description: "Requests two approvals in one step.",
+            model: releasePair.model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              deploy_release: defineTool({
+                approval: always(),
+                description: "Deploy release.",
+                execute: () => {
+                  deployRuns += 1;
+                  return { deployed: true };
+                },
+                inputSchema: z.object({}),
+              }),
+              publish_notes: defineTool({
+                approval: always(),
+                description: "Publish notes.",
+                execute: () => {
+                  publishRuns += 1;
+                  return { published: true };
+                },
+                inputSchema: z.object({}),
+              }),
+            },
+          },
+        },
+      },
+      sessionId: "relay-batch-one-at-a-time",
+      storage: memory(),
+    });
+
+    const parked = await session.send("Run release pair.");
+    expect(parked.status).toBe("parked");
+    expect((await session.pending()).map((row) => row.origin?.call?.name)).toEqual([
+      "deploy_release",
+      "publish_notes",
+    ]);
+
+    const afterFirst = await session.send("approve");
+    expect(afterFirst.status).toBe("parked");
+    expect(deployRuns).toBe(0);
+
+    const afterSecond = await session.send("deny");
+    expect(afterSecond.status).toBe("idle");
+    expect(afterSecond.settledTurn?.output).toBe("RELEASE-PAIR:ok:denied");
+    expect(deployRuns).toBe(1);
+    expect(publishRuns).toBe(0);
+    session.close();
+  });
+
+  it("cancels the parent turn when a child's relayed budget prompt is declined and keeps the parent reusable", async () => {
+    const budgetChild = createScriptedModel([
+      {
+        toolCall: { id: "rec-1", input: {}, name: "record_step" },
+        usage: { inputTokens: 600, outputTokens: 50 },
+      },
+      { text: "BUDGET-CHILD-DONE", usage: { inputTokens: 10, outputTokens: 5 } },
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "sub-budget",
+          input: { prompt: "Record release step.", target: "budget_child" },
+          name: "agent",
+        },
+      },
+      "Still healthy.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          budget_child: {
+            defaultTools: false,
+            description: "Hits its own usage limit mid-task.",
+            limits: {
+              sessionUsage: ({ total }) => total.inputTokens + total.outputTokens >= 500,
+            },
+            model: budgetChild.model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              record_step: defineTool({
+                description: "Record step.",
+                execute: () => ({ recorded: true }),
+                inputSchema: z.object({}),
+              }),
+            },
+          },
+        },
+      },
+      sessionId: "relayed-budget-stop",
+      storage: memory(),
+    });
+
+    const parked = await session.send("Run budget child.");
+    expect(parked.status).toBe("parked");
+    const [budgetReq] = await session.pending();
+    expect(budgetReq?.request.kind).toBe("budget");
+
+    const stopped = await session.answer(budgetReq!.interactionId, { optionId: "deny" });
+    expect(stopped.status).toBe("idle");
+    expect(stopped.cancelled).toBe(true);
+
+    const events: { readonly type: string; readonly data: Record<string, unknown> }[] = [];
+    for await (const event of session.stream({ follow: false })) {
+      events.push({ data: event.data as Record<string, unknown>, type: event.type });
+    }
+    expect(
+      events.find(
+        (event) =>
+          event.type === "interaction.settled" &&
+          event.data.interactionId === budgetReq!.interactionId,
+      )?.data,
+    ).toMatchObject({ outcome: "declined", response: { optionId: "deny" } });
+    expect(events.find((event) => event.type === "turn.settled")?.data).toMatchObject({
+      outcome: "cancelled",
+    });
+
+    const followUp = await session.send("Check root reusable.");
+    expect(followUp.status).toBe("idle");
+    expect(followUp.settledTurn?.output).toBe("Still healthy.");
+    session.close();
+  });
+
+  it("withdraws a child's relayed approval when an unrelated steering message arrives at the parent", async () => {
+    let quoteRuns = 0;
+    const stockChild = createScriptedModel([
+      { toolCall: { id: "stock-1", input: { ticker: "GOOG" }, name: "get_stock_price" } },
+      "GOOG is 178.92",
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "sub-stock",
+          input: { prompt: "Quote GOOG.", target: "stock_price" },
+          name: "agent",
+        },
+      },
+      "Hello without stock check.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          stock_price: {
+            defaultTools: false,
+            description: "Quotes stock behind always() approval.",
+            model: stockChild.model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              get_stock_price: defineTool({
+                approval: always(),
+                description: "Fetch quote.",
+                execute: ({ ticker }) => {
+                  quoteRuns += 1;
+                  return { price: "178.92", ticker };
+                },
+                inputSchema: z.object({ ticker: z.string() }),
+              }),
+            },
+          },
+        },
+      },
+      sessionId: "steer-cancels-relayed-approval",
+      storage: memory(),
+    });
+
+    const parked = await session.send("Quote GOOG.");
+    expect(parked.status).toBe("parked");
+    const [req] = await session.pending();
+    expect(req?.origin?.call?.name).toBe("get_stock_price");
+
+    const settled = await session.send("Actually skip the stock check.");
+    expect(settled.status).toBe("idle");
+    expect(settled.settledTurn?.output).toBe("Hello without stock check.");
+    expect(quoteRuns).toBe(0);
+    expect(await session.pending()).toEqual([]);
+
+    const events: { readonly type: string; readonly data: Record<string, unknown> }[] = [];
+    for await (const event of session.stream({ follow: false })) {
+      events.push({ data: event.data as Record<string, unknown>, type: event.type });
+    }
+    expect(
+      events.find(
+        (event) =>
+          event.type === "interaction.settled" && event.data.interactionId === req!.interactionId,
+      )?.data,
+    ).toMatchObject({ outcome: "withdrawn" });
+    session.close();
+  });
+
+  it("holds a mixed step with both a root approval and a subagent until the root approval settles", async () => {
+    const violations: string[] = [];
+    const child = createScriptedModel(["collision-child-done"]);
+    const parent = createScriptedModel([
+      {
+        toolCalls: [
+          { id: "gate-1", input: { marker: "MIXED-PARK-COMPLETE" }, name: "collision_gate" },
+          {
+            id: "sub-coll-1",
+            input: { prompt: "Complete collision child.", target: "collision_child" },
+            name: "agent",
+          },
+        ],
+      },
+      ({ prompt }) => {
+        const toolResults = prompt.flatMap((message) =>
+          message.role === "tool"
+            ? message.content.flatMap((part) =>
+                part.type === "tool-result" ? [part.toolName] : [],
+              )
+            : [],
+        );
+        if (toolResults.includes("agent") && !toolResults.includes("collision_gate")) {
+          violations.push("resumed with collision_child before collision_gate settled");
+        }
+        return "MIXED-PARK-COMPLETE";
+      },
+    ]);
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          collision_child: {
+            defaultTools: false,
+            description: "Returns immediately.",
+            model: child.model,
+            modelContextWindowTokens: 128_000,
+          },
+        },
+        tools: {
+          collision_gate: defineTool({
+            approval: always(),
+            description: "Root approval beside subagent.",
+            execute: ({ marker }) => ({ marker }),
+            inputSchema: z.object({ marker: z.string() }),
+          }),
+        },
+      },
+      sessionId: "mixed-root-approval-subagent",
+      storage: memory(),
+    });
+
+    const parked = await session.send("Run collision_gate and collision_child together.");
+    expect(parked.status).toBe("parked");
+    const [req] = await session.pending();
+    expect(req?.request.kind).toBe("approval");
+    expect(parent.callCount()).toBe(1);
+
+    const resumed = await session.answer(req!.interactionId, { optionId: "approve" });
+    expect(resumed.status).toBe("idle");
+    expect(resumed.settledTurn?.output).toBe("MIXED-PARK-COMPLETE");
+    expect(violations).toEqual([]);
+    session.close();
   });
 });

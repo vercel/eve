@@ -53,13 +53,16 @@ import { resolveAssistantStepText, type HarnessModelMessage } from "#harness/mes
 import { openChild } from "#harness/session-machine/children.js";
 import { unchangedBy } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
+import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { HarnessStepInput, StepResult } from "#harness/types.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { createLogger } from "#context/logging.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { askedCall, openRequests } from "#protocol/session-projection/reader.js";
-import { openInteractions } from "#protocol/session-projection/selectors.js";
+import {
+  answeredInteractionIds,
+  openInteractions,
+} from "#protocol/session-projection/selectors.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
@@ -914,10 +917,10 @@ export function createSubagentDriver(
         );
       const answered = relayed().flatMap(({ childId, row }) => {
         const answer = standingAnswer(store, row.interactionId);
-        return answer ? [{ answer, interactionId: childId }] : [];
+        return answer ? [{ answer, interactionId: childId, kind: row.request.kind }] : [];
       });
       const recordedResponders = runtime.ctx.get(AnswerRespondersKey) ?? {};
-      const deliveryId = `relay:${answered[0]?.answer.responseId}`;
+      const deliveryId = `relay:${answered.map(({ answer }) => answer.responseId).join(",")}`;
       let delivered = await withoutActiveContextScope(
         () =>
           child.deliver(
@@ -954,14 +957,34 @@ export function createSubagentDriver(
       const record = await child.getRecord(childSessionId);
       const view = record?.state ? storedProjection(record.state).view : undefined;
       const stillOpen = new Set(openRequests(view).map((row) => row.interactionId));
+      const settledRelayed = answered.filter(({ interactionId }) => !stillOpen.has(interactionId));
+      const outcomeByResponseId = new Map(
+        settledRelayed.map(({ answer, interactionId }) => [
+          answer.responseId,
+          view?.interactions[interactionId]?.outcome === "declined"
+            ? ("declined" as const)
+            : ("accepted" as const),
+        ]),
+      );
       await settleAsks(
         store,
-        answered
-          .filter(({ interactionId }) => !stillOpen.has(interactionId))
-          .map(({ answer }) => answer),
+        settledRelayed.map(({ answer }) => answer),
+        (answer) => outcomeByResponseId.get(answer.responseId) ?? "accepted",
       );
+      if (
+        settledRelayed.some(
+          ({ answer, kind }) =>
+            kind === "budget" && outcomeByResponseId.get(answer.responseId) === "declined",
+        )
+      ) {
+        throw new SessionLimitDeclinedError();
+      }
       const refusedAnswers = answered
-        .filter(({ interactionId }) => stillOpen.has(interactionId))
+        .filter(
+          ({ answer, interactionId }) =>
+            stillOpen.has(interactionId) &&
+            view?.responses[answer.responseId]?.status !== "admitted",
+        )
         .map(({ answer }) => answer);
       if (refusedAnswers.length > 0) {
         await refuseAsks(store, refusedAnswers, "The child session refused this response.");
@@ -994,7 +1017,11 @@ export function createSubagentDriver(
               };
             }),
         );
-        const [hook, ...hooks] = open.map((row) => prefix + row.interactionId);
+        const admittedInChild =
+          view === undefined ? new Set<string>() : answeredInteractionIds(view);
+        const [hook, ...hooks] = open
+          .filter((row) => !admittedInChild.has(row.interactionId))
+          .map((row) => prefix + row.interactionId);
         const wakeAt =
           delivered.status === "running"
             ? (record?.leaseExpiresAt ?? now() + 1_000)

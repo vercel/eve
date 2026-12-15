@@ -54,11 +54,25 @@ export function resolveTypedApproval(
   const first = promptQueueHead(view.projection.view, (interactionId) =>
     answered.has(interactionId),
   );
-  const parked = view.turn.batches.some((batch) =>
-    batchApprovalAsks(batch).some((ask) => ask.interactionId === first?.interactionId),
+  if (first === undefined) return stepInput;
+  const parkedOwnApproval =
+    first.request.kind === "approval" &&
+    view.turn.batches.some((batch) =>
+      batchApprovalAsks(batch).some((ask) => ask.interactionId === first.interactionId),
+    );
+  const hooked = (view.turn.continuations ?? []).some(
+    (entry) => entry.waiting?.hookTokens?.includes(first.interactionId) === true,
   );
-  if (first === undefined || !parked || first.request.kind !== "approval") return stepInput;
-  const response = answerFromText(text, first);
+  if (!parkedOwnApproval && !hooked) return stepInput;
+  const response =
+    first.request.kind === "approval" || first.request.kind === "budget"
+      ? answerFromText(text, first)
+      : first.request.kind === "question" && (first.request.options?.length ?? 0) > 0
+        ? answerFromText(text, {
+            interactionId: first.interactionId,
+            request: { allowFreeform: false, options: first.request.options },
+          })
+        : undefined;
   const answers = typedAnswers(stepInput, response === undefined ? [] : [response]);
   if (answers === undefined) return stepInput;
   return consumeTypedMessage(stepInput, answers);
