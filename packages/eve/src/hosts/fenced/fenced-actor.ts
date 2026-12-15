@@ -5,6 +5,7 @@ import type { ContinuationDriver } from "#execution/core/continuation-driver.js"
 import type { HostPorts } from "#context/core-host.js";
 import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
 import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
+import { withStackDurableContinuation } from "#hosts/fenced/durable-tools.js";
 import type { HarnessStack } from "#definitions/harness/stack.js";
 import type {
   HarnessStepInput,
@@ -185,6 +186,9 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
   const handoverReserveMs = config.handoverReserveMs ?? 5_000;
   const maxStepsPerTurn = config.maxStepsPerTurn ?? DEFAULT_MAX_STEPS_PER_TURN;
   const now = config.now ?? (() => Date.now());
+  const continuations = withStackDurableContinuation(config.continuations, config.harness, now);
+  const effectiveConfig =
+    continuations === config.continuations ? config : { ...config, continuations };
   const ownerId = config.ownerId ?? `owner:${crypto.randomUUID()}`;
   const syncAlarm = async (record: SessionRecord) => {
     const ended = isSessionEnded(record);
@@ -719,7 +723,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     };
 
     const driver = createActorSliceDriver(
-      config,
+      effectiveConfig,
       drive,
       { publisher, commit },
       leaseLost.signal,
@@ -763,7 +767,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         }
       }
       let session = await hydrateHarnessSession(config.storage, drive.record);
-      assertContinuationDrivers(sessionId, session.state, config.continuations);
+      assertContinuationDrivers(sessionId, session.state, continuations);
       let settledTurn: SettledTurn | undefined;
 
       while (true) {

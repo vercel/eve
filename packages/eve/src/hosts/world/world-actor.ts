@@ -1,5 +1,6 @@
 import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
 import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
+import { withStackDurableContinuation } from "#hosts/fenced/durable-tools.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { HarnessSession, HarnessStepInput, SettledTurn, StepOutcome } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
@@ -342,6 +343,9 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
   const runInRequest = config.runInRequest ?? true;
   const liveProgress = config.liveProgress ?? true;
   const now = config.now ?? (() => Date.now());
+  const continuations = withStackDurableContinuation(config.continuations, config.harness, now);
+  const effectiveConfig =
+    continuations === config.continuations ? config : { ...config, continuations };
   const ownerId = config.ownerId ?? `owner:${crypto.randomUUID()}`;
   const route = config.route ?? [];
   const { agentKey } = config;
@@ -1259,9 +1263,9 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         }
       }
       let session = await hydrate(handle, run.record);
-      assertContinuationDrivers(sessionId, session.state, config.continuations);
+      assertContinuationDrivers(sessionId, session.state, continuations);
       const driver = createActorSliceDriver(
-        config,
+        effectiveConfig,
         run,
         stream,
         run.leaseLost.signal,

@@ -236,6 +236,7 @@ export type HarnessLayer = {
   readonly id?: string;
   readonly label: string;
   readonly definition?: HarnessDefinition;
+  readonly staticTools?: ReadonlyMap<string, ToolEntry>;
   readonly slotIds?: readonly string[];
   readonly install?: (ctx: ContextContainer) => Promise<void>;
   readonly resolveModel?: Resolver<ModelChoice | undefined>;
@@ -395,6 +396,7 @@ function publicLayer(
     definition,
     id,
     label,
+    ...(provided !== undefined && { staticTools: provided }),
     ...((provided !== undefined || tools !== undefined) && {
       resolveTools: async (run, below) => {
         if (tools === undefined) {
