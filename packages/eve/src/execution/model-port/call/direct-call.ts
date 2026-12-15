@@ -254,7 +254,11 @@ export async function createDirectModelCaller(
           providerOptions: cleanedProviderOptions as Record<string, JsonObject> | undefined,
         });
         if (promptCache === "turn" && effectiveTools !== undefined) {
-          effectiveTools = withCacheAwareWait(active, effectiveTools);
+          effectiveTools = withCacheAwareWait(
+            active,
+            nativePrepared.providerOptions,
+            effectiveTools,
+          );
         }
         const messages = await materializeAttempt(
           nativePrepared.messages,

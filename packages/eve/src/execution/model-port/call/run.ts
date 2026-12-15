@@ -155,6 +155,7 @@ import {
 import {
   modelInstructions,
   prepareStepRequest,
+  stepProviderOptions,
   stripDisabledProviderToolOptions,
   type RequestMessages,
   withCacheAwareWait,
@@ -1061,7 +1062,11 @@ export async function runModelStep(
         removed,
       );
     }
-    effectiveTools = withCacheAwareWait(active, effectiveTools);
+    effectiveTools = withCacheAwareWait(
+      active,
+      stepProviderOptions(active.profile, effectiveProviderOptions),
+      effectiveTools,
+    );
     if (shapeRequest) {
       if (active.profile.anthropicCache) {
         effectiveTools = applyLastToolCacheBreakpoint(

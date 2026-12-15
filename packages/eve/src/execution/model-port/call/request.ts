@@ -77,6 +77,18 @@ export function stripDisabledProviderToolOptions(
   return copy;
 }
 
+export function stepProviderOptions(
+  profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
+  providerOptions: Readonly<Record<string, unknown>> | undefined,
+): Record<string, JsonObject> | undefined {
+  if (profile.gateway && profile.anthropicCache === undefined) {
+    return mergeGatewayAutoCaching(providerOptions, profile.provider) as Record<string, JsonObject>;
+  }
+  return (
+    providerOptions && profile.gateway ? omitGatewayAutoCaching(providerOptions) : providerOptions
+  ) as Record<string, JsonObject> | undefined;
+}
+
 export function prepareStepRequest(input: {
   readonly agentTag?: string;
   readonly auth?: SessionAuthContext | null;
@@ -101,15 +113,9 @@ export function prepareStepRequest(input: {
     providerOptions: input.providerOptions,
     session: input.session,
   });
-  if (profile.gateway && profile.anthropicCache === undefined) {
-    result.providerOptions = mergeGatewayAutoCaching(
-      providerOptions,
-      profile.provider,
-    ) as NonNullable<typeof result.providerOptions>;
-  } else if (providerOptions !== undefined) {
-    result.providerOptions = (
-      profile.gateway ? omitGatewayAutoCaching(providerOptions) : providerOptions
-    ) as NonNullable<typeof result.providerOptions>;
+  const stepOptions = stepProviderOptions(profile, providerOptions);
+  if (stepOptions !== undefined) {
+    result.providerOptions = stepOptions as NonNullable<typeof result.providerOptions>;
   }
 
   return result;
@@ -122,24 +128,32 @@ interface CacheWaitTarget {
 
 export function withCacheAwareWait(
   { profile, reference }: CacheWaitTarget,
+  providerOptions: Readonly<Record<string, unknown>> | undefined,
   tools: ToolSet,
 ): ToolSet {
   const wait = tools[TASK_WAIT_TOOL_NAME];
-  if (!reference.promptCache?.experimentalCacheAwareWaits || wait === undefined) return tools;
   const ttl =
-    profile.anthropicCache?.ttl ?? (profile.gateway && profile.provider === "anthropic" && "5m");
-  if (!ttl) return tools;
+    reference.promptCache?.experimentalCacheAwareWaits &&
+    (profile.anthropicCache?.ttl ??
+      (profile.provider === "anthropic" &&
+        (providerOptions?.gateway as { caching?: unknown } | undefined)?.caching === "auto" &&
+        "5m"));
+  if (!ttl || wait === undefined) return tools;
   const { jsonSchema: schema, validate } = asSchema(wait.inputSchema) as Schema & {
     readonly jsonSchema: JSONSchema7;
   };
-  const timeout = schema.properties?.timeoutSeconds as object;
-  const description = `Max wait in seconds. The ${ttl} prompt cache expires after the last request, so a wait that may outlast it needs timeoutSeconds<=${ttl === "5m" ? 240 : 3000}. Never shorten a requested delay.`;
+  const description = `Seconds. For waits longer than the ${ttl} prompt cache, use at most ${ttl === "5m" ? 240 : 3000}. Never shorten a requested delay.`;
   return {
     ...tools,
     [TASK_WAIT_TOOL_NAME]: {
       ...wait,
       inputSchema: jsonSchema(
-        { ...schema, properties: { timeoutSeconds: { ...timeout, description } } },
+        {
+          ...schema,
+          properties: {
+            timeoutSeconds: { ...(schema.properties?.timeoutSeconds as object), description },
+          },
+        },
         { validate },
       ),
     },

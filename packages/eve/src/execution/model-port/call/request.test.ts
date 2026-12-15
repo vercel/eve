@@ -50,25 +50,38 @@ const marker = (ttl: "5m" | "1h") => ({
   bedrock: { cachePoint: { type: "default", ...(ttl === "1h" && { ttl }) } },
 });
 
+const autoCaching = { gateway: { caching: "auto" } };
+
 describe("cache-aware waits", () => {
-  it("leaves the tools alone for an unsupported or disabled cache, or a missing wait tool", () => {
-    for (const [t, tools] of [
-      [target(other), waitTool],
-      [{ profile: gatewayAuto, reference: {} }, waitTool],
-      [target(gatewayAuto, false), waitTool],
-      [target({ ...gatewayAuto, provider: "vercel" }), waitTool],
-      [target(gatewayAuto), {}],
+  it("leaves the tools alone without a supported cache, the opt-in or a wait tool", () => {
+    for (const [t, options, tools] of [
+      [target(other), autoCaching, waitTool],
+      [{ profile: gatewayAuto, reference: {} }, autoCaching, waitTool],
+      [target(gatewayAuto, false), autoCaching, waitTool],
+      [target({ ...gatewayAuto, provider: "vercel" }), autoCaching, waitTool],
+      [target(gatewayAuto), autoCaching, {}],
     ] as const) {
-      expect(withCacheAwareWait(t, tools)).toBe(tools);
+      expect(withCacheAwareWait(t, options, tools)).toBe(tools);
     }
   });
-  it("derives the wait budget from the model's cache and keeps the rest of the schema", async () => {
+  it("leaves a Gateway request alone unless the options sent ask for automatic caching", () => {
+    for (const options of [
+      undefined,
+      {},
+      { gateway: {} },
+      { gateway: { caching: "none" } },
+      { gateway: { caching: "other" } },
+    ]) {
+      expect(withCacheAwareWait(target(gatewayAuto), options, waitTool)).toBe(waitTool);
+    }
+  });
+  it("derives the wait budget from the cache and keeps the rest of the schema", async () => {
     for (const profile of [gatewayAuto, direct("5m"), direct("1h")]) {
-      const tools = withCacheAwareWait(target(profile), waitTool);
+      const tools = withCacheAwareWait(target(profile), autoCaching, waitTool);
       const timeout = await timeoutProperty(tools);
-      expect(timeout.description).toContain(
-        profile.anthropicCache?.ttl === "1h" ? "timeoutSeconds<=3000" : "timeoutSeconds<=240",
-      );
+      const ttl = profile.anthropicCache?.ttl ?? "5m";
+      expect(timeout.description).toContain(`longer than the ${ttl} prompt cache`);
+      expect(timeout.description).toContain(ttl === "1h" ? "at most 3000" : "at most 240");
       expect(timeout.description).not.toContain(">30m");
       expect(timeout.minimum).toBe(1);
       expect(await waitSchema(tools)).toMatchObject({
@@ -77,6 +90,10 @@ describe("cache-aware waits", () => {
       });
     }
     expect((await timeoutProperty(waitTool)).description).toBe("old");
+  });
+  it("advises a direct Anthropic cache whatever the Gateway options say", async () => {
+    const tools = withCacheAwareWait(target(direct("1h")), undefined, waitTool);
+    expect((await timeoutProperty(tools)).description).toContain("at most 3000");
   });
 });
 
