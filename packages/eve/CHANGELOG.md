@@ -1,5 +1,19 @@
 # eve
 
+## 1.15.0
+
+Released 2026-12-15 · [Compare with 1.14.0](https://github.com/vercel/eve/compare/eve%401.14.0...eve%401.15.0)
+
+### Features
+
+- Trace `decide()` and `auto()` with `decision.started` and `decision.settled` in `defineInstrumentation()` without configuring OpenTelemetry.
+  Each provider's `tracePolicy` controls which decision inputs and outputs it receives without changing AI SDK telemetry or AI Gateway transcript capture. ([#7878](https://github.com/vercel/eve/pull/7878))
+- Defer route handler, workflow bundle, compiled agent entry, Vercel Workflow world, and optional OpenTelemetry imports until first use on Nitro production builds to reduce eager server module-init bytes and cold-start latency. ([#7631](https://github.com/vercel/eve/pull/7631))
+
+### Bug Fixes
+
+- Distinguish AI Gateway user, team, project, API key, and generic entity budget refusals in semantic error summaries instead of reporting all `quota_for_entity_exceeded` errors as a project budget failure. ([#7857](https://github.com/vercel/eve/pull/7857))
+
 ## 1.14.0
 
 Released 2026-12-14 · [Compare with 1.13.0](https://github.com/vercel/eve/compare/eve%401.13.0...eve%401.14.0)
