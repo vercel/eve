@@ -9,8 +9,7 @@ import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { mockModel } from "#evals/mock-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { agent } from "#tools/framework/agent-entry.js";
-import { defineWorkflowTool } from "#tools/workflow-definition.js";
-import { defineTool } from "#tools/definition.js";
+import { defineTool, defineWorkflowTool, disableTool } from "#public/tools/index.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
@@ -69,11 +68,17 @@ it.each([
 it("checks a dynamic subagent's own tools without running its resolver", async () => {
   const resolveWorker = vi.fn(() => null);
   const runtime = await createTestRuntime({
-    tools: { agent: agent({ models: "*" }), list_tasks: listTasks },
-    subagents: { worker: { kind: "dynamic", resolver: defineDynamic(resolveWorker) } },
+    tools: { agent: agent({ models: "*" }), list_tasks: listTasks, hidden: disableTool() },
+    subagents: {
+      worker: { kind: "dynamic", resolver: defineDynamic(resolveWorker) },
+      hidden: { kind: "dynamic", resolver: defineDynamic(resolveWorker) },
+    },
   });
   await runtime.run(async () => {
     const check = await stubTargetChecker();
+    expect(() => check("agent/worker")).not.toThrow();
+    expect(() => check("agent/hidden")).toThrow(/unknown or unsupported tool path/);
+    expect(() => check("agent/hidden/read_file")).not.toThrow();
     expect(() => check("agent/worker/read_file")).not.toThrow();
     expect(() => check("agent/worker/list_tasks")).toThrow(/unknown or unsupported tool path/);
     expect(() => check("agent/worker/agent/read_file")).toThrow(/unknown or unsupported tool path/);

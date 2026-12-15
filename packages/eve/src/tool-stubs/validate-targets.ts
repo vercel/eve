@@ -37,7 +37,9 @@ function hasToolPath(graph: ResolvedAgentGraphBundle, path: readonly string[]): 
             resolver.extensionNamespace === undefined ||
             name.startsWith(`${resolver.extensionNamespace}__`),
         ) ||
-        node.subagentRegistry.dynamicResolvers.some((resolver) => resolver.name === name) ||
+        node.subagentRegistry.dynamicResolvers.some(
+          (resolver) => resolver.name === name && resolver.tool !== false,
+        ) ||
         declared(node.agent, "memory").some(
           (memory) => memory.offersTools === true && name.startsWith(`${memory.slot}__`),
         ) ||
@@ -53,16 +55,16 @@ function hasToolPath(graph: ResolvedAgentGraphBundle, path: readonly string[]): 
             )))
       );
     }
-    const childId = stubChildNodeId(node, name, tool);
-    if (childId === undefined) return false;
-    const child = graph.nodesByNodeId.get(childId);
-    if (child === undefined) return false;
-    node = child;
+    const nextNodeId = nextStubNodeId(node, name, tool);
+    if (nextNodeId === undefined) return false;
+    const nextNode = graph.nodesByNodeId.get(nextNodeId);
+    if (nextNode === undefined) return false;
+    node = nextNode;
   }
   return false;
 }
 
-function stubChildNodeId(
+function nextStubNodeId(
   node: ResolvedRuntimeAgentNode,
   name: string,
   tool: PreparedRuntimeTool | undefined,
