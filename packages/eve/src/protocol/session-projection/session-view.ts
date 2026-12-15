@@ -23,10 +23,10 @@ const immutableRows = new WeakMap<object, object>();
 const EMPTY_TABLE: Readonly<Record<string, never>> = Object.freeze({});
 const EMPTY_LIST: readonly never[] = Object.freeze([]);
 
-function immutable<T>(value: T): T {
+function immutable(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
   const existing = immutableRows.get(value);
-  if (existing !== undefined) return existing as T;
+  if (existing !== undefined) return existing;
   const copy = structuredClone(value);
   const pending: object[] = [copy];
   const seen = new Set<object>();
@@ -44,13 +44,11 @@ function immutable<T>(value: T): T {
   return copy;
 }
 
-function table<TRow extends object>(
-  rows: Readonly<Record<string, TRow>>,
-): Readonly<Record<string, TRow>> {
-  let out: Record<string, TRow> | undefined;
+function table(rows: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  let out: Record<string, unknown> | undefined;
   for (const id in rows) {
     if (!Object.hasOwn(rows, id)) continue;
-    const row = immutable(rows[id]!);
+    const row = immutable(rows[id]);
     out ??= {};
     if (id === "__proto__") {
       Object.defineProperty(out, id, {
@@ -89,9 +87,12 @@ export function snapshotOf(
       turns: table(view.turns),
       usage: immutable(view.usage),
       selection: immutable(view.selection),
-    }),
-    previews: Object.freeze({ calls: table(previews.calls), parts: table(previews.parts) }),
-    pending: pending.length ? immutable(pending) : EMPTY_LIST,
+    }) as Tables,
+    previews: Object.freeze({
+      calls: table(previews.calls),
+      parts: table(previews.parts),
+    }) as SessionPreviews,
+    pending: (pending.length ? immutable(pending) : EMPTY_LIST) as readonly ReceivedEvent[],
   });
   return snapshot;
 }
