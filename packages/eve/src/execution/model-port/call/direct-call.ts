@@ -63,6 +63,7 @@ export interface DirectModelRequest {
   readonly publicTools?: Readonly<Record<string, HarnessTool>>;
   readonly reasoning?: AgentReasoningDefinition;
   readonly maxOutputTokens?: number | null;
+  readonly maxTextTokens?: number;
   readonly providerOptions?: Readonly<Record<string, JsonObject>>;
   readonly promptCache?: "turn" | "none";
 }
@@ -133,6 +134,7 @@ export async function createDirectModelCaller(
     const {
       instructions: initialInstructions = [],
       maxOutputTokens: initialMaxOutputTokens,
+      maxTextTokens,
       messages: initialAiMessages,
       promptCache,
       providerOptions,
@@ -140,7 +142,7 @@ export async function createDirectModelCaller(
       reasoning: promptReasoning,
       tools,
     } = prompt;
-    const defaultReasoning = reference !== turnReference ? reference?.reasoning : undefined;
+    const defaultReasoning = reference?.reasoning;
     const initialReasoning = promptReasoning ?? defaultReasoning;
     const isNative = profile.nativeCompaction?.isTrigger(providerOptions) === true;
     let attemptIndex = 0;
@@ -267,7 +269,7 @@ export async function createDirectModelCaller(
           !activeIsNative && typeof shaped.maxOutputTokens === "number"
             ? shaped.maxOutputTokens
             : undefined;
-        const reasoning = shaped.reasoning ?? (activeIsNative ? undefined : "none");
+        const reasoning = shaped.reasoning;
         const runtimeContext = {
           "eve.compaction.request": isNative || activeIsNative ? "native" : "summary",
         };
@@ -277,10 +279,17 @@ export async function createDirectModelCaller(
           runtimeContext,
           turnId: input.telemetryTurnId,
         });
+        const textLimit = activeIsNative ? undefined : maxTextTokens;
+        const overBudget = new AbortController();
         const stream = streamModelAttempt(
           { ...(reasoning !== undefined && { reasoning }) },
           {
-            abortSignal: config.abortSignal,
+            abortSignal:
+              textLimit === undefined
+                ? config.abortSignal
+                : config.abortSignal === undefined
+                  ? overBudget.signal
+                  : AbortSignal.any([config.abortSignal, overBudget.signal]),
             headers: activeHeaders,
             ...(maxOutputTokens !== undefined && { maxOutputTokens }),
             messages,
@@ -301,8 +310,26 @@ export async function createDirectModelCaller(
             ...(effectiveTools !== undefined && { tools: effectiveTools }),
           },
         );
+        let streamed = "";
+        let textBytes = 0;
         for await (const part of stream.fullStream) {
           if (part.type === "error") throw normalizeModelStreamError(part.error);
+          if (part.type !== "text-delta" || textLimit === undefined) continue;
+          streamed += part.text;
+          textBytes += Buffer.byteLength(part.text);
+          const textTokens = Math.ceil(textBytes / 4);
+          if (textTokens > textLimit) {
+            overBudget.abort();
+            return {
+              finishReason: "text-limit",
+              messages: [{ content: [{ text: streamed, type: "text" }], role: "assistant" }],
+              ...(gatewayModelId(active.model) !== undefined && {
+                responseModelId: gatewayModelId(active.model),
+              }),
+              text: streamed,
+              usage: { inputTokens: estimatedInputTokens, outputTokens: textTokens },
+            };
+          }
         }
         const [text, finishReason, usage, providerMetadata, response] = await Promise.all([
           stream.text,
@@ -331,6 +358,7 @@ export async function createDirectModelCaller(
         abortSignal: config.abortSignal,
         estimatedInputTokens,
         hasEmittedOutput: false,
+        ...(maxTextTokens !== undefined && { maxTextTokens }),
         model: modelSnapshotOf(baseReference, modelIdentity(model))!,
         purpose: "compaction",
         request: {
@@ -365,9 +393,7 @@ export async function createDirectModelCaller(
             providerOptions,
             explicitProviderOptions,
           );
-          const destReasoning =
-            (active.reference !== turnReference ? active.reference.reasoning : undefined) ??
-            initialReasoning;
+          const destReasoning = active.reference.reasoning ?? initialReasoning;
           const refreshed: HarnessRequest = {
             instructions: current.instructions,
             messages: current.messages,

@@ -282,7 +282,34 @@ describe("policy-as-harness default model-call layers", () => {
     const compactionCap = await inContext(new ContextContainer(), () =>
       runCallStage(DEFAULT_STACK, makeCompactionCallCtx(), async (req) => req.maxOutputTokens),
     );
-    expect(compactionCap).toBe(8_192);
+    expect(compactionCap).toBe(32_768);
+  });
+
+  it("sizes a summary call for its text limit plus reasoning room, within the model's limits", async () => {
+    const capFor = (overrides: Parameters<typeof makeCompactionCallCtx>[0]) =>
+      inContext(new ContextContainer(), () =>
+        runCallStage(
+          DEFAULT_STACK,
+          makeCompactionCallCtx(overrides),
+          async (req) => req.maxOutputTokens,
+        ),
+      );
+
+    expect(await capFor({ maxTextTokens: 20_000 })).toBe(52_768);
+    expect(await capFor({ maxTextTokens: 1_000 })).toBe(1_000 + 32_768);
+    expect(
+      await capFor({
+        maxTextTokens: 1_000,
+        model: { id: "anthropic/claude-sonnet-4", maxOutputTokens: 16_000 },
+      }),
+    ).toBe(16_000);
+    expect(
+      await capFor({
+        estimatedInputTokens: 100_000,
+        maxTextTokens: 1_000,
+        model: { contextWindowTokens: 120_000, id: "anthropic/claude-sonnet-4" },
+      }),
+    ).toBe(15_904);
   });
 
   it("clamps discretionary sizing by model limits, calibrated input tokens, and media-aware estimation", async () => {

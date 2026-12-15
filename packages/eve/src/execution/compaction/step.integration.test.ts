@@ -362,10 +362,54 @@ describe("compaction summary call", () => {
     expect(gatewayOptions.gateway.caching).toBe("auto");
   });
 
-  it.each([
-    { compactionModel: undefined, label: "turn model" },
-    { compactionModel: { id: "compaction-model" }, label: "compaction model" },
-  ])("turns reasoning off on a summary call to the $label", async ({ compactionModel }) => {
+  it("stops a summary at maxTextTokens, leaves room for reasoning, and counts the stopped call", async () => {
+    const sent: { maxOutputTokens?: number; reasoning?: unknown }[] = [];
+    const model = new MockLanguageModelV4({
+      doStream: async (options) => {
+        sent.push({
+          maxOutputTokens: options.maxOutputTokens,
+          reasoning: (options as { reasoning?: unknown }).reasoning,
+        });
+        return streamOf([
+          { type: "stream-start", warnings: [] },
+          { id: "thinking", type: "reasoning-start" },
+          { delta: "Thinking it over. ".repeat(500), id: "thinking", type: "reasoning-delta" },
+          { id: "thinking", type: "reasoning-end" },
+          { id: "summary", type: "text-start" },
+          ...Array.from({ length: 20 }, () => ({
+            delta: "Alice asked for the quarterly report. ",
+            id: "summary",
+            type: "text-delta" as const,
+          })),
+          { id: "summary", type: "text-end" },
+          finish("stop"),
+        ]);
+      },
+    });
+    const results: { finishReason: string; text: string }[] = [];
+    const strategy: CompactionStrategy = async (ctx) => {
+      const { finishReason, text } = await ctx.call({
+        maxTextTokens: 20,
+        messages: [...ctx.history],
+      });
+      results.push({ finishReason, text });
+      return [...checkpointOf(text), ...ctx.history.slice(-1)];
+    };
+
+    const result = await compactWith(model, async () => {}, strategy);
+
+    expect(sent).toEqual([{ maxOutputTokens: 20 + 32_768, reasoning: undefined }]);
+    expect(results).toHaveLength(1);
+    expect(results[0]!.finishReason).toBe("text-limit");
+    expect(results[0]!.text.startsWith("Alice asked for the quarterly report.")).toBe(true);
+    expect(Buffer.byteLength(results[0]!.text) / 4).toBeGreaterThan(20);
+    expect(Buffer.byteLength(results[0]!.text) / 4).toBeLessThan(40);
+    const usage = sessionUsage(result.session);
+    expect(usage.inputTokens).toBeGreaterThan(0);
+    expect(usage.outputTokens).toBe(Math.ceil(Buffer.byteLength(results[0]!.text) / 4));
+  });
+
+  it("keeps the turn model's reasoning setting on a summary call", async () => {
     const reasoning: unknown[] = [];
     const model = new MockLanguageModelV4({
       doStream: async (options) => {
@@ -375,11 +419,7 @@ describe("compaction summary call", () => {
     });
 
     await createTestKernel({
-      agent: {
-        compactionModel,
-        model: { id: "turn-model", reasoning: "high" },
-        reasoning: "high",
-      },
+      agent: { model: { id: "turn-model", reasoning: "high" }, reasoning: "high" },
       compactOnly: true,
       resolveModel: async () => model,
       tools: new Map(),
@@ -393,7 +433,7 @@ describe("compaction summary call", () => {
       {},
     );
 
-    expect(reasoning).toEqual(["none"]);
+    expect(reasoning).toEqual(["high"]);
   });
 
   it.each([{ tags: ["purpose:summary"] }, { tags: ["purpose:summary", "agent:support"] }])(
@@ -600,7 +640,7 @@ describe("compaction summary call", () => {
       "Continue.",
     );
 
-    expect(summaryCaps).toEqual([8_192, 4_096]);
+    expect(summaryCaps).toEqual([10_000, 4_096]);
     expect(completed.outcome.kind).not.toBe("continue");
     expect(events.filter((event) => event.type === "turn.settled")).toMatchObject([
       { data: { outcome: "completed" } },
@@ -862,7 +902,7 @@ describe("compaction summary call", () => {
     });
   });
 
-  it("keeps the history but counts the call when the model returns a blank summary", async () => {
+  it("asks again, then keeps the history but counts every call when the model returns a blank summary", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const model = new MockLanguageModelV4({
       doStream: async () =>
@@ -883,7 +923,11 @@ describe("compaction summary call", () => {
 
     expect(result.session.history).toHaveLength(3);
     expect(JSON.stringify(result.session.history)).not.toContain("context.compaction");
-    expect(sessionUsage(result.session)).toMatchObject({ inputTokens: 120 });
+    expect(model.doStreamCalls).toHaveLength(3);
+    expect(JSON.stringify(model.doStreamCalls[2]!.prompt)).toContain(
+      "Your reply had no summary text.",
+    );
+    expect(sessionUsage(result.session)).toMatchObject({ inputTokens: 360 });
   });
 });
 
