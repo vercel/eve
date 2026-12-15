@@ -30,6 +30,10 @@ import {
 } from "../extension/lib/tools.ts";
 import { withHints } from "../extension/lib/client.ts";
 import noReplyTool from "../extension/tools/no_reply.ts";
+import postTool from "../extension/tools/post.ts";
+import reactTool from "../extension/tools/react.ts";
+import readTool from "../extension/tools/read.ts";
+import replyTool from "../extension/tools/reply.ts";
 import { EVE_PRINCIPAL, accepts, runTool, startBoard } from "./helpers.ts";
 
 const settings = () => ({ profile: "helper" });
@@ -810,16 +814,46 @@ test("rare tools are deferred, and task tools are offered only while the session
   ]) {
     assert.equal(deferred(define(settings)), false, define.name);
   }
-  assert.equal(isBoardSession({ channel: { kind: "unknown", metadata: { board: "team" } } }), true);
-  assert.equal(isBoardSession({ channel: { kind: "unknown", metadata: {} } }), false);
-  const dynamicSymbol = Object.getOwnPropertySymbols(noReplyTool)[0]!;
-  const resolveNoReply = Reflect.get(noReplyTool, dynamicSymbol) as (ctx: unknown) => unknown;
-  assert.equal(resolveNoReply({ channel: { kind: "unknown", metadata: {} } }), null);
-  const onBoardNoReply = resolveNoReply({
-    channel: { kind: "unknown", metadata: { board: "team" } },
-  });
-  assert.equal(deferred(onBoardNoReply), false);
-  assert.equal((onBoardNoReply as { endsTurn?: unknown }).endsTurn, true);
+  const singleBoardCtx = {
+    channel: { kind: "unknown" as const, metadata: { board: null, boardThread: "msg_1" } },
+  };
+  const multiBoardCtx = {
+    channel: { kind: "unknown" as const, metadata: { board: "team", boardThread: "msg_1" } },
+  };
+  const offBoardCtx = { channel: { kind: "unknown" as const, metadata: {} } };
+  const boardOnlyCtx = { channel: { kind: "unknown" as const, metadata: { board: "team" } } };
+
+  assert.equal(isBoardSession(singleBoardCtx), true);
+  assert.equal(isBoardSession(multiBoardCtx), true);
+  assert.equal(isBoardSession(offBoardCtx), false);
+  assert.equal(isBoardSession(boardOnlyCtx), false);
+
+  const resolveDynamic = (entry: object) => {
+    const symbol = Object.getOwnPropertySymbols(entry)[0]!;
+    return Reflect.get(entry, symbol) as (ctx: unknown) => unknown;
+  };
+  for (const [name, entry] of [
+    ["read", readTool],
+    ["reply", replyTool],
+    ["post", postTool],
+    ["react", reactTool],
+  ] as const) {
+    const resolve = resolveDynamic(entry);
+    assert.equal(deferred(resolve(singleBoardCtx)), false, `${name} (single-board)`);
+    assert.equal(deferred(resolve(multiBoardCtx)), false, `${name} (multi-board)`);
+    assert.equal(deferred(resolve(offBoardCtx)), true, `${name} (off-board)`);
+  }
+
+  const resolveNoReply = resolveDynamic(noReplyTool);
+  assert.equal(resolveNoReply(offBoardCtx), null);
+  for (const [label, ctx] of [
+    ["single-board", singleBoardCtx],
+    ["multi-board", multiBoardCtx],
+  ] as const) {
+    const onBoardNoReply = resolveNoReply(ctx);
+    assert.equal(deferred(onBoardNoReply), false, `no_reply (${label})`);
+    assert.equal((onBoardNoReply as { endsTurn?: unknown }).endsTurn, true, `no_reply (${label})`);
+  }
 
   const approvalOf = (tool: unknown) => (tool as { approval?: (ctx: unknown) => unknown }).approval;
   assert.equal(approvalOf(defineBoardWatchTool(settings))?.({}), "user-approval");

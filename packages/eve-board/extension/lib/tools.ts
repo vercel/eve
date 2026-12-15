@@ -92,10 +92,10 @@ function sessionBoard(ctx: Pick<ToolContext, "channel">): string | undefined {
 }
 
 export function isBoardSession(ctx: Pick<ToolContext, "channel">): boolean {
-  return sessionBoard(ctx) !== undefined;
+  return currentThread(ctx) !== undefined;
 }
 
-function currentThread(ctx: ToolContext): string | undefined {
+function currentThread(ctx: Pick<ToolContext, "channel">): string | undefined {
   return boardMetadata(ctx).boardThread || undefined;
 }
 

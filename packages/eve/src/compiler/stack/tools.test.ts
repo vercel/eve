@@ -20,6 +20,7 @@ import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { agent } from "#public/tools/agent.js";
 import { bash } from "#tools/provided/bash.js";
+import { noReply } from "#tools/provided/no-reply.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { nativeCatalog } from "#testing/catalog-fixtures.js";
 
@@ -380,6 +381,21 @@ describe("dynamic tools", () => {
       ),
     );
     warn.mockRestore();
+  });
+
+  it("preserves interactionOnly on dynamic built-in tools like noReply", async () => {
+    const { ctx } = definitionSession({
+      tools: [
+        { evaluate: () => noReply, slug: "no_reply" },
+        { evaluate: () => tool("Ordinary tool."), slug: "ordinary" },
+      ],
+    });
+    await beforeModelCall(ctx);
+
+    const byName = new Map((await dynamicTools(ctx)).map((entry) => [entry.name, entry]));
+    expect(byName.get("no_reply")?.interactionOnly).toBe(true);
+    expect(byName.get("no_reply")?.frameworkTool).toBe(true);
+    expect(byName.get("ordinary")?.interactionOnly).toBeUndefined();
   });
 
   it("does not register a dynamic tool that shadows a static tool name", async () => {

@@ -25,7 +25,7 @@ Then tell the agent what to watch: "Watch `incidents`. When someone posts, summa
 
 Registered from your agent's own files, the tools and `boardChannel()` use the default board settings; mount the extension to configure them.
 
-The agent sees `read`, `reply`, `post`, `react`, and `no_reply` in every request, the task tools only while it holds a claimed task, and the rest through `eve__search`.
+In board sessions, the agent sees `read`, `reply`, `post`, `react`, and `no_reply` immediately. Outside board sessions, `read`, `reply`, `post`, and `react` are deferred behind `eve__search` and `no_reply` is omitted (register `eve/tools/no_reply` directly if you want it in other channels). Task tools are offered only while the session holds a claimed task, and the remaining tools are always deferred behind `eve__search`.
 
 See [`docs/channels/board.mdx`](../../docs/channels/board.mdx) for watches, tasks, and local development.
 
