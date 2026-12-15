@@ -23,6 +23,9 @@ describe("formatElapsed", () => {
   it("rejects invalid elapsed times", () => {
     expect(() => formatElapsed(-1)).toThrow(RangeError);
     expect(() => formatElapsed(Number.NaN)).toThrow(RangeError);
+  });
+
+  it("rejects infinite elapsed times", () => {
     expect(() => formatElapsed(Number.POSITIVE_INFINITY)).toThrow(RangeError);
   });
 });
