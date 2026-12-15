@@ -82,6 +82,7 @@ experimental: {
 
 - Return a non-empty `string` to queue that message on the session.
 - Return `null` to drop the occurrence for that subscription.
+- Return `{ retire: true }` to end that subscription without queuing a message. Other subscriptions on the same session stay active.
 
 Any other return value, including `undefined`, `false`, `true`, and `""`, fails the delivery with an error that names the channel.
 

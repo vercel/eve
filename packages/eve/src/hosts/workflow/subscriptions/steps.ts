@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { getWorkflowMetadata, getWritable } from "#compiled/@workflow/core/index.js";
+import { RetryableError } from "#hosts/workflow/retryable-error.js";
+import { SubscriptionRetryError } from "#shared/channel-subscriptions.js";
+import {
+  getStepMetadata,
+  getWorkflowMetadata,
+  getWritable,
+} from "#compiled/@workflow/core/index.js";
 import { contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { deserializeContext } from "#runtime/sessions/serialize-context.js";
@@ -218,9 +224,17 @@ export async function dispatchSubscriptionStep(input: SubscriptionDeliveryInput)
     compiledArtifactsSource: event.origin.compiledArtifactsSource,
   });
   const ctx = await deserializeContext(await bindingContext(binding, bundle));
-  await contextStorage.run(ctx, async () => {
-    await subscriptionSource(binding.source.kind).deliver({ ctx, binding, event });
-  });
+  try {
+    await contextStorage.run(ctx, () =>
+      subscriptionSource(binding.source.kind).deliver({ ctx, binding, event }),
+    );
+  } catch (error) {
+    if (!SubscriptionRetryError.is(error)) throw error;
+    const retryAfter =
+      error.retryAfter ??
+      new Date(Date.now() + 60_000 * 2 ** Math.min(getStepMetadata().attempt - 1, 5));
+    throw new RetryableError(error.message, { retryAfter });
+  }
 }
 
 export async function closeSubscriptionStep(input: {

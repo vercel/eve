@@ -70,6 +70,39 @@ describe("filterStatusByPullRequest", () => {
     expect(onEvent).not.toHaveBeenCalled();
   });
 
+  it("retires a merged pull request even when the status is for another commit", async () => {
+    const { decision, onEvent } = run({
+      respond: () =>
+        Response.json({ ...pull({ state: "closed", sha: "b".repeat(40) }), merged: true }),
+    });
+    await expect(decision).resolves.toEqual({ retire: true });
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1700000120" }, "Forbidden", 120],
+    [403, { "retry-after": "30" }, "Forbidden", 30],
+    [403, {}, "You have exceeded a secondary rate limit.", null],
+    [429, { "retry-after": "15" }, "Too Many Requests", 15],
+  ] as const)(
+    "retries throttled reads (%i, %j) after GitHub's delay or a fallback",
+    async (status, headers, message, seconds) => {
+      const now = 1700000000000;
+      vi.useFakeTimers({ now });
+      try {
+        const { decision, onEvent } = run({
+          respond: () => Response.json({ message }, { status, headers }),
+        });
+        await expect(decision).rejects.toMatchObject({
+          retryAfter: seconds === null ? null : new Date(now + seconds * 1000),
+        });
+        expect(onEvent).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each([403, 404])(
     "drops a status with a warning when GitHub answers %i for the pull request",
     async (status) => {
