@@ -30,6 +30,7 @@ import {
 } from "#harness/messages.js";
 import type { HarnessSession } from "#harness/types.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
+import { TASK_WAIT_DEFAULT_TIMEOUT_MS } from "#protocol/task-calls.js";
 import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import type { HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
@@ -142,20 +143,24 @@ export function withCacheAwareWait(
   const { jsonSchema: schema, validate } = asSchema(wait.inputSchema) as Schema & {
     readonly jsonSchema: JSONSchema7;
   };
-  const description = `Seconds. For waits longer than the ${ttl} prompt cache, use at most ${ttl === "5m" ? 240 : 3000}. Never shorten a requested delay.`;
+  const budget = ttl === "5m" ? 240 : 3000;
+  const cap = (value: unknown) => {
+    const { timeoutSeconds, ...rest } = (value ?? {}) as { timeoutSeconds?: unknown };
+    return timeoutSeconds === undefined || typeof timeoutSeconds === "number"
+      ? {
+          ...rest,
+          timeoutSeconds: Math.min(timeoutSeconds ?? TASK_WAIT_DEFAULT_TIMEOUT_MS / 1e3, budget),
+        }
+      : value;
+  };
   return {
     ...tools,
     [TASK_WAIT_TOOL_NAME]: {
       ...wait,
-      inputSchema: jsonSchema(
-        {
-          ...schema,
-          properties: {
-            timeoutSeconds: { ...(schema.properties?.timeoutSeconds as object), description },
-          },
-        },
-        { validate },
-      ),
+      inputSchema: jsonSchema(schema, {
+        validate: (value) =>
+          validate ? validate(cap(value)) : { success: true, value: cap(value) as never },
+      }),
     },
   };
 }

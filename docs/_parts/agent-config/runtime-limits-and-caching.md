@@ -57,17 +57,17 @@ because Gateway ignores a 1-hour TTL under it, and places its own breakpoints, a
 called model. eve rejects `promptCache` on other
 Gateway models; use `providerOptions.gateway.caching` instead.
 
-Set `modelOptions.promptCache.experimentalCacheAwareWaits: true` to tell an
-Anthropic model when its cache normally expires. This experiment rewrites the
-`timeoutSeconds` description of the task wait tool to suggest a wait budget of
-240 seconds for `5m` or 3000 seconds for `1h`, leaving time for generation and
-tools. The model can choose a shorter task wait or sleep when a large prompt
-would otherwise expire. It applies only when prompt caching is on for the request, either `"auto"` Gateway
-caching or an eve-managed Anthropic cache, and leaves the tool unchanged otherwise.
-Each wake costs a
-model call. Compare total cost and latency through completion, not just the
-cache hit rate. This option does not change timers, force a refresh, or guarantee
-a hit. Omit it to opt out.
+Set `modelOptions.promptCache.experimentalCacheAwareWaits: true` to keep an
+Anthropic model's cache warm during long task waits. eve caps the `timeoutSeconds`
+of the task wait tool at 240 seconds for a `5m` cache or 3000 seconds for a `1h`
+cache, and applies the cap when the model's call is parsed, so a missing or longer
+timeout is recorded and run as the cap. The wait then ends early, the task keeps
+running, and the model wakes with a cache read and can wait again. The cap applies
+only when prompt caching is on for the request, either `"auto"` Gateway caching
+or an eve-managed Anthropic cache. Each wake costs a model call, so compare total
+cost and latency through completion, not just the cache hit rate. This option does
+not change timers beyond the cap, force a refresh, or guarantee a hit. Omit it to
+opt out.
 
 ## Compaction
 

@@ -1,46 +1,54 @@
 // @linux-only: model request preparation
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
-import { ContextContainer, contextStorage } from "#context/container.js";
-import { foldingHandler } from "#testing/session-machine.js";
 import { createTestKernel } from "#testing/kernel.js";
-import { fresh, turn } from "#testing/openai-responses.js";
 import { defineHarness } from "#shared/harness-definition.js";
-import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { JsonObject } from "#shared/json.js";
 import { taskWaitTool } from "#tools/provided/task-wait.js";
 
 function mockModel() {
+  let calls = 0;
   return new MockLanguageModelV4({
     provider: "gateway.language-model",
     modelId: "anthropic/claude-sonnet-4-5",
-    doStream: async () => ({
-      stream: new ReadableStream({
-        start(controller) {
-          controller.enqueue({ type: "stream-start", warnings: [] });
-          controller.enqueue({
-            type: "finish",
-            finishReason: { unified: "stop", raw: undefined },
-            usage: {
-              inputTokens: { total: 10, cacheRead: 0, cacheWrite: 0, noCache: 10 },
-              outputTokens: { total: 1, text: 1, reasoning: 0 },
-            },
-          });
-          controller.close();
-        },
-      }),
-    }),
+    doStream: async () => {
+      const waits = calls++ === 0;
+      return {
+        stream: new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: "stream-start", warnings: [] });
+            if (waits) {
+              controller.enqueue({
+                type: "tool-call",
+                toolCallId: "wait1",
+                toolName: taskWaitTool.name,
+                input: JSON.stringify({ timeoutSeconds: 540 }),
+              });
+            }
+            controller.enqueue({
+              type: "finish",
+              finishReason: { unified: waits ? "tool-calls" : "stop", raw: undefined },
+              usage: {
+                inputTokens: { total: 10, cacheRead: 0, cacheWrite: 0, noCache: 10 },
+                outputTokens: { total: 1, text: 1, reasoning: 0 },
+              },
+            });
+            controller.close();
+          },
+        }),
+      };
+    },
   });
 }
 
 type Gateway = Record<string, JsonObject>;
 
-function sent(call: { tools?: unknown } | undefined) {
-  return { advice: (JSON.stringify(call?.tools) ?? "").includes("use at most 240") };
+function sent(result: unknown) {
+  return { timeout: /"timeoutSeconds":(\d+)/.exec(JSON.stringify(result))?.[1] };
 }
 
-const ADVISED = { advice: true };
-const PLAIN = { advice: false };
+const CAPPED = { timeout: "240" };
+const AS_ASKED = { timeout: "540" };
 
 async function firstCall(input: {
   readonly enabled: boolean;
@@ -49,7 +57,7 @@ async function firstCall(input: {
   readonly withWait?: boolean;
 }) {
   const model = mockModel();
-  await createTestKernel({
+  const result = await createTestKernel({
     agent: {
       ...(input.requestOptions !== undefined && {
         harness: defineHarness({
@@ -71,25 +79,25 @@ async function firstCall(input: {
     { compaction: {}, continuationToken: "http:test", history: [], sessionId: "wait" },
     { message: "Check progress" },
   );
-  return model.doStreamCalls[0];
+  return result;
 }
 
 describe("cache-aware waits in model requests", () => {
   it("isolates the wait description to opted-in model requests", async () => {
     for (const enabled of [false, true, false]) {
-      expect(sent(await firstCall({ enabled }))).toEqual(enabled ? ADVISED : PLAIN);
+      expect(sent(await firstCall({ enabled }))).toEqual(enabled ? CAPPED : AS_ASKED);
     }
   });
 
   it("omits wait advice when the request does not offer the task wait tool", async () => {
     const call = await firstCall({ enabled: true, withWait: false });
-    expect(sent(call)).toEqual(PLAIN);
+    expect(sent(call)).toEqual(AS_ASKED);
   });
 
   it("follows the reference's gateway caching", async () => {
     expect(
       sent(await firstCall({ enabled: true, referenceOptions: { gateway: { caching: "none" } } })),
-    ).toEqual(PLAIN);
+    ).toEqual(AS_ASKED);
   });
 
   it("drops the advice when the request stage turns auto caching off", async () => {
@@ -97,7 +105,7 @@ describe("cache-aware waits in model requests", () => {
       enabled: true,
       requestOptions: { gateway: { caching: "none" } },
     });
-    expect(sent(call)).toEqual(PLAIN);
+    expect(sent(call)).toEqual(AS_ASKED);
   });
 
   it("adds the advice when the request stage turns auto caching on", async () => {
@@ -106,84 +114,6 @@ describe("cache-aware waits in model requests", () => {
       referenceOptions: { gateway: { caching: "none" } },
       requestOptions: { gateway: { caching: "auto" } },
     });
-    expect(sent(call)).toEqual(ADVISED);
+    expect(sent(call)).toEqual(CAPPED);
   });
-});
-
-describe("cache-aware waits in compaction calls", () => {
-  function strategy(promptCache: "turn" | undefined): CompactionStrategy {
-    let done = false;
-    return async (ctx) => {
-      if (done) return undefined;
-      done = true;
-      await ctx.call({
-        messages: ctx.history.slice(-1),
-        ...(promptCache !== undefined && { promptCache }),
-        tools: "turn",
-      });
-      return ctx.history.slice(-1);
-    };
-  }
-
-  async function compactionCall(input: {
-    readonly promptCache: "turn" | undefined;
-    readonly referenceOptions?: Gateway;
-    readonly standalone: boolean;
-  }) {
-    const model = mockModel();
-    const kernel = createTestKernel({
-      ...(input.standalone && { compactOnly: true }),
-      agent: {
-        compactionStrategy: strategy(input.promptCache),
-        model: {
-          contextWindowTokens: 4_000,
-          id: model.modelId,
-          promptCache: { experimentalCacheAwareWaits: true },
-          ...(input.referenceOptions !== undefined && { providerOptions: input.referenceOptions }),
-        },
-        thresholdPercent: 1,
-      },
-      handleEvent: foldingHandler(),
-      resolveModel: async () => model,
-      tools: new Map([[taskWaitTool.name, taskWaitTool]]),
-    });
-    const session = {
-      ...fresh(),
-      history: [
-        { content: "Check progress", kind: "user", role: "user" },
-        { content: [{ text: "Looking.", type: "text" }], role: "assistant" },
-      ],
-    } as ReturnType<typeof fresh>;
-    await contextStorage.run(new ContextContainer(), async () => {
-      if (input.standalone) await kernel(session, {});
-      else await turn(kernel, session, "Check progress again");
-    });
-    return model.doStreamCalls[0];
-  }
-
-  for (const standalone of [false, true]) {
-    const where = standalone ? "standalone" : "in-turn";
-    it(`${where}: a call sharing the turn's cache without explicit auto caching sends none and carries no advice`, async () => {
-      const call = await compactionCall({ promptCache: "turn", standalone });
-      expect((call?.providerOptions as Gateway | undefined)?.gateway?.caching).toBeUndefined();
-      expect(sent(call)).toEqual(PLAIN);
-    });
-    it(`${where}: a call sharing the turn's cache with explicit auto caching carries the advice`, async () => {
-      const call = await compactionCall({
-        promptCache: "turn",
-        referenceOptions: { gateway: { caching: "auto" } },
-        standalone,
-      });
-      expect((call?.providerOptions as Gateway | undefined)?.gateway?.caching).toBe("auto");
-      expect(sent(call)).toEqual(ADVISED);
-    });
-    it(`${where}: a call with caching off carries no advice`, async () => {
-      const call = await compactionCall({
-        promptCache: undefined,
-        referenceOptions: { gateway: { caching: "auto" } },
-        standalone,
-      });
-      expect(sent(call)).toEqual(PLAIN);
-    });
-  }
 });

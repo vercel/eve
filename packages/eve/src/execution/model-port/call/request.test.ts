@@ -39,11 +39,8 @@ const waitSchema = async (tools: ToolSet) => {
   if (wait === undefined) throw new Error("no wait tool");
   return await asSchema(wait.inputSchema).jsonSchema;
 };
-const timeoutProperty = async (tools: ToolSet) =>
-  (await waitSchema(tools)).properties?.timeoutSeconds as {
-    description?: string;
-    minimum?: number;
-  };
+const validated = async (tools: ToolSet) =>
+  asSchema(tools[TASK_WAIT_TOOL_NAME]!.inputSchema).validate;
 
 const marker = (ttl: "5m" | "1h") => ({
   anthropic: { cacheControl: { type: "ephemeral", ...(ttl === "1h" && { ttl }) } },
@@ -75,25 +72,59 @@ describe("cache-aware waits", () => {
       expect(withCacheAwareWait(target(gatewayAuto), options, waitTool)).toBe(waitTool);
     }
   });
-  it("derives the wait budget from the cache and keeps the rest of the schema", async () => {
+  it("caps the wait at the cache budget and keeps the rest of the schema", async () => {
     for (const profile of [gatewayAuto, direct("5m"), direct("1h")]) {
+      const budget = profile.anthropicCache?.ttl === "1h" ? 3000 : 240;
       const tools = withCacheAwareWait(target(profile), autoCaching, waitTool);
-      const timeout = await timeoutProperty(tools);
-      const ttl = profile.anthropicCache?.ttl ?? "5m";
-      expect(timeout.description).toContain(`longer than the ${ttl} prompt cache`);
-      expect(timeout.description).toContain(ttl === "1h" ? "at most 3000" : "at most 240");
-      expect(timeout.description).not.toContain(">30m");
-      expect(timeout.minimum).toBe(1);
+      const validate = (await validated(tools)) as (v: unknown) => Promise<unknown> | unknown;
+      expect(await validate({ timeoutSeconds: 540 })).toEqual({
+        success: true,
+        value: { timeoutSeconds: Math.min(540, budget) },
+      });
+      expect(await validate({ timeoutSeconds: 60 })).toEqual({
+        success: true,
+        value: { timeoutSeconds: 60 },
+      });
+      expect(await validate({})).toEqual({
+        success: true,
+        value: { timeoutSeconds: Math.min(1800, budget) },
+      });
       expect(await waitSchema(tools)).toMatchObject({
         additionalProperties: false,
+        properties: { timeoutSeconds: { minimum: 1, type: "integer" } },
         type: "object",
       });
     }
-    expect((await timeoutProperty(waitTool)).description).toBe("old");
   });
-  it("advises a direct Anthropic cache whatever the Gateway options say", async () => {
-    const tools = withCacheAwareWait(target(direct("1h")), undefined, waitTool);
-    expect((await timeoutProperty(tools)).description).toContain("at most 3000");
+  it("passes the capped input through the tool's own validation", async () => {
+    const own: ToolSet = {
+      [TASK_WAIT_TOOL_NAME]: {
+        description: "wait",
+        inputSchema: jsonSchema(
+          { type: "object" },
+          {
+            validate: (v) =>
+              typeof (v as { timeoutSeconds?: unknown }).timeoutSeconds === "number"
+                ? { success: true, value: v as never }
+                : { success: false, error: new Error("not a number") },
+          },
+        ),
+      },
+    };
+    const validate = (await validated(
+      withCacheAwareWait(target(gatewayAuto), autoCaching, own),
+    )) as (v: unknown) => Promise<{ success: boolean; value?: unknown }>;
+    expect(await validate({ timeoutSeconds: 540 })).toEqual({
+      success: true,
+      value: { timeoutSeconds: 240 },
+    });
+    expect((await validate({ timeoutSeconds: "soon" })).success).toBe(false);
+  });
+  it("caps a direct Anthropic cache whatever the Gateway options say", async () => {
+    const validate = (await validated(
+      withCacheAwareWait(target(direct("1h")), undefined, waitTool),
+    )) as (v: unknown) => Promise<{ value: unknown }>;
+    expect((await validate({ timeoutSeconds: 9999 })).value).toEqual({ timeoutSeconds: 3000 });
   });
 });
 

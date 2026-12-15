@@ -40,7 +40,6 @@ import {
   modelInstructions,
   publicToolsFromToolSet,
   stripDisabledProviderToolOptions,
-  withCacheAwareWait,
 } from "./request.js";
 import {
   type AttemptModelTarget,
@@ -253,13 +252,6 @@ export async function createDirectModelCaller(
           messages: encodedMessages,
           providerOptions: cleanedProviderOptions as Record<string, JsonObject> | undefined,
         });
-        if (promptCache === "turn" && effectiveTools !== undefined) {
-          effectiveTools = withCacheAwareWait(
-            active,
-            nativePrepared.providerOptions,
-            effectiveTools,
-          );
-        }
         const messages = await materializeAttempt(
           nativePrepared.messages,
           active.profile,
