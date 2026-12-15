@@ -53,7 +53,10 @@ import type { CommitInput, Effect, HarnessLayer } from "#definitions/harness/sta
 
 const neverAborted = new AbortController().signal;
 
-export function hookLayer(hook: ResolvedHookDefinition): HarnessLayer {
+export function hookLayer(
+  hook: ResolvedHookDefinition,
+  agent?: HookContext["agent"],
+): HarnessLayer {
   const definition = { id: `hook:${hook.slug}`, label: hook.logicalPath };
   return {
     ...definition,
@@ -70,6 +73,7 @@ export function hookLayer(hook: ResolvedHookDefinition): HarnessLayer {
               label: definition.label,
               run: () =>
                 runHandler({
+                  ...(agent !== undefined && { agent }),
                   at: meta?.at,
                   commit,
                   ctx,
@@ -91,6 +95,7 @@ export function hookLayer(hook: ResolvedHookDefinition): HarnessLayer {
 }
 
 async function runHandler(call: {
+  readonly agent?: HookContext["agent"];
   readonly at: string | undefined;
   readonly commit: CommitInput;
   readonly ctx: ContextContainer;
@@ -218,7 +223,7 @@ async function runHandler(call: {
   const hookContext: HookContext = {
     ...base,
     ...frame,
-    agent: agentOf(ctx),
+    agent: agentOf(ctx, call.agent),
     cancel,
     emitData,
     end,
@@ -284,7 +289,8 @@ function actsFor(ctx: ContextContainer, auth: DeliverHookPayload["auth"]): strin
   return principalOf(auth === undefined ? ctx.get(AuthKey) : auth);
 }
 
-function agentOf(ctx: ContextContainer): HookContext["agent"] {
+function agentOf(ctx: ContextContainer, bound?: HookContext["agent"]): HookContext["agent"] {
+  if (bound !== undefined) return bound;
   const agent = sessionAgent(ctx);
   return { name: agent.id, nodeId: agent.nodeId };
 }

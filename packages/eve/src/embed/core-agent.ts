@@ -1,5 +1,6 @@
 import type { LanguageModel } from "ai";
 
+import type { StepLifecyclePort } from "#context/core-host.js";
 import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
@@ -83,6 +84,7 @@ export interface CoreAgentInput {
   readonly postLayers?: readonly HarnessLayer[];
   readonly sandbox?: SessionAgent["sandbox"];
   readonly connections?: SessionAgent["connections"];
+  readonly stepLifecycle?: StepLifecyclePort;
   readonly resolveModel?: KernelConfig["resolveModel"];
   readonly reasoning?: AgentReasoningDefinition;
   readonly compaction?: {

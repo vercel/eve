@@ -565,6 +565,10 @@ export function createCoreActorRuntime(
       ? createCoreSubagentDriver(agent.subagents, subagentOpts)
       : undefined;
   if (subagents) continuations.push(subagents);
+  const hostPorts =
+    agent.stepLifecycle === undefined
+      ? options.hostPorts
+      : { ...options.hostPorts, stepLifecycle: agent.stepLifecycle };
   const fenced = createFencedActorRuntime({
     ...options,
     agent: core.agent,
@@ -572,6 +576,7 @@ export function createCoreActorRuntime(
     ...(subagents !== undefined && {
       externalUsage: (sid) => unchargedTaskUsage(options.storage, sid),
     }),
+    ...(hostPorts !== undefined && { hostPorts }),
     resolveModel: composeModelResolver(core.resolveModel, options.resolveModel),
     rootSessionIdOf,
     tools: core.tools,

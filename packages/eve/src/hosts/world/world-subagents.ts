@@ -215,11 +215,16 @@ export function createWorldAgentRuntime(
           return addUsage(caller, children);
         };
   let stopIfEnded: (sessionId: string) => Promise<void> = async () => undefined;
+  const hostPorts =
+    agent.stepLifecycle === undefined
+      ? options.hostPorts
+      : { ...options.hostPorts, stepLifecycle: agent.stepLifecycle };
   base = createWorldActorRuntime({
     ...options,
     agent: core.agent,
     continuations,
     ...(externalUsage !== undefined && { externalUsage }),
+    ...(hostPorts !== undefined && { hostPorts }),
     onDetachedSettled: async (result) => {
       if (result.exit?.kind === "ended") await stopIfEnded(result.sessionId);
     },
