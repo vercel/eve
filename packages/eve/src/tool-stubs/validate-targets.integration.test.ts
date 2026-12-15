@@ -9,6 +9,7 @@ import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { mockModel } from "#evals/mock-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { agent } from "#tools/framework/agent-entry.js";
+import { agentRouter } from "#tools/provided/agent-router.js";
 import { defineTool, defineWorkflowTool, disableTool } from "#public/tools/index.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
@@ -54,6 +55,7 @@ const listTasks = defineTool({
 it.each([
   { kind: "default", tools: {} },
   { kind: "model-selecting", tools: { agent: agent({ models: "*" }) } },
+  { kind: "router", tools: { agent: agentRouter() } },
 ])("validates stub paths inside a $kind agent copy", async ({ tools }) => {
   const runtime = await createTestRuntime({ tools: { list_tasks: listTasks, ...tools } });
   await runtime.run(async () => {
@@ -68,7 +70,12 @@ it.each([
 it("checks a dynamic subagent's own tools without running its resolver", async () => {
   const resolveWorker = vi.fn(() => null);
   const runtime = await createTestRuntime({
-    tools: { agent: agent({ models: "*" }), list_tasks: listTasks, hidden: disableTool() },
+    tools: {
+      agent: agent({ models: "*" }),
+      list_tasks: listTasks,
+      hidden: disableTool(),
+      extra: defineDynamic(() => ({})),
+    },
     subagents: {
       worker: { kind: "dynamic", resolver: defineDynamic(resolveWorker) },
       hidden: { kind: "dynamic", resolver: defineDynamic(resolveWorker) },
@@ -86,21 +93,49 @@ it("checks a dynamic subagent's own tools without running its resolver", async (
   });
 });
 
-it("rejects copy paths when a workflow replaces the agent tool", async () => {
+it("uses the delegation target as the prefix even when the agent tool is disabled", async () => {
   const runtime = await createTestRuntime({
     tools: {
       list_tasks: listTasks,
-      agent: defineWorkflowTool({
-        description: "List tasks directly.",
+      agent: disableTool(),
+      delegate: defineWorkflowTool({
+        description: "Ask a copy to list tasks.",
         inputSchema: { type: "object" },
-        execute: async () => [],
+        execute: async (_input: Record<string, unknown>, ctx) => {
+          const response = await ctx.agent("agent").send("List tasks.");
+          return (await response.result()).reply;
+        },
       }),
     },
   });
   await runtime.run(async () => {
     const check = await stubTargetChecker();
-    expect(() => check("agent")).not.toThrow();
-    expect(() => check("agent/list_tasks")).toThrow(/unknown or unsupported tool path/);
+    expect(() => check("agent/list_tasks")).not.toThrow();
+    for (const path of ["agent", "delegate/list_tasks", "agent/agent/list_tasks"]) {
+      expect(() => check(path), path).toThrow(/unknown or unsupported tool path/);
+    }
+  });
+});
+
+it("validates nested tools when a local subagent sets tool: false", async () => {
+  const runtime = await createTestRuntime({
+    subagents: {
+      worker: {
+        kind: "local",
+        spec: {
+          description: "List tasks.",
+          model: mockModel(() => "done"),
+          tool: false,
+          tools: { list_tasks: listTasks },
+        },
+      },
+    },
+  });
+  await runtime.run(async () => {
+    const check = await stubTargetChecker();
+    expect(() => check("worker")).toThrow(/unknown or unsupported tool path/);
+    expect(() => check("worker/list_tasks")).not.toThrow();
+    expect(() => check("worker/agent/list_tasks")).toThrow(/unknown or unsupported tool path/);
   });
 });
 
@@ -133,6 +168,7 @@ it.each([false, true])(
         "unknown/list_tasks",
         "list_tasks/nested",
         "agent//list_tasks",
+        "agent/..",
         "agent/agent",
       ]) {
         expect(() => check(tool), tool).toThrow(/unknown or unsupported tool path/);
