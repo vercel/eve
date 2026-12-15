@@ -87,11 +87,11 @@ export function snapshotOf(
       turns: table(view.turns),
       usage: immutable(view.usage),
       selection: immutable(view.selection),
-    }) as Tables,
+    } satisfies Record<keyof Tables, unknown>) as Tables,
     previews: Object.freeze({
       calls: table(previews.calls),
       parts: table(previews.parts),
-    }) as SessionPreviews,
+    } satisfies Record<keyof SessionPreviews, unknown>) as SessionPreviews,
     pending: (pending.length ? immutable(pending) : EMPTY_LIST) as readonly ReceivedEvent[],
   });
   return snapshot;
