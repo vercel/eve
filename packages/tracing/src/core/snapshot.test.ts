@@ -109,4 +109,32 @@ describe("snapshotRecord's oversized-node fallback", () => {
     expect(snapshot.attributes?.["agent.trace.content.output"]).toBe(false);
     expect(snapshot.attributes?.["gen_ai.input.messages"]).toBeUndefined();
   });
+
+  it("propagates capture narrowing to children without serializing each child through its parent", () => {
+    const child: ScopeRecord = {
+      key: "activation:turn/tool:lookup",
+      identity,
+      data: {
+        type: "tool",
+        options: { callId: "lookup", name: "lookup", arguments: { query: "Alice's secret" } },
+      },
+      reference: { traceId: "a".repeat(32), spanId: "c".repeat(16), traceFlags: 1 },
+      parent: reference,
+      capture: { emit: true, recordInputs: true, recordOutputs: true },
+      startTimeMs: 1,
+    };
+    const parent: ScopeRecord = {
+      ...turnRecord({ capture: { emit: true, recordInputs: false, recordOutputs: true } }),
+      children: [child],
+    };
+    const snapshot = snapshotRecord(parent, aiSdkContentSerializer);
+    expect(validSnapshot(snapshot)).toBe(true);
+    expect(snapshot.children).toHaveLength(1);
+    const savedChild = snapshot.children![0]!;
+    expect(savedChild.capture.recordInputs).toBe(false);
+    expect(savedChild.data.type).toBe("tool");
+    if (savedChild.data.type === "tool") {
+      expect(savedChild.data.options.arguments).toBeUndefined();
+    }
+  });
 });
