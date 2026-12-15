@@ -79,9 +79,9 @@ The package reads these optional variables:
 | `WORKFLOW_POSTGRES_WORKER_CONCURRENCY`     | `50`    | Queued jobs each process runs at once                                                 |
 | `WORKFLOW_POSTGRES_MAX_POOL_SIZE`          | `10`    | Connections in each process's database pool                                           |
 | `WORKFLOW_POSTGRES_POLL_INTERVAL_MS`       | `500`   | Milliseconds between idle job fetches per worker                                      |
-| `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS` | unset   | Seconds before another process takes over the work of a process that stopped mid-step |
+| `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS` | unset   | Seconds after the last job lock renewal before another worker can retry a stalled job |
 
-Set `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS=30` on every process, even with one replica, and use the same value everywhere. Unset, a session whose process stopped during a step, even through a graceful restart, waits 5 to 6 minutes before it continues. With `30`, it continues in about a minute.
+Set `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS` to the same value (for example, `30`) on every process sharing the database.
 
 Graphile Worker recommends a pool size of at least the worker concurrency plus 2. With the default concurrency, set `WORKFLOW_POSTGRES_MAX_POOL_SIZE=52`, and size the database's connection limit for every replica's pool. See the [package README](https://www.npmjs.com/package/@workflow/world-postgres) for the full list.
 

@@ -56,15 +56,16 @@ Start each built agent in a separate terminal, or configure these commands in yo
 (cd agents/research && npx eve start --host 127.0.0.1 --port 3002)
 ```
 
-This Caddy configuration gives each agent its own origin and forwards all paths unchanged. Point the hostnames at your server and run Caddy on the same machine:
+This Caddy example shows the [proxy routes](./self-hosting#configure-proxy-routes) for `support` (local world) and `research` (Postgres without `createWebhook()`). Point the hostnames at your server and run Caddy on the same machine:
 
 ```text
 support.example.com {
-    reverse_proxy 127.0.0.1:3001
+    reverse_proxy /eve/* 127.0.0.1:3001
+    reverse_proxy /.well-known/workflow/* 127.0.0.1:3001
 }
 
 research.example.com {
-    reverse_proxy 127.0.0.1:3002
+    reverse_proxy /eve/* 127.0.0.1:3002
 }
 ```
 
@@ -76,7 +77,7 @@ If agents delegate to one another, configure an explicit [workspace-peer transpo
 
 A frontend under `apps/web/` is a separate service that runs with its framework commands, not `eve start`. A browser client can call an agent origin directly with `useEveAgent({ baseUrl: "https://support.example.com" })`. Configure [CORS](../../channels/eve#cors) and browser credentials for that deployment. Alternatively, mount each agent on the frontend's origin through your reverse proxy.
 
-For path-based mounts, strip the public prefix before forwarding to the agent. Set `EVE_PUBLIC_ROUTE_PREFIX` in that agent's build and runtime environments. Forward its workflow callback routes as well as its eve routes. Keep the browser client, callback URLs, and peer transports consistent with the public mounts.
+For path-based mounts, strip the public prefix before forwarding to the agent. Set `EVE_PUBLIC_ROUTE_PREFIX` in that agent's build and runtime environments. Forward only the [routes for its world](./self-hosting#configure-proxy-routes). Keep the browser client, callback URLs, and peer transports consistent with the public mounts.
 
 To have Next.js start the built agent processes and provide the browser-facing proxy routes, embed them with [`eve/next`](../frontend/nextjs#run-a-production-build). A self-hosted process manager ignores `eve/vercel` configuration.
 
@@ -93,16 +94,18 @@ eve can ask the world to delete a run's inputs, outputs, and stream contents whe
 
 The Postgres world keeps finished runs until you turn on retention, available in `@workflow/world-postgres` 5.6.0 and later. Both settings are off by default and count days from when a run finished:
 
-| Variable                                    | Deletes                                                                                                                        |
+| Variable                                    | Eligible for deletion                                                                                                          |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `WORKFLOW_POSTGRES_DATA_RETENTION_DAYS`     | A finished run's inputs, outputs, errors, event payloads, and stream contents. The run stays listed and reads back as expired. |
 | `WORKFLOW_POSTGRES_METADATA_RETENTION_DAYS` | A finished run and all of its records. A tombstone with the run's ID stays.                                                    |
 
-A sweep enforces them every 5 minutes. Set the same values on every process that shares the database and `WORKFLOW_POSTGRES_JOB_PREFIX`, including workers you keep for older deployments. The period also applies to runs that finished before you turned retention on, so the first sweeps can delete a backlog. Turn on metadata retention only when every one of those processes runs 5.6.0 or later, because earlier versions ignore tombstones.
+A sweep runs every 5 minutes while at least one worker is active. A hook token held by `minRetention` can delay metadata deletion.
 
-Retention never deletes an unfinished run. A session's first run holds its stream and stays open until the session ends, so an open session's history stays readable. After the session ends, by default after 30 idle days under [`sessionTimeoutMs`](../../agent-config#runtime-limits), its history becomes unreadable once data retention passes. Runs that finish while the session stays open, such as subagent sessions and workflow tool runs, count from their own finish.
+Set the same values on every process that shares the database and `WORKFLOW_POSTGRES_JOB_PREFIX`, including workers you keep for older deployments. The period also applies to runs that finished before you turned retention on, so the first sweeps can delete a backlog. Turn on metadata retention only when every one of those processes runs 5.6.0 or later, because earlier versions ignore tombstones.
 
-These settings set the World's default period for eve's [run data retention](../../agent-config#run-data-retention). At `retention: 0`, payloads are deleted when each run ends, and metadata retention still decides how long the records stay. See [Retention](https://workflow-sdk.dev/worlds/postgres-configuration#retention) in the Workflow SDK docs.
+Retention never deletes an unfinished run. A session's first run holds its stream and stays open until the session ends, so an open session's history stays readable. By default, [`sessionTimeoutMs`](../../agent-config#runtime-limits) ends the session after 30 idle days. Its history becomes unreadable when the data is deleted. Runs that finish while the session stays open, such as subagent sessions and workflow tool runs, count from their own finish.
+
+These settings set the World's default period for eve's [run data retention](../../agent-config#run-data-retention). At `retention: 0`, payloads are deleted when each run ends. Metadata retention still applies. See [Retention](https://workflow-sdk.dev/worlds/postgres-configuration#retention) in the Workflow SDK docs.
 
 ## Troubleshoot a self-hosted agent
 
@@ -111,6 +114,6 @@ These settings set the World's default period for eve's [run data retention](../
 | Sandbox tools fail with `DefaultSandbox has no sandbox provider for this build` | Whether `eve build` could reach a Docker daemon, for example inside a Dockerfile `RUN` step                                          | Rebuild where Docker is reachable, or [select a provider explicitly](./self-hosting#build-inside-a-container-image)          |
 | Workflow deliveries fail with HTTP 401 with the local world                     | Whether `WORKFLOW_LOCAL_BASE_URL` reaches a load balancer in front of several processes                                              | Serve the agent from one process, or use the [Postgres world](./workflow-worlds#use-the-postgres-world) for replicas         |
 | Sign-in links or remote agent callbacks point at `localhost`                    | Whether `WORKFLOW_LOCAL_BASE_URL` is set                                                                                             | [Set the public callback origin](./self-hosting#set-the-public-callback-origin)                                              |
-| A session starts but never responds behind a proxy                              | With `WORKFLOW_LOCAL_BASE_URL` pointing at the proxy, whether the proxy forwards `/.well-known/workflow/` without rewriting the path | Forward both [proxy route prefixes](./self-hosting#configure-proxy-routes)                                                   |
+| A local world session stalls behind a proxy                                     | With `WORKFLOW_LOCAL_BASE_URL` pointing at the proxy, whether the proxy forwards `/.well-known/workflow/` without rewriting the path | Forward both [proxy route prefixes](./self-hosting#configure-proxy-routes)                                                   |
 | Requests return `409` with `code: "session_stranded"` after an upgrade          | The eve version in the response                                                                                                      | End the session, or send a new message to its channel address; see [Recover a stranded session](#recover-a-stranded-session) |
 | Schedules run more than once                                                    | How many replicas run without `--no-schedules`                                                                                       | [Run schedules](#run-schedules) on one replica                                                                               |

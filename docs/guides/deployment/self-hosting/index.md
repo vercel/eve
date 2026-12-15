@@ -12,7 +12,7 @@ Every self-hosted deployment needs:
 - A model credential and a production route policy; see [Configure model access and route auth](#configure-model-access-and-route-auth)
 - Persistent storage for the Workflow world; see [Choose a Workflow world](#choose-a-workflow-world)
 - A Node process serving the build; see [Build and start the server](#build-and-start-the-server)
-- A reverse proxy that forwards both runtime route prefixes; see [Configure proxy routes](#configure-proxy-routes)
+- A reverse proxy; see [Configure proxy routes](#configure-proxy-routes)
 
 The sections below follow that order and end by verifying a real turn. Configure [additional features](#configure-additional-features) as your agent needs them.
 
@@ -59,12 +59,10 @@ You can instead run `eve build` where Docker is reachable and copy the output in
 
 ## Configure proxy routes
 
-Forward both runtime route prefixes through your reverse proxy or ingress without rewriting their paths:
+Forward these prefixes through your reverse proxy or ingress without rewriting paths:
 
-- `/eve/` serves health, sessions, streams, channels, tools, and subagents
-- `/.well-known/workflow/` receives workflow callbacks
-
-If the proxy forwards only `/eve/`, a session starts but the run stalls because its workflow callback can’t reach eve. On the [Postgres world](/docs/guides/deployment/workflow-worlds#use-the-postgres-world), eve delivers queued work inside each process, so forward only `/eve/`, plus `/.well-known/workflow/v1/webhook/` if your agent calls `createWebhook()`.
+- **Local world:** `/eve/` and `/.well-known/workflow/`. Runs stall if workflow callbacks can't reach eve.
+- **[Postgres world](/docs/guides/deployment/workflow-worlds#use-the-postgres-world):** `/eve/` only. Add `/.well-known/workflow/v1/webhook/` if your agent calls `createWebhook()`.
 
 ## Verify the service
 
