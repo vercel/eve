@@ -17,13 +17,14 @@ import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
-import { defineHarness } from "#shared/harness-definition.js";
+import { defineHarness, type Harness } from "#shared/harness-definition.js";
 
 export interface TestKernelConfig extends Omit<KernelConfig, "ctx"> {
   readonly compactOnly?: boolean;
   readonly ctx?: KernelConfig["ctx"];
   readonly agent: {
     readonly compactionStrategy?: CompactionStrategy;
+    readonly harness?: Harness;
     readonly instructions?: string;
     readonly model: RuntimeModelReference;
   } & AgentSettings;
@@ -67,8 +68,13 @@ function testAgent(agent: TestKernelConfig["agent"]): SessionAgent {
     ...(agent.thresholdPercent !== undefined && {
       compaction: { threshold: agent.thresholdPercent },
     }),
-    ...(agent.compactionStrategy !== undefined && {
-      harness: defineHarness({ compact: adaptCompactionStrategy(agent.compactionStrategy) }),
+    ...((agent.compactionStrategy !== undefined || agent.harness !== undefined) && {
+      harness: defineHarness({
+        ...(agent.compactionStrategy !== undefined && {
+          compact: adaptCompactionStrategy(agent.compactionStrategy),
+        }),
+        ...(agent.harness !== undefined && { use: [agent.harness] }),
+      }),
     }),
     instructions: agent.instructions,
     model: agent.model.id,

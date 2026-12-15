@@ -26,6 +26,7 @@ import {
 } from "#harness/messages.js";
 import type { HarnessSession } from "#harness/types.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
+import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import type { HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 
@@ -114,9 +115,9 @@ export function cacheWaitGuidance(
   profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
   enabled: boolean | undefined,
   providerOptions: Record<string, JsonObject> | undefined,
-  offersTaskWait: boolean,
+  tools: object,
 ): string | undefined {
-  if (!enabled || !offersTaskWait) return undefined;
+  if (!enabled || !Object.hasOwn(tools, TASK_WAIT_TOOL_NAME)) return undefined;
   const ttl =
     profile.anthropicCache?.ttl ??
     (profile.gateway &&

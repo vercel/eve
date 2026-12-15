@@ -32,7 +32,6 @@ import {
   type HarnessStepDraft,
 } from "#definitions/harness/stack.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
-import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
 import { workingTaskIds } from "#execution/core/background-tasks.js";
@@ -166,8 +165,8 @@ import {
   type EndsTurnTools,
   endsTurnTools,
   frameworkToolNames,
-  offersTaskWait,
   prepareModelTools,
+  withTaskWaitSchema,
 } from "./tools.js";
 import { withUniqueCallIds } from "./unique-call-ids.js";
 import { extractGatewayCostUsd, modelUsageRecorder, runUsageOf } from "./usage.js";
@@ -481,14 +480,14 @@ export async function runModelStep(
   };
   const waitGuidanceFor = (
     active: AttemptModelTarget,
-    offered: Pick<StepCatalog, "advertised">,
-    tools?: Readonly<Record<string, unknown>>,
+    providerOptions: Record<string, JsonObject> | undefined,
+    tools: ToolSet,
   ) =>
     cacheWaitGuidance(
       active.profile,
       active.reference.promptCache?.experimentalCacheAwareWaits,
-      active.reference.providerOptions,
-      offersTaskWait(offered) && (tools === undefined || Object.hasOwn(tools, TASK_WAIT_TOOL_NAME)),
+      providerOptions,
+      tools,
     );
   const prepare = async (
     override: CallAttemptRequest,
@@ -498,9 +497,8 @@ export async function runModelStep(
   ) => {
     runtime.setFrameworkTools(frameworkToolNames(activeCatalog));
     const selectedTools = override.tools === activeDraftTools ? undefined : override.tools;
-    const tools = await prepareModelTools({
+    const preparedTools = await prepareModelTools({
       applyCacheBreakpoint: !shapeRequest,
-      cacheAwareWaits: waitGuidanceFor(active, activeCatalog) !== undefined,
       catalog: activeCatalog,
       outputSchema: store.session().outputSchema,
       profile: active.profile,
@@ -513,10 +511,12 @@ export async function runModelStep(
           : toAiSdkMessages(override.messages),
       providerOptions: override.providerOptions ?? active.reference.providerOptions,
     });
+    const waitGuidance = waitGuidanceFor(active, native.providerOptions, preparedTools);
+    const tools = withTaskWaitSchema(preparedTools, waitGuidance !== undefined);
     const instructions = modelInstructions({
       instructions: override.instructions,
       profile: active.profile,
-      waitGuidance: waitGuidanceFor(active, activeCatalog, tools),
+      waitGuidance,
     });
     const envelopeTokens = await estimateRequestEnvelope({
       history: prepareNativeCompactionRequest(active.profile, {
@@ -527,7 +527,7 @@ export async function runModelStep(
       messages: native.messages,
       tools,
     });
-    return { ...native, envelopeTokens, instructions, tools };
+    return { ...native, envelopeTokens, instructions, tools, waitGuidance };
   };
 
   let refreshCallStage: ((transition: CallRequestTransition) => void) | undefined;
@@ -957,6 +957,7 @@ export async function runModelStep(
       override: effectiveOverride,
       providerOptions: preparedProviderOptions,
       tools: preparedTools,
+      waitGuidance: preparedWaitGuidance,
     } = await compact(
       override,
       active,
@@ -1074,11 +1075,13 @@ export async function runModelStep(
         removed,
       );
     }
-    if (shapedInstructions !== undefined || removed.has(TASK_WAIT_TOOL_NAME)) {
+    const waitGuidance = waitGuidanceFor(active, effectiveProviderOptions, effectiveTools);
+    effectiveTools = withTaskWaitSchema(effectiveTools, waitGuidance !== undefined);
+    if (shapedInstructions !== undefined || waitGuidance !== preparedWaitGuidance) {
       instructions = modelInstructions({
         instructions: shapedInstructions ?? effectiveOverride.instructions,
         profile: active.profile,
-        waitGuidance: waitGuidanceFor(active, attemptCatalog, effectiveTools),
+        waitGuidance,
       });
     }
     if (shapeRequest) {

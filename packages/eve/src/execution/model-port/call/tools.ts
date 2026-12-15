@@ -10,13 +10,12 @@ import { applyLastToolCacheBreakpoint } from "#execution/model-port/prompt-cache
 import { buildToolSetWithProviderTools } from "#harness/tools.js";
 import type { HarnessTool } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
-import { cacheAwareTaskWaitTool } from "#tools/provided/task-wait.js";
+import { cacheAwareTaskWaitTool, taskWaitTool } from "#tools/provided/task-wait.js";
 import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { toModelSchema } from "#tools/schema.js";
 
 export async function prepareModelTools(input: {
   readonly applyCacheBreakpoint?: boolean;
-  readonly cacheAwareWaits?: boolean;
   readonly catalog: StepCatalog;
   readonly disabledProviderTools?: ReadonlySet<string>;
   readonly outputSchema?: JsonObject;
@@ -43,10 +42,6 @@ export async function prepareModelTools(input: {
     profile,
     tools: advertised,
   });
-  const wait = modelTools[TASK_WAIT_TOOL_NAME];
-  if (input.cacheAwareWaits && wait && offersTaskWait(catalog)) {
-    wait.inputSchema = toModelSchema(cacheAwareTaskWaitTool.inputSchema, "input");
-  }
   if (input.outputSchema !== undefined) {
     modelTools[REPLY_TOOL_NAME] = buildFinalOutputTool(input.outputSchema);
   }
@@ -64,8 +59,14 @@ export async function prepareModelTools(input: {
   return effectiveTools;
 }
 
-export function offersTaskWait(catalog: Pick<StepCatalog, "advertised">): boolean {
-  return catalog.advertised.get(TASK_WAIT_TOOL_NAME)?.frameworkAction === "task-wait";
+export function withTaskWaitSchema(tools: ToolSet, cacheAware: boolean): ToolSet {
+  const wait = tools[TASK_WAIT_TOOL_NAME];
+  if (wait === undefined) return tools;
+  const { inputSchema } = cacheAware ? cacheAwareTaskWaitTool : taskWaitTool;
+  return {
+    ...tools,
+    [TASK_WAIT_TOOL_NAME]: { ...wait, inputSchema: toModelSchema(inputSchema, "input") },
+  };
 }
 
 export function endsTurnTools(catalog: StepCatalog, applies: boolean): EndsTurnTools {

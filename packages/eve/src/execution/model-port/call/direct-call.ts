@@ -37,10 +37,12 @@ import {
   withGatewayTraceContext,
 } from "./model.js";
 import {
+  cacheWaitGuidance,
   modelInstructions,
   publicToolsFromToolSet,
   stripDisabledProviderToolOptions,
 } from "./request.js";
+import { withTaskWaitSchema } from "./tools.js";
 import {
   type AttemptModelTarget,
   materializeAttempt,
@@ -211,10 +213,6 @@ export async function createDirectModelCaller(
           }),
         );
 
-        const system = modelInstructions({
-          instructions: shaped.instructions,
-          profile: active.profile,
-        });
         const encodedMessages =
           shaped.messages === initialMessages
             ? initialAiMessages
@@ -251,6 +249,23 @@ export async function createDirectModelCaller(
         const nativePrepared = prepareNativeCompactionRequest(active.profile, {
           messages: encodedMessages,
           providerOptions: cleanedProviderOptions as Record<string, JsonObject> | undefined,
+        });
+        const waitGuidance =
+          promptCache === "turn"
+            ? cacheWaitGuidance(
+                active.profile,
+                active.reference.promptCache?.experimentalCacheAwareWaits,
+                nativePrepared.providerOptions,
+                effectiveTools ?? {},
+              )
+            : undefined;
+        if (effectiveTools !== undefined) {
+          effectiveTools = withTaskWaitSchema(effectiveTools, waitGuidance !== undefined);
+        }
+        const system = modelInstructions({
+          instructions: shaped.instructions,
+          profile: active.profile,
+          waitGuidance,
         });
         const messages = await materializeAttempt(
           nativePrepared.messages,
